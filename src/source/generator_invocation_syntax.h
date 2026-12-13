@@ -24,7 +24,7 @@ void VisitGeneratorEvents(const FunctionTree& tree, const OriginalFlow& original
     const auto& origin = original.origins[op.origin.value];
     const bool invocation = origin.original.value_or(origin.pc) < *tree.generator_invocation_end;
     std::optional<GeneratorSyntaxOwner> node;
-    if (op.intrinsic_property) node = *op.intrinsic_property;
+    if (op.evidence.Read().intrinsic_property) node = *op.evidence.Read().intrinsic_property;
     else if (op.intrinsic_expression) node = *op.intrinsic_expression;
     else if (op.control) node = op.control->expression;
     else if (op.statement) node = *op.statement;

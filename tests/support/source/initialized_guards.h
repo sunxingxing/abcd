@@ -27,7 +27,7 @@ inline GuardCost CheckInitializedGuards(const source::FunctionTree& tree, const 
   const auto current=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection));
   std::vector<std::optional<FlowOriginalResult>> retained(original.operations.size());
   std::size_t found=0,live=0,phases=0,routes=0;
-  for(unsigned i=0;i<original.operations.size();++i)if(const auto& witness=original.operations[i].initialized_guard) {
+  for(unsigned i=0;i<original.operations.size();++i)if(const auto& witness=original.operations[i].evidence.Read().initialized_guard) {
     ++found;
     GuardCheck(!current.original_actions[i]&&!FindFlowOriginalResult(current,{i}));
     GuardCheck(original.operations[witness->load.value].result==witness->value);
@@ -45,7 +45,7 @@ inline GuardCost CheckInitializedGuards(const source::FunctionTree& tree, const 
   }
   GuardCheck(found==count&&live>0);
   for(unsigned i=0;i<original.phases.size();++i) {
-    const auto& phase=original.phases[i];if(!phase.operation||!original.operations[phase.operation->value].initialized_guard)continue;
+    const auto& phase=original.phases[i];if(!phase.operation||!original.operations[phase.operation->value].evidence.Read().initialized_guard)continue;
     if (!retained[phase.operation->value]) {
       GuardCheck(!current.original_phases[i]);
       continue;
@@ -56,7 +56,7 @@ inline GuardCost CheckInitializedGuards(const source::FunctionTree& tree, const 
     GuardCheck(!FindOriginalPhase(current,{i},phase.phase,phase.operation));
   }
   for(unsigned i=0;i<current.original_exceptions.size();++i) {
-    const auto& exit=original.exceptional_exits[i];if(!original.operations[exit.op.value].initialized_guard)continue;
+    const auto& exit=original.exceptional_exits[i];if(!original.operations[exit.op.value].evidence.Read().initialized_guard)continue;
     if (!retained[exit.op.value]) {
       GuardCheck(!current.original_exceptions[i]);
       continue;
@@ -69,11 +69,11 @@ inline GuardCost CheckInitializedGuards(const source::FunctionTree& tree, const 
   if(!original.phases.empty())GuardCheck(phases==live*2&&routes==live);
   auto candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection));
   const auto withdrawn=[&] {
-    for(unsigned i=0;i<original.operations.size();++i)if(original.operations[i].initialized_guard)
+    for(unsigned i=0;i<original.operations.size();++i)if(original.operations[i].evidence.Read().initialized_guard)
       GuardCheck(!FindFlowOriginalGuard(candidate,{i}));
-    for(unsigned i=0;i<original.phases.size();++i)if(const auto op=original.phases[i].operation;op&&original.operations[op->value].initialized_guard)
+    for(unsigned i=0;i<original.phases.size();++i)if(const auto op=original.phases[i].operation;op&&original.operations[op->value].evidence.Read().initialized_guard)
       GuardCheck(!candidate.original_phases[i]);
-    for(unsigned i=0;i<current.original_exceptions.size();++i)if(original.operations[original.exceptional_exits[i].op.value].initialized_guard)
+    for(unsigned i=0;i<current.original_exceptions.size();++i)if(original.operations[original.exceptional_exits[i].op.value].evidence.Read().initialized_guard)
       GuardCheck(!candidate.original_exceptions[i]);
   };
   withdrawn();
@@ -83,13 +83,13 @@ inline GuardCost CheckInitializedGuards(const source::FunctionTree& tree, const 
     read_sources[value->expression.value]=tree.parameters.front().symbol;
   candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));withdrawn();
   for(auto& source:read_sources)source.reset();
-  auto missing=original;for(auto& operation:missing.operations)operation.initialized_guard.reset();projection.original=&missing;
+  auto missing=original;for(auto& operation:missing.operations)operation.evidence.Edit().initialized_guard.reset();projection.original=&missing;
   candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));withdrawn();
   auto wrong=original;
-  for(auto& operation:wrong.operations)if(operation.initialized_guard)operation.initialized_guard->value=ValueId{static_cast<unsigned>(original.values.size())};
+  for(auto& operation:wrong.operations)if(operation.evidence.Read().initialized_guard)operation.evidence.Edit().initialized_guard->value=ValueId{static_cast<unsigned>(original.values.size())};
   projection.original=&wrong;candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));withdrawn();
   projection.original=&original;candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
-  for(unsigned i=0;i<original.operations.size();++i)if(original.operations[i].initialized_guard) {
+  for(unsigned i=0;i<original.operations.size();++i)if(original.operations[i].evidence.Read().initialized_guard) {
     const auto value = FindFlowOriginalGuard(candidate,{i});
     GuardCheck(bool(value)==bool(retained[i]));
     if (value) GuardCheck(value->expression==retained[i]->expression);

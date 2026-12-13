@@ -244,7 +244,7 @@ void OptionalMarkerBoundary() {
   // GetValue either supplies the actual throw or is proved initialized here.
   original.operations.resize(3);
   original.operations[0].life = original.operations[2].life = analysis::ValueLife::kLive;
-  original.operations[0].initialized_guard = OriginalInitializedGuard{{2}, {0}};
+  original.operations[0].evidence.Edit().initialized_guard = OriginalInitializedGuard{{2}, {0}};
   original.operations[2].result = analysis::ValueId{0};
   original.operations[2].result_expression = ExprId{1};
   original.values.push_back({analysis::OpResult{{2}}, analysis::ValueKinds::Language(), {}});
@@ -277,7 +277,7 @@ void OptionalMarkerBoundary() {
   // checked Number identity has no source evaluation of its own.
   original.operations[2].first_use = {0};
   original.operations[2].use_count = 1;
-  original.operations[2].number_identity = OriginalNumberIdentity{{0}, {1}};
+  original.operations[2].evidence.Edit().number_identity = OriginalNumberIdentity{{0}, {1}};
   original.uses.emplace_back(analysis::OpId{2}, analysis::OperandRole::kInput,
       analysis::ReadPurpose::kOperand, analysis::IntegerLiteral{7});
   original.exceptional_exits.push_back({{2}});

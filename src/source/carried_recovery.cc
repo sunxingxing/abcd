@@ -175,8 +175,8 @@ class Index {
         raw.result && raw.normal == CarriedRecoveryEffects(Kind::kStateRead).normal &&
         raw.before_throw == LanguageEffect::kNone && raw.exceptional == ExceptionalCompletion::kImpossible);
     if (!access.name) {
-      Require(guard.initialized_guard && guard.initialized_guard->load == load &&
-              guard.initialized_guard->value == *raw.result);
+      Require(guard.evidence.Read().initialized_guard && guard.evidence.Read().initialized_guard->load == load &&
+              guard.evidence.Read().initialized_guard->value == *raw.result);
       return;
     }
     const auto* region = FindOriginalActionRegion(original_, id);

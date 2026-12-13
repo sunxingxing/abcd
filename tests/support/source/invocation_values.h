@@ -45,7 +45,7 @@ inline void CheckInvocationValues(const source::FunctionTree& tree,const source:
     const auto& operation=original.operations[i];if(!operation.result_expression)continue;
     const auto* read=std::get_if<SymbolExpr>(&tree.expressions[operation.result_expression->value].expression);
     if(!read||read->symbol!=binding)continue;
-    owned.push_back({i});InvocationCheck(operation.invocation_parameter==entry.parameter);
+    owned.push_back({i});InvocationCheck(operation.evidence.Read().invocation_parameter==entry.parameter);
     InvocationCheck(operation.completion==OriginalCompletionBoundary::kInvocationBinding);
     InvocationCheck(current.original_invocations[i]==entry.parameter);
     InvocationCheck(!current.original_actions[i]&&!current.original_effects[operation.result_expression->value]);
@@ -62,7 +62,7 @@ inline void CheckInvocationValues(const source::FunctionTree& tree,const source:
   auto candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection));
   InvocationCheck(candidate.invocation_values.size()==1); // Read elision cannot delete native signature creation.
   for(const auto id:owned)InvocationCheck(!candidate.original_actions[id.value]);
-  auto missing=original;for(const auto id:owned)missing.operations[id.value].invocation_parameter.reset();
+  auto missing=original;for(const auto id:owned)missing.operations[id.value].evidence.Edit().invocation_parameter.reset();
   for(auto& transport:transports)transport.reset();projection.original=&missing;
   candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection,std::move(candidate)));
   for(const auto id:owned)InvocationCheck(!candidate.original_invocations[id.value]&&!FindFlowOriginalResult(candidate,id));

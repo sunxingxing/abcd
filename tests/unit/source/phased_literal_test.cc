@@ -946,8 +946,8 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
       const auto model=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection));
       for(unsigned i=0;i<original.operations.size();++i) {
         const auto& operation=original.operations[i];
-        if(!operation.intrinsic_property)continue;
-        const auto& action=model.property_initializers[operation.intrinsic_property->value];
+        if(!operation.evidence.Read().intrinsic_property)continue;
+        const auto& action=model.property_initializers[operation.evidence.Read().intrinsic_property->value];
         test::Check(action&&model.original_actions[i]);
         test::Check(model.events[action->before.value].kind==FlowEventKind::kAggregateDefinition);
         test::Check(FindOriginalPhase(model,operation.block,ExceptionPhase::kBefore,OpId{i})==action->before);
@@ -963,8 +963,8 @@ std::uint64_t Run(abc::ProfileId profile, Shape shape = Shape::kReturn,
         const auto candidate=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,projection));
         for(unsigned i=0;i<original.operations.size();++i) {
           const auto& operation=original.operations[i];
-          if(!operation.intrinsic_property)continue;
-          const auto p=operation.intrinsic_property->value;
+          if(!operation.evidence.Read().intrinsic_property)continue;
+          const auto p=operation.evidence.Read().intrinsic_property->value;
           if(p<aggregate->properties.first||p-aggregate->properties.first>=aggregate->properties.count)continue;
           test::Check(!candidate.property_initializers[p]&&!candidate.original_actions[i]);
           test::Check(!FindOriginalPhase(candidate,operation.block,ExceptionPhase::kBefore,OpId{i}));

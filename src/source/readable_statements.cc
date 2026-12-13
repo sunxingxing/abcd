@@ -65,8 +65,8 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     }
   }
   if(original)for(const auto& operation:original->operations) {
-    if(!operation.initialized_guard)continue;
-    const auto& proof=*operation.initialized_guard;
+    if(!operation.evidence.Read().initialized_guard)continue;
+    const auto& proof=*operation.evidence.Read().initialized_guard;
     const auto result=FindOriginalResult(*original,proof.load);
     if(!result || result->value!=proof.value || result->expression.value>=guarded.size())continue;
     // An initialized-cell guard is a verified non-Hole fact, not an absent

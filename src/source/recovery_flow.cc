@@ -984,15 +984,15 @@ class FlowBuilder {
       }
       for (std::size_t i = 0; i < result.original->operations.size(); ++i) {
         const auto& raw = result.original->operations[i];
-        if (raw.derived_construction) {
-          const auto expression = *raw.derived_construction;
+        if (raw.evidence.Read().derived_construction) {
+          const auto expression = *raw.evidence.Read().derived_construction;
           if (!derived[expression.value]) continue;
           const auto& action = derived[expression.value]->construction;
           result.original_actions[i] = FlowOriginalAction{
               action.before, action.normal, action.exceptions};
         }
-        if (raw.derived_binding) {
-          const auto range = *raw.derived_binding;
+        if (raw.evidence.Read().derived_binding) {
+          const auto range = *raw.evidence.Read().derived_binding;
           RequireTree(
               range.first <= result.original->derived_bindings.size() &&
                   range.count <=
@@ -1029,7 +1029,7 @@ class FlowBuilder {
       auto& current=result.original_actions[i];
       if (!numeric_operations.empty()&&numeric_operations[i]) continue;
       if (i < result.original->carried_accesses.size() && result.original->carried_accesses[i]) continue;
-      if (operation.derived_construction || operation.derived_binding) continue;
+      if (operation.evidence.Read().derived_construction || operation.evidence.Read().derived_binding) continue;
       if(result.original->cells&&result.original->cells->references[i]&&
           !FindFlowOriginalCellReference(result,analysis::OpId{static_cast<std::uint32_t>(i)})) {
         // A known value can replace a read without executing that cell access.
@@ -1041,9 +1041,9 @@ class FlowBuilder {
         RequireTree(operation.statement->value<statement_actions_.size(),Error::kOwnership);
         if(const auto& action=statement_actions_[operation.statement->value];action&&action->kind==*operation.statement_kind)
           {RequireTree(!current,Error::kOwnership);current=action->action;}
-      } else if(operation.intrinsic_property) {
-        RequireTree(operation.intrinsic_property->value<result.property_initializers.size(),Error::kOwnership);
-        if(const auto& action=result.property_initializers[operation.intrinsic_property->value]) {
+      } else if(operation.evidence.Read().intrinsic_property) {
+        RequireTree(operation.evidence.Read().intrinsic_property->value<result.property_initializers.size(),Error::kOwnership);
+        if(const auto& action=result.property_initializers[operation.evidence.Read().intrinsic_property->value]) {
           RequireTree(!current,Error::kOwnership);
           current=FlowOriginalAction{action->before,action->normal,action->exceptions};
         }
@@ -1084,7 +1084,7 @@ class FlowBuilder {
       auto& relation=result.original_invocations[i];relation.reset();
       const auto& operation=result.original->operations[i];
       if(operation.life!=analysis::ValueLife::kLive||operation.completion!=OriginalCompletionBoundary::kInvocationBinding)continue;
-      const auto parameter=operation.invocation_parameter;
+      const auto parameter=operation.evidence.Read().invocation_parameter;
       if(parameter&&parameter->value<invocation_definitions.size()&&invocation_definitions[parameter->value])relation=parameter;
     }
     if(result.original)for(const auto& original:result.original->enumerations) {
@@ -1157,7 +1157,7 @@ class FlowBuilder {
       const auto& operation=result.original->operations[phase.operation->value];
       if(operation.life!=analysis::ValueLife::kLive)continue;
       const auto& action=result.original_actions[phase.operation->value];
-      if (operation.derived_binding && operation.derived_binding->count > 1) {
+      if (operation.evidence.Read().derived_binding && operation.evidence.Read().derived_binding->count > 1) {
         // All alternatives must still exist. A later consumer requiring one
         // physical point must conservatively refuse this sum of native ports.
         const auto first = std::lower_bound(
@@ -1170,12 +1170,12 @@ class FlowBuilder {
             [](auto operation, const auto& binding) {
               return operation < binding.guard;
             });
-        if (std::size_t(last - first) == operation.derived_binding->count &&
+        if (std::size_t(last - first) == operation.evidence.Read().derived_binding->count &&
             phase.phase != analysis::ExceptionPhase::kCatch)
           point = FlowDerivedBindingPhase{*phase.operation};
         continue;
       }
-      if(operation.initialized_guard) {
+      if(operation.evidence.Read().initialized_guard) {
         if(phase.phase!=analysis::ExceptionPhase::kCatch&&FindFlowOriginalGuard(result,*phase.operation))
           point=FlowGuardPhase{*phase.operation};
         continue;
@@ -1218,7 +1218,7 @@ class FlowBuilder {
           break;
         case analysis::ExceptionPhase::kCommit:
           if(action) {if(action->normal)point=*action->normal;}
-          else if(operation.result_expression&&!operation.intrinsic_expression&&!operation.intrinsic_property&&operation.completion!=OriginalCompletionBoundary::kInvocationBinding) {
+          else if(operation.result_expression&&!operation.intrinsic_expression&&!operation.evidence.Read().intrinsic_property&&operation.completion!=OriginalCompletionBoundary::kInvocationBinding) {
             RequireTree(operation.result_expression->value<result.normal_exits.size(),Error::kOwnership);
             if(const auto normal=result.normal_exits[operation.result_expression->value])point=*normal;
           }
@@ -1343,7 +1343,7 @@ class FlowBuilder {
       if(!original || (original->value.value < result.carried_opaque_values.size() &&
           result.carried_opaque_values[original->value.value])) continue;
       const auto& operation=result.original->operations[i];
-      if((operation.intrinsic_expression||operation.intrinsic_property)&&!result.original_actions[i])continue;
+      if((operation.intrinsic_expression||operation.evidence.Read().intrinsic_property)&&!result.original_actions[i])continue;
       if(operation.completion==OriginalCompletionBoundary::kInvocationBinding&&(result.original_invocations.empty()||!result.original_invocations[i]))continue;
       const auto expression=original->expression;
       if(const auto* region = FindOriginalActionRegion(*result.original,analysis::OpId{static_cast<std::uint32_t>(i)})) {
@@ -2799,7 +2799,7 @@ class FlowBuilder {
 std::optional<FlowOriginalAction> FindClassMemberExceptionAction(
     const RecoveryFlow& flow, analysis::OpId member) {
   if (!flow.original || member.value >= flow.original->operations.size()) return {};
-  const auto owner = flow.original->operations[member.value].class_member_owner;
+  const auto owner = flow.original->operations[member.value].evidence.Read().class_member_owner;
   if (!owner || owner->value >= flow.original_actions.size()) return {};
   const auto& action = flow.original_actions[owner->value];
   if (!action) return {};
@@ -2868,14 +2868,14 @@ std::optional<OriginalResult> FindFlowOriginalResult(const RecoveryFlow& flow,an
   if(occurrence.expression!=result->expression||result->expression.value>=flow.expressions.size())return {};
   const auto& raw=flow.original->operations[operation.value];
   if(raw.completion==OriginalCompletionBoundary::kInvocationBinding) {
-    if(operation.value>=flow.original_invocations.size()||!raw.invocation_parameter||flow.original_invocations[operation.value]!=raw.invocation_parameter)return {};
+    if(operation.value>=flow.original_invocations.size()||!raw.evidence.Read().invocation_parameter||flow.original_invocations[operation.value]!=raw.evidence.Read().invocation_parameter)return {};
     if(result->commit) {
       if(result->commit->value>=flow.original_phases.size()||result->commit->value>=flow.original->phases.size())return {};
       const auto& raw_phase=flow.original->phases[result->commit->value];
       if(raw_phase.phase!=analysis::ExceptionPhase::kCommit||raw_phase.operation!=result->commit_owner)return {};
       const auto& phase=flow.original_phases[result->commit->value];
       const auto* entry=phase?std::get_if<FlowInvocationPhase>(&*phase):nullptr;
-      if(!entry||entry->parameter!=*raw.invocation_parameter)return {};
+      if(!entry||entry->parameter!=*raw.evidence.Read().invocation_parameter)return {};
     }
   } else if(result->commit&&FindOriginalPhase(flow,*result->commit,analysis::ExceptionPhase::kCommit,result->commit_owner)!=occurrence.normal)return {};
   return result;
@@ -2919,8 +2919,8 @@ bool OriginalHandlerAvailable(const RecoveryFlow& flow,analysis::WorkBlockId han
 std::optional<FlowOriginalResult> FindFlowOriginalGuard(const RecoveryFlow& flow,analysis::OpId id) {
   if(!flow.original||id.value>=flow.original->operations.size())return {};
   const auto& operation=flow.original->operations[id.value];
-  if(operation.life!=analysis::ValueLife::kLive||!operation.initialized_guard)return {};
-  const auto& guard=*operation.initialized_guard;
+  if(operation.life!=analysis::ValueLife::kLive||!operation.evidence.Read().initialized_guard)return {};
+  const auto& guard=*operation.evidence.Read().initialized_guard;
   const auto result=FindOriginalResult(*flow.original,guard.load);
   if(!result||result->value!=guard.value||!FindFlowOriginalCellReference(flow,guard.load)||
       guard.load.value>=flow.original_actions.size())return {};
@@ -2931,9 +2931,9 @@ std::optional<FlowOriginalResult> FindFlowOriginalGuard(const RecoveryFlow& flow
 std::optional<FlowNumberIdentity> FindFlowOriginalNumberIdentity(const RecoveryFlow& flow,analysis::OpId id) {
   if(!flow.original || id.value>=flow.original->operations.size())return {};
   const auto& raw=*flow.original;const auto& operation=raw.operations[id.value];
-  if(operation.life!=analysis::ValueLife::kLive || !operation.number_identity || operation.use_count!=1 ||
-      operation.number_identity->input!=operation.first_use || operation.first_use.value>=raw.uses.size())return {};
-  const auto& identity=*operation.number_identity;const auto& use=raw.uses[identity.input.value];
+  if(operation.life!=analysis::ValueLife::kLive || !operation.evidence.Read().number_identity || operation.use_count!=1 ||
+      operation.evidence.Read().number_identity->input!=operation.first_use || operation.first_use.value>=raw.uses.size())return {};
+  const auto& identity=*operation.evidence.Read().number_identity;const auto& use=raw.uses[identity.input.value];
   const auto* owner=std::get_if<analysis::OpId>(&use.owner);
   if(use.life!=analysis::ValueLife::kLive || !owner || *owner!=id ||
       !OriginalOperandKinds(raw,use.operand).IsNumber() || operation.intrinsic_expression ||

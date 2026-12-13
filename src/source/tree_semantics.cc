@@ -39,7 +39,7 @@ void RetainCarriedBindings(const EvaluationPlan& evaluation, TreeFlow& flow,
         original.cells->bindings[access->cell.value].storage.environment)) continue;
     auto& operation = original.operations[i];
     if (access->kind == CarriedAccessKind::kGuard) {
-      RequireTree(operation.initialized_guard && access->load == operation.initialized_guard->load &&
+      RequireTree(operation.evidence.Read().initialized_guard && access->load == operation.evidence.Read().initialized_guard->load &&
           !operation.expression, TreeStructureError::kOwnership);
       continue;
     }

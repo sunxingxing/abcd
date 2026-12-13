@@ -56,11 +56,12 @@ void Case(unsigned count) {
   LegacyFlowProjection projection{aliases,literals,replacements,omitted,effects,normal};projection.original=&original;
   auto flow=Take<RecoveryFlow>(BuildRecoveryFlow(tree,projection));
   std::size_t found=0;
-  for(unsigned o=0;o<original.operations.size();++o)if(original.operations[o].number_identity) {
+  for(unsigned o=0;o<original.operations.size();++o)if(original.operations[o].evidence.Read().number_identity) {
     ++found;const auto proof=FindFlowOriginalNumberIdentity(flow,OpId{o});Check(proof.has_value());
-    auto bad=original;bad.operations[o].number_identity->input={UINT32_MAX};
+    auto bad=original;bad.operations[o].evidence.Edit().number_identity->input={UINT32_MAX};
+    Check(FindFlowOriginalNumberIdentity(flow,OpId{o}).has_value());
     auto changed=flow;changed.original=&bad;Check(!FindFlowOriginalNumberIdentity(changed,OpId{o}));
-    bad=original;bad.operations[o].number_identity->expression={UINT32_MAX};
+    bad=original;bad.operations[o].evidence.Edit().number_identity->expression={UINT32_MAX};
     Check(!FindFlowOriginalNumberIdentity(changed,OpId{o}));
     bad=original;bad.uses[bad.operations[o].first_use.value].operand=SpecialValue::kUndefined;
     Check(!FindFlowOriginalNumberIdentity(changed,OpId{o}));
