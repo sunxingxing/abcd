@@ -16,7 +16,8 @@ CreationSiteInstructions::CreationSiteInstructions(CreationSiteInstructions&& ot
     : file_(std::exchange(other.file_, nullptr)), header_(other.header_), index_(other.index_),
       functions_(std::move(other.functions_)), classes_(std::move(other.classes_)),
       role_uses_(std::move(other.role_uses_)),
-      instruction_counts_(std::move(other.instruction_counts_)) {}
+      instruction_counts_(std::move(other.instruction_counts_)),
+      property_enumeration_methods_(std::move(other.property_enumeration_methods_)) {}
 
 std::variant<FunctionSiteAction, CreationError> LiftFunctionSiteAction(
     const abc::DecodedInstruction& instruction) {
@@ -62,11 +63,13 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
     for (const auto& method : index.methods) {
       if (!method.code) continue;
       std::uint32_t instruction_count = 0;
+      bool enumerates = false;
       const auto frame_size = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
       const auto failure = abc::VisitMethodInstructions(
           file, header.profile, *method.code,
           [&](const abc::BodyInstruction& instruction) {
             ++instruction_count;
+            enumerates |= instruction.decoded.opcode == abc::Opcode::kGETPROPITERATOR;
             const bool roles_supported = VisitMethodRoleUses(method.offset, instruction.decoded,
                 [&](MethodRoleUse use) {
                   if (!append(result.role_uses_, use)) return false;
@@ -93,8 +96,10 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
             return true;
           });
       if (failure) return {};
+      const auto position = static_cast<std::uint32_t>(&method - index.methods.data());
       if (!result.instruction_counts_.empty())
-        result.instruction_counts_[&method - index.methods.data()] = instruction_count;
+        result.instruction_counts_[position] = instruction_count;
+      if (enumerates && !append(result.property_enumeration_methods_, abc::MethodPosition{position})) return {};
     }
     if (file.CheckReadConsistency()) return {};
     return result;

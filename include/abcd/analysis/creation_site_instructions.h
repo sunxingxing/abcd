@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "abcd/abc/method_body.h"
+#include "abcd/abc/method_lookup.h"
 #include "abcd/abc/pool_reference.h"
 #include "abcd/analysis/class_creation.h"
 #include "abcd/analysis/object_creation.h"
@@ -57,6 +58,7 @@ class CreationSiteInstructions {
   // Indexed by the exact immutable MetadataIndex method order. A zero count
   // is absent and never authorizes or replaces instruction decoding.
   [[nodiscard]] std::span<const std::uint32_t> InstructionCounts() const { return instruction_counts_; }
+  [[nodiscard]] std::span<const abc::MethodPosition> PropertyEnumerationMethods() const { return property_enumeration_methods_; }
 
  private:
   CreationSiteInstructions(const corpus::AbcFile& file, const abc::Header& header,
@@ -69,6 +71,7 @@ class CreationSiteInstructions {
   std::vector<ClassSiteInstruction> classes_;
   std::vector<MethodRoleUse> role_uses_;
   std::vector<std::uint32_t> instruction_counts_;
+  std::vector<abc::MethodPosition> property_enumeration_methods_;
 };
 
 }  // namespace abcd::analysis

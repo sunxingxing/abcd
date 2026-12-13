@@ -76,6 +76,9 @@ class FunctionCreationSites {
   [[nodiscard]] std::uint32_t InstructionCount(abc::MethodPosition method) const {
     return method.value < instruction_counts_.size() ? instruction_counts_[method.value] : 0;
   }
+  // This candidate selects the phased reader. Only the checked property
+  // enumeration protocol and its control/exception proofs authorize output.
+  [[nodiscard]] bool HasPropertyEnumeration(abc::MethodPosition) const;
   [[nodiscard]] std::size_t Size() const { return sites_.size(); }
   [[nodiscard]] const FunctionCreationSite* At(FunctionSiteId site) const {
     return site.value < sites_.size() ? &sites_[site.value] : nullptr;
@@ -84,7 +87,8 @@ class FunctionCreationSites {
     return sizeof(*this) + sites_.capacity() * sizeof(FunctionCreationSite) +
            creator_order_.capacity() * sizeof(FunctionSiteId) +
            open_literal_creators_.capacity() * sizeof(abc::EntityOffset) +
-           instruction_counts_.capacity() * sizeof(std::uint32_t);
+           instruction_counts_.capacity() * sizeof(std::uint32_t) +
+           property_enumeration_methods_.capacity() * sizeof(abc::MethodPosition);
   }
  private:
   FunctionCreationSites() = default;
@@ -92,6 +96,7 @@ class FunctionCreationSites {
   std::vector<FunctionSiteId> creator_order_;  // Sorted by (creator, pc, property).
   std::vector<abc::EntityOffset> open_literal_creators_;
   std::vector<std::uint32_t> instruction_counts_;
+  std::vector<abc::MethodPosition> property_enumeration_methods_;
 };
 }  // namespace abcd::analysis
 #endif
