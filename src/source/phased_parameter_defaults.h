@@ -6,6 +6,7 @@
 
 #include <optional>
 
+#include "default_body.h"
 #include "phased_body.h"
 #include "tree_checks.h"
 
@@ -26,10 +27,10 @@ enum class PhasedParameterError : std::uint8_t {
 // allocation, not a shared constant. Each one is a distinct atom.
 struct PhasedEmptyObject { bool operator==(const PhasedEmptyObject&) const = default; };
 struct PhasedEmptyArray { bool operator==(const PhasedEmptyArray&) const = default; };
-using PhasedDefaultLiteral =
+using PhasedDefaultValue =
     std::variant<analysis::SpecialValue, analysis::IntegerLiteral,
                  analysis::Float64Bits, abc::PoolIndex, PhasedEmptyObject,
-                 PhasedEmptyArray>;
+                 PhasedEmptyArray, SignatureCapture>;
 struct PhasedParameterCommit {
   analysis::OpId store;
   analysis::OpId initial_store;
@@ -45,7 +46,7 @@ struct PhasedParameterDefault {
   std::vector<analysis::ValueId> initialized;
   std::vector<analysis::OpId> initializer_ops;
   std::vector<PhasedParameterCommit> captures;
-  PhasedDefaultLiteral literal;
+  PhasedDefaultValue fallback;
 };
 struct PhasedParameterCertificate {
   std::uint32_t formals = 0, length = 0;
@@ -74,6 +75,7 @@ struct PhasedParameterSource {
   const CellPlan* cells;
   const ExceptionControl* control = nullptr;
   const VerifiedProtocolRegionOwnership* protocols = nullptr;
+  std::optional<abc::CodeOffset> invocation_end;
 };
 
 class PhasedParameterPrelude {
@@ -153,8 +155,11 @@ class PhasedParameterDefaults {
 };
 void BuildPhasedDefaultSignature(std::shared_ptr<const PhasedParameterDefaults>,
                                  const analysis::ValueProgram&, FunctionTree&,
-                                 const ExpressionConstants&);
+                                 const ExpressionConstants&, const CellPlan*,
+                                 std::span<const std::optional<SymbolId>>);
 void VerifyPhasedDefaultSignature(const FunctionTree&);
+void VerifyPhasedDefaultBindings(const FunctionTree&, const CellPlan*,
+                                 std::span<const std::optional<SymbolId>>);
 void VerifyPhasedDefaultInput(const analysis::ValueProgram&,
                               const FunctionTree&);
 struct RecoveryFlow;

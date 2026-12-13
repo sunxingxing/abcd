@@ -21,6 +21,7 @@
 #include "exception_tree.h"
 #include "original_flow.h"
 #include "parameter_expression_tree.h"
+#include "phased_parameter_defaults.h"
 #include "recovery_scratch.h"
 #include "tree_correspondence.h"
 
@@ -104,6 +105,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       if (error == TreeFlowError::kWorkLimit) return Error::kWorkLimit;
       return Error::kFlow;
     }
+    VerifyPhasedDefaultBindings(tree, evaluation.cells ? &evaluation.cells->cells : nullptr, flow->cells);
     auto original=RetainOriginalFlow(graph,tree,*flow);
     if (tree.parameter_expressions) {
       VerifyParameterExpressionTree(tree);
