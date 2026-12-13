@@ -998,7 +998,10 @@ int main(int argc, char** argv) {
       auto& p = std::get<EnvironmentRenewal>(proof);
       std::cout << "method=" << m.offset.value << " events=" << p.events.size()
                 << " transfers=" << p.transfers.size()
-                << " resets=" << p.resets.size() << " work=" << p.work << '\n';
+                << " resets=" << p.resets.size()
+                << " flow_phases=" << flow.nodes.size()
+                << " frame_phases=" << p.current.size()
+                << " token_inputs=" << p.inputs.size() << '\n';
       Check(std::holds_alternative<std::uint64_t>(
           VerifyEnvironmentRenewal(flow, ssa, p)));
       Check(std::holds_alternative<EnvironmentFlow>(
