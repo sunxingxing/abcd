@@ -3346,6 +3346,20 @@ class TreePrinter {
       Name(carried->storage); Append(" = ");
       BeginExpression(carried->wrapper);
       Append("["); DiscardedPatternElement(index); Append("]");
+    } else if (target.store_count) {
+      static_assert(kSourceResourceFailures == ResourceFailureScope::kExcluded);
+      Append("({set value("); DiscardedPatternElement(index); Append(") { ");
+      const auto& origin = Variables().array_patterns.members[target.statement.value];
+      if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);
+      Name(*target.symbol); Append(" = "); DiscardedPatternElement(index);
+      Push(std::string_view("; }}).value"));
+      const auto stores = std::span(Variables().array_patterns.stores)
+          .subspan(target.first_store, target.store_count);
+      for (auto store = stores.rbegin(); store != stores.rend(); ++store) {
+        Push(ExpressionOperand{store->assignment, {ExpressionGrammar::kExpression}, {},
+                               ExpressionObservation::kDiscarded, false, true});
+        Push(std::string_view("; "));
+      }
     } else if (target.symbol) {
       const auto& origin = Variables().array_patterns.members[target.statement.value];
       if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);

@@ -829,6 +829,61 @@ void CopiedStepBindingSurface() {
   Check(project().patterns.empty());
 }
 
+void StepSnapshotPublicationSurface() {
+  using namespace source;
+  using analysis::PatternAction;
+  const SymbolId input{0}, record{1}, element{2}, snapshot{3}, observed{4};
+  const StmtId acquire{1}, first{2}, save{3}, copy{4}, second{5}, close{6};
+  FunctionTree tree;
+  tree.symbols.resize(5);
+  tree.symbols[snapshot.value].temporary = TemporaryReason::kExceptionSnapshot;
+  const auto expression = [&](TreeExpression node) {
+    const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};
+    tree.expressions.push_back({std::move(node), {}});
+    return id;
+  };
+  const auto read = [&](SymbolId symbol) { return expression(SymbolExpr{symbol}); };
+  const auto store = [&](SymbolId target, ExprId value) {
+    return expression(AssignmentExpr{SymbolTarget{target}, value});
+  };
+  const auto pattern = [&](PatternAction action, SymbolId operand) {
+    return expression(ArrayPatternExpr{action, read(operand)});
+  };
+  const auto acquisition = store(record, pattern(PatternAction::kAcquire, input));
+  const auto stepped = store(element, pattern(PatternAction::kStep, record));
+  const auto saved_value = read(element);
+  const auto saved = store(snapshot, saved_value);
+  const auto copied = store(observed, saved_value);
+  const auto next = pattern(PatternAction::kStep, record);
+  const auto closing = pattern(PatternAction::kClose, record);
+  tree.children = {acquire, first, save, copy, second, close};
+  tree.statements = {{BlockStmt{{}, 0, 6, {}}, {}}, {ExpressionStmt{acquisition}, {}},
+      {ExpressionStmt{stepped}, {}}, {ExpressionStmt{saved}, {}}, {ExpressionStmt{copied}, {}},
+      {ExpressionStmt{next}, {}}, {ExpressionStmt{closing}, {}}};
+  BindingInitializers bindings;
+  bindings.normal_stores.resize(tree.expressions.size());
+  bindings.normal_stores[saved.value] = bindings.normal_stores[copied.value] = 1;
+  bindings.evaluations.resize(tree.expressions.size(), ExpressionEvaluation::kRequired);
+  bindings.evaluations[saved_value.value] = ExpressionEvaluation::kInert;
+  const auto project = [&] { return PlanArrayPatternSurfaces(tree, bindings, {}, {}); };
+  const auto recovered = project();
+  Check(recovered.patterns.size() == 1 && recovered.targets.size() == 2);
+  Check(recovered.targets[0].statement == first && recovered.targets[0].store_count == 2);
+  Check(recovered.targets[1].statement == second && recovered.targets[1].store_count == 0);
+  Check(recovered.stores.size() == 2 && recovered.stores[0].statement == save &&
+        recovered.stores[1].statement == copy);
+  Check(std::get<ExprId>(recovered.members[save.value]) == saved &&
+        std::get<ExprId>(recovered.members[copy.value]) == copied);
+
+  // Both writes precede the second Step. A missing normal-store proof or
+  // a frame update at either site keeps the original effect boundary.
+  bindings.normal_stores[copied.value] = 0;
+  Check(project().patterns.empty());
+  bindings.normal_stores[copied.value] = 1;
+  bindings.frame_markers = {save};
+  Check(project().patterns.empty());
+}
+
 void WriteFailureIterator(const char* path) {
   auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
@@ -982,4 +1037,5 @@ int main(int argc, char** argv) {
   ParameterBinding(argv[4]);
   MixedBindingSurface();
   CopiedStepBindingSurface();
+  StepSnapshotPublicationSurface();
 }

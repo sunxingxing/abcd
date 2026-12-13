@@ -103,6 +103,88 @@ async function observeCaptured(run, length, fault, early) {
   }
 }
 
+async function checkOuterCatch(directory) {
+  const source = `export async function run(input, prepare, failed) {
+    let first = input, second = 2;
+    try { [first, second] = await prepare(input); }
+    catch (error) { failed(error, first, second); }
+    return [first, second];
+  }`;
+  const input = join(directory, 'outer-catch.js');
+  writeFileSync(input, source);
+  const original = await load(source);
+  const incoming = {};
+  const elements = [{value: 'first'}, {value: 'second'}];
+  const earlyFailure = {};
+  const closeFailure = {};
+  async function observe(run, length, fault) {
+    const events = [];
+    const hit = (at, value) => {
+      events.push(at);
+      if (at === fault) throw at === 'get return' || at === 'return' ? closeFailure : earlyFailure;
+      return value;
+    };
+    const iterable = {[Symbol.iterator]() {
+      hit('acquire');
+      let step = 0;
+      const iterator = {
+        get next() {
+          hit('get next');
+          return function () {
+            assert.equal(this, iterator);
+            const index = step++;
+            hit(`next ${index}`);
+            return {
+              get done() { return hit(`done ${index}`, index >= length); },
+              get value() { return hit(`value ${index}`, elements[index]); },
+            };
+          };
+        },
+        get return() {
+          hit('get return');
+          if (fault === 'return absent') return undefined;
+          return function () {
+            assert.equal(this, iterator);
+            return hit('return', fault === 'return primitive' ? 0 : {});
+          };
+        },
+      };
+      return iterator;
+    }};
+    const classify = v => v === incoming ? 'incoming' : v === elements[0] ? 'first' :
+      v === elements[1] ? 'second' : v;
+    const result = await run(incoming, value => {
+      assert.equal(value, incoming);
+      return hit('prepare', iterable);
+    }, (error, first, second) => {
+      const kind = error === earlyFailure ? 'before close' :
+        error === closeFailure ? 'during close' : error.name;
+      events.push([kind, classify(first), classify(second)]);
+    });
+    return {events, result: result.map(classify)};
+  }
+  let count = 0;
+  for (const api of [18, 24]) for (const level of [0, 2]) {
+    const output = join(directory, `outer-catch-api${api}-O${level}`);
+    const abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+      `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+    const record = records.find(item => item.source_status !== 2);
+    assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+    const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+    for (const length of [0, 1, 3]) for (const fault of [undefined, 'prepare', 'acquire',
+      'get next', 'next 0', 'done 0', 'value 0', 'next 1', 'done 1', 'value 1',
+      'get return', 'return', 'return absent', 'return primitive']) {
+      assert.deepEqual(await observe(recovered, length, fault), await observe(original, length, fault),
+        `API ${api}, O${level}, length ${length}, ${fault}`);
+      ++count;
+    }
+  }
+  return count;
+}
+
 function observe(run, count, failure, close, early) {
   const events = [];
   const thrown = {};
@@ -166,6 +248,7 @@ function observe(run, count, failure, close, early) {
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-guarded-targets-'));
 let comparisons = 0;
 try {
+  comparisons += await checkOuterCatch(directory);
   for (const [name, source] of Object.entries(capturedBindings)) {
     const original = await load(source);
     const input = join(directory, name + '.js');
