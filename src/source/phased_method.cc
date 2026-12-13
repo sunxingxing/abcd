@@ -1248,11 +1248,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                         }
                       }
-                      if (!candidate && partial && renewal_arrivals.empty()) {
-                        // A handler's own operands can have different
-                        // unresolved frame tails after another handler
-                        // rethrows. Discover a declaration-only partition
-                        // from the original phase arcs in this case.
+                      if (!candidate && (partial || partial_closure) && renewal_arrivals.empty()) {
+                        // A rethrow can join handlers whose inputs have
+                        // different physical frame tails. Members and
+                        // closures both need a checked declaration view;
+                        // the original exception arrivals still supply reads.
                         auto proposed = ProposeEnvironmentFrameArrivals(flow);
                         if (auto* partition = std::get_if<RepresentativeFrameArrivals>(&proposed)) {
                           renewal_arrivals = std::move(partition->alternatives);
