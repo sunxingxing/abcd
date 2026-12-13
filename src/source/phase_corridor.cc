@@ -157,6 +157,17 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     throw EvaluationError::kResourceLimit;
   positions_.resize(graph.blocks.size());
   uses_.resize(graph.values.size());
+  for (const auto& selection : plan.phase_selections) {
+    if (!selection.stages_literal_operand) continue;
+    if (!selection.prefix_dispatch || selection.execution.value >= graph.ops.size() ||
+        selection.prefix_dispatch->value >= graph.ops.size() || selection.Consumer().value >= graph.ops.size())
+      throw EvaluationError::kOwnership;
+    if (literal_stages_.empty()) literal_stages_.resize(graph.ops.size());
+    auto& staged = literal_stages_[selection.execution.value];
+    const LiteralOperandStage stage{*selection.prefix_dispatch, selection.Consumer()};
+    if (staged && *staged != stage) throw EvaluationError::kOwnership;
+    staged = stage;
+  }
   if (literals == PhaseLiteralIntervals::kInclude && plan.literals) {
     literal_ends_.resize(graph.ops.size());
     // LiteralPlan already checked each complete laminar initializer interval.
@@ -495,6 +506,18 @@ bool PhaseCorridors::KeepsOriginalSave(OpId operation, const ExceptionCopyEmissi
   if (*group >= emission.groups.size()) return false;
   const auto& stage = emission.groups[*group];
   return stage.root == operation && stage.entry == operation && stage.position == StagePosition::kPrefix;
+}
+const LiteralOperandStage* PhaseCorridors::LiteralStage(OpId field) const {
+  if (field.value >= literal_stages_.size() || !literal_stages_[field.value]) return nullptr;
+  return &*literal_stages_[field.value];
+}
+bool PhaseCorridors::CoversOperandStage(OpId operation, OpId tail, const ExceptionCopyEmission& emission) const {
+  const auto bundle = ThrowBundle(EvaluationThrowSite(plan_, operation));
+  if (!bundle || bundle > emission.bundles.size()) return false;
+  const auto group = emission.bundles[bundle - 1];
+  if (!group || *group >= emission.groups.size()) return false;
+  const auto& stage = emission.groups[*group];
+  return stage.root == tail && stage.entry == tail && stage.position == StagePosition::kAfterOperands;
 }
 bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
   const auto& op = graph_.ops[operation.value].operation;
