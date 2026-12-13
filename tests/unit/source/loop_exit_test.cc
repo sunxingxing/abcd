@@ -193,30 +193,46 @@ void ExhaustionContinuesEnclosingLoop() {
 void RetainIteratorAcquisitionWithItsWrapper() {
   using Kind = analysis::FlowEdgeKind;
   constexpr ControlNodeId outer{0}, inner{1}, body{2}, acquisition{3},
-      following{4}, item{5}, finish{6};
+      following{4}, item{5}, resume{6}, finish{7};
   constexpr LoopId following_loop{0}, inner_loop{1}, outer_loop{2};
   const ScopedControlEntry root{outer, {}};
   std::vector<ControlVertex> nodes{
       {{0}, 2}, {{2}, 2}, {{4}, 2}, {{6}, 1}, {{7}, 2}, {{9}, 1},
-      {{10}, 0, ControlTermination::kAbrupt}};
+      {{10}, 1}, {{11}, 0, ControlTermination::kAbrupt}};
   nodes[acquisition.value].acquires_iterator = true;
   const std::vector<ControlLink> arcs{
       {outer, inner, Kind::kTaken, 0}, {outer, finish, Kind::kFallthrough, 1},
       {inner, body, Kind::kTaken, 0}, {inner, outer, Kind::kFallthrough, 1},
       {body, inner, Kind::kTaken, 0}, {body, acquisition, Kind::kFallthrough, 1},
       {acquisition, following, Kind::kTaken, 0},
-      {following, item, Kind::kTaken, 0}, {following, outer, Kind::kFallthrough, 1},
-      {item, following, Kind::kTaken, 0}};
+      {following, item, Kind::kTaken, 0}, {following, resume, Kind::kFallthrough, 1},
+      {item, following, Kind::kTaken, 0}, {resume, outer, Kind::kTaken, 0}};
   const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
   const LoopExitConstraint exhaustion{inner, inner, Kind::kFallthrough};
   const auto proof = std::span{&exhaustion, 1};
-  for (const auto parent : {outer_loop, inner_loop}) {
+  enum class Enclosure {
+    kSibling, kNaturalChild, kAcquisitionOnly, kConflictingEntries, kMissingDominance, kVerifiedBody
+  };
+  for (const auto enclosure : {Enclosure::kSibling, Enclosure::kNaturalChild,
+          Enclosure::kAcquisitionOnly, Enclosure::kConflictingEntries, Enclosure::kMissingDominance,
+          Enclosure::kVerifiedBody}) {
+    const bool body_proved = enclosure == Enclosure::kVerifiedBody;
+    const bool dominates = enclosure != Enclosure::kMissingDominance;
+    const auto natural = enclosure == Enclosure::kNaturalChild ? inner_loop : outer_loop;
+    const auto parent = body_proved ? inner_loop : natural;
     ControlLoopLayout layout;
-    layout.loops = {{following, parent}, {inner, outer_loop}, {outer, {}}};
-    layout.owners = {outer_loop, inner_loop, inner_loop, outer_loop, following_loop, following_loop, {}};
+    layout.loops = {{following, natural, 5, 8}, {inner, outer_loop, 2, dominates ? 8u : 4u}, {outer, {}, 1, 9}};
+    layout.owners = {outer_loop, inner_loop, inner_loop, outer_loop, following_loop, following_loop, outer_loop, {}};
     layout.iterator_entries = {{acquisition, following}};
+    if (body_proved || !dominates || enclosure == Enclosure::kConflictingEntries)
+      layout.iterator_body_scopes = {{acquisition, inner}, {following, inner}, {resume, inner}};
+    if (enclosure == Enclosure::kConflictingEntries) layout.iterator_entries.push_back({acquisition, inner});
+    if (enclosure == Enclosure::kAcquisitionOnly) layout.iterator_body_scopes = {{acquisition, inner}};
     ExtendLoopExitCorridors(graph, {&outer, 1}, layout, proof);
+    test::Check(layout.loops[following_loop.value].parent == parent);
+    if (enclosure == Enclosure::kConflictingEntries) continue;
     test::Check(layout.owners[acquisition.value] == parent);
+    if (body_proved) test::Check(layout.owners[resume.value] == inner_loop);
     if (parent == outer_loop) {
       const auto plan = BuildLoopControl(graph, {&root, 1}, layout, ControlFallback::kForward, {}, proof);
       VerifyLoopForwardControl(graph, {&root, 1}, layout, plan, {}, proof);
