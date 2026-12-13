@@ -347,7 +347,7 @@ void OptionalMarkerBoundary() {
   flow.value_revision = tree.value_revision;
   flow.entry = {0};
   flow.linked_edges = true;
-  flow.events.resize(7);
+  flow.events.resize(8);
   flow.bindings.resize(2);
   for (std::uint32_t i = 0; i < 2; ++i) {
     original.cells->bindings.push_back({{analysis::CapturedDepth{i}, {0}}, {i}, {}});
@@ -488,6 +488,19 @@ void OptionalMarkerBoundary() {
   sites.exits.pop_back();
   original.exceptional_exits.pop_back();
   flow.original_exceptions.pop_back();
+
+  // An unrelated handler can exit or rejoin at the reset without using
+  // the selector. Its live edge into a selected read must still be rejected.
+  constexpr unsigned other_handler = 7;
+  flow.events[other_handler].owner = StmtId{2};
+  edge(1, other_handler, FlowCompletion::kThrow);
+  edge(other_handler, 6);
+  Check(place().has_value());
+  edge(other_handler, 5);
+  Check(!place());
+  flow.edges.back().active = false;
+  edge(other_handler, 3);
+  Check(place().has_value());
 
   // Missing the short-circuit exit leaves a stale selector for the next throw.
   flow.statement_semantics[0]->normal_exit = FlowPoint{6};
