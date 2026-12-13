@@ -534,7 +534,7 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
   bool staged_reference = false;
   std::pmr::vector<const PhaseSelectionOperand*> invocation_stages{};
   for (const auto& selection : evaluation_.phase_selections) {
-    if (!selection.StagedCall()) continue;
+    if (!selection.HasOperandStage()) continue;
     if (invocation_stages.empty()) ScratchArray(invocation_stages, graph_.ops.size());
     const auto operation = selection.Consumer();
     Require(!invocation_stages[operation.value], TreeFlowError::kPlacement);
@@ -558,7 +558,7 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
       const auto& op = graph_.ops[operation.value];
       Require(entry == operation && tail->input, TreeFlowError::kPlacement);
       std::optional<ExprId> operand;
-      if (tail->StagedCall()->call == operation) {
+      if (const auto* reference = tail->StagedCall(); reference && reference->call == operation) {
         const auto* call = std::get_if<CallExpr>(&operation_syntax);
         Require(call && call->reference == CallReference::kMember && !call->array_arguments &&
             call->arguments.count == std::get<analysis::ValueInvoke>(op.operation).arguments, TreeFlowError::kPlacement);

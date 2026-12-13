@@ -1736,7 +1736,7 @@ class TreeBuilder {
     std::vector<const PhaseSelectionOperand*> selection_stages;
     std::size_t trailing_nodes = 0;
     for (const auto& selected : evaluation_.phase_selections) {
-      if (!selected.StagedCall()) continue;
+      if (!selected.HasOperandStage()) continue;
       if (selection_stages.empty()) {
         Grow(selection_stages, graph_.ops.size()); selection_stages.resize(graph_.ops.size());
       }
@@ -1782,7 +1782,7 @@ class TreeBuilder {
         const auto condition = forest_.operations[tail->branch.value];
         Require(tail->input && condition, Error::kOwnership);
         ExprId* operand = nullptr;
-        if (tail->StagedCall()->call == operation) {
+        if (const auto* reference = tail->StagedCall(); reference && reference->call == operation) {
           const auto* call = std::get_if<CallExpr>(&syntax);
           Require(call && call->reference == CallReference::kMember && !call->array_arguments &&
               call->arguments.count == std::get<analysis::ValueInvoke>(op.operation).arguments, Error::kOwnership);

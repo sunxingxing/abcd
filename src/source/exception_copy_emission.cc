@@ -243,6 +243,16 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   }
   for (const auto& selection : plan.phase_selections) {
     const auto* reference = selection.StagedCall();
+    if (selection.stages_literal_operand) {
+      const auto tail = selection.Consumer();
+      Require(!reference && selection.prefix_dispatch && tail != selection.execution);
+      // The field and the eager tail share the new snapshot. The selection's
+      // earlier prefix has a separate original Before owner above.
+      parents[selection.execution.value] = tail;
+      parents[tail.value] = tail;
+      if (tails.empty()) Reserve(tails, plan.phase_selections.size());
+      tails.push_back(tail);
+    }
     if (!reference) continue;
     const auto tail = selection.Consumer();
     // Before the argument's normal copies, effects share the member's

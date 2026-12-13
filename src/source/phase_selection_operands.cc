@@ -1601,6 +1601,7 @@ class OperandSelections {
         dispatch = reference->reference.call;
     }
     std::size_t prefix_count = 0;
+    bool stages_literal_operand = false;
     if (!reference) {
       inline_calls.used.clear();
       operands_.clear();
@@ -1620,6 +1621,12 @@ class OperandSelections {
           if (corridors_.SameDispatch(root, execution) && !corridors_.SameCatch(root, execution)) {
             prefix_dispatch = root;
             dispatch = root;
+            const auto& eager = graph_.ops[consumer.value];
+            const auto shape = DescribeEvaluation(eager.operation);
+            stages_literal_operand = region.copy_arms && consumer != execution && eager.result && shape && shape->expression &&
+                shape->inputs == InputEvaluation::kEager && shape->source == SourceEvaluation::kDirect &&
+                corridors_.HasCatchCopies(consumer) && corridors_.SameCatch(consumer, execution) &&
+                Inert(region.join, eager.block, true);
           }
           break;
         }
@@ -1650,6 +1657,7 @@ class OperandSelections {
     selected.prefix_dispatch = prefix_dispatch;
     selected.copy_arms = region.copy_arms;
     selected.separate_stages = reference && reference->separate_stages;
+    selected.stages_literal_operand = stages_literal_operand;
     if (region.copy_arms && !TrailingDefinitions(region.join, consumer, selected)) return {};
     selected.prefix.resize(prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
@@ -1689,7 +1697,9 @@ class OperandSelections {
         const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive ||
             BeforeLogicalFusion(graph_, plan_, id.value).kind != EvaluationKind::kRoot) continue;
-        if (!selected.separate_stages || !corridors_.HasCatchCopies(call) || !op.result || !Pure(op))
+        // The Reference's ancestor link is published after this walk.
+        if ((!selected.separate_stages && !selected.stages_literal_operand) ||
+            !corridors_.HasCatchCopies(call) || !op.result || !Pure(op))
           return false;
         const auto shape = DescribeEvaluation(op.operation);
         if (!shape || shape->source != SourceEvaluation::kPure) return false;
@@ -4599,6 +4609,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
       if (a.owner != b.owner || a.value != b.value || a.input != b.input || a.saved != b.saved ||
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
           a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages ||
+          a.stages_literal_operand != b.stages_literal_operand ||
           a.staged_ancestors != b.staged_ancestors || a.trailing != b.trailing ||
           // Replay can expose an earlier unowned prefix after composition.
           // Its order and ownership were checked without discovering new arms.
@@ -4848,10 +4859,12 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, c
     if (old == row) return true;
     if (std::tie(old.owner, old.branch, old.value, old.input, old.transport, old.execution,
                  old.prefix_dispatch, old.saved, old.transport_origin,
-                 old.composed_join, old.copy_arms, old.separate_stages, old.staged_ancestors, old.trailing) !=
+                 old.composed_join, old.copy_arms, old.separate_stages, old.stages_literal_operand,
+                 old.staged_ancestors, old.trailing) !=
         std::tie(row.owner, row.branch, row.value, row.input, row.transport, row.execution,
                  row.prefix_dispatch, row.saved, row.transport_origin,
-                 row.composed_join, row.copy_arms, row.separate_stages, row.staged_ancestors, row.trailing)) return false;
+                 row.composed_join, row.copy_arms, row.separate_stages, row.stages_literal_operand,
+                 row.staged_ancestors, row.trailing)) return false;
     // A saved call can complete an earlier argument of an enclosing
     // Reference. Keep the existing selection and append its newly proved
     // ancestors and their operands in the same order as discovery.
