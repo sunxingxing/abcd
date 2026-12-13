@@ -1543,7 +1543,8 @@ class TreePrinter {
   void Expression(PatternFailureExpr) { Append("({} = null)"); }
   void Expression(NamedTdzExpr node) {
     const auto& name = Tree().texts[node.name.value];
-    if (scope_ && scope_->family_destination == FamilySourceDestination::kArkTsModule) {
+    if ((scope_ && scope_->family_destination == FamilySourceDestination::kArkTsModule) ||
+        Names().ark_construct_spread) {
       // A legal lexical closure reads the named binding before its declaration
       // initializes it. This invokes only a private callback and triggers the
       // VM's own named TDZ, including when the public ReferenceError is replaced.

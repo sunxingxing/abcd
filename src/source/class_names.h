@@ -46,6 +46,9 @@ struct ClassNames {
   // The unqualified type alias preserves TYPE_REF when ESObject is shadowed.
   std::optional<std::size_t> sendable_reference_alias;
   bool sendable_reference_types = false;
+  // A verified constructor spread in any emitted body fixes the compiler
+  // dialect for generated names and their TDZ checks throughout the family.
+  bool ark_construct_spread = false;
   // Reserved family-wide stem. Its decimal group followed by an underscore
   // cannot begin an existing name in any enclosing or descendant scope.
   std::optional<std::size_t> discarded_pattern_group;
