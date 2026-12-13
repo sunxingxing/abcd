@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "value_operation.h"
 #include "abcd/analysis/value_simplify.h"
 
 #include <limits>
@@ -105,7 +106,7 @@ void Canonicalize(ValueProgram& graph, BatchScratch& scratch, ValueSimplifyStats
     aliases[i] = ValueId{static_cast<std::uint32_t>(i)};
   }
   for (const auto& op : graph.ops) {
-    if (op.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(op.operation) ||
+    if (op.life != ValueLife::kLive || !IsValueOperation<ValueCopy>(op.operation) ||
         !CanErasePureOp(op) || !op.result || op.use_count != 1) continue;
     const auto& use = graph.uses[op.first_use.value];
     const auto* source = std::get_if<ValueId>(&use.operand);
@@ -166,7 +167,7 @@ void PropagateLiterals(ValueProgram& graph, ValueSimplifyStats& stats) {
     if (!result) continue;
     const auto& root = graph.ops[result->op.value];
     if (root.life != ValueLife::kLive || !CanErasePureOp(root) ||
-        !std::holds_alternative<ValueCopy>(root.operation) || root.use_count != 1) continue;
+        !IsValueOperation<ValueCopy>(root.operation) || root.use_count != 1) continue;
     const auto& input = graph.uses[root.first_use.value];
     if (input.role != OperandRole::kInput || input.purpose != ReadPurpose::kOperand ||
         std::holds_alternative<ValueId>(input.operand)) continue;
@@ -255,11 +256,11 @@ void SpecializePureTails(ValueProgram& graph, ValueSimplifyStats& stats) {
     for (std::size_t i = block.first_op.value; i < block.first_op.value + block.op_count; ++i) {
       const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive) continue;
-      if (!literal && !jump && std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op) && op.result && op.use_count == 1 &&
+      if (!literal && !jump && IsValueOperation<ValueCopy>(op.operation) && CanErasePureOp(op) && op.result && op.use_count == 1 &&
           !std::holds_alternative<ValueId>(graph.uses[op.first_use.value].operand) &&
           graph.values[op.result->value].domain.Join(ValueKinds::Language()) == ValueKinds::Language()) {
         literal = OpId{static_cast<std::uint32_t>(i)};
-      } else if (!jump && std::holds_alternative<ValueJump>(op.operation) && op.use_count == 0 && !op.result &&
+      } else if (!jump && IsValueOperation<ValueJump>(op.operation) && op.use_count == 0 && !op.result &&
           op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
           op.exceptional == ExceptionalCompletion::kImpossible) jump = OpId{static_cast<std::uint32_t>(i)};
       else { valid = false; break; }
@@ -440,7 +441,7 @@ void RematerializePhiLiterals(ValueProgram& graph,
     if ((op.block == source && graph.blocks[source.value].edge_count == 1 &&
          graph.values[value.value].first_use &&
          !graph.uses[graph.values[value.value].first_use->value].next) ||
-        !std::holds_alternative<ValueCopy>(op.operation) ||
+        !IsValueOperation<ValueCopy>(op.operation) ||
         !CanErasePureOp(op) || op.use_count != 1 ||
         !graph.values[value.value].domain.IsLanguage())
       continue;
@@ -610,7 +611,7 @@ void RematerializePhiLiterals(ValueProgram& graph,
         Error::kInvalidGraph);
     const auto& jump = graph.ops[block.first_op.value + block.op_count - 1];
     Require(graph.origins[jump.origin.value].disposition == OriginDisposition::kRetained, Error::kInvalidGraph);
-    Require(std::holds_alternative<ValueJump>(jump.operation) && !jump.result &&
+    Require(IsValueOperation<ValueJump>(jump.operation) && !jump.result &&
                 !jump.use_count && jump.normal == LanguageEffect::kNone &&
                 jump.before_throw == LanguageEffect::kNone &&
                 jump.exceptional == ExceptionalCompletion::kImpossible,
@@ -644,7 +645,7 @@ void RematerializePhiLiterals(ValueProgram& graph,
     const auto& original = graph.ops[producers[occurrence.use.value]->value];
     Require(
         op.block == new_block &&
-            std::holds_alternative<ValueCopy>(op.operation) &&
+            IsValueOperation<ValueCopy>(op.operation) &&
             CanErasePureOp(op) && op.result == replacement &&
             op.use_count == 1 &&
             definition.domain == graph.values[occurrence.value.value].domain &&

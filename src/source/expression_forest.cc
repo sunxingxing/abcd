@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "object_descriptor_file.h"
 #include "assignment_values.h"
 #include "for_in_emission.h"
@@ -168,7 +169,7 @@ class ForestBuilder {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       const auto& op = graph_.ops[i];
       if (op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueIterResult>(op.operation)) {
+          analysis::IsValueOperation<analysis::ValueIterResult>(op.operation)) {
         Require(buffered_properties <= kMaxId - IterResultConstant::kProperties, Error::kResourceLimit);
         buffered_properties += IterResultConstant::kProperties;
       }
@@ -200,7 +201,7 @@ class ForestBuilder {
         array_sizes[i] = constant->count;
       }
       if (evaluation_.literals) for (const auto& object : evaluation_.literals->objects) {
-        if (!std::holds_alternative<analysis::ValueArrayAllocation>(graph_.ops[object.allocation.value].operation)) continue;
+        if (!analysis::IsValueOperation<analysis::ValueArrayAllocation>(graph_.ops[object.allocation.value].operation)) continue;
         Require(object.count <= kMaxId - array_sizes[object.allocation.value], Error::kResourceLimit);
         array_sizes[object.allocation.value] += object.count;
       }
@@ -384,13 +385,13 @@ class ForestBuilder {
         const TreeOriginId origin{op.origin.value};
         if (std::binary_search(constants_.receiver_guards.begin(), constants_.receiver_guards.end(),
             analysis::OpId{static_cast<std::uint32_t>(i)})) {
-          Require(std::holds_alternative<analysis::ValueSuperCheck>(op.operation) && !op.result, Error::kOwnership);
+          Require(analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation) && !op.result, Error::kOwnership);
           return;
         }
         if (std::binary_search(constants_.lexical_receiver_checks.begin(),
             constants_.lexical_receiver_checks.end(), operation)) {
           Require(IsArrowCallable(callable_) &&
-              std::holds_alternative<analysis::ValueSuperCheck>(op.operation), Error::kOwnership);
+              analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation), Error::kOwnership);
           forest_.operations[i] = Add(ThisExpr{owner_}, origin);
           return;
         }
@@ -399,7 +400,7 @@ class ForestBuilder {
                                constants_.derived_protocol->reads.end(),
                                analysis::OpId{static_cast<std::uint32_t>(i)})) {
           Require(callable_ == CallableKind::kDerivedConstructor &&
-                      std::holds_alternative<analysis::ValueSuperCheck>(
+                      analysis::IsValueOperation<analysis::ValueSuperCheck>(
                           op.operation),
                   Error::kOwnership);
           forest_.operations[i] = Add(ThisExpr{owner_}, origin);
@@ -484,7 +485,7 @@ class ForestBuilder {
         if (evaluation_.operations[i].kind == EvaluationKind::kGuardedCellRead) return;
         if (evaluation_.operations[i].kind == EvaluationKind::kModuleGuard ||
             evaluation_.operations[i].kind == EvaluationKind::kCellGuard) return;
-        if (std::holds_alternative<analysis::ValueModuleRead>(op.operation)) {
+        if (analysis::IsValueOperation<analysis::ValueModuleRead>(op.operation)) {
           Module(i, op, origin);
           return;
         }
@@ -546,10 +547,10 @@ class ForestBuilder {
           forest_.operations[i] = Add(SuperCallExpr{arguments, call->source}, origin);
           return;
         }
-        if(std::holds_alternative<analysis::ValueObjectRest>(op.operation)) {
+        if(analysis::IsValueOperation<analysis::ValueObjectRest>(op.operation)) {
           forest_.operations[i]=Rest(op,origin);return;
         }
-        if (std::holds_alternative<analysis::ValueArgumentSnapshot>(op.operation)) {
+        if (analysis::IsValueOperation<analysis::ValueArgumentSnapshot>(op.operation)) {
           const ArgumentRange slots{static_cast<std::uint32_t>(forest_.arguments.size()), op.use_count};
           for (std::uint32_t j = 0; j < op.use_count; ++j) {
             Require(forest_.arguments.size() < forest_.arguments.capacity(), Error::kResourceLimit);
@@ -558,10 +559,10 @@ class ForestBuilder {
           forest_.operations[i] = Add(ArgumentSnapshotExpr{owner_, slots}, origin);
           return;
         }
-        if (std::holds_alternative<analysis::ValueClassCreation>(op.operation)) {
+        if (analysis::IsValueOperation<analysis::ValueClassCreation>(op.operation)) {
           Class(i, op, origin); return;
         }
-        if (std::holds_alternative<analysis::ValueSuperSpread>(op.operation)) {
+        if (analysis::IsValueOperation<analysis::ValueSuperSpread>(op.operation)) {
           // Native parent/iterator semantics are source premises; receiver,
           // argument and callable ownership still require proof.
           Require(callable_ == CallableKind::kDerivedConstructor && op.result && op.use_count == 2,
@@ -597,8 +598,8 @@ class ForestBuilder {
             const auto& op = graph_.ops[i].operation;
             const auto* unary = std::get_if<analysis::ValueUnary>(&op);
             if ((unary && unary->op == analysis::UnaryOperator::kToPropertyKey) ||
-                std::holds_alternative<analysis::ValueDefineAccessor>(op) ||
-                std::holds_alternative<analysis::ValueComputedOwnWrite>(op)) {
+                analysis::IsValueOperation<analysis::ValueDefineAccessor>(op) ||
+                analysis::IsValueOperation<analysis::ValueComputedOwnWrite>(op)) {
               if (const auto* placement = class_keys_->Refusal(operation, constants_.destination))
                 throw ExpressionFailure{error, ClassKeyPlacementFailure{operation, *placement}};
             }
@@ -939,9 +940,9 @@ class ForestBuilder {
         (evaluation_.cells && !evaluation_.cells->cells.cells.empty()) || evaluation_.exceptions ||
         evaluation_.literals || !forest_.bindings.cells.empty()) return false;
     for (const auto& op : graph_.ops) {
-      if (std::holds_alternative<analysis::ValueEnvironmentPush>(op.operation) ||
-          std::holds_alternative<analysis::ValueEnvironmentPop>(op.operation) ||
-          std::holds_alternative<analysis::ValueObjectAllocation>(op.operation)) return false;
+      if (analysis::IsValueOperation<analysis::ValueEnvironmentPush>(op.operation) ||
+          analysis::IsValueOperation<analysis::ValueEnvironmentPop>(op.operation) ||
+          analysis::IsValueOperation<analysis::ValueObjectAllocation>(op.operation)) return false;
     }
     return true;
   }
@@ -1022,7 +1023,7 @@ class ForestBuilder {
           target = *arrays->owners[target.value];
         } else {
           const auto& definition = graph_.ops[target.value];
-          Require(definition.use_count == (std::holds_alternative<analysis::ValueComputedOwnWrite>(definition.operation) ? 3 : 2), Error::kOwnership);
+          Require(definition.use_count == (analysis::IsValueOperation<analysis::ValueComputedOwnWrite>(definition.operation) ? 3 : 2), Error::kOwnership);
           const auto operand = ResolveEvaluationOperand(evaluation_, graph_.uses[definition.first_use.value].operand);
           const auto* base = std::get_if<analysis::ValueId>(&operand);
           const auto* allocation = base ? std::get_if<analysis::OpResult>(&graph_.values[base->value].origin) : nullptr;
@@ -1089,11 +1090,11 @@ class ForestBuilder {
     else if (objects_[i]) forest_.operations[i] = Object(evaluation_.literals->objects[*objects_[i]], origin);
     else if (!std::holds_alternative<NoCall>(forest_.calls.operations[i]))
       forest_.operations[i] = Call(op, forest_.calls.operations[i], origin);
-    else if (std::holds_alternative<analysis::ValueObjectRest>(op.operation)) forest_.operations[i]=Rest(op,origin);
-    else if (std::holds_alternative<analysis::ValueModuleRead>(op.operation)) Module(i, op, origin);
+    else if (analysis::IsValueOperation<analysis::ValueObjectRest>(op.operation)) forest_.operations[i]=Rest(op,origin);
+    else if (analysis::IsValueOperation<analysis::ValueModuleRead>(op.operation)) Module(i, op, origin);
     else if (const auto* load = std::get_if<analysis::SendableLoad>(&op.operation))
       forest_.operations[i] = InitializedSendableRead(i, *load, origin);
-    else if (std::holds_alternative<analysis::ValueClassCreation>(op.operation)) Class(i, op, origin);
+    else if (analysis::IsValueOperation<analysis::ValueClassCreation>(op.operation)) Class(i, op, origin);
     else {
       std::array<ExprId, kFixedExpressionOperands> operands{};
       Require(op.use_count <= operands.size(), Error::kUnsupportedOperation);
@@ -1366,8 +1367,8 @@ class ForestBuilder {
     for (std::uint32_t i = 0; i < object.count; ++i) {
       const auto id = evaluation_.literals->definitions[object.first + i];
       const auto* name = std::get_if<NameId>(&constants_.operations[id.value]);
-      const bool spread=std::holds_alternative<analysis::ValueCopyProperties>(graph_.ops[id.value].operation);
-      const bool computed=std::holds_alternative<analysis::ValueComputedOwnWrite>(graph_.ops[id.value].operation);
+      const bool spread=analysis::IsValueOperation<analysis::ValueCopyProperties>(graph_.ops[id.value].operation);
+      const bool computed=analysis::IsValueOperation<analysis::ValueComputedOwnWrite>(graph_.ops[id.value].operation);
       Require(spread || computed || (name && name->value < constants_.name_count), Error::kConstant);
       std::size_t destination = writes.size();
       if (array) {
@@ -1605,7 +1606,7 @@ class ForestBuilder {
         // A move inside a for-of close event has no binding of its own; the
         // reader receives the value that move transports.
         if (result && evaluation_.operations[result->op.value].kind == EvaluationKind::kForOfEvent &&
-            std::holds_alternative<analysis::ValueCopy>(graph_.ops[result->op.value].operation))
+            analysis::IsValueOperation<analysis::ValueCopy>(graph_.ops[result->op.value].operation))
           return Operand(graph_.uses[graph_.ops[result->op.value].first_use.value].operand, origin);
         Require(result && result->op.value < forest_.operations.size() &&
                 (evaluation_.operations[result->op.value].kind == EvaluationKind::kInline ||

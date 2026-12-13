@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "carried_declarations.h"
 #include "tree_correspondence.h"
 
@@ -192,14 +193,14 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
       const auto& statement = std::get<ExpressionStmt>(tree.statements[flow.statements[i]->value].statement);
       RequireMeaning(tree.expressions[statement.expression.value].origin == origin, Error::kOrigin);
     }
-    if (std::holds_alternative<analysis::ValueJump>(op.operation) ||
-        std::holds_alternative<analysis::ValueDebugger>(op.operation) ||
-        std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation) ||
-        std::holds_alternative<analysis::ValueThrow>(op.operation) ||
-        std::holds_alternative<analysis::ValueReturn>(op.operation) || IsEnvironmentState(op.operation) ||
-        ((std::holds_alternative<analysis::ValueModuleWrite>(op.operation) ||
+    if (analysis::IsValueOperation<analysis::ValueJump>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueDebugger>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueConcurrentNotification>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueThrow>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueReturn>(op.operation) || IsEnvironmentState(op.operation) ||
+        ((analysis::IsValueOperation<analysis::ValueModuleWrite>(op.operation) ||
           std::holds_alternative<analysis::SendableStore>(op.operation) ||
-          std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) && flow.statements[i] &&
+          analysis::IsValueOperation<analysis::ValueLexicalStore>(op.operation)) && flow.statements[i] &&
          std::holds_alternative<DeclarationStmt>(tree.statements[flow.statements[i]->value].statement))) continue;
     // Selected staged definitions keep their store PC on the DataProperty;
     // the conditional child retains its separately verified branch origin.
@@ -208,7 +209,7 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
             analysis::OpId{static_cast<std::uint32_t>(i)})) continue;
     if (evaluation.operations[i].kind == EvaluationKind::kInitializer && !IsArrayInitialization(evaluation, {static_cast<std::uint32_t>(i)}) && evaluation.literals &&
         !evaluation.literals->nested.empty()) {
-      const analysis::UseId rhs{op.first_use.value + (std::holds_alternative<analysis::ValueComputedOwnWrite>(op.operation) ? 2U : 1U)};
+      const analysis::UseId rhs{op.first_use.value + (analysis::IsValueOperation<analysis::ValueComputedOwnWrite>(op.operation) ? 2U : 1U)};
       const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[rhs.value].operand);
       const auto* value = std::get_if<analysis::ValueId>(&operand);
       const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
@@ -225,7 +226,7 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
     RequireMeaning(!owner || owner == expression, Error::kOrigin);
     owner = expression;
     if (expression != flow.expressions[i]) {
-      RequireMeaning(std::holds_alternative<analysis::ValueBranch>(op.operation), Error::kOrigin);
+      RequireMeaning(analysis::IsValueOperation<analysis::ValueBranch>(op.operation), Error::kOrigin);
       auto& selection = expected[op.origin.value].selection;
       RequireMeaning(!selection || selection == flow.expressions[i], Error::kOrigin);
       selection = flow.expressions[i];

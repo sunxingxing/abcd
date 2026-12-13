@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "value_operation.h"
 #include <memory_resource>
 #include "value_flow.h"
 #include "phased_availability_scope.h"
@@ -64,7 +65,7 @@ bool IsBooleanValue(const ValueProgram& graph, const ValueOperand& operand) {
   if (op.life != ValueLife::kLive || op.result != *value) return false;
   if (const auto* unary = std::get_if<ValueUnary>(&op.operation)) return Boolean(unary->op);
   if (const auto* binary = std::get_if<ValueBinary>(&op.operation)) return Boolean(binary->op);
-  return std::holds_alternative<ValueCopy>(op.operation) && op.use_count == 1 &&
+  return IsValueOperation<ValueCopy>(op.operation) && op.use_count == 1 &&
       op.first_use.value < graph.uses.size() && IsBooleanLiteral(graph.uses[op.first_use.value].operand);
 }
 
@@ -146,9 +147,9 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph) {
       }
       if (last) {
         const auto& prior = graph.ops[last->value];
-        Require(!std::holds_alternative<ValueReturn>(prior.operation) &&
-                !std::holds_alternative<ValueJump>(prior.operation) &&
-                !std::holds_alternative<ValueBranch>(prior.operation) &&
+        Require(!IsValueOperation<ValueReturn>(prior.operation) &&
+                !IsValueOperation<ValueJump>(prior.operation) &&
+                !IsValueOperation<ValueBranch>(prior.operation) &&
                 prior.exceptional != ExceptionalCompletion::kAlwaysThrow,
                 Error::kInvalidTerminator);
       }
@@ -172,7 +173,7 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph) {
     if (phase && phase->phase == ExceptionPhase::kBefore) {
       const auto& op = graph.ops[phase->operation->value];
       if (op.exceptional == ExceptionalCompletion::kAlwaysThrow) {
-        Require(std::holds_alternative<ValueThrow>(op.operation) && block.edge_count <= 1,
+        Require(IsValueOperation<ValueThrow>(op.operation) && block.edge_count <= 1,
             Error::kInvalidTerminator);
         if (block.edge_count != 0) {
           const auto& edge = graph.edges[block.first_edge.value];
@@ -213,9 +214,9 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph) {
       if (phase->phase == ExceptionPhase::kCommit) last = phase->operation;
     }
     const auto* terminal = last ? &graph.ops[last->value] : nullptr;
-    const bool returns = terminal && std::holds_alternative<ValueReturn>(terminal->operation);
-    const bool jumps = terminal && std::holds_alternative<ValueJump>(terminal->operation);
-    const bool branches = terminal && std::holds_alternative<ValueBranch>(terminal->operation);
+    const bool returns = terminal && IsValueOperation<ValueReturn>(terminal->operation);
+    const bool jumps = terminal && IsValueOperation<ValueJump>(terminal->operation);
+    const bool branches = terminal && IsValueOperation<ValueBranch>(terminal->operation);
     const bool throws = terminal && terminal->exceptional == ExceptionalCompletion::kAlwaysThrow;
     if (returns || throws) {
       Require(block.edge_count == 0, Error::kInvalidTerminator);

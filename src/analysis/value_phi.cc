@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "value_operation.h"
 #include <memory_resource>
 #include "value_phi.h"
 
@@ -136,9 +137,9 @@ class ValueIdentityIndex {
       const auto* origin = std::get_if<OpResult>(&value.origin);
       if (!origin) continue;
       const auto& op = graph_.ops[origin->op.value];
-      const bool spread = std::holds_alternative<ValueCopyProperties>(op.operation);
+      const bool spread = IsValueOperation<ValueCopyProperties>(op.operation);
       if (op.life != ValueLife::kLive ||
-          !(spread || (std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op))) ||
+          !(spread || (IsValueOperation<ValueCopy>(op.operation) && CanErasePureOp(op))) ||
           op.result != ValueId{static_cast<std::uint32_t>(i)} || op.use_count != (spread ? 2U : 1U))
         continue;
       const auto& use = graph_.uses[op.first_use.value];
@@ -160,7 +161,7 @@ class ValueIdentityIndex {
       return IsEquation(*phi) ? std::optional{*phi} : std::nullopt;
     const auto& op = graph_.ops[std::get<OpId>(use.owner).value];
     if (!op.result || !IsEquation(*op.result) ||
-        (std::holds_alternative<ValueCopyProperties>(op.operation) && use.role != OperandRole::kBase)) return {};
+        (IsValueOperation<ValueCopyProperties>(op.operation) && use.role != OperandRole::kBase)) return {};
     return op.result;
   }
   bool IsEquation(ValueId value) const { return equations_[value.value] != 0; }

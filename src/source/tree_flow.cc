@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "../analysis/value_edits.h"
 #include "object_member_placements.h"
 #include "assignment_values.h"
@@ -522,7 +523,7 @@ class FlowCheck {
         if (exceptions_) {
           const auto& phase = graph_.phases[SourceBlock(node).value];
           if (phase.phase == analysis::ExceptionPhase::kCommit && phase.operation &&
-              std::holds_alternative<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation))
+              analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation))
             predicate = phase.operation;
         }
         bool switched=false;std::optional<ControlId> switch_follow;
@@ -845,12 +846,12 @@ class FlowCheck {
     if (exceptions_) {
       const auto& phase = graph_.phases[SourceBlock(node).value];
       Require(phase.phase == analysis::ExceptionPhase::kCommit && phase.operation &&
-          std::holds_alternative<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation), Error::kControl);
+          analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation), Error::kControl);
       return *phase.operation;
     }
     Require(block.op_count != 0, Error::kControl);
     const analysis::OpId op{block.first_op.value + block.op_count - 1};
-    Require(std::holds_alternative<analysis::ValueBranch>(graph_.ops[op.value].operation), Error::kControl);
+    Require(analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[op.value].operation), Error::kControl);
     return op;
   }
   bool OwnedExpressionPrefix(analysis::OpId id) const {
@@ -873,7 +874,7 @@ class FlowCheck {
       edges_->Stage(op, BlockStmt{}, empty, condition);
     }
     const auto kind = evaluation_.operations[op.value].kind;
-    if (exceptions_ && std::holds_alternative<analysis::ValueBranch>(original.operation)) {
+    if (exceptions_ && analysis::IsValueOperation<analysis::ValueBranch>(original.operation)) {
       // An exception save can be scheduled before a pure branch whose
       // selected arm throws. Consume the save above even though the
       // branch itself is checked at Commit.
@@ -926,13 +927,13 @@ class FlowCheck {
     // a shared decision does not give the operation another executable root.
     if ((source_kind != EvaluationKind::kRoot || OwnedExpressionPrefix(source)) &&
         std::holds_alternative<ExprId>(placement)) return;
-    if (source_kind == EvaluationKind::kRoot && !std::holds_alternative<analysis::ValueJump>(original.operation)) {
+    if (source_kind == EvaluationKind::kRoot && !analysis::IsValueOperation<analysis::ValueJump>(original.operation)) {
       // Check the retained expression and its position, independently of
       // whether the original operation can supply another operation's value.
       Require(exceptions_ && condition && std::holds_alternative<ExprId>(placement) &&
-          !std::holds_alternative<analysis::ValueBranch>(original.operation) &&
-          !std::holds_alternative<analysis::ValueReturn>(original.operation) &&
-          !std::holds_alternative<analysis::ValueThrow>(original.operation), Error::kPlacement);
+          !analysis::IsValueOperation<analysis::ValueBranch>(original.operation) &&
+          !analysis::IsValueOperation<analysis::ValueReturn>(original.operation) &&
+          !analysis::IsValueOperation<analysis::ValueThrow>(original.operation), Error::kPlacement);
       const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[condition->value].expression);
       Require(sequence && predicate && tree_.expressions[condition->value].origin.value ==
           graph_.ops[predicate->value].origin.value, Error::kSequence);
@@ -1334,7 +1335,7 @@ class FlowCheck {
           const auto& block = graph_.blocks[SourceBlock(control_.nodes[id.value]).value];
           for (std::uint32_t i = 0; i < block.op_count; ++i) {
             const analysis::OpId op{block.first_op.value + i};
-            if (std::holds_alternative<analysis::ValueBranch>(graph_.ops[op.value].operation) ||
+            if (analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[op.value].operation) ||
                 evaluation_.operations[op.value].kind == EvaluationKind::kModuleGuard) continue;
             if ((op.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[op.value]) ||
                 (!original_prefixes_.empty() && original_prefixes_[op.value])) {
@@ -1517,7 +1518,7 @@ class FlowCheck {
     const auto& block = graph_.blocks[id.value];
     for (std::uint32_t j = 0; j < block.op_count; ++j) {
       const auto at = block.first_op.value + j; const auto& op = graph_.ops[at];
-      if (op.life != analysis::ValueLife::kLive || !std::holds_alternative<analysis::ValueJump>(op.operation)) continue;
+      if (op.life != analysis::ValueLife::kLive || !analysis::IsValueOperation<analysis::ValueJump>(op.operation)) continue;
       const auto* anchor = std::get_if<AnchorId>(&tree_.operations[*placements_[at]].node);
       Require(anchor != nullptr, Error::kPlacement);
       const auto* boundary = std::get_if<BlockBoundary>(&sequences_.Anchor(*anchor));
@@ -1817,7 +1818,7 @@ class FlowCheck {
   }
   void CellDeclarations(analysis::OpId allocation, const BlockStmt& block, std::uint32_t& child, StmtId owner) {
     Require(bool(evaluation_.cells), Error::kEvaluation);
-    if (!std::holds_alternative<analysis::ValueEnvironmentPush>(graph_.ops[allocation.value].operation)) return;
+    if (!analysis::IsValueOperation<analysis::ValueEnvironmentPush>(graph_.ops[allocation.value].operation)) return;
     const auto& cells = evaluation_.cells->cells.cells;
     auto cell = std::lower_bound(cells.begin(), cells.end(), allocation,
         [&](const Cell& item, analysis::OpId site) {
@@ -1993,7 +1994,7 @@ class FlowCheck {
           op.exceptional == analysis::ExceptionalCompletion::kImpossible) return;
       const auto& placement = evaluation_.operations[operation.value];
       if (placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
-          std::holds_alternative<analysis::ValueLexicalLoad>(op.operation)) {
+          analysis::IsValueOperation<analysis::ValueLexicalLoad>(op.operation)) {
         const auto* phi = std::get_if<analysis::ValueId>(&graph_.uses[placement.consumer->value].owner);
         // The selected arm still owns this read and its order. A proved
         // initialized read has no exception to route through a handler.
@@ -2062,7 +2063,7 @@ class FlowCheck {
       for (const auto& use : signature->Buffers()) {
         Require(use.operation.value < signature->Input().ops.size() &&
             use.buffer < signature->BufferData().size(), Error::kPlacement);
-        if (!std::holds_alternative<analysis::ValueArrayAllocation>(
+        if (!analysis::IsValueOperation<analysis::ValueArrayAllocation>(
                 signature->Input().ops[use.operation.value].operation)) continue;
         ++arrays_seen;
         elements_seen += signature->BufferData()[use.buffer].values.size();
@@ -2120,13 +2121,13 @@ class FlowCheck {
       // entries. Their operations no longer exist in the working body.
       for (const auto& definition : signature->Certificate().literal_definitions) {
         Require(definition.allocation.value < signature->Input().ops.size(), Error::kPlacement);
-        count += std::holds_alternative<analysis::ValueObjectAllocation>(
+        count += analysis::IsValueOperation<analysis::ValueObjectAllocation>(
             signature->Input().ops[definition.allocation.value].operation);
       }
       for (const auto& use : signature->Buffers()) {
         Require(use.operation.value < signature->Input().ops.size() &&
             use.buffer < signature->BufferData().size(), Error::kPlacement);
-        if (std::holds_alternative<analysis::ValueObjectAllocation>(
+        if (analysis::IsValueOperation<analysis::ValueObjectAllocation>(
                 signature->Input().ops[use.operation.value].operation))
           count += signature->BufferData()[use.buffer].values.size();
       }
@@ -2204,7 +2205,7 @@ class FlowCheck {
             const auto root=evaluation_.literal_fields.prefixes[range.first+p];
             const auto& node=tree_.expressions[value.value];const auto* sequence=std::get_if<SequenceExpr>(&node.expression);
             Require(sequence&&node.origin.value==graph_.ops[id.value].origin.value,Error::kSequence);
-            if(std::holds_alternative<analysis::ValueBranch>(graph_.ops[root.value].operation)) {
+            if(analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[root.value].operation)) {
               const auto* assignment=std::get_if<AssignmentExpr>(&tree_.expressions[sequence->left.value].expression);
               Require(assignment&&flow_.expressions[root.value]==assignment->value,Error::kPlacement);
               const auto* target=std::get_if<SymbolTarget>(&assignment->target);
@@ -2241,7 +2242,7 @@ class FlowCheck {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       const auto& op = graph_.ops[i];
       if (op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueIterResult>(op.operation)) {
+          analysis::IsValueOperation<analysis::ValueIterResult>(op.operation)) {
         Require(flow_.expressions[i].has_value(), Error::kPlacement);
         const auto* object = std::get_if<ObjectExpr>(&tree_.expressions[flow_.expressions[i]->value].expression);
         Require(object && object->kind == AggregateKind::kObject && object->buffered == 0 &&
@@ -2286,7 +2287,7 @@ class FlowCheck {
       for(;;) {
         const auto* moved=std::get_if<analysis::OpResult>(&graph_.values[value.value].origin);
         if(!moved || evaluation_.operations[moved->op.value].kind!=EvaluationKind::kForOfEvent ||
-            !std::holds_alternative<analysis::ValueCopy>(graph_.ops[moved->op.value].operation))break;
+            !analysis::IsValueOperation<analysis::ValueCopy>(graph_.ops[moved->op.value].operation))break;
         const auto& source=graph_.uses[graph_.ops[moved->op.value].first_use.value].operand;
         if(const auto* next=std::get_if<analysis::ValueId>(&source)){value=*next;continue;}
         const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[id.value].expression);
@@ -2583,7 +2584,7 @@ class FlowCheck {
           if (enumeration_ && evaluation_.operations[id.value].kind == EvaluationKind::kForInEvent) {
             Enumeration(id, block, child, predicate.has_value()); continue;
           }
-          if (exceptions_ && !predicate && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+          if (exceptions_ && !predicate && analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
             Require((evaluation_.operations[id.value].kind == EvaluationKind::kRoot ||
                 evaluation_.operations[id.value].kind == EvaluationKind::kLogicalValue) && source.edge_count == 1 && !edges_->HasCopies(source.first_edge), Error::kControl);
             continue;
@@ -2594,7 +2595,7 @@ class FlowCheck {
               RetainedLiteralStatement(id, block, child) ||
               evaluation_.argument_prefixes.Owns(id) ||
               LiteralSelectionRoot(evaluation_, id) ||
-              (LiteralFieldPrefix(evaluation_, id) && !std::holds_alternative<analysis::ValueBranch>(op.operation)) ||
+              (LiteralFieldPrefix(evaluation_, id) && !analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) ||
               (!original_prefixes_.empty() && original_prefixes_[id.value]) ||
               (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]) ||
               evaluation_.operations[id.value].kind == EvaluationKind::kInline ||
@@ -2612,7 +2613,7 @@ class FlowCheck {
           const auto& placement = tree_.operations[*placements_[id.value]].node;
           if (evaluation_.operations[id.value].kind == EvaluationKind::kConcurrentNotification || IsReceiverGuard(tree_, id) || evaluation_.operations[id.value].kind == EvaluationKind::kCellGuard || IsAbsentHeritageTransport(graph_, evaluation_, op) ||
               evaluation_.operations[id.value].kind == EvaluationKind::kModulePrologue || native_class_store ||
-              std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
+              analysis::IsValueOperation<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
               evaluation_.operations[id.value].kind == EvaluationKind::kElidedPure || evaluation_.operations[id.value].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[id.value].kind == EvaluationKind::kCellUpdate ||
               evaluation_.operations[id.value].kind == EvaluationKind::kAlias || evaluation_.operations[id.value].kind == EvaluationKind::kArrayCursor) {
             const auto* anchor = std::get_if<AnchorId>(&placement);
@@ -2627,7 +2628,7 @@ class FlowCheck {
             LogicalValue(logicals_[*logical_branches_[id.value]], region.block, child);
             continue;
           }
-          if (LiteralFieldPrefix(evaluation_,id) && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+          if (LiteralFieldPrefix(evaluation_,id) && analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
             Require(!logical_branches_.empty()&&logical_branches_[id.value]&&flow_.expressions[id.value],Error::kPlacement);
             LogicalAssignment(logicals_[*logical_branches_[id.value]],*flow_.expressions[id.value],region.block,child);continue;
           }
@@ -2635,7 +2636,7 @@ class FlowCheck {
             Require(flow_.expressions[id.value].has_value(), Error::kPlacement);
             DiscardedControl(*selection, node, region.block, child); continue;
           }
-          if(control_.switches && cursor->value<switch_entries_.size() && switch_entries_[cursor->value] && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+          if(control_.switches && cursor->value<switch_entries_.size() && switch_entries_[cursor->value] && analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
             const auto r=*switch_entries_[cursor->value];Switch(r,region.block,child,pending);
             switched = true;
             switch_follow = SwitchContinuation(control_, control_.switches->regions[r]);
@@ -2645,7 +2646,7 @@ class FlowCheck {
           const auto statement = sequences_.Child(block.first_child + child++);
           flow_.statements[id.value] = statement;
           const auto& syntax = tree_.statements[statement.value].statement;
-          if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+          if (analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
             Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
             if (!logical_branches_.empty() && logical_branches_[id.value] &&
                 std::holds_alternative<ExpressionStmt>(syntax)) {
@@ -2683,7 +2684,7 @@ class FlowCheck {
               std::uint32_t empty = 0;
               edges_->Consume(fallthrough, BlockStmt{}, empty);
             }
-          } else if (std::holds_alternative<analysis::ValueDebugger>(op.operation)) {
+          } else if (analysis::IsValueOperation<analysis::ValueDebugger>(op.operation)) {
             Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
             Require(std::holds_alternative<DebuggerStmt>(syntax), Error::kPlacement);
           } else if (const auto* completion = std::get_if<analysis::ValueReturn>(&op.operation)) {
@@ -2699,7 +2700,7 @@ class FlowCheck {
           } else if (const auto deferred = DeferredStore(id); deferred && std::holds_alternative<StmtId>(placement)) {
             Require(std::get<StmtId>(placement) == statement, Error::kPlacement);
             DeferredDeclaration(id, *deferred, statement, block, region.block);
-          } else if ((std::holds_alternative<analysis::ValueModuleWrite>(op.operation) ||
+          } else if ((analysis::IsValueOperation<analysis::ValueModuleWrite>(op.operation) ||
                       std::holds_alternative<analysis::SendableStore>(op.operation)) &&
                      std::holds_alternative<StmtId>(placement)) {
             Require(std::get<StmtId>(placement) == statement && region.block == tree_.body, Error::kPlacement);
@@ -2711,7 +2712,7 @@ class FlowCheck {
                 declaration->form == form, Error::kPlacement);
             declared_[declaration->symbol.value] = 1;
             flow_.expressions[id.value] = *declaration->initializer;
-          } else if (std::holds_alternative<analysis::ValueThrow>(op.operation)) {
+          } else if (analysis::IsValueOperation<analysis::ValueThrow>(op.operation)) {
             Require(std::get_if<StmtId>(&placement) && std::get<StmtId>(placement) == statement, Error::kPlacement);
             const auto* thrown = std::get_if<ThrowStmt>(&syntax);
             Require(thrown != nullptr, Error::kPlacement);
@@ -2961,9 +2962,9 @@ class FlowCheck {
       }
       if (IsReceiverGuard(tree_, analysis::OpId{static_cast<std::uint32_t>(i)})) {
         Require((tree_.callable == CallableKind::kDerivedConstructor ||
-            (std::holds_alternative<analysis::ValueSuperCheck>(op.operation) &&
+            (analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation) &&
              std::get<analysis::ValueSuperCheck>(op.operation).kind == analysis::SuperCheckKind::kRequireInitialized)) &&
-            std::holds_alternative<analysis::ValueSuperCheck>(op.operation) &&
+            analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation) &&
             std::holds_alternative<AnchorId>(placement), Error::kPlacement);
         continue;
       }
@@ -2985,7 +2986,7 @@ class FlowCheck {
         flow_.defined_properties[property->value] = 1;
         flow_.SetInitializer({static_cast<std::uint32_t>(i)}, *property);
         flow_.expressions[i] = tree_.properties[property->value].value;
-      } else if ((std::holds_alternative<analysis::ValueModuleWrite>(op.operation) ||
+      } else if ((analysis::IsValueOperation<analysis::ValueModuleWrite>(op.operation) ||
                   std::holds_alternative<analysis::SendableStore>(op.operation) ||
                   DeferredStore({static_cast<std::uint32_t>(i)})) &&
                  std::holds_alternative<StmtId>(placement)) {
@@ -2997,7 +2998,7 @@ class FlowCheck {
            (logicals_[*logical_branches_[i]].parent || logicals_[*logical_branches_[i]].prefix_parent))) {
         const auto* expression = std::get_if<ExprId>(&placement);
         Require(expression != nullptr, Error::kPlacement); flow_.expressions[i] = *expression;
-      } else if (exceptions_ && std::holds_alternative<analysis::ValueBranch>(op.operation) &&
+      } else if (exceptions_ && analysis::IsValueOperation<analysis::ValueBranch>(op.operation) &&
           !logical_branches_.empty() && logical_branches_[i] && std::holds_alternative<ExprId>(placement)) {
         // The decision walk must consume this retained phi assignment at its
         // exact prefix position. Merely indexing it does not prove execution.
@@ -3005,13 +3006,13 @@ class FlowCheck {
         flow_.expressions[i] = std::get<ExprId>(placement);
       } else if (evaluation_.operations[i].kind==EvaluationKind::kConcurrentNotification) {
         Require(std::holds_alternative<AnchorId>(placement),Error::kPlacement);
-      } else if (std::holds_alternative<analysis::ValueBranch>(op.operation) ||
-          std::holds_alternative<analysis::ValueDebugger>(op.operation) ||
-          std::holds_alternative<analysis::ValueThrow>(op.operation) ||
-          std::holds_alternative<analysis::ValueReturn>(op.operation)) {
+      } else if (analysis::IsValueOperation<analysis::ValueBranch>(op.operation) ||
+          analysis::IsValueOperation<analysis::ValueDebugger>(op.operation) ||
+          analysis::IsValueOperation<analysis::ValueThrow>(op.operation) ||
+          analysis::IsValueOperation<analysis::ValueReturn>(op.operation)) {
         Require(std::holds_alternative<StmtId>(placement), Error::kPlacement);
       } else if (IsAbsentHeritageTransport(graph_, evaluation_, op) ||
-              std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
+              analysis::IsValueOperation<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation) ||
           evaluation_.operations[i].kind == EvaluationKind::kElidedPure || evaluation_.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation_.operations[i].kind == EvaluationKind::kCellUpdate ||
           evaluation_.operations[i].kind == EvaluationKind::kAlias) {
         Require(std::holds_alternative<AnchorId>(placement), Error::kPlacement);

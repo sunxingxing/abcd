@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "value_operation.h"
 #include "value_use_topology.h"
 
 namespace abcd::analysis {
@@ -59,7 +60,7 @@ std::variant<ValueUseTopology, ValueGraphError> CheckValueUseTopology(const Valu
   for (std::size_t index = 0; index < program.ops.size(); ++index) {
     const auto& op = program.ops[index];
     topology.has_module_reads |= op.life == ValueLife::kLive &&
-        std::holds_alternative<ValueModuleRead>(op.operation);
+        IsValueOperation<ValueModuleRead>(op.operation);
     if (op.first_use.value > program.uses.size() ||
         op.use_count > program.uses.size() - op.first_use.value)
       return ValueGraphError::kUseRange;
