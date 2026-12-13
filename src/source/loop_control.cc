@@ -148,6 +148,7 @@ class LoopControlBuilder {
       }
       Require(any, error);
     }
+    forest_.dominance = {};
     RetainNativeExhaustion(forward);
     if (graph_.Kind() == ControlViewKind::kProjection) {
       for (std::size_t i = 0; i < forward_exits_.size(); ++i) {
@@ -175,6 +176,12 @@ class LoopControlBuilder {
         return conflict != 0;
       });
       if (needs_nesting) {
+        std::vector<std::optional<ControlNodeId>> original_parents;
+        if (!forest_.dominance.nodes.empty()) {
+          original_parents.resize(graph_.NodeCount());
+          for (const auto& loop : forest_.loops) if (loop.parent)
+            original_parents[loop.header.value] = forest_.loops[loop.parent->value].header;
+        }
         if (!NestDominatedExitLoops(conflicts)) {
           // Moving an enclosing-exit prefix into the outer scope can create
           // a second continuation for its source loop. Retain its inner scope
@@ -195,11 +202,19 @@ class LoopControlBuilder {
           Exits();
           return;
         }
-        std::fill(heads_.begin(), heads_.end(), std::nullopt);
-        std::fill(exits_.begin(), exits_.end(), std::nullopt);
-        IndexLoops();
+        auto original_owners = original_parents.empty() ? std::vector<std::optional<LoopId>>{} : forest_.owners;
+        ReindexLoops();
         (void)ConvergeExits(false);
         Exits();
+        if (KeepContinuationLoopsOutside(original_parents)) {
+          // The census may have absorbed prefixes under a speculative
+          // parent. Reapply it to the original owners with the proved cut.
+          forest_.owners = std::move(original_owners);
+          RemapLoopRoots();
+          ReindexLoops();
+          (void)ConvergeExits(false);
+          Exits();
+        }
       }
     }
   }
@@ -383,6 +398,11 @@ class LoopControlBuilder {
       }
     }
   }
+  void ReindexLoops() {
+    std::fill(heads_.begin(), heads_.end(), std::nullopt);
+    std::fill(exits_.begin(), exits_.end(), std::nullopt);
+    IndexLoops();
+  }
   bool Inside(LoopId loop, ControlNodeId block) const {
     const auto owner = forest_.owners[block.value];
     return owner && Encloses(loop, *owner);
@@ -472,17 +492,38 @@ class LoopControlBuilder {
       }
       if (conflicts[loop.value]) scopes[depth++] = loop;
     }
-    if (reordered) {
-      const auto remap = OrderLoopParents(forest_);
-      ordered_roots_.resize(roots_.size());
-      for (std::size_t i = 0; i < roots_.size(); ++i) {
-        ordered_roots_[i] = roots_[i];
-        if (const auto scope = roots_[i].scope) {
-          Require(scope->value < remap.size(), Error::kInvalidGraph);
-          ordered_roots_[i].scope = remap[scope->value];
-        }
+    if (reordered) RemapLoopRoots();
+    return changed;
+  }
+  void RemapLoopRoots() {
+    const auto remap = OrderLoopParents(forest_);
+    ordered_roots_.resize(roots_.size());
+    for (std::size_t i = 0; i < roots_.size(); ++i) {
+      ordered_roots_[i] = roots_[i];
+      if (const auto scope = roots_[i].scope) {
+        Require(scope->value < remap.size(), Error::kInvalidGraph);
+        ordered_roots_[i].scope = remap[scope->value];
       }
-      roots_ = ordered_roots_;
+    }
+    roots_ = ordered_roots_;
+  }
+  bool KeepContinuationLoopsOutside(std::span<const std::optional<ControlNodeId>> original_parents) {
+    if (original_parents.empty()) return false;
+    bool changed = false;
+    for (auto& loop : forest_.loops) {
+      if (!loop.parent) continue;
+      const auto original = original_parents[loop.header.value];
+      const auto parent_header = forest_.loops[loop.parent->value].header;
+      if (original == parent_header) continue;
+      const auto exit = exits_[loop.parent->value];
+      // Header dominance permits an exit-only child, but a normal exit
+      // that dominates that child orders its entry after the parent ends.
+      // Consult the original node intervals, never the lexical intervals
+      // of the tentative nesting. Natural membership is left intact.
+      if (!exit || !forest_.dominance.Dominates({parent_header.value}, {exit->value}) ||
+          !forest_.dominance.Dominates({exit->value}, {loop.header.value})) continue;
+      loop.parent = original ? headers_[original->value] : std::nullopt;
+      changed = true;
     }
     return changed;
   }
@@ -699,8 +740,9 @@ class LoopControlBuilder {
   std::vector<ControlId> entries_;
   std::uint32_t unit_count_ = 0;
 };
-LoopForest DiscoverLoopLayout(ControlGraphView graph, std::span<const ControlNodeId> entries) {
-  auto found = BuildLoopForest(graph, entries);
+std::vector<std::optional<LoopId>> DiscoverLoopLayout(ControlGraphView graph,
+    std::span<const ControlNodeId> entries, ControlLoopLayout& layout) {
+  auto found = BuildLoopForest(graph, entries, &layout.dominance);
   if (const auto* error = std::get_if<LoopError>(&found)) {
     switch (*error) {
       case LoopError::kInvalidGraph: throw Error::kInvalidGraph;
@@ -711,11 +753,10 @@ LoopForest DiscoverLoopLayout(ControlGraphView graph, std::span<const ControlNod
     }
   }
   auto forest = std::get<LoopForest>(std::move(found));
-  ControlLoopLayout layout{std::move(forest.loops), std::move(forest.owners)};
+  layout.loops = std::move(forest.loops);
+  layout.owners = std::move(forest.owners);
   ExtendLoopExitCorridors(graph, entries, layout);
-  forest.loops = std::move(layout.loops);
-  forest.owners = std::move(layout.owners);
-  return forest;
+  return std::move(forest.backedges);
 }
 }  // namespace
 
@@ -764,13 +805,13 @@ ControlPlan BuildLoopControl(const analysis::ValueProgram& graph, std::span<cons
 }
 ControlPlan BuildLoopControl(ControlGraphView graph,
     std::span<const ControlNodeId> entries, std::span<const ControlScopeDemand> scopes) {
-  auto forest = DiscoverLoopLayout(graph, entries);
+  ControlLoopLayout layout;
+  const auto backedges = DiscoverLoopLayout(graph, entries, layout);
   std::vector<ScopedControlEntry> scoped;
   scoped.resize(entries.size());
   for (std::size_t i = 0; i < entries.size(); ++i) scoped[i] = {entries[i], {}};
-  ControlLoopLayout layout{std::move(forest.loops), std::move(forest.owners)};
   return LoopControlBuilder(graph, scoped, std::move(layout))
-      .Build(false, forest.backedges, ControlFallback::kNone, {}, scopes);
+      .Build(false, backedges, ControlFallback::kNone, {}, scopes);
 }
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, ControlFallback fallback,
@@ -804,18 +845,19 @@ ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
   const ControlGraphView view(graph);
   constexpr ControlNodeId entry{0};
-  auto forest = DiscoverLoopLayout(view, {&entry, 1});
+  ControlLoopLayout layout;
+  const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
   const ScopedControlEntry root{entry, {}};
-  return LoopControlBuilder(view, {&root, 1}, {std::move(forest.loops), std::move(forest.owners)})
-      .Build(true, forest.backedges, ControlFallback::kNone, std::span{graph.values});
+  return LoopControlBuilder(view, {&root, 1}, std::move(layout))
+      .Build(true, backedges, ControlFallback::kNone, std::span{graph.values});
 }
 void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
   const ControlGraphView view(graph);
   constexpr ControlNodeId entry{0};
-  auto forest = DiscoverLoopLayout(view, {&entry, 1});
+  ControlLoopLayout layout;
+  const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
   const ScopedControlEntry root{entry, {}};
-  LoopControlBuilder(view, {&root, 1}, {std::move(forest.loops), std::move(forest.owners)})
-      .Verify(plan, forest.backedges);
+  LoopControlBuilder(view, {&root, 1}, std::move(layout)).Verify(plan, backedges);
 }
 }  // namespace abcd::source
