@@ -6,6 +6,7 @@
 #include "sendable_class.h"
 #include "concurrent_references.h"
 #include "concurrent_print.h"
+#include "concurrent_tree.h"
 #include "tree_print_trace.h"
 #include "script_scope.h"
 #include "source_variables.h"
@@ -2023,7 +2024,8 @@ class TreePrinter {
     if (Tree().concurrent) {
       const auto& directive = *Tree().concurrent;
       ConcurrentPrint::Directive(directive);
-      if (!Tree().captures.empty() || (Tree().self && Tree().self_form == SelfForm::kCreationBinding)) {
+      if (!MatchesConcurrentCaptureSyntax(Tree(), true) ||
+          (Tree().self && Tree().self_form == SelfForm::kCreationBinding)) {
         ConcurrentFailure failure;
         failure.kind = ConcurrentError::kCaptures;
         failure.method = Tree().method;

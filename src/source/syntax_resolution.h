@@ -61,6 +61,7 @@ ResolveFunctionSyntax(
     const analysis::ValueEnvironments* environments = nullptr,
     const ObjectDescriptorPlan* object_descriptors = nullptr,
     const FilePhasedFunction* phases = nullptr,
-    const ModuleAliases* modules = nullptr);
+    const ModuleAliases* modules = nullptr,
+    std::optional<ConcurrentParameterCapture> concurrent_parameter = {});
 }  // namespace abcd::source
 #endif

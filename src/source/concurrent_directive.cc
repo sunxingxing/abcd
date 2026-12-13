@@ -20,7 +20,8 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
 }
 std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
     const FunctionContext& owner,const analysis::ValueProgram& graph,
-    const abc::MethodBody* original,const FilePhasedFunction* phases) {
+    const abc::MethodBody* original,const FilePhasedFunction* phases,
+    std::optional<ConcurrentParameterCapture> parameter_capture) {
   try {
   if(!owner.Concurrent() || !IsConcurrentCallable(owner.Callable()) ||
       (IsMethodCallable(owner.Callable()) && !owner.ClassSite()) ||
@@ -30,6 +31,7 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
   const auto& metadata=*owner.Concurrent();
   ConcurrentDirective result{owner.Target(),owner.Callable(),graph.revision,graph.cfg_revision};
   result.record_=metadata.location.record;result.identity_=owner.Identity();
+  result.parameter_capture_=parameter_capture;
   if (IsAsyncCallable(owner.Callable())) {
     if (!original || !metadata.asynchronous) { auto e=metadata.location; e.kind=ConcurrentError::kAsync; return e; }
     if (phases && (!phases->MatchesOwner(owner) || phases->Record() != metadata.location.record ||

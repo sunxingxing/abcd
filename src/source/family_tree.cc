@@ -187,13 +187,17 @@ class FamilyTrees {
       const auto& function = member.function;
       const auto* phase = function.Phase();
       const auto& graph = function.Graph();
+      const auto* environments = phase ? phase->Phases().CellEnvironments() :
+          (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr);
+      std::optional<ConcurrentParameterCapture> concurrent_parameter;
       if(context.Concurrent()) {
-        auto checked=VerifyConcurrentBoundary(graph,function.Cells());
+        auto checked=VerifyConcurrentBoundary(graph,function.Cells(),function.Defaults().get(),environments);
         if(const auto* error=std::get_if<ConcurrentFailure>(&checked)) {
           auto failure=context.Concurrent()->location;failure.kind=error->kind;
           failure.operation=error->operation;failure.pc=error->pc;failure.working_pc=error->working_pc;
           throw FamilyTreeFailure{member_,failure};
         }
+        concurrent_parameter=std::get<std::optional<ConcurrentParameterCapture>>(checked);
       }
       auto syntax =
           Take<ResolvedSyntax, SyntaxResolutionFailure>(ResolveFunctionSyntax(
@@ -203,12 +207,9 @@ class FamilyTrees {
               phase && phase->ParameterDefaults() ? phase->ParameterDefaults()->SignatureConstants() :
               function.Defaults() ? function.Defaults()->SignatureConstants()
                                   : std::span<const SignatureConstant>{},
-              function.Cells(),
-              phase ? phase->Phases().CellEnvironments()
-                    : (function.Normal().values.environments
-                           ? &*function.Normal().values.environments
-                           : nullptr),
-              member.object_descriptors ? &*member.object_descriptors : nullptr, phase));
+              function.Cells(), environments,
+              member.object_descriptors ? &*member.object_descriptors : nullptr, phase, nullptr,
+              concurrent_parameter));
       const auto record = index_.methods[context.Position().value].owner_offset;
       const auto* attributes = modules_ ? modules_->Attributes(file_, record) : nullptr;
       if (attributes && !attributes->module && !attributes->common_js.value_or(false) &&
