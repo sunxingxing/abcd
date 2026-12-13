@@ -473,10 +473,15 @@ std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
         auto& retained = *self;
         q.Require(task.preparation->initializer_owners == retained.InitializerOwners() &&
                       task.preparation->initializer_owners > 0, Error::kCreation);
+        const auto trailing = preparation.InstanceFieldOwners();
+        const auto count = task.owners->end - next;
+        q.Require(trailing <= count && preparation.initializer_owners <= count - trailing,
+            Error::kCreation);
+        const auto initializer_start = task.owners->end - trailing - preparation.initializer_owners;
         auto diagnostic = BindDeferredClassSelf(
             input.file, input.header, input.index, input.lookup, input.roles,
             input.classes, input.creator, retained,
-            *task.tree, {static_cast<std::uint32_t>(task.owners->end - task.preparation->initializer_owners)},
+            *task.tree, {static_cast<std::uint32_t>(initializer_start)},
             *parent, input.storage,
             globals ? globals->module_enclosure : nullptr, globals,
             preparation.shared_members ? std::optional{FunctionOwnerId{static_cast<std::uint32_t>(next)}} : std::nullopt);

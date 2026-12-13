@@ -93,6 +93,7 @@ RecordSourceResult BuildCommonJsTree(
     const ModuleOwnerId owner{record.offset.value};
     auto globals = RecordHostScope(host);
     globals.enclosing_bindings = kHostBindings;
+    globals.record_context = &context;
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions,
         entry, identity, &context, &root, owner,
         FamilyClassMode::kRetainDescendants, nullptr, {}, nullptr, classes, nullptr,

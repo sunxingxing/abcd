@@ -316,6 +316,15 @@ std::span<ClassPreparation::Body> ClassPreparation::MemberBodies() {
 std::span<const ClassPreparation::Body> ClassPreparation::MemberBodies() const {
   return shared_members ? std::span<const Body>{shared_members->members.bodies} : std::span<const Body>{bodies};
 }
+std::uint64_t ClassPreparation::InstanceFieldOwners() const {
+  if (!instance_field_family) return 0;
+  const auto members = MemberBodies();
+  const auto& fields = std::get<FamilyPreparation>(members.back());
+  // The instance initializer is the final family in emission order. When
+  // shared, its nested owners still belong to the deferred member plan.
+  return shared_members ? shared_members->Owners(members.size(), fields.MemberCount())
+                        : fields.OwnerCount();
+}
 std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,

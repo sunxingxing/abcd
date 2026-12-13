@@ -263,6 +263,7 @@ struct ClassPreparation {
   ClassSelfDeferred* shared_members = nullptr;
   std::span<Body> MemberBodies();
   std::span<const Body> MemberBodies() const;
+  std::uint64_t InstanceFieldOwners() const;
 };
 // A surrounding class proof needs the captures and writes of field bodies
 // even when they have no children. Retain their inputs through finishing.
