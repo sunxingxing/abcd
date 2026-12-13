@@ -29,17 +29,8 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     FunctionOwnerId owner,
     std::span<const SignatureConstant> signature, const CellPlan* cells,
     const analysis::ValueEnvironments* environments,
-    const ObjectDescriptorPlan* object_descriptors) {
-  return ResolveFunctionSyntax(file, header, index, context, body, graph, owner, signature, cells, environments, object_descriptors, nullptr);
-}
-std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
-    const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const FunctionContext& context,
-    const abc::MethodBody& body, const analysis::ValueProgram& graph,
-    FunctionOwnerId owner,
-    std::span<const SignatureConstant> signature, const CellPlan* cells,
-    const analysis::ValueEnvironments* environments,
-    const ObjectDescriptorPlan* object_descriptors, const FilePhasedFunction* phases) {
+    const ObjectDescriptorPlan* object_descriptors, const FilePhasedFunction* phases,
+    const ModuleAliases* modules) {
   try {
     const auto& identity = context.Identity();
     Require(context.Position().value < index.methods.size() &&
@@ -166,7 +157,8 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
       // The ABI verifies source length after default initializers are attached.
       RestOwnershipFailure location;
       const auto* guarded = phases ? &phases->GuardedReads() : nullptr;
-      const RestFrameEvidence frame_evidence{syntax.strictness, cells};
+      const RestFrameEvidence frame_evidence{syntax.strictness, cells,
+          phases ? phases->Phases().Modules() : modules};
       const auto ownership =
           ProveRestOwnership(graph, body, frame, *rest_argument,
                              &location, environments, guarded, frame_evidence);
