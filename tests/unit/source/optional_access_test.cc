@@ -124,11 +124,16 @@ int main(int argc, char** argv) {
     for (const bool reversed : {false, true}) {
       Syntax syntax; syntax.Build(form, count);
       if (reversed) syntax.ReverseArena();
-      const bool accepted = form <= Form::kOuterMember || form == Form::kEffectfulBase || form >= Form::kDeadCall;
+      const bool prefixed = form == Form::kEffectfulGuard && count == 1;
+      const bool accepted = form <= Form::kOuterMember || form == Form::kEffectfulBase || prefixed || form >= Form::kDeadCall;
       const auto result = PlanNullishSyntax(syntax.tree);
       Check(std::holds_alternative<NullishSyntax>(result));
       const auto& plan = std::get<NullishSyntax>(result);
       Check((!plan.projections.empty() && bool(plan.projections[syntax.selection.value])) == accepted);
+      if (prefixed) {
+        const auto& prefix = plan.expression_prefixes.at(syntax.selection.value);
+        Check(prefix && !plan.omitted_by[prefix->first.value] && plan.omitted_by[prefix->predicate.value] == syntax.selection);
+      }
       if (accepted) {
         Check(std::get<OptionalMemberSyntax>(*plan.projections[syntax.selection.value]).member == syntax.member);
         Check(std::count_if(plan.projections.begin(), plan.projections.end(), [](const auto& projection) { return bool(projection); }) == 1);

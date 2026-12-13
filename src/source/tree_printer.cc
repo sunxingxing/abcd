@@ -182,7 +182,7 @@ struct ExpressionOperand {
 // Keep the original parent grammar until a remaining conversion is emitted.
 struct BooleanOperand { ExpressionOperand expression; bool inverted; };
 struct NullishValue {
-  StmtId root;
+  NullishRoot root;
   ExpressionObservation observation;
   bool statement_start = false;
   InOperatorGrammar in = InOperatorGrammar::kAllowed;
@@ -291,7 +291,7 @@ struct BeginGeneratorContinuation { std::size_t depth; };
 struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
-using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey, ClassSnapshotWrite,
+using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishExpressionPrefix, NullishEffects, QuotedKey, ClassSnapshotWrite,
     Statement, EndStatement, PrintDerivedSuperContinuation, EndDerivedSuperContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, GuardedArguments, PrintGuardedCompletion, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
@@ -2864,6 +2864,13 @@ class TreePrinter {
       }
     }
     if (!Nullish().projections.empty() && Nullish().projections[id.value]) {
+      if (!Nullish().expression_prefixes.empty() && Nullish().expression_prefixes[id.value]) {
+        Append("(");
+        Push(std::string_view(")"));
+        Push(NullishValue{id, operand.observation});
+        Push(*Nullish().expression_prefixes[id.value]);
+        return;
+      }
       const auto& projection=*Nullish().projections[id.value];
       // Optional syntax is a LeftHandSideExpression. A following postfix use
       // must still terminate the chain; binary/argument/value contexts do not.
@@ -2916,7 +2923,16 @@ class TreePrinter {
     Push(LoopHeader{statement, {}, true, owned != nullptr});
   }
   void Run(NullishValue value) {
-    PrintNullishStatementResult(value.root, value.observation, value.statement_start, value.in);
+    if (const auto* statement = std::get_if<StmtId>(&value.root))
+      PrintNullishStatementResult(*statement, value.observation, value.statement_start, value.in);
+    else PrintNullish(Nullish().Projection(value.root), value.observation, value.statement_start, value.in);
+  }
+  void Run(NullishExpressionPrefix prefix) {
+    BeginExpression(prefix.first);
+    const auto& sequence = std::get<SequenceExpr>(Tree().expressions[prefix.first.value].expression);
+    if (sequence.right != prefix.predicate) Push(NullishExpressionPrefix{sequence.right, prefix.predicate});
+    Push(std::string_view(", "));
+    Push(ExpressionOperand{sequence.left, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
   }
   void PrintNullish(const NullishProjection& projection,ExpressionObservation observation,bool statement_start = false,
       InOperatorGrammar in = InOperatorGrammar::kAllowed, bool mark_activation = false) {

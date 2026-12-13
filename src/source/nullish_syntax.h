@@ -47,6 +47,9 @@ struct OptionalContinuationSyntax {
   OptionalPrefix prefix;
 };
 using NullishProjection = std::variant<OptionalMemberSyntax, OptionalCallSyntax, NullishFallbackSyntax, OptionalContinuationSyntax>;
+struct NullishExpressionPrefix {
+  ExprId first, predicate;
+};
 enum class NullishStatementForm : std::uint8_t { kExpression, kProgram };
 struct GuardedCallCompletion {
   NullishEffectId skipped, taken;
@@ -60,6 +63,9 @@ struct GuardedCallCompletion {
 struct NullishSyntax {
   std::vector<NullishEffect> effects;
   std::vector<std::optional<NullishProjection>> projections;
+  // Original leading comma operands still execute before every outcome of
+  // the optional expression, including the short-circuited outcomes.
+  std::vector<std::optional<NullishExpressionPrefix>> expression_prefixes;
   std::vector<std::optional<ExprId>> omitted_by;
   std::vector<std::optional<ExprId>> omitted_properties_by;
   std::vector<std::optional<NullishProjection>> statement_projections;
