@@ -264,9 +264,9 @@ struct ClassPreparation {
   std::span<Body> MemberBodies();
   std::span<const Body> MemberBodies() const;
 };
-// A surrounding class-self proof needs the actual invoked family's captures
-// and writes even for a leaf initializer. Retain that input through finishing.
-enum class StaticFieldInput { kAutomatic, kFamily };
+// A surrounding class proof needs the captures and writes of field bodies
+// even when they have no children. Retain their inputs through finishing.
+enum class ClassFieldInput { kAutomatic, kFamily };
 [[nodiscard]] std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
@@ -278,7 +278,7 @@ enum class StaticFieldInput { kAutomatic, kFamily };
     const ClassProjection* shared_projection = nullptr,
     FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
     const ClassPrivateInstallation* private_class = nullptr,
-    StaticFieldInput static_fields = StaticFieldInput::kAutomatic);
+    ClassFieldInput field_input = ClassFieldInput::kAutomatic);
 // Fresh unchanged caller and same-file indexes are admitted by the caller.
 // Constructor and every member use the shared family pipeline. Refusal of any
 // member refuses this creation by default. Explicit AllowPartial may retain a

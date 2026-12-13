@@ -44,7 +44,7 @@ sources = {
   read()""") + "export { Hidden as default };\n",
     "effectful_initializer": prefix + private_class.replace("#secret = 7", "#secret = globalThis.makeSecret()") +
                              "export { Hidden as default };\n",
-    "initializer_family_gap": prefix + private_class.replace(
+    "initializer_family": prefix + private_class.replace(
         "#secret = 7", "#secret = (() => globalThis.makeSecret())()") + "export { Hidden as default };\n",
     "getter": prefix + private_class.replace("  read()", "  get secret() { return this.#secret; }\n  read()") +
               "export { Hidden as default };\n",
@@ -216,6 +216,8 @@ console.log(JSON.stringify(trace));
                                                     variant, form, choice], text=True, timeout=20)
                             for path in (original, recovered)]
             assert observations[0] == observations[1], (variant, form, choice, observations)
+            if variant == "initializer_family":
+                assert json.loads(observations[0]) == ["initializer", 13, "TypeError"], observations
             if computed:
                 trace = ["select"] if variant == "branched_key" else []
                 trace += ["left", "key"] if variant == "computed_outer" else [choice]
@@ -1289,15 +1291,6 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
                                                          text=True, timeout=30).splitlines()
                     slot = int(retained.split()[4])
                 check_ordinary_observer(abc, output, record, slot, entry)
-
-            if name == "initializer_family_gap":
-                assert record["source_status"] == 4 and "source" not in record, record
-                partial = output / record["incomplete_source"]
-                contents = partial.read_text(encoding="utf-8")
-                assert "INCOMPLETE record" in contents
-                assert "class Hidden" not in contents and "Recovered instance field declarations" not in contents
-                assert observe_module(partial) == {"prior": 6, "keys": ["prior"]}
-                continue
 
             assert record["source_status"] == 0 and record["source_complete"], record
             assert record["source_language"] == "arkts", record

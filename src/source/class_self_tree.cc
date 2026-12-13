@@ -424,7 +424,9 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
                     : std::span<const IncomingCell>{},
             nullptr, prototypes ? std::span<const ClassPrototypeRead>(prototypes->reads)
                                 : std::span<const ClassPrototypeRead>{},
-            arrays),
+            arrays, nullptr, {}, {}, {}, EvaluationPlan::CellCoverage::kAccesses,
+            ReceiverUses::kMemberReference,
+            {&function.Normal().values.initializers, function.Normal().private_installations}),
         Error::kCorrespondence);
     const ClassInitializerTreeInput source{input, raw, scope, 0, 0, class_name};
     auto constants = syntax.View();

@@ -73,7 +73,7 @@ struct CreatorClassCost {
     RecoveryMode,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
     FamilyModuleInput modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
-    StaticFieldInput static_fields = StaticFieldInput::kAutomatic);
+    ClassFieldInput field_input = ClassFieldInput::kAutomatic);
 [[nodiscard]] std::variant<CreatorClassCost, CreatorClassFailure> FinishCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
     const CaptureTree*, RecoveryMode);

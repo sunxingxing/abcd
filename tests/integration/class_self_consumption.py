@@ -542,7 +542,74 @@ try {
                 check=True, capture_output=True, text=True).stdout)
             assert outcome == {"error": "TypeError", "events": []}, outcome
 
-    # Compile real class occurrences around the scale boundary. An exhausted
+    # An instance initializer is a separate body owned by the nested class,
+    # even if creating the nested class happens inside static initialization.
+    field_runner = r'''
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const [file, variant] = process.argv.slice(1);
+const events = [], fault = {};
+let fail = false, owner, receiver;
+globalThis.Base = class { constructor() { events.push('base'); } };
+globalThis.field = (outer, instance) => {
+  events.push('field');
+  assert.equal(outer, owner);
+  receiver = instance;
+  if (fail) throw fault;
+  return outer;
+};
+const {Holder} = await import(pathToFileURL(file));
+owner = Holder;
+assert(Holder.current instanceof Holder);
+assert.deepEqual(events, []);
+const Entry = Holder.Entry;
+assert.equal(Entry.name, 'Entry');
+if (variant === 'static') assert.equal(Entry.count, 7);
+const first = new Entry();
+assert.equal(receiver, first);
+assert.equal(first.read(), Holder);
+assert.throws(() => first.read.call({}), TypeError);
+fail = true;
+assert.throws(() => new Entry(), error => error === fault);
+assert.notEqual(receiver, first);
+assert.equal(first.read(), Holder);
+assert.deepEqual(events, variant === 'derived' ? ['base', 'field', 'base', 'field'] : ['field', 'field']);
+'''
+    for variant, heritage, static in (('instance', '', ''), ('static', '', 'static count = 7;'),
+                                       ('derived', ' extends globalThis.Base', '')):
+        source = f"""export class Holder {{
+          static current = new Holder();
+          static Entry = class Entry{heritage} {{
+            {static}
+            #value = globalThis.field(Holder, this);
+            read() {{ return this.#value; }}
+          }};
+        }}"""
+        original = Path(scratch) / f"nested_field_{variant}.mjs"
+        original.write_text(source)
+        specimen = original.with_suffix('.ts')
+        specimen.write_text(source)
+        for level in (0, 2):
+            abc = Path(scratch) / f"nested_field_{variant}_O{level}.abc"
+            subprocess.run([compiler, '--module', '--merge-abc', '--extension=ts',
+                            '--target-api-version=24', f'--opt-level={level}',
+                            f'--output={abc}', str(specimen)], check=True)
+            destination = abc.with_suffix('')
+            subprocess.run([engine, abc, destination, '--workers', '8', '--debug-artifacts'],
+                           check=True, capture_output=True)
+            manifest = json.loads((destination / 'manifest.json').read_text())
+            record, = [r for r in manifest['records'] if r.get('source_status') != 2]
+            assert record['source_complete'] and record.get('source_language') == 'arkts', (variant, level, record)
+            emitted = destination / record['source']
+            subprocess.run([compiler, '--module', '--merge-abc', '--extension=ts',
+                            '--target-api-version=24', f'--opt-level={level}',
+                            f'--output={abc.with_suffix(".roundtrip.abc")}', str(emitted)], check=True)
+            printed = Path(scratch) / f"nested_field_{variant}_O{level}.mjs"
+            printed.write_text(emitted.read_text())
+            for path in (original, printed):
+                subprocess.run(['node', '--input-type=module', '-e', field_runner, str(path), variant], check=True)
+
+    # Compile class occurrences around the scale boundary. An exhausted
     # thread stack must report a resource refusal and let later records finish.
     inputs = []
     for count in (200, 201):
