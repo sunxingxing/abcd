@@ -181,7 +181,10 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
       const auto module = modules->ForOwner(file, record);
       const bool script = !module && !enclosure && module_owner.value == record.value &&
           GlobalScripts(root.Identity().contract) && modules->GlobalScriptOwner(file, record);
-      Require((module || script) && (!enclosure || enclosure->Identity() == root.Identity()), Error::kModules);
+      const bool common_js = !enclosure && module_owner.value == record.value &&
+          modules->CommonJsOwner(file, record);
+      Require((module || script || common_js) &&
+          (!enclosure || enclosure->Identity() == root.Identity()), Error::kModules);
       if (enclosure && record_modules.context)
         Require(record_modules.owner == module_owner &&
             record_modules.context->ForOwner(file, record) == module, Error::kModules);

@@ -32,18 +32,58 @@ const fixtures = {
     }
     module.exports = [create(2), create(4), () => value];
   `,
+  class_self: `
+    class Counter {
+      static self = Counter;
+      static read() { return Counter; }
+    }
+    const retained = Counter;
+    Counter = 37;
+    module.exports = [retained, Counter];
+  `,
+  class_factory: `
+    function make(seed) {
+      return class Counter {
+        static self = Counter;
+        static value = seed;
+        read() { return [Counter, seed]; }
+      };
+    }
+    module.exports = [make(3), make(11)];
+  `,
+  class_initializer_call: `
+    class Counter {
+      static value = require("./dependency").initialize(Counter);
+      static read() { return Counter; }
+    }
+    module.exports = Counter;
+  `,
 };
 
 function verify(file, kind) {
   const dependency = { dependency: true };
   const failure = new Error("dependency");
+  const initializerFailure = new Error("initializer");
   const lookupFailure = new Error("Reflect.apply getter");
   const trace = [];
   const module = { exports: {} };
   const filename = file;
   const directory = dirname(file);
   let throws = false;
+  let throwsInInitializer = false;
+  let initializedClass;
   let args;
+  if (kind === "class_initializer_call") {
+    dependency.initialize = function (value) {
+      assert.equal(this, dependency);
+      assert.equal(value.read(), value);
+      assert.equal(Object.hasOwn(value, "value"), false);
+      trace.push("initialize");
+      initializedClass = value;
+      if (throwsInInitializer) throw initializerFailure;
+      return 29;
+    };
+  }
   function load(request) {
     trace.push("require");
     assert.equal(request, "./dependency");
@@ -91,11 +131,35 @@ function verify(file, kind) {
     } else if (kind === "capture_chain") {
       const [left, right, read] = output;
       assert.deepEqual([read(), left(), right(), left(), read(), right()], [1, 3, 7, 10, 10, 15]);
+    } else if (kind === "class_self") {
+      const [counter, replacement] = output;
+      assert.equal(counter.self, counter);
+      assert.equal(counter.read(), counter);
+      assert.equal(replacement, 37);
+    } else if (kind === "class_factory") {
+      const [first, second] = output;
+      assert.notEqual(first, second);
+      for (const [counter, seed] of [[first, 3], [second, 11]]) {
+        assert.equal(counter.self, counter);
+        assert.equal(counter.value, seed);
+        assert.deepEqual(new counter().read(), [counter, seed]);
+      }
+    } else if (kind === "class_initializer_call") {
+      assert.equal(output, initializedClass);
+      assert.equal(output.read(), output);
+      assert.equal(output.value, 29);
     } else {
       assert.equal(output, dependency);
     }
-    const expected = kind === "detached" || kind === "capture_chain" ? ["get apply", "apply"]
-      : ["get apply", "apply", "require"];
+    const expected = ["get apply", "apply"];
+    if (["reexport", "bindings", "caught", "class_initializer_call"].includes(kind)) expected.push("require");
+    if (kind === "class_initializer_call") {
+      expected.push("initialize");
+      assert.deepEqual(trace, expected);
+      throwsInInitializer = true;
+      assert.throws(run, error => error === initializerFailure);
+      assert.deepEqual(module.exports, {});
+    }
     assert.deepEqual(trace, expected);
     throws = true;
     if (kind === "caught") assert.equal(run(), failure);

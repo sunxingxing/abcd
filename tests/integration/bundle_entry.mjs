@@ -55,7 +55,7 @@ try {
       assert.equal((await import(pathToFileURL(candidate).href)).marker, original.marker);
       for (const strict of [false, true]) {
         const dest = join(directory, `source-${level}-${strict}`);
-        const run = spawnSync(engine, ['d', abc, '-o', dest, '-j', '8', '--json',
+        const run = spawnSync(engine, ['d', abc, '-o', dest, '-j', '8', '--json', '--performance-summary',
           ...(strict ? ['--require-complete'] : [])], {
           encoding: 'utf8',
           env: { ...process.env, ABCD_DEBUG_ARTIFACTS: '0', ABCD_CACHE_DIR: join(directory, 'cache') },
@@ -64,7 +64,7 @@ try {
         const report = JSON.parse(run.stdout);
         assert.equal(report.recovery.approximate, 1);
         assert.equal(report.recovery.complete, 0);
-        assert.equal(report.record_cache_hits, 0);
+        assert.equal(report.performance.record_cache_enabled, false);
         assert.equal(readFileSync(join(dest, 'module.mjs'), 'utf8'), text);
       }
       const loaded = join(directory, `anonymous${level}`);
