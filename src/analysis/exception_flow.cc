@@ -247,8 +247,8 @@ ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
 ExceptionFlowResult BuildCaptureFlow(const abc::MethodBody& body,
     abc::ProfileId profile, std::uint64_t frame_size,
     const abc::FrameLayout* frame, ExceptionDispatch* retained_dispatch, PrivateNameUse private_names,
-    NormalFlow* retained_normal) {
+    NormalFlow* retained_normal, LexicalAllocationFailures lexical_allocations) {
   return Build(body, profile, frame_size, {}, frame, {}, {},
-               FlowUse::kCapture, private_names, retained_dispatch, {}, {}, retained_normal);
+               FlowUse::kCapture, private_names, retained_dispatch, {}, {}, retained_normal, lexical_allocations);
 }
 }  // namespace abcd::analysis
