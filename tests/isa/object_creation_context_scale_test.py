@@ -2,7 +2,7 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 
-"""Compile independent accessor families and measure bounded context construction."""
+"""Compare ordering checks and retained forest size across self-built accessor families."""
 import pathlib
 import re
 import subprocess
@@ -29,14 +29,17 @@ def main():
                                     check=False, capture_output=True, text=True)
             assert result.returncode == 0, (result.stdout, result.stderr)
             print(result.stdout, end="", flush=True)
-            work = {key: int(value) for key, value in
-                    re.findall(r"\b(\w*work)=(\d+)", result.stdout)}
-            assert "work" in work, result.stdout
+            measurements = {key: int(value) for key, value in
+                            re.findall(r"\b(retained_nodes|order_checks)=(\d+)", result.stdout)}
+            assert measurements and all(measurements.values()), result.stdout
             if previous is not None:
-                assert work.keys() == previous.keys(), (previous, work)
-                for key, value in work.items():
-                    assert value < previous[key] * 3, (key, previous, work)
-            previous = work
+                assert measurements.keys() == previous.keys(), (previous, measurements)
+                for key, value in measurements.items():
+                    if key == "order_checks":
+                        assert value == previous[key], (key, previous, measurements)
+                    else:
+                        assert value < previous[key] * 3, (key, previous, measurements)
+            previous = measurements
 
 
 if __name__ == "__main__":

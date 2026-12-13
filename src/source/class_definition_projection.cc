@@ -340,6 +340,12 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     };
     EffectOrder operand_order;
     const auto* predecessors = &order->before;
+    struct ObjectOperand { OpId end, consumer; };
+    std::vector<std::optional<ObjectOperand>> object_operands;
+    std::vector<std::optional<OpId>> operand_entries;
+    const auto entry = [&](OpId id) {
+      return operand_entries.empty() ? id : operand_entries[id.value].value_or(id);
+    };
     if (receiver == DefinitionReceiver::kObject) {
       // Data properties, spreads and prototype setters can connect member
       // events on the same fresh object. Follow the existing effect chain.
@@ -347,26 +353,81 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       // their operand, allocation, effect order and exception verification.
       std::size_t fields = 0;
       bool joined_operands = false;
+      std::vector<std::optional<OpId>> data_receivers;
+      const auto data_receiver = [&](OpId id) -> std::optional<OpId> {
+        const auto& field = graph.ops[id.value];
+        if (!data_definition(field)) return {};
+        const auto& base = graph.uses[field.first_use.value];
+        const auto* value = std::get_if<ValueId>(&base.operand);
+        if (base.role != OperandRole::kBase || !value) return {};
+        const auto* origin = std::get_if<OpResult>(&graph.values[value->value].origin);
+        if (!origin) return {};
+        const auto& producer = graph.ops[origin->op.value];
+        if (std::holds_alternative<ValueObjectAllocation>(producer.operation)) return origin->op;
+        if (!std::holds_alternative<ValueCopy>(producer.operation)) return {};
+        // Index effects reached through phased register copies once. Each copy
+        // belongs to just one allocation's def-use tree.
+        if (data_receivers.empty()) {
+          data_receivers.resize(graph.ops.size());
+          for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
+            const auto& allocation = graph.ops[i];
+            if (allocation.life != ValueLife::kLive || !allocation.result ||
+                !std::holds_alternative<ValueObjectAllocation>(allocation.operation)) continue;
+            observe(*allocation.result, [&](UseId, const OperandUse& use) {
+              const auto* consumer = std::get_if<OpId>(&use.owner);
+              if (consumer && use.role == OperandRole::kBase && data_definition(graph.ops[consumer->value]))
+                data_receivers[consumer->value] = OpId{i};
+            });
+          }
+        }
+        return data_receivers[id.value];
+      };
+      struct OperandTask { OpId current, allocation; };
+      std::vector<OperandTask> pending_operands;
+      const auto record_store = [&](OpId id, OpId allocation) {
+        if (private_stores.empty()) private_stores.resize(graph.ops.size());
+        private_stores[id.value] = allocation;
+        fields += corridors[allocation.value].last && data_definition(graph.ops[id.value]);
+      };
       const auto pair_for = [&](OpId read) -> const GuardedRead* {
         if (guarded.empty()) return nullptr;
         const auto pair = std::lower_bound(guarded.begin(), guarded.end(), read,
             [&](const auto& row, OpId id) { return row.read < id; });
         return pair != guarded.end() && pair->read == read ? &*pair : nullptr;
       };
-      const auto connect = [&](OpId current, std::optional<UseId> computed_key) {
+      const auto connect = [&](OpId current, OpId allocation, std::optional<UseId> computed_key) {
         if (!HasOrderedEffect(graph.ops[current.value])) return;
-        const auto allocation = *result.owners[current.value];
         bool key_expression = false;
-        while (const auto* predecessor = std::get_if<OpId>(&(*predecessors)[current.value])) {
-          if (*predecessor == allocation || owner(predecessor->value)) break;
+        while (const auto* predecessor = std::get_if<OpId>(&(*predecessors)[entry(current).value])) {
+          if (*predecessor == allocation) break;
           const auto& op = graph.ops[predecessor->value];
           require(order.Before(graph, allocation, op.block, op.order), Error::kFlow);
+          const auto claimed = owner(predecessor->value);
+          if (claimed == allocation) break;
+          const auto operand_owner = claimed ? claimed : data_receiver(*predecessor);
+          if (operand_owner && *operand_owner != allocation) {
+            // Keep the operand object's installation chain independent. Its
+            // closed extent, sole consumer and enclosing predecessor are
+            // checked below against the same effect order and def-use graph.
+            const auto child = *operand_owner;
+            const auto& start = graph.ops[child.value];
+            require(order.Before(graph, allocation, start.block, start.order) &&
+                order.Before(graph, child, op.block, op.order), Error::kFlow);
+            if (object_operands.empty()) {
+              object_operands.resize(graph.ops.size());
+              operand_entries.resize(graph.ops.size());
+            }
+            require(!object_operands[child.value], Error::kFlow);
+            object_operands[child.value] = ObjectOperand{*predecessor, current};
+            operand_entries[current.value] = child;
+            if (!claimed) {
+              record_store(*predecessor, child);
+              pending_operands.push_back({*predecessor, child});
+            }
+            continue;
+          }
           if (data_definition(op)) {
-            const auto& use = graph.uses[op.first_use.value];
-            // The allocation's existing copy-observation walk checks this
-            // candidate's exact receiver identity below.
-            require(use.role == OperandRole::kBase && std::holds_alternative<ValueId>(use.operand), Error::kFlow);
-            ++fields;
+            require(operand_owner == allocation, Error::kFlow);
             key_expression = false;
           } else if (!op.result) {
             // The guard has no result of its own. Attach it to the proved
@@ -396,21 +457,23 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             });
             require(consumer.has_value(), Error::kFlow);
           }
-          if (private_stores.empty()) {
-            private_stores.resize(graph.ops.size());
-          }
-          private_stores[predecessor->value] = allocation;
+          record_store(*predecessor, allocation);
           current = *predecessor;
         }
-        joined_operands |= std::holds_alternative<EffectJoin>((*predecessors)[current.value]);
+        joined_operands |= std::holds_alternative<EffectJoin>((*predecessors)[entry(current).value]);
       };
       const auto connect_members = [&] {
         for (const auto& site : requested) {
           const auto* computed = std::get_if<ComputedMemberKey>(&site.key);
           const auto key = computed ? std::optional{computed->use} : std::nullopt;
-          connect(site.definition, key);
-          for (const auto& method : site.Methods()) if (method.operation) connect(*method.operation, key);
+          connect(site.definition, site.creation, key);
+          for (const auto& method : site.Methods()) if (method.operation) connect(*method.operation, site.creation, key);
         }
+        for (std::size_t i = 0; i < pending_operands.size(); ++i) {
+          const auto task = pending_operands[i];
+          connect(task.current, task.allocation, {});
+        }
+        pending_operands.clear();
       };
       connect_members();
       if (joined_operands) {
@@ -514,6 +577,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           }
           predecessors = &operand_order->before;
           std::fill(private_stores.begin(), private_stores.end(), std::nullopt);
+          std::fill(object_operands.begin(), object_operands.end(), std::nullopt);
+          std::fill(operand_entries.begin(), operand_entries.end(), std::nullopt);
           fields = 0;
           connect_members();
         }
@@ -521,7 +586,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       if (fields) {
         result.data_definitions.reserve(fields);
         for (std::size_t i = 0; i < private_stores.size(); ++i) {
-          if (private_stores[i] && data_definition(graph.ops[i]))
+          if (private_stores[i] && corridors[private_stores[i]->value].last && data_definition(graph.ops[i]))
             result.data_definitions.push_back({*private_stores[i], {static_cast<std::uint32_t>(i)}, {order->position[i]}});
         }
         require(result.data_definitions.size() == fields, Error::kFlow);
@@ -530,13 +595,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       if (!owner(i) || !HasOrderedEffect(graph.ops[i])) continue;
       const auto creation = *owner(i);
-      const auto* predecessor = std::get_if<OpId>(&(*predecessors)[i]);
+      const auto anchor = entry(OpId{static_cast<std::uint32_t>(i)});
+      const auto* predecessor = std::get_if<OpId>(&(*predecessors)[anchor.value]);
       require(predecessor && (*predecessor == creation ||
                               owner(predecessor->value) == creation),
               Error::kFlow);
       require(order.Before(graph, *predecessor, graph.ops[i].block, graph.ops[i].order), Error::kFlow);
-      if (order->before[i] != EffectPredecessor{*predecessor})
-        require(operand_order->after[predecessor->value] == OpId{static_cast<std::uint32_t>(i)}, Error::kFlow);
+      if (order->before[anchor.value] != EffectPredecessor{*predecessor})
+        require(operand_order->after[predecessor->value] == anchor, Error::kFlow);
       require(!successors[predecessor->value], Error::kFlow); successors[predecessor->value] = 1;
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -546,20 +612,20 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       require(!corridor.tail, Error::kFlow); corridor.tail = OpId{static_cast<std::uint32_t>(i)};
     }
     std::size_t checked_data_receivers = 0;
-    const auto completed = [&](const OperandUse& use, OpId creation, OpId end) {
+    const auto completed = [&](const OperandUse& use, OpId creation, OpId end) -> bool {
       WorkBlockId block; std::uint32_t position;
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         require(owner->value < graph.ops.size(), Error::kFlow);
         if (receiver == DefinitionReceiver::kObject) {
-          if (IsPrivateMemberReceiverUse(result.owners, *owner, creation, use.role)) return;
+          if (IsPrivateMemberReceiverUse(result.owners, *owner, creation, use.role)) return false;
           if (!private_stores.empty() && private_stores[owner->value] == creation &&
               use.role == OperandRole::kBase &&
               data_definition(graph.ops[owner->value])) {
-            ++checked_data_receivers;
-            return;
+            checked_data_receivers += corridors[creation.value].last.has_value();
+            return false;
           }
         } else if (result.owners[owner->value] == creation ||
-            (!private_stores.empty() && private_stores[owner->value] == creation)) return;
+            (!private_stores.empty() && private_stores[owner->value] == creation)) return false;
         const auto& observer = graph.ops[owner->value];
         block = observer.block; position = observer.order;
       } else {
@@ -570,16 +636,27 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
         block = edge.source; position = graph.blocks[block.value].op_count;
       }
       require(order.Before(graph, end, block, position), Error::kFlow);
+      return true;
     };
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& corridor = corridors[i];
-      if (!corridor.last) continue;
+      const auto nested = object_operands.empty() ? std::nullopt : object_operands[i];
+      auto end = corridor.last;
+      if (nested) end = nested->end;
+      if (!end) continue;
       const auto& creation = graph.ops[i];
-      require(corridor.tail == corridor.last && HasOrderedEffect(creation), Error::kFlow);
+      require(corridor.tail == end && HasOrderedEffect(creation), Error::kFlow);
       require(creation.result.has_value());
+      bool observed = false;
       observe(*creation.result, [&](UseId, const OperandUse& use) {
-        completed(use, OpId{static_cast<std::uint32_t>(i)}, *corridor.last);
+        const bool external = completed(use, OpId{static_cast<std::uint32_t>(i)}, *end);
+        if (!nested || !external) return;
+        const auto* consumer = std::get_if<OpId>(&use.owner);
+        require(!observed && consumer && *consumer == nested->consumer &&
+            use.purpose == ReadPurpose::kOperand, Error::kFlow);
+        observed = true;
       });
+      require(!nested || observed, Error::kFlow);
     }
     require(checked_data_receivers == result.data_definitions.size(), Error::kFlow);
     for (const auto prototype : result.prototypes) {

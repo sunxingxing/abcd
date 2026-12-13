@@ -83,7 +83,8 @@ void Run(const std::filesystem::path& path,
     const auto& object = std::get<ObjectExpr>(node.expression);
     test::Check(object.properties.count == (scale ? 2U * *scale : 5U));
     if (scale)
-      std::cout << "scale=" << *scale << " work=" << forest.work << '\n';
+      std::cout << "scale=" << *scale << " retained_nodes="
+                << forest.expressions.size() + forest.properties.size() << '\n';
     if (!scale) {
       const std::array<std::u16string_view, 5> create_keys{
           u"head", u"value", u"readonly", u"tail", u"value"};
