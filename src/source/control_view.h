@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_CONTROL_VIEW_H_
 #define ABCD_SOURCE_CONTROL_VIEW_H_
 
+#include "../analysis/value_operation.h"
 #include "abcd/analysis/value_ir.h"
 
 namespace abcd::source {
@@ -43,7 +44,7 @@ inline ControlTermination BlockTermination(const analysis::ValueProgram& graph,
                                            const analysis::WorkBlock& block) {
   if (!block.op_count) return ControlTermination::kNormal;
   const auto& op = graph.ops[block.first_op.value + block.op_count - 1].operation;
-  return std::holds_alternative<analysis::ValueReturn>(op) || std::holds_alternative<analysis::ValueThrow>(op) ?
+  return analysis::IsValueOperation<analysis::ValueReturn>(op) || analysis::IsValueOperation<analysis::ValueThrow>(op) ?
       ControlTermination::kAbrupt : ControlTermination::kNormal;
 }
 struct ControlLink {

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "../analysis/value_edits.h"
 #include "expression_children.h"
 #include "expression_grammar.h"
@@ -337,7 +338,7 @@ class TreeBuilder {
       for (std::size_t i = 0; i < tree_.receiver_guards.size(); ++i) {
         const auto id = tree_.receiver_guards[i];
         Require((i == 0 || tree_.receiver_guards[i - 1] < id) && id.value < graph_.ops.size() &&
-            std::holds_alternative<analysis::ValueSuperCheck>(graph_.ops[id.value].operation), Error::kOwnership);
+            analysis::IsValueOperation<analysis::ValueSuperCheck>(graph_.ops[id.value].operation), Error::kOwnership);
         // A non-constructor may consume only a proven initialized captured
         // receiver. Repeated-super/uninitialized checks remain constructor-only.
         Require(tree_.callable == CallableKind::kDerivedConstructor ||
@@ -1425,7 +1426,7 @@ class TreeBuilder {
         const auto& range = forest_.throws[*throw_ranges_[id.value]];
         EmitAssignments(forest_.throw_assignments, range.first, range.count, draft);
       }
-      if (selected_condition && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+      if (selected_condition && analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
         // A nested predicate selection owns its branch at Commit. Its Before
         // block remains in the condition path for edge correspondence only.
         if (exceptions_ && logical_branches_[id.value] &&
@@ -1433,7 +1434,7 @@ class TreeBuilder {
         Require(forest_.operations[id.value].has_value(), Error::kOwnership);
         tree_.operations.push_back({id, *forest_.operations[id.value]}); continue;
       }
-      if (exceptions_ && std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+      if (exceptions_ && analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
         // Branch successors belong to Commit. Its condition may be emitted
         // there only across an empty Before->Commit boundary, never phi writes.
         Require(BranchCommitAdmissible(evaluation.kind, block.edge_count, block.first_edge), Error::kControl);
@@ -1473,13 +1474,13 @@ class TreeBuilder {
         tree_.operations.push_back({id, *expression});
         continue;
       }
-      if (std::holds_alternative<analysis::ValueJump>(op.operation)) {
+      if (analysis::IsValueOperation<analysis::ValueJump>(op.operation)) {
         const AnchorId anchor{static_cast<std::uint32_t>(tree_.anchors.size())};
         tree_.anchors.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, origin});
         tree_.operations.push_back({id, anchor});
         continue;
       }
-      if (std::holds_alternative<analysis::ValueDebugger>(op.operation)) {
+      if (analysis::IsValueOperation<analysis::ValueDebugger>(op.operation)) {
         Require(!expression && !op.result, Error::kOwnership);
         const auto statement = Statement(DebuggerStmt{}, origin);
         Append(draft, statement);
@@ -1490,7 +1491,7 @@ class TreeBuilder {
       if (forest_.initializations[id.value]) {
         // A deferred cell is declared by its first store. Any scope narrowing
         // needs the independent private-lifetime proof.
-        if (std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) {
+        if (analysis::IsValueOperation<analysis::ValueLexicalStore>(op.operation)) {
           const auto cell = evaluation_.cells->cells.operations[id.value];
           Require(evaluation.kind == EvaluationKind::kRoot && cell && cell->value < deferred_drafts_.size(), Error::kBinding);
           // Keep the original allocation event. Fresh lifetime verification
@@ -1503,7 +1504,7 @@ class TreeBuilder {
         const auto statement = Statement(DeclarationStmt{*forest_.initializations[id.value], expression, form}, origin);
         Append(draft, statement);
         tree_.operations.push_back({id, statement});
-      } else if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+      } else if (analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
         EmitBranch(id, region, block.first_edge, draft);
       } else if (const auto* returned = std::get_if<analysis::ValueReturn>(&op.operation)) {
         const bool implicit = tree_.derived_protocol && std::binary_search(
@@ -1512,7 +1513,7 @@ class TreeBuilder {
         const auto statement = Statement(ReturnStmt{expression, implicit, without_await}, origin);
         Append(draft, statement);
         tree_.operations.push_back({id, statement});
-      } else if (std::holds_alternative<analysis::ValueThrow>(op.operation)) {
+      } else if (analysis::IsValueOperation<analysis::ValueThrow>(op.operation)) {
         const auto statement = Statement(ThrowStmt{*expression}, origin);
         Append(draft, statement);
         tree_.operations.push_back({id, statement});
@@ -1588,7 +1589,7 @@ class TreeBuilder {
             PushSyntax(decision_roots_, forest_.throw_assignments[range.first + j]);
           }
         }
-        if (std::holds_alternative<analysis::ValueBranch>(op.operation)) {
+        if (analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
           Require(BranchCommitAdmissible(placement.kind, path.edge_count, path.first_edge), Error::kControl);
           continue;
         }
@@ -1607,7 +1608,7 @@ class TreeBuilder {
       // An initialized guard owns only its original boundary. The checked,
       // possibly-throwing read disposition deliberately cannot enter this path.
       if (placement.kind == EvaluationKind::kConcurrentNotification || Disposition(placement.kind) == EvaluationDisposition::kAnchor ||
-          std::holds_alternative<analysis::ValueJump>(op.operation)) {
+          analysis::IsValueOperation<analysis::ValueJump>(op.operation)) {
         const AnchorId anchor{static_cast<std::uint32_t>(tree_.anchors.size())};
         tree_.anchors.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, TreeOriginId{op.origin.value}});
         tree_.operations.push_back({id, anchor}); continue;
@@ -1644,8 +1645,8 @@ class TreeBuilder {
         // a value to the operand schedule. Its result is discarded here.
         Require(exceptions_ && placement.kind == EvaluationKind::kRoot &&
             !forest_.initializations[id.value] && !IsReceiverGuard(tree_, id) &&
-            !std::holds_alternative<analysis::ValueReturn>(op.operation) &&
-            !std::holds_alternative<analysis::ValueThrow>(op.operation), Error::kOwnership);
+            !analysis::IsValueOperation<analysis::ValueReturn>(op.operation) &&
+            !analysis::IsValueOperation<analysis::ValueThrow>(op.operation), Error::kOwnership);
         PushSyntax(decision_roots_, RootExpression(id, *expression));
       }
       tree_.operations.push_back({id, *expression});
@@ -2037,13 +2038,13 @@ class TreeBuilder {
       const auto& phase = graph_.phases[SourceBlock(node).value];
       if (phase.operation) witness_.prefix_event = At(*phase.operation);
       RequireDecision(phase.phase == analysis::ExceptionPhase::kCommit && phase.operation &&
-          std::holds_alternative<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation), DecisionPrefixError::kCommitPredicate);
+          analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation), DecisionPrefixError::kCommitPredicate);
       return *phase.operation;
     }
     RequireDecision(block.op_count != 0, DecisionPrefixError::kEmptyPredicate);
     const analysis::OpId op{block.first_op.value + block.op_count - 1};
     witness_.prefix_event = At(op);
-    RequireDecision(std::holds_alternative<analysis::ValueBranch>(graph_.ops[op.value].operation), DecisionPrefixError::kBranchPredicate);
+    RequireDecision(analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[op.value].operation), DecisionPrefixError::kBranchPredicate);
     return op;
   }
   void OrientBranches() {
@@ -2160,8 +2161,8 @@ class TreeBuilder {
           if (graph_.ops[id].life == analysis::ValueLife::kLive &&
               (evaluation_.operations[id].kind == EvaluationKind::kRoot ||
                evaluation_.operations[id].kind == EvaluationKind::kEnvironment) &&
-              !std::holds_alternative<analysis::ValueBranch>(graph_.ops[id].operation) &&
-              !std::holds_alternative<analysis::ValueJump>(graph_.ops[id].operation)) return true;
+              !analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[id].operation) &&
+              !analysis::IsValueOperation<analysis::ValueJump>(graph_.ops[id].operation)) return true;
         }
         if (next == predicate) break;
         RequireDecisionContinuation(node);
@@ -2488,8 +2489,8 @@ class TreeBuilder {
           Require(
               op.life != analysis::ValueLife::kLive ||
                   evaluation_.operations[id].kind != EvaluationKind::kRoot ||
-                  std::holds_alternative<analysis::ValueBranch>(op.operation) ||
-                  std::holds_alternative<analysis::ValueJump>(op.operation),
+                  analysis::IsValueOperation<analysis::ValueBranch>(op.operation) ||
+                  analysis::IsValueOperation<analysis::ValueJump>(op.operation),
               Error::kOwnership);
         }
       EmitBlock(control_.nodes[at.value], parent, true);
@@ -2592,7 +2593,7 @@ class TreeBuilder {
       EmitAssignments(forest_.catch_assignments, range.first, range.count, draft);
     }
     if (phase.phase == analysis::ExceptionPhase::kCommit && phase.operation &&
-        std::holds_alternative<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation)) {
+        analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[phase.operation->value].operation)) {
       if (const auto* route = YieldReturnBranch(evaluation_, *phase.operation)) {
         EmitEdge(route->next, draft); return;
       }
@@ -2633,7 +2634,7 @@ class TreeBuilder {
   void EmitCells(analysis::OpId allocation, std::size_t draft, TreeOriginId origin) {
     WitnessScope witness(*this, TreeObligation::kDeferredDeclaration, At(allocation));
     Require(bool(evaluation_.cells), Error::kBinding);
-    if (!std::holds_alternative<analysis::ValueEnvironmentPush>(graph_.ops[allocation.value].operation)) return;
+    if (!analysis::IsValueOperation<analysis::ValueEnvironmentPush>(graph_.ops[allocation.value].operation)) return;
     const auto& cells = evaluation_.cells->cells.cells;
     // Verified CellPlan storage is ordered by allocation then slot. A binary
     // search avoids rescanning every cell for each environment operation.

@@ -4,6 +4,7 @@
 #include "member_update.h"
 #ifndef ABCD_SOURCE_EVALUATION_PLAN_H_
 #define ABCD_SOURCE_EVALUATION_PLAN_H_
+#include "../analysis/value_operation.h"
 #include "condition_prefix.h"
 #include "for_of_evaluation_plan.h"
 #include "template_construction.h"
@@ -549,9 +550,9 @@ inline std::optional<analysis::UseId> NestedLiteralUse(const EvaluationPlan& pla
 }
 inline bool IsArrayCursor(const EvaluationPlan& plan, analysis::OpId id, const analysis::ValueProgram& graph) {
   return IsArrayInitialization(plan, id) &&
-      !std::holds_alternative<analysis::ValueArraySpread>(graph.ops[id.value].operation) &&
-      !std::holds_alternative<analysis::ValueComputedOwnWrite>(graph.ops[id.value].operation) &&
-      !std::holds_alternative<analysis::ValueIndexedWrite>(graph.ops[id.value].operation);
+      !analysis::IsValueOperation<analysis::ValueArraySpread>(graph.ops[id.value].operation) &&
+      !analysis::IsValueOperation<analysis::ValueComputedOwnWrite>(graph.ops[id.value].operation) &&
+      !analysis::IsValueOperation<analysis::ValueIndexedWrite>(graph.ops[id.value].operation);
 }
 // After fresh evaluation verification: Hole transport closed over copies and
 // absent heritage has positions, but no JS value/binding. Phased comparisons,
@@ -568,8 +569,8 @@ inline bool IsAbsentHeritageTransport(const analysis::ValueProgram& graph,
          op.exceptional == analysis::ExceptionalCompletion::kImpossible &&
          graph.values[op.result->value].domain ==
              analysis::ValueKinds::Hole() &&
-         (std::holds_alternative<analysis::ValueHole>(op.operation) ||
-          std::holds_alternative<analysis::ValueCopy>(op.operation));
+         (analysis::IsValueOperation<analysis::ValueHole>(op.operation) ||
+          analysis::IsValueOperation<analysis::ValueCopy>(op.operation));
 }
 inline bool NeedsHoleToken(const EvaluationPlan& plan) {
   if (!plan.holes || plan.flow != EvaluationFlow::kPhased) return false;
@@ -669,7 +670,7 @@ EvaluationMemberOwners(const EvaluationPlan& plan) {
     const analysis::ValueProgram& graph, std::span<const std::optional<analysis::OpId>> owners,
     std::size_t operation) {
   const auto owner = owners.empty() ? std::nullopt : owners[operation];
-  return owner && std::holds_alternative<analysis::ValueObjectAllocation>(graph.ops[owner->value].operation)
+  return owner && analysis::IsValueOperation<analysis::ValueObjectAllocation>(graph.ops[owner->value].operation)
       ? owner : std::nullopt;
 }
 // Scalar JS order or staged invocation inputs (callee, raw receiver, args).
@@ -756,7 +757,7 @@ inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& gr
     return found;
   };
   const auto load = producer(graph.uses[op.first_use.value].operand);
-  if (!load || !std::holds_alternative<ValueLexicalLoad>(graph.ops[load->value].operation) ||
+  if (!load || !analysis::IsValueOperation<ValueLexicalLoad>(graph.ops[load->value].operation) ||
       !graph.ops[load->value].result || (plan.flow == EvaluationFlow::kNormal && only(*load) != conversion)) return {};
   std::optional<OpId> update;
   std::optional<OpId> store;
@@ -785,7 +786,7 @@ inline std::optional<CellPostfix> CellPostfixAt(const analysis::ValueProgram& gr
     }
     if (update) store = only(*update);
   }
-  if (!store || !std::holds_alternative<ValueLexicalStore>(graph.ops[store->value].operation) ||
+  if (!store || !analysis::IsValueOperation<ValueLexicalStore>(graph.ops[store->value].operation) ||
       producer(graph.uses[graph.ops[store->value].first_use.value].operand) != update) return {};
   const auto& cells = *plan.cells;
   const auto cell = cells.cells.operations[load->value];
@@ -832,15 +833,15 @@ inline std::optional<CellPostfix> CellPostfixOwning(const analysis::ValueProgram
     return result ? std::optional{result->op} : std::nullopt;
   };
   std::optional<OpId> conversion;
-  if (std::holds_alternative<ValueLexicalLoad>(op.operation) && op.result) {
+  if (analysis::IsValueOperation<ValueLexicalLoad>(op.operation) && op.result) {
     for (auto at = graph.values[op.result->value].first_use; at && !conversion; at = graph.uses[at->value].next) {
       const auto* owner = std::get_if<OpId>(&graph.uses[at->value].owner);
       if (graph.uses[at->value].life == ValueLife::kLive && owner &&
           plan.operations[owner->value].kind != EvaluationKind::kAlias) conversion = *owner;
     }
-  } else if (std::holds_alternative<ValueUnary>(op.operation) && op.use_count == 1) {
+  } else if (analysis::IsValueOperation<ValueUnary>(op.operation) && op.use_count == 1) {
     conversion = producer(op.first_use);
-  } else if (std::holds_alternative<ValueLexicalStore>(op.operation) && op.use_count >= 1) {
+  } else if (analysis::IsValueOperation<ValueLexicalStore>(op.operation) && op.use_count >= 1) {
     if (const auto update = producer(op.first_use); update && graph.ops[update->value].use_count == 1)
       conversion = producer(graph.ops[update->value].first_use);
   }

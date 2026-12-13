@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_LOGICAL_EVALUATION_H_
 #define ABCD_SOURCE_LOGICAL_EVALUATION_H_
 
+#include "../analysis/value_operation.h"
 #include "evaluation_plan.h"
 #include "tree_checks.h"
 
@@ -28,13 +29,13 @@ inline bool LocalLiteralMember(const analysis::ValueProgram& graph, const Evalua
   // interval at each projected member's original operation.
   const auto& nested = plan.literals->nested;
   return owner && owner->value < nested.size() && nested[owner->value] &&
-      std::holds_alternative<analysis::ValueObjectAllocation>(graph.ops[owner->value].operation);
+      analysis::IsValueOperation<analysis::ValueObjectAllocation>(graph.ops[owner->value].operation);
 }
 inline bool NativeStagedField(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::OpId id) {
   const auto& operation = graph.ops[id.value].operation;
   return IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
-      (IsComputedDataDefinition(operation) || std::holds_alternative<analysis::ValueCopyProperties>(operation));
+      (IsComputedDataDefinition(operation) || analysis::IsValueOperation<analysis::ValueCopyProperties>(operation));
 }
 inline bool NativeStagedFieldOperand(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     analysis::OpId id, analysis::OperandRole role) {

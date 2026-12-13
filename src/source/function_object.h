@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_FUNCTION_OBJECT_H_
 #define ABCD_SOURCE_FUNCTION_OBJECT_H_
 
+#include "../analysis/value_operation.h"
 #include "abcd/analysis/value_ir.h"
 
 namespace abcd::source {
@@ -16,7 +17,7 @@ enum class FunctionObjectKind : std::uint8_t { kClass, kFunction };
 // Never infer this brand from parameters, names, getter results or wrappers.
 [[nodiscard]] inline std::optional<FunctionObjectKind> DirectFunctionObject(
     const analysis::ValueOperation& operation) {
-  if (std::holds_alternative<analysis::ValueClassCreation>(operation)) return FunctionObjectKind::kClass;
+  if (analysis::IsValueOperation<analysis::ValueClassCreation>(operation)) return FunctionObjectKind::kClass;
   if (const auto* function = std::get_if<analysis::ValueFunctionCreation>(&operation);
       function && function->kind == analysis::CreationKind::kFunction &&
       function->home_object == analysis::HomeObjectInput::kCurrentFunction)
@@ -27,8 +28,8 @@ enum class FunctionObjectKind : std::uint8_t { kClass, kFunction };
 // family child: function/class creation, and a literal object buffer whose
 // METHOD entries CloneObjectLiteral binds. Capture permission is still proved.
 [[nodiscard]] inline bool CapturesEnvironment(const analysis::ValueOperation& operation) {
-  if (std::holds_alternative<analysis::ValueFunctionCreation>(operation) ||
-      std::holds_alternative<analysis::ValueClassCreation>(operation)) return true;
+  if (analysis::IsValueOperation<analysis::ValueFunctionCreation>(operation) ||
+      analysis::IsValueOperation<analysis::ValueClassCreation>(operation)) return true;
   const auto* object = std::get_if<analysis::ValueObjectAllocation>(&operation);
   return object && object->literal.has_value();
 }

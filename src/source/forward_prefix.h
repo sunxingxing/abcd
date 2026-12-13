@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_FORWARD_PREFIX_H_
 #define ABCD_SOURCE_FORWARD_PREFIX_H_
+#include "../analysis/value_operation.h"
 #include "abcd/analysis/value_ir.h"
 namespace abcd::source {
 // A normal verified basic block executes its linear prefix before its control
@@ -15,10 +16,10 @@ inline std::uint32_t ForwardPrefixLength(const analysis::ValueProgram& graph,
   for(std::uint32_t i=0;i<block.op_count;++i) {
     const auto& op=graph.ops[block.first_op.value+i];
     if(op.life!=analysis::ValueLife::kLive)continue;
-    if(std::holds_alternative<analysis::ValueBranch>(op.operation) ||
-       std::holds_alternative<analysis::ValueJump>(op.operation) ||
-       std::holds_alternative<analysis::ValueReturn>(op.operation) ||
-       std::holds_alternative<analysis::ValueThrow>(op.operation))return i;
+    if(analysis::IsValueOperation<analysis::ValueBranch>(op.operation) ||
+       analysis::IsValueOperation<analysis::ValueJump>(op.operation) ||
+       analysis::IsValueOperation<analysis::ValueReturn>(op.operation) ||
+       analysis::IsValueOperation<analysis::ValueThrow>(op.operation))return i;
   }
   return block.op_count;
 }

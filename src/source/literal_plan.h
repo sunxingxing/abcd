@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_LITERAL_PLAN_H_
 #define ABCD_SOURCE_LITERAL_PLAN_H_
 
+#include "../analysis/value_operation.h"
 #include "abcd/source/evaluation_plan_cause.h"
 #include "abcd/analysis/value_ir.h"
 #include <span>
@@ -25,9 +26,9 @@ inline bool IsComputedLiteralDefinition(const analysis::ValueOperation& operatio
 }
 inline bool IsLiteralDefinition(const analysis::ValueOperation& operation) {
   return IsComputedLiteralDefinition(operation) ||
-      std::holds_alternative<analysis::ValueCopyProperties>(operation) ||
-      std::holds_alternative<analysis::ValueOwnWrite>(operation) ||
-      std::holds_alternative<analysis::ValueIndexedWrite>(operation);
+      analysis::IsValueOperation<analysis::ValueCopyProperties>(operation) ||
+      analysis::IsValueOperation<analysis::ValueOwnWrite>(operation) ||
+      analysis::IsValueOperation<analysis::ValueIndexedWrite>(operation);
 }
 struct EvaluationPlan;
 struct CellEvaluation;
@@ -46,7 +47,7 @@ inline bool IsReceiverOperand(const analysis::ValueProgram& graph, const analysi
   if (!origin || origin->op.value >= graph.ops.size()) return false;
   const auto& producer = graph.ops[origin->op.value];
   return producer.life == analysis::ValueLife::kLive && producer.result == *value &&
-      std::holds_alternative<analysis::ValueFrameThis>(producer.operation);
+      analysis::IsValueOperation<analysis::ValueFrameThis>(producer.operation);
 }
 // The initialized receiver identity is the same in ordinary and phased IR.
 // The surrounding tree still proves evaluation order, exceptional dispatch
@@ -106,7 +107,7 @@ struct LiteralPlan {
   if (owners.empty() || !owners[operation]) return false;
   const auto* write = std::get_if<analysis::ValueComputedOwnWrite>(&graph.ops[operation].operation);
   return write && write->name_setting == analysis::PropertyNameSetting::kPropertyKey &&
-      std::holds_alternative<analysis::ValueObjectAllocation>(graph.ops[owners[operation]->value].operation);
+      analysis::IsValueOperation<analysis::ValueObjectAllocation>(graph.ops[owners[operation]->value].operation);
 }
 [[nodiscard]] std::optional<analysis::ValueOperand> RepeatedLiteralOperand(
     const analysis::ValueProgram&, const LiteralPlan*, const analysis::ValueOperand&);

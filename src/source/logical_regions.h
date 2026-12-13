@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_LOGICAL_REGIONS_H_
 #define ABCD_SOURCE_LOGICAL_REGIONS_H_
+#include "../analysis/value_operation.h"
 #include <array>
 #include "condition_prefix.h"
 
@@ -164,7 +165,7 @@ struct SelectionRegion {
 inline bool IsSelectionConstant(const analysis::ValueProgram& graph, analysis::OpId id) {
   if (id.value >= graph.ops.size()) return false;
   const auto& op = graph.ops[id.value];
-  return op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueCopy>(op.operation) &&
+  return op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueCopy>(op.operation) &&
       op.result && op.use_count == 1 && op.first_use.value < graph.uses.size() &&
       !std::holds_alternative<analysis::ValueId>(graph.uses[op.first_use.value].operand) &&
       op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&

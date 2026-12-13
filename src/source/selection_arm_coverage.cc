@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "selection_arm_coverage.h"
 #include "assignment_values.h"
 #include "evaluation_aliases.h"
@@ -14,9 +15,9 @@ using namespace analysis;
 bool ControlOnly(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
       op.exceptional == ExceptionalCompletion::kImpossible &&
-      (std::holds_alternative<ValueNop>(op.operation) ||
-       std::holds_alternative<ValueJump>(op.operation) ||
-       std::holds_alternative<ValueBranch>(op.operation));
+      (analysis::IsValueOperation<ValueNop>(op.operation) ||
+       analysis::IsValueOperation<ValueJump>(op.operation) ||
+       analysis::IsValueOperation<ValueBranch>(op.operation));
 }
 }
 SelectionArmCoverage::SelectionArmCoverage(const ValueProgram& graph, const EvaluationPlan& plan,

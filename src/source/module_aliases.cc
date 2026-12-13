@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "module_aliases.h"
 #include "record_module_reads.h"
 #include "effect_order.h"
@@ -180,7 +181,7 @@ class AliasBinder {
     std::size_t count = 0;
     for (const auto& op : graph.ops) {
       count += op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueModuleWrite>(op.operation);
+          analysis::IsValueOperation<analysis::ValueModuleWrite>(op.operation);
     }
     result_.writes.reserve(count);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {

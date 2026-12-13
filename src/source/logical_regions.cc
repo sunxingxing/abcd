@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "assignment_values.h"
 #include "constructor_event_view.h"
 #include "evaluation_aliases.h"
@@ -119,7 +120,7 @@ bool OwnedGuard(const ValueProgram& graph, const EvaluationPlan& evaluation,
   // snapshot. Later observations of the snapshot do not repeat the guard.
   if (modules.peers.empty() || !modules.peers[id] ||
       evaluation.operations[id].kind != EvaluationKind::kModuleGuard ||
-      !std::holds_alternative<ValueGuard>(graph.ops[id].operation)) return false;
+      !analysis::IsValueOperation<ValueGuard>(graph.ops[id].operation)) return false;
   const auto read = modules.peers[id]->value;
   const auto kind = evaluation.operations[read].kind;
   return graph.ops[read].block == graph.ops[id].block &&
@@ -159,8 +160,8 @@ std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const
     if (op.life != ValueLife::kLive) continue;
     auto& block = blocks[op.block.value];
     block.previous = block.last; block.last = OpId{static_cast<std::uint32_t>(i)};
-    if ((!std::holds_alternative<ValueNop>(op.operation) &&
-         !std::holds_alternative<ValueJump>(op.operation)) || !Pure(op)) block.empty = false;
+    if ((!analysis::IsValueOperation<ValueNop>(op.operation) &&
+         !analysis::IsValueOperation<ValueJump>(op.operation)) || !Pure(op)) block.empty = false;
   }
   for (std::size_t i = 0; i < graph.values.size(); ++i) {
     const auto& value = graph.values[i];
@@ -386,7 +387,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   };
   const auto named_staged_field = [&](OpId field, OperandRole role) {
     return role == OperandRole::kStoredValue &&
-        std::holds_alternative<ValueOwnWrite>(graph.ops[field.value].operation) &&
+        analysis::IsValueOperation<ValueOwnWrite>(graph.ops[field.value].operation) &&
         IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, field);
   };
   // The sole branch consumer owns the selected value regardless of whether
@@ -518,7 +519,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       for (std::uint32_t i = 0; i < range.op_count; ++i) {
         const auto& op = graph.ops[range.first_op.value + i];
         if (op.life == ValueLife::kLive &&
-            (!std::holds_alternative<ValueJump>(op.operation) || !Pure(op))) return false;
+            (!analysis::IsValueOperation<ValueJump>(op.operation) || !Pure(op))) return false;
       }
       return true;
     }
@@ -539,7 +540,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     bool covered = true;
     for (std::uint32_t i = 0; i < range.op_count; ++i) {
       const auto id = range.first_op.value + i; const auto& op = graph.ops[id];
-      if (op.life != ValueLife::kLive || std::holds_alternative<ValueJump>(op.operation)) continue;
+      if (op.life != ValueLife::kLive || analysis::IsValueOperation<ValueJump>(op.operation)) continue;
       if (literal && id >= selected->value && id <= literal->value) continue;
       if (id != selected->value && evaluation.operations[id].kind != EvaluationKind::kInline &&
           !OwnedGuard(graph, evaluation, modules, id)) covered = false;
@@ -552,7 +553,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       auto& coverage = expression_coverage();
       if (coverage.CoversSuffix(entry, *block, *selected, shared)) return true;
     }
-    if (!std::holds_alternative<ValueConstruct>(graph.ops[selected->value].operation)) return false;
+    if (!analysis::IsValueOperation<ValueConstruct>(graph.ops[selected->value].operation)) return false;
     // Pay for the view only after old coverage fails. Fresh tree/evaluation
     // verification reconstructs the same forest; no allocation exclusion is
     // removed and no successful placement is changed.
@@ -574,7 +575,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       const auto id = range.first_op.value + i; const auto& op = graph.ops[id];
       const auto kind = evaluation.operations[id].kind;
       if (op.life != ValueLife::kLive || kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
-          std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation)) continue;
+          analysis::IsValueOperation<ValueJump>(op.operation) || analysis::IsValueOperation<ValueNop>(op.operation)) continue;
       if (!constructors->events[id] || constructors->events[id]->constructor != producer->op) return false;
     }
     return true;
@@ -882,7 +883,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& op = graph.ops[id.value];
     const auto kind = evaluation.operations[id.value].kind;
     return kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
-        !(Pure(op) && (std::holds_alternative<ValueJump>(op.operation) || std::holds_alternative<ValueNop>(op.operation))) &&
+        !(Pure(op) && (analysis::IsValueOperation<ValueJump>(op.operation) || analysis::IsValueOperation<ValueNop>(op.operation))) &&
         !(evaluation.cells && IsInitializedCellGuard(graph, *evaluation.cells, id)) && OrderedEvaluation(op);
   };
   std::vector<OpId> predicate_prefix_roots;
@@ -1145,7 +1146,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         bool suffix = false;
         for (std::uint32_t i = 0; i < tail.op_count; ++i) {
           const auto& op = graph.ops[tail.first_op.value + i];
-          if (op.life == ValueLife::kLive && (!std::holds_alternative<ValueJump>(op.operation) || !Pure(op))) suffix = true;
+          if (op.life == ValueLife::kLive && (!analysis::IsValueOperation<ValueJump>(op.operation) || !Pure(op))) suffix = true;
         }
         if (suffix && !SelectionPrefixAvailable(evaluation, region.branch, construction_mode)) return {};
         return Path{bridge.block, graph.edges[tail.first_edge.value].target, tail.first_edge, child, suffix,
@@ -1156,7 +1157,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           block.first_edge, {}, false, original_entry, {}, {}, effect_path};
       for (std::uint32_t i = 0; i < block.op_count; ++i) {
         const auto& op = graph.ops[block.first_op.value + i];
-        if (op.life != ValueLife::kLive || (std::holds_alternative<ValueJump>(op.operation) && Pure(op))) continue;
+        if (op.life != ValueLife::kLive || (analysis::IsValueOperation<ValueJump>(op.operation) && Pure(op))) continue;
         if (!has_member_arguments()) return {};
         effect_path = true;
       }
@@ -1180,7 +1181,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         graph.values[op.result->value].domain.IsLanguage() :
         DiscardedArgumentEffect(op, placement) ||
         (placement == OpEvaluation{EvaluationKind::kRoot} &&
-         std::holds_alternative<ValueLexicalStore>(op.operation) && IsLexicalAssignment(evaluation, id));
+         analysis::IsValueOperation<ValueLexicalStore>(op.operation) && IsLexicalAssignment(evaluation, id));
     if (!discarded) return false;
     append(id);
     return true;
@@ -1456,7 +1457,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           for (std::uint32_t j = 0; j < source.op_count; ++j) {
             const auto id = source.first_op.value + j; const auto& operation = graph.ops[id];
             if (operation.life != ValueLife::kLive || (predicate && j + 1 == source.op_count) ||
-                std::holds_alternative<ValueJump>(operation.operation)) continue;
+                analysis::IsValueOperation<ValueJump>(operation.operation)) continue;
             const auto kind = evaluation.operations[id].kind;
             const auto argument_prefix = [&](OpId operation) {
               return test_root && argument_prefix_in(operation, *test_root);
@@ -1916,7 +1917,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
       }
       for (std::uint32_t i = 0; i < range.op_count; ++i) {
         const OpId id{range.first_op.value + i}; const auto& op = graph.ops[id.value];
-        if (op.life != ValueLife::kLive || id == branch || std::holds_alternative<ValueJump>(op.operation)) continue;
+        if (op.life != ValueLife::kLive || id == branch || analysis::IsValueOperation<ValueJump>(op.operation)) continue;
         const auto kind = evaluation.operations[id.value].kind;
         if (kind != EvaluationKind::kInline && kind != EvaluationKind::kPredicateSnapshot &&
             kind != EvaluationKind::kAlias && kind != EvaluationKind::kElidedPure &&
@@ -1927,7 +1928,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
     }
     for (std::uint32_t j = 0; j < block.op_count; ++j) {
       const auto id = block.first_op.value + j; const auto& op = graph.ops[id];
-      if (op.life != ValueLife::kLive || std::holds_alternative<ValueJump>(op.operation)) continue;
+      if (op.life != ValueLife::kLive || analysis::IsValueOperation<ValueJump>(op.operation)) continue;
       if (evaluation.operations[id].kind != EvaluationKind::kInline && id != producer->op.value &&
           !OwnedGuard(graph, evaluation, *modules, id)) closed = false;
     }
@@ -1935,7 +1936,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
       const auto& keep = graph.blocks[region.keep->value];
       for (std::uint32_t j = 0; j < keep.op_count; ++j) {
         const auto& op = graph.ops[keep.first_op.value + j];
-        if (op.life == ValueLife::kLive && !std::holds_alternative<ValueJump>(op.operation)) closed = false;
+        if (op.life == ValueLife::kLive && !analysis::IsValueOperation<ValueJump>(op.operation)) closed = false;
       }
     }
     if (closed) {
