@@ -722,6 +722,65 @@ std::uint64_t AllocationMotion(unsigned count, bool split) {
   return original.ops.size();
 }
 
+void SharedOperandMotion(std::uint32_t count, bool split) {
+  Fixture f;
+  const ValueId input{0};
+  f.graph.values.push_back({EntryDefinition{ParameterEntry{0}}, ValueKinds::Language(), {}});
+  std::vector<OpId> allocations, producers;
+  ValueId last{};
+  for (std::uint32_t i = 0; i < count; ++i) {
+    allocations.push_back(OpId{static_cast<std::uint32_t>(f.graph.ops.size())});
+    f.Add(ValueArrayAllocation{}, true, {});
+    f.graph.ops.back().normal = LanguageEffect::kAllocation;
+    last = *f.graph.ops.back().result;
+    producers.push_back(OpId{static_cast<std::uint32_t>(f.graph.ops.size())});
+    f.Add(ValueUnary{UnaryOperator::kIncrement}, true,
+        {{OperandRole::kInput, abcd::analysis::IntegerLiteral{1}}});
+    const auto value = *f.graph.ops.back().result;
+    f.Add(ValueCopy{}, true, {{OperandRole::kInput, value}});
+    const auto alias = *f.graph.ops.back().result;
+    f.Add(ValueIndexedWrite{0}, false, {{OperandRole::kBase, last}, {OperandRole::kStoredValue, alias}});
+    f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+    f.Add(ValueArraySpread{}, true, {{OperandRole::kDestination, last},
+        {OperandRole::kIndex, abcd::analysis::IntegerLiteral{1}}, {OperandRole::kSource, input}});
+    f.graph.ops.back().normal = LanguageEffect::kHeapWrite | LanguageEffect::kUserCode;
+    f.Add(ValueInvoke{InvokeReceiver::kUndefined, 1}, true,
+        {{OperandRole::kCallee, input}, {OperandRole::kArgument, value}});
+    f.graph.ops.back().normal = LanguageEffect::kUserCode;
+  }
+  f.Add(ValueReturn{}, false, {{OperandRole::kReturnValue, last}});
+  for (std::uint32_t i = 0; i < f.graph.ops.size(); ++i) {
+    f.graph.input.sites.push_back(OpId{i});
+    if (!split) continue;
+    const bool next = i + 1 < f.graph.ops.size();
+    f.graph.ops[i].block = WorkBlockId{i};
+    f.graph.ops[i].order = 0;
+    f.graph.blocks.push_back({{i}, 1, {i}, static_cast<std::uint8_t>(next)});
+    if (next) f.graph.edges.push_back({{i}, {i + 1}, FlowEdgeKind::kFallthrough, 0});
+  }
+  if (!split) f.graph.blocks = {{{0}, static_cast<std::uint32_t>(f.graph.ops.size()), {0}, 0}};
+  Sample sample{std::move(f.graph)};
+  auto& graph = sample.graph;
+  sample.constants.resize(graph.ops.size());
+  const auto build = [&] { return BuildArrayInitializations(graph, kSourceContract, sample.Constants(), sample.names); };
+  Check(std::get<ArrayInitializationError>(build()) == ArrayInitializationError::kSharedOperand);
+  const auto motion = SinkArrayAllocations(graph, kSourceContract);
+  Check(std::holds_alternative<ArrayAllocationMotion>(motion));
+  Check(std::get<ArrayAllocationMotion>(motion).moved == count);
+  const auto checked = build();
+  Check(std::holds_alternative<ArrayInitializationPlan>(checked));
+  const auto& plan = std::get<ArrayInitializationPlan>(checked);
+  Check(plan.arrays.size() == count);
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto allocation = *graph.input.sites[allocations[i].value];
+    const auto producer = *graph.input.sites[producers[i].value];
+    Check(plan.arrays[i].allocation == allocation && producer.value < allocation.value);
+    Check(graph.ops[producer.value].origin.value == producers[i].value && !plan.nested[producer.value]);
+  }
+  Check(std::holds_alternative<std::uint64_t>(VerifyArrayInitializations(graph, plan,
+      kSourceContract, sample.Constants(), sample.names)));
+}
+
 enum class ArrayBufferEffects { kEmpty, kAllocation, kUserCode };
 std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, bool observed = false,
                              bool late_call = false, ArrayBufferEffects buffer = ArrayBufferEffects::kEmpty) {
@@ -860,6 +919,7 @@ int main() {
       const auto work=AllocationMotion(count,split);
       if(count>=201)Check(work<previous*3);
       previous=work;
+      SharedOperandMotion(count, split);
     }
   }
 

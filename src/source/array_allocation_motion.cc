@@ -4,6 +4,7 @@
 #include "array_allocation_motion.h"
 #include "array_initialization.h"
 #include "tree_checks.h"
+#include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
 #include "abcd/analysis/value_simplify.h"
@@ -144,19 +145,45 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       candidate[i] = op.life == ValueLife::kLive && array && op.result && op.use_count == 0 &&
           resources_only && !regions[op.block.value].cyclic;
     }
-    // Request relocation only when a spread source is not yet available at
-    // allocation. Already-available constructions retain their existing source
-    // ownership; this opportunity query does not replace the motion proof.
+    std::vector<std::uint8_t> observations(g.values.size());
+    for (const auto& use : g.uses) {
+      const auto* value = std::get_if<ValueId>(&use.operand);
+      if (!value || use.life != ValueLife::kLive) continue;
+      const auto canonical = identity.canonical[value->value];
+      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+        const auto& op = g.ops[owner->value];
+        if (op.life != ValueLife::kLive || (op.result && CanErasePureOp(op) &&
+            std::holds_alternative<ValueCopy>(op.operation) &&
+            identity.canonical[op.result->value] == canonical)) continue;
+      } else if (identity.canonical[std::get<ValueId>(use.owner).value] == canonical) {
+        continue;
+      }
+      auto& count = observations[canonical.value];
+      if (count < 2) ++count;
+    }
+    const auto shared_pure = [&](ValueId value) {
+      const auto* origin = std::get_if<OpResult>(&g.values[value.value].origin);
+      return observations[value.value] > 1 && origin && CanErasePureOp(g.ops[origin->op.value]);
+    };
+    // An unavailable spread source may need a new allocation position. A late
+    // shared pure result also needs a retained value outside the literal. Only
+    // the allocation moves; the use and dependency bounds still govern it.
     std::vector<std::uint8_t> late_inputs; late_inputs.resize(g.ops.size());
-    for(const auto& op:g.ops){if(op.life!=ValueLife::kLive||!std::holds_alternative<ValueArraySpread>(op.operation))continue;
-      Need(op.use_count==3);
+    for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+      const auto& op = g.ops[i];
+      if (op.life != ValueLife::kLive) continue;
+      const auto operand = ArrayInitializationOperand(g, OpId{i});
+      if (!operand) continue;
+      Need(op.use_count && operand->value - op.first_use.value < op.use_count);
       const auto* destination=std::get_if<ValueId>(&g.uses[op.first_use.value].operand);
-      const auto* source=std::get_if<ValueId>(&g.uses[op.first_use.value+2].operand);
+      const auto* source=std::get_if<ValueId>(&g.uses[operand->value].operand);
       if(!destination||!source)continue;
       const auto* origin=std::get_if<OpResult>(&g.values[identity.canonical[destination->value].value].origin);
       if(!origin||!candidate[origin->op.value])continue;
+      const auto value = identity.canonical[source->value];
+      if (!std::holds_alternative<ValueArraySpread>(op.operation) && !shared_pure(value)) continue;
       const auto& allocation=g.ops[origin->op.value];
-      late_inputs[origin->op.value]|=!ValueAvailableAt(g,flow.dominators,identity.canonical[source->value],allocation.block,allocation.order);
+      late_inputs[origin->op.value]|=!ValueAvailableAt(g,flow.dominators,value,allocation.block,allocation.order);
     }
     for(std::size_t i=0;i<candidate.size();++i){candidate[i]&=late_inputs[i];}
     const auto allocation=[&](const OperandUse& use)->std::optional<OpId>{
@@ -229,6 +256,10 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       if (const auto* phi = std::get_if<PhiDefinition>(&definition)) require_join(array, phi->block);
       const auto* origin=std::get_if<OpResult>(&definition);
       if(!origin||origin->op==array)return;
+      // A shared pure producer must stay at its original definition. The
+      // literal may read it only if it is available at the new allocation;
+      // array initialization rechecks that fact and its original use census.
+      if (shared_pure(canonical)) return;
       constrain(array,origin->op);
       auto& owner=dependency_owner[origin->op.value];
       if(owner){if(*owner!=array){retain[owner->value]=1;retain[array.value]=1;}return;}
