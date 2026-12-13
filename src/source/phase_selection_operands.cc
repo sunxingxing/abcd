@@ -1735,9 +1735,13 @@ class OperandSelections {
       const auto* result = op.result ? std::get_if<OpResult>(&graph_.values[op.result->value].origin) : nullptr;
       if (!uniform || !shape || !shape->expression || shape->inputs != InputEvaluation::kEager ||
           shape->source != SourceEvaluation::kDirect || !result || !result->commit ||
-          staged_operand->input.value + 1 != op.first_use.value + op.use_count ||
+          staged_operand->input.value < op.first_use.value ||
+          staged_operand->input.value - op.first_use.value >= op.use_count ||
           !corridors_.SameCatch(stage, call) ||
           !ReferenceInterval(*result->commit, invoke.block, call, call, true)) return false;
+      // The selected operand may precede other eager values. The indexed
+      // corridor below excludes intervening effects, exceptions and copies.
+      // Source flow independently checks the resulting binding reads.
       end_of_operands = op.block;
     }
     if (!Inert(region.join, end_of_operands, true)) return false;
