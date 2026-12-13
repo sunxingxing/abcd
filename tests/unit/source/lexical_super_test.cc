@@ -175,8 +175,8 @@ int main() {
   nested.expressions = {{SymbolExpr{{0}}, {0}},
       {AssignmentExpr{SymbolTarget{{0}}, {0}}, {0}}};
   auto cls = std::make_shared<ClassTree>();
-  cls->initializer = ClassStaticFields{{}, FunctionContext{EntryTreeContext{{}, {}, {}, {}}},
-      std::move(nested), {}, {}};
+  cls->initializer.emplace(ClassInitializerCall{}, FunctionContext{EntryTreeContext{{}, {}, {}, {}}},
+      std::move(nested), abc::EntityOffset{});
   f.members[0].tree.expressions.push_back({ClassExpr{cls, {}}, {0}});
   f.members[0].tree.statements.push_back({ExpressionStmt{{3}}, {0}});
   f.members[0].tree.children = {{1}, {2}, {4}, {3}};

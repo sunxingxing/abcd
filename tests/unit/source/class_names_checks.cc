@@ -36,12 +36,25 @@ void Local(FunctionTree& tree, BindingKind kind = BindingKind::kLocal) {
 }
 void Static(ClassTree& tree, FunctionTree body, const std::function<FunctionContext()>& context) {
   tree.initializer_site.emplace();
-  tree.initializer.emplace(ClassStaticFields{*tree.initializer_site, context(), std::move(body), {}});
+  tree.initializer.emplace(*tree.initializer_site, context(), std::move(body), abc::EntityOffset{});
 }
 }
 void CheckClassNames(const std::function<std::shared_ptr<abcd::source::ClassTree>()>& create,
     const std::function<abcd::source::FunctionContext()>& context) {
   using namespace abcd; using namespace abcd::source;
+  {
+    ClassTree layout;
+    Check(!layout.initializer && !layout.instance_fields);
+    Static(layout, Scope(), context);
+    layout.instance_fields.emplace(ClassInstanceInitializer{}, context(), Scope(),
+        abc::EntityOffset{}, TreeFlow{}, std::nullopt);
+    const auto* first = &*layout.initializer;
+    const auto* second = &*layout.instance_fields;
+    const ClassTree moved = std::move(layout);
+    Check(!layout.initializer && !layout.instance_fields);
+    Check(moved.initializer && &*moved.initializer == first);
+    Check(moved.instance_fields && &*moved.instance_fields == second);
+  }
   auto definition = create(); definition->name = u"C";
   auto root = Scope(); root.expressions = {{ClassExpr{definition, {}}, {}}};
   Check(Names(root).Lookup(*definition).named);

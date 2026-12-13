@@ -774,7 +774,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       if (!built.flow) throw ClassTreeFailure{Error::kCreation};
       return built;
     };
-    std::optional<ClassStaticFields> fields;
+    ClassFieldStorage<ClassStaticFields> fields;
     if (initializer) {
       if (initializer->creation != operation) return ClassTreeFailure{Error::kCreation};
       if (certified_initializer) {
@@ -799,9 +799,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
                 : nullptr, parent ? InputCaptureMode::kConditional : InputCaptureMode::kClosed, private_class));
         std::optional<CaptureCells> captures;
         auto built = build_fields(body, captures);
-        fields = ClassStaticFields{
-            *initializer, std::move(body.context), std::move(built.tree),
-            body.function.input.Record(), std::move(*built.flow), std::move(captures)};
+        fields.emplace(*initializer, std::move(body.context), std::move(built.tree),
+            body.function.input.Record(), std::move(*built.flow), std::move(captures));
       }
     }
     const auto check_instance_home = [&](const ClassInstanceInitializer& instance,
@@ -866,8 +865,8 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       check_private_field_order(body.function.values.graph);
       std::optional<CaptureCells> captures;
       auto built = build_fields(body, captures);
-      tree.instance_fields = ClassInstanceFields{instance, std::move(body.context), std::move(built.tree),
-          body.function.input.Record(), std::move(*built.flow), std::move(captures)};
+      tree.instance_fields.emplace(instance, std::move(body.context), std::move(built.tree),
+          body.function.input.Record(), std::move(*built.flow), std::move(captures));
     }
     if (private_class && !tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
     if (prepared_body != bodies.size()) throw ClassTreeFailure{Error::kMember};

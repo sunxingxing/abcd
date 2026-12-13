@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_CLASS_TREE_H_
 
 #include <memory>
+#include <utility>
 
 #include "abcd/abc/class_buffer.h"
 #include "abcd/source/sendable_failure.h"
@@ -198,6 +199,26 @@ struct ClassInstallationOrder {
   std::vector<analysis::OpId> definitions;
   bool operator==(const ClassInstallationOrder&) const = default;
 };
+// Field bodies are large and absent from many classes. Keep a single owner
+// and preserve read-only access through a const ClassTree after publication.
+template <class T>
+class ClassFieldStorage {
+ public:
+  explicit operator bool() const { return bool(body_); }
+  bool has_value() const { return bool(body_); }
+  T& operator*() { return *body_; }
+  const T& operator*() const { return *body_; }
+  T* operator->() { return body_.get(); }
+  const T* operator->() const { return body_.get(); }
+  template <class... Args>
+  void emplace(Args&&... args) {
+    body_ = std::make_unique<T>(std::forward<Args>(args)...);
+  }
+  void reset() { body_.reset(); }
+ private:
+  std::unique_ptr<T> body_;
+};
+
 struct ClassTree {
   std::optional<PhasedClassPoint> phase_point;
   std::optional<PhasedClassBinding> phase_binding;
@@ -223,8 +244,8 @@ struct ClassTree {
   std::vector<std::optional<PreparedFamily>> members;
   std::vector<ClassMemberOmission> omissions; // Ordered by original property.
   std::vector<ClassDefinitionTree> definitions;
-  std::optional<ClassStaticFields> initializer;
-  std::optional<ClassInstanceFields> instance_fields;
+  ClassFieldStorage<ClassStaticFields> initializer;
+  ClassFieldStorage<ClassInstanceFields> instance_fields;
   [[nodiscard]] bool BodiesPrepared() const;
   [[nodiscard]] bool DraftPrepared() const;
 };
