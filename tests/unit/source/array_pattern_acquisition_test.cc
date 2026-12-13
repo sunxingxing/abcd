@@ -710,6 +710,39 @@ void ParameterBinding(const char* path) {
   // Matching writes on both routes do not make a hidden slot declarable.
   for (auto* write : writes) write->operands[0].raw_bits = frame.function->value;
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+
+  body = unmodified;
+  const auto seed_site = std::ranges::find(original.sites, analysis::PatternAction::kStep,
+      &analysis::PatternSite::action);
+  Check(seed_site != original.sites.end());
+  const auto step = std::ranges::find(original.body.instructions, seed_site->pc,
+      &abc::BodyInstruction::offset);
+  Check(step != original.body.instructions.end());
+  const auto entry = original.source_pcs.at(step - original.body.instructions.begin());
+  const auto absent = std::find_if(body.instructions.rbegin(), body.instructions.rend(),
+      [&](const auto& site) {
+        return site.offset >= entry && site.offset < continuation &&
+            site.decoded.opcode == abc::Opcode::kSTA_V8 &&
+            site.decoded.operands[0].raw_bits == frame.first_parameter.value;
+      });
+  Check(absent != body.instructions.rend());
+  // The exhausted arm can use a value initialized before Step. Removing
+  // that definition would instead expose the incoming argument.
+  constexpr auto self_copy = static_cast<std::uint8_t>(abc::Opcode::kMOV_V4_V4);
+  absent->decoded = test::Body({self_copy, 0}).instructions.front().decoded;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  const auto waits_for_seed = body;
+  constexpr auto undefined = static_cast<std::uint8_t>(abc::Opcode::kLDUNDEFINED);
+  constexpr auto null = static_cast<std::uint8_t>(abc::Opcode::kLDNULL);
+  constexpr auto save = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
+  const auto parameter = static_cast<std::uint8_t>(frame.first_parameter.value);
+  InsertStepJoin(body, entry, test::Body({undefined, save, parameter}), false);
+  const auto recovered = fold();
+  const auto* seeded = std::get_if<source::ArrayPatternBody>(&recovered);
+  Check(seeded && seeded->folds.size() == 1 && seeded->sites.size() == original.sites.size());
+  body = waits_for_seed;
+  InsertStepJoin(body, entry, test::Body({null, save, parameter}), false);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }
 
 void MixedBindingSurface() {
