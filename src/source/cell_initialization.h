@@ -19,8 +19,6 @@ struct CellInitializations {
   analysis::CfgRevision cfg_revision;
   analysis::ClosureWrites closure_writes;
   std::vector<CellReadInitialization> reads;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class CellInitializationError : std::uint8_t {
   kRevision, kCells, kDomain, kClosure, kUninitialized, kWitness, kResourceLimit, kWorkLimit

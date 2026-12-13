@@ -30,8 +30,6 @@ enum class ProtocolRebaseError : std::uint8_t {
 struct RebasedProtocols {
   std::vector<analysis::AwaitSite> awaits;
   std::vector<analysis::YieldSite> yields;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Compose an owner-certified protocol stream with a closed instruction fold.
 // Only Site.pc/mode_pc are working coordinates. ALL origin fields (including

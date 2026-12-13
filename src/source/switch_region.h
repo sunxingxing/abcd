@@ -67,7 +67,6 @@ struct SwitchRegions {
   std::vector<SwitchPortEvidence> ports;
   std::vector<std::optional<SwitchBlockOwner>> blocks;
   std::vector<ScopedControlEntry> entries;
-  std::size_t allocated_bytes = 0;
 };
 [[nodiscard]] ControlPlan BuildSwitchControl(const analysis::ValueProgram&,
                                              const ControlFailure&);

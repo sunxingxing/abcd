@@ -8,10 +8,7 @@
 
 namespace abcd::analysis { struct DominatorTree; }
 namespace abcd::source {
-struct EvaluationAliasCost {
-  std::size_t bytes;
-  std::uint64_t work;
-};
+struct EvaluationAliasesBuilt {};
 // A proved SSA identity is projected only onto an existing language binding.
 // Mutable phi locations require an independent availability and activation proof.
 bool IsIdentityPhiInput(const EvaluationPlan& plan, const analysis::OperandUse& use);
@@ -25,15 +22,13 @@ std::optional<analysis::ValueId> SourcePhiAlias(const analysis::ValueProgram& gr
     std::span<const std::uint8_t> joined = {});
 // Internal, after fresh availability/use checking and liveness projection.
 // Changes only the local plan under construction; discard it on failure.
-[[nodiscard]] std::variant<EvaluationAliasCost, EvaluationFailure> BuildEvaluationAliases(
+[[nodiscard]] std::variant<EvaluationAliasesBuilt, EvaluationFailure> BuildEvaluationAliases(
     const analysis::ValueProgram& graph, EvaluationPlan& plan,
     const CellEvaluation* literal_cells = nullptr,
     std::span<const std::optional<analysis::ValueId>> snapshot_aliases = {},
     const analysis::DominatorTree* dominators = nullptr);
 struct CatchSnapshotAliases {
   std::vector<std::optional<analysis::ValueId>> values;
-  std::uint64_t work = 0;
-  std::size_t checked_bytes = 0;
   bool has_catch_phi_candidate = false;
   bool has_equivalent_phi_candidate = false;
 };
@@ -44,7 +39,6 @@ struct CatchSnapshotAliases {
     const analysis::DominatorTree* dominators = nullptr);
 struct SelectionSnapshotAliases {
   std::vector<std::optional<analysis::ValueId>> values;
-  std::uint64_t work;
 };
 // Propose sharing private phi copies for a still-unplaced selection. Exception
 // snapshots keep their own proof and original Before occurrences.

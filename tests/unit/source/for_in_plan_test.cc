@@ -614,9 +614,9 @@ void EventScales() {
     const auto plan = std::get<ForInPlan>(BuildForInPlan(graph));
     const auto proof = std::get<ForInEvents>(BuildForInEvents(graph, plan));
     Check(proof.loops.size() == count);
-    const auto work = std::get<std::uint64_t>(VerifyForInEvents(graph, plan, proof));
-    std::cout << "event scale " << count << " build_work " << proof.work << " verify_work " << work
-              << " bytes " << proof.allocated_bytes << std::endl;
+    Check(std::holds_alternative<std::uint64_t>(VerifyForInEvents(graph, plan, proof)));
+    std::cout << "event scale " << count << " pairs " << proof.loops.size()
+              << " capacity_bytes " << proof.loops.capacity() * sizeof(ForInEventPair) << std::endl;
   }
 }
 EvaluationPlan Evaluated(const ValueProgram& graph) {

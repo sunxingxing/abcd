@@ -42,8 +42,6 @@ struct CarriedLifetimes {
   std::vector<CarriedCellRange> seeds;  // OpId -> seed_cells
   std::vector<CarriedCellRange> loops;  // LoopId -> loop_cells
   std::vector<CellId> seed_cells, loop_cells;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 
   [[nodiscard]] std::span<const CellId> SeedCells(analysis::OpId seed) const;
   [[nodiscard]] std::span<const CellId> LoopCells(LoopId loop) const;

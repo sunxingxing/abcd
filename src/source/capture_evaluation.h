@@ -10,8 +10,6 @@
 namespace abcd::source {
 struct CapturedFunctionBinding {
   FunctionBinding binding;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class CaptureEvaluationError : std::uint8_t {
   kOwner, kCreation, kOuterCapture, kResourceLimit, kWorkLimit

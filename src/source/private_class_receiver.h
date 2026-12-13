@@ -23,8 +23,6 @@ struct PrivateClassReceiver {
 };
 struct PrivateClassReceiverProof {
   PrivateClassReceiver evidence;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Uncaptured initializer only: the caller proves the receiver is its private
 // fresh class and closes all child capture obligations. Arbitrary RHS effects stay in place; no receiver read, escape,

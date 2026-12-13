@@ -99,8 +99,6 @@ struct ExceptionControl {
   }
   std::vector<analysis::CloseOutcomeLeaving> protocol_ports;
   std::optional<ControlLoopScopeDemand> loop_scope;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class ExceptionControlError : std::uint8_t {
   kInput, kRevision, kRegion, kCrossEntry, kMultipleExits, kCycle, kStructure,

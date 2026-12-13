@@ -56,8 +56,6 @@ class EffectOrder {
       analysis::WorkBlockId block, std::uint32_t order) const {
     return (*this)->Before(graph, operation, block, order);
   }
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 
  private:
   std::variant<EffectOrderFacts, std::shared_ptr<const EffectOrderFacts>> facts_;
@@ -97,8 +95,6 @@ class ScopedEffectOrder {
 // projection. Ignored calls/reads remain real and require a separate proof.
 struct ExecutionAnchorOrder {
   std::vector<std::optional<analysis::OpId>> next;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 [[nodiscard]] std::variant<ExecutionAnchorOrder, analysis::ValueAvailabilityError>
 BuildExecutionAnchorOrder(const analysis::ValueProgram&,

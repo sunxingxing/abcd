@@ -30,8 +30,6 @@ struct PhiCopies {
   std::vector<ParallelCopy> copies;
   std::vector<analysis::UseId> inputs;
   std::vector<PhiBundle> bundles;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   PhiFlow flow = PhiFlow::kNormal;
   PhiDomain domain = PhiDomain::kLanguage;
   // Keep every input occurrence. Proved identities read their existing
@@ -118,7 +116,7 @@ class VerifiedPhiCopies {
 
  private:
   VerifiedPhiCopies(const analysis::ValueProgram& graph, const PhiCopies& plan,
-      std::span<const ForOfUseDisposition> uses, std::uint64_t work)
+      std::span<const ForOfUseDisposition> uses)
       : graph_(&graph), plan_(&plan), uses_(uses), revision_(graph.revision),
         cfg_revision_(graph.cfg_revision) {}
   const analysis::ValueProgram* graph_;

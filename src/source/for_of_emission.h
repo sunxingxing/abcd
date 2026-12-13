@@ -249,8 +249,6 @@ struct ForOfEmissionView {
   LoopStepStages step_stages;
   ForOfExitCopies exit_copies;
   ForOfStageEntry StageEntry(ControlId unit) const;
-  std::size_t allocated_bytes=0, peak_bytes=0;
-  std::uint64_t work=0;
 };
 std::variant<ForOfEmissionView,ForOfIterationFailure> BuildForOfEmissionView(
     const analysis::ValueProgram&,const ForOfEvaluationInput&,const ForOfEvaluationPlan&, const EvaluationPlan* = nullptr);

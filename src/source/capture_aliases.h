@@ -11,8 +11,6 @@ namespace abcd::source {
 struct CaptureAliases {
   std::vector<CaptureSyntax> aliases;
   std::vector<std::u16string> names;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Actual parent cell symbols at an actual FunctionExpr or class-root anchor.
 // A class anchor checks genuine layout/occurrence identity, not yet enclosing

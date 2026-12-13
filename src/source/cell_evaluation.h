@@ -14,8 +14,6 @@ struct CellEvaluation {
   CellPlan cells;
   CellInitializations initialization;
   IncomingCells incoming = IncomingCells::kReject;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   // One immutable working-IR topology, including success-only transitions.
   // Verification checks this instance; downstream lifetime/source owners share
   // it rather than rebuilding a second set of EnvironmentIds.
@@ -37,12 +35,12 @@ struct CellEvaluation {
 // allocation in independently verified normal or phased working flow.
 // Exception edges bypass the allocation Commit. Tree scope/activation
 // and original capture requirements remain separate obligations.
-// Returns the work spent, or nothing when any entry fails these checks.
+// Returns no value when any entry fails these checks.
 [[nodiscard]] std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& graph,
     CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred,
     std::optional<std::size_t>* rejected = nullptr, CellEvaluationError* failure = nullptr);
 // Recheck entries and rebuild cross-block dominance once: O((V+E) log V),
-// plus indexed cell accesses. Scratch is charged while the table is alive.
+// plus indexed cell accesses.
 [[nodiscard]] std::optional<std::uint64_t> VerifyDeferredCells(const analysis::ValueProgram& graph,
     const CellEvaluation& cells, CellEvaluationError* failure = nullptr);
 [[nodiscard]] bool IsInitializedCellGuard(const analysis::ValueProgram&, const CellEvaluation&, analysis::OpId);
@@ -87,8 +85,7 @@ class VerifiedCellEvaluation {
   }
 
  private:
-  VerifiedCellEvaluation(const analysis::ValueProgram& graph, const CellEvaluation& plan,
-      std::uint64_t work)
+  VerifiedCellEvaluation(const analysis::ValueProgram& graph, const CellEvaluation& plan)
       : graph_(&graph), plan_(&plan), revision_(graph.revision),
         cfg_revision_(graph.cfg_revision) {}
   const analysis::ValueProgram* graph_;

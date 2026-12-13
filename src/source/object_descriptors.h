@@ -71,8 +71,6 @@ struct ObjectDescriptorState {
   // overwritten methods. IDs index properties after insertion-order sorting.
   // Final descriptor equality alone cannot discharge these source occurrences.
   std::vector<ObjectDescriptorEvent> events;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class ObjectDescriptorError : std::uint8_t {
   kInput,

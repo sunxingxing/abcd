@@ -54,8 +54,6 @@ struct CallPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<CallBinding> operations;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class CallPlanError : std::uint8_t {
   kRevision, kEvaluation, kCallee, kReceiver, kReference, kBinding,
@@ -71,8 +69,6 @@ struct CallPlanFailure {
 };
 struct CallArgumentUses {
   std::vector<std::size_t> values;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Requires the common private array and evaluation proofs. The pinned dynamic
 // frontend re-creates the private array and emits NEWOBJAPPLY only if the

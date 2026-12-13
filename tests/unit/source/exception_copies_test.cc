@@ -381,7 +381,7 @@ void PrivateIteratorAliasThroughPhi() {
     phis.identity_roots = IndexPhasedPhiAliases(graph, projection.canonical, order,
         phis.has_phi_binding_roots, iteration->uses);
     test::Check(phis.IdentityRoot(joined) == (changes_value ? std::nullopt : std::optional{carried}));
-    test::Check(std::holds_alternative<EvaluationAliasCost>(BuildEvaluationAliases(graph, plan, {}, {}, &order)));
+    test::Check(std::holds_alternative<EvaluationAliasesBuilt>(BuildEvaluationAliases(graph, plan, {}, {}, &order)));
     const auto root = changes_value ? joined : carried;
     test::Check(plan.aliases[snapshot.value] == root);
     const auto verifies = [&](const EvaluationPlan& candidate) {
@@ -483,7 +483,7 @@ void CatchSnapshotsFromMixedPhi(bool carries_hole = false) {
     else test::Check(snapshots.values.empty());
 
     if (carries_hole) {
-      test::Check(std::holds_alternative<EvaluationAliasCost>(
+      test::Check(std::holds_alternative<EvaluationAliasesBuilt>(
           BuildEvaluationAliases(graph, plan, {}, snapshots.values, &order)));
       test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, &order)));
       auto unchecked = plan;
@@ -504,7 +504,7 @@ void CatchSnapshotsFromMixedPhi(bool carries_hole = false) {
     plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
     const auto selection = std::get<SelectionSnapshotAliases>(ProposeSelectionSnapshotAliases(graph, plan, order));
     test::Check(selection.values.empty() == (sample != Case::kSameValue));
-    test::Check(std::holds_alternative<EvaluationAliasCost>(
+    test::Check(std::holds_alternative<EvaluationAliasesBuilt>(
         BuildEvaluationAliases(graph, plan, {}, selection.values, &order)));
     test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan, &order)));
     if (sample == Case::kSameValue) {

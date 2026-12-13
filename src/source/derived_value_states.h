@@ -16,8 +16,6 @@ struct DerivedValueEdge { std::size_t source, target; };
 void SolveDerivedValueStates(std::span<DerivedValueState>, std::span<const DerivedValueEdge>);
 struct DerivedValueStates {
   std::vector<DerivedValueState> values;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   bool capture_writes_known = false;
   std::vector<analysis::LocalCaptureWrite> capture_writes;
   std::vector<std::optional<analysis::InstructionRank>> site_order;

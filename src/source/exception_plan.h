@@ -41,8 +41,6 @@ struct ExceptionPlan {
   std::vector<ExceptionRegion> regions;
   // EdgeId indexed: raising edges are not normal after-operation copy sites.
   std::vector<ExceptionTransfer> transfers;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class ExceptionPlanError : std::uint8_t {
   kInput, kRevision, kLayout, kBinding, kTransfer, kWorkLimit, kResourceLimit

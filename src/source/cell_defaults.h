@@ -26,8 +26,6 @@ struct CellDefaults {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<CellDefault> candidates;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class CellDefaultError : std::uint8_t {
   kRevision, kGraph, kParameters, kResourceLimit, kWorkLimit

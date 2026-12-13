@@ -74,8 +74,6 @@ struct ForInEmissionView {
   }
   [[nodiscard]] std::size_t RetainedBytes() const;
   // Construction checks its own peak. Only the returned vectors stay live.
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 std::variant<ForInEmissionView, ForInFailure> BuildForInEmissionView(
     const analysis::ValueProgram&, const ExceptionPlan&, const ExceptionControl&,

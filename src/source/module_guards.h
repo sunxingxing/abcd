@@ -32,8 +32,6 @@ struct ModuleGuards {
   analysis::CfgRevision cfg_revision;
   // Original proof order. No entry means no module-read lowering permission.
   std::vector<ModuleReadSite> pairs;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::shared_ptr<const ParameterExpressionInput> signature;
   std::vector<ModuleReadSite> signature_pairs;
 };

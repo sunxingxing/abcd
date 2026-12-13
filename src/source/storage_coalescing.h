@@ -36,8 +36,6 @@ struct StorageNames {
 };
 struct StorageCoalescing {
   std::vector<std::optional<SymbolId>> storage;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
 };
 // Greedy interference-graph contraction with union by size and indexed conflict
 // adjacency. Each accepted group has no internal conflict; output slots are

@@ -7,8 +7,6 @@
 namespace abcd::source {
 struct ImplicitConstructorProof {
   analysis::OpId first_call;
-  std::uint64_t work = 0;
-  std::size_t allocated_bytes = 0;
 };
 // Pinned interpreter-inl.cpp HANDLE_CALLRUNTIME_SUPERCALLFORWARDALLARGS reads
 // GetNewTarget/GetNumArgs; RuntimeSuperCallForwardAllArgs copies sp slots and

@@ -17,8 +17,6 @@ struct ParameterPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
   std::vector<ParameterEntryValue> formals;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class ParameterPlanError : std::uint8_t {
   kOrdinal, kDuplicateEntry, kResourceLimit, kWorkLimit

@@ -15,8 +15,6 @@ struct CopyStep { CopyTarget destination; CopySource source; };
 struct EdgeCopies {
   std::vector<CopyStep> steps;
   std::uint32_t temporaries = 0;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class CopyError : std::uint8_t {
   kDuplicateDestination, kDestination, kTemporary, kValue, kResourceLimit, kWorkLimit

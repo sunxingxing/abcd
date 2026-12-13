@@ -21,8 +21,6 @@ struct ObjectDescriptorPlan {
   std::vector<ObjectDescriptorBuffer> buffers;
   ObjectDescriptorState state;
   ObjectPropertyOrder property_order;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 
   // Signature projection can retain the same immutable buffer identities in
   // a new body revision. Only the constants cross this handoff. Evaluation

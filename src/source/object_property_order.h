@@ -13,8 +13,6 @@ struct ObjectPropertyOrder {
   // Each concrete event appears once. Empty accessor seeds have no source RHS;
   // their first-key slot is occupied by the first concrete event of that key.
   std::vector<ObjectDescriptorEventId> events;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Descriptor/key-order correspondence only. Moving a method to a seed's slot
 // still needs graph effect, capture, scope and exception correspondence. This
@@ -24,10 +22,7 @@ OrderObjectProperties(const ObjectDescriptorState&);
 // Independent replay: all concrete occurrences exactly once, unchanged per-key
 // event order, first-key order and final descriptors. Accepts equivalent orders
 // across private keys, rather than enforcing the builder's specific layout.
-struct ObjectPropertyOrderCheck {
-  std::size_t allocated_bytes;
-  std::uint64_t work;
-};
+struct ObjectPropertyOrderCheck {};
 [[nodiscard]] std::variant<ObjectPropertyOrderCheck, ObjectDescriptorError>
 VerifyObjectPropertyOrder(const ObjectDescriptorState&,
                           std::span<const ObjectDescriptorEventId>);
