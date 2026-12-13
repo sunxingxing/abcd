@@ -979,10 +979,11 @@ void ProjectedExitLoopNesting() {
       {{4}, inner, Kind::kTaken, 0}};
   const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
   const std::array roots{outer, handler};
-  const auto forest = std::get<LoopForest>(BuildLoopForest(graph, roots));
+  analysis::DominatorTree dominance;
+  const auto forest = std::get<LoopForest>(BuildLoopForest(graph, roots, &dominance));
   test::Check(forest.loops.size() == 2 && !forest.loops[0].parent && !forest.loops[1].parent);
   for (const bool permute : {false, true}) {
-    ControlLoopLayout input{forest.loops, forest.owners};
+    ControlLoopLayout input{forest.loops, forest.owners, {}, {}, dominance};
     if (permute) {
       std::swap(input.loops[0], input.loops[1]);
       for (auto& owner : input.owners) if (owner) owner = LoopId{1 - owner->value};
@@ -1012,17 +1013,65 @@ void ProjectedExitLoopNesting() {
   entered_nodes[handler.value] = {{static_cast<std::uint32_t>(arcs.size())}, 1};
   entered_arcs.push_back({handler, inner, Kind::kTaken, 0});
   const ControlGraphView entered{ControlProjection{{}, {}, entered_nodes, entered_arcs}};
-  auto entered_forest = std::get<LoopForest>(BuildLoopForest(entered, roots));
+  analysis::DominatorTree entered_dominance;
+  auto entered_forest = std::get<LoopForest>(BuildLoopForest(entered, roots, &entered_dominance));
   const std::array independent{ScopedControlEntry{outer, {}}, ScopedControlEntry{handler, {}}};
 
   bool rejected = false;
   try {
     (void)BuildLoopControl(entered, independent,
-        {std::move(entered_forest.loops), std::move(entered_forest.owners)});
+        {std::move(entered_forest.loops), std::move(entered_forest.owners), {}, {}, std::move(entered_dominance)});
   } catch (ControlError error) {
     rejected = error == ControlError::kLoopExits;
   }
   test::Check(rejected);
+}
+
+void LoopsAfterSharedContinuation() {
+  using Kind = analysis::FlowEdgeKind;
+  constexpr ControlNodeId outer{0}, choose{1}, outer_latch{2}, inner{3}, inner_latch{4}, continuation{5};
+  for (const std::uint32_t prefix_length : {2U, 8U, 200U, 201U, 400U, 0U}) {
+    const ControlNodeId following{continuation.value + prefix_length};
+    const ControlNodeId final_loop{following.value + 2};
+    const ControlNodeId finish{final_loop.value + 2};
+    std::vector<ControlVertex> nodes(finish.value + 1);
+    std::vector<ControlLink> arcs;
+    for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+      auto& node = nodes[b];
+      node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+      const auto add = [&](ControlNodeId target) {
+        const auto slot = node.arc_count++;
+        arcs.push_back({{b}, target, slot ? Kind::kFallthrough : Kind::kTaken, slot});
+      };
+      if (b == outer.value) { add(choose); add(continuation); }
+      else if (b == choose.value) { add(outer_latch); add(inner); }
+      else if (b == outer_latch.value) add(outer);
+      else if (b == inner.value) { add(inner_latch); add(continuation); }
+      else if (b == inner_latch.value) add(inner);
+      else if (b < following.value) add({b + 1});
+      else if (b == following.value) { add({b + 1}); add(final_loop); }
+      else if (b == final_loop.value) { add({b + 1}); add(finish); }
+      else if (b == finish.value) node.termination = ControlTermination::kAbrupt;
+      else add({b - 1});
+    }
+    const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
+    analysis::DominatorTree dominance;
+    auto forest = std::get<LoopForest>(BuildLoopForest(graph, {&outer, 1}, &dominance));
+    const ControlLoopLayout input{std::move(forest.loops), std::move(forest.owners), {}, {}, std::move(dominance)};
+    const ScopedControlEntry root{outer, {}};
+    const auto plan = BuildLoopControl(graph, {&root, 1}, input);
+    VerifyScopedLoopControl(graph, {&root, 1}, input, plan);
+    test::Check(plan.loops.size() == 4);
+    for (const auto& loop : plan.loops) {
+      if (loop.header.value == inner.value) {
+        test::Check(loop.parent && plan.loops[loop.parent->value].header.value == outer.value);
+      } else if (prefix_length) {
+        test::Check(!loop.parent);
+        if (loop.header.value == outer.value)
+          test::Check(loop.exit == analysis::WorkBlockId{continuation.value});
+      }
+    }
+  }
 }
 
 // The acquisition and loop are entered only on one outer arm. Exhaustion
@@ -1255,6 +1304,7 @@ int main(int argc, char** argv) {
   PinnedExhaustionCrossingTwoLoops();
   DominatedExitLoopChain();
   ProjectedExitLoopNesting();
+  LoopsAfterSharedContinuation();
   NestedIteratorExhaustion();
   const bool emit = argc == 2 && std::string_view(argv[1]) == "--emit";
   if (emit) std::cout << "export const functions = [\n";

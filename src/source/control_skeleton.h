@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_CONTROL_SKELETON_H_
 
 #include "control_plan.h"
+#include "abcd/analysis/dominators.h"
 
 namespace abcd::source {
 struct ScopedControlEntry {
@@ -28,6 +29,9 @@ struct ControlLoopLayout {
   std::vector<IteratorLoopEntry> iterator_entries;
   // Projected ordinary body membership or a sealed native return action.
   std::vector<IteratorBodyScope> iterator_body_scopes;
+  // Keep the discovery tree only when this projection preserves its nodes,
+  // roots and ordinary arcs. A summary or rerouted port can change dominance.
+  analysis::DominatorTree dominance;
 };
 enum class ControlFallback : std::uint8_t { kNone, kForward };
 // A nested exit orders its continuation at the enclosing statement. The

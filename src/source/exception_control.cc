@@ -208,14 +208,17 @@ std::vector<ControlNodeId> Roots(const ExceptionTopology& topology) {
 void ProtocolLoopLayout(const ValueProgram& graph, ControlGraphView view,
     ExceptionTopology& topology, std::span<const ControlNodeId> roots,
     const IteratorContinuationProof* continuations) {
-  auto discovered = BuildLoopForest(view, roots);
+  auto discovered = BuildLoopForest(view, roots, &topology.loops.dominance);
   if (const auto* failure = std::get_if<LoopError>(&discovered)) {
     if (*failure == LoopError::kResourceLimit) throw Error::kResourceLimit;
     if (*failure == LoopError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kStructure;
   }
   auto forest = std::get<LoopForest>(std::move(discovered));
-  if (forest.loops.empty()) return;
+  if (forest.loops.empty()) {
+    topology.loops.dominance = {};
+    return;
+  }
   topology.loops.loops = std::move(forest.loops);
   topology.loops.owners = std::move(forest.owners);
   if (continuations) topology.loop_exit_constraints = IteratorContinuationConstraints(
