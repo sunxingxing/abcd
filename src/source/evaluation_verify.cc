@@ -567,6 +567,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(plan.receiver_uses == ReceiverUses::kMemberReference &&
           argument_prefixes.operands.size() == graph.uses.size() &&
           argument_prefixes.owners.size() == graph.ops.size(), Error::kOwnership);
+      ReceiverArgumentUses receiver_uses(graph, plan);
       std::size_t count = 0;
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         const auto range = argument_prefixes.operands[i];
@@ -603,7 +604,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                  (flow == EvaluationFlow::kPhased && ArgumentAssignmentSave(graph, plan, argument) == prefix)))) &&
               ArgumentSnapshotReadsFollow(graph, plan, prefix, argument);
           Require(argument_prefixes.owners[prefix.value] == argument &&
-              (owned || saved_prefix || (!range.logical_reference && ReceiverArgumentPrefix(graph, plan, prefixes, position, argument))) &&
+              (owned || saved_prefix || (!range.logical_reference && receiver_uses.MatchesPrefix(prefixes, position, argument))) &&
               !LiteralFieldPrefix(plan, prefix) && (flow == EvaluationFlow::kPhased ||
                   range.logical_reference ||
                   (sequence.Before(*before, prefix) && sequence.Before(prefix, *owner))), Error::kOrder);

@@ -202,6 +202,7 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     std::size_t effect_extent, const RetryPartition* retry, std::vector<RootPlacementUndo>* undo,
     std::span<const OpId> lexical_receiver_checks, const ClassKeyOperands& class_keys) {
   const bool native_prefixes = plan.receiver_uses == ReceiverUses::kMemberReference;
+  ReceiverArgumentUses receiver_uses(graph, plan);
   std::vector<std::optional<OpId>> discarded;
   // Only native References use this index. The end of a composite interval
   // can include events owned by a literal, an update or a guarded read.
@@ -328,7 +329,7 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
             ReceiverArgumentLoad(graph, plan, prefix);
         if (receiver && receiver_check != prefix) {
           receiver_check = prefix;
-          receiver_argument = FirstReceiverArgumentUse(graph, plan, *receiver, prefix);
+          receiver_argument = receiver_uses.First(*receiver, prefix);
         }
         if (receiver && (receiver_argument != use || plan.argument_prefixes.Owns(*receiver) ||
             (retry && retry->roots[receiver->value] != retry->roots[i]) ||
@@ -512,6 +513,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     std::vector<std::uint8_t> consumed;
     intervals.resize(graph.ops.size()); consumed.resize(graph.ops.size());
     const auto& member_events = MemberUpdates(plan).events;
+    ReceiverArgumentUses receiver_uses(graph, plan);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const OpId id{static_cast<std::uint32_t>(i)};
       const auto& op = graph.ops[i];
@@ -549,7 +551,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
           Require(before.has_value(), Error::kOwnership);
           for (std::size_t position = 0; position < prefixes.size(); ++position) {
             const auto prefix = prefixes[position];
-            Require(corridors.MatchesArgumentPrefix(*before, id, use, prefixes, position) &&
+            Require(corridors.MatchesArgumentPrefix(*before, id, use, prefixes, position, receiver_uses) &&
                 !consumed[prefix.value] &&
                 (!catches.MayThrow(prefix) || catches.SameCatch(prefix, id)) && intervals[prefix.value].count,
                 Error::kOrder);

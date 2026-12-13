@@ -13,6 +13,7 @@ namespace abcd::source {
 struct ExceptionResultStages;
 struct EvaluationShape;
 class PhaseSnapshotReads;
+class ReceiverArgumentUses;
 // Borrow the checked lexical layout for this immutable phased graph. An
 // operation without a throw port can still anchor an expression in a try.
 class ScopedExceptionLayout {
@@ -131,7 +132,7 @@ class PhaseCorridors {
   // caller still verifies effect intervals and the throwing subtree's scope.
   std::optional<analysis::OpId> ArgumentPrefixStart(analysis::OpId call, analysis::UseId input) const;
   bool MatchesArgumentPrefix(analysis::OpId prior, analysis::OpId call, analysis::UseId input,
-      std::span<const analysis::OpId> prefixes, std::size_t position) const;
+      std::span<const analysis::OpId> prefixes, std::size_t position, ReceiverArgumentUses&) const;
   std::size_t EffectCount(analysis::OpId op) const;
   bool IsEvent(analysis::OpId op) const;
   bool IsEvent(analysis::OpId op, const OpEvaluation& placement) const;
