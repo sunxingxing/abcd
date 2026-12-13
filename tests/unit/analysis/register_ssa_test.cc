@@ -11,6 +11,25 @@ using namespace abcd;
 using namespace analysis;
 using namespace abcd::test;
 namespace {
+void CheckWriteOrder(const RegisterSsa& ssa, std::size_t instructions) {
+  const auto writes = ssa.AllWrites();
+  std::size_t next = 0;
+  for (std::size_t i = 0; i < instructions; ++i) {
+    const InstructionId site{static_cast<std::uint32_t>(i)};
+    const auto value = ssa.Write(site);
+    if (!value) continue;
+    Check(next < writes.size() && writes[next].instruction == site && writes[next].value == *value);
+    Check(std::get<InstructionValue>(ssa.ValueAt(value->value).origin).instruction == site);
+    ++next;
+  }
+  Check(next == writes.size());
+  bool entry_prefix = true;
+  for (std::size_t i = 0; i < ssa.ValueCount(); ++i) {
+    if (std::holds_alternative<MethodEntry>(ssa.ValueAt(i).origin)) Check(entry_prefix);
+    else entry_prefix = false;
+  }
+}
+
 void VerifyPrunedBatch() {
   for (const std::uint32_t count : {200, 201, 4096}) {
     NormalFlow diamonds;
@@ -90,6 +109,7 @@ void VerifyPrunedBatch() {
     };
 
     const auto built = std::get<RegisterSsa>(RegisterSsa::BuildSites(sites, diamonds, 3));
+    CheckWriteOrder(built, sites.size());
     verify(built);
   }
 }
@@ -127,6 +147,8 @@ void VerifyLinearRanges() {
     const auto a = std::get<RegisterSsa>(RegisterSsa::BuildSites(sites, linear, frame));
     const auto b = std::get<RegisterSsa>(RegisterSsa::BuildSites(sites, split, frame));
     const auto retained = a.AllocatedBytes();
+    CheckWriteOrder(a, sites.size());
+    CheckWriteOrder(b, sites.size());
     Check(a.ValueCount() == b.Values().size() && a.ReadCount() == b.AllReads().size());
     for (std::size_t i = 0; i < a.ReadCount();) {
       const auto run = a.ReadRun(i);
@@ -177,6 +199,7 @@ int main() {
 
   const auto ssa =
       std::get<RegisterSsa>(RegisterSsa::Build(body, graph, 2));
+  CheckWriteOrder(ssa, body.instructions.size());
   const auto read = ssa.Reads({7});
   Check(read.size() == 1);
   const auto& value = ssa.Values()[read[0].value.value];
@@ -344,6 +367,14 @@ int main() {
     Check(reads[1].value == reads[2].value);
     Check(std::get<abc::RegisterId>(large.Values()[reads.back().value.value].slot)
               .value == kLargestEncodedRange - 1U);
+  }
+  {
+    auto owned = build(Body({0, 0x64}));
+    auto moved = std::move(owned);
+    Check(owned.AllWrites().empty());
+    CheckWriteOrder(moved, 2);
+    Check(moved.AllWrites().size() == 1);
+    Check(build(Body({0x65})).AllWrites().empty());
   }
   const auto hole = build(Body({0x70, 0xfe, 9, 0, 0, 0x64}));
   Check(hole.Reads({1})[0].value == *hole.Write({0}));

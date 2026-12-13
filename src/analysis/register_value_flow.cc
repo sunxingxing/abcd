@@ -54,30 +54,40 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
     if ((calls != CallResultValues::kUnknown || receiver != FrameReceiver::kUnknown) && semantics.empty() &&
         !body.instructions.empty())
       return ValueFlowFailure{Error::kInvalidSemantics, {}, {}};
-    for (std::size_t i = 0; i < semantics.size(); ++i) {
-      if (i > UINT32_MAX || semantics[i].pc != body.instructions[i].offset)
-        return ValueFlowFailure{Error::kInvalidSemantics, {}, {}};
-      const InstructionId id{static_cast<std::uint32_t>(i)};
-      const auto write = ssa.Write(id);
-      const auto& slot = semantics[i].effects.normal_registers.write;
-      // Unreachable sites have no renamed value. For every published value,
-      // the typed rule must describe precisely the slot defined by this SSA.
-      if (write && (!slot || write->value >= ssa.ValueCount() ||
-                    !SameSlot(*slot, ssa.ValueAt(write->value).slot)))
-        return ValueFlowFailure{Error::kInvalidSemantics, id, {}};
-    }
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     const auto value_count = ssa.ValueCount();
     // Keep graph edges as compact as register-only SSA IDs. A graph beyond
     // this representable range cannot fit the engine's process memory bound.
     if (value_count > UINT32_MAX) throw std::bad_alloc{};
     const auto count = value_count;
+    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    // Values follow dominance order, writes follow instruction order. Record
+    // the checked inverse while the definition is already in hand. Consume
+    // these marks before reusing the array for entry facts and propagation.
+    std::pmr::vector<std::uint8_t> marked(count, 0, &memory);
+    const auto writes = ssa.AllWrites();
+    std::size_t write_cursor = 0;
+    for (std::size_t i = 0; i < semantics.size(); ++i) {
+      if (i > UINT32_MAX || semantics[i].pc != body.instructions[i].offset)
+        return ValueFlowFailure{Error::kInvalidSemantics, {}, {}};
+      const InstructionId id{static_cast<std::uint32_t>(i)};
+      if (write_cursor == writes.size() || writes[write_cursor].instruction != id) continue;
+      const auto write = writes[write_cursor++].value;
+      const auto& slot = semantics[i].effects.normal_registers.write;
+      // Unreachable sites have no renamed value. For every published value,
+      // the typed rule must describe precisely the slot defined by this SSA.
+      if (!slot || write.value >= value_count)
+        return ValueFlowFailure{Error::kInvalidSemantics, id, {}};
+      const auto definition = ssa.ValueAt(write.value);
+      if (!SameSlot(*slot, definition.slot))
+        return ValueFlowFailure{Error::kInvalidSemantics, id, {}};
+      const auto* origin = std::get_if<InstructionValue>(&definition.origin);
+      if (origin && origin->instruction == id) marked[write.value] = 1;
+    }
     std::pmr::vector<ValueNode> nodes{&memory};
     RegisterValueFlow result;
     if (count) result.facts_ = std::make_unique<ValueKinds[]>(count);
     result.count_ = count;
     std::span<ValueKinds> facts(result.facts_.get(), count);
-    std::pmr::vector<std::uint8_t> marked(count, 0, &memory);
     std::pmr::vector<std::uint8_t> trusted{&memory};
     if (!loads.empty()) trusted.resize(body.instructions.size());
     for (const auto load : loads) {
@@ -125,8 +135,9 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
         const auto instruction =
             std::get<InstructionValue>(value.origin).instruction;
         if (instruction.value >= body.instructions.size() ||
-            ssa.Write(instruction) != target)
+            (semantics.empty() ? ssa.Write(instruction) != target : !marked[i]))
           return ValueFlowFailure{Error::kInvalidSsa, instruction, {}};
+        marked[i] = 0;
         if (!trusted.empty() && trusted[instruction.value]) {
           facts[i] = ValueKinds::Language();
           continue;

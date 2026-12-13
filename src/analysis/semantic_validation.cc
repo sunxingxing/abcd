@@ -65,15 +65,17 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   if (bound->before.size() != body.instructions.size())
     return Fail(SemanticProofError::kSsaMismatch);
   const auto read_count = method.ssa.ReadCount();
-  std::size_t read_cursor = 0;
+  const auto writes = method.ssa.AllWrites();
+  std::size_t read_cursor = 0, write_cursor = 0;
   std::size_t module_loads = 0, reachable_module_loads = 0;
   bool local_reads = false;
   for (std::size_t i = 0; i < body.instructions.size(); ++i) {
     const InstructionId site{static_cast<std::uint32_t>(i)};
     const bool reachable = bound->before[i].has_value();
+    const bool writes_here = write_cursor < writes.size() && writes[write_cursor].instruction == site;
+    if (writes_here) ++write_cursor;
     if (method.instructions[i].pc != body.instructions[i].offset ||
-        method.ssa.Write(site).has_value() !=
-            (reachable && method.instructions[i].effects.normal_registers.write.has_value()))
+        writes_here != (reachable && method.instructions[i].effects.normal_registers.write.has_value()))
       return Fail(SemanticProofError::kSsaMismatch, body.instructions[i].offset);
     if (const auto* load = std::get_if<ModuleLoad>(&method.instructions[i].operation)) {
       ++module_loads;
@@ -88,7 +90,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
       read_cursor += run.count;
     }
   }
-  if (read_cursor != read_count) return Fail(SemanticProofError::kSsaMismatch);
+  if (write_cursor != writes.size() || read_cursor != read_count) return Fail(SemanticProofError::kSsaMismatch);
   const auto argument_check = VerifyArgumentInputs(body, method, frame_size,
       first_abi_register, arguments, bound->before);
   if (const auto* failure = std::get_if<SemanticProofFailure>(&argument_check)) return *failure;
@@ -238,11 +240,14 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
       loads.push_back({InstructionId{static_cast<std::uint32_t>(i)}});
     std::vector<EntryValueFact> entries;
     const auto value_count = method.ssa.ValueCount();
-    entries.reserve(value_count);
+    // Renaming publishes the contiguous method-entry prefix before any phi
+    // or instruction definitions. Write slots cannot require entry facts.
+    entries.reserve(value_count - writes.size());
     for (std::size_t i = 0; i < value_count; ++i) {
       const auto value = method.ssa.ValueAt(i);
+      if (!std::holds_alternative<MethodEntry>(value.origin)) break;
       const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
-      if (reg && std::holds_alternative<MethodEntry>(value.origin) &&
+      if (reg &&
           (reg->value >= first_abi_register || frame_locals == FrameLocalInitialization::kUndefined))
         entries.push_back({SsaValueId{static_cast<std::uint32_t>(i)},
                            ValueKinds::Language()});
