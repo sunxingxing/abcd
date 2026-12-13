@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "call_plan.h"
 #include "assignment_values.h"
 #include "../analysis/value_edits.h"
@@ -60,8 +61,8 @@ std::optional<analysis::OpId> FindMemberProperty(const analysis::ValueProgram& g
   const auto& property = graph.ops[result->op.value];
   if (property.life != analysis::ValueLife::kLive || !property.result ||
       (!plan && *property.result != *value) ||
-      (!std::holds_alternative<analysis::ValueNamedRead>(property.operation) &&
-       !std::holds_alternative<analysis::ValuePropertyRead>(property.operation))) return {};
+      (!analysis::IsValueOperation<analysis::ValueNamedRead>(property.operation) &&
+       !analysis::IsValueOperation<analysis::ValuePropertyRead>(property.operation))) return {};
   return result->op;
 }
 }  // namespace
@@ -126,7 +127,7 @@ bool StableReceiver(const ValueProgram& graph, const EvaluationPlan& evaluation,
   return (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) && placement.consumer == base;
 }
 bool Property(const ValueOperation& operation) {
-  return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
+  return analysis::IsValueOperation<ValueNamedRead>(operation) || analysis::IsValueOperation<ValuePropertyRead>(operation);
 }
 // Identify the value component of a Reference on each original incoming edge.
 // This proof retains the two operands in the tree. Nullish syntax still has to
@@ -148,7 +149,7 @@ std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const Eva
       const auto* result = std::get_if<OpResult>(&value.origin);
       if (!result) break;
       const auto& producer = graph.ops[result->op.value];
-      if (producer.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(producer.operation) ||
+      if (producer.life != ValueLife::kLive || !analysis::IsValueOperation<ValueCopy>(producer.operation) ||
           producer.use_count != 1 || !CanErasePureOp(producer)) break;
       if (const auto immediate = ImmediateCopyOperand(graph, result->op)) return immediate;
       if (!value.first_use || graph.uses[value.first_use->value].next) break;
@@ -242,7 +243,7 @@ bool SharedCallee(const ValueProgram& graph, const EvaluationPlan& evaluation,
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     if (i == call.value || op.life != ValueLife::kLive || !op.use_count ||
-        !std::holds_alternative<ValueInvoke>(op.operation)) continue;
+        !analysis::IsValueOperation<ValueInvoke>(op.operation)) continue;
     const auto placement = evaluation.operations[i].kind;
     if (placement == EvaluationKind::kMemberProjection || placement == EvaluationKind::kForOfEvent) continue;
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand);
@@ -303,8 +304,8 @@ std::vector<std::size_t> ArrayUses(const ValueProgram& graph, const EvaluationPl
   bool needed = false;
   for (const auto& op : graph.ops) {
     needed |= op.life == ValueLife::kLive &&
-        (std::holds_alternative<ValueConstructApply>(op.operation) ||
-         (std::holds_alternative<ValueInvoke>(op.operation) && std::get<ValueInvoke>(op.operation).form == CallArgumentForm::kApplyArray));
+        (analysis::IsValueOperation<ValueConstructApply>(op.operation) ||
+         (analysis::IsValueOperation<ValueInvoke>(op.operation) && std::get<ValueInvoke>(op.operation).form == CallArgumentForm::kApplyArray));
   }
   if (!needed) return {};
   std::vector<std::size_t> counts(graph.values.size());
@@ -318,7 +319,7 @@ std::vector<std::size_t> ArrayUses(const ValueProgram& graph, const EvaluationPl
       if (kind == EvaluationKind::kInitializer && use.role == OperandRole::kBase) continue;
       if (kind == EvaluationKind::kArrayCursor) continue;
       if (kind == EvaluationKind::kInitializer &&
-          std::holds_alternative<ValueArraySpread>(graph.ops[owner->value].operation) &&
+          analysis::IsValueOperation<ValueArraySpread>(graph.ops[owner->value].operation) &&
           use.role == OperandRole::kDestination) continue;
     }
     const auto canonical = ResolveEvaluationOperand(evaluation, use.operand);
@@ -341,7 +342,7 @@ OpId ApplyArray(const ValueProgram& graph, const EvaluationPlan& evaluation, con
   // Fresh evaluation verification proves the canonical sole consumer, complete
   // literal interval and catch order. No repeated use-chain scan per argument.
   Require(allocation.life == ValueLife::kLive &&
-      std::holds_alternative<ValueArrayAllocation>(allocation.operation) &&
+      analysis::IsValueOperation<ValueArrayAllocation>(allocation.operation) &&
       (((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
         placement.consumer == use) || (placement.kind == EvaluationKind::kRoot && placement.temporary)),
       Error::kArrayArguments);
@@ -371,7 +372,7 @@ std::optional<OpId> SpreadArray(const ValueProgram& graph, const EvaluationPlan&
   if (uses[value->value] != 1) SpreadFailure(graph, call, CallSpreadError::kEscape);
   const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin);
   if (!result || result->op.value >= graph.ops.size() ||
-      !std::holds_alternative<ValueArrayAllocation>(graph.ops[result->op.value].operation))
+      !analysis::IsValueOperation<ValueArrayAllocation>(graph.ops[result->op.value].operation))
     SpreadFailure(graph, call, CallSpreadError::kConstruction);
   const auto& placement = evaluation.operations[result->op.value];
   if ((placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kNestedLiteral) ||
@@ -432,11 +433,11 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
       if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kMemberProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent) continue;
-      if (std::holds_alternative<ValueConstruct>(op.operation)) {
+      if (analysis::IsValueOperation<ValueConstruct>(op.operation)) {
         plan.operations[i] = ConstructCall{};
         continue;
       }
-      if (std::holds_alternative<ValueConstructApply>(op.operation)) {
+      if (analysis::IsValueOperation<ValueConstructApply>(op.operation)) {
         const auto array = ApplyArray(graph, evaluation, op, array_uses);
         plan.operations[i] = ApplyConstructor(graph, evaluation, op, array, host, ark_spread);
         continue;
@@ -513,14 +514,14 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       const auto& binding = plan.operations[i];
       const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
       if (op.life != ValueLife::kLive || evaluation.operations[i].kind == EvaluationKind::kMemberProjection || evaluation.operations[i].kind == EvaluationKind::kForOfEvent ||
-          (!invoke && !std::holds_alternative<ValueConstruct>(op.operation) &&
-           !std::holds_alternative<ValueConstructApply>(op.operation))) {
+          (!invoke && !analysis::IsValueOperation<ValueConstruct>(op.operation) &&
+           !analysis::IsValueOperation<ValueConstructApply>(op.operation))) {
         Require(std::holds_alternative<NoCall>(binding), Error::kBinding); continue;
       }
       if (!invoke) {
         const auto* construct = std::get_if<ConstructCall>(&binding);
         Require(construct, Error::kBinding);
-        if (std::holds_alternative<ValueConstructApply>(op.operation)) {
+        if (analysis::IsValueOperation<ValueConstructApply>(op.operation)) {
           const auto array = ApplyArray(graph, evaluation, op, array_uses);
           Require(construct->array == array, Error::kArrayArguments);
           Require(*construct == ApplyConstructor(graph, evaluation, op, array, host, ark_spread), Error::kConstructorIdentity);

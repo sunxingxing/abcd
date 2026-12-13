@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "lexical_super.h"
 #include "../analysis/value_edits.h"
 #include "evaluation_liveness.h"
@@ -340,7 +341,7 @@ class OperandCheck {
     for (std::size_t i = 0; !phased_derived && i < graph_.ops.size(); ++i) {
       if (graph_.ops[i].life != analysis::ValueLife::kLive ||
           evaluation_.operations[i].kind == EvaluationKind::kMemberProjection ||
-          !std::holds_alternative<analysis::ValueSuperSpread>(graph_.ops[i].operation)) continue;
+          !analysis::IsValueOperation<analysis::ValueSuperSpread>(graph_.ops[i].operation)) continue;
       RequireMeaning(constants_.derived_constructor &&
           &constants_.derived_constructor->values.graph == &graph_ &&
           tree_.identity == constants_.derived_constructor->input.Identity() &&
@@ -401,7 +402,7 @@ class OperandCheck {
       const auto kind = evaluation_.operations[i].kind;
       numeric_count += kind == EvaluationKind::kPostfixUpdate;
       unobserved_stores += kind == EvaluationKind::kElidedPure &&
-          std::holds_alternative<analysis::ValueLexicalStore>(graph_.ops[i].operation);
+          analysis::IsValueOperation<analysis::ValueLexicalStore>(graph_.ops[i].operation);
     }
     if (unobserved_stores) {
       RequireMeaning(original_.cells.has_value(), Error::kOperand);
@@ -412,7 +413,7 @@ class OperandCheck {
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       const auto& op = graph_.ops[i];
       if (evaluation_.operations[i].kind == EvaluationKind::kElidedPure &&
-          std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) {
+          analysis::IsValueOperation<analysis::ValueLexicalStore>(op.operation)) {
         original_.cells->unobserved_stores.push_back({static_cast<std::uint32_t>(i)});
         continue;
       }
@@ -429,13 +430,13 @@ class OperandCheck {
           evaluation_.operations[i].kind == EvaluationKind::kAlias) continue;
       current_ = {static_cast<std::uint32_t>(i)};
       origin_ = {op.origin.value};
-      if (std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation)) {
+      if (analysis::IsValueOperation<analysis::ValueConcurrentNotification>(op.operation)) {
         RequireMeaning(tree_.concurrent.has_value() && evaluation_.concurrent &&
             evaluation_.concurrent->members[i] && !flow_.expressions[i],Error::kOperand);
         continue; // Payload identity is independently coupled to the return port.
       }
-      if (std::holds_alternative<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation)) continue;
-      if (std::holds_alternative<analysis::ValueDebugger>(op.operation)) {
+      if (analysis::IsValueOperation<analysis::ValueJump>(op.operation) || IsEnvironmentState(op.operation)) continue;
+      if (analysis::IsValueOperation<analysis::ValueDebugger>(op.operation)) {
         RequireMeaning(!op.result && op.use_count == 0 && !flow_.expressions[i], Error::kOperand);
         continue;
       }
@@ -472,7 +473,7 @@ class OperandCheck {
               (result && result->op.value < graph_.ops.size() &&
                graph_.ops[result->op.value].life == analysis::ValueLife::kLive &&
                graph_.ops[result->op.value].result == input &&
-               std::holds_alternative<analysis::ValueLexicalLoad>(graph_.ops[result->op.value].operation)),
+               analysis::IsValueOperation<analysis::ValueLexicalLoad>(graph_.ops[result->op.value].operation)),
               Error::kOperand);
         }
         const auto* check = std::get_if<analysis::ValueSuperCheck>(&op.operation);
@@ -537,7 +538,7 @@ class OperandCheck {
       }
       if (!predicate && !flow_.conditional_operations.empty() && flow_.conditional_operations[i]) {
         const auto& conditional = Node<ConditionalExpr>(expression);
-        RequireMeaning(std::holds_alternative<analysis::ValueBranch>(op.operation) && op.use_count == 1, Error::kOperand);
+        RequireMeaning(analysis::IsValueOperation<analysis::ValueBranch>(op.operation) && op.use_count == 1, Error::kOperand);
         auto condition = conditional.condition;
         // TreeFlow has checked each ordered prefix against its original
         // operation. The branch's SSA use corresponds to the Boolean after
@@ -558,7 +559,7 @@ class OperandCheck {
       }
       if (IsArrayInitialization(evaluation_, current_)) {
         const auto& element = Node<ArrayElement>(expression);
-        const bool spread = std::holds_alternative<analysis::ValueArraySpread>(op.operation);
+        const bool spread = analysis::IsValueOperation<analysis::ValueArraySpread>(op.operation);
         const auto value = spread ? std::get<ArraySpreadElement>(element.element).iterable :
             std::get<ArrayValueElement>(element.element).value;
         const auto role = spread ? analysis::OperandRole::kSource : analysis::OperandRole::kStoredValue;
@@ -1223,7 +1224,7 @@ class OperandCheck {
                 uses.values[value->value] == 1, Error::kOperand);
             const auto* result = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
             RequireMeaning(result && result->op.value < graph_.ops.size() &&
-                std::holds_alternative<analysis::ValueArrayAllocation>(graph_.ops[result->op.value].operation), Error::kOperand);
+                analysis::IsValueOperation<analysis::ValueArrayAllocation>(graph_.ops[result->op.value].operation), Error::kOperand);
             const auto& placement = evaluation_.operations[result->op.value];
             RequireMeaning((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
                 placement.consumer == analysis::UseId{op.first_use.value + 2}, Error::kOperand);
@@ -1305,7 +1306,7 @@ class OperandCheck {
               value->value < uses.values.size() && uses.values[value->value] == 1, Error::kOperand);
           const auto* result = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
           RequireMeaning(result && result->op.value < graph_.ops.size() &&
-              std::holds_alternative<analysis::ValueArrayAllocation>(graph_.ops[result->op.value].operation), Error::kOperand);
+              analysis::IsValueOperation<analysis::ValueArrayAllocation>(graph_.ops[result->op.value].operation), Error::kOperand);
           const auto& placement = evaluation_.operations[result->op.value];
           InputAt(0, construct.constructor);
           const bool inline_array = (placement.kind == EvaluationKind::kInline ||
@@ -1528,7 +1529,7 @@ class OperandCheck {
           throw Error::kUnsupportedOperation;
         }
       }, op.operation);
-      if(op.result && !std::holds_alternative<analysis::ValueCopyProperties>(op.operation) &&
+      if(op.result && !analysis::IsValueOperation<analysis::ValueCopyProperties>(op.operation) &&
           (original_.action_region_members.empty()||!original_.action_region_members[i]))
         original_.operations[i].result_expression=expression;
     }
@@ -2177,8 +2178,8 @@ class OperandCheck {
     const auto* result = std::get_if<analysis::OpResult>(&graph_.values[value->value].origin);
     RequireMeaning(result != nullptr, Error::kOperand);
     const auto& property = graph_.ops[result->op.value];
-    RequireMeaning((std::holds_alternative<analysis::ValueNamedRead>(property.operation) ||
-        std::holds_alternative<analysis::ValuePropertyRead>(property.operation)) &&
+    RequireMeaning((analysis::IsValueOperation<analysis::ValueNamedRead>(property.operation) ||
+        analysis::IsValueOperation<analysis::ValuePropertyRead>(property.operation)) &&
         property.life == analysis::ValueLife::kLive &&
         evaluation_.operations[result->op.value].kind == EvaluationKind::kPredicateSnapshot &&
         flow_.snapshots[result->op.value].has_value(), Error::kOperand);
@@ -2221,8 +2222,8 @@ class OperandCheck {
     RequireMeaning(result != nullptr, Error::kOperand);
     const auto& property = graph_.ops[result->op.value];
     const auto& placement = evaluation_.operations[result->op.value];
-    RequireMeaning((std::holds_alternative<analysis::ValueNamedRead>(property.operation) ||
-        std::holds_alternative<analysis::ValuePropertyRead>(property.operation)) &&
+    RequireMeaning((analysis::IsValueOperation<analysis::ValueNamedRead>(property.operation) ||
+        analysis::IsValueOperation<analysis::ValuePropertyRead>(property.operation)) &&
         property.life == analysis::ValueLife::kLive &&
         (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
         placement.consumer == op.first_use, Error::kOperand);

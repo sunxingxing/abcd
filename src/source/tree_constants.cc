@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "tree_constants.h"
 
 #include <algorithm>
@@ -44,9 +45,9 @@ class ConstantResolver {
     bool needs_iter_result = false;
     for (const auto& op : graph_.ops) {
       indexed_names += op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueIndexedWrite>(op.operation);
+          analysis::IsValueOperation<analysis::ValueIndexedWrite>(op.operation);
       needs_iter_result |= op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueIterResult>(op.operation);
+          analysis::IsValueOperation<analysis::ValueIterResult>(op.operation);
     }
     if (needs_iter_result) indexed_names += IterResultConstant::kProperties;
     result_.names.reserve(indexed_names);
@@ -122,7 +123,7 @@ class ConstantResolver {
       result_.names.emplace_back(u"value"); result_.names.emplace_back(u"done");
       for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
         if (graph_.ops[i].life == analysis::ValueLife::kLive &&
-            std::holds_alternative<analysis::ValueIterResult>(graph_.ops[i].operation))
+            analysis::IsValueOperation<analysis::ValueIterResult>(graph_.ops[i].operation))
           result_.operations[i] = keys;
       }
     }

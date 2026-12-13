@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "function_values.h"
 #include "function_captures.h"
 #include "array_allocation_motion.h"
@@ -77,13 +78,13 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
   bool needs_environments = false;
   for (const auto& op : graph->ops) {
     if (op.life != analysis::ValueLife::kLive) continue;
-    needs_environments |= std::holds_alternative<analysis::ValueLexicalLoad>(op.operation) ||
-        std::holds_alternative<analysis::ValueLexicalStore>(op.operation) ||
-        std::holds_alternative<analysis::ValueEnvironmentPush>(op.operation) ||
-        std::holds_alternative<analysis::ValueEnvironmentPop>(op.operation) ||
-        std::holds_alternative<analysis::ValueCurrentEnvironment>(op.operation) ||
-        std::holds_alternative<analysis::ValueFunctionCreation>(op.operation) ||
-        std::holds_alternative<analysis::ValueClassCreation>(op.operation);
+    needs_environments |= analysis::IsValueOperation<analysis::ValueLexicalLoad>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueLexicalStore>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueEnvironmentPush>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueEnvironmentPop>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueCurrentEnvironment>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueFunctionCreation>(op.operation) ||
+        analysis::IsValueOperation<analysis::ValueClassCreation>(op.operation);
     // A literal buffer may create methods capturing this environment.
     if (const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation))
       needs_environments |= object->literal.has_value();

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "phased_parameter_defaults.h"
 #include "function_abi.h"
 #include "rest_ownership.h"
@@ -160,11 +161,11 @@ class AbiBuilder {
       if (tree_.callable == CallableKind::kDerivedConstructor &&
           use.role == analysis::OperandRole::kConstructor) {
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-        if (owner && std::holds_alternative<analysis::ValueSuperSpread>(graph_.ops[owner->value].operation))
+        if (owner && analysis::IsValueOperation<analysis::ValueSuperSpread>(graph_.ops[owner->value].operation))
           continue; // Original invocation identity is owned by derived projection.
       }
       if(const auto* owner=std::get_if<analysis::OpId>(&use.owner);owner&&tree_.concurrent&&
-          std::holds_alternative<analysis::ValueConcurrentNotification>(graph_.ops[owner->value].operation)) continue;
+          analysis::IsValueOperation<analysis::ValueConcurrentNotification>(graph_.ops[owner->value].operation)) continue;
       const auto* id = std::get_if<analysis::ValueId>(&use.operand);
       if (!id) continue;
       Require(id->value < graph_.values.size(), Error::kEntry);
@@ -176,13 +177,13 @@ class AbiBuilder {
         const auto* owner = std::get_if<analysis::OpId>(&use.owner);
         const bool snapshot = use.purpose == analysis::ReadPurpose::kProtocol && owner &&
             owner->value < graph_.ops.size() && use.role == analysis::OperandRole::kArgument &&
-            std::holds_alternative<analysis::ValueArgumentSnapshot>(graph_.ops[owner->value].operation);
+            analysis::IsValueOperation<analysis::ValueArgumentSnapshot>(graph_.ops[owner->value].operation);
         // A class's checked heritage operand is evaluated as an ordinary
         // source expression. Only its internal absent-heritage sentinel is
         // hidden. Entry-backed heritage still counts as a real ABI read.
         const bool heritage = use.purpose == analysis::ReadPurpose::kProtocol && owner &&
             owner->value < graph_.ops.size() && use.role == analysis::OperandRole::kHeritage &&
-            std::holds_alternative<analysis::ValueClassCreation>(graph_.ops[owner->value].operation);
+            analysis::IsValueOperation<analysis::ValueClassCreation>(graph_.ops[owner->value].operation);
         Require(use.purpose == analysis::ReadPurpose::kOperand || snapshot || heritage, Error::kEntry);
         std::visit([&](const auto& value) { Entry(value); }, *entry);
       }
@@ -243,7 +244,7 @@ class AbiBuilder {
           Increment(rest_reads);
         }
       if (op.life == analysis::ValueLife::kLive &&
-          (std::holds_alternative<analysis::ValueFrameThis>(op.operation)||std::holds_alternative<analysis::ValueThisProperty>(op.operation))) {
+          (analysis::IsValueOperation<analysis::ValueFrameThis>(op.operation)||analysis::IsValueOperation<analysis::ValueThisProperty>(op.operation))) {
         Require(tree_.callable == CallableKind::kFunction || tree_.callable == CallableKind::kAsyncFunction ||
             IsMethodCallable(tree_.callable) ||
             tree_.callable == CallableKind::kBaseConstructor || IsGeneratorCallable(tree_.callable),
@@ -251,7 +252,7 @@ class AbiBuilder {
         Increment(result_.frame_receiver_reads);
       }
       if (op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueFrameFunction>(op.operation)) {
+          analysis::IsValueOperation<analysis::ValueFrameFunction>(op.operation)) {
         Require(tree_.self.has_value(), Error::kEntry);
         Increment(result_.frame_function_reads);
         result_.callable = AbiObservation::kFrameIdentity;
