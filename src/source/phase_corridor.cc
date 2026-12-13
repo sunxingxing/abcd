@@ -624,7 +624,7 @@ std::optional<OpId> PhaseCorridors::ArgumentPrefixStart(OpId call, UseId input) 
   return MemberProperty(graph_, plan_, call);
 }
 bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
-    std::span<const OpId> prefixes, std::size_t position) const {
+    std::span<const OpId> prefixes, std::size_t position, ReceiverArgumentUses& receiver_uses) const {
   const auto prefix = prefixes[position];
   if (!(prefix < call && plan_.argument_prefixes.Owns(prefix) &&
       plan_.argument_prefixes.owners[prefix.value] == input &&
@@ -638,8 +638,7 @@ bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
       ArgumentSnapshotReadsFollow(graph_, plan_, prefix, input)) {
     return true;
   }
-  const bool receiver = ReceiverArgumentPrefix(graph_, plan_, prefixes, position, input);
-  return receiver;
+  return receiver_uses.MatchesPrefix(prefixes, position, input);
 }
 bool PhaseCorridors::BeforeInSequence(OpId producer, OpId consumer) const {
   const auto& start = positions_[graph_.ops[producer.value].block.value];

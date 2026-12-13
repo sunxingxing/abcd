@@ -469,6 +469,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
   consumed.resize(graph.ops.size());
   intervals.resize(graph.ops.size());
   const auto member_owners = EvaluationMemberOwners(plan);
+  ReceiverArgumentUses receiver_uses(graph, plan);
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const OpId id{static_cast<std::uint32_t>(i)};
     intervals[i] = phases.Interval(id);
@@ -502,7 +503,7 @@ LiteralFields Derive(const ValueProgram& graph, const EvaluationPlan& plan,
         auto prior = phases.ArgumentPrefixStart(id, use);
         for (std::size_t position = 0; position < prefixes.size(); ++position) {
           const auto prefix = prefixes[position];
-          if (!prior || !phases.MatchesArgumentPrefix(*prior, id, use, prefixes, position) ||
+          if (!prior || !phases.MatchesArgumentPrefix(*prior, id, use, prefixes, position, receiver_uses) ||
               consumed[prefix.value] || result.members[prefix.value] != allocation ||
               (EvaluationMayThrow(graph, plan, prefix) && !phases.SameCatch(prefix, id)) ||
               !intervals[prefix.value].count || !children.Append(intervals[prefix.value])) {
@@ -925,15 +926,48 @@ bool VisitSnapshotReads(const ValueProgram& graph, const EvaluationPlan& plan,
   }
   return true;
 }
-std::optional<UseId> FirstReceiverArgumentUse(const ValueProgram& graph, const EvaluationPlan& plan,
-    OpId load, OpId check) {
+std::optional<UseId> ReceiverArgumentUses::Next(UseId input) const {
+  if (!endpoints_.empty() && endpoints_[input.value]) return endpoints_[input.value];
+  const auto& use = graph_.uses[input.value];
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  if (!owner || EagerCallArgument(graph_.ops[owner->value], use)) return {};
+  const auto& placement = plan_.operations[owner->value];
+  if (placement.kind != EvaluationKind::kInline || !placement.consumer ||
+      placement.consumer->value >= graph_.uses.size() ||
+      EvaluationProducer(graph_, plan_, *placement.consumer) != *owner) return {};
+  return placement.consumer;
+}
+std::optional<UseId> ReceiverArgumentUses::Argument(UseId input) {
+  auto last = input;
+  for (std::size_t seen = 0; const auto next = Next(last); ++seen) {
+    if (seen >= graph_.uses.size()) return {};
+    last = *next;
+  }
+  if (last != input) {
+    if (endpoints_.empty()) endpoints_.resize(graph_.uses.size());
+    while (input != last) {
+      const auto next = *Next(input);
+      endpoints_[input.value] = last;
+      input = next;
+    }
+  }
+  const auto& use = graph_.uses[last.value];
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  return owner && EagerCallArgument(graph_.ops[owner->value], use) ? std::optional{last} : std::nullopt;
+}
+std::optional<UseId> ReceiverArgumentUses::First(OpId load, OpId check) {
   std::optional<OpId> call;
   std::optional<UseId> first;
-  if (!VisitSnapshotReads(graph, plan, *graph.ops[load.value].result, [&](UseId use, OpId owner) {
+  // Every native observation must occur after the snapshot assignment,
+  // including a read nested below a property or another eager operand.
+  if (!VisitSnapshotReads(graph_, plan_, *graph_.ops[load.value].result, [&](UseId use, OpId owner) {
     if (owner == check) return true;
-    if (!EagerCallArgument(graph.ops[owner.value], graph.uses[use.value]) || (call && *call != owner)) return false;
-    call = owner;
-    first = first ? std::min(*first, use) : use;
+    const auto argument = Argument(use);
+    if (!argument) return false;
+    const auto consumer = std::get<OpId>(graph_.uses[argument->value].owner);
+    if (call && *call != consumer) return false;
+    call = consumer;
+    first = first ? std::min(*first, *argument) : *argument;
     return true;
   })) return {};
   return first;
@@ -991,15 +1025,14 @@ bool ArgumentSnapshotReadsFollow(const ValueProgram& graph, const EvaluationPlan
     return placed.kind == EvaluationKind::kInline && placed.consumer && at_argument(*placed.consumer);
   });
 }
-bool ReceiverArgumentPrefix(const ValueProgram& graph, const EvaluationPlan& plan,
-    std::span<const OpId> prefixes, std::size_t index, UseId argument) {
+bool ReceiverArgumentUses::MatchesPrefix(std::span<const OpId> prefixes, std::size_t index, UseId argument) {
   const auto id = prefixes[index];
   if (index) {
-    if (const auto load = ReceiverArgumentLoad(graph, plan, id); load == prefixes[index - 1])
-      return FirstReceiverArgumentUse(graph, plan, *load, id) == argument;
+    if (const auto load = ReceiverArgumentLoad(graph_, plan_, id); load == prefixes[index - 1])
+      return First(*load, id) == argument;
   }
   return index + 1 < prefixes.size() &&
-      ReceiverArgumentLoad(graph, plan, prefixes[index + 1]) == id;
+      ReceiverArgumentLoad(graph_, plan_, prefixes[index + 1]) == id;
 }
 bool NormalLiteralPrefixField(const ValueOp& op) {
   // Computed property coercion and inferred function naming have their own

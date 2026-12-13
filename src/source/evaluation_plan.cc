@@ -835,6 +835,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
       }
     }
+    std::optional<ReceiverArgumentUses> receiver_uses{std::in_place, graph, plan};
     std::size_t next_op = 0;
     for (std::size_t group = 0; group < sequence.Groups(); ++group) {
       const auto end = sequence.End(group);
@@ -1076,7 +1077,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             if (receiver) {
               if (receiver_check != prefix) {
                 receiver_check = prefix;
-                receiver_argument = FirstReceiverArgumentUse(graph, plan, *receiver, prefix);
+                receiver_argument = receiver_uses->First(*receiver, prefix);
               }
               if (receiver_argument != use) break;
               const auto load = groups[receiver->value];
@@ -1159,6 +1160,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
       next_op = end;
     }
+    receiver_uses.reset();
     decltype(first_saved_arguments){}.swap(first_saved_arguments);
 
     decltype(groups){}.swap(groups);
