@@ -1,5 +1,6 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
+#include "../analysis/value_operation.h"
 #include "forward_value_regions.h"
 #include "../analysis/phased_availability_scope.h"
 #include "object_rest_plan.h"
@@ -208,10 +209,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (const auto failure = WideRangeRefusal(graph, id, array_source.contract)) return *failure;
         if (const auto failure = CallSpreadRefusal(graph, id, array_source.contract)) return *failure;
         checked.template_object |= IsTemplateObject(op);
-        checked.notification |= std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation);
+        checked.notification |= analysis::IsValueOperation<analysis::ValueConcurrentNotification>(op.operation);
         checked.enumeration |= op.life == analysis::ValueLife::kLive &&
-            std::holds_alternative<analysis::ValueEnumeration>(op.operation);
-        checked.holes |= std::holds_alternative<analysis::ValueHole>(op.operation);
+            analysis::IsValueOperation<analysis::ValueEnumeration>(op.operation);
+        checked.holes |= analysis::IsValueOperation<analysis::ValueHole>(op.operation);
       }
       checked_input.emplace(checked);
     }
@@ -266,7 +267,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       Require((i == 0 || plan.receiver_guards[i - 1] < id) && id.value < graph.ops.size(), Error::kOwnership);
       const auto& op = graph.ops[id.value];
       Require(op.life == analysis::ValueLife::kLive && !op.result && op.use_count == 1 &&
-          std::holds_alternative<analysis::ValueSuperCheck>(op.operation), Error::kOwnership);
+          analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation), Error::kOwnership);
       Require(op.first_use.value < graph.uses.size(), Error::kInvalidGraph);
       const auto& use = graph.uses[op.first_use.value];
       Require(use.life == analysis::ValueLife::kLive && use.owner == decltype(use.owner){id} &&
@@ -335,11 +336,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
       const auto shape = op.life == analysis::ValueLife::kLive ? DescribeEvaluation(op.operation) : std::nullopt;
-      has_object_rest |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueObjectRest>(op.operation);
+      has_object_rest |= op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueObjectRest>(op.operation);
       has_arguments |= shape && shape->NeedsArgumentFrame();
-      has_spread |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueArraySpread>(op.operation);
+      has_spread |= op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueArraySpread>(op.operation);
       has_length_write |= has_constants && op.life == analysis::ValueLife::kLive &&
-          std::holds_alternative<analysis::ValueOwnWrite>(op.operation) &&
+          analysis::IsValueOperation<analysis::ValueOwnWrite>(op.operation) &&
           ArrayLengthOperation(op, array_source.constants.operations[i], array_source.names) == ArrayLengthAccess::kWrite;
       const bool projected = projected_op(i);
       const bool computed_method = projected && ComputedFunctionNames(plan.call_spread_contract) &&
@@ -350,7 +351,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           IsLiteralDefinition(op.operation);
       has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
       if (op.life == analysis::ValueLife::kLive &&
-          (plan.class_projection.owners.empty() || !plan.class_projection.owners[i]) && std::holds_alternative<analysis::ValueFunctionCreation>(op.operation)) {
+          (plan.class_projection.owners.empty() || !plan.class_projection.owners[i]) && analysis::IsValueOperation<analysis::ValueFunctionCreation>(op.operation)) {
         Require(next_function < functions.size() && functions[next_function].property == analysis::kNoLiteralProperty &&
             functions[next_function++].creation.value == i, Error::kOwnership);
       } else if (const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
@@ -481,13 +482,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           for (std::size_t i = 0; i < graph.ops.size(); ++i) {
             const auto& op = graph.ops[i];
             if (op.life != analysis::ValueLife::kLive ||
-                !std::holds_alternative<analysis::ValueOwnWrite>(op.operation) ||
+                !analysis::IsValueOperation<analysis::ValueOwnWrite>(op.operation) ||
                 ArrayLengthOperation(op, array_source.constants.operations[i], array_source.names) !=
                     ArrayLengthAccess::kWrite) continue;
             const auto base = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value].operand);
             const auto* value = std::get_if<analysis::ValueId>(&base);
             const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
-            if (result && std::holds_alternative<analysis::ValueArrayAllocation>(graph.ops[result->op.value].operation))
+            if (result && analysis::IsValueOperation<analysis::ValueArrayAllocation>(graph.ops[result->op.value].operation))
               return true;
           }
           return false;
@@ -844,7 +845,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const auto index = sequence.At(cursor).value;
         witness.At(plan, {index}, EvaluationObligation::kPlan);
         const auto& op = graph.ops[index];
-        if(op.life==analysis::ValueLife::kLive&&std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation)) {
+        if(op.life==analysis::ValueLife::kLive&&analysis::IsValueOperation<analysis::ValueConcurrentNotification>(op.operation)) {
           Require(plan.concurrent&&plan.concurrent->members[index],Error::kOwnership);
           plan.operations[index]={EvaluationKind::kConcurrentNotification,{},{}};++serial;continue;
         }
@@ -892,7 +893,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           ++serial;
           continue;
         }
-        if (std::holds_alternative<analysis::ValueGuard>(op.operation) &&
+        if (analysis::IsValueOperation<analysis::ValueGuard>(op.operation) &&
             !module_index.peers.empty() && module_index.peers[index]) {
           plan.operations[index].kind = EvaluationKind::kModuleGuard;
           continue;
@@ -1113,15 +1114,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           ++serial; ++effects;
           // Only a paired read owns the second original guard event. An
           // initialized read remains one effect; no synthetic guard epoch.
-          if (std::holds_alternative<analysis::ValueModuleRead>(op.operation) &&
+          if (analysis::IsValueOperation<analysis::ValueModuleRead>(op.operation) &&
               !module_index.peers.empty() && module_index.peers[index]) { ++serial; ++effects; }
         }
         groups[index] = {effects, effects ? serial : 0};
         if (flow != EvaluationFlow::kNormal || !effects) continue;
         if (plan.receiver_uses == ReceiverUses::kMemberReference &&
             visible_uses.first && !visible_uses.multiple &&
-            (std::holds_alternative<analysis::ValueNamedRead>(op.operation) ||
-             std::holds_alternative<analysis::ValuePropertyRead>(op.operation))) {
+            (analysis::IsValueOperation<analysis::ValueNamedRead>(op.operation) ||
+             analysis::IsValueOperation<analysis::ValuePropertyRead>(op.operation))) {
           const auto& use = graph.uses[visible_uses.first->value];
           if (use.role == analysis::OperandRole::kCallee) {
             const auto* call = std::get_if<analysis::OpId>(&use.owner);
@@ -1134,7 +1135,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         const bool argument_effect = cursor < pending_reference_end &&
             (LinearArgumentEffect(op, placement) ||
              ArgumentWriteEffect(graph, plan, {index}) ||
-             (std::holds_alternative<analysis::ValueSuperCheck>(op.operation) &&
+             (analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation) &&
               std::ranges::binary_search(lexical_receiver_checks, analysis::OpId{index}) &&
               ReceiverArgumentLoad(graph, plan, {index})));
         if ((field_commits.empty() || !field_commits[index]) && (discarded || argument_effect)) {
@@ -1145,7 +1146,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           Require(serial < prefix_end.size(), Error::kInvalidGraph);
           prefix_end[serial] = {index};
           last_argument_effect = serial;
-          if (!op.result && !std::holds_alternative<analysis::ValueSuperCheck>(op.operation))
+          if (!op.result && !analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation))
             last_argument_store = analysis::OpId{index};
           if (discarded) {
             const auto start = serial - effects;
@@ -1261,7 +1262,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
               const auto& occurrence = graph.uses[use->value];
               const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
               return owner && occurrence.role == analysis::OperandRole::kArgument &&
-                  !std::holds_alternative<analysis::ValueInvoke>(graph.ops[owner->value].operation);
+                  !analysis::IsValueOperation<analysis::ValueInvoke>(graph.ops[owner->value].operation);
             });
         if (checked_suffix) BuildMemberUpdates(graph, plan);
         ComposeCheckedCalls(graph, plan);

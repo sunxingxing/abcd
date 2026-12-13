@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "evaluation_members.h"
 #include "sendable_module_binding.h"
 #include "evaluation_operands.h"
@@ -135,8 +136,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     bool has_template = false, has_notification = false, has_holes = false;
     for (const auto& op : graph.ops) {
       has_template |= IsTemplateObject(op);
-      has_notification |= std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation);
-      has_holes |= std::holds_alternative<analysis::ValueHole>(op.operation);
+      has_notification |= analysis::IsValueOperation<analysis::ValueConcurrentNotification>(op.operation);
+      has_holes |= analysis::IsValueOperation<analysis::ValueHole>(op.operation);
     }
     Require(has_notification==plan.concurrent.has_value(),Error::kOwnership);
     if(plan.concurrent) {
@@ -227,7 +228,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require((i == 0 || plan.receiver_guards[i - 1] < id) && id.value < graph.ops.size(), Error::kOwnership);
       const auto& op = graph.ops[id.value];
       Require(op.life == analysis::ValueLife::kLive && !op.result && op.use_count == 1 &&
-          std::holds_alternative<analysis::ValueSuperCheck>(op.operation), Error::kOwnership);
+          analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation), Error::kOwnership);
       Require(op.first_use.value < graph.uses.size(), Error::kInvalidGraph);
       const auto& use = graph.uses[op.first_use.value];
       Require(use.life == analysis::ValueLife::kLive && use.owner == decltype(use.owner){id} &&
@@ -300,11 +301,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       if (const auto failure = WideRangeRefusal(graph, {static_cast<std::uint32_t>(i)}, plan.call_spread_contract)) return *failure;
       if (const auto failure = CallSpreadRefusal(graph, {static_cast<std::uint32_t>(i)}, plan.call_spread_contract)) return *failure;
       const auto shape = op.life == analysis::ValueLife::kLive ? DescribeEvaluation(op.operation) : std::nullopt;
-      has_object_rest |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueObjectRest>(op.operation);
+      has_object_rest |= op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueObjectRest>(op.operation);
       has_arguments |= shape && shape->NeedsArgumentFrame();
       if (op.life == analysis::ValueLife::kLive && IsEnvironmentState(op.operation)) ++environment_epoch;
       environment_epochs[i] = environment_epoch;
-      has_spread |= op.life == analysis::ValueLife::kLive && std::holds_alternative<analysis::ValueArraySpread>(op.operation);
+      has_spread |= op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueArraySpread>(op.operation);
       const bool projected = projected_op(i);
       const bool computed_method = projected && ComputedFunctionNames(plan.call_spread_contract) &&
           IsProjectedComputedObjectMethod(graph, EvaluationMemberOwners(plan), i);
@@ -314,7 +315,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           IsLiteralDefinition(op.operation);
       has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
       if (op.life == analysis::ValueLife::kLive &&
-          (projection.owners.empty() || !projection.owners[i]) && std::holds_alternative<analysis::ValueFunctionCreation>(op.operation)) {
+          (projection.owners.empty() || !projection.owners[i]) && analysis::IsValueOperation<analysis::ValueFunctionCreation>(op.operation)) {
         Require(next_function < plan.functions.size() && plan.functions[next_function].property == analysis::kNoLiteralProperty &&
             plan.functions[next_function++].creation.value == i, Error::kOwnership);
       } else if (const auto* object = std::get_if<analysis::ValueObjectAllocation>(&op.operation);
@@ -663,7 +664,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             placement.kind == EvaluationKind::kInline && placement.consumer == plan.closed_expressions[i] &&
             !placement.temporary, Error::kOwnership);
       }
-      if(op.life==analysis::ValueLife::kLive&&std::holds_alternative<analysis::ValueConcurrentNotification>(op.operation)) {
+      if(op.life==analysis::ValueLife::kLive&&analysis::IsValueOperation<analysis::ValueConcurrentNotification>(op.operation)) {
         Require(plan.concurrent&&plan.concurrent->members[i]&&placement.kind==EvaluationKind::kConcurrentNotification&&!placement.consumer&&!placement.temporary,Error::kOwnership);
         visits[i]=EvaluationVisit::kDone;continue;
       }
@@ -788,7 +789,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone;
         continue;
       }
-      if (std::holds_alternative<analysis::ValueGuard>(op.operation) &&
+      if (analysis::IsValueOperation<analysis::ValueGuard>(op.operation) &&
           !module_index.peers.empty() && module_index.peers[i]) {
         Require(placement.kind == EvaluationKind::kModuleGuard && !placement.consumer && !placement.temporary,
             Error::kOwnership);
@@ -1018,7 +1019,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               skip_pure();
               Require(expected < end && expected_op() == frame.op.value, Error::kOrder);
               ++expected;
-              if (std::holds_alternative<analysis::ValueModuleRead>(op.operation) &&
+              if (analysis::IsValueOperation<analysis::ValueModuleRead>(op.operation) &&
                   !module_index.peers.empty() && module_index.peers[frame.op.value]) {
                 if (flow == EvaluationFlow::kPhased) {
                   Require(!fused_guard && !module_index.peers.empty() &&

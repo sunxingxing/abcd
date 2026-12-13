@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "cell_evaluation.h"
 
 #include <algorithm>
@@ -37,7 +38,7 @@ void Identities(const analysis::ValueProgram& graph, const CellPlan& cells, Inco
     if (op.life != analysis::ValueLife::kLive || !IsEnvironmentState(op.operation)) continue;
     EvaluationInputScope site(failure, {EvaluationInputCheck::kCellIdentity,
         analysis::OpId{static_cast<std::uint32_t>(&op - graph.ops.data())}, {}, op.result});
-    const bool result = !std::holds_alternative<analysis::ValueEnvironmentPop>(op.operation);
+    const bool result = !analysis::IsValueOperation<analysis::ValueEnvironmentPop>(op.operation);
     if (op.use_count != 0 || op.result.has_value() != result) throw Error::kInternalIdentity;
     if (op.result && (graph.values[op.result->value].first_use ||
         graph.values[op.result->value].domain != analysis::ValueKinds::Environment()))
@@ -49,7 +50,7 @@ std::optional<analysis::ValueId> InitializedCellGuardInput(const analysis::Value
   if (id.value >= graph.ops.size() || cells.initialization.revision != graph.revision ||
       cells.initialization.cfg_revision != graph.cfg_revision) return {};
   const auto& guard = graph.ops[id.value];
-  if (guard.life != analysis::ValueLife::kLive || !std::holds_alternative<analysis::ValueGuard>(guard.operation) ||
+  if (guard.life != analysis::ValueLife::kLive || !analysis::IsValueOperation<analysis::ValueGuard>(guard.operation) ||
       guard.result || guard.use_count != 1 || guard.first_use.value >= graph.uses.size()) return {};
   const auto& use = graph.uses[guard.first_use.value];
   const auto* owner = std::get_if<analysis::OpId>(&use.owner);
@@ -66,7 +67,7 @@ std::optional<analysis::ValueId> InitializedCellGuardInput(const analysis::Value
       result->op.value >= graph.ops.size() || result->op.value >= cells.initialization.reads.size()) return {};
   const auto& load = graph.ops[result->op.value];
   if (load.life != analysis::ValueLife::kLive || load.result != root ||
-      !std::holds_alternative<analysis::ValueLexicalLoad>(load.operation)) return {};
+      !analysis::IsValueOperation<analysis::ValueLexicalLoad>(load.operation)) return {};
   const auto& witness = cells.initialization.reads[result->op.value];
   if(std::holds_alternative<StoredInitialization>(witness) ||
       (cells.incoming == IncomingCells::kConditional && std::holds_alternative<IncomingInitialization>(witness)))return root;
@@ -123,7 +124,7 @@ bool DeferredStore(const analysis::ValueProgram& graph, const CellPlan& plan, Ce
   const auto* local = std::get_if<AllocatedCell>(&plan.cells[cell.value].storage);
   const auto& op = graph.ops[store.value];
   if (!local || local->allocation.value >= graph.ops.size() || op.life != analysis::ValueLife::kLive ||
-      !std::holds_alternative<analysis::ValueLexicalStore>(op.operation)) return false;
+      !analysis::IsValueOperation<analysis::ValueLexicalStore>(op.operation)) return false;
   const auto& entry = plan.cells[cell.value];
   const auto first = plan.accesses.begin() + entry.first, last = first + entry.count;
   const auto found = std::lower_bound(first, last, store,
@@ -206,13 +207,13 @@ bool IsInitializedCellGuard(const analysis::ValueProgram& graph, const CellEvalu
   return InitializedCellGuardInput(graph,cells,id).has_value();
 }
 bool IsEnvironmentState(const analysis::ValueOperation& operation) {
-  return std::holds_alternative<analysis::ValueEnvironmentPush>(operation) ||
-      std::holds_alternative<analysis::ValueEnvironmentPop>(operation) ||
-      std::holds_alternative<analysis::ValueCurrentEnvironment>(operation);
+  return analysis::IsValueOperation<analysis::ValueEnvironmentPush>(operation) ||
+      analysis::IsValueOperation<analysis::ValueEnvironmentPop>(operation) ||
+      analysis::IsValueOperation<analysis::ValueCurrentEnvironment>(operation);
 }
 bool NeedsCellEvaluation(const analysis::ValueOperation& operation) {
-  return IsEnvironmentState(operation) || std::holds_alternative<analysis::ValueLexicalLoad>(operation) ||
-      std::holds_alternative<analysis::ValueLexicalStore>(operation);
+  return IsEnvironmentState(operation) || analysis::IsValueOperation<analysis::ValueLexicalLoad>(operation) ||
+      analysis::IsValueOperation<analysis::ValueLexicalStore>(operation);
 }
 namespace {
 std::variant<std::uint64_t, CellEvaluationError> VerifyEvaluation(
