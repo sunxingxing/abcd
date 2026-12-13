@@ -89,6 +89,7 @@ class NamePlan {
     class_count_ = candidates_.size();
     for (const auto& plan : supplied_) {
       needs_rest_key_selector_ |= plan.original && plan.original->requires_ark_rest_keys;
+      needs_guarded_call_activation_ |= !plan.nullish.guarded_call_completions.empty();
     }
     if (ownership_ == Ownership::kPrinted) {
       for (auto& view : trees_) {
@@ -107,7 +108,7 @@ class NamePlan {
       for (const auto& plan : supplied_) {
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
-      if (needs_array_discards_ || needs_private_generator_ || needs_rest_key_selector_)
+      if (needs_array_discards_ || needs_private_generator_ || needs_rest_key_selector_ || needs_guarded_call_activation_)
         AssignPrivateNames(result);
       AssignConcurrentImports(result);
 
@@ -143,6 +144,7 @@ class NamePlan {
         plan = Consume(PrepareSourceVariables(*trees_[i].tree, trees_[i].original));
         projections_[i] = &plan.bindings;
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
+        needs_guarded_call_activation_ |= !plan.nullish.guarded_call_completions.empty();
       }
     }
     std::size_t symbols = 0, expressions = 0;
@@ -218,7 +220,7 @@ class NamePlan {
       std::visit([&](auto at) { Walk(at); }, task);
     }
     if (ownership_ == Ownership::kPrinted || needs_array_discards_ || needs_private_generator_ ||
-        needs_rest_key_selector_)
+        needs_rest_key_selector_ || needs_guarded_call_activation_)
       AssignPrivateNames(result);
     AssignConcurrentImports(result);
     for (std::size_t i = class_count_; i < candidates_.size(); ++i) {
@@ -443,7 +445,7 @@ class NamePlan {
   void AssignPrivateNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
     // general name planner already visits the same immutable tree inventory.
-    std::vector<std::size_t> sendable, discards, generators, bindings, rest_keys;
+    std::vector<std::size_t> sendable, discards, generators, bindings, rest_keys, call_activations;
     std::vector<const std::u16string*> generated;
     std::vector<std::u16string_view> source_names;
     const bool check_members = ownership_ == Ownership::kPrinted && class_count_ != 0;
@@ -483,6 +485,8 @@ class NamePlan {
         ReserveNumber(name, kPrivateGenerator, '_', generators);
       if (needs_rest_key_selector_)
         ReserveNumber(name, kObjectRestKeySelector, '\0', rest_keys);
+      if (needs_guarded_call_activation_)
+        ReserveNumber(name, kGuardedCallActivation, '\0', call_activations);
     };
     // Constructors, field initializers and sibling methods have separate name
     // arenas. Reserve their source spellings together, but only adapt generated
@@ -559,7 +563,7 @@ class NamePlan {
       if (scope_->module_enclosure)
         for (const auto& name : scope_->module_enclosure->Names()) remember(name);
       if (check_members || declarations || needs_array_discards_ || needs_private_generator_ ||
-          needs_rest_key_selector_) {
+          needs_rest_key_selector_ || needs_guarded_call_activation_) {
         if (scope_->realm_binding) remember(scope_->realm_binding->name);
         if (scope_->symbol_binding) remember(scope_->symbol_binding->name);
         if (scope_->argument_snapshot_binding) remember(scope_->argument_snapshot_binding->name);
@@ -649,6 +653,12 @@ class NamePlan {
       auto reserved = rest_keys.begin();
       std::size_t name = 0;
       result.object_rest_key_selector = next_name(reserved, rest_keys.end(), name);
+    }
+    if (needs_guarded_call_activation_) {
+      sort(call_activations);
+      auto reserved = call_activations.begin();
+      std::size_t name = 0;
+      result.guarded_call_activation = next_name(reserved, call_activations.end(), name);
     }
     if (!needs_sendable_storage_ && !reference_shadowed) return;
     sort(sendable);
@@ -849,6 +859,7 @@ class NamePlan {
   bool needs_sendable_storage_ = false;
   bool needs_array_discards_ = false;
   bool needs_rest_key_selector_ = false;
+  bool needs_guarded_call_activation_ = false;
   bool needs_sendable_reference_ = false;
   bool needs_private_generator_ = false;
   bool needs_concurrent_imports_ = false;

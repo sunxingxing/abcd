@@ -805,7 +805,8 @@ std::optional<NullishProjection> ComposeOptional(const FunctionTree& tree,Nullis
   // Keep the enclosing statement guard until that conditional program is modeled.
   if(const auto* statement=std::get_if<StmtId>(&continuation);
       statement && (plan.statement_continuations[statement->value] ||
-          (!plan.statement_tail_effects.empty() && plan.statement_tail_effects[statement->value])))return {};
+          (!plan.statement_tail_effects.empty() && plan.statement_tail_effects[statement->value]) ||
+          (!plan.guarded_call_completions.empty() && plan.guarded_call_completions[statement->value])))return {};
   const auto& tail=plan.Projection(continuation);
   if(std::holds_alternative<NullishFallbackSyntax>(tail))return {};
   const auto base=plan.Base(tree,continuation);
@@ -1056,7 +1057,11 @@ bool EquivalentTailCopies(const FunctionTree& tree, const std::vector<TextId>& t
   return true;
 }
 
-struct StatementTailChoice { StatementChoice choice; std::optional<NullishEffectId> tail; };
+struct StatementTailChoice {
+  StatementChoice choice;
+  std::optional<NullishEffectId> tail;
+  std::optional<GuardedCallCompletion> completion;
+};
 
 // A conditional call may save its result in different temporaries on the
 // nullish and taken routes. Interpret private copies in execution order.
@@ -1142,16 +1147,64 @@ std::optional<StatementTailChoice> ChooseSavedResult(const FunctionTree& tree,
     tail = FollowEffects(plan, tail, AppendEffect(plan, effect));
   return StatementTailChoice{*choice, tail};
 }
+enum class TailProjection : std::uint8_t { kShared, kGuardedCompletion };
+// Reuse the partition's ordered effects. A native call records entry at its
+// first argument, then both original continuations execute after normal call
+// completion. Its return value never decides which continuation to run.
+std::optional<StatementTailChoice> ChooseGuardedCompletion(const FunctionTree& tree,
+    const StatementMeaning& meaning, const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
+    std::span<const NullishEffect> nil, std::span<const NullishEffect> absent,
+    std::span<const NullishEffect> live, NullishPlanning& plan, std::optional<PrivateReads>& reads, StmtId scope) {
+  constexpr auto other = static_cast<std::size_t>(NullishDomain::kOther);
+  const auto formed = meaning.results.front().formation.expression;
+  if (!formed || !meaning.reference || nil.size() != absent.size() ||
+      std::ranges::any_of(meaning.results, [](const StatementResult& part) { return part.Abrupt(); })) return {};
+  const auto* binding = std::get_if<SymbolId>(&*meaning.reference);
+  if (!binding) return {};
+  for (std::size_t i = 0; i < nil.size(); ++i) {
+    if (!SameTailEffect(tree, texts, nil[i], absent[i])) return {};
+  }
+  std::optional<std::size_t> access;
+  for (std::size_t i = 0; i < live.size(); ++i) {
+    const auto expression = EffectExpression(live[i]);
+    const auto* call = expression ? std::get_if<CallExpr>(&tree.expressions[expression->value].expression) : nullptr;
+    if (!call || call->reference != CallReference::kGuardedMember ||
+        StableReference(tree, call->callee) != meaning.reference) continue;
+    if (access || call->array_arguments || !call->arguments.count) return {};
+    access = i;
+  }
+  if (!access || *access + 1 == live.size()) return {};
+  if (!reads) reads.emplace(tree);
+  if (!reads->Within(tree, *binding, scope)) return {};
+  auto prefix = meaning;
+  for (auto& result : prefix.results) result = StatementResult{{}, result.formation, result.valid};
+  auto& call = prefix.results[other];
+  call.expression = *EffectExpression(live[*access]);
+  for (const auto& effect : live.first(*access)) AppendResultEffect(call, effect, plan);
+  auto choice = ChooseStatement(tree, prefix, texts, paths, &plan, reads, scope);
+  if (!choice || !std::holds_alternative<OptionalCallSyntax>(choice->syntax)) return {};
+  const auto tail = [&](std::span<const NullishEffect> row) {
+    std::optional<NullishEffectId> effects;
+    for (const auto& effect : row) effects = FollowEffects(plan, effects, AppendEffect(plan, effect));
+    return *effects;
+  };
+  return StatementTailChoice{*choice, {}, GuardedCallCompletion{tail(nil), tail(live.subspan(*access + 1))}};
+}
 std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& tree,
     const StatementMeaning& meaning, const std::vector<TextId>& texts, const std::vector<PostfixPath>& paths,
-    NullishPlanning& plan, std::optional<PrivateReads>& reads, std::optional<StmtId> effect_scope) {
+    NullishPlanning& plan, std::optional<PrivateReads>& reads, std::optional<StmtId> effect_scope,
+    TailProjection projection = TailProjection::kShared) {
+  const auto formed = meaning.results.front().formation.expression;
+  if (!meaning.reference || std::ranges::any_of(meaning.results, [&](const StatementResult& result) {
+        return !result.valid || !result.formation.valid || result.formation.expression != formed;
+      })) return {};
   auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<NullishEffectId> pending(&memory);
   std::pmr::vector<NullishEffect> nil(&memory), absent(&memory), other(&memory);
   const std::array rows{&nil, &absent, &other};
   for (std::size_t domain = 0; domain < rows.size(); ++domain) {
     const auto& result = meaning.results[domain];
-    if (!result.valid || !result.expression || result.destination || result.transported_assignment) return {};
+    if (!result.expression || result.destination || result.transported_assignment) return {};
     if (result.effects) pending.push_back(*result.effects);
     while (!pending.empty()) {
       const auto id = pending.back(); pending.pop_back();
@@ -1165,7 +1218,11 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
   }
   if (const auto saved = ChooseSavedResult(tree, meaning, texts, paths, rows, plan, reads, effect_scope, memory))
     return saved;
-  if (nil.size() != absent.size() || other.size() <= nil.size()) return {};
+  const auto split = [&]() -> std::optional<StatementTailChoice> {
+    if (projection != TailProjection::kGuardedCompletion || !effect_scope) return {};
+    return ChooseGuardedCompletion(tree, meaning, texts, paths, nil, absent, other, plan, reads, *effect_scope);
+  };
+  if (nil.size() != absent.size() || other.size() <= nil.size()) return split();
   const auto tail = std::span(other).last(nil.size());
   bool same = true;
   for (std::size_t i = 0; i < tail.size(); ++i) {
@@ -1174,11 +1231,11 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
   }
   if (!same) {
     if (!reads) reads.emplace(tree);
-    if (!EquivalentTailCopies(tree, texts, nil, absent, tail, *reads, memory)) return {};
+    if (!EquivalentTailCopies(tree, texts, nil, absent, tail, *reads, memory)) return split();
   }
   const auto guarded = std::span(other).first(other.size() - tail.size());
   const auto access = EffectExpression(guarded.back());
-  if (!access) return {};
+  if (!access) return split();
   auto prefix = meaning;
   for (auto& result : prefix.results) {
     result.expression.reset();
@@ -1191,7 +1248,7 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
   kept.expression = *access;
   for(const auto& effect:guarded.first(guarded.size()-1))AppendResultEffect(kept,effect,plan);
   auto choice = ChooseStatement(tree, prefix, texts, paths, &plan, reads, effect_scope);
-  if (!choice) return {};
+  if (!choice) return split();
   std::optional<NullishEffectId> common;
   for (const auto& effect : tail) common = FollowEffects(plan, common, AppendEffect(plan, effect));
   return StatementTailChoice{*choice, *common};
@@ -1922,15 +1979,22 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
         if(std::holds_alternative<IfStmt>(tree.statements[id.value].statement)) {
           auto chosen=ChooseStatement(tree,statements[id.value],texts,paths,&plan,private_reads,id);
           if(!chosen)chosen=ChooseStatement(tree,assigned[id.value],texts,paths,&plan,private_reads,id);
+          bool split_completion = false;
           if(!chosen && !guarded.empty()) {
             const auto& branch=std::get<IfStmt>(tree.statements[id.value].statement);
             const auto& condition=meanings[branch.condition.value];
             const auto* symbol=condition.reference?std::get_if<SymbolId>(&*condition.reference):nullptr;
             if(symbol && guarded[symbol->value] && condition.formations[0].expression) {
               const auto shared=ChooseStatementWithTail(tree,statements[id.value],texts,paths,
-                  plan,private_reads,id);
+                  plan,private_reads,id,TailProjection::kGuardedCompletion);
               if(shared && GuardedAccess(tree,shared->choice.syntax)) {
                 chosen=shared->choice;
+                if (shared->completion) {
+                  if (plan.guarded_call_completions.empty()) plan.guarded_call_completions.resize(total);
+                  plan.guarded_call_completions[id.value] = shared->completion;
+                  plan.statement_forms[id.value] = NullishStatementForm::kProgram;
+                  split_completion = true;
+                }
                 if (shared->tail) {
                   if (plan.statement_tail_effects.empty()) plan.statement_tail_effects.resize(total);
                   plan.statement_tail_effects[id.value] = shared->tail;
@@ -1940,13 +2004,19 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
           }
           if(chosen) {
             plan.statement_projections[id.value]=chosen->syntax;plan.statement_continuations[id.value]=chosen->continuation;plan.statement_assignments[id.value]=chosen->assignment;
-            // A proved inner projection is an opaque value for its parent,
-            // with all its own domains/effects retained by that projection.
-            std::optional<SymbolId> destination;
-            if(chosen->assignment)destination=std::get<SymbolTarget>(std::get<AssignmentExpr>(tree.expressions[chosen->assignment->value].expression).target).symbol;
-            const StatementResult opaque{ProjectedStatement{id},{},true,destination,chosen->assignment};
-            if(destination)assigned[id.value].opaque=opaque;
-            else {statements[id.value].opaque=opaque;assigned[id.value].opaque=opaque;}
+            if (split_completion) {
+              // This statement has its own local activation scope. It cannot
+              // be embedded as an operand of a different guard.
+              statements[id.value] = assigned[id.value] = StatementMeaning{};
+            } else {
+              // A proved inner projection is an opaque value for its parent,
+              // with all its own domains/effects retained by that projection.
+              std::optional<SymbolId> destination;
+              if(chosen->assignment)destination=std::get<SymbolTarget>(std::get<AssignmentExpr>(tree.expressions[chosen->assignment->value].expression).target).symbol;
+              const StatementResult opaque{ProjectedStatement{id},{},true,destination,chosen->assignment};
+              if(destination)assigned[id.value].opaque=opaque;
+              else {statements[id.value].opaque=opaque;assigned[id.value].opaque=opaque;}
+            }
           }
         }
         if(owners[id.value] && !--waits[owners[id.value]->value]) order[ready++]=*owners[id.value];
@@ -2015,6 +2085,11 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
               VisitStatementExpressions(tree.statements[transfer->value].statement, retain);
             if (!plan.statement_tail_effects.empty() && plan.statement_tail_effects[current.value])
               push(*plan.statement_tail_effects[current.value]);
+            if (!plan.guarded_call_completions.empty() && plan.guarded_call_completions[current.value]) {
+              const auto& completion = *plan.guarded_call_completions[current.value];
+              push(completion.skipped);
+              push(completion.taken);
+            }
             const auto activate=[&](const auto& part){using T=std::decay_t<decltype(part)>;
               if constexpr(std::is_same_v<T,OptionalMemberSyntax> || std::is_same_v<T,OptionalCallSyntax>) {
                 retain(part.base);
@@ -2039,6 +2114,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
         if(plan.statement_omitted_by[id.value] && !continuations[id.value]) {
           plan.statement_projections[id.value].reset();plan.statement_assignments[id.value].reset();plan.statement_continuations[id.value].reset();plan.statement_transfers[id.value].reset();plan.statement_forms[id.value]=NullishStatementForm::kExpression;
           if (!plan.statement_tail_effects.empty()) plan.statement_tail_effects[id.value].reset();
+          if (!plan.guarded_call_completions.empty()) plan.guarded_call_completions[id.value].reset();
         }
         if(selected) {
           const auto& node=tree.statements[id.value].statement;
@@ -2133,7 +2209,7 @@ std::size_t NullishSyntax::Storage() const {
   return bytes(effects)+bytes(projections)+bytes(omitted_by)+bytes(omitted_properties_by)+
       bytes(statement_projections)+bytes(statement_assignments)+bytes(statement_continuations)+bytes(statement_tail_effects)+bytes(statement_transfers)+bytes(statement_forms)+
       bytes(statement_omitted_by)+bytes(statement_expressions_by)+bytes(statement_retained_by)+bytes(statement_properties_by)+
-      bytes(joined_calls);
+      bytes(joined_calls)+bytes(guarded_call_completions);
 }
 bool NullishSyntax::Retains(ExprId root, ExprId child) const {
   return Retains(NullishRoot{root},child);
