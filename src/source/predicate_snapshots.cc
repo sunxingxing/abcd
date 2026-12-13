@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "phase_composition.h"
 #include "logical_evaluation.h"
 #include "evaluation_failure.h"
@@ -406,7 +407,7 @@ bool PureOp(const ValueOp& op) {
 // null/undefined tests and the callee of exactly one call.
 bool GuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, OpId producer) {
   const auto& read = graph.ops[producer.value];
-  if ((!std::holds_alternative<ValueNamedRead>(read.operation) && !std::holds_alternative<ValuePropertyRead>(read.operation)) ||
+  if ((!analysis::IsValueOperation<ValueNamedRead>(read.operation) && !analysis::IsValueOperation<ValuePropertyRead>(read.operation)) ||
       !read.result) return false;
   std::size_t callees = 0, tests = 0;
   // Register moves of the read are aliases of it; follow them (bounded by ops).
@@ -758,7 +759,7 @@ std::size_t Events(const ValueOp& op, OpEvaluation placement) {
       // A postfix update (or a captured binding's absorbed load/update/store)
       // happens inside its conversion's own expression, counted there.
       PostfixConstituent(placement.kind) || !PhaseCorridors::Event(op, placement)) return 0;
-  return std::holds_alternative<ValueModuleRead>(op.operation) ? 2 : 1;
+  return analysis::IsValueOperation<ValueModuleRead>(op.operation) ? 2 : 1;
 }
 }  // namespace
 bool PhasedGuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, OpId property, OpId call) {
@@ -887,7 +888,7 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, st
         const auto* owner = std::get_if<OpId>(&use.owner);
         if (!owner) { state = TestOwner::kOther; break; }
         if (use.role == OperandRole::kCondition &&
-            std::holds_alternative<ValueBranch>(graph.ops[owner->value].operation)) {
+            analysis::IsValueOperation<ValueBranch>(graph.ops[owner->value].operation)) {
           state = TestOwner::kCondition;
           condition = true;
           break;

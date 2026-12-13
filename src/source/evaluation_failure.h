@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_EVALUATION_FAILURE_INTERNAL_H_
 #define ABCD_SOURCE_EVALUATION_FAILURE_INTERNAL_H_
+#include "../analysis/value_operation.h"
 #include "evaluation_plan.h"
 namespace abcd::source {
 // A name-neutral initializer is not a proof of the second, ordered name
@@ -54,7 +55,7 @@ inline std::optional<EvaluationFailure> WideRangeRefusal(
 inline std::optional<EvaluationFailure> DynamicImportRefusal(
     const analysis::ValueProgram& graph, analysis::OpId id, SourceContract contract) {
   const auto& op=graph.ops[id.value];
-  if(op.life!=analysis::ValueLife::kLive || !std::holds_alternative<analysis::ValueDynamicImport>(op.operation) ||
+  if(op.life!=analysis::ValueLife::kLive || !analysis::IsValueOperation<analysis::ValueDynamicImport>(op.operation) ||
       (DynamicImports(contract) && ModuleNamespaces(contract))) return {};
   EvaluationEvidence witness;witness.obligation=EvaluationObligation::kPlan;
   witness.location=OperationLocation(graph,id);witness.input_check=EvaluationInputCheck::kDynamicImportPremise;

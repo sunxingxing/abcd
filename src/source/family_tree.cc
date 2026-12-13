@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "parameter_recovery.h"
 #include "default_functions.h"
 #include "cell_parameter_default.h"
@@ -223,7 +224,7 @@ class FamilyTrees {
             std::any_of(
                 graph.ops.begin(), graph.ops.end(), [&](const auto& op) {
                   return op.life == analysis::ValueLife::kLive &&
-                         std::holds_alternative<analysis::ValueModuleWrite>(
+                         analysis::IsValueOperation<analysis::ValueModuleWrite>(
                              op.operation);
                 })))) {
         Require(modules_ != nullptr, FamilyTreeError::kModules);
@@ -1836,7 +1837,7 @@ class FamilyTrees {
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
       for (const auto& op : family.members[i].function.Graph().ops) {
         if (op.life == analysis::ValueLife::kLive &&
-            std::holds_alternative<analysis::ValueGlobalRead>(op.operation)) ++count;
+            analysis::IsValueOperation<analysis::ValueGlobalRead>(op.operation)) ++count;
       }
       Require(syntaxes_[i].syntax.modules.size() <= std::numeric_limits<std::size_t>::max() - count,
           FamilyTreeError::kResourceLimit); count += syntaxes_[i].syntax.modules.size();
@@ -1856,7 +1857,7 @@ class FamilyTrees {
       };
       for (std::size_t op = 0; op < graph.ops.size(); ++op) {
         if (graph.ops[op].life != analysis::ValueLife::kLive ||
-            !std::holds_alternative<analysis::ValueGlobalRead>(graph.ops[op].operation)) continue;
+            !analysis::IsValueOperation<analysis::ValueGlobalRead>(graph.ops[op].operation)) continue;
         Require(op < syntax.operations.size() && std::holds_alternative<NameId>(syntax.operations[op]),
             FamilyTreeError::kContext); append(std::get<NameId>(syntax.operations[op]));
       }
@@ -2097,7 +2098,7 @@ class FamilyTrees {
         : std::span<const analysis::SemanticInstruction>{
               member.function.Normal().input.Input().instructions};
     std::size_t count = 0;
-    for (const auto& op : graph.ops) { count += std::holds_alternative<analysis::ValueSuperCheck>(op.operation); }
+    for (const auto& op : graph.ops) { count += analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation); }
     std::vector<analysis::OpId> guards; Reserve(guards, count);
     std::optional<EffectOrder> order;
     std::vector<LexicalReceiverCheck> checks;

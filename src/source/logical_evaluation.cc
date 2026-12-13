@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "phase_composition.h"
 #include "logical_evaluation.h"
 #include "literal_field_forest.h"
@@ -67,7 +68,7 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
           // The checked live-binding read owns this exact throwing guard.
           // An unrelated guard has no expression consumer in this view.
           owner = module_peers[at.value];
-        } else if (copies == PredicateCopies::kTransparent && std::holds_alternative<ValueCopy>(op.operation) &&
+        } else if (copies == PredicateCopies::kTransparent && analysis::IsValueOperation<ValueCopy>(op.operation) &&
             op.result && op.use_count == 1) {
           // Original SSA identity, independent of a published transport's
           // restored placement. Multiple observations retain the snapshot.
@@ -110,7 +111,7 @@ std::vector<std::optional<analysis::OpId>> IndexSelectionRoots(const analysis::V
         if (!owner) break;
         at = *owner;
       }
-      const bool boundary = std::holds_alternative<ValueBranch>(graph.ops[at.value].operation) ||
+      const bool boundary = analysis::IsValueOperation<ValueBranch>(graph.ops[at.value].operation) ||
           (expression && plan.operations[at.value].kind == EvaluationKind::kPhiInput) ||
           field(at);
       const auto root = state[at.value] == Visit::kDone ? roots[at.value] :
@@ -182,7 +183,7 @@ std::size_t Events(const ValueOp& op, const OpEvaluation& placement) {
       placement.kind == EvaluationKind::kCellGuard || placement.kind == EvaluationKind::kModuleGuard ||
       placement.kind == EvaluationKind::kReceiverGuard || placement.kind == EvaluationKind::kArrayCursor)
     return 0;
-  if (std::holds_alternative<ValueModuleRead>(op.operation)) return 2;
+  if (analysis::IsValueOperation<ValueModuleRead>(op.operation)) return 2;
   const auto shape = DescribeEvaluation(op.operation);
   // The corridor owns a pure control transfer as an anchor, not a language
   // effect. Keeping it on the effect clock would make block splitting change
@@ -623,7 +624,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     const auto& edge=graph.edges[block.first_edge.value];if(incoming[edge.target.value]!=1)continue;
     bool empty=true;for(std::uint32_t j=0;j<block.op_count;++j){const auto id=block.first_op.value+j;const auto& op=graph.ops[id];
       if(op.life==ValueLife::kLive && plan.operations[id].kind!=EvaluationKind::kAlias && plan.operations[id].kind!=EvaluationKind::kElidedPure &&
-          !std::holds_alternative<ValueJump>(op.operation))empty=false;}
+          !analysis::IsValueOperation<ValueJump>(op.operation))empty=false;}
     if(empty)next_header[b]=edge.target;
   }
   for(std::size_t b=0;b<graph.blocks.size();++b) {
@@ -1326,11 +1327,11 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     const bool indexed =
         owner && index.objects[owner->value] &&
         plan.literals->objects[*index.objects[owner->value]].indexed_first &&
-        std::holds_alternative<ValueIndexedWrite>(field.operation);
-    const bool spread = std::holds_alternative<ValueCopyProperties>(field.operation);
+        analysis::IsValueOperation<ValueIndexedWrite>(field.operation);
+    const bool spread = analysis::IsValueOperation<ValueCopyProperties>(field.operation);
     const bool computed = IsComputedDataDefinition(field.operation);
     if (field.use_count != (computed ? 3U : 2U) ||
-        (!std::holds_alternative<ValueOwnWrite>(field.operation) && !indexed && !spread && !computed)) return {};
+        (!analysis::IsValueOperation<ValueOwnWrite>(field.operation) && !indexed && !spread && !computed)) return {};
     native_only |= spread;
     computed_fields |= computed;
     // Domain includes the proven linear prefix before the first conditional.
@@ -1472,14 +1473,14 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
       // storage); a nested aggregate's field belongs to its own allocation.
       const auto base = index.fields[field.value].value_or(owner);
       const bool indexed = index.objects[base.value] && plan.literals->objects[*index.objects[base.value]].indexed_first &&
-          std::holds_alternative<ValueIndexedWrite>(op.operation);
+          analysis::IsValueOperation<ValueIndexedWrite>(op.operation);
       const bool computed = IsComputedDataDefinition(op.operation);
       // The literal plan already proved the private receiver. Keep the spread
       // as a distinct field event when replaying the full reference interval.
       const auto* mutation = std::get_if<ValueCopyProperties>(&op.operation);
       const bool spread = mutation && mutation->kind == ObjectMutationKind::kCopyProperties;
       if (op.use_count != (computed ? 3U : 2U) ||
-          (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed && !computed && !spread) ||
+          (!analysis::IsValueOperation<ValueOwnWrite>(op.operation) && !indexed && !computed && !spread) ||
           !std::binary_search(owners.begin(), owners.end(), field, [&](OpId left, OpId right) {
             return left < right;
           })) return {};
@@ -2283,7 +2284,7 @@ class Domain {
     if (plan_.object_definitions.empty() || plan_.operations[id.value].kind != EvaluationKind::kMemberProjection) return {};
     const auto owner = EvaluationMemberOwners(plan_)[id.value];
     return owner && index_.needed[owner->value] && Inside(*owner) &&
-        std::holds_alternative<ValueObjectAllocation>(graph_.ops[owner->value].operation) ? owner : std::nullopt;
+        analysis::IsValueOperation<ValueObjectAllocation>(graph_.ops[owner->value].operation) ? owner : std::nullopt;
   }
   bool AppendObjectMember(OpId id, OpId owner, std::size_t& serial) {
     // The checked member projection owns the method creation and its install.

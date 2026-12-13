@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/value_operation.h"
 #include "evaluation_plan.h"
 #include "abcd/analysis/exception_regions.h"
 #include "assignment_values.h"
@@ -213,7 +214,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
   const auto paired_guard = [&](OpId id) -> std::optional<OpId> {
     if (source && source->phase_prefix_domain == PhasePrefixDomain::kSelection && GuardedInput(*source, id))
       return GuardedPeer(*source, id);
-    if (!module_guards.empty() && std::holds_alternative<ValueModuleRead>(graph.ops[id.value].operation))
+    if (!module_guards.empty() && analysis::IsValueOperation<ValueModuleRead>(graph.ops[id.value].operation))
       return module_guards[id.value];
     return {};
   };
@@ -234,7 +235,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     if (!aliases.empty()) {
       if (const auto* owner = std::get_if<OpId>(&use.owner)) {
         const auto& op = graph.ops[owner->value];
-        if (std::holds_alternative<ValueCopy>(op.operation) && op.result &&
+        if (analysis::IsValueOperation<ValueCopy>(op.operation) && op.result &&
             aliases[op.result->value] != *op.result) continue;
       }
     }
@@ -258,9 +259,9 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     if (literal && owner && id < *owner && *owner <= *literal &&
         use.role == OperandRole::kBase &&
         i == graph.ops[owner->value].first_use.value &&
-        (std::holds_alternative<ValueOwnWrite>(
+        (analysis::IsValueOperation<ValueOwnWrite>(
              graph.ops[owner->value].operation) ||
-         std::holds_alternative<ValueIndexedWrite>(
+         analysis::IsValueOperation<ValueIndexedWrite>(
              graph.ops[owner->value].operation)))
       continue;
     auto& occurrence = observations[id.value];
@@ -322,7 +323,7 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     }
     if (!source || source->phase_prefix_domain != PhasePrefixDomain::kSelection ||
         graph.phases.empty() || graph.edges[edge.value].kind == FlowEdgeKind::kException ||
-        assignment || last != id || !std::holds_alternative<ValueCopy>(op.operation) ||
+        assignment || last != id || !analysis::IsValueOperation<ValueCopy>(op.operation) ||
         !CanErasePureOp(op) || op.use_count != 1) return;
     const auto& read = graph.uses[op.first_use.value];
     if (read.life != ValueLife::kLive || read.role != OperandRole::kInput || read.purpose != ReadPurpose::kOperand)
