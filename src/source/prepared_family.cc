@@ -29,8 +29,6 @@ MethodRouteReceipt ConstructionReceipt(const FamilyMember& member) {
 struct PreparedFamily::Storage {
   FunctionContext context;
   ConstructedFamily family;
-  std::size_t allocated_bytes;
-  std::uint64_t work;
 };
 PreparedFamily::PreparedFamily(std::unique_ptr<const Storage> storage) : storage_(std::move(storage)) {}
 PreparedFamily::PreparedFamily(PreparedFamily&&) noexcept = default;
@@ -48,9 +46,6 @@ const analysis::FunctionCreationSite* PreparedFamily::FunctionCreation() const {
 std::u16string_view PreparedFamily::Name() const { return storage_->context.Name(); }
 MethodRouteReceipt PreparedFamily::Receipt(FamilyId member) const {
   return ConstructionReceipt(storage_->family.members.at(member.value));
-}
-std::size_t PreparedFamily::AllocatedBytes() const {
-  return 0;
 }
 namespace {
 using Error = FamilyPrepareError;
@@ -169,8 +164,6 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
         Error::kClassRequirements);
     CheckPlacement(root, destination);
     Require(!file.CheckReadConsistency(), Error::kFileChanged);
-    // The active context is stored inline in FamilyPreparation. Its dynamic
-    // allocations and work remain a separate charge.
     const auto* enclosure = destination.globals ? destination.globals->module_enclosure : nullptr;
     const auto read_input = FamilyReadInput(destination.globals, record_modules);
     const auto* modules = read_input.context;
@@ -194,27 +187,25 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     auto prepared = Take<FamilyTreeInput, FamilyTreeFailure>(FamilyTreeInput::Prepare(
         file, header, index, std::move(input), root, modules, module_owner, &lookup, recovery,
         creator, creator_storage, destination.globals, class_mode, root_binding));
-    FamilyPreparation result(std::move(root), std::move(prepared), recovery,
-        0,
-        0);
+    FamilyPreparation result(std::move(root), std::move(prepared), recovery);
     result.requirements_only_ = root_binding == ClassRootBinding::kRequirements;
     return result;
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }
 }
-std::variant<FamilyCellCost, FamilyTreeFailure> FamilyPreparation::RebindRequirements(
+std::variant<std::monostate, FamilyTreeFailure> FamilyPreparation::RebindRequirements(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, std::span<const FamilyCellDemand> demands) {
   return input_.RebindRequirements(file, header, index, lookup, demands);
 }
-std::variant<FamilyCellCost, FamilyTreeFailure> FamilyPreparation::PlaceClassOwners(
+std::variant<std::monostate, FamilyTreeFailure> FamilyPreparation::PlaceClassOwners(
     FunctionOwnerId first, DescendantClasses&& classes, std::optional<std::uint32_t> family) {
   auto placed = input_.PlaceClassOwners(first, std::move(classes));
-  if (std::holds_alternative<FamilyCellCost>(placed)) class_self_family_ = family;
+  if (std::holds_alternative<std::monostate>(placed)) class_self_family_ = family;
   return placed;
 }
-std::variant<FamilyCellCost, FamilyPrepareFailure>
+std::variant<std::monostate, FamilyPrepareFailure>
 FamilyPreparation::BindCreator(const corpus::AbcFile& file,
                                const abc::Header& header,
                                const abc::MetadataIndex& index,
@@ -227,7 +218,7 @@ FamilyPreparation::BindCreator(const corpus::AbcFile& file,
   auto bound = input_.BindCreator(file, header, index, lookup, root_, creator, storage);
   if (const auto* error=std::get_if<FamilyTreeFailure>(&bound)) return FamilyPrepareFailure{*error};
   requirements_only_=false;
-  return std::get<FamilyCellCost>(bound);
+  return std::get<std::monostate>(bound);
 }
 std::variant<std::pair<FunctionContext, ConstructedFamily>, FamilyPrepareFailure>
 FamilyPreparation::BuildFields(const corpus::AbcFile& file, const abc::Header& header,
@@ -360,9 +351,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     Require(!file.CheckReadConsistency(), Error::kFileChanged);
     // No external pointers or mutable input/SSA products survive this boundary.
     // The factory's actual passes, not FamilyWriteFacts counters, authorize it.
-    return PreparedFamily(std::make_unique<const Storage>(Storage{std::move(root), std::move(family),
-        0,
-        0}));
+    return PreparedFamily(std::make_unique<const Storage>(Storage{std::move(root), std::move(family)}));
   } catch (const FamilyPrepareFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyPrepareFailure{Error::kResourceLimit};
   } catch (const std::length_error&) { return FamilyPrepareFailure{Error::kResourceLimit}; }

@@ -63,7 +63,7 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
   // No creator storage has been allocated for its incoming slot yet. A class
   // member requiring that slot must not bind against the raw FileFunction.
   Check(std::holds_alternative<CreatorClassFailure>(BindCreatorClasses(*file,header,index,lookup,owner.Normal(),nullptr,plan)));
-  Take<FamilyCellCost>(PlanFamilyCells(family,demands));
+  Take<std::monostate>(PlanFamilyCells(family,demands));
   Check(owner.Storage() && !owner.Capture().Input().Captures().empty());
   Check(owner.Capture().OriginalInput().Captures().empty());
   for(const auto& use:owner.Capture().Input().Captures()) Check(use.domain==demands.front().demand.domain);
@@ -86,9 +86,9 @@ void Run(const std::filesystem::path& path,std::size_t count,SourceContract cont
     std::vector<FamilyCellDemand> collected;
     return CollectCreatorClassDemands(input, plan, {0}, collected);
   });
-  CheckResult<FamilyCellCost>([&](){return PlanFamilyCells(family,demands);});
+  CheckResult<std::monostate>([&](){return PlanFamilyCells(family,demands);});
   // A failed planning attempt is not a committed family. Restore its full view.
-  Take<FamilyCellCost>(PlanFamilyCells(family,demands));
+  Take<std::monostate>(PlanFamilyCells(family,demands));
   CheckResult<CreatorClassCost>([&](){return BindCreatorClasses(*file,header,index,lookup,owner.Normal(),owner.Storage(),plan);});
   std::cout<<'\n';
   auto forged=*owner.Storage();++forged.cells.revision.value;

@@ -56,10 +56,6 @@ struct FamilyTreeFailure {
   std::optional<abc::EntityOffset> family_root;
   std::optional<FunctionOwnerId> first_owner;
   std::size_t reserved_owners = 0;
-  // Immediate callers own both stages; split callers prepaid this input.
-  FamilyCellCost preparation_cost{};
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   struct TimeoutCreation {
     abc::EntityOffset parent;
     abc::CodeOffset pc;
@@ -75,14 +71,13 @@ class FamilyTreeInput {
   FamilyTreeInput(FamilyTreeInput&&) noexcept;
   ~FamilyTreeInput();
   std::size_t OwnerCount() const;
-  std::variant<FamilyCellCost, FamilyTreeFailure> PlaceClassOwners(
+  std::variant<std::monostate, FamilyTreeFailure> PlaceClassOwners(
       FunctionOwnerId, DescendantClasses&&);
   FamilyTreeInput& operator=(FamilyTreeInput&&) noexcept = delete;
   const FileFamily& Input() const { return family_; }
-  std::variant<FamilyCellCost, FamilyTreeFailure> RebindRequirements(
+  std::variant<std::monostate, FamilyTreeFailure> RebindRequirements(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, std::span<const FamilyCellDemand>);
-  std::size_t AllocatedBytes() const { return bytes_; }
   static std::variant<FamilyTreeInput, FamilyTreeFailure> Prepare(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       FileFamily, const FunctionContext&,
@@ -92,7 +87,7 @@ class FamilyTreeInput {
       const GlobalScope* globals = nullptr,
       FamilyClassMode class_mode = FamilyClassMode::kReject,
       ClassRootBinding root_binding = ClassRootBinding::kBind);
-  std::variant<FamilyCellCost, FamilyTreeFailure> BindCreator(
+  std::variant<std::monostate, FamilyTreeFailure> BindCreator(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const FunctionContext&, ClassCreator,
       const CaptureStorage*);
@@ -103,15 +98,14 @@ class FamilyTreeInput {
       const GlobalScope* globals = nullptr, std::u16string_view sendable_class_name = {},
       bool retire_inputs = false) &&;
  private:
-  FamilyTreeInput(FileFamily, std::size_t, std::uint64_t, std::unique_ptr<DescendantClasses>, bool);
+  FamilyTreeInput(FileFamily, std::unique_ptr<DescendantClasses>, bool);
   std::unique_ptr<DescendantClasses> classes_;
   FileFamily family_;
-  std::size_t bytes_;
   bool deferred_classes_;
 };
 // Rebind ordinary closure edges after merging class-member requirements. The
 // family stays unpublished and must be discarded if rebinding fails.
-[[nodiscard]] std::variant<FamilyCellCost, FamilyTreeFailure> RebindFamilyCellDemands(
+[[nodiscard]] std::variant<std::monostate, FamilyTreeFailure> RebindFamilyCellDemands(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, FileFamily&, std::span<const FamilyCellDemand>);
 // Consumes a fresh, unchanged ReadFunctionFamily result and actual root context.
@@ -137,7 +131,7 @@ class FamilyTreeInput {
 // Consumes the verified root and its input's descendant capture edges. Raw
 // graphs stay at their sealed revisions; no further signature rewriting runs.
 // Prepare child signatures before the class scope proof seals graph revisions.
-[[nodiscard]] std::variant<FamilyCellCost, FamilyTreeFailure> PrepareClassInitializerSignatures(
+[[nodiscard]] std::variant<std::monostate, FamilyTreeFailure> PrepareClassInitializerSignatures(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, FileFamily&);
 [[nodiscard]] std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTrees(

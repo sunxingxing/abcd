@@ -362,7 +362,6 @@ std::variant<CreatorClassCost, CreatorClassFailure> BindCreatorClasses(
                                            storage);
           if (const auto* error = std::get_if<FamilyPrepareFailure>(&bound))
             throw CreatorClassFailure{*error, q.operation};
-          const auto cost = std::get<FamilyCellCost>(bound);
         }
       if (creator.Phase()) {
         const auto point = creator.Point(task.operation);

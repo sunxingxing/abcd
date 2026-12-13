@@ -517,7 +517,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
         forwarding->members.push_back({FamilyFunction{std::get<FileFunction>(std::move(values))}});
         forwarding->members.push_back({FamilyFunction{std::move(nested)}, std::move(nested_owner),
             FamilyCreation{FileFamily::kRoot, nested_site, binding, std::move(incoming)}});
-        Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(*forwarding)));
+        Check(std::holds_alternative<std::monostate>(PlanFamilyCells(*forwarding)));
         const auto prepared = forwarding->members[0].function.Capture();
         Check(prepared.OriginalInput().Captures().empty() && prepared.Input().Captures().size() == 1 &&
             prepared.Cells()->cells.size() == 1 && prepared.Cells()->cells[0].count == 0);

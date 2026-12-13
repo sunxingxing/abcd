@@ -86,7 +86,7 @@ DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
       auto& member = std::get<FamilyPreparation>(p.members.bodies[i - 1]);
       DescendantClasses empty;
       empty.owner_end = std::uint64_t{starts[i]->value} + member.MemberCount();
-      const auto cost = q.Take<FamilyCellCost>(member.PlaceClassOwners(*starts[i], std::move(empty), {}),
+      q.Take<std::monostate>(member.PlaceClassOwners(*starts[i], std::move(empty), {}),
           Error::kScope);
     }
     return {};
@@ -103,7 +103,7 @@ DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
     auto& placed = placements[i];
     q.Require(placed.first && placed.next == placed.classes.owner_end, Error::kScope);
     auto& member = std::get<FamilyPreparation>(p.members.bodies[i - 1]);
-    const auto cost = q.Take<FamilyCellCost>(
+    q.Take<std::monostate>(
         member.PlaceClassOwners(*placed.first, std::move(placed.classes), {}), Error::kScope);
   }
   auto& root = placements.front();

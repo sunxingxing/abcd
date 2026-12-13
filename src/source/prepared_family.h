@@ -56,10 +56,10 @@ class FamilyPreparation {
       ClassRootBinding root_binding = ClassRootBinding::kBind,
       FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
       const ClassPrivateInstallation* private_class = nullptr);
-  std::variant<FamilyCellCost, FamilyTreeFailure> RebindRequirements(
+  std::variant<std::monostate, FamilyTreeFailure> RebindRequirements(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, std::span<const FamilyCellDemand>);
-  std::variant<FamilyCellCost, FamilyPrepareFailure> BindCreator(
+  std::variant<std::monostate, FamilyPrepareFailure> BindCreator(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, ClassCreator, const CaptureStorage*);
   std::variant<std::pair<FunctionContext, ConstructedFamily>, FamilyPrepareFailure> BuildFields(
@@ -76,19 +76,16 @@ class FamilyPreparation {
   std::size_t MemberCount() const { return input_.Input().members.size(); }
   std::size_t OwnerCount() const { return input_.OwnerCount(); }
   std::optional<std::uint32_t> ClassSelfFamily() const { return class_self_family_; }
-  std::variant<FamilyCellCost, FamilyTreeFailure> PlaceClassOwners(
+  std::variant<std::monostate, FamilyTreeFailure> PlaceClassOwners(
       FunctionOwnerId, DescendantClasses&&, std::optional<std::uint32_t>);
-  std::size_t AllocatedBytes() const { return bytes_; }
  private:
   friend class PreparedFamily;
-  FamilyPreparation(FunctionContext root, FamilyTreeInput input, RecoveryMode recovery,
-      std::size_t bytes, std::uint64_t work)
-      : root_(std::move(root)), input_(std::move(input)), recovery_(recovery), bytes_(bytes) {}
+  FamilyPreparation(FunctionContext root, FamilyTreeInput input, RecoveryMode recovery)
+      : root_(std::move(root)), input_(std::move(input)), recovery_(recovery) {}
   FunctionContext root_;
   FamilyTreeInput input_;
   std::optional<std::uint32_t> class_self_family_;
   RecoveryMode recovery_;
-  std::size_t bytes_;
   bool requirements_only_ = false;
 };
 // Immutable, file-backed preparation, not a record-completion receipt. Factory
@@ -155,7 +152,6 @@ class PreparedFamily {
   // boundary receipt on demand; a construction receipt cannot claim printing.
   [[nodiscard]] MethodRouteReceipt Receipt(FamilyId) const;
   // Conservative preparation charge, including released scratch, not RSS.
-  [[nodiscard]] std::size_t AllocatedBytes() const;
   [[nodiscard]] std::variant<FamilyEnclosure, FamilyPrepareFailure> CheckDestination(
       FamilyDestination destination) const;
   // Shared printer and original-PC positions, still no executable receipt.
