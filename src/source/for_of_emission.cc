@@ -17,7 +17,6 @@
 #include "phi_copy_checks.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
-#include "../analysis/value_phi.h"
 #include <algorithm>
 #include <cassert>
 #include <stdexcept>
@@ -327,8 +326,8 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
 void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
     std::span<const std::optional<WorkBlockId>> raw_blocks,
     std::span<const ControlId> reverse_order, std::span<const PhiBundle* const> bundles,
-    std::span<const QualifiedCloseRoot> qualified_roots, std::span<const ValueId> known_identities,
-    std::optional<ValueIdentities>& identities, ForOfEmissionView& view, CloseStageCoverage& coverage,
+    std::span<const QualifiedCloseRoot> qualified_roots, std::span<const ValueId> identities,
+    ForOfEmissionView& view, CloseStageCoverage& coverage,
     ValueAvailability& availability, EmissionChecks& quota) {
   if (!evaluation.exceptions) return;
   using Proof = ForOfCloseStageProof;
@@ -356,16 +355,7 @@ void IndexCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
         result && view.close_blocks[graph.ops[result->op.value].block.value]) {
       if (const auto immediate = ImmediateCopyOperand(graph, result->op)) return *immediate;
     }
-    if (!known_identities.empty())
-      return ResolveEvaluationOperand(evaluation, ValueOperand{known_identities[value->value]});
-    if (!identities) {
-      auto indexed = AnalyzeValueIdentities(graph, ValueIdentityMode::kTrivialEquations);
-      if (const auto* failure = std::get_if<ValueSimplifyError>(&indexed))
-        quota.Fail(*failure == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit :
-            *failure == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kCorrespondence);
-      identities = std::get<ValueIdentities>(std::move(indexed));
-    }
-    return ResolveEvaluationOperand(evaluation, ValueOperand{identities->canonical[value->value]});
+    return ResolveEvaluationOperand(evaluation, ValueOperand{identities[value->value]});
   };
   const auto available = [&](const ValueOperand& operand, const WorkEdge& input) {
     const auto* value = std::get_if<ValueId>(&operand);
@@ -490,8 +480,8 @@ void PublishStepStages(const ValueProgram& graph, ForOfEmissionView& view, LoopS
 }
 
 void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluation,
-    std::span<const std::optional<WorkBlockId>> raw_blocks, const std::optional<ValueIdentities>& identities,
-    std::span<const ValueId> known_identities, const CloseStageCoverage& coverage,
+    std::span<const std::optional<WorkBlockId>> raw_blocks, std::span<const ValueId> identities,
+    const CloseStageCoverage& coverage,
     const ForOfEvaluationPlan& plan, std::pmr::vector<const PhiBundle*>& bundles,
     std::span<const CloseMembership> close_owners, ValueAvailability& availability,
     ForOfEmissionView& view, EmissionChecks& quota) {
@@ -519,8 +509,7 @@ void PlaceCloseStages(const ValueProgram& graph, const EvaluationPlan& evaluatio
   std::pmr::vector<std::uint8_t> transfers(view.closes.size(), 0, &quota.memory);
   const auto canonical = [&](ValueId value) {
     value = ResolveEvaluationValue(evaluation, value);
-    if (!known_identities.empty()) return known_identities[value.value];
-    return identities ? identities->canonical[value.value] : value;
+    return identities[value.value];
   };
   const auto hidden = [&](WorkBlockId block) {
     return view.close_blocks[block.value] ||
@@ -1003,7 +992,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
         view.close_blocks[edge.source.value] &&
         !view.close_blocks[edge.target.value];
   };
-  const auto staged_throw = [&](std::size_t bundle, EdgeId id, bool* refine = nullptr) {
+  const auto staged_throw = [&](std::size_t bundle, EdgeId id) {
     const auto& edge = graph.edges[id.value];
     if (!evaluation.exceptions || edge.kind != FlowEdgeKind::kException ||
         !view.close_blocks[edge.source.value]) return false;
@@ -1013,37 +1002,20 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
         evaluation.exception_emission.bundles[bundle]) return false;
     const auto& phis = *evaluation.phis;
     const auto& copies = phis.bundles[bundle];
-    bool local_stage = false;
-    bool refine_this_bundle = false;
     for (std::size_t i = copies.first; i < std::size_t(copies.first) + copies.count; ++i) {
       const auto slot = evaluation.exceptions->staging[i];
-      if (!slot || SavedByResult(evaluation, *slot)) continue;
-      local_stage = true;
-      if (refine && !*refine && !refine_this_bundle) {
-        const auto source = ResolveEvaluationOperand(evaluation, phis.copies[i].source);
-        const auto* value = std::get_if<ValueId>(&source);
-        if (!value) continue;
-        const auto root = plan.identity.canonical[value->value];
-        const auto* phi = std::get_if<PhiDefinition>(&graph.values[root.value].origin);
-        // A retained Catch's direct incoming value is substituted below.
-        // A close-local merge may need unanimous equations within its SCC.
-        refine_this_bundle = phi && view.close_blocks[phi->block.value] &&
-            graph.phases[phi->block.value].phase != ExceptionPhase::kCatch;
-      }
+      if (slot && !SavedByResult(evaluation, *slot)) return true;
     }
-    if (refine) *refine |= refine_this_bundle;
-    return local_stage;
+    return false;
   };
   bool has_copies = false;
   bool has_throw_copies = false;
-  bool refine_close_identities = false;
   if (evaluation.phis) for (std::size_t i = 0; i < evaluation.phis->bundles.size(); ++i) {
     const auto& bundle = evaluation.phis->bundles[i];
     const auto* edge = std::get_if<EdgeId>(&bundle.incoming);
     if (!edge) continue;
     if (!has_copies) has_copies = !bundle.schedule.steps.empty() && normal_boundary(*edge);
-    if (!has_throw_copies || (!has_copies && !refine_close_identities))
-      has_throw_copies |= staged_throw(i, *edge, has_copies ? nullptr : &refine_close_identities);
+    if (!has_throw_copies) has_throw_copies = staged_throw(i, *edge);
     if (has_copies && has_throw_copies) break;
   }
   auto& result = view.exit_copies;
@@ -1165,26 +1137,16 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
       result.edges[e] = ForOfCopyPlacement::kUnreachable;
     }
   }
-  // Normal exit equivalence also needs local equations within an SCC. Close
-  // snapshots alone can borrow the already verified protocol identities.
-  const auto known = has_copies ? std::span<const ValueId>{} : std::span<const ValueId>{plan.identity.canonical};
+  // The protocol index already includes unanimous equations within a mixed
+  // component. Using those IDs does not move a save or retire a binding.
+  const auto& identities = plan.identity.canonical;
   if (!view.completion_ports) IndexStepStages(graph, evaluation, raw_blocks, plan, bundles, view, availability, quota);
-  std::optional<ValueIdentities> identities;
   const auto qualified_roots = QualifiedCloseRoots(graph, view, raw_blocks, nodes, has_throw_copies, quota);
   if (has_throw_copies) {
     CloseStageCoverage coverage(quota);
-    auto close_identities = known;
-    if (refine_close_identities && !known.empty()) {
-      auto refined = RefineValueIdentities(graph, known);
-      if (const auto* failure = std::get_if<ValueSimplifyError>(&refined))
-        quota.Fail(*failure == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
-            *failure == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence);
-      identities = std::get<ValueIdentities>(std::move(refined));
-      close_identities = identities->canonical;
-    }
     IndexCloseStages(graph, evaluation, raw_blocks, reverse_order, bundles, qualified_roots,
-        close_identities, identities, view, coverage, availability, quota);
-    PlaceCloseStages(graph, evaluation, raw_blocks, identities, close_identities, coverage,
+        identities, view, coverage, availability, quota);
+    PlaceCloseStages(graph, evaluation, raw_blocks, identities, coverage,
         plan, bundles, close_owners, availability, view, quota);
   }
   if (view.completion_ports && view.step_stages.demands.empty())
@@ -1196,7 +1158,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
   const auto canonical = [&](ValueOperand operand) -> ValueOperand {
     operand = ResolveEvaluationOperand(evaluation, operand);
     const auto* value = std::get_if<ValueId>(&operand);
-    return value ? ValueOperand{identities->canonical[value->value]} : operand;
+    return value ? ValueOperand{identities[value->value]} : operand;
   };
   struct CopyRange { std::size_t first, count; };
   std::pmr::vector<std::optional<CopyRange>> programs(&quota.memory);
@@ -1227,13 +1189,6 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     if (!x || !y || x->schedule.steps.empty() || y->schedule.steps.empty() ||
         graph.edges[a.value].target != graph.edges[b.value].target)
       return false;
-    if (!identities) {
-      auto indexed = AnalyzeValueIdentities(graph, ValueIdentityMode::kTrivialEquations);
-      if (const auto* failure = std::get_if<ValueSimplifyError>(&indexed))
-        quota.Fail(*failure == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit :
-            *failure == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kCorrespondence);
-      identities = std::get<ValueIdentities>(std::move(indexed));
-    }
     if (programs.empty()) { programs.resize(graph.edges.size()); }
     const auto first = normalize(a), second = normalize(b);
     if (!first || !second || first->count != second->count) return false;

@@ -36,7 +36,10 @@ class Proof {
     ports=summary.completion_ports.get();
     q.Require(g.phases.size()==g.blocks.size());
     q.Require(names.revision==g.revision && names.cfg_revision==g.cfg_revision);
-    auto canonical=AnalyzeValueIdentities(g);
+    // A mixed loop component can carry different values and still contain
+    // a unanimous register copy. Close placement and source snapshot replay
+    // need the same exact local equations without rebuilding the components.
+    auto canonical=AnalyzeValueIdentities(g, ValueIdentityMode::kTrivialEquations);
     if(const auto* e=std::get_if<ValueSimplifyError>(&canonical))
       q.Fail(*e==ValueSimplifyError::kResourceLimit?ForOfIdentityError::kResourceLimit:
           *e==ValueSimplifyError::kWorkLimit?ForOfIdentityError::kWorkLimit:ForOfIdentityError::kIdentity);
