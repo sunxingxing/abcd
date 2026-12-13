@@ -1535,7 +1535,32 @@ void DefinitionSites() {
       }
     }
 }
+void LongPredecessorChain() {
+  // The backward walk reaches two writes and an already visited back edge.
+  // Exercise both a fresh and an already known final predecessor.
+  constexpr unsigned tail = 65536;
+  for (bool cycle_last : {false, true}) {
+    RecoveryFlow flow{};
+    flow.events.resize(tail + 1);
+    flow.bindings = {{BindingKind::kCompilerTemporary}};
+    if (cycle_last) Link(flow, tail, 2);
+    for (unsigned i = 0; i < 2; ++i) {
+      flow.events[i].definition = FlowDefinitionId{i};
+      flow.definitions.push_back({{i}, {0}, FlowDefinitionKind::kAssignment, {}, {}, {}});
+      Link(flow, i, 2);
+    }
+    if (!cycle_last) Link(flow, tail, 2);
+    for (unsigned i = 2; i < tail; ++i) Link(flow, i, i + 1);
+    flow.events[tail].read = SymbolId{0};
+    const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
+    Check(live.live_in.size() == tail - 1);
+    Check(live.live_definitions.size() == 2 && live.live_definitions[0] && live.live_definitions[1]);
+    const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(flow));
+    Check(demand.definitions == live.live_definitions);
+  }
+}
 void Scaling() {
+  LongPredecessorChain();
   std::uint64_t previous=0;
   for(unsigned size:{200U,201U,400U,800U,1600U})for(bool reverse:{false,true}) {
     RecoveryFlow graph{};graph.events.resize(size);graph.bindings={{BindingKind::kCompilerTemporary}};

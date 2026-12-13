@@ -156,21 +156,33 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     // Both analyses share gen/kill and exception-edge traversal. Observable
     // roots discover def-use dependencies on demand, without materializing a
     // potentially dense read/definition product. Regions activate only once.
-    while(!pending.empty()) {
-      const auto fact=pending.back();pending.pop_back();
-      for(auto edge=flow.events[fact.point.value].incoming;edge;edge=flow.edges[*edge].incoming) {
-        const auto predecessor=flow.edges[*edge].from;
-        const auto& event=flow.events[predecessor.value];
-        const auto definition=batches?FlowOptionalId<FlowDefinitionId>{batches->Find(predecessor,fact.binding)}:event.definition;
-        const auto transfer=flow.TransferBinding(fact.binding,flow.edges[*edge]);
-        if(transfer!=FlowUnitTransfer::kPreserved&&roots==Roots::kAllReads)unavailable.Insert(fact);
-        if(transfer==FlowUnitTransfer::kEnded) {
-          if(flow.ResetsBinding(fact.binding,predecessor))facts.Insert({predecessor,fact.binding});
+    while (!pending.empty()) {
+      auto fact = pending.back();
+      pending.pop_back();
+      auto edge = flow.events[fact.point.value].incoming;
+      while (edge) {
+        const auto& link = flow.edges[*edge];
+        edge = link.incoming;
+        const auto predecessor = link.from;
+        const auto& event = flow.events[predecessor.value];
+        const auto transfer = flow.TransferBinding(fact.binding, link);
+        if (transfer != FlowUnitTransfer::kPreserved && roots == Roots::kAllReads) unavailable.Insert(fact);
+        if (transfer == FlowUnitTransfer::kEnded) {
+          if (flow.ResetsBinding(fact.binding, predecessor)) facts.Insert({predecessor, fact.binding});
           continue;
         }
-        if(definition&&flow.definitions[definition->value].binding==fact.binding) {
+        const auto definition = batches ? FlowOptionalId<FlowDefinitionId>{batches->Find(predecessor, fact.binding)}
+                                        : event.definition;
+        if (definition && flow.definitions[definition->value].binding == fact.binding) {
           retain_definition(*definition, event);
-        } else add({predecessor,fact.binding});
+        } else if (edge) {
+          add({predecessor, fact.binding});
+        } else if (facts.Insert({predecessor, fact.binding})) {
+          // The last new predecessor would be popped immediately. Follow it
+          // directly, keeping earlier pending facts in the same LIFO order.
+          fact.point = predecessor;
+          edge = event.incoming;
+        }
       }
     }
     if(roots==Roots::kAllReads) {
