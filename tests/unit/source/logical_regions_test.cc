@@ -1060,6 +1060,22 @@ void LogicalLefts() {
   }
 }
 void SelectionLifetime() {
+  Check(FindSelectionExpressions(analysis::ValueProgram{}, ControlPlan{}, EvaluationPlan{}).empty());
+  // With no separate short-circuit regions, the conditional rows become the
+  // final result. Their operands must survive the discovery scratch tables.
+  const auto conditional = [] {
+    const auto values = ConditionalDiamond(false, 201);
+    const auto control = std::get<ControlPlan>(BuildControlPlan(values));
+    const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(values));
+    Check(FindLogicalRegions(values, control).empty());
+    return FindSelectionExpressions(values, control, plan);
+  }();
+  Check(conditional.size() == 201);
+  for (const auto& region : conditional) {
+    Check(region.consequent.has_value());
+    Check(region.keep_input && region.evaluate_input && region.keep_input != region.evaluate_input);
+  }
+
   const auto graph = Diamond(false, 201);
   const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
   auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph));
