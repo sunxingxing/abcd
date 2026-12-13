@@ -73,7 +73,7 @@ DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
   starts.front() = initializer_start;
   if (member_start) {
     auto next = std::uint64_t{member_start->value};
-    const bool instance = p.members.instance_field_family;
+    const bool instance = p.members.instance_body == ClassPreparation::InstanceBody::kFamily;
     q.Require(!instance || direct > 1, Error::kScope);
     for (std::size_t i = 1; i < direct; ++i) {
       // Keep family indices stable for capture evidence. Source emission

@@ -249,6 +249,7 @@ using ClassTreeFailure = std::variant<SendableFailure, ClassTreeError, ClassCont
 // syntax owners/names are allocated here; member count reserves the same range.
 struct ClassPreparation {
   using Body = std::variant<FamilyPreparation, FamilyPrepareFailure>;
+  enum class InstanceBody : std::uint8_t { kAbsent, kDirect, kFamily };
   ClassTree layout;
   std::vector<Body> bodies;
   RecoveryMode recovery = RecoveryMode::kCompleteOnly;
@@ -257,7 +258,7 @@ struct ClassPreparation {
   std::uint64_t work = 0;
   std::size_t initializer_owners = 0;
   bool static_field_family = false;
-  bool instance_field_family = false;
+  InstanceBody instance_body = InstanceBody::kAbsent;
   // This occurrence's creator retains these inputs and their memory admission.
   // The final class consumes them only after sealing the original class scope.
   ClassSelfDeferred* shared_members = nullptr;
