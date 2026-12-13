@@ -5,6 +5,7 @@
 #include "class_initializers.h"
 
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <stdexcept>
 
@@ -100,7 +101,8 @@ const analysis::ValueEnvironments* ClassCreator::Environments() const {
          : Normal()->values.environments ? &*Normal()->values.environments
                                          : nullptr;
 }
-std::optional<analysis::CaptureChain> ClassCreator::CaptureChainAt(analysis::OpId creation) const {
+std::optional<analysis::CaptureChain> ClassCreator::CaptureChainAt(analysis::OpId creation,
+    const analysis::EnvironmentRef* expected) const {
   const auto* environments = Environments();
   if (!environments || environments->flow.renewal ||
       (environments->flow.demand && !environments->flow.demand->alternative_arrivals.empty()) ||
@@ -108,6 +110,7 @@ std::optional<analysis::CaptureChain> ClassCreator::CaptureChainAt(analysis::OpI
     return {};
   const auto& flow = environments->flow;
   if (creation.value >= flow.before.size() || !flow.before[creation.value]) return {};
+  if (expected && *flow.before[creation.value] != *expected) return {};
   return flow.environments.Chain(*flow.before[creation.value]);
 }
 analysis::EntryFrameCount ClassCreator::EntryFramesAt(analysis::OpId creation) const {
@@ -125,15 +128,16 @@ analysis::EntryFrameCount ClassCreator::EntryFramesAt(analysis::OpId creation) c
   return {chain->locals, coverage};
 }
 analysis::EntryFrameCount ClassCreator::EntryFramesAt(
-    analysis::OpId creation, const analysis::OrdinaryCapture&) const {
+    analysis::OpId creation, const analysis::OrdinaryCapture& capture, analysis::EntryFrameCount parent) const {
   using namespace analysis;
-  if (creation.value >= Graph().ops.size() ||
-      !std::holds_alternative<ValueFunctionCreation>(Graph().ops[creation.value].operation)) return {};
-  const auto chain = CaptureChainAt(creation);
+  const auto chain = CaptureChainAt(creation, &capture.environment);
   if (!chain) return {};
-  const bool module_entry = module_entry_ || (Phase() && Phase()->IsModuleEntry());
-  return {chain->locals, module_entry && !chain->outer.value
-      ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix};
+  // Only a proved retained ancestor may preserve the module boundary.
+  // Local allocations alone still provide a finite prefix.
+  const auto count = parent.Available(*chain);
+  if (chain->outer.value > parent.value || count > std::numeric_limits<std::uint32_t>::max())
+    return {chain->locals};
+  return {static_cast<std::uint32_t>(count), parent.coverage};
 }
 const analysis::ValueEnvironments* ClassCreator::SendableEnvironments() const {
   return Phase() ? Phase()->Phases().SendableEnvironments().get() : nullptr;

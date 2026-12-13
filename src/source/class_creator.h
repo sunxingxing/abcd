@@ -96,9 +96,12 @@ class ClassCreator {
   const ClassSelfOrder* SelfOrder() const;
   ClassSelfDeferred* Self(analysis::OpId creation) const;
   const analysis::ValueEnvironments* Environments() const;
-  std::optional<analysis::CaptureChain> CaptureChainAt(analysis::OpId creation) const;
+  std::optional<analysis::CaptureChain> CaptureChainAt(analysis::OpId creation,
+      const analysis::EnvironmentRef* expected = nullptr) const;
   analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation) const;
-  analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation, const analysis::OrdinaryCapture&) const;
+  // Compose a checked creation with its caller's physical entry chain.
+  analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation, const analysis::OrdinaryCapture&,
+      analysis::EntryFrameCount parent) const;
   const analysis::ValueEnvironments* SendableEnvironments() const;
   const CellPlan* Cells() const;
   std::optional<analysis::InstructionId> FindSite(
