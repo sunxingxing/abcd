@@ -655,18 +655,19 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     CatchPhiBindings catch_bindings, std::span<const std::uint8_t> joined) {
   std::vector<std::optional<ValueId>> aliases;
   has_phi_binding_roots = false;
-  struct PhiPlacement { bool close = false; bool protocol = false; };
+  struct PhiPlacement { bool close = false; bool protocol = false; bool close_exit = false; };
   std::vector<PhiPlacement> native;
   RequireTree(for_of.empty() || for_of.size() == graph.uses.size(), TreeStructureError::kOwnership);
   RequireTree(joined.empty() || joined.size() == graph.values.size(), TreeStructureError::kOwnership);
   for (std::size_t i = 0; i < for_of.size(); ++i) {
     const auto& placement = for_of[i];
-    if (!placement.implicit_close && !placement.protocol) continue;
+    if (!placement.implicit_close && !placement.protocol && !placement.close_exit) continue;
     const auto* phi = std::get_if<ValueId>(&graph.uses[i].owner);
     if (!phi || graph.uses[i].life != ValueLife::kLive) continue;
     if (native.empty()) native.resize(graph.values.size());
     native[phi->value].close |= placement.implicit_close;
     native[phi->value].protocol |= placement.protocol.has_value();
+    native[phi->value].close_exit |= placement.close_exit;
   }
   std::optional<FlowCycles> cycles;
   std::vector<PhiActivation> activation;
@@ -723,7 +724,10 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     const bool reused_binding = !in_close &&
         ((catch_bindings != CatchPhiBindings::kPreserve && source_catch) || equivalent ||
          ForwardedPhiBinding(graph, *source, *phi, catch_bindings));
-    const bool native_binding = !for_of.empty() && (in_close || (!source_catch && target_catch));
+    // A retained join after closing can also read the same existing binding.
+    // Prove the full phi and its activation, including inputs that never close.
+    const bool exits_close = !native.empty() && native[i].close_exit;
+    const bool native_binding = !for_of.empty() && (in_close || (!source_catch && (exits_close || target_catch)));
     if ((!reused_binding && !native_binding) ||
         (!native.empty() && (native[i].protocol || native[root.value].close || native[root.value].protocol)) ||
         !ValueAvailableAt(graph, dominators, root, phi->block, 0)) continue;
