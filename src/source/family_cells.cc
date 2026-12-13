@@ -229,11 +229,11 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
   }
 }
 }  // namespace
-std::variant<FamilyCellCost, CaptureCellFailure> PlanFamilyCells(
+std::variant<std::monostate, CaptureCellFailure> PlanFamilyCells(
     FileFamily& family, std::span<const FamilyCellDemand> external) {
   try {
     PlanFamilyStorage(family, external);
-    return FamilyCellCost{};
+    return std::monostate{};
   } catch (TreeStructureError error) {
     if (error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
     if (error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;

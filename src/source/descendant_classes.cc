@@ -252,7 +252,7 @@ class Preparation {
       for (std::size_t i = 0; i < direct; ++i) {
         auto& placed = placements[i];
         Require(placed.first && placed.next == placed.classes.owner_end, FamilyCreationCheck::kClassNestedPreparation);
-        Take<FamilyCellCost>(inputs.Preparations()[i]->PlaceClassOwners(*placed.first,
+        Take<std::monostate>(inputs.Preparations()[i]->PlaceClassOwners(*placed.first,
             std::move(placed.classes), {}));
       }
       preparation.next_owner += extra;

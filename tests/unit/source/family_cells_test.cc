@@ -184,7 +184,7 @@ void SignatureDemand(bool local,Access access) {
   function.SetDefaults(std::get<DefaultBody>(std::move(projected)));values.graph=function.Defaults()->Graph();
   values.environments=std::get<ValueEnvironments>(BuildValueEnvironments(values.graph));
   values.cells=std::get<CellPlan>(BuildCellPlan(values.graph,*values.environments));
-  const auto result=PlanFamilyCells(family);test::Check(std::holds_alternative<FamilyCellCost>(result));
+  const auto result=PlanFamilyCells(family);test::Check(std::holds_alternative<std::monostate>(result));
   const auto* cells=function.Cells();test::Check(cells&&cells->binding_demands.size()==1&&cells->demands.empty());
   const auto cell=FindCell(*cells,cells->binding_demands[0]);test::Check(cell.has_value());
   test::Check(std::holds_alternative<std::uint64_t>(VerifyCellPlan(values.graph,*values.environments,*cells)));
@@ -223,11 +223,11 @@ void SignatureDemand(bool local,Access access) {
     test::Check(std::holds_alternative<CaptureCells>(BindCaptureCells(fixture.index,family.members[0].function.NormalCapture(),function.Capture(),parent_edge.site,parent_edge.creation)));
   }
 
-  test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
+  test::Check(std::holds_alternative<std::monostate>(PlanFamilyCells(family)));
 
   auto saved=std::move(*function.Defaults());function.Defaults().reset();
   test::Check(std::get<CaptureCellFailure>(PlanFamilyCells(family))==CaptureCellError::kCreation);
-  function.SetDefaults(std::move(saved));test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
+  function.SetDefaults(std::move(saved));test::Check(std::holds_alternative<std::monostate>(PlanFamilyCells(family)));
 }
 std::pair<std::uint64_t, std::size_t> SignaturePartition(unsigned count) {
   Fixture fixture(Access::kNone, Access::kNone, false, count,
@@ -288,7 +288,7 @@ std::pair<std::uint64_t, std::size_t> SignaturePartition(unsigned count) {
   return {split.signature.size() + split.body.size(),
       split.signature.capacity() * sizeof(split.signature[0]) + split.body.capacity() * sizeof(split.body[0])};
 }
-FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, CaptureDomain expected, unsigned creations = 1,
+void Forwarding(bool phase, Access own, Access child, bool caught, CaptureDomain expected, unsigned creations = 1,
     SourceContract contract = SourceContract::kLanguageSourceV1, bool local_environment = false) {
   Fixture fixture(own, child, caught, creations, contract, Access::kNone, local_environment);
   auto family = fixture.Family(phase, caught);
@@ -301,7 +301,7 @@ FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, Cap
     test::Check(strict.Capture().OriginalInput().Captures().front().domain == CaptureDomain::kLanguage);
   }
   const auto result = PlanFamilyCells(family);
-  test::Check(std::holds_alternative<FamilyCellCost>(result));
+  test::Check(std::holds_alternative<std::monostate>(result));
   const auto& middle = family.members[1].function;
   const auto uses = middle.Capture().Input().Captures();
   test::Check(uses.size() == 1 && uses.front().domain == expected);
@@ -344,11 +344,7 @@ FamilyCellCost Forwarding(bool phase, Access own, Access child, bool caught, Cap
     test::Check(std::get<CaptureCellFailure>(BindCaptureCells(fixture.index,
         family.members[0].function.NormalCapture(), altered, edge.site, edge.creation)) == CaptureCellError::kBinding);
   }
-  const auto cost = std::get<FamilyCellCost>(result);
-  test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
-
-
-  return cost;
+  test::Check(std::holds_alternative<std::monostate>(PlanFamilyCells(family)));
 }
 void RequirementLattice() {
   using D = CaptureDomain;
@@ -386,7 +382,7 @@ void EntryDemand(Access own, Access initializer) {
   // Same residual reconstruction as family default projection. The signature
   // and remaining body accesses retain their own domain requirements.
   values.cells.reset();
-  test::Check(std::holds_alternative<FamilyCellCost>(PlanFamilyCells(family)));
+  test::Check(std::holds_alternative<std::monostate>(PlanFamilyCells(family)));
   test::Check(function.Cells()->entry_demands.size() == 1);
   const auto uses = function.Capture().Input().Captures();
   test::Check(!uses.empty());
@@ -447,6 +443,6 @@ int main() {
     Forwarding(phase, Access::kNone, Access::kRead, true, CaptureDomain::kLanguage, 2);
   }
   for (const auto count : {200U, 201U, 402U, 804U}) {
-    const auto cost = Forwarding(true, Access::kNone, Access::kWrite, false, CaptureDomain::kSourceAccess, count);
+    Forwarding(true, Access::kNone, Access::kWrite, false, CaptureDomain::kSourceAccess, count);
   }
 }

@@ -368,7 +368,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
             throw ClassTreeFailure{Error::kResourceLimit};
           result.next_owner += owners;
           if (root_binding == ClassRootBinding::kBind) {
-            const auto cost = Take<FamilyCellCost>(prepared->BindCreator(file, header, index, lookup,
+            Take<std::monostate>(prepared->BindCreator(file, header, index, lookup,
                 creator, creator_storage));
           }
         }

@@ -87,7 +87,7 @@ class ClassFamilyInputs {
             auto result = preparations_[id] ? preparations_[id]->RebindRequirements(
                 file_, header_, index_, lookup_, demands) :
                 RebindFamilyCellDemands(file_, header_, index_, lookup_, *initializer, demands);
-            const auto cost = Take<FamilyCellCost>(std::move(result));
+            Take<std::monostate>(std::move(result));
           }
           active.erase(method);
           stack.pop_back();
@@ -301,8 +301,7 @@ inline std::vector<ClassFamilyPlacement> PlaceNestedClassOwners(
                                                   : std::nullopt;
         const auto placed = prepared->PlaceClassOwners(*entry.first,
             std::move(entry.classes), inherited);
-        const auto* cost = std::get_if<FamilyCellCost>(&placed);
-        require(cost, ClassSelfResource(placed).value_or(Error::kScope));
+        require(std::holds_alternative<std::monostate>(placed), ClassSelfResource(placed).value_or(Error::kScope));
         ++child;
       }
       task.owners = ClassOwnerRange{begin, next};

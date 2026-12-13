@@ -72,8 +72,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
       auto signatures = PrepareClassInitializerSignatures(file, header, index, lookup, *family);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&signatures))
         failure.input_failure = ClassSelfInputCause(*error);
-      const auto* cost = std::get_if<FamilyCellCost>(&signatures);
-      require(cost, ClassSelfResource(signatures).value_or(Error::kScope));
+      require(std::holds_alternative<std::monostate>(signatures), ClassSelfResource(signatures).value_or(Error::kScope));
     }
     std::vector<ClassDefinitionSite> definitions;
     definitions.reserve(parent.Definitions().size());

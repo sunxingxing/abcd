@@ -21,7 +21,6 @@ struct DescendantClasses {
 // tree. Assembly consumes these same classes and the already checked entry.
 struct PreparedRecordFamily {
   DescendantClasses classes;
-  FamilyCellCost cost;
 };
 // Ordinary script and module roots consume the same direct creation requests.
 // Keep their occurrence order for the independent capture diagnostics.
