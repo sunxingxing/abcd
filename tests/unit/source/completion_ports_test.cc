@@ -6,6 +6,7 @@
 #include "../../../src/source/for_of_evaluation.h"
 #include "../../../src/source/phased_body.h"
 #include "../../../src/source/phased_function_file.h"
+#include "../../../src/source/recovery_flow.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -35,8 +36,122 @@ template<class T, class... U> T Take(std::variant<U...> result, std::source_loca
   }, result);
   std::cerr << '\n'; std::abort();
 }
+
+// Compose the close-outcome and forwarding results at the recovery boundary.
+// Both incoming edges lead through two unchanged-payload handlers. Only the
+// comparison edge is impossible under the close proof. A feasible action
+// must use the qualified continuation even when it shares the same handler.
+void CheckExcludedForwardedClose(std::uint32_t relay_length) {
+  constexpr WorkBlockId comparison{0}, call{1}, inner{2};
+  const WorkBlockId outer{inner.value + relay_length + 1}, close{outer.value + 2};
+  const ValueHandler enter_inner{{TryId{0}, {}, {}}, inner};
+  const ValueHandler enter_outer{{TryId{1}, {}, {}}, outer};
+  const ValueHandler enter_close{{TryId{2}, {}, {}}, close};
+  constexpr FlowPoint close_entry{0}, continuation{1}, action_before{2};
+  OriginalFlow original;
+  original.iterations.Emplace();
+  auto& iterations = *original.iterations;
+  auto& view = iterations.view;
+  auto& forwarding = view.forwarding;
+  original.blocks.resize(close.value + 1);
+  original.phases.resize(original.blocks.size());
+  view.close_blocks.resize(original.blocks.size());
+  view.close_blocks[comparison.value] = view.close_blocks[close.value] = 1;
+  view.excluded_close_throws = {1, 0, 0, 0};
+  iterations.raw_close_members.resize(original.blocks.size());
+  iterations.raw_close_members[comparison.value] = OriginalCloseMember{{0}, CloseMemberRole::kComparison};
+  iterations.raw_close_members[close.value] = OriginalCloseMember{{0}, CloseMemberRole::kComparison};
+  iterations.statements = {StmtId{0}};
+  forwarding.blocks.resize(original.blocks.size());
+  forwarding.regions = {ForwardedException{{0}, enter_outer},
+                        ForwardedException{{1}, enter_close}, std::nullopt};
+  forwarding.close_enclosures = {TryId{0}};
+  forwarding.exits = {TryId{0}, TryId{0}, TryId{1}, std::nullopt};
+  forwarding.closed_dispatches = {{0}, {1}};
+  original.exception_regions = {
+      {{{0}, {inner.value}}, {{inner.value}, {outer.value}}},
+      {{{inner.value}, {outer.value}}, {{outer.value}, {close.value}}},
+      {{{outer.value}, {close.value}}, {{close.value}, {close.value + 1}}}};
+
+  const auto connect = [&](WorkBlockId from, WorkBlockId to,
+                           std::optional<ValueHandler> handler, std::optional<ValueId> payload) {
+    auto& block = original.blocks[from.value];
+    block.first_edge = {static_cast<std::uint32_t>(original.edges.size())};
+    block.edge_count = 1;
+    original.edges.push_back({from, to, handler ? FlowEdgeKind::kException : FlowEdgeKind::kFallthrough, 0});
+    original.phases[from.value] = {{from.value}, {from.value}, ExceptionPhase::kBefore};
+    if (!handler) return;
+    const OpId op{static_cast<std::uint32_t>(original.operations.size())};
+    original.phases[from.value].operation = op;
+    block.first_op = op;
+    block.op_count = 1;
+    OriginalOperation operation{};
+    operation.block = from;
+    operation.life = ValueLife::kLive;
+    operation.exceptional = payload ? ExceptionalCompletion::kAlwaysThrow : ExceptionalCompletion::kMayThrow;
+    operation.forwarding_throw = payload.has_value();
+    if (payload) {
+      operation.first_use = {static_cast<std::uint32_t>(original.uses.size())};
+      operation.use_count = 1;
+      original.uses.emplace_back(op, OperandRole::kThrownValue, ReadPurpose::kOperand, *payload);
+    }
+    original.operations.push_back(operation);
+    forwarding.operations.push_back(forwarding.blocks[from.value]);
+    original.exceptional_exits.push_back({op, {}, LanguageEffect::kNone, handler});
+  };
+  connect(comparison, inner, enter_inner, {});
+  connect(call, inner, enter_inner, {});
+  for (std::uint32_t b = inner.value; b < outer.value; ++b) {
+    forwarding.blocks[b] = TryId{0};
+    if (b + 1 == outer.value) connect({b}, outer, enter_outer, ValueId{0});
+    else connect({b}, {b + 1}, {}, {});
+  }
+  forwarding.blocks[outer.value] = forwarding.blocks[outer.value + 1] = TryId{1};
+  connect(outer, {outer.value + 1}, {}, {});
+  connect({outer.value + 1}, close, enter_close, ValueId{1});
+  for (const auto handler : {inner, outer, close})
+    original.phases[handler.value] = {{handler.value}, {handler.value}, ExceptionPhase::kCatch};
+  original.values = {{CatchDefinition{inner}, ValueKinds::Language(), {}},
+                     {CatchDefinition{outer}, ValueKinds::Language(), {}}};
+  original.canonical_values = {{0}, {1}};
+  auto ports = std::make_shared<CompletionPorts>();
+  ports->relay_gates.push_back({{{{outer.value + 1}, 0}, {0}, {outer.value}}, 0});
+  view.completion_ports = std::move(ports);
+
+  RecoveryFlow flow;
+  flow.original = &original;
+  flow.original_phases.resize(original.blocks.size());
+  flow.original_handlers.resize(original.blocks.size());
+  flow.original_actions.resize(original.operations.size());
+  flow.original_actions[1] = FlowOriginalAction{action_before, {}, {continuation, {}}};
+  flow.original_exceptions.resize(original.exceptional_exits.size());
+  flow.original_exception_evaluations.resize(original.exceptional_exits.size());
+  flow.original_exceptions[0] = FlowExcludedCloseFailure{};
+  flow.iterations = {FlowIteration{}};
+  flow.iteration_closes.resize(1);
+  flow.iteration_closes.front().entry = close_entry;
+  const std::optional<FlowPoint> target[] = {continuation};
+  auto recovered = flow;
+  VerifyProtocolForwardingRecovery({}, recovered, target);
+  Check(std::holds_alternative<FlowExcludedCloseFailure>(*recovered.original_exceptions[0]));
+  Check(!recovered.original_exception_evaluations[0]);
+  const auto& routed = std::get<FlowForwardedException>(*recovered.original_exceptions[1]);
+  Check(routed.thrown == continuation && routed.before == action_before && routed.payload == ValueId{0});
+
+  // Using the unqualified close entry on the live edge restarts the iterator.
+  flow.original_actions[1]->exceptions.thrown = close_entry;
+  try {
+    VerifyProtocolForwardingRecovery({}, flow, target);
+    Check(false);
+  } catch (TreeStructureError error) {
+    Check(error == TreeStructureError::kOwnership);
+  }
+}
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 1) {
+    for (const auto length : {1U, 200U, 201U}) CheckExcludedForwardedClose(length);
+  }
   auto file = Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(
       argc > 1 ? argv[1] : ABCD_COMPLETION_PORTS_FIXTURE));
   const auto hash = Take<corpus::FileFingerprint>(file->Fingerprint());

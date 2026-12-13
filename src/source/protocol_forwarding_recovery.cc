@@ -154,7 +154,9 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&,RecoveryFlow& flow,std
       ++closed_dispatch;
     }
     if (flow.original_exceptions[e] && std::holds_alternative<FlowExcludedCloseFailure>(*flow.original_exceptions[e])) {
-      Need(!composed && !f.operations[exit.op.value]);
+      // Forwarding proves where a raw edge would lead. The close-outcome
+      // proof already ruled out its arrival, so it has no source action.
+      Need(!f.operations[exit.op.value]);
       continue;
     }
     if(f.operations[exit.op.value]){const auto r=*f.operations[exit.op.value];Need(raw.operations[exit.op.value].forwarding_throw);flow.original_exceptions[e]=FlowForwardedTryDispatch{e,r};}
