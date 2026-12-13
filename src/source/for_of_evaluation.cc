@@ -532,20 +532,21 @@ void IndexImplicitClose(const ValueProgram& graph, const ForOfEvaluationInput& s
     quota.Require(phi && phi->block.value < graph.phases.size());
     const auto node = graph.phases[phi->block.value].input;
     quota.Require(node.value < close.size());
-    if (close[node.value] & kCloseMember) {
-      plan.uses[i].implicit_close = true;
-      if (const auto* incoming = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr) {
-        quota.Require(incoming->value < graph.edges.size());
-        const auto& edge = graph.edges[incoming->value];
-        if (edge.kind != FlowEdgeKind::kException) {
-          quota.Require(edge.target == phi->block && edge.source.value < graph.phases.size() &&
-              edge.successor < kMaxNormalSuccessors);
-          const auto from = graph.phases[edge.source.value].input;
-          quota.Require(from.value < close.size());
-          plan.uses[i].implicit_close = !(close[from.value] & (1U << edge.successor));
-        }
-      }
-    }
+    auto& placement = plan.uses[i];
+    const bool member = close[node.value] & kCloseMember;
+    placement.implicit_close = member;
+    const auto* incoming = use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
+    if (!incoming) continue;
+    quota.Require(incoming->value < graph.edges.size());
+    const auto& edge = graph.edges[incoming->value];
+    if (edge.kind == FlowEdgeKind::kException) continue;
+    quota.Require(edge.target == phi->block && edge.source.value < graph.phases.size());
+    const auto from = graph.phases[edge.source.value].input;
+    quota.Require(from.value < close.size());
+    if (member) {
+      quota.Require(edge.successor < kMaxNormalSuccessors);
+      placement.implicit_close = !(close[from.value] & (1U << edge.successor));
+    } else placement.close_exit = close[from.value] & kCloseMember;
   }
 }
 }  // namespace
