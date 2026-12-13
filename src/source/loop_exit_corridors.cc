@@ -166,17 +166,16 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         !headers[cut.header.value] || constrained_sources[cut.source.value]) throw ControlError::kInvalidGraph;
     constrained_sources[cut.source.value] = c;
   }
-  const auto acquires_child = [&](LoopId loop, ControlNodeId target) {
+  const auto acquisition_loop = [&](ControlNodeId target) -> std::optional<LoopId> {
     const auto& entries = loops.iterator_entries;
     const auto entry = std::ranges::lower_bound(entries, target, [&](ControlNodeId a, ControlNodeId b) {
       return a < b;
     }, &IteratorLoopEntry::acquisition);
     if (entry == entries.end() || entry->acquisition != target ||
-        (std::next(entry) != entries.end() && std::next(entry)->acquisition == target)) return false;
+        (std::next(entry) != entries.end() && std::next(entry)->acquisition == target)) return {};
     if (entry->header.value >= loops.owners.size()) throw ControlError::kInvalidGraph;
     const auto child = loops.owners[entry->header.value];
-    return child && loops.loops[child->value].header == entry->header &&
-        loops.loops[child->value].parent == loop;
+    return child && loops.loops[child->value].header == entry->header ? child : std::nullopt;
   };
   std::size_t count = 0;
   const bool projected = graph.Kind() == ControlViewKind::kProjection;
@@ -373,12 +372,14 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto owner = exit_scope(id, edge.source);
       const auto target = edge.target;
       const auto& node = graph.Node(target);
+      const auto acquired = node.acquires_iterator ? acquisition_loop(target) : std::nullopt;
+      const auto acquisition_parent = acquired ? loops.loops[acquired->value].parent : std::nullopt;
       if (owner != loop || (exits[l] < 2 && !extend_required_scope && required_body(target) != loop) ||
           (extend_required_scope && node.completion != ControlCompletion::kOrdinary) ||
           !adoptable(loop, loops.owners[target.value]) || requires_continuation(target) ||
-          // An outer loop can adopt the acquisition of its proved child.
-          // Without that relation, retain it at the next wrapper's boundary.
-          (!fixed_exit && node.acquires_iterator && !acquires_child(loop, target)) ||
+          // Keep an acquisition with its wrapper's known enclosing
+          // activation. A fixed exhaustion does not reparent a sibling.
+          (node.acquires_iterator && (acquisition_parent ? acquisition_parent != loop : !fixed_exit)) ||
           (retained_exit && graph.Arc(*retained_exit).target == target))
         continue;
       const auto origin = loops.owners[edge.source.value];
