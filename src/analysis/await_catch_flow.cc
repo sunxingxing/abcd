@@ -42,28 +42,33 @@ class Flow {
       Fail(CatchFlowError::kProtocol);
     const auto dispatch = graph_.Select(profile);
     graph_.Allocate();
-    // A single sorted index of protocol membership, no per-instruction region walk.
-    std::pmr::vector<std::optional<std::size_t>> owner(count, memory_.Resource());
-    for (std::size_t r = 0; r < regions.size(); ++r) {
-      const auto& region = regions[r];
+    // The verified protocols are ordered and each spans contiguous sites.
+    // The event extension only needs membership, not a region ID.
+    std::pmr::vector<std::uint8_t> owner(count, memory_.Resource());
+    std::size_t cursor = 0;
+    for (const auto& region : regions) {
       if (!region.instructions) Fail(CatchFlowError::kProtocol, region.await);
+      while (cursor < count && body.instructions[cursor].offset < region.await) ++cursor;
       for (const auto pc : *region.instructions) {
-        const auto i = Site(pc);
-        if (owner[i]) Fail(CatchFlowError::kProtocol, pc);
-        owner[i] = r;
+        if (cursor == count || body.instructions[cursor].offset != pc)
+          Fail(CatchFlowError::kProtocol, pc);
+        owner[cursor++] = 1;
       }
       const auto target = dispatch.Find(region.await);
       if (target != dispatch.Find(region.reject)) Fail(CatchFlowError::kProtocol, region.await);
       if (target && target->handler_pc != completion) {
-        queries_.push_back({{region.await, region.result_store, target->handler_pc, region.result, CatchFlowRole::kResult}});
-        queries_.push_back({{region.await, region.mode_store, target->handler_pc, region.resume_mode, CatchFlowRole::kResumeMode}});
+        const auto handler = target->handler_pc;
+        const auto node = !queries_.empty() && queries_.back().query.handler == handler
+            ? queries_.back().node : static_cast<std::uint32_t>(Site(handler) * kPhases + 2);
+        queries_.push_back({{region.await, region.result_store, handler, region.result, CatchFlowRole::kResult}, node});
+        queries_.push_back({{region.await, region.mode_store, handler, region.resume_mode, CatchFlowRole::kResumeMode}, node});
       }
     }
     struct Extension final : RawEventExtension {
-      Extension(const abc::MethodBody& body, std::span<const std::optional<std::size_t>> owner,
+      Extension(const abc::MethodBody& body, std::span<const std::uint8_t> owner,
                 std::uint64_t frame) : body(body), owner(owner), frame(frame) {}
       const abc::MethodBody& body;
-      std::span<const std::optional<std::size_t>> owner;
+      std::span<const std::uint8_t> owner;
       std::uint64_t frame;
       std::optional<RawEventExtensionEffect> Effect(std::size_t i) const override {
         if (!owner[i]) return {};
@@ -85,7 +90,7 @@ class Flow {
         } else effect.unknown = true;
         return effect;
       }
-      bool Resume(std::size_t i) const override { return owner[i].has_value(); }
+      bool Resume(std::size_t i) const override { return owner[i] != 0; }
     } extension{body, owner, frame};
     graph_.Connect(dispatch, profile, frame, &extension);
   }
@@ -170,7 +175,7 @@ class Flow {
       std::pmr::vector<CatchFlowState> roots(memory_.Resource());
       roots.reserve(queries_.size());
       for (const auto& q : queries_)
-        roots.push_back({static_cast<std::uint32_t>(Site(q.query.handler) * kPhases + 2), q.query.slot});
+        roots.push_back({q.node, q.query.slot});
       std::ranges::sort(roots, {}, &CatchFlowState::slot);
       std::pmr::vector<std::optional<abc::RegisterId>> seen(graph_.Nodes().size(), memory_.Resource());
       const auto add = [&](CatchFlowState state) {
@@ -199,7 +204,7 @@ class Flow {
     std::vector<CatchFlowEvidence> result;
     result.reserve(queries_.size());
     for (const auto& q : queries_) {
-      const CatchFlowState root{static_cast<std::uint32_t>(Site(q.query.handler) * kPhases + 2), q.query.slot};
+      const CatchFlowState root{q.node, q.query.slot};
       const auto at = std::lower_bound(states.begin(), states.end(), root,
           [&](auto a, auto b) { return a < b; });
       if (at == states.end() || *at != root) Fail(CatchFlowError::kCorrespondence);
@@ -225,7 +230,7 @@ class Flow {
         const auto i = static_cast<std::size_t>(at - proof.states.begin());
         if (!reached[i]) { reached[i] = 1; pending.push_back(i); }
       };
-      for (const auto& q : queries_) visit({static_cast<std::uint32_t>(Site(q.query.handler) * kPhases + 2), q.query.slot});
+      for (const auto& q : queries_) visit({q.node, q.query.slot});
       for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
         const auto s = proof.states[pending[cursor]];
         if (Stop(Boundary(s))) continue;
@@ -239,7 +244,11 @@ class Flow {
  private:
   RawEventArena memory_;
   RawEventGraph graph_;
-  std::pmr::vector<CatchFlowEvidence> queries_;
+  struct QueryRoot {
+    CatchFlowQuery query;
+    std::uint32_t node;
+  };
+  std::pmr::vector<QueryRoot> queries_;
 };
 }
 std::variant<AwaitCatchFlowProof, CatchFlowFailure> ProveAwaitCatchFlow(

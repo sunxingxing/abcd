@@ -107,6 +107,34 @@ void Cases() {
   // Changing dispatch (missing exception edge) cannot be hidden in the proof.
   auto dispatch=exception;dispatch.body.tries.erase(dispatch.body.tries.begin()+1);dispatch.body.handlers.erase(dispatch.body.handlers.begin()+1);dispatch.body.tries.back().first_handler=1;Reject(dispatch,leaking);
 }
+void HandlerRoots() {
+  // Redirect only the first await to a different catch. The roots for its
+  // two slots must not be reused for later awaits in the outer try.
+  auto f = Make(std::array<std::uint8_t, 4>{0x61, 1, 0x61, 4}, 0, 3);
+  auto inner = f.body.tries.front();
+  inner.length = f.regions[1].await.value - inner.offset.value;
+  auto other = f.body.handlers.front();
+  other.offset.value += 2;
+  other.length -= 2;
+  f.body.tries.insert(f.body.tries.begin(), inner);
+  f.body.handlers.insert(f.body.handlers.begin(), other);
+  f.body.tries[1].first_handler = 1;
+  f.body.tries[2].first_handler = 2;
+  const auto proof = Run(f);
+  test::Check(proof.queries.size() == 6);
+  test::Check(proof.queries[0].outcome == CatchFlowOutcome::kTerminal);
+  test::Check(proof.queries[2].cover == f.handler && proof.queries[4].cover == f.handler);
+  for (std::size_t i = 0; i < proof.queries.size(); ++i) {
+    const auto& query = proof.queries[i].query;
+    test::Check(query.handler == (i < 2 ? other.offset : f.handler));
+    test::Check(query.await == f.regions[i / 2].await);
+  }
+  auto changed = f;
+  changed.regions[1].instructions->front() = f.regions.front().await;
+  Reject(changed, proof);
+  changed.regions[1] = f.regions.front();
+  Reject(changed, proof);
+}
 void Dense() {
   // Many distinct queried slots share one handler. The register/event product
   // is dense. Every query still needs a verified path to the caller exit.
@@ -156,4 +184,4 @@ void Scale() {
   }
 }
 }
-int main(){Cases();Dense();Scale();}
+int main(){Cases();HandlerRoots();Dense();Scale();}
