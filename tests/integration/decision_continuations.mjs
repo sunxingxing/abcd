@@ -75,7 +75,7 @@ console.log(JSON.stringify(runs));
       assert.ok(result.status!==0 || result.stdout!==expected.stdout,'undetected mutation: '+i);
     }
     const finalText=readFileSync(files[1],'utf8');
-    const changedFinal=finalText.replace(/\b[A-Za-z_]\w*\["finally"\]\(\);/g,'void 0;');
+    const changedFinal=finalText.replace(/\b[A-Za-z_]\w*(?:\.finally|\["finally"\])\(\);/g,'void 0;');
     assert.notEqual(changedFinal,finalText,'finally mutation must apply');
     const finalMutant=join(dir,label+'-finally.mjs'); writeFileSync(finalMutant,changedFinal);
     const result=run(files[0],finalMutant);
