@@ -735,6 +735,118 @@ async function compareGeneratorCloseChains(directory) {
   return comparisons;
 }
 
+function observeNestedIteratorReturn(run, values, select, modes, fault) {
+  const events = [];
+  const sentinel = new Error('sentinel');
+  const payload = {};
+  const identify = value => value === sentinel ? 'sentinel' : value === payload ? 'payload' :
+    value instanceof TypeError ? 'TypeError' : value;
+  const note = (site, value) => {
+    events.push([site, value]);
+    if (site === fault) throw sentinel;
+  };
+  const iterable = (name, items, mode) => ({[Symbol.iterator]() {
+    note(`${name}:acquire`);
+    let index = 0;
+    return {
+      next() {
+        note(`${name}:next`, index);
+        return index < items.length ? {value: items[index++]} : {done: true};
+      },
+      get return() {
+        note(`${name}:read return`);
+        if (mode === 'missing') return undefined;
+        if (mode === 'null') return null;
+        if (mode === 'noncallable') return 1;
+        const iterator = this;
+        return function (...args) {
+          assert.equal(this, iterator);
+          assert.deepEqual(args, []);
+          note(`${name}:call return`);
+          return mode === 'primitive' ? 1 : {};
+        };
+      },
+    };
+  }});
+  const rows = values.map((items, i) => iterable(`row${i}`, items, modes[1]));
+  const hooks = {
+    read(value) { note('read', value); return payload; },
+    note(value) {
+      const row = rows.indexOf(value);
+      note('note', row === -1 ? identify(value) : `row${row}`);
+      return payload;
+    },
+  };
+  try {
+    events.push(['result', identify(run(iterable('outer', rows, modes[0]), select, hooks))]);
+  } catch (error) {
+    assert.ok(error === sentinel || error instanceof TypeError);
+    events.push(['throw', identify(error)]);
+  }
+  return events;
+}
+
+async function compareNestedIteratorReturns(directory) {
+  const selection = 'for (const row of input) for (const item of row)';
+  const variants = {
+    simple: `${selection} if (item > select) return item;`,
+    following: `for (const row of input) {
+      for (const item of row) { if (item > select) return item; hooks.note(item); }
+      hooks.note(row);
+    }`,
+    caught: `try { ${selection} if (item > select) return hooks.read(item); }
+      catch (error) { return hooks.note(error); }`,
+    twoReturns: `${selection} {
+      if (item > select) return item;
+      if (item < select) return hooks.read(item);
+    }`,
+  };
+  const closing = [
+    [['object', 'object'], ''], [['object', 'missing'], ''], [['null', 'object'], ''],
+    [['primitive', 'object'], ''], [['object', 'primitive'], ''],
+    [['object', 'noncallable'], ''], [['object', 'object'], 'outer:read return'],
+    [['object', 'object'], 'row1:read return'], [['object', 'object'], 'outer:call return'],
+    [['object', 'object'], 'row1:call return'], [['primitive', 'primitive'], 'row1:call return'],
+    [['object', 'object'], 'row1:acquire'], [['object', 'object'], 'row1:next'],
+    [['object', 'object'], 'read'], [['object', 'object'], 'note'],
+  ];
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(variants)) for (const concurrent of [false, true]) {
+    const source = `export function run(input, select, hooks) {
+      ${concurrent ? '"use concurrent";' : ''}
+      ${body}
+      return -1;
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, `nested-return-${name}-${concurrent}.js`);
+    writeFileSync(input, source);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `nested-return-${name}-${concurrent}-API${api}-O${level}`;
+      const output = join(directory, label);
+      const abc = `${output}.abc`;
+      const compilerOptions = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`];
+      execFileSync(compiler, [...compilerOptions, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.equal(row?.source_complete, true, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const emitted = join(output, row.source);
+      assert.equal(readFileSync(emitted, 'utf8').includes('"use concurrent";'), concurrent);
+      execFileSync(compiler, [...compilerOptions, `--output=${output}-recompiled.abc`, emitted]);
+      const recovered = (await import(pathToFileURL(emitted))).run;
+      for (const values of [[], [[2], [2], []], [[2], [3, 1], [4]], [[2], [1, 3], [4]]]) {
+        for (const [modes, fault] of closing) {
+          assert.deepEqual(observeNestedIteratorReturn(recovered, values, 2, modes, fault),
+            observeNestedIteratorReturn(original, values, 2, modes, fault),
+            `${label} ${JSON.stringify(values)} ${modes} ${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-loop-exit-nesting-'));
 try {
   const source = join(directory, 'oracle.mjs');
@@ -748,6 +860,7 @@ try {
   const protectedComparisons = await compareProtectedExits(directory);
   const destructuringComparisons = await compareProtectedDestructuring(directory);
   const generatorComparisons = await compareGeneratorCloseChains(directory);
+  const nestedReturnComparisons = await compareNestedIteratorReturns(directory);
   for (const level of [0, 2]) {
     const abc = join(directory, `O${level}.abc`);
     const output = join(directory, `O${level}`);
@@ -767,6 +880,7 @@ try {
   console.log(`${protectedComparisons} protected loop exit trace comparisons`);
   console.log(`${destructuringComparisons} protected destructuring and iteration trace comparisons`);
   console.log(`${generatorComparisons} generator iterator close trace comparisons`);
+  console.log(`${nestedReturnComparisons} nested iterator return trace comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
