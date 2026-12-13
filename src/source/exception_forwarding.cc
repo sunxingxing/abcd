@@ -5,6 +5,7 @@
 #include "exception_forwarding.h"
 #include "close_completion.h"
 #include "completion_ports.h"
+#include "evaluation_aliases.h"
 #include "for_in_checks.h"
 #include "../analysis/value_phi.h"
 #include <algorithm>
@@ -390,10 +391,21 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         handlers[plan.regions[r].binding->block.value] = TryId{r};
       }
       std::pmr::vector<std::uint8_t> varying(g.blocks.size(), 0, &q.memory);
+      std::pmr::vector<std::uint8_t> needs_snapshot(g.blocks.size(), 0, &q.memory);
       for (std::uint32_t v = 0; v < g.values.size(); ++v) {
         const auto& value = g.values[v];
         if (value.life != ValueLife::kLive) continue;
         const auto root = ids.canonical[v];
+        // A common SSA root can still need its own source binding. A Phi
+        // rooted in another Catch or join cannot borrow that binding here
+        // without the later activation/scope proof. Keep an independent
+        // rethrow with its original snapshot when its destination is ordinary.
+        if (const auto* input = std::get_if<PhiDefinition>(&value.origin)) {
+          q.Require(input->block.value < g.phases.size());
+          if (g.phases[input->block.value].phase == ExceptionPhase::kCatch &&
+              !SourcePhiAlias(g, ids.canonical, ValueId{v}))
+            needs_snapshot[input->block.value] = 1;
+        }
         const auto* phi = std::get_if<PhiDefinition>(&g.values[root.value].origin);
         if (!phi) continue;
         const auto block = phi->block.value;
@@ -423,7 +435,7 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         if (terminal[block]) out.regions[r].reset();
         handlers[block].reset();
       }
-      // A rethrow into a retained catch with varying inputs owns their
+      // A rethrow into a retained catch with its own inputs owns their
       // original Before snapshot. Reverse links propagate retention through
       // successive handlers without depending on try-table order.
       std::pmr::vector<std::optional<TryId>> incoming(g.blocks.size(), {}, &q.memory),
@@ -434,7 +446,8 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         if (!route || !route->destination) continue;
         const auto target = route->destination->entry.value;
         const bool flat_close = verified_closes && !verified_closes->completion_ports && close[target];
-        if ((!varying[target] && !flat_close) || !can_retain(r)) continue;
+        const bool snapshot = varying[target] || (!close[target] && needs_snapshot[target]);
+        if ((!snapshot && !flat_close) || !can_retain(r)) continue;
         next[r] = incoming[target];
         incoming[target] = TryId{r};
         reaches_entered_close |= close[target] != 0;

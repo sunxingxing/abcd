@@ -19,6 +19,7 @@
 #include "../../../src/source/caller_exit.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/analysis/value_edits.h"
+#include "../../../src/analysis/value_phi.h"
 #include "abcd/abc/metadata_index.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/corpus/abc_file.h"
@@ -37,8 +38,13 @@ const corpus::AbcFile* emission_file = nullptr;
 const abc::Header* emission_header = nullptr;
 const abc::MetadataIndex* emission_index = nullptr;
 abc::EntityOffset emission_method{};
+struct ForwardingInput {
+  ExceptionPlan plan;
+  std::vector<ExceptionNode> nodes;
+};
 ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint32_t parameters,
-                    abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool prove_locals = false) {
+                    abc::ProfileId profile = abc::ProfileId::kDynamic1206, bool prove_locals = false,
+                    ForwardingInput* forwarding = nullptr) {
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(locals, parameters, {}));
   const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
   if (!std::holds_alternative<ExceptionFlow>(flowed)) std::cerr << "flow variant " << flowed.index() << " instructions " << body.instructions.size() << std::endl;
@@ -67,6 +73,10 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
   Check(std::holds_alternative<ValueProgram>(imported));
   auto graph = std::get<ValueProgram>(imported);
   Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, input)));
+  if (forwarding) {
+    forwarding->plan = std::get<ExceptionPlan>(BuildExceptionPlan(body, graph, input));
+    forwarding->nodes = flow.nodes;
+  }
   // A captured loop variable needs the family cell plan (production route,
   // tests/isa/captured_loop_bindings); this context-free emission check skips it.
   const bool cells = std::any_of(graph.ops.begin(), graph.ops.end(), [](const auto& op) {
@@ -622,6 +632,92 @@ void ForwardingFramePops(bool unequal) {
   Check(summary.frame_pops[handler.value] == (unequal ? std::nullopt : std::optional<std::uint32_t>{1}));
 }
 
+void ForwardingCatchSnapshot(bool joined, std::uint8_t shift, std::size_t padding = 0) {
+  using Op = abc::Opcode;
+  constexpr std::uint8_t resource = 0, caught = 1;
+  constexpr std::uint8_t choose = 2, first_input = 3, second_input = 4;
+  std::vector<std::uint8_t> code(padding, static_cast<std::uint8_t>(Op::kNOP));
+  const auto pc = [&] { return static_cast<std::uint32_t>(code.size()); };
+  const auto opcode = [&](Op op) { code.push_back(static_cast<std::uint8_t>(op)); };
+  const auto reg = [&](Op op, std::uint8_t value) { opcode(op); code.push_back(value + shift); };
+  const auto load = [&](std::uint8_t value) { reg(Op::kLDA_V8, value); };
+  const auto thrown = [&] {
+    constexpr auto encoding = static_cast<std::uint16_t>(Op::kTHROW_PREF_NONE);
+    code.push_back(static_cast<std::uint8_t>(encoding));
+    code.push_back(encoding >> 8);
+  };
+  const auto branch = [&] {
+    const auto from = pc();
+    opcode(Op::kJNEZ_IMM8);
+    code.push_back(0);
+    return from;
+  };
+  const auto target = [&](std::uint32_t from) { code[from + 1] = static_cast<std::uint8_t>(pc() - from); };
+
+  // The first catch can hold a resource from either site.
+  load(choose); const auto first = branch();
+  load(first_input); reg(Op::kSTA_V8, resource); load(choose); thrown();
+  target(first);
+  load(joined ? second_input : first_input); reg(Op::kSTA_V8, resource); load(choose); thrown();
+  const auto initial_handler = pc();
+  reg(Op::kSTA_V8, caught);
+  const auto protected_start = pc();
+  load(choose); const auto skip_relay = branch();
+  const auto relay_start = pc();
+  load(first_input); thrown();
+  const auto relay_handler = pc();
+  reg(Op::kSTA_V8, caught);
+  // Form the same value along a second SSA path even when the allocator
+  // shifts the registers and separates the two copies.
+  load(resource);
+  if (shift) opcode(Op::kNOP);
+  reg(Op::kSTA_V8, resource);
+  load(caught); thrown();
+  const auto relay_end = pc();
+  target(skip_relay);
+  load(second_input); thrown();
+  const auto final_handler = pc();
+  load(resource); opcode(Op::kRETURN);
+  const auto end = pc();
+
+  auto body = test::Body(code);
+  body.tries = {{{relay_start}, relay_handler - relay_start, 0, 1},
+      {{protected_start}, final_handler - protected_start, 1, 1}, {{0}, initial_handler, 2, 1}};
+  body.handlers = {{{}, {relay_handler}, relay_end - relay_handler},
+      {{}, {final_handler}, end - final_handler}, {{}, {initial_handler}, end - initial_handler}};
+  ForwardingInput forwarding;
+  const auto graph = Import(body, 2 + shift, 3, abc::ProfileId::kDynamic1206, false, &forwarding);
+  if (joined) {
+    const auto layout = std::ranges::find_if(forwarding.plan.layout.regions, [&](const auto& region) {
+      return body.instructions[region.handler.begin.value].offset.value == final_handler;
+    });
+    Check(layout != forwarding.plan.layout.regions.end());
+    const auto& destination = forwarding.plan.regions[layout - forwarding.plan.layout.regions.begin()];
+    Check(destination.binding.has_value());
+    const auto roots = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+    bool carries_prior_catch = false;
+    for (std::size_t i = 0; i < graph.values.size(); ++i) {
+      const auto* phi = std::get_if<PhiDefinition>(&graph.values[i].origin);
+      if (!phi || graph.values[i].life != ValueLife::kLive || phi->block != destination.binding->block) continue;
+      Check(roots.canonical[i].value != i);
+      const auto* prior = std::get_if<PhiDefinition>(&graph.values[roots.canonical[i].value].origin);
+      carries_prior_catch |= prior && graph.phases[prior->block.value].phase == ExceptionPhase::kCatch;
+    }
+    Check(carries_prior_catch);
+  }
+  const std::vector<std::uint8_t> owned(forwarding.plan.regions.size()), close(graph.blocks.size());
+  const auto proof = AnalyzeProtocolForwarding(graph, forwarding.plan, forwarding.nodes, owned, close);
+  Check(std::holds_alternative<ProtocolForwarding>(proof));
+  const auto& selected = std::get<ProtocolForwarding>(proof);
+  for (std::size_t i = 0; i < forwarding.plan.regions.size(); ++i) {
+    const auto handler = forwarding.plan.layout.regions[i].handler.begin;
+    if (body.instructions[handler.value].offset.value != relay_handler) continue;
+    Check(selected.regions[i].has_value() != joined);
+    return;
+  }
+  Check(false);
+}
+
 void Normal() {
   const auto body = Body(1, false, true);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0, 5, {}));
@@ -952,4 +1048,7 @@ int main(int argc, char** argv) {
   Normal(); SinglePass(); ExceptionalRepeat(); Mutations(); Adverse(); ForwardingPaths(); Scales();
   ForwardingFramePops(false);
   ForwardingFramePops(true);
+  ForwardingCatchSnapshot(false, 0);
+  ForwardingCatchSnapshot(true, 0);
+  for (const auto padding : {200U, 201U, 400U}) ForwardingCatchSnapshot(true, 1, padding);
 }
