@@ -1050,6 +1050,12 @@ class Initializers {
       if (const auto* created = std::get_if<ClassExpr>(&tree_.expressions[definition.value->value].expression);
           created && created->definition && created->definition->sendable_module_declaration) continue;
       const auto read=std::get<ExprId>(reads[i]->site);
+      // A derived bare return keeps its receiver operand for correspondence.
+      // It has no emitted read that could execute a transported initializer.
+      if (const auto owner = reads[i]->owner) {
+        const auto* completion = std::get_if<ReturnStmt>(&tree_.statements[owner->value].statement);
+        if (completion && completion->implicit_receiver && completion->value == read) continue;
+      }
       // Array rest collection expands into statements. Preserve both the
       // collection result and its acquired iterator record at their owners.
       const auto* pattern=std::get_if<ArrayPatternExpr>(&tree_.expressions[definition.value->value].expression);
