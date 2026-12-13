@@ -27,8 +27,8 @@ std::variant<std::optional<ModuleCapturePrefix>, ModulePrefixError> ModuleCaptur
     if (std::none_of(candidates.begin(),candidates.end(),[](const auto& x){return x.has_value();})) return none();
     if (file.CheckReadConsistency()) return Error::kChanged;
     const auto module=context.ForOwner(file,input.Record()); if (!module) return none();
-    auto named=ResolveModuleBindingNames(file,header,*module);
-    const auto* slots=std::get_if<ModuleBindingNames>(&named);
+    auto named = RecordModuleNames::Get(context, file, header);
+    const auto* slots = std::get_if<SharedBindingNames>(&named);
     if (!slots) {
       const auto& failure=std::get<ModuleBindingNameFailure>(named);
       if (const auto* error=std::get_if<abc::MetadataError>(&failure))
@@ -53,7 +53,7 @@ std::variant<std::optional<ModuleCapturePrefix>, ModulePrefixError> ModuleCaptur
             std::holds_alternative<analysis::PushSendableEnvironment>(operation) ||
             (std::holds_alternative<analysis::ScalarAssignment>(operation) &&
              instructions[i].effects.normal == analysis::LanguageEffect::kNone)) bad=false;
-        if (const auto* store=std::get_if<analysis::ModuleStore>(&operation)) bad=store->slot.value>=slots->locals.size();
+        if (const auto* store=std::get_if<analysis::ModuleStore>(&operation)) bad=store->slot.value>=(*slots)->locals.size();
         if (const auto* store = std::get_if<analysis::SendableStore>(&operation)) {
           if (!sendable_checked) {
             sendable_checked = true;

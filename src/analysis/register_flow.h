@@ -4,11 +4,38 @@
 #ifndef ABCD_ANALYSIS_REGISTER_FLOW_H_
 #define ABCD_ANALYSIS_REGISTER_FLOW_H_
 
+#include <vector>
 #include "abcd/analysis/exception_flow.h"
 #include "abcd/analysis/raw_event_graph.h"
 #include "abcd/analysis/register_uses.h"
 
 namespace abcd::analysis::detail {
+// Filled during the validated reachable-effect traversal. For a single
+// exit block there are no joins: index the union of slots, not each read.
+// Key zero is the accumulator; registers follow in RegisterUses order.
+struct SsaLayout {
+  struct Range {
+    std::uint64_t first, end;
+    std::size_t base = 0;
+  };
+  static std::uint64_t Key(ScalarSlot slot) {
+    const auto* reg = std::get_if<abc::RegisterId>(&slot);
+    return reg ? std::uint64_t{reg->value} + 1 : 0;
+  }
+  void Include(ScalarSlot slot, std::uint32_t count = 1) {
+    const auto key = Key(slot);
+    if (count) ranges.push_back({key, key + count});
+  }
+  struct Offset {
+    std::size_t reads = 0, writes = 0;
+  };
+  std::vector<Offset> blocks;
+  std::vector<Range> ranges;
+  std::size_t reads = 0, writes = 0;
+  bool linear = false;
+  bool writes_register = false;
+};
+
 // SSA owns its effect sites and results independently of the CFG. A phased
 // client can assign multiple ordered effects to a node without copying arcs
 // or changing the original successor ordinals used by Phi inputs.

@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_MODULE_BINDING_NAME_H_
 
 #include <string_view>
+#include <memory>
 
 #include "abcd/abc/module_info.h"
 #include "abcd/analysis/semantic_ir.h"
@@ -24,6 +25,15 @@ struct ModuleBindingNames {
 };
 enum class ModuleBindingNameError : std::uint8_t { kName, kResourceLimit, kWorkLimit };
 using ModuleBindingNameFailure = std::variant<ModuleBindingNameError, abc::MetadataError>;
+class RecordModuleContext;
+using SharedBindingNames = std::shared_ptr<const ModuleBindingNames>;
+class RecordModuleNames {
+ public:
+  // Copies of a record context share one immutable inventory. Slot numbering
+  // remains tied to the original module table, even for deferred work.
+  static std::variant<SharedBindingNames, ModuleBindingNameFailure> Get(
+      const RecordModuleContext&, const corpus::AbcFile&, const abc::Header&);
+};
 // Derive the same slot spelling for record stores and nested reads from the
 // complete metadata inventory. Keep each valid identifier on one VM slot,
 // preferring local declarations. Conflicts and non-source names receive

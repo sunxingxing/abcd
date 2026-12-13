@@ -3,6 +3,8 @@
 
 #include "abcd/source/record_module_context.h"
 
+#include "module_binding_name.h"
+#include <mutex>
 #include <algorithm>
 #include <new>
 #include <span>
@@ -10,6 +12,51 @@
 #include "abcd/corpus/abc_file.h"
 
 namespace abcd::source {
+struct RecordModuleTable {
+  RecordModuleTable(abc::ModuleInfo info, const abc::Header& header)
+      : module(std::move(info)), version(header.version), profile(header.profile) {}
+  abc::ModuleInfo module;
+  abc::AbcVersion version;
+  abc::ProfileId profile;
+  mutable std::once_flag ready;
+  mutable ModuleBindingNames names;
+};
+
+bool RecordModuleContext::HasImports() const {
+  return !module_->module.imports.empty();
+}
+
+std::shared_ptr<const abc::ModuleInfo> RecordModuleContext::ForOwner(
+    const corpus::AbcFile& file, abc::EntityOffset owner) const {
+  if (&file != file_ || owner != record_ || !module_) return {};
+  return {module_, &module_->module};
+}
+
+std::variant<SharedBindingNames, ModuleBindingNameFailure> RecordModuleNames::Get(
+    const RecordModuleContext& context, const corpus::AbcFile& file, const abc::Header& header) {
+  const auto& table = context.module_;
+  if (!table || context.file_ != &file || header.kind != abc::AbcKind::kDynamic ||
+      !std::holds_alternative<abc::DynamicLayout>(header.layout) ||
+      table->version != header.version || table->profile != header.profile)
+    return ModuleBindingNameFailure{abc::MetadataError::kReference};
+  if (header.file_size != file.Size() || file.CheckReadConsistency())
+    return ModuleBindingNameFailure{abc::MetadataError::kFileChanged};
+  try {
+    // Publish successes only. A transient allocation/read failure cannot
+    // poison a second independent consumer of the module.
+    std::call_once(table->ready, [&] {
+      auto result = ResolveModuleBindingNames(file, header, table->module);
+      if (const auto* failure = std::get_if<ModuleBindingNameFailure>(&result)) throw *failure;
+      table->names = std::get<ModuleBindingNames>(std::move(result));
+    });
+    if (file.CheckReadConsistency())
+      return ModuleBindingNameFailure{abc::MetadataError::kFileChanged};
+    return SharedBindingNames{table, &table->names};
+  } catch (const ModuleBindingNameFailure& failure) {
+    return failure;
+  }
+}
+
 BundleSourceEntry BundleSourceEntry::Find(const abc::MetadataIndex& index) {
   BundleSourceEntry entry(index);
   for (const auto& method : index.methods) {
@@ -70,8 +117,8 @@ RecordModuleResult ReadRecordModuleContext(
   try {
     return RecordModuleContext(
         file, record.offset,
-        std::make_shared<const abc::ModuleInfo>(
-            std::get<abc::ModuleInfo>(std::move(decoded))),
+        std::make_shared<const RecordModuleTable>(
+            std::get<abc::ModuleInfo>(std::move(decoded)), header),
         !attributes.shared.value_or(false) && !attributes.top_level_await.value_or(false), attributes);
   } catch (const std::bad_alloc&) {
     return RecordModuleFailure{RecordModuleError::kResourceLimit};

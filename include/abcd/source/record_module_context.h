@@ -15,6 +15,8 @@
 
 namespace abcd::source {
 
+struct RecordModuleTable;
+
 enum class ModuleStorage : std::uint8_t { kUnproved, kShared };
 
 enum class RecordModuleError {
@@ -72,7 +74,7 @@ class RecordModuleContext {
   }
   analysis::ModuleReadPolicy ExternalReadPolicy(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     const auto* attributes = Attributes(file, owner);
-    return attributes && module_ && !module_->imports.empty() && !attributes->common_js.value_or(false) &&
+    return attributes && module_ && HasImports() && !attributes->common_js.value_or(false) &&
         !attributes->shared.value_or(false) ? analysis::ModuleReadPolicy::kApproximateExternal
                                            : analysis::ModuleReadPolicy::kExact;
   }
@@ -83,23 +85,23 @@ class RecordModuleContext {
         !attributes->json_content;
   }
   std::shared_ptr<const abc::ModuleInfo> ForOwner(
-      const corpus::AbcFile& file, abc::EntityOffset owner) const {
-    return &file == file_ && owner == record_ ? module_ : nullptr;
-  }
+      const corpus::AbcFile& file, abc::EntityOffset owner) const;
 
  private:
+  friend class RecordModuleNames;
+  bool HasImports() const;
   friend std::variant<RecordModuleContext, RecordModuleFailure>
   ReadRecordModuleContext(const corpus::AbcFile&, const abc::Header&,
                           const abc::MetadataIndex&, const abc::RecordInfo&,
                           abc::FilePackaging,
                           const BundleSourceEntry*, abc::BundleDescriptor);
   RecordModuleContext(const corpus::AbcFile& file, abc::EntityOffset record,
-                      std::shared_ptr<const abc::ModuleInfo> module, bool ordinary_synchronous = false,
+                      std::shared_ptr<const RecordModuleTable> module, bool ordinary_synchronous = false,
                       abc::RecordAttributes attributes = {})
       : file_(&file), record_(record), module_(std::move(module)), ordinary_synchronous_(ordinary_synchronous), attributes_(attributes) {}
   const corpus::AbcFile* file_;
   abc::EntityOffset record_;
-  std::shared_ptr<const abc::ModuleInfo> module_;
+  std::shared_ptr<const RecordModuleTable> module_;
   bool ordinary_synchronous_ = false;
   abc::RecordAttributes attributes_;
 };

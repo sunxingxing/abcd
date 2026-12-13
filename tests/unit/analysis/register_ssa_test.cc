@@ -93,9 +93,83 @@ void VerifyPrunedBatch() {
     verify(built);
   }
 }
+// Splitting a straight line forces general renaming without changing SSA IDs.
+void VerifyLinearRanges() {
+  std::array<RegisterSite, 4> sites{};
+  NormalFlow linear, split;
+  linear.blocks.resize(1);
+  linear.blocks[0].instruction_count = 4;
+  split.blocks.resize(2);
+  split.blocks[0].instruction_count = 1;
+  split.blocks[0].successor_count = 1;
+  split.blocks[0].successors[0] = {{1}, FlowEdgeKind::kFallthrough};
+  split.blocks[1].first_instruction = 1;
+  split.blocks[1].instruction_count = 3;
+
+  auto& first = sites[0].effect;
+  first.read_count = 1;
+  first.reads[0] = Accumulator{};
+  first.write = abc::RegisterId{10};
+  auto& second = sites[1].effect;
+  second.read_count = 1;
+  second.reads[0] = abc::RegisterId{10};
+  second.write = Accumulator{};
+  auto& last = sites[2].effect;
+  last.read_count = 2;
+  last.reads[0] = Accumulator{};
+  last.reads[1] = abc::RegisterId{UINT32_MAX};
+  last.range = RegisterRange{{UINT32_MAX - 1}, 2};
+  sites[3].effect.range = RegisterRange{{5}, 0};
+  constexpr auto frame = std::uint64_t{UINT32_MAX} + 1;
+  for (const auto count : {1U, 200U, 201U, 400U, 800U, 65536U}) {
+    first.range = RegisterRange{{10}, count};
+    second.range = RegisterRange{{9}, count + 1};
+    const auto a = std::get<RegisterSsa>(RegisterSsa::BuildSites(sites, linear, frame));
+    const auto b = std::get<RegisterSsa>(RegisterSsa::BuildSites(sites, split, frame));
+    const auto retained = a.AllocatedBytes();
+    Check(a.ValueCount() == b.Values().size() && a.ReadCount() == b.AllReads().size());
+    for (std::size_t i = 0; i < a.ReadCount();) {
+      const auto run = a.ReadRun(i);
+      Check(run.count && run.count <= a.ReadCount() - i);
+      for (std::uint32_t j = 0; j < run.count; ++j) {
+        const auto& expected = b.AllReads()[i + j];
+        Check(run.first.instruction == expected.instruction &&
+              run.first.ordinal + j == expected.ordinal &&
+              run.first.value.value + j == expected.value.value);
+        const auto actual = a.ValueAt(expected.value.value);
+        const auto& other = b.Values()[expected.value.value];
+        Check(actual.slot.index() == other.slot.index() && actual.origin.index() == other.origin.index());
+        if (const auto* reg = std::get_if<abc::RegisterId>(&actual.slot))
+          Check(reg->value == std::get<abc::RegisterId>(other.slot).value);
+      }
+      i += run.count;
+    }
+    Check(a.AllocatedBytes() == retained);
+    if (count >= 200) Check(retained < b.AllocatedBytes());
+    Check(a.Values().size() == b.Values().size());
+    for (std::size_t i = 0; i < a.Values().size(); ++i) {
+      const auto& x = a.Values()[i];
+      const auto& y = b.Values()[i];
+      Check(x.slot.index() == y.slot.index() && x.origin.index() == y.origin.index());
+      if (const auto* reg = std::get_if<abc::RegisterId>(&x.slot))
+        Check(reg->value == std::get<abc::RegisterId>(y.slot).value);
+      if (const auto* def = std::get_if<InstructionValue>(&x.origin))
+        Check(def->instruction == std::get<InstructionValue>(y.origin).instruction);
+    }
+    Check(std::ranges::equal(a.AllReads(), b.AllReads(), [](SsaRead x, SsaRead y) {
+      return x.instruction == y.instruction && x.ordinal == y.ordinal && x.value == y.value;
+    }));
+    for (std::uint32_t i = 0; i < sites.size(); ++i)
+      Check(a.Write({i}) == b.Write({i}));
+  }
+  last.range->count = 3;
+  Check(std::holds_alternative<RegisterUseFailure>(
+      RegisterSsa::BuildSites(sites, linear, frame)));
+}
 }  // namespace
 
 int main() {
+  VerifyLinearRanges();
   const auto body =
       Body({0x60, 0,    0x4f, 11, 0x62, 11, 0,    0, 0,    0x61, 1,   0x4d,
             9,    0x62, 22,   0,  0,    0,  0x61, 1, 0x60, 1,    0x64});
@@ -344,8 +418,7 @@ int main() {
     for (std::uint32_t i = 1; i < count; ++i)
       Check(deep.Reads({2 * i})[0].value == *deep.Write({2 * (i - 1)}));
   }
-  // Many independent upward uses on a chain repeat live-in work. The method
-  // quota MUST survive each variable query; this is not an asymptotic fix.
+  // Each self-copy on the chain must see its own method-entry binding.
   std::vector<std::uint8_t> repeated;
   constexpr std::size_t kRepeatedBindings = 1024;
   for (std::size_t i = 0; i < kRepeatedBindings; ++i) {
@@ -354,9 +427,15 @@ int main() {
     repeated.insert(repeated.end(), {0x8f, low, high, low, high, 0x4d, 2});
   }
   repeated.push_back(0x65);
-  const auto adversarial = Body(repeated);
-  const auto adversarial_graph =
-      std::get<NormalFlow>(BuildNormalFlow(adversarial));
+  const auto chain = build(Body(repeated), kRepeatedBindings);
+  Check(chain.work.rename_instructions == 2 * kRepeatedBindings + 1);
+  for (std::uint32_t i = 0; i < kRepeatedBindings; ++i) {
+    const auto reads = chain.Reads({2 * i});
+    Check(reads.size() == 1);
+    const auto& entry = chain.Values()[reads[0].value.value];
+    Check(std::holds_alternative<MethodEntry>(entry.origin));
+    Check(std::get<abc::RegisterId>(entry.slot).value == i);
+  }
 
   VerifyPrunedBatch();
   VerifySsaPaths();

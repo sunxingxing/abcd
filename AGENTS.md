@@ -217,8 +217,8 @@ authorized. Linked specialist contracts remain binding.
   ownership contracts. Sync/single-worker modes wrap this system; engine
   concurrency is distinct from recovered JS async semantics.
 - Use the common in-process limits and cancellation points for method recovery.
-  Warn at 1 second and stop only the current method after 2 seconds. Continue
-  with independent methods and records. Enforce memory across the whole process
+  Warn at 1 second and flag the baseline after 2 seconds. Neither threshold
+  interrupts a method or changes its output. Observe whole-process memory
   under §2. Remove local estimates and cumulative work allowances from recovery
   decisions. Do not introduce per-record, per-method or per-stage quotas.
   Preserve checked arithmetic, input bounds, stack safety, queue backpressure,

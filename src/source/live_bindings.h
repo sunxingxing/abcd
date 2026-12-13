@@ -7,6 +7,7 @@
 #include "flow_liveness.h"
 #include "recovery_scratch.h"
 
+#include <array>
 #include <bit>
 #include <limits>
 #include <map>
@@ -97,7 +98,22 @@ class LiveBindings {
     }
   };
   using SparseWords = std::pmr::map<Word, std::uint64_t, WordLess>;
+  // Consecutive predecessors often carry the same binding word. Allocate
+  // just that column in a slab. Occupancy words permit ordered
+  // traversal without searching a tree for every live (point, binding).
+  static constexpr std::size_t kTilePoints = 32;
+  using Tile = std::array<std::uint64_t, kTilePoints>;
+  using Column = std::array<std::unique_ptr<Tile>, kPointsPerSlab / kTilePoints>;
+  // Bound the column directory by the size of one full bitmap column.
+  static constexpr std::size_t kDirectColumns =
+      kPointsPerSlab * sizeof(std::uint64_t) / sizeof(std::unique_ptr<Column>);
   struct Slab {
+    // Delay the directory until the second distinct word in this slab.
+    Word first{};
+    std::uint64_t first_bits = 0;
+    std::array<std::uint64_t, kPointsPerSlab / kWordBits> rows{};
+    std::array<std::uint64_t, (kDirectColumns + kWordBits - 1) / kWordBits> occupied{};
+    std::vector<std::unique_ptr<Column>> columns;
     std::pmr::monotonic_buffer_resource storage;
     std::optional<SparseWords> sparse;
     std::vector<std::uint64_t> dense;
@@ -119,6 +135,28 @@ class LiveBindings {
   template <class Visit> void VisitSlab(std::size_t slab, Visit& visit) const {
     const auto* data = slabs_[slab].get();
     if (!data) return;
+    if (data->first_bits) {
+      Emit(data->first, data->first_bits, visit);
+      return;
+    }
+    if (!data->columns.empty()) {
+      const auto first = slab * kPointsPerSlab;
+      const auto groups = WordWidth(wide_words_);
+      for (std::size_t row = 0; row < data->rows.size(); ++row) {
+        for (auto live = data->rows[row]; live; live &= live - 1) {
+          const auto i = row * kWordBits + std::countr_zero(live);
+          const FlowPoint point{static_cast<std::uint32_t>(first + i)};
+          for (std::size_t group = 0; group < groups; ++group) {
+            for (auto active = data->occupied[group]; active; active &= active - 1) {
+              const auto word = static_cast<std::uint32_t>(group * kWordBits + std::countr_zero(active));
+              const auto& tile = (*data->columns[word])[i / kTilePoints];
+              if (tile) Emit({point, word}, (*tile)[i % kTilePoints], visit);
+            }
+          }
+        }
+      }
+      return;
+    }
     if (data->dense.empty()) {
       if (data->sparse) for (const auto& [word, bits] : *data->sparse) Emit(word, bits, visit);
       return;
@@ -140,11 +178,35 @@ class LiveBindings {
   std::size_t SlabSize(std::size_t slab) const {
     return std::min(kPointsPerSlab, points_ - slab * kPointsPerSlab);
   }
+  static std::uint64_t& TileBits(Slab& slab, Word word) {
+    auto& column = slab.columns[word.index];
+    if (!column) {
+      column = std::make_unique<Column>();
+      slab.occupied[word.index / kWordBits] |= std::uint64_t{1} << (word.index % kWordBits);
+    }
+    const auto row = word.point.value % kPointsPerSlab;
+    auto& tile = (*column)[row / kTilePoints];
+    if (!tile) tile = std::make_unique<Tile>();
+    auto& bits = (*tile)[row % kTilePoints];
+    if (!bits) slab.rows[row / kWordBits] |= std::uint64_t{1} << (row % kWordBits);
+    return bits;
+  }
   std::uint64_t& WideBits(Word word) {
     if (slabs_.empty()) slabs_.resize((points_ - 1) / kPointsPerSlab + 1);
     const auto slab_id = word.point.value / kPointsPerSlab;
     auto& slab = slabs_[slab_id];
     if (!slab) slab = std::make_unique<Slab>();
+    if (wide_words_ <= kDirectColumns) {
+      if (slab->columns.empty()) {
+        if (!slab->first_bits) slab->first = word;
+        if (slab->first.point == word.point && slab->first.index == word.index)
+          return slab->first_bits;
+        slab->columns.resize(wide_words_);
+        TileBits(*slab, slab->first) = slab->first_bits;
+        slab->first_bits = 0;
+      }
+      return TileBits(*slab, word);
+    }
     const auto offset = [&](Word key) {
       return (key.point.value % kPointsPerSlab) * wide_words_ + key.index;
     };

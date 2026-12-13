@@ -18,8 +18,9 @@ struct ArgumentInputCheck {
 // Immutable same-body SSA required. Rechecks original opcode, frame, effects and live read/write
 // correspondence; value domains remain the verifier's job. before is the unchanged same-body
 // EnvironmentFlow reachability domain. Dead snapshots still match their encoding/frame/effects but have
-// no SSA events. No allocation. O(I + R + S log V), with one monotone read cursor; S snapshots use the
-// existing indexed SSA write lookup.
+// no SSA events. No allocation. One monotone cursor visits R dense reads or K compressed runs.
+// Dense reads cost O(R), indexed runs cost O(K log K + K log V), and S snapshots use O(S log V)
+// indexed SSA write lookup.
 [[nodiscard]] std::variant<ArgumentInputCheck, SemanticProofFailure>
 VerifyArgumentInputs(const abc::MethodBody& body, const SemanticMethod& method,
     std::uint64_t frame_size, std::uint32_t first_abi_register,

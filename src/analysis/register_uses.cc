@@ -74,7 +74,7 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     const abc::MethodBody* body, const detail::RegisterFlow& graph,
     std::uint64_t frame_size,
     std::span<const SemanticInstruction> semantics,
-    std::span<const RegisterSite> sites) {
+    std::span<const RegisterSite> sites, detail::SsaLayout* layout) {
   using Error = RegisterUseError;
   if (body && (!body->tries.empty() || !body->handlers.empty()))
     return RegisterUseFailure{Error::kExceptionRegions, {}, {}};
@@ -135,6 +135,10 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     }
     if (graph.Size() == 0 || covered != count)
       return RegisterUseFailure{Error::kInvalidGraph, {}, {}};
+    if (layout) {
+      layout->linear = graph.Size() == 1 && graph.Count(0) == 0;
+      if (!layout->linear) layout->blocks.resize(graph.Size());
+    }
     std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<std::uint8_t> reached(graph.Size(), 0, &memory);
     std::pmr::vector<BlockId> pending{&memory};
@@ -145,6 +149,8 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
     for (std::size_t cursor = 0; cursor < pending.size(); ++cursor) {
       const auto id = pending[cursor];
       const auto block = graph.Sites(id.value);
+      const auto first_read = layout ? layout->reads : 0;
+      const auto first_write = layout ? layout->writes : 0;
       for (std::size_t pc = block.first;
            pc < std::size_t(block.first) + block.count;
            ++pc) {
@@ -160,6 +166,22 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
           return RegisterUseFailure{Error::kInstruction, offset,
                                     *error};
         const auto& effect = std::get<RegisterEffect>(lifted);
+        if (layout) {
+          const auto reads = effect.read_count + (effect.range ? effect.range->count : 0u);
+          if (reads > SIZE_MAX - layout->reads)
+            return RegisterUseFailure{Error::kResourceLimit, offset, {}};
+          layout->reads += reads;
+          layout->writes += effect.write.has_value();
+          if (layout->linear) {
+            for (std::size_t i = 0; i < effect.read_count; ++i) layout->Include(effect.reads[i]);
+            if (effect.range) layout->Include(effect.range->first, effect.range->count);
+            if (effect.write) {
+              layout->Include(*effect.write);
+              layout->writes_register |= std::holds_alternative<abc::RegisterId>(*effect.write);
+            }
+            continue;
+          }
+        }
         const auto append = [&](ScalarSlot slot, AccessKind kind) {
           events.push_back({slot, id, static_cast<std::uint32_t>(pc), kind});
         };
@@ -172,6 +194,8 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
         }
         if (effect.write) append(*effect.write, AccessKind::kWrite);
       }
+      if (layout && !layout->linear)
+        layout->blocks[id.value] = {layout->reads - first_read, layout->writes - first_write};
       for (std::size_t i = 0; i < graph.Count(id.value); ++i) {
         const auto target = graph.Target(id.value, i);
         if (!reached[target.value]) {
@@ -180,6 +204,7 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
         }
       }
     }
+    if (layout && layout->linear) return result;
     result.work.accesses = events.size();
     std::sort(events.begin(), events.end(), [&](const auto& a, const auto& b) {
       if (!SameSlot(a.slot, b.slot)) return SlotLess(a.slot, b.slot);

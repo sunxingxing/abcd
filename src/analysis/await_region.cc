@@ -237,8 +237,8 @@ std::optional<Matched> Match(std::span<const abc::BodyInstruction> sites,
 // Forward must-analysis over normal and resume edges (suspension preserves
 // registers): a register is "one" only if every path last wrote it from the
 // integer literal. Handler entries and unknown writers are top-free (zero).
-// Tracks at most 64 candidate registers; each block state only loses bits,
-// so every block is re-queued at most 65 times.
+// The accumulator shares a word with 63 register facts. Every enqueue
+// after first discovery requires losing a bit, including on back edges.
 struct ConstantObligation { std::size_t instruction; abc::RegisterId slot; };
 bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile,
                              std::uint64_t frame_size,
@@ -293,15 +293,21 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
         ? kAccumulator : bit(std::get<abc::RegisterId>(*write->write)));
   };
   const auto& blocks = graph->blocks;
-  constexpr std::uint64_t kTop = ~std::uint64_t{0};
-  std::vector<std::uint64_t> entry(blocks.size(), kTop);
-  std::vector<std::uint8_t> queued(blocks.size(), 0);
+  // All bits set is a reachable fact, so discovery cannot use a bit sentinel.
+  enum class Visit : std::uint8_t { kUnseen, kQueued, kProcessed };
+  std::vector<std::uint64_t> entry(blocks.size());
+  std::vector<Visit> visit(blocks.size(), Visit::kUnseen);
   std::vector<std::uint32_t> work;
   const auto seed = [&](std::size_t block, std::uint64_t state) {
-    const auto merged = entry[block] & state;
-    if (merged == entry[block] && entry[block] != kTop) return;
-    entry[block] = merged;
-    if (!queued[block]) { queued[block] = 1; work.push_back(static_cast<std::uint32_t>(block)); }
+    if (visit[block] != Visit::kUnseen) {
+      state &= entry[block];
+      if (state == entry[block]) return;
+    }
+    entry[block] = state;
+    if (visit[block] != Visit::kQueued) {
+      visit[block] = Visit::kQueued;
+      work.push_back(static_cast<std::uint32_t>(block));
+    }
   };
   seed(0, 0);
   // A catch entry sees the registers of the instruction that raised; only
@@ -315,10 +321,10 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
     if (at == blocks.end() || at->begin != pc) return std::nullopt;
     return static_cast<std::uint32_t>(at - blocks.begin());
   };
-  std::uint64_t visits = 0;
   while (!work.empty()) {
-    const auto b = work.back(); work.pop_back(); queued[b] = 0;
-    if (++visits > 65 * blocks.size() + 1) return false;
+    const auto b = work.back();
+    work.pop_back();
+    visit[b] = Visit::kProcessed;
     auto state = entry[b];
     const auto& block = blocks[b];
     for (std::uint32_t i = 0; i < block.instruction_count; ++i) {
@@ -340,7 +346,7 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
     const auto end = block.first_instruction + block.instruction_count;
     if (pending->instruction >= end) continue;
     auto state = entry[index];
-    if (state == kTop) return false;
+    if (visit[index] == Visit::kUnseen) return false;
     auto cursor = block.first_instruction;
     while (pending != obligations.end() && pending->instruction < end) {
       if (pending->instruction < cursor) return false;
@@ -548,19 +554,9 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
     const auto sites = std::span(body.instructions);
     if (!delegated.empty() && delegated.size() != sites.size())
       return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, {}};
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < sites.size(); ++i) {
-      if (!delegated.empty() && delegated[i]) continue;
-      const auto& site = sites[i];
-      const auto lifted = LiftCoroutineInstruction(site.decoded, frame_size);
-      if (const auto* transfer = std::get_if<CoroutineTransfer>(&lifted);
-          transfer && transfer->kind == CoroutineTransferKind::kAwait)
-        ++count;
-    }
     std::vector<AwaitRegion> regions;
     std::vector<ConstantObligation> obligations;
     std::optional<abc::CodeOffset> first_obligation;
-    regions.reserve(count);
     ResumeAccumulator accumulator(body, frame_size);
     for (std::size_t i = 0; i < sites.size(); ++i) {
       if (!delegated.empty() && delegated[i]) continue;
@@ -578,6 +574,7 @@ AwaitRegions FindAwaitRegions(const abc::MethodBody& body, abc::ProfileId profil
       }
       i += kContinue - 1;
     }
+    if (regions.empty()) return regions;
     if (first_obligation &&
         !ProveThrowModeRegisters(body, profile, frame_size, obligations, accumulator.Graph()))
       return AwaitRegionFailure{AwaitRegionError::kUnsupportedShape, *first_obligation};

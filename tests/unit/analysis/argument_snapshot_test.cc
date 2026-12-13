@@ -5,6 +5,7 @@
 #include "abcd/analysis/semantic_validation.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
+#include "../../../src/analysis/argument_inputs.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_rewrite.h"
 
@@ -237,6 +238,26 @@ int main() {
   const auto lifted = LiftSemanticInstruction(body.instructions[0], abc::ProfileId::kDynamic1206,
       huge.registers, &huge);
   test::Check(std::get<SemanticInstruction>(lifted).effects.normal_registers.range->count == kRuntimeCountMax);
+  // Validate the runtime maximum without requesting a contiguous view.
+  const auto large = std::get<SemanticMethod>(BuildSemanticMethod(
+      body, abc::ProfileId::kDynamic1206, huge.registers, {}, &huge));
+  const auto retained = large.ssa.AllocatedBytes();
+  const auto run = large.ssa.ReadRun(0);
+  test::Check(run.count == kRuntimeCountMax && run.first.ordinal == 0);
+  const auto tail = large.ssa.ReadRun(kRuntimeCountMax - 1);
+  test::Check(tail.count == 1 && tail.first.ordinal == kRuntimeCountMax - 1);
+  test::Check(std::get<abc::RegisterId>(large.ssa.ValueAt(tail.first.value.value).slot).value ==
+              huge.first_parameter.value + kRuntimeCountMax - 1);
+  const ArgumentFrameFact owner{huge};
+  std::vector<std::optional<EnvironmentRef>> reachable(body.instructions.size(),
+                                                       EnvironmentRef{CapturedDepth{0}});
+  const auto check = [&] {
+    return VerifyArgumentInputs(body, large, huge.registers, huge.locals, &owner, reachable);
+  };
+  test::Check(std::holds_alternative<ArgumentInputCheck>(check()));
+  reachable.front().reset();
+  test::Check(std::get<SemanticProofFailure>(check()).kind == SemanticProofError::kSsaMismatch);
+  test::Check(large.ssa.AllocatedBytes() == retained);
   test::Check(std::get<SemanticFailure>(BuildSemanticMethod(body,
       abc::ProfileId::kUnknown, huge.registers, {}, &huge)).kind ==
       SemanticError::kUnsupportedProfile);

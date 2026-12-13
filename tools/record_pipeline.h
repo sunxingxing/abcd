@@ -152,8 +152,11 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
         bool large = false;
         wait(lock, [&] {
           if (stopping || claimed == count) return true;
-          large = next_staggered != staggered.end() && *next_staggered < next_ordinary &&
-              can_prepare_staggered();
+          // Completion-order export can start its serial lane immediately.
+          // Waiting for an ordinary cursor to reach the first large record
+          // leaves that entire prefix on the critical path.
+          large = next_staggered != staggered.end() &&
+              (workers > 1 || *next_staggered < next_ordinary) && can_prepare_staggered();
           return next_ordinary < count || large;
         }, &RecordPipelineMetrics::worker_dispatch_wait_ns);
         if (stopping || claimed == count) return;

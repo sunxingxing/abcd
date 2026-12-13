@@ -39,9 +39,9 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         (attr->kind == abc::FunctionKind::kNone || attr->kind == abc::FunctionKind::kBaseConstructor) &&
         modules->OrdinarySynchronous(file, input.Record())) {
       if (const auto module = modules->ForOwner(file, input.Record())) {
-        auto named = ResolveModuleBindingNames(file, header, *module);
-        if (const auto* slots = std::get_if<ModuleBindingNames>(&named)) {
-          module_slots = slots->locals.size();
+        auto named = RecordModuleNames::Get(*modules, file, header);
+        if (const auto* slots = std::get_if<SharedBindingNames>(&named)) {
+          module_slots = (*slots)->locals.size();
           result.module_publications = true;
         } else {
           const auto& failure = std::get<ModuleBindingNameFailure>(named);
