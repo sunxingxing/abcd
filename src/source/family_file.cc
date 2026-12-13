@@ -31,6 +31,12 @@ struct CaptureCreation {
   FamilyId parent;
   analysis::InstructionId site;
   bool module_sendable_head = false;
+  std::optional<analysis::EnvironmentRef> ordinary_environment;
+};
+struct FrameCreator {
+  ClassCreator creator;
+  analysis::InstructionId site;
+  std::optional<analysis::EnvironmentRef> ordinary_environment;
 };
 enum class SendableStorageAccess : std::uint8_t { kRead, kWrite };
 // literal: next object-literal method of the current object site (Children()[next]).
@@ -113,6 +119,7 @@ class FamilyReader {
         ? root_creator.Phase()->ModuleInputBefore(*root_site) : std::nullopt;
     const auto class_site = owner
         ? OrdinaryClassCaptureSite(root_creator, *owner, entry.owner_offset, root_site) : std::nullopt;
+    if (class_site) class_frame_creator_.emplace(FrameCreator{root_creator, *class_site});
     const auto entry_frames = [&]() -> analysis::EntryFrameCount {
       if (class_site) return EntryFramesFor(root_creator, *class_site);
       if ((module_entry == root || (owner && owner->IsModuleEntry())) &&
@@ -358,16 +365,17 @@ class FamilyReader {
       // so every eventual checked read retains its exception port.
       const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology()) ||
           (parent_phase && !parent_phase->Locals().guarded_activations.empty());
+      const auto* ordinary_capture = std::get_if<analysis::OrdinaryCapture>(&binding->capture);
       const auto child_frames = [&]() -> analysis::EntryFrameCount {
-        const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&binding->capture);
         const auto& sites = creator.Graph().input.sites;
-        if (!ordinary || site.value >= sites.size() || !sites[site.value]) return {};
-        return creator.EntryFramesAt(*sites[site.value], *ordinary, member.entry_frames);
+        if (!ordinary_capture || site.value >= sites.size() || !sites[site.value]) return {};
+        return creator.EntryFramesAt(*sites[site.value], *ordinary_capture, member.entry_frames);
       }();
       const auto read_child = [&](std::span<const analysis::PrivateFieldSite> fields) {
         return ReadMethod(target, &context, child_frames, InputCaptureMode::kConditional,
             module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment,
-            CaptureCreation{cursor.member, site, sendable_head}, fields);
+            CaptureCreation{cursor.member, site, sendable_head,
+                ordinary_capture ? std::optional{ordinary_capture->environment} : std::nullopt}, fields);
       };
       auto child = [&] {
         if (!private_depth) return read_child({});
@@ -832,41 +840,58 @@ class FamilyReader {
     std::uint64_t consumed = 0, skipped = 0;
     // Demands are ordered by captured depth. Walk each actual creator once,
     // serving every request in its local prefix before moving to its parent.
+    auto next = std::optional{occurrence};
     while (!demands.empty()) {
-      const auto& member = result_.members[occurrence.parent.value];
-      const auto& function = member.function;
-      const auto* phase = function.Phase();
-      const auto creator = phase ? ClassCreator{*phase} : ClassCreator{function.Normal()};
-      const auto* environments = creator.Environments();
+      const bool last_creator = !next;
+      FrameCreator at;
+      if (next) {
+        if (!next->ordinary_environment) return {};
+        const auto& member = result_.members[next->parent.value];
+        const auto& function = member.function;
+        at = {function.Phase() ? ClassCreator{*function.Phase()} : ClassCreator{function.Normal()},
+            next->site, next->ordinary_environment};
+        if (member.incoming) {
+          const auto* ordinary = std::get_if<OrdinaryCapture>(&member.incoming->creation.capture);
+          // Check this method's locals before crossing to a different capture.
+          next = CaptureCreation{member.incoming->parent, member.incoming->site, false,
+              ordinary ? std::optional{ordinary->environment} : std::nullopt};
+        } else {
+          next.reset();
+        }
+      } else {
+        if (!class_frame_creator_) return {};
+        at = *class_frame_creator_;
+      }
+      const auto& creator = at.creator;
       const auto& sites = creator.Graph().input.sites;
-      if (!environments || environments->flow.renewal || (phase && phase->Phases().ConditionalBindingJoin()) ||
-          occurrence.site.value >= sites.size() || !sites[occurrence.site.value]) return {};
-      const auto& before = environments->flow.before;
-      const auto op = sites[occurrence.site.value]->value;
-      if (op >= before.size() || !before[op]) return {};
-      const auto& index = environments->flow.environments;
-      const auto chain = index.Chain(*before[op]);
+      if ((creator.Phase() && creator.Phase()->Phases().ConditionalBindingJoin()) ||
+          at.site.value >= sites.size() || !sites[at.site.value]) return {};
+      const auto op = *sites[at.site.value];
+      const auto chain = creator.CaptureChainAt(op, at.ordinary_environment ? &*at.ordinary_environment : nullptr);
       if (!chain) return {};
+      const auto& flow = creator.Environments()->flow;
+      const auto& index = flow.environments;
       while (!demands.empty()) {
         const auto& demand = demands.front();
         const auto depth = demand.selection.depth.value + skipped - consumed;
         if (depth >= chain->locals) break;
-        const auto resolved = index.AncestorAt(*before[op], {static_cast<std::uint32_t>(depth)});
+        const auto resolved = index.AncestorAt(*flow.before[op.value], {static_cast<std::uint32_t>(depth)});
         const auto* ref = std::get_if<EnvironmentRef>(&resolved);
         const auto* local = ref ? std::get_if<EnvironmentId>(ref) : nullptr;
         const auto* frame = local ? index.Find(*local) : nullptr;
         if (!frame) return {};
         if (demand.selection.slot.value >= frame->allocation.slots) {
-          const auto& instruction = creator.Instructions()[occurrence.site.value];
+          const auto& instruction = creator.Instructions()[at.site.value];
           return FrameSlotRangeEvidence{demand.pc, creator.Method(), instruction.origin.value_or(instruction.pc),
               demand.selection.slot, frame->allocation.slots};
         }
         demands = demands.subspan(1);
       }
-      if (!member.incoming) return {};
+      // The verified class installation owns the last creation edge in this
+      // family. A parent beyond it has no known slot capacity here.
+      if (last_creator) return {};
       consumed += chain->locals;
       skipped += chain->outer.value;
-      occurrence = {member.incoming->parent, member.incoming->site};
     }
     return {};
   }
@@ -1211,6 +1236,7 @@ class FamilyReader {
   const RecordModuleContext* modules_;
   ModuleOwnerId module_owner_;
   const analysis::ClassMethodSites* class_sites_ = nullptr;
+  std::optional<FrameCreator> class_frame_creator_;
   FileFamily result_;
   bool sendable_slots_checked_ = false;
   bool inherited_sendable_head_ = false;

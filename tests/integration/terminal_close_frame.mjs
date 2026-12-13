@@ -57,6 +57,21 @@ const observedFactory = `export class Subject {
     };
   }
 }`;
+const externalSlotFactory = (moduleSlots, nested) => {
+  const outer = Array.from({length: moduleSlots}, (_, i) => `outer${i}`);
+  return `
+    ${outer.map((slot, i) => `let ${slot} = () => ${i + 3};`).join('\n')}
+    export function readModule() { return [${outer.map(slot => `${slot}()`).join(', ')}]; }
+    export class Subject {
+      create(seed) {
+        let tag0 = () => seed, tag1 = () => seed + 1, tag2 = () => seed + 2;
+        return ${nested ? '() => ' : ''}(left, right, observe) => {
+          if (!tag0 || !tag1 || !tag2) return false;
+          try { ${body} } catch (error) { observe(tag2(), error).detail; throw error; }
+        };
+      }
+    }`;
+};
 const sendable = protectedBody => `export class Subject {
   constructor() { "use sendable"; }
   static test(left, right, observe) {
@@ -419,7 +434,40 @@ try {
     assert.equal(record.source_complete, false, `API ${api} O${level}: observed frame identity`);
     assert.ok(record.source_conditional_bindings?.length);
   }
+  let externalSlotComparisons = 0;
+  for (const nested of [false, true]) for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const moduleSlots of [1, 4]) {
+      const name = `external-slot-${Number(nested)}-${moduleSlots}`;
+      const text = externalSlotFactory(moduleSlots, nested);
+      const {out, record} = exportRecord(name, text, api, level);
+      const [condition, ...others] = record.source_conditional_bindings ?? [];
+      assert.equal(record.source_status, 5, `${name} API ${api} O${level}`);
+      assert.ok(condition && !others.length, JSON.stringify(record.source_conditional_bindings));
+      const range = condition.frame_slot_range;
+      if (moduleSlots === 1) {
+        assert.ok(range && range.slots === moduleSlots && range.slot >= range.slots,
+          `${name} API ${api} O${level}: ${JSON.stringify(condition)}`);
+        assert.notEqual(range.creator, condition.method);
+        assert.equal(condition.approximation_read_pc, range.pc);
+      } else {
+        assert.equal(range, undefined, `${name} API ${api} O${level}: allocated alternative slot`);
+      }
+      const original = await load(text);
+      const recovered = await load(readFileSync(join(out, record.approximate_source), 'utf8'));
+      assert.deepEqual(recovered.readModule(), original.readModule());
+      const run = module => {
+        const closure = new module.Subject().create(11);
+        return (nested ? closure() : closure)(
+          [{id: 'row', status: 2}], [{id: 'row', status: 2}], () => { assert.fail(); });
+      };
+      // The ordinary route can be compared. The out-of-range VM read
+      // cannot be executed as a source-level oracle.
+      assert.equal(run(recovered), run(original));
+      ++externalSlotComparisons;
+    }
+  }
   console.log(`${factoryComparisons} nested closure close-path comparisons`);
+  console.log(`${externalSlotComparisons} external creator slot boundary comparisons`);
   console.log(`${comparisons} terminal-close and ${closureComparisons} checked closure-path comparisons, ` +
     `${handlerComparisons} independent-handler comparisons, eight complete ArkTS closure outputs, ` +
     `${observerComparisons} handler observer comparisons, four unsupported alternate slots, ${entryComparisons} module entry comparisons, ` +
