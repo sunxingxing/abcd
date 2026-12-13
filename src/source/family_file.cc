@@ -903,7 +903,7 @@ class FamilyReader {
   std::optional<analysis::InstructionId> OrdinaryClassCaptureSite(ClassCreator creator, const FunctionContext& owner,
       abc::EntityOffset record, std::optional<analysis::InstructionId> known_site) {
     const auto* context = owner.ClassContext();
-    if (!creator || !context || context->Constructor() || creator.Identity() != owner.Identity() ||
+    if (!creator || !context || creator.Identity() != owner.Identity() ||
         creator.Record() != record) return {};
     const auto site = known_site ? known_site : creator.Site(owner);
     if (!site) return {};
@@ -922,22 +922,25 @@ class FamilyReader {
           instruction.origin.value_or(instruction.pc) != function.pc) return {};
       return site;
     }
-    const auto* member = owner.ClassSite();
-    if (!member || member->creation.kind != abc::ClassKind::kOrdinary ||
-        member->creator != creator.Method()) return {};
+    const auto occurrence = owner.Occurrence();
+    const auto* creation = std::get_if<analysis::ClassCreation>(&occurrence.creation);
+    if (!creation || creation->kind != abc::ClassKind::kOrdinary ||
+        occurrence.creator != creator.Method()) return {};
     if (const auto* normal = creator.Normal()) {
       if (!normal->input.IsCreatorOf(owner, record, *site)) return {};
     } else {
       const auto& graph = creator.Graph();
       if (site->value >= graph.input.sites.size() || !graph.input.sites[site->value]) return {};
       const auto point = creator.Point(*graph.input.sites[site->value]);
-      if (!point || point->instruction != *site || point->original != member->pc ||
+      const auto* constructor = owner.ConstructorSite();
+      const auto original = constructor ? constructor->original_pc.value_or(occurrence.pc) : occurrence.pc;
+      if (!point || point->instruction != *site || point->original != original ||
           site->value >= creator.Instructions().size()) return {};
-      const auto* creation = std::get_if<analysis::ClassCreation>(&creator.Instructions()[site->value].operation);
-      if (!creation || *creation != member->creation) return {};
+      const auto* installed = std::get_if<analysis::ClassCreation>(&creator.Instructions()[site->value].operation);
+      if (!installed || *installed != *creation) return {};
     }
-    // Ordinary methods spelt in the same class literal get the creation's
-    // environment. The later root binder must still prove each captured slot.
+    // RuntimeDefineClassWithBuffer retains the same ordinary chain for the
+    // constructor and literal members. Root binding still checks each slot.
     return site;
   }
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,
