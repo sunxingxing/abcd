@@ -1924,6 +1924,49 @@ void SparseStateScaling() {
   Check(metadata.truths==source.truths);
 }
 
+void CanonicalBoundaries() {
+  for (bool loop : {false, true}) {
+    RecoveryFlow flow;
+    flow.events.resize(8);
+    flow.bindings.resize(2);
+    flow.bindings[0].exposure = FlowBindingExposure::kObservable;
+    flow.bindings[1].exposure = FlowBindingExposure::kPrivate;
+    for (auto& event : flow.events) event.effect = ExpressionEvaluation::kInert;
+    flow.events[2].effect = ExpressionEvaluation::kRequired;
+    const auto link = [&](unsigned from, unsigned to) {
+      const auto index = flow.edges.size();
+      flow.edges.push_back({{from}, {to}, FlowCompletion::kNormal,
+                            flow.events[to].incoming, flow.events[from].outgoing});
+      flow.events[to].incoming = index;
+      flow.events[from].outgoing = index;
+    };
+    for (unsigned i = 0; i < 6; ++i) link(i, i + 1);
+    if (loop) link(6, 4);
+    for (unsigned binding : {0U, 1U}) {
+      flow.references.push_back({{0}, {binding}, FlowReferenceKind::kWrite, {}});
+      for (unsigned read : {5U, 6U, 7U})
+        flow.references.push_back({{read}, {binding}, FlowReferenceKind::kRead, {}});
+    }
+    const auto result = std::get<FlowValueStates>(BuildFlowValueStates(flow));
+    const auto source = [&](unsigned point, unsigned binding) {
+      const LiveBinding key{{point}, {binding}};
+      const auto at = std::lower_bound(result.states.begin(), result.states.end(), key);
+      Check(at != result.states.end() && *at == key);
+      return result.canonical[at - result.states.begin()].value;
+    };
+    for (unsigned read : {5U, 6U}) {
+      Check(source(read, 0) == (loop ? 4U : 3U));
+      Check(source(read, 1) == (loop ? 4U : 1U));
+    }
+    Check(source(7, 0) == 7 && source(7, 1) == 7);
+    Check(source(2, 0) == 1);
+    for (const auto& fact : result.states) {
+      const auto point = source(fact.point.value, fact.binding.value);
+      Check(source(point, fact.binding.value) == point);
+    }
+  }
+}
+
 void SharedPhysicalPredecessors() {
   for (const std::uint32_t length : {200U, 201U, 400U}) {
     RecoveryFlow flow;
@@ -2980,6 +3023,7 @@ int main(int argc,char** argv) {
   if (argc == 1) InitializedCaptureReference();
   RetainedRecoverySubtrees();
   if (argc == 2 && std::string_view(argv[1]) == "--stage-retention") return 0;
+  CanonicalBoundaries();
   SharedPhysicalPredecessors();
   CheckCarriedRecovery();
   for(bool reverse:{false,true})for(bool changed:{false,true})for(auto edit:{RawClosureEdit::kNone,RawClosureEdit::kUnknownRead,RawClosureEdit::kChangedThrowPath})

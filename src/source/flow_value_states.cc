@@ -154,7 +154,9 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const auto canonical=[&](LiveBinding fact) {
       RequireTree(fact.point.value<count&&fact.binding.value<flow.bindings.size(),Error::kOwnership);
       if(!result.reachable[fact.point.value])return fact;
-      const auto& state=states[fact.point.value];auto point=state.root;auto node=state.map;
+      const auto& state=states[fact.point.value];
+      if(state.root==fact.point)return fact;
+      auto point=state.root;auto node=state.map;
       std::size_t first=0,last=flow.bindings.size();
       while(node) {
         if(last-first==1){point=maps[*node].value;break;}
@@ -162,14 +164,18 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         if(fact.binding.value<middle){node=maps[*node].left;last=middle;}
         else {node=maps[*node].right;first=middle;}
       }
-      if(flow.bindings[fact.binding.value].MayBeChangedByUserCode()&&state.callback&&
+      if(state.callback&&flow.bindings[fact.binding.value].MayBeChangedByUserCode()&&
           states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
       return LiveBinding{point,fact.binding};
     };
     while(!queries.empty()) {
-      const auto fact=queries.back();queries.pop_back();
-      if(!result.reachable[fact.point.value])continue;
-      const auto source=canonical(fact);if(source!=fact){add(source);continue;}
+      const auto query=queries.back();queries.pop_back();
+      if(!result.reachable[query.point.value])continue;
+      // A canonical point is the region root or the point immediately after
+      // the last write, allocation or applicable callback on this path. It
+      // resolves to itself. Process it here only on first insertion.
+      const auto fact=canonical(query);
+      if(fact!=query&&!facts.Insert(fact))continue;
       for(auto edge=flow.events[fact.point.value].incoming;edge;edge=flow.edges[*edge].incoming) {
         const auto& incoming=flow.edges[*edge];
         if(!result.reachable[incoming.from.value]||flow.TransferBinding(fact.binding,incoming)!=FlowUnitTransfer::kPreserved)continue;
