@@ -96,8 +96,75 @@ async function checkForwardedFieldSnapshots() {
   }
 }
 
+async function checkIncompleteClassMembers() {
+  const parameters = 'receiver, entry, left, right, prefix';
+  const body = `let before = 0, after = 0, saved;
+    if (entry.flag) ++before; else ++after;
+    try {
+      return receiver.send({ index: entry.index,
+        left: ((entry.left || (saved = before, '[')) + prefix) + left,
+        right: ((entry.right || (saved = after, ']')) + prefix) + right });
+    } catch (error) { return receiver.report(error, before, after, saved); }`;
+  const variants = [
+    ['direct', `run(${parameters}) { ${body} }`],
+    ['nested', `run() { function inner(${parameters}) { ${body} } return inner; }`],
+    ['complete', `run(${parameters}) { return receiver.send({ index: entry.index, left, right, prefix }); }`],
+    ['standalone', ''],
+  ];
+  for (const [label, member] of variants) for (const opt of [0, 2]) {
+    const work = join(directory, `call-reference-${label}-O${opt}`);
+    mkdirSync(work);
+    const source = label === 'standalone'
+      ? `export function run(${parameters}) { ${body} }`
+      : `export class Collector { earlier(value) { return value + 1; } ${member}
+           later(value) { return value * 2; } }`;
+    writeFileSync(join(work, 'source.js'), source);
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18', `--opt-level=${opt}`,
+      '--extension=js', '--record-name=source', '--output=source.abc', 'source.js'], {cwd: work});
+    const output = join(work, 'out');
+    execFileSync(engine, [join(work, 'source.abc'), output, '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+    const record = records.find(row => row.source_status !== 2);
+    assert.ok(record, label);
+    if (label === 'standalone') {
+      assert.equal(record.source_status, 3, JSON.stringify(record));
+      assert.equal(record.source_failure?.call_reference?.kind, 1);
+      assert.equal(record.source_omitted_members, undefined);
+      continue;
+    }
+    const complete = label === 'complete';
+    assert.equal(record.source_status, complete ? 0 : 4, JSON.stringify(record));
+    assert.equal(record.source_complete, complete);
+    if (complete) {
+      assert.equal(record.source_omitted_members, undefined);
+    } else {
+      assert.equal(record.executable, false);
+      assert.equal(record.source, undefined);
+      assert.equal(record.source_omitted_members.length, 1);
+      const [gap] = record.source_omitted_members;
+      assert.deepEqual(gap.causes, [{domain: 'abcd::source::CallReferenceError', value: 1}]);
+      assert.equal(gap.call_reference.kind, 1);
+      assert.ok(Number.isInteger(gap.pc) && Number.isInteger(gap.working_pc));
+      assert.equal(gap.method === gap.member, label === 'direct');
+      assert.equal(Number.isInteger(gap.creation_pc), label === 'nested');
+      assert.equal(Number.isInteger(gap.creation_method), label === 'nested');
+      assert.equal(gap.later_failure, undefined);
+    }
+    const artifact = record.source ?? record.incomplete_source;
+    const {Collector: Recovered} = await load(readFileSync(join(output, artifact)));
+    const {Collector: Original} = await load(source);
+    const recovered = new Recovered(), original = new Original();
+    for (const value of [-1, 0, 5]) {
+      assert.equal(recovered.earlier(value), original.earlier(value));
+      assert.equal(recovered.later(value), original.later(value));
+    }
+    assert.equal(typeof recovered.run, complete ? 'function' : 'undefined');
+  }
+}
+
 try {
   await checkForwardedFieldSnapshots();
+  await checkIncompleteClassMembers();
   for (const args of ['key, ++index', '++index, ++index']) {
     const siblingRead = args.startsWith('++');
     const source = `export function run(obj, key, index, caught) {

@@ -117,6 +117,7 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
         nlohmann::json item{{"constructor", member.constructor.value}, {"member", member.member.value},
             {"method", member.method.value}, {"causes", source::FailureCausesJson(chain)}};
         if (member.pc) item["pc"] = member.pc->value;
+        if (member.call_reference) item["call_reference"] = DescribeReference(*member.call_reference);
         if (member.elapsed) {
           item["class"] = source::RouteFailureClassName(source::RouteFailureClass::kTimeout);
           item["elapsed_ms"] = member.elapsed->count();
