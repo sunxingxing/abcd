@@ -41,37 +41,6 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
-// The sole live use of an operation's result (an admitted earlier operand).
-// The sole canonical use of an operation's result: register copies are
-// followed (as the evaluator resolves them) and a TDZ check the cell proof
-// discharged is not an observation. Bounded by the copy chain length.
-std::optional<UseId> uses_of(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
-  const auto& op = graph.ops[id.value];
-  if (!op.result) return {};
-  std::optional<UseId> found;
-  ValueId pending[8]; std::size_t count = 0, next = 0;
-  pending[count++] = *op.result;
-  while (next < count) {
-    const auto value = pending[next++];
-    for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
-      const auto& use = graph.uses[at->value];
-      if (use.life != ValueLife::kLive) continue;
-      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
-        const auto kind = plan.operations[owner->value].kind;
-        if (GuardedInput(plan, id) && GuardedPeer(plan, id) == *owner) continue;
-        if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
-        if (kind == EvaluationKind::kElidedPure) continue;
-        if (kind == EvaluationKind::kAlias) {
-          if (!graph.ops[owner->value].result || count == std::size(pending)) return {};
-          pending[count++] = *graph.ops[owner->value].result; continue;
-        }
-      }
-      if (found) return {};
-      found = *at;
-    }
-  }
-  return found;
-}
 bool MemberRead(const ValueOperation& operation) {
   return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
 }
@@ -100,7 +69,7 @@ class OperandSelections {
         predicates_(IndexPhasePredicatePrefixes(graph, plan,
             literal_roots.empty() ? std::span<const OpId>{roots_} : literal_roots, UsesPhasePredicateEnclosures(plan) ? regions : std::span<const SelectionRegion>{}, arguments,
             PhasePredicateOwnerIndex::kRetain, PhasedAvailabilityScope::Dominators(graph))),
-        corridors_(graph, plan) {
+        corridors_(graph, plan, PhaseLiteralIntervals::kInclude, CheckedReadFusion::kCompose) {
     // Selection indexes live only for this traversal. Their containers own
     // the storage directly. Only published plan storage crosses this boundary.
     incoming_.resize(graph.blocks.size());
@@ -2730,12 +2699,10 @@ class OperandSelections {
     if (placement.kind != EvaluationKind::kRoot || (!checked && placement.temporary != TemporaryReason::kCrossRegionValue) ||
         !op.result || corridors_.NeedsLocalStage(id)) return {};
     auto input = UniqueUse(*op.result);
-    // The shared corridor census excludes only a module read's paired guard
-    // dependency. Prefix still checks both of their original throw events.
-    if (std::holds_alternative<ValueModuleRead>(op.operation))
+    // The shared census excludes the verified guard dependency. The prefix
+    // or suffix still visits the guard and proves its original throw state.
+    if (std::holds_alternative<ValueModuleRead>(op.operation) || GuardedInput(plan_, id))
       input = corridors_.UniqueUse(*op.result);
-    else if (checked && GuardedInput(plan_, id))
-      input = uses_of(graph_, plan_, id);
     return input;
   }
   std::optional<UseId> ArgumentOccurrence(std::optional<UseId> input, std::optional<OpId> eager_consumer) const {
