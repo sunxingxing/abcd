@@ -58,6 +58,8 @@ class NamePlan {
   NamePlan(const GlobalScope* scope, Ownership ownership, std::span<const SourceVariables> prepared)
       : scope_(scope), ownership_(ownership), supplied_(prepared) {}
   ClassNames Run(const ConstructedFamily* family, const ClassTree* root_class, const FunctionTree* raw = nullptr) {
+    ClassNames result;
+    result.scope = scope_;
     if (family) AddFamily(*family);
     else if (raw) Grow(trees_, TreeView{raw});
     else AddClass(*root_class);
@@ -73,6 +75,12 @@ class NamePlan {
         if (const auto* created = std::get_if<ClassExpr>(&node.expression)) {
           RequireTree(created->definition != nullptr, Error::kBinding);
           AddClass(*created->definition);
+        }
+        if (ownership_ == Ownership::kPrinted && !result.ark_construct_spread) {
+          if (const auto* construct = std::get_if<ConstructExpr>(&node.expression)) {
+            const auto* arguments = std::get_if<ArrayArguments>(&construct->arguments);
+            result.ark_construct_spread = arguments && arguments->form == ArrayArgumentForm::kArkConstructSpread;
+          }
         }
       }
     }
@@ -96,8 +104,6 @@ class NamePlan {
       }
     }
     if (candidates_.empty()) {
-      ClassNames result;
-      result.scope = scope_;
       for (const auto& plan : supplied_) {
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
@@ -211,7 +217,6 @@ class NamePlan {
       tasks_.pop_back();
       std::visit([&](auto at) { Walk(at); }, task);
     }
-    ClassNames result;result.scope=scope_;
     if (ownership_ == Ownership::kPrinted || needs_array_discards_ || needs_private_generator_ ||
         needs_rest_key_selector_)
       AssignPrivateNames(result);
