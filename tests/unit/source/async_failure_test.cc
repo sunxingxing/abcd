@@ -87,6 +87,56 @@ void ShortThrowCompletions() {
   }
 }
 
+enum class LoopTailCoverage { kFull, kJumpOutside, kThrowingOutside };
+void LoopTailCompletions() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  for (const auto tail : {Op::kJMP_IMM8, Op::kJMP_IMM16, Op::kJEQZ_IMM8}) {
+    const bool wide = tail == Op::kJMP_IMM16;
+    for (const bool targets_handler : {false, true}) for (const auto coverage :
+        {LoopTailCoverage::kFull, LoopTailCoverage::kJumpOutside, LoopTailCoverage::kThrowingOutside}) {
+      std::vector<std::uint8_t> code{byte(Op::kASYNCFUNCTIONENTER), byte(Op::kSTA_V8), 0};
+      const auto loop = static_cast<std::uint32_t>(code.size());
+      code.push_back(byte(Op::kLDTRUE));
+      const auto condition = static_cast<std::uint32_t>(code.size());
+      code.insert(code.end(), {byte(Op::kJEQZ_IMM8), 0, byte(Op::kLDUNDEFINED),
+          byte(Op::kASYNCFUNCTIONRESOLVE_V8), 0, byte(Op::kRETURN)});
+      const auto tail_entry = static_cast<std::uint32_t>(code.size());
+      code[condition + 1] = static_cast<std::uint8_t>(tail_entry - condition);
+      if (coverage == LoopTailCoverage::kThrowingOutside)
+        code.insert(code.end(), {byte(Op::kLDA_V8), 2, byte(Op::kINC_IMM8), 0});
+      const auto edge = static_cast<std::uint32_t>(code.size());
+      const std::uint32_t tail_size = wide ? 3 : 2;
+      const auto distance = targets_handler ? tail_size : loop - edge;
+      code.insert(code.end(), {byte(tail), static_cast<std::uint8_t>(distance)});
+      if (wide) code.push_back(static_cast<std::uint8_t>(distance >> 8));
+      const auto handler = static_cast<std::uint32_t>(code.size());
+      code.insert(code.end(), {byte(Op::kSTA_V8), 1, byte(Op::kASYNCFUNCTIONREJECT_V8), 0, byte(Op::kRETURN)});
+      auto body = test::Body(code);
+      const auto covered = coverage == LoopTailCoverage::kFull ? handler : tail_entry;
+      body.tries = {{{loop}, covered - loop, 0, 1}};
+      body.handlers = {{{}, {handler}, static_cast<std::uint32_t>(code.size()) - handler}};
+      std::vector<abc::CodeOffset> origins;
+      const auto result = ProveAsyncCompletion(body, frame, &origins, nullptr,
+          abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded);
+      if (tail == Op::kJEQZ_IMM8 || targets_handler || coverage == LoopTailCoverage::kThrowingOutside) {
+        const auto* failure = std::get_if<AsyncCompletionFailure>(&result);
+        const auto check = tail == Op::kJEQZ_IMM8 ? AsyncCompletionCheck::kResolve :
+            coverage == LoopTailCoverage::kThrowingOutside ? AsyncCompletionCheck::kCompletionCatch :
+            AsyncCompletionCheck::kBranchBounds;
+        test::Check(failure && failure->async.check == check);
+        continue;
+      }
+      const auto* normalized = std::get_if<abc::MethodBody>(&result);
+      test::Check(normalized && normalized->tries.empty() && normalized->handlers.empty());
+      test::Check(origins.front() == abc::CodeOffset{loop} && origins.back() == abc::CodeOffset{edge});
+      test::Check(normalized->instructions.back().branch_target == normalized->instructions.front().offset);
+      test::Check(std::ranges::count_if(normalized->instructions,
+          [&](const auto& instruction) { return instruction.decoded.opcode == Op::kRETURN; }) == 1);
+    }
+  }
+}
+
 void EmptyTryBoundaries() {
   const auto original = [&](abc::CodeOffset begin) {
     auto body = Body();
@@ -1093,6 +1143,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 int main() {
   YieldCatchAwaitCommits();
   ShortThrowCompletions();
+  LoopTailCompletions();
   EmptyTryBoundaries();
   ResolveSpillCopies();
   AwaitSpillCopies();
