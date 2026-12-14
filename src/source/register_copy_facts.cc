@@ -520,7 +520,27 @@ std::optional<AsyncStateCopies> StateCopyFacts(const abc::MethodBody& body,
   if (pivot == candidates.end() || !qualified(*pivot))
     pivot = std::ranges::find_if(candidates, qualified);
   if (pivot == candidates.end()) return {};
-  result.state = pivot->first;
+  const auto reachable_pivot = pivot->first;
+  // The SSA excludes unreachable code, but the layout checker still sees
+  // any retained register operands there. Prefer a pivot that also clears
+  // those operands. Unreachable scalar copies touching it are removed below.
+  for (std::size_t i = 0; i < size; ++i) {
+    if (!unreachable(i) || RegisterCopy(body.instructions[i], frame.registers)) continue;
+    const auto accesses = abc::GetRegisterAccesses(body.instructions[i].decoded, frame.registers);
+    const auto* known = std::get_if<abc::RegisterAccesses>(&accesses);
+    if (!known) continue;
+    for (std::size_t k = 0; k < known->count; ++k) {
+      const auto& window = known->windows[k];
+      auto at = candidates.lower_bound(window.first);
+      while (at != candidates.end() && at->first.value - window.first.value < window.count)
+        at = candidates.erase(at);
+    }
+  }
+  pivot = candidates.find(reachable_pivot);
+  if (pivot == candidates.end()) pivot = std::ranges::find_if(candidates, qualified);
+  // A caller can prove that the unreachable region itself is removable.
+  // Keep its original pivot and let the independent layout check decide.
+  result.state = pivot != candidates.end() ? pivot->first : reachable_pivot;
   // SSA has no definitions or reads for an unreachable handler or block.
   // Its pure copies that touch the reserved state still have to disappear
   // before the layout checker can reserve that register for the protocol.

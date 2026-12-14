@@ -95,7 +95,7 @@ CASES = {
     'thrown': ('export async function f(a) {\n  if (a === undefined) return 1;\n  throw a;\n}\n', 3, 1, thrown),
 }
 
-def module(name, profile, aliases=0):
+def module(name, profile, aliases=0, dead_reads=0):
     c = catalog(); _, registers, arity, body = CASES[name]
     code = body(c)
     if aliases:
@@ -112,6 +112,15 @@ def module(name, profile, aliases=0):
                           for n in range(arity))
         entry = code.index(T) + 1
         code = code[:entry] + copies + (move(1, registers - 1), move(0, 1)) + arguments + code[entry:]
+    if dead_reads:
+        after = Label(5)
+        entry = code.index(T) + 1
+        # No normal, exception or resume path enters these computations.
+        # They still have ordinary operands in the promise's original slot.
+        ordinary = (op(c, 'LDUNDEFINED'), op(c, 'STA_V8', 0), op(c, 'LDUNDEFINED'),
+                    op(c, 'STRICTEQ_IMM8_V8', 0, 0))
+        code = (code[:entry] + (op(c, 'MOV_V4_V4', 1, 0), op(c, 'JMP_IMM16', target=after))
+                + ordinary * dead_reads + (after,) + code[entry:])
     child = FunctionCode('f', code, kind=FunctionKind.ASYNC, registers=registers, arguments=3 + arity,
                          catches=(Catch(T, END, END, HEND),))
     return Module((op(c, 'DEFINEFUNC_IMM8_ID16_IMM8', 0, 1, arity), op(c, 'STMODULEVAR_IMM8', 0),
@@ -129,6 +138,25 @@ def generate():
     (FIX/'manifest.json').write_text(json.dumps({'fixtures': entries}, indent=1) + '\n')
 
 class AsyncPromiseCopies(unittest.TestCase):
+    def test_original_slot_read_in_dead_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for profile in (Profile.DYNAMIC1206, Profile.DYNAMIC2400):
+                for dead_reads in (1, 200, 201, 400):
+                    label = f'dead-reads-{profile.name}-{dead_reads}'
+                    with self.subTest(label=label):
+                        abc = directory/f'{label}.abc'
+                        abc.write_bytes(build(module('awaited', profile, dead_reads=dead_reads))[0])
+                        out = directory/label
+                        subprocess.run([tool(BUILD, 'abcd'), 'd', abc, '-o', out, '--workers', '8'],
+                                       check=True, capture_output=True)
+                        rows = json.loads((out/'manifest.json').read_text())['records']
+                        row = next(r for r in rows if r['source_status'] != 2)
+                        self.assertTrue(row['source_complete'], row.get('source_failure'))
+                        observed = json.loads(subprocess.check_output(
+                            ['node', HARNESS, 'awaited', FIX/'awaited.js', out/row['source']], text=True, timeout=60))
+                        self.assertGreater(observed['cases'], 0)
+
     def test_wide_copy_chains(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

@@ -552,6 +552,31 @@ void AsyncCopyPaths(AsyncCopyPath path) {
   }
 }
 
+void AsyncDeadRangePivot(bool readsAlias) {
+  using Op = abc::Opcode;
+  const auto op = [](Op code) { return static_cast<std::uint8_t>(code); };
+  constexpr std::uint8_t kOriginal = 0, kAlias = 1, kOtherAlias = 2, kCaught = 3;
+  const std::uint8_t window = readsAlias ? 2 : 1;
+  const std::vector<std::uint8_t> code{
+      op(Op::kASYNCFUNCTIONENTER), op(Op::kSTA_V8), kOriginal,
+      op(Op::kMOV_V8_V8), kAlias, kOriginal, op(Op::kMOV_V8_V8), kOtherAlias, kOriginal,
+      op(Op::kJMP_IMM8), 7,
+      op(Op::kLDUNDEFINED), op(Op::kCALLRANGE_IMM8_IMM8_V8), 0, window, kOriginal,
+      op(Op::kLDUNDEFINED), op(Op::kASYNCFUNCTIONRESOLVE_V8), kOriginal, op(Op::kRETURN),
+      op(Op::kSTA_V8), kCaught, op(Op::kLDA_V8), kCaught,
+      op(Op::kASYNCFUNCTIONREJECT_V8), kOriginal, op(Op::kRETURN)};
+  auto body = test::Body(code);
+  const auto begin = body.instructions[2].offset;
+  const auto handler = body.instructions[10].offset;
+  body.tries.emplace_back(abc::TryRegion{begin, handler.value - begin.value, 0, 1});
+  body.handlers.emplace_back(abc::CatchHandler{{}, handler,
+      static_cast<std::uint32_t>(code.size()) - handler.value});
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 0, {}));
+  const auto proof = ProveAsyncStateCopies(body, abc::ProfileId::kDynamic1206, frame, 0, {kOriginal});
+  test::Check(proof && proof->state == abc::RegisterId{readsAlias ? kOtherAlias : kAlias});
+  test::Check(proof->unreachable[6] && !proof->removed[6]);
+}
+
 enum class PendingCopy { kRegister, kAccumulator, kOtherOnException };
 void PendingValueTransport(PendingCopy variant, unsigned count) {
   using Op = abc::Opcode;
@@ -1182,6 +1207,8 @@ int main() {
   for (const auto path : {AsyncCopyPath::kJoin, AsyncCopyPath::kLoop, AsyncCopyPath::kMixedValue,
                          AsyncCopyPath::kThrowBeforeCopy})
     AsyncCopyPaths(path);
+  AsyncDeadRangePivot(false);
+  AsyncDeadRangePivot(true);
   PendingValueTransport(PendingCopy::kRegister, 1);
   PendingValueTransport(PendingCopy::kOtherOnException, 1);
   PendingValueAtConditionalEntry();
