@@ -922,13 +922,13 @@ class Initializers {
     RequireTree(cells_.captures.size()<=std::numeric_limits<std::size_t>::max()-tree_.expressions.size(),TreeStructureError::kResourceLimit);
     return tree_.expressions.size()+cells_.captures.size();
   }
-  struct FieldOperandMove {
+  struct SnapshotOperandMove {
     SnapshotMove move;
     FlowSnapshotOperand operand;
-    StmtId source_owner, field;
+    StmtId source_owner, destination;
   };
-  std::size_t CollectFieldOperandMoves(const RecoveryFlow& flow,
-      std::vector<FieldOperandMove>& candidates, std::span<SnapshotMove> moves,
+  std::size_t CollectSnapshotOperandMoves(const RecoveryFlow& flow,
+      std::vector<SnapshotOperandMove>& candidates, std::span<SnapshotMove> moves,
       std::span<StmtId> source_owners, std::vector<SourceRetentionDemand>& dependencies) {
     if (candidates.empty()) return 0;
     std::vector<std::size_t> order;
@@ -937,13 +937,14 @@ class Initializers {
       order[flow.statement_order[i].value] = i;
     }
     std::ranges::sort(candidates, [&](const auto& a, const auto& b) {
-      return std::pair{a.field, order[a.operand.initializer.value]} <
-          std::pair{b.field, order[b.operand.initializer.value]};
+      return std::pair{a.destination, order[a.operand.initializer.value]} <
+          std::pair{b.destination, order[b.operand.initializer.value]};
     });
     std::vector<FlowSnapshotOperand> sequence;
     std::vector<std::uint8_t> visits;
     sequence.resize(candidates.size());
     visits.resize(flow.events.size());
+    std::vector<std::optional<FlowPoint>> writes(flow.bindings.size());
     RequireTree(candidates.size() <= std::numeric_limits<std::size_t>::max() / 2,
                 TreeStructureError::kResourceLimit);
     dependencies.resize(candidates.size() * 2);
@@ -953,8 +954,8 @@ class Initializers {
       do {
         sequence[end - begin] = candidates[end].operand;
         ++end;
-      } while (end < candidates.size() && candidates[end].field == candidates[begin].field);
-      if (ProveSnapshotOperandOrder(flow, std::span(sequence).first(end - begin), visits)) {
+      } while (end < candidates.size() && candidates[end].destination == candidates[begin].destination);
+      if (ProveSnapshotOperandOrder(flow, std::span(sequence).first(end - begin), visits, writes)) {
         for (auto i = begin; i < end; ++i) {
           const auto& candidate = candidates[i];
           if (i != begin) {
@@ -1025,8 +1026,8 @@ class Initializers {
       return *motion;
     };
     std::vector<SnapshotMove> proposed;
-    std::vector<FieldOperandMove> field_operands;
-    std::size_t field_count = 0;
+    std::vector<SnapshotOperandMove> operands;
+    std::size_t operand_count = 0;
     std::vector<StmtId> source_owners;source_owners.resize(uses_.size());
     proposed.resize(uses_.size());std::size_t count=0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
@@ -1076,27 +1077,26 @@ class Initializers {
       const auto& paired=pairing();
       if(paired.next[stores[i]->point.value]!=reads[i]->point ||
           paired.previous[reads[i]->point.value]!=stores[i]->point) {
-        const auto field_owner = reads[i]->owner;
-        const auto* field = field_owner ?
-            std::get_if<ExpressionStmt>(&tree_.statements[field_owner->value].statement) : nullptr;
+        const auto destination = reads[i]->owner;
+        if (!destination) continue;
+        const auto* field = std::get_if<ExpressionStmt>(&tree_.statements[destination->value].statement);
         const auto* receiver = std::get_if<ThisExpr>(&tree_.expressions[definition.value->value].expression);
-        // A native field has no storage in the surrounding initializer
-        // block. Its fixed method receiver may be read at the field even
-        // when its private copy was interleaved with another operand's save.
-        if (!field || !std::holds_alternative<FieldDefinitionExpr>(tree_.expressions[field->expression.value].expression))
-          continue;
-        if (!receiver || receiver->owner != tree_.owner || tree_.callable != CallableKind::kMethod ||
-            AnalyzeExpressions().evaluations[definition.value->value] != ExpressionEvaluation::kInert) {
-          // Native fields cannot see the locals of a preceding static block.
-          // A sequence of private initializers can instead supply the field
-          // operands together if their entire evaluation order is conserved.
+        // Retain the separately proven fixed receiver of a native field.
+        const bool fixed_receiver = receiver && receiver->owner == tree_.owner &&
+            tree_.callable == CallableKind::kMethod && field &&
+            std::holds_alternative<FieldDefinitionExpr>(tree_.expressions[field->expression.value].expression) &&
+            AnalyzeExpressions().evaluations[definition.value->value] == ExpressionEvaluation::kInert;
+        if (!fixed_receiver) {
+          // A private initializer may supply an operand together with its
+          // siblings. The common flow proof must preserve the entire sequence,
+          // including exceptional exits and actual destination read order.
           if (count == 0 && definition.kind == FlowDefinitionKind::kInitializer &&
               definition.declaration == owner && definition.effect == FlowWriteEffect::kInert &&
-              !uses_[i].named_creation && statement != *field_owner) {
-            if (field_operands.empty()) field_operands.resize(uses_.size());
-            field_operands[field_count++] = {move,
+              !uses_[i].named_creation && statement != *destination) {
+            if (operands.empty()) operands.resize(uses_.size());
+            operands[operand_count++] = {move,
                 {statement, *definition.value, definition.point, reads[i]->point, *stores[i]->exceptions},
-                *old_owner, *field_owner};
+                *old_owner, *destination};
           }
           continue;
         }
@@ -1104,10 +1104,10 @@ class Initializers {
       source_owners[count]=*old_owner;
       proposed[count++]=move;
     }
-    std::vector<SourceRetentionDemand> field_dependencies;
-    if (count == 0 && field_count) {
-      field_operands.resize(field_count);
-      count = CollectFieldOperandMoves(flow, field_operands, proposed, source_owners, field_dependencies);
+    std::vector<SourceRetentionDemand> operand_dependencies;
+    if (count == 0 && operand_count) {
+      operands.resize(operand_count);
+      count = CollectSnapshotOperandMoves(flow, operands, proposed, source_owners, operand_dependencies);
     }
     if(!count)return;
     // Environment signatures are consumed only by actual motion proposals.
@@ -1165,12 +1165,12 @@ class Initializers {
     };
     const auto select = [&](const RecoveryProjection& trial) {
       const auto& projected=trial.flow;
-      RequireTree(count <= std::numeric_limits<std::size_t>::max() - field_dependencies.size(),
+      RequireTree(count <= std::numeric_limits<std::size_t>::max() - operand_dependencies.size(),
                   TreeStructureError::kResourceLimit);
       std::vector<SourceRetentionDemand> demands;
-      demands.resize(count + field_dependencies.size());
-      std::copy(field_dependencies.begin(), field_dependencies.end(), demands.begin());
-      std::size_t demand_count = field_dependencies.size();
+      demands.resize(count + operand_dependencies.size());
+      std::copy(operand_dependencies.begin(), operand_dependencies.end(), demands.begin());
+      std::size_t demand_count = operand_dependencies.size();
       const auto retain=[&](SymbolId binding){demands[demand_count++]={binding,{}};};
       for(std::size_t i=0;i<count;++i) {
         const auto& action=proposed[i];const auto root=projected.expression_transports[action.value.value];
@@ -2311,7 +2311,11 @@ class Initializers {
         using Writes = BindingScopeUse::Writes;
         use.writes = use.writes == Writes::kNone ? Writes::kOne : Writes::kMultiple;
       }
+      const auto prior = use.first;
       observe(use, reference.owner);
+      if (prior != use.first) use.read_at_first = false;
+      if (reference.owner == use.first && reference.kind == FlowReferenceKind::kRead)
+        use.read_at_first = true;
     }
     plan_.capture_uses_complete = cells_.captures_complete;
     plan_.rest_capture_uses_complete = !rest_record_reads_.empty() && plan_.capture_uses_complete;

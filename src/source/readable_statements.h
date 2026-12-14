@@ -11,7 +11,15 @@ enum class ReadableGuard : std::uint8_t {
   kNone, kNoCertificate, kBinding, kRhsEffect, kProjection, kRemove
 };
 enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert };
+struct ReceiverInitializer {
+  StmtId statement;
+  ExprId assignment;
+  SymbolId binding;
+  bool operator==(const ReceiverInitializer&) const = default;
+};
 struct ReadableStatements {
+  std::vector<ReceiverInitializer> receivers;
+  std::vector<StmtId> receiver_declarations;
   std::vector<ReadableGuard> guards;
   std::vector<ReadableBranch> branches;
   std::vector<std::uint8_t> plain_breaks, omit_labels, omit_snapshots;

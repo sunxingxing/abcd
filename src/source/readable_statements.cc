@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "readable_statements.h"
+#include <algorithm>
 #include "discarded_read.h"
 #include "original_flow.h"
 #include "statement_children.h"
@@ -11,12 +12,74 @@
 
 namespace abcd::source {
 namespace {
-bool Projected(StmtId id, const BindingInitializers& b, const NullishSyntax& n,
+bool ReplacedStatement(StmtId id, const BindingInitializers& b, const NullishSyntax& n,
                const LoopSyntax& loops) {
-  return b.omitted[id.value] || b.statements[id.value] || b.statement_values[id.value] ||
+  return b.omitted[id.value] || b.statement_values[id.value] ||
       b.declaration_values[id.value] || b.declaration_completions[id.value] ||
       loops.initializer_owners[id.value] || loops.tail_starts[id.value] ||
       (!n.statement_projections.empty() && n.statement_projections[id.value]) || n.Omission(id).has_value();
+}
+bool Projected(StmtId id, const BindingInitializers& b, const NullishSyntax& n,
+               const LoopSyntax& loops) {
+  return b.statements[id.value] || ReplacedStatement(id, b, n, loops);
+}
+// The base is evaluated before any key or stored value. Follow
+// only eager base edges, never a conditional arm or a deferred body.
+std::optional<ExprId> ReceiverAssignment(const FunctionTree& tree,
+    const BindingInitializers& bindings, StmtId id) {
+  const auto& statement = tree.statements[id.value].statement;
+  std::optional<ExprId> root;
+  if (const auto& init = bindings.statements[id.value])
+    root = std::get<AssignmentExpr>(tree.expressions[init->assignment.value].expression).value;
+  else if (const auto* declaration = std::get_if<DeclarationStmt>(&statement))
+    root = declaration->initializer;
+  else if (const auto* effect = std::get_if<ExpressionStmt>(&statement))
+    root = effect->expression;
+  if (!root) return {};
+  auto at = *root;
+  while (!bindings.replacements[at.value]) {
+    const auto& expression = tree.expressions[at.value].expression;
+    if (const auto* member = std::get_if<MemberExpr>(&expression)) {
+      if (member->lookup != analysis::PropertyLookup::kObject) return {};
+      at = member->base;
+    } else if (const auto* store = std::get_if<AssignmentExpr>(&expression)) {
+      if (const auto* target = std::get_if<MemberTarget>(&store->target)) {
+        if (store->lookup != analysis::PropertyLookup::kObject) return {};
+        at = target->base;
+      } else {
+        if (at != *root && bindings.normal_stores[at.value]) return at;
+        return {};
+      }
+    } else return {};
+  }
+  return {};
+}
+
+void CollectReceiverInitializers(const FunctionTree& tree, const BindingInitializers& bindings,
+    const NullishSyntax& nullish, const LoopSyntax& loops, ReadableStatements& out) {
+  // Keep the original lexical activation. Nested statements with an outer
+  // declaration need a separate lifetime proof before narrowing their scope.
+  const auto* body = std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
+  if (!body || bindings.scope_uses.empty() || !bindings.derived_super_prefixes.empty() ||
+      tree.generator_invocation_end || tree.script_scope) return;
+  for (const auto id : std::span(tree.children).subspan(body->first_child, body->child_count)) {
+    if (ReplacedStatement(id, bindings, nullish, loops) || out.omit_snapshots[id.value]) continue;
+    const auto assignment = ReceiverAssignment(tree, bindings, id);
+    if (!assignment) continue;
+    const auto& store = std::get<AssignmentExpr>(tree.expressions[assignment->value].expression);
+    const auto binding = std::get<SymbolTarget>(store.target).symbol;
+    const auto& use = bindings.scope_uses[binding.value];
+    if (!use.private_temporary || !use.declaration || use.unlocated || use.retired ||
+        use.capture_at_or_before_first_use || use.first != id || use.read_at_first ||
+        use.writes != BindingScopeUse::Writes::kOne || bindings.Storage(binding) != binding ||
+        tree.symbols[binding.value].scope != body->scope ||
+        Projected(*use.declaration, bindings, nullish, loops) ||
+        bindings.undefined_stores[use.declaration->value]) continue;
+    out.receivers.push_back({id, *assignment, binding});
+    out.receiver_declarations.push_back(*use.declaration);
+  }
+  std::ranges::sort(out.receivers, {}, &ReceiverInitializer::statement);
+  std::ranges::sort(out.receiver_declarations);
 }
 }
 ReadableStatements BuildReadableStatements(const FunctionTree& tree,
@@ -279,6 +342,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     if(const auto* b=std::get_if<BreakStmt>(&tree.statements[i].statement);b&&b->label&&out.plain_breaks[i])
       out.plain_breaks[i]=label_uses[b->label->value]==removed_uses[b->label->value];
   }
+  CollectReceiverInitializers(tree, bindings, nullish, loops, out);
   return out;
 }
 bool VerifyReadableStatements(const FunctionTree& t,const BindingInitializers& b,

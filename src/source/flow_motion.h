@@ -43,8 +43,9 @@ struct FlowSnapshotOperand {
 // An ordered group of private initializer RHSs may replace its corresponding
 // reads when the executable flow between them preserves every observation.
 // The caller proves the private definitions, read coverage, and lexical names.
-// Visits is shared across disjoint group checks so total work is linear.
+// Visit flags and write stamps are shared across disjoint group checks so total work is linear.
 [[nodiscard]] bool ProveSnapshotOperandOrder(const RecoveryFlow&,
-    std::span<const FlowSnapshotOperand>, std::span<std::uint8_t> visits);
+    std::span<const FlowSnapshotOperand>, std::span<std::uint8_t> visits,
+    std::span<std::optional<FlowPoint>> writes);
 }
 #endif
