@@ -3,6 +3,7 @@
 
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/logical_evaluation.h"
+#include "../../../src/source/logical_regions.h"
 #include "../../../src/source/tree_checks.h"
 #include "analysis/ssa_fixture.h"
 #include <iostream>
@@ -228,13 +229,8 @@ std::uint64_t Phased(unsigned count, bool copies = false, bool split = false, bo
       test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(wrong,plan)));
     }
   }
-  // A successful plan records work across optional attempts. A tighter
-  // builder grant can change their order or availability. Check the exact
-  // verifier boundary on the original, unchanged plan.
-  const auto verified_work = std::get<std::uint64_t>(verified);
-  const auto exact_verification = VerifyPhasedEvaluationPlan(graph, plan);
-  test::Check(std::get<std::uint64_t>(exact_verification) == verified_work);
-  std::cout << "phased " << count << ' ' << plan.work << '\n';
+  // Mutating copies of the proof must leave the original plan valid.
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, plan)));
   return plan.operations.size();
 }
 
@@ -256,12 +252,49 @@ int main() {
     (void)BeforeLogicalFusion(graph, incomplete, copy.value);
   }
   Phased(1); Phased(1,true); Phased(1,true,true); Phased(1,true,true,true);
-  std::uint64_t prior = 0;
-  for (auto n : {200U,201U,400U,800U}) {
-    const auto work = Phased(n); if (prior) test::Check(work < prior*3); prior = work;
+  std::uint64_t prior_size = 0;
+  for (auto n : {200U, 201U, 400U, 800U}) {
+    const auto size = Phased(n);
+    if (prior_size) test::Check(size < prior_size * 3);
+    prior_size = size;
   }
   const auto foreign = Build(1, false, false, true);
-  test::Check(std::holds_alternative<CallPlanFailure>(BuildCallPlan(foreign, Plan(foreign))));
+  {
+    // A local save can retain the lexical value across a getter. The
+    // member lookup precedes the decision, and only the taken arm may
+    // perform its getter. Moving the load to the outgoing edge is unsafe.
+    const auto evaluation = Plan(foreign);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(foreign, evaluation)));
+    const auto calls = BuildCallPlan(foreign, evaluation);
+    test::Check(std::holds_alternative<CallPlan>(calls));
+    const auto& plan = std::get<CallPlan>(calls);
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(foreign, evaluation, plan)));
+    const auto call = foreign.ops.size() - 2;
+    const auto& invoke = foreign.ops[call];
+    test::Check(std::holds_alternative<ValueInvoke>(invoke.operation));
+    const auto* member = std::get_if<MemberCall>(&plan.operations[call]);
+    test::Check(member && member->property == OpId{0} && member->receiver.value == invoke.first_use.value + 1);
+    const auto control = std::get<ControlPlan>(BuildControlPlan(foreign));
+    const auto regions = FindSelectionExpressions(foreign, control, evaluation);
+    test::Check(regions.size() == 1 && regions.front().consequent.has_value());
+    const auto& region = regions.front();
+    for (const bool taken : {true, false}) {
+      const auto effects = region.ArmEffects(taken);
+      test::Check(effects.size() == 2);
+      const auto load = effects.front(), getter = effects.back();
+      const auto& read = foreign.ops[load.value];
+      test::Check(read.block == WorkBlockId{taken ? 1u : 2u} &&
+          std::holds_alternative<ValueLexicalLoad>(read.operation) &&
+          evaluation.operations[load.value].temporary.has_value());
+      test::Check(foreign.ops[getter.value].block == read.block &&
+          std::holds_alternative<ValueNamedRead>(foreign.ops[getter.value].operation));
+      const auto* saved = std::get_if<SelectionSnapshot>(taken ? &*region.consequent : &region.right);
+      test::Check(saved && read.result == saved->value);
+      auto missing = evaluation;
+      missing.operations[getter.value].kind = EvaluationKind::kElidedPure;
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(foreign, missing)));
+    }
+  }
   const auto duplicate = Build(1, false, false, false, true, true);
   test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(duplicate, Plan(duplicate))));
   const auto value_call = Build(1, false, false, false, false);

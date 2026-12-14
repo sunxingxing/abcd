@@ -123,7 +123,12 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     if(!IsSourceContract(contract)||kSourceResourceFailures!=ResourceFailureScope::kExcluded)return ArrayMotionError::kInput;
     if(!g.phases.empty()||g.guarded_catches||g.environment_renewal)return result;
     bool needed=false;
-    for(const auto& op:g.ops){needed|=op.life==ValueLife::kLive&&std::holds_alternative<ValueArraySpread>(op.operation);}
+    for (const auto& op : g.ops) {
+      if (op.life == ValueLife::kLive && std::holds_alternative<ValueArraySpread>(op.operation)) {
+        needed = true;
+        break;
+      }
+    }
     if(!needed){return result;}
     auto checked=VerifyValueFlow(g);
     if(const auto* error=std::get_if<ValueAvailabilityError>(&checked))return *error==ValueAvailabilityError::kResourceLimit?ArrayMotionError::kResourceLimit:*error==ValueAvailabilityError::kWorkLimit?ArrayMotionError::kWorkLimit:ArrayMotionError::kInput;
@@ -132,8 +137,7 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
     if(const auto* error=std::get_if<ValueSimplifyError>(&identities))return *error==ValueSimplifyError::kResourceLimit?ArrayMotionError::kResourceLimit:*error==ValueSimplifyError::kWorkLimit?ArrayMotionError::kWorkLimit:ArrayMotionError::kInput;
     const auto& identity=std::get<ValueIdentities>(identities);
     const auto regions = MotionBlocks(g);
-    Ancestors ancestors(flow.dominators, regions);
-    std::vector<std::optional<WorkBlockId>> targets;targets.resize(g.ops.size());
+    bool any_candidate = false;
     std::vector<std::uint8_t> candidate;candidate.resize(g.ops.size());
     for(std::size_t i=0;i<g.ops.size();++i){const auto& op=g.ops[i];
       const auto* array = std::get_if<ValueArrayAllocation>(&op.operation);
@@ -144,31 +148,41 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
           BufferedArrayAllocationOnly(op);
       candidate[i] = op.life == ValueLife::kLive && array && op.result && op.use_count == 0 &&
           resources_only && !regions[op.block.value].cyclic;
+      any_candidate |= candidate[i] != 0;
     }
-    std::vector<std::uint8_t> observations(g.values.size());
-    for (const auto& use : g.uses) {
-      const auto* value = std::get_if<ValueId>(&use.operand);
-      if (!value || use.life != ValueLife::kLive) continue;
-      const auto canonical = identity.canonical[value->value];
-      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
-        const auto& op = g.ops[owner->value];
-        if (op.life != ValueLife::kLive || (op.result && CanErasePureOp(op) &&
-            std::holds_alternative<ValueCopy>(op.operation) &&
-            identity.canonical[op.result->value] == canonical)) continue;
-      } else if (identity.canonical[std::get<ValueId>(use.owner).value] == canonical) {
-        continue;
+    if (!any_candidate) return result;
+    // One canonical census, only if a late input or dependency actually
+    // needs to distinguish a shared pure result from a private one.
+    std::vector<std::uint8_t> observations;
+    const auto index_observations = [&] {
+      observations.resize(g.values.size());
+      for (const auto& use : g.uses) {
+        const auto* value = std::get_if<ValueId>(&use.operand);
+        if (!value || use.life != ValueLife::kLive) continue;
+        const auto canonical = identity.canonical[value->value];
+        if (const auto* owner = std::get_if<OpId>(&use.owner)) {
+          const auto& op = g.ops[owner->value];
+          if (op.life != ValueLife::kLive || (op.result && CanErasePureOp(op) &&
+              std::holds_alternative<ValueCopy>(op.operation) &&
+              identity.canonical[op.result->value] == canonical)) continue;
+        } else if (identity.canonical[std::get<ValueId>(use.owner).value] == canonical) {
+          continue;
+        }
+        auto& count = observations[canonical.value];
+        if (count < 2) ++count;
       }
-      auto& count = observations[canonical.value];
-      if (count < 2) ++count;
-    }
+    };
     const auto shared_pure = [&](ValueId value) {
       const auto* origin = std::get_if<OpResult>(&g.values[value.value].origin);
-      return observations[value.value] > 1 && origin && CanErasePureOp(g.ops[origin->op.value]);
+      if (!origin || !CanErasePureOp(g.ops[origin->op.value])) return false;
+      if (observations.empty()) index_observations();
+      return observations[value.value] > 1;
     };
     // An unavailable spread source may need a new allocation position. A late
     // shared pure result also needs a retained value outside the literal. Only
     // the allocation moves; the use and dependency bounds still govern it.
-    std::vector<std::uint8_t> late_inputs; late_inputs.resize(g.ops.size());
+    constexpr std::uint8_t kLate = 2;
+    bool any_late = false;
     for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
       const auto& op = g.ops[i];
       if (op.life != ValueLife::kLive) continue;
@@ -181,15 +195,20 @@ std::variant<ArrayAllocationMotion,ArrayMotionError> SinkArrayAllocations(
       const auto* origin=std::get_if<OpResult>(&g.values[identity.canonical[destination->value].value].origin);
       if(!origin||!candidate[origin->op.value])continue;
       const auto value = identity.canonical[source->value];
+      if (candidate[origin->op.value] == kLate) continue;
+      const auto& allocation = g.ops[origin->op.value];
+      if (ValueAvailableAt(g, flow.dominators, value, allocation.block, allocation.order)) continue;
       if (!std::holds_alternative<ValueArraySpread>(op.operation) && !shared_pure(value)) continue;
-      const auto& allocation=g.ops[origin->op.value];
-      late_inputs[origin->op.value]|=!ValueAvailableAt(g,flow.dominators,value,allocation.block,allocation.order);
+      candidate[origin->op.value] = kLate;
+      any_late = true;
     }
-    for(std::size_t i=0;i<candidate.size();++i){candidate[i]&=late_inputs[i];}
+    if (!any_late) return result;
+    Ancestors ancestors(flow.dominators, regions);
+    std::vector<std::optional<WorkBlockId>> targets(g.ops.size());
     const auto allocation=[&](const OperandUse& use)->std::optional<OpId>{
       const auto* value=std::get_if<ValueId>(&use.operand);if(!value||use.life!=ValueLife::kLive)return {};
       const auto canonical=identity.canonical[value->value];const auto* origin=std::get_if<OpResult>(&g.values[canonical.value].origin);
-      if(!origin||!candidate[origin->op.value])return {};
+      if (!origin || candidate[origin->op.value] != kLate) return {};
       if(const auto* owner=std::get_if<OpId>(&use.owner)){
         const auto& op=g.ops[owner->value];if(op.life!=ValueLife::kLive)return {};
       }

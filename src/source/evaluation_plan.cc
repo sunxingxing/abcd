@@ -1420,6 +1420,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // selection before its ordered span can be replayed. The expanded
       // domain can prove additional effects inside the original arms.
       std::optional<EvaluationFailure> pending;
+      const bool check_bindings = plan.phis && plan.exceptions && !plan.exceptions->slots.empty();
       std::vector<std::uint8_t> pending_joins;
       std::vector<std::uint8_t> pending_arrays;
       const auto& arrays = *ArrayInitializations(plan);
@@ -1437,10 +1438,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             evidence.use = input;
             evidence.value = value;
             pending.emplace(Error::kOrder, evidence);
-            pending_joins.resize(graph.blocks.size());
-            pending_arrays.resize(graph.ops.size());
+            if (check_bindings) pending_joins.resize(graph.blocks.size());
+            if (check_bindings && !plan.exception_emission.groups.empty())
+              pending_arrays.resize(graph.ops.size());
           }
-          pending_arrays[array.allocation.value] = 1;
+          if (!check_bindings) continue;
+          if (!pending_arrays.empty()) pending_arrays[array.allocation.value] = 1;
           if (const auto* phi = std::get_if<analysis::PhiDefinition>(&graph.values[value->value].origin))
             pending_joins[phi->block.value] = 1;
         }
@@ -1449,10 +1452,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         // A normal edge copy can keep a selection as a statement. An
         // exceptional copy can require a separate save inside the literal.
         // Retry only if one of these joins can reuse a proved binding.
-        for (const auto& group : plan.exception_emission.groups) {
-          if (pending_arrays[group.root.value]) pending_joins[group.handler.value] = 1;
-        }
-        if (plan.phis && plan.exceptions && !plan.exceptions->slots.empty()) {
+        if (check_bindings) {
+          for (const auto& group : plan.exception_emission.groups) {
+            if (pending_arrays[group.root.value]) pending_joins[group.handler.value] = 1;
+          }
           if (const auto* order = analysis::PhasedAvailabilityScope::Dominators(graph)) {
             auto bindings = IndexCatchPhiBindings(graph, plan, *order, CatchPhiBindings::kReuse);
             if (const auto* error = std::get_if<EvaluationFailure>(&bindings)) return *error;
@@ -1908,12 +1911,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   // Spelling a repeated immediate or sharing a private phi snapshot changes
   // the visible-use census. Replay placement on the same ValueProgram with
   // the checked availability, cells and iteration proofs already in scope.
-  const auto retry_arguments = [&](std::variant<EvaluationPlan, EvaluationFailure> selected)
+  // A returned plan owns its search result. Reuse even a negative result
+  // on the unchanged fallback, but never carry it across a replacement.
+  const auto retry_arguments = [&](std::variant<EvaluationPlan, EvaluationFailure> selected,
+                                   std::optional<Reference>* pending = nullptr)
       -> std::variant<EvaluationPlan, EvaluationFailure> {
     auto* prior = std::get_if<EvaluationPlan>(&selected);
     if (!prior || receiver_uses != ReceiverUses::kMemberReference ||
         prior->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
     const auto missing = first_missing(*prior);
+    if (pending) *pending = missing;
     if (!missing) return selected;
     const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[missing->call.value].operation);
     if (!invoke || !invoke->arguments) return selected;
@@ -1940,7 +1947,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (!repeats.empty()) {
       auto replacement = build_selected(prior->exception_stage_domain, {}, nullptr,
           CatchPhiBindings::kPreserve, nullptr, repeats);
-      if (finish_argument(replacement)) {
+      if (auto* proved = finish_argument(replacement)) {
+        if (pending) *pending = first_missing(*proved);
         return replacement;
       }
     }
@@ -1952,7 +1960,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     auto replacement = build_selected(prior->exception_stage_domain, snapshots->values,
         nullptr, CatchPhiBindings::kPreserve, nullptr, repeats);
     if (auto* proved = finish_argument(replacement)) {
-      if (!first_missing(*proved)) return replacement;
+      if (!first_missing(*proved)) {
+        if (pending) pending->reset();
+        return replacement;
+      }
       return selected;
     }
     return selected;
@@ -2004,12 +2015,17 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (member_references_inline(*prior)) return expanded;
   if (!prior->exceptions || std::ranges::none_of(prior->exceptions->staging,
       [](const auto& slot) { return slot.has_value(); })) {
-    auto selected = retry_arguments(FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions));
+    std::optional<Reference> pending;
+    auto selected = retry_arguments(
+        FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions), &pending);
     const auto* current = std::get_if<EvaluationPlan>(&selected);
     if (!current || !current->phis || receiver_uses != ReceiverUses::kMemberReference ||
         current->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
-    const auto pending = first_missing(*current);
     if (!pending) return selected;
+    // Only PendingReferenceArgument consumes eager_reference. Without an
+    // argument edge this rebuild cannot change the ordinary placement.
+    const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[pending->call.value].operation);
+    if (!invoke || !invoke->arguments) return selected;
     // Preserve the ordinary composition and saved-operand routes when they
     // already place the Reference. This one trial changes the argument proof
     // of the unresolved invocation using the same immutable phased inputs.

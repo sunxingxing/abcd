@@ -771,6 +771,11 @@ void SharedOperandMotion(std::uint32_t count, bool split) {
   Check(std::holds_alternative<ArrayInitializationPlan>(checked));
   const auto& plan = std::get<ArrayInitializationPlan>(checked);
   Check(plan.arrays.size() == count);
+  // The same canonical producers are now available. A second pass must
+  // leave the existing plan valid, including across split blocks.
+  const auto settled = SinkArrayAllocations(graph, kSourceContract);
+  Check(std::holds_alternative<ArrayAllocationMotion>(settled));
+  Check(std::get<ArrayAllocationMotion>(settled).moved == 0);
   for (std::uint32_t i = 0; i < count; ++i) {
     const auto allocation = *graph.input.sites[allocations[i].value];
     const auto producer = *graph.input.sites[producers[i].value];
