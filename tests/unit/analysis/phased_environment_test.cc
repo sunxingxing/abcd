@@ -2378,6 +2378,51 @@ void CheckFrameArrivalsKeepOrdinaryJoins() {
               EnvironmentFrameError::kCorrespondence);
 }
 
+void CheckFrameArrivalsAtSharedContinuation(std::uint32_t calls, bool split) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr std::uint8_t kCallback = 1;
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
+  const auto position = [&] { return static_cast<std::uint32_t>(bytes.size()); };
+  const auto call = [&] {
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), kCallback});
+    const auto pc = position();
+    bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+    return pc;
+  };
+  const auto protected_start = position();
+  call();
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+  std::vector<std::uint32_t> nested_calls;
+  for (std::uint32_t i = 0; i < calls; ++i) {
+    if (split) bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), 2});
+    nested_calls.push_back(call());
+  }
+  const auto protected_end = position();
+  // Both ordinary exits into the shared continuation need the same height.
+  // The deeper throw must remain an alternate arrival at the handler.
+  bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), byte(Op::kJMP_IMM8), 4});
+  const auto handler = position();
+  bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), 2});
+  const auto read = position();
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  auto body = test::Body(bytes);
+  GuardTry(body, protected_start, protected_end, handler, read);
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto result = ProposeEnvironmentFrameArrivals(flow);
+  const auto& selected = std::get<RepresentativeFrameArrivals>(result).alternatives;
+  std::vector<EnvironmentFrameEdge> expected;
+  for (const auto pc : nested_calls) expected.push_back(GuardThrow(flow, pc));
+  test::Check(selected == expected);
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto view = ExceptionBindingView::Build(flow, frames, selected);
+  const auto& ordinary = std::get<ExceptionBindingView>(view);
+  const auto observe = GuardPhase(flow, read, ExceptionPhase::kBefore);
+  const auto routes = AnalyzeEnvironmentBindingTransitions(flow, ordinary, selected, std::span{&observe, 1});
+  const auto& site = std::get<EnvironmentBindingTransitions>(routes).sites.front();
+  test::Check(site.before && site.after && site.before != site.after);
+}
+
 enum class FrameBackedge { kRetain, kRenew };
 std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool split, FrameBackedge backedge_mode) {
   using Op = abc::Opcode;
@@ -2869,6 +2914,8 @@ int main() {
   CheckPairedCatchPayloads();
   CheckFrameArrivalsThroughTwoHandlers();
   CheckFrameArrivalsKeepOrdinaryJoins();
+  for (const auto calls : {1u, 200u, 201u, 400u})
+    for (const bool split : {false, true}) CheckFrameArrivalsAtSharedContinuation(calls, split);
   for (const auto mode : {FrameBackedge::kRetain, FrameBackedge::kRenew})
     for (const bool split : {false, true}) {
       const auto small = CheckFrameArrivalsOnExceptionalBackedges(200, split, mode);

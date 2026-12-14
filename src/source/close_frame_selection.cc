@@ -1351,9 +1351,9 @@ CloseFrameSelectionResult ProveCloseFrameSelection(const FilePhasedFunction& met
       case CloseFrameReadStatus::kUnobserved: return UnobservedCloseFrame{};
       case CloseFrameReadStatus::kSelection: break;
     }
-    if (selection.live) selection.ordinary_fallback = OrdinaryFrameApproximation(tree, entry_access);
-    else if (!ProveCreatorCells(creator, parent, reads, selection) || !IndexCloseFrameReads(selection)) return {};
+    if (!selection.live && (!ProveCreatorCells(creator, parent, reads, selection) || !IndexCloseFrameReads(selection))) return {};
   }
+  if (selection.live) selection.ordinary_fallback = OrdinaryFrameApproximation(tree, entry_access);
   auto proof = std::make_shared<CloseFrameSelection>(std::move(selection));
   return proof;
 }

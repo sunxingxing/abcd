@@ -5026,6 +5026,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       const auto& root = family.members[family.root.value].tree;
       if (!root.conditional_binding_join || !root.conditional_binding_join->frame_reads) return nullptr;
       if (globals && globals->close_frames && globals->close_frames->Find(root)) return nullptr;
+      if (root.close_frame_selection && root.close_frame_selection->ordinary_fallback) return nullptr;
       return root.conditional_binding_join.get();
     };
     bool member_gaps = !tree.omissions.empty();
