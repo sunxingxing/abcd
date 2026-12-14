@@ -118,4 +118,4 @@ grep -Eq "Machine:[[:space:]]+$ELF_MACHINE$" build/elf-header.txt
 python3.11 tools/verify_linux_release.py stage/bin/abcd
 stage/bin/abcd decompile tests/fixtures/isa/completion_ports/ports-O0.abc -o smoke-output -j 8 --debug-artifacts
 test -s smoke-output/manifest.json
-tar -czf "stage/$ARTIFACT.tar.gz" -C stage/bin abcd -C .. LICENSE NOTICE licenses
+tar -czf "stage/$ARTIFACT-$version.tar.gz" -C stage/bin abcd -C .. LICENSE NOTICE licenses

@@ -17,6 +17,9 @@ ASSETS = {
     ("Linux", "aarch64"): ("aarch64-unknown-linux-musl", "3665b29aa28a6bf40eb13cbc559a0597822d3cf6c868015de1dacd8372266918"),
     ("Windows", "amd64"): ("x86_64-pc-windows-msvc", "1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34"),
 }
+ASSETS[("Darwin", "arm64")] = (
+    "aarch64-apple-darwin", "308184519b646f5125289e8515b36f6ca65a13a041923994aebe702348674e8e"
+)
 
 
 def main():
