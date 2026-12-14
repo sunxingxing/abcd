@@ -40,6 +40,7 @@ enum class Variant {
   kSelectionEscape,  // The input is also observed outside the selection.
   kSelectionValue,  // Already complete value call; preserve its original snapshots.
   kLaterEager, kLaterEagerCopy, kLaterEagerSplit, kLaterEagerForeign,
+  kDirectEager, kDirectEagerCopy, kDirectEagerSplit, kDirectEagerForeign, kDirectEagerOutsideTry,
   kChain,     // A chain of Binaries over the selection, each split by a foreign getter.
   kPureChain  // A run of pure (non-event) typeof wrappers over the selection's Binary.
 };
@@ -118,6 +119,19 @@ void CatchAtNonthrowingAnchor() {
   plan.exceptions.emplace();
   plan.exceptions->placements.push_back(ThrowCopies{{}, producer, {}});
   test::Check(!permits(&layout));                    // The throw still needs a Before save.
+
+  const PhaseCorridors corridors(graph, plan);
+  ExceptionCopyEmission emission;
+  test::Check(corridors.KeepsOriginalSave(producer, emission));
+  test::Check(!corridors.KeepsOriginalSave(anchor, emission));
+  emission.bundles = {0};
+  emission.groups.push_back({producer, producer, {}, 0, 0, 1});
+  test::Check(corridors.KeepsOriginalSave(producer, emission));
+  emission.groups.front().entry = anchor;
+  test::Check(!corridors.KeepsOriginalSave(producer, emission));
+  emission.groups.front().entry = producer;
+  emission.groups.front().position = StagePosition::kAfterOperands;
+  test::Check(!corridors.KeepsOriginalSave(producer, emission));
 }
 void InlineRootWalkStorage() {
   for (const std::uint32_t depth : {1U, 200U, 201U, 400U, 800U}) {
@@ -768,6 +782,9 @@ void BoundaryCounts() {
 std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain = 0, bool early_pure = false) {
   const bool later_eager = variant == Variant::kLaterEager || variant == Variant::kLaterEagerCopy ||
       variant == Variant::kLaterEagerSplit || variant == Variant::kLaterEagerForeign;
+  const bool direct_eager = variant == Variant::kDirectEager || variant == Variant::kDirectEagerCopy ||
+      variant == Variant::kDirectEagerSplit || variant == Variant::kDirectEagerForeign ||
+      variant == Variant::kDirectEagerOutsideTry;
   const bool span = variant == Variant::kMixedSpan || variant == Variant::kMixedSpanCopies || variant == Variant::kMixedSpanSplit;
   const bool mixed = span || variant == Variant::kMixedCondition || variant == Variant::kMixedCopies ||
       variant == Variant::kMixedSplit || variant == Variant::kMixedForeign || variant == Variant::kMixedEscape;
@@ -902,10 +919,12 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       for (unsigned b = 0; b < sizeof(distance); ++b) bytes[branch + 1 + b] = static_cast<std::uint8_t>(distance >> (b * kByteBits));
     }
   } else {
-  bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), (selection_input || early_pure) ? kSnapshot : kCondition, static_cast<std::uint8_t>(kIsFalse),
-      static_cast<std::uint8_t>(kIsFalse >> kByteBits), 0, op(abc::Opcode::kJNEZ_IMM8), 6,
-      op(abc::Opcode::kLDA_V8), selection_input ? kSnapshot : kX, op(abc::Opcode::kJMP_IMM8), 4,
-      op(abc::Opcode::kLDA_V8), kY});
+    const auto branch = variant == Variant::kDirectEagerSplit ? std::uint8_t{8} : std::uint8_t{6};
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), (selection_input || early_pure) ? kSnapshot : kCondition,
+        static_cast<std::uint8_t>(kIsFalse), static_cast<std::uint8_t>(kIsFalse >> kByteBits), 0,
+        op(abc::Opcode::kJNEZ_IMM8), branch, op(abc::Opcode::kLDA_V8), selection_input ? kSnapshot : kX});
+    if (variant == Variant::kDirectEagerSplit) bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 2});
+    bytes.insert(bytes.end(), {op(abc::Opcode::kJMP_IMM8), 4, op(abc::Opcode::kLDA_V8), kY});
   }
   if (variant == Variant::kForeignAfterJoin) {
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument});
@@ -922,6 +941,9 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       variant == Variant::kSelectionValue)
     for (std::uint32_t i = 0; i < chain; ++i) bytes.insert(bytes.end(), {op(abc::Opcode::kTYPEOF_IMM8), 0});
   bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kArgument});
+  if (variant == Variant::kDirectEagerCopy)
+    bytes.insert(bytes.end(), {op(abc::Opcode::kLDA_V8), kArgument, op(abc::Opcode::kSTA_V8), kArgument});
+  if (variant == Variant::kDirectEagerForeign) foreign();
   if (later_eager) {
     foreign();
     bytes.insert(bytes.end(), {op(abc::Opcode::kSTA_V8), kSnapshot});
@@ -953,7 +975,8 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   bytes.push_back(op(abc::Opcode::kRETURN));
   auto body = test::Body(bytes);
   abc::TryRegion region; region.offset = {try_begin}; region.length = handler_pc - try_begin; region.handler_count = 1;
-  if (variant == Variant::kCallOutsideTry) region.length = before_call - try_begin;
+  if (variant == Variant::kCallOutsideTry || variant == Variant::kDirectEagerOutsideTry)
+    region.length = before_call - try_begin;
   abc::CatchHandler handler; handler.offset = {handler_pc};
   handler.length = (variant == Variant::kCatchCopies || variant == Variant::kUniformCopies) ? 3 : 1;
   body.tries.push_back(region); body.handlers.push_back(handler);
@@ -981,6 +1004,28 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     if (std::holds_alternative<ValueInvoke>(graph.ops[i].operation)) call = OpId{static_cast<std::uint32_t>(i)};
   }
   test::Check(callee && call);
+  if (direct_eager) {
+    // Isolate the initial selection pass. The ordinary composer can also
+    // recover the simplest graph, masking a missing direct argument owner
+    // here. Build the checked statement schedule before proposing inlining.
+    auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(graph, IncomingCells::kReject,
+        {}, {}, {}, {}, ClosureWrites::kUnknown, {}, {}, nullptr, nullptr, {}, {}, {}, {},
+        PhaseSelectionPlacement::kStatements));
+    test::Check(!MemberReferenceInline(graph, plan, *call, *callee));
+    plan.phase_selection_placement = PhaseSelectionPlacement::kExpression;
+    plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
+    plan.eager_reference = *call;
+    bool guarded = false;
+    test::Check(std::holds_alternative<InitialPhaseSelections>(BuildPhaseSelectionOperands(graph, plan, guarded)));
+    const bool placed = MemberReferenceInline(graph, plan, *call, *callee);
+    test::Check(placed == (variant != Variant::kDirectEagerForeign && variant != Variant::kDirectEagerOutsideTry));
+    const PhaseCallReference reference{*callee, *call};
+    test::Check(std::ranges::any_of(plan.phase_selections, [&](const auto& selected) {
+      return selected.execution == *call &&
+          std::ranges::find(selected.ancestors, reference) != selected.ancestors.end();
+    }) == placed);
+    return graph.ops.size() + graph.edges.size();
+  }
   auto built = BuildPhasedEvaluationPlan(graph, IncomingCells::kReject);
   test::Check(std::holds_alternative<EvaluationPlan>(built));
   const auto evaluation = std::get<EvaluationPlan>(std::move(built));
@@ -1134,6 +1179,21 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   }
   if (variant == Variant::kUniformCopies) callee = MemberProperty(graph, evaluation, *call);
   test::Check(callee.has_value());
+  if (variant == Variant::kForeignBefore || variant == Variant::kSelectionForeign) {
+    std::optional<OpId> comma;
+    for (auto i = callee->value + 1; i < call->value; ++i)
+      if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) comma = OpId{i};
+    test::Check(comma.has_value());
+    const PhaseCallReference reference{*callee, *call};
+    test::Check(evaluation.eager_reference == call && MemberReferenceInline(graph, evaluation, *call, *callee));
+    test::Check(std::ranges::any_of(evaluation.phase_selections, [&](const auto& selected) {
+      return std::ranges::find(selected.prefix, *comma) != selected.prefix.end() &&
+          std::ranges::find(selected.ancestors, reference) != selected.ancestors.end();
+    }));
+    test::Check(std::holds_alternative<CallPlan>(BuildPhasedCallPlan(graph, evaluation)));
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, evaluation)));
+    return graph.ops.size() + graph.edges.size();
+  }
   const bool composed = variant == Variant::kBase || variant == Variant::kPureChain ||
       variant == Variant::kSelectionInput || variant == Variant::kSelectionCopy || variant == Variant::kUniformCopies;
   const bool stable = variant == Variant::kSelectionValue;
@@ -1346,12 +1406,16 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--later-eager") {
     for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
       for (const auto variant : {Variant::kLaterEager, Variant::kLaterEagerCopy, Variant::kLaterEagerSplit,
-                                 Variant::kLaterEagerForeign})
+                                 Variant::kLaterEagerForeign, Variant::kDirectEager, Variant::kDirectEagerCopy,
+                                 Variant::kDirectEagerSplit, Variant::kDirectEagerForeign, Variant::kDirectEagerOutsideTry})
         Run(profile, variant);
     return 0;
   }
   test::Check(argc == 1);
   CatchAtNonthrowingAnchor();
+  for (const auto variant : {Variant::kDirectEager, Variant::kDirectEagerCopy, Variant::kDirectEagerSplit,
+                             Variant::kDirectEagerForeign, Variant::kDirectEagerOutsideTry})
+    Run(abc::ProfileId::kDynamic1206, variant);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
     Run(profile, Variant::kUniformCopies, 0, true);
   std::uint64_t early_work = 0;

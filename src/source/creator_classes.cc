@@ -87,7 +87,7 @@ std::variant<CreatorClasses, CreatorClassFailure> DiscoverCreatorClasses(
       auto proof = q.Take<ClassProjection>(ProjectClassMembers(
           creator.Graph(), creator.Initializers(),
           creator.Definitions(), creator.SelfOrder(), {}, creator.SendableEnvironments(),
-          ClassStorageSource::kExplicit, creator.InitializerFacts(), PrivateClassSites(input.private_installations)));
+          ClassStorageSource::kExplicit, creator.InitializerFacts(), PrivateClassSites(creator.PrivateInstallations())));
       result.initialization_projection.emplace(std::move(proof));
     }
     q.Reserve(result.tasks, creator.Classes().size());
@@ -145,7 +145,7 @@ std::variant<std::monostate, CreatorClassFailure> VerifyCreatorClasses(
       projection.emplace(q.Take<ClassProjection>(ProjectClassMembers(
           graph, input.creator.Initializers(),
           input.creator.Definitions(), input.creator.SelfOrder(), {}, input.creator.SendableEnvironments(),
-          ClassStorageSource::kExplicit, input.creator.InitializerFacts(), PrivateClassSites(input.private_installations))));
+          ClassStorageSource::kExplicit, input.creator.InitializerFacts(), PrivateClassSites(input.creator.PrivateInstallations()))));
     }
     q.Require(projection.has_value() == plan.initialization_projection.has_value(), Error::kCreation);
     if (projection) {
@@ -216,16 +216,6 @@ std::variant<std::monostate, CreatorClassFailure> VerifyCreatorClasses(
     return std::monostate{};
   });
 }
-static const ClassPrivateInstallation* PrivateClassAt(const ClassPrivateInstallations* installations,
-    analysis::OpId operation, CreatorChecks& quota) {
-  if (!installations) return nullptr;
-  const auto& sites = installations->sites;
-  const auto found = std::ranges::lower_bound(sites, operation, [&](auto a, auto b) {
-    return a < b;
-  }, &ClassPrivateInstallation::Creation);
-  return found != sites.end() && found->Creation() == operation ? &*found : nullptr;
-}
-
 static void BindClassSelfInitializer(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, ClassCreator creator,
     const CaptureStorage* storage, ClassSelfDeferred& self, CreatorChecks& q) {
@@ -252,7 +242,7 @@ std::variant<std::monostate, CreatorClassFailure> PrepareCreatorClasses(
     const CreatorClassInput& input, CreatorClasses& plan, const GlobalScope* globals,
     FunctionOwnerId first_owner, RecoveryMode recovery,
     ClassRootBinding root_binding, FamilyModuleInput modules, FamilyClassMode class_mode,
-    StaticFieldInput static_fields) {
+    ClassFieldInput field_input) {
   return Run([&](CreatorChecks& q) {
     std::uint64_t next=first_owner.value;
     for (auto& task:plan.tasks) {
@@ -262,7 +252,7 @@ std::variant<std::monostate, CreatorClassFailure> PrepareCreatorClasses(
           input.roles,input.functions,input.classes,input.creator,task.operation,input.identity,globals,
           task.initializer,task.definitions,{static_cast<std::uint32_t>(next)},recovery,input.storage,root_binding,
           plan.initialization_projection ? &*plan.initialization_projection : nullptr, modules, class_mode,
-          PrivateClassAt(input.private_installations, task.operation, q), static_fields));
+          input.creator.PrivateClassAt(task.operation), field_input));
       if (auto* shared = prepared.shared_members) {
         if (root_binding == ClassRootBinding::kBind)
           BindClassSelfInitializer(input.file, input.header, input.index, input.lookup,
@@ -396,6 +386,8 @@ std::variant<std::monostate, CreatorClassFailure> VerifyCreatorClassOwners(
       q.Require((prepared.initializer_owners != 0 || prepared.static_field_family) ==
           (task.initializer != nullptr), Error::kCreation);
       next += prepared.initializer_owners;
+      if (prepared.instance_body == ClassPreparation::InstanceBody::kDirect)
+        next += prepared.InstanceFieldOwners();
       q.Require(next==task.owners->end && next==prepared.next_owner,Error::kCreation);
     }
     return std::monostate{};
@@ -438,9 +430,11 @@ std::variant<std::monostate, CreatorClassFailure> VerifyFinishedClassOwners(
             for (const auto& member : members->members) add_tree(member.tree);
           else add_tree(tree.initializer->Tree());
         }
-        if (tree.instance_fields)
+        if (tree.instance_fields) {
           if (const auto* members = tree.instance_fields->Family())
             for (const auto& member : members->members) add_tree(member.tree);
+          else add_tree(tree.instance_fields->Tree());
+        }
       };
       add_class(*task.tree);
       while(!stack.empty()){
@@ -481,10 +475,15 @@ std::variant<std::monostate, CreatorClassFailure> FinishCreatorClasses(
         auto& retained = *self;
         q.Require(task.preparation->initializer_owners == retained.InitializerOwners() &&
                       task.preparation->initializer_owners > 0, Error::kCreation);
+        const auto trailing = preparation.InstanceFieldOwners();
+        const auto count = task.owners->end - next;
+        q.Require(trailing <= count && preparation.initializer_owners <= count - trailing,
+            Error::kCreation);
+        const auto initializer_start = task.owners->end - trailing - preparation.initializer_owners;
         auto diagnostic = BindDeferredClassSelf(
             input.file, input.header, input.index, input.lookup, input.roles,
             input.classes, input.creator, retained,
-            *task.tree, {static_cast<std::uint32_t>(task.owners->end - task.preparation->initializer_owners)},
+            *task.tree, {static_cast<std::uint32_t>(initializer_start)},
             *parent, input.storage,
             globals ? globals->module_enclosure : nullptr, globals,
             preparation.shared_members ? std::optional{FunctionOwnerId{static_cast<std::uint32_t>(next)}} : std::nullopt);
@@ -523,7 +522,7 @@ std::variant<std::monostate, CreatorClassFailure> FinishCreatorClasses(
               task.operation};
         }
       }
-      const auto* private_class = PrivateClassAt(input.private_installations, task.operation, q);
+      const auto* private_class = input.creator.PrivateClassAt(task.operation);
       auto completed = BuildClassTree(
           input.file, input.header, input.index, input.lookup, input.roles,
           input.functions, input.classes, input.creator, task.operation,
@@ -569,8 +568,7 @@ std::variant<std::monostate, CreatorClassFailure> FinishCreatorClasses(
       for(const auto& site:definition.definitions)for(const auto& gap:site.omissions)
         if(gap && gap->later_body)next+=gap->later_body->reserved_owners;
       if (definition.initializer) next += definition.initializer->OwnerCount();
-      if (definition.instance_fields && definition.instance_fields->Family())
-        next += definition.instance_fields->OwnerCount();
+      if (definition.instance_fields) next += definition.instance_fields->OwnerCount();
       q.Require(next==task.owners->end,Error::kCreation);
       *task.tree=std::move(definition);
       task.preparation.reset();

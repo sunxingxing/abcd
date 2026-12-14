@@ -473,13 +473,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (flow == EvaluationFlow::kNormal) mark_literal(object.allocation.value);
         else pinned[object.allocation.value] = 1;
       }
-      for (const auto id : plan.literals->definitions) {
-        if (IsStagedLiteral(&*plan.literals, id)) continue;
-        const auto rhs = ResolveEvaluationOperand(plan, graph.uses[graph.ops[id.value].first_use.value + 1].operand);
-        if (const auto* value = std::get_if<analysis::ValueId>(&rhs))
-          if (const auto* result = std::get_if<analysis::OpResult>(&graph.values[value->value].origin))
-            pinned[result->op.value] = 1;
-      }
+      PinLiteralFieldOperands(graph, plan, pinned);
     }
     {
       const auto expected = IndexLiteralArmInputs(graph, plan);
@@ -575,6 +569,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(plan.receiver_uses == ReceiverUses::kMemberReference &&
           argument_prefixes.operands.size() == graph.uses.size() &&
           argument_prefixes.owners.size() == graph.ops.size(), Error::kOwnership);
+      ReceiverArgumentUses receiver_uses(graph, plan);
       std::size_t count = 0;
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         const auto range = argument_prefixes.operands[i];
@@ -611,7 +606,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                  (flow == EvaluationFlow::kPhased && ArgumentAssignmentSave(graph, plan, argument) == prefix)))) &&
               ArgumentSnapshotReadsFollow(graph, plan, prefix, argument);
           Require(argument_prefixes.owners[prefix.value] == argument &&
-              (owned || saved_prefix || (!range.logical_reference && ReceiverArgumentPrefix(graph, plan, prefixes, position, argument))) &&
+              (owned || saved_prefix || (!range.logical_reference && receiver_uses.MatchesPrefix(prefixes, position, argument))) &&
               !LiteralFieldPrefix(plan, prefix) && (flow == EvaluationFlow::kPhased ||
                   range.logical_reference ||
                   (sequence.Before(*before, prefix) && sequence.Before(prefix, *owner))), Error::kOrder);

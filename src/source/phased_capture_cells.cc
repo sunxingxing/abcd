@@ -17,10 +17,14 @@ CaptureParent Parent(const PhasedBody& parent, const abc::MethodBody& body,
   const auto input = parent.TreeInput(body).input;
   const auto& graph = parent.Graph();
   const auto before = graph.phases[graph.ops[creation.operation.value].block.value].input;
+  const auto& facts = parent.Classes().initializers;
+  const auto instances = facts && facts->Matches(graph)
+      ? std::span<const ClassInstanceInitializer>{facts->instances}
+      : std::span<const ClassInstanceInitializer>{};
   return {parent.Identity(), parent.Target(), graph, parent.CellEnvironments(), cells ? cells : parent.Cells(),
       input.flow.instructions, locals.plan.allocations,
       ScopeFacts(ExceptionScopeFacts{input.flow, input.environments, locals, before,
-          true})};
+          true}), instances};
 }
 }  // namespace
 std::variant<CaptureCells, CaptureCellFailure> BindPhasedCaptureCells(

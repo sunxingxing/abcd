@@ -329,11 +329,29 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
   const auto dispatched = BuildExceptionDispatch(body, profile);
   const auto* dispatch = std::get_if<ExceptionDispatch>(&dispatched);
   if (!dispatch) return false;
-  const auto handler_block = [&](abc::CodeOffset pc) -> std::optional<std::uint32_t> {
+  const auto handler_block = [&](abc::CodeOffset pc) -> std::optional<BlockId> {
     const auto at = std::ranges::lower_bound(blocks, pc, {}, &FlowBlock::begin);
     if (at == blocks.end() || at->begin != pc) return std::nullopt;
-    return static_cast<std::uint32_t>(at - blocks.begin());
+    return BlockId{static_cast<std::uint32_t>(at - blocks.begin())};
   };
+  // Dispatch identifies a handler for a protected PC. Only the shared
+  // instruction effects can establish that the PC cannot reach that handler.
+  // Retain a possible edge for raw instructions without a semantic lift.
+  std::vector<std::optional<BlockId>> catch_targets;
+  if (!dispatch->spans.empty()) {
+    catch_targets.resize(body.instructions.size());
+    for (std::size_t i = 0; i < body.instructions.size(); ++i) {
+      const auto& site = body.instructions[i];
+      const auto target = dispatch->Find(site.offset);
+      if (!target) continue;
+      const auto lifted = LiftSemanticInstruction(site, profile, frame_size);
+      if (const auto* semantic = std::get_if<SemanticInstruction>(&lifted);
+          semantic && semantic->effects.exceptional == ExceptionalCompletion::kImpossible)
+        continue;
+      catch_targets[i] = handler_block(target->handler_pc);
+      if (!catch_targets[i]) return false;
+    }
+  }
   while (!work.empty()) {
     const auto b = work.back();
     work.pop_back();
@@ -341,17 +359,12 @@ bool ProveThrowModeRegisters(const abc::MethodBody& body, abc::ProfileId profile
     auto state = entry[b];
     const auto& block = blocks[b];
     for (std::uint32_t i = 0; i < block.instruction_count; ++i) {
-      const auto& site = body.instructions[block.first_instruction + i];
-      // Entry facts only lose bits. A missing fact on any visit disproves
-      // the obligation, and a later merge rechecks every affected load.
-      const auto check = required[block.first_instruction + i];
+      const auto index = block.first_instruction + i;
+      const auto check = required[index];
       if (check != kNone && !(state & (std::uint64_t{1} << check))) return false;
-      if (const auto target = dispatch->Find(site.offset)) {
-        const auto handler = handler_block(target->handler_pc);
-        if (!handler) return false;
-        seed(*handler, state & ~kAccumulator);
-      }
-      state = transfer(state, site);
+      if (!catch_targets.empty() && catch_targets[index])
+        seed(catch_targets[index]->value, state & ~kAccumulator);
+      state = transfer(state, body.instructions[index]);
     }
     for (std::uint8_t e = 0; e < block.successor_count; ++e)
       seed(block.successors[e].target.value, state);

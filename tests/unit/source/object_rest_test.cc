@@ -13,12 +13,27 @@ using namespace abcd;using namespace abcd::analysis;using namespace abcd::source
 namespace {
 void Check(bool x){if(!x)std::abort();}
 struct Fixture{ValueProgram g;EvaluationPlan p;};
-Fixture Make(std::uint32_t count){
+Fixture Make(std::uint32_t count, bool split_keys = false, bool same_source = true){
  Fixture f;auto& g=f.g;g.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
  auto add=[&](ValueOperation operation,std::uint32_t block,std::vector<std::pair<OperandRole,ValueOperand>> inputs,bool result,LanguageEffect effects=LanguageEffect::kNone,ExceptionalCompletion exceptional=ExceptionalCompletion::kImpossible){OpId id{static_cast<std::uint32_t>(g.ops.size())};UseId first{static_cast<std::uint32_t>(g.uses.size())};std::optional<ValueId> value;if(result){value=ValueId{static_cast<std::uint32_t>(g.values.size())};g.values.push_back({OpResult{id,{}},std::holds_alternative<ValueString>(operation)?ValueKinds::String():ValueKinds::Language(),{}});}for(const auto& [role,input]:inputs){UseId use{static_cast<std::uint32_t>(g.uses.size())};g.uses.push_back({id,role,ReadPurpose::kOperand,input});if(const auto* v=std::get_if<ValueId>(&input)){auto old=g.values[v->value].first_use;g.uses.back().next=old;if(old)g.uses[old->value].previous=use;g.values[v->value].first_use=use;}}const auto order=g.blocks[block].op_count++;g.origins.push_back({{id.value},{id.value},{}});g.ops.push_back({operation,{block},order,first,static_cast<std::uint32_t>(inputs.size()),value,effects,effects,exceptional,{id.value}});if(exceptional!=ExceptionalCompletion::kImpossible)g.exceptional_exits.push_back({id,{id.value},effects,{}});return value;};
  g.blocks.resize(4);g.blocks[0].first_op={0};auto n=add(ValueBinary{BinaryOperator::kStrictNotEqual},0,{{OperandRole::kLeft,ValueId{0}},{OperandRole::kRight,SpecialValue::kNull}},true);add(ValueBranch{UnaryOperator::kToBoolean},0,{{OperandRole::kCondition,*n}},false);
  g.blocks[1].first_op={static_cast<std::uint32_t>(g.ops.size())};auto u=add(ValueBinary{BinaryOperator::kStrictNotEqual},1,{{OperandRole::kLeft,ValueId{0}},{OperandRole::kRight,SpecialValue::kUndefined}},true);add(ValueBranch{UnaryOperator::kToBoolean},1,{{OperandRole::kCondition,*u}},false);
- g.blocks[2].first_op={static_cast<std::uint32_t>(g.ops.size())};std::vector<std::pair<OperandRole,ValueOperand>> keys{{OperandRole::kBase,ValueId{0}}};for(std::uint32_t i=0;i<count;++i){auto key=add(ValueString{abc::PoolIndex{i}},2,{},true);keys.push_back({OperandRole::kArgument,*key});add(ValueNamedRead{abc::PoolIndex{i}},2,{{OperandRole::kBase,ValueId{0}}},true,LanguageEffect::kHeapRead|LanguageEffect::kUserCode,ExceptionalCompletion::kMayThrow);}
+ g.blocks[2].first_op={static_cast<std::uint32_t>(g.ops.size())};
+ std::vector<std::pair<OperandRole,ValueOperand>> keys{{OperandRole::kBase,ValueId{0}}};
+ const auto read_effects = LanguageEffect::kHeapRead | LanguageEffect::kUserCode;
+ for(std::uint32_t i=0;i<count;++i) {
+   const auto key = add(ValueString{abc::PoolIndex{i}},2,{},true);
+   keys.push_back({OperandRole::kArgument,*key});
+   if(split_keys) {
+     const auto selected = add(ValueString{abc::PoolIndex{count+i}},2,{},true);
+     const auto receiver = same_source ? ValueId{0} : *selected;
+     add(ValuePropertyRead{},2,{{OperandRole::kBase,receiver},{OperandRole::kKey,*selected}},
+         true,read_effects,ExceptionalCompletion::kMayThrow);
+   } else {
+     add(ValueNamedRead{abc::PoolIndex{i}},2,{{OperandRole::kBase,ValueId{0}}},
+         true,read_effects,ExceptionalCompletion::kMayThrow);
+   }
+ }
  if(!count)keys.push_back({OperandRole::kArgument,SpecialValue::kUndefined});auto rest=add(ValueObjectRest{count?count:1},2,keys,true,LanguageEffect::kHeapRead|LanguageEffect::kHeapWrite|LanguageEffect::kAllocation|LanguageEffect::kUserCode,ExceptionalCompletion::kMayThrow);add(ValueReturn{},2,{{OperandRole::kReturnValue,*rest}},false);
  g.blocks[3].first_op={static_cast<std::uint32_t>(g.ops.size())};add(ValueThrow{ThrowKind::kPatternNonCoercible},3,{},false,LanguageEffect::kAllocation,ExceptionalCompletion::kAlwaysThrow);
  g.edges={{{0},{1},FlowEdgeKind::kTaken,0},{{0},{3},FlowEdgeKind::kFallthrough,1},{{1},{2},FlowEdgeKind::kTaken,0},{{1},{3},FlowEdgeKind::kFallthrough,1}};g.blocks[0].first_edge={0};g.blocks[0].edge_count=2;g.blocks[1].first_edge={2};g.blocks[1].edge_count=2;g.blocks[2].first_edge={4};g.blocks[3].first_edge={4};
@@ -47,6 +62,24 @@ bool Proves(const Fixture& f){try{return BuildObjectRests(f.g,f.p).entries.size(
 int main(){
  {SemanticInstruction intrinsic{};intrinsic.operation=ThrowOperation{ScalarValue{SpecialValue::kUndefined},ThrowKind::kPatternNonCoercible};intrinsic.effects.exceptional=ExceptionalCompletion::kAlwaysThrow;auto edge=ResolveExceptionEdge(intrinsic,{});Check(edge&&std::holds_alternative<PendingException>(edge->exception));intrinsic.operation=ThrowOperation{ScalarValue{SpecialValue::kUndefined}};edge=ResolveExceptionEdge(intrinsic,{});Check(edge&&std::holds_alternative<ThrownValue>(edge->exception));}
 
+ for(auto count : {1U,2U,200U,201U,400U}) {
+   Check(!Proves(Make(count, true, false)));
+   for(bool phased : {false,true}) {
+     const auto fixture = phased ? Phased(Make(count,true)) : Make(count,true);
+     auto proof = BuildObjectRests(fixture.g,fixture.p);
+     Check(proof.entries.size() == 1 && proof.entries.front().fields.size() == count);
+     for(const auto& field : proof.entries.front().fields) {
+       Check(field.extraction_key && field.read);
+       const auto id = std::get<ValueId>(*field.extraction_key);
+       Check(id != std::get<ValueId>(field.key));
+       const auto definition = std::get<OpResult>(fixture.g.values[id.value].origin).op;
+       Check(proof.placements[definition.value] == ObjectRestPlacement::kSnapshot);
+     }
+     Check(VerifyObjectRests(fixture.g,fixture.p,proof));
+     proof.entries.front().fields.front().extraction_key.reset();
+     Check(!VerifyObjectRests(fixture.g,fixture.p,proof));
+   }
+ }
  for(bool wide:{false,true})for(auto count:{1U,200U,201U,400U,800U}) {
   if(!wide&&count>256)continue;
   const auto code=wide?abc::Opcode::kWIDE_CREATEOBJECTWITHEXCLUDEDKEYS_PREF_IMM16_V8_V8:abc::Opcode::kCREATEOBJECTWITHEXCLUDEDKEYS_IMM8_V8_V8;

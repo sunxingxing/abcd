@@ -9,7 +9,7 @@
 namespace abcd::source {
 namespace {
 void Need(bool b) { RequireTree(b, TreeStructureError::kOwnership); }
-TreeLiteral Literal(const PhasedDefaultLiteral& v,
+TreeLiteral Literal(const PhasedDefaultValue& v,
                     const ExpressionConstants* constants,
                     const PhasedParameterDefault& d) {
   return std::visit(
@@ -27,7 +27,8 @@ TreeLiteral Literal(const PhasedDefaultLiteral& v,
           return *text;
         } else {
           if constexpr (std::is_same_v<T, PhasedEmptyObject> ||
-                        std::is_same_v<T, PhasedEmptyArray>) {
+                        std::is_same_v<T, PhasedEmptyArray> ||
+                        std::is_same_v<T, SignatureCapture>) {
             Need(false);  // not a TreeLiteral; see Initializer()
             return UndefinedLiteral{};
           } else
@@ -48,7 +49,7 @@ TreeLiteral Literal(const PhasedDefaultLiteral& v,
       },
       v);
 }
-TreeExpression Initializer(const PhasedDefaultLiteral& v,
+TreeExpression Initializer(const PhasedDefaultValue& v,
                            const ExpressionConstants* constants,
                            const PhasedParameterDefault& d) {
   if (std::holds_alternative<PhasedEmptyObject>(v)) return EmptyObjectExpr{};
@@ -66,11 +67,19 @@ void CheckOwner(const FunctionTree& tree) {
   Need(tree.identity == owner.Original().Identity() &&
        tree.method == owner.Original().Target());
 }
+SymbolId CaptureSymbol(const SignatureCapture& capture, const CellPlan* cells,
+                       std::span<const std::optional<SymbolId>> bindings) {
+  Need(cells);
+  const auto cell = FindCell(*cells, capture.storage);
+  Need(cell && cell->value < bindings.size() && bindings[cell->value]);
+  return *bindings[cell->value];
+}
 }  // namespace
 void BuildPhasedDefaultSignature(
     std::shared_ptr<const PhasedParameterDefaults> owner,
     const analysis::ValueProgram& graph, FunctionTree& tree,
-    const ExpressionConstants& constants) {
+    const ExpressionConstants& constants, const CellPlan* cells,
+    std::span<const std::optional<SymbolId>> bindings) {
   Need(owner && !tree.phased_defaults);
   tree.phased_defaults = std::move(owner);
   CheckOwner(tree);
@@ -83,7 +92,11 @@ void BuildPhasedDefaultSignature(
          d.initializer.value < graph.ops.size());
     const ExprId expression{
         static_cast<std::uint32_t>(tree.expressions.size())};
-    tree.expressions.push_back({Initializer(d.literal, &constants, d),
+    const auto* capture = std::get_if<SignatureCapture>(&d.fallback);
+    const auto initializer = capture
+        ? TreeExpression{SymbolExpr{CaptureSymbol(*capture, cells, bindings)}}
+        : Initializer(d.fallback, &constants, d);
+    tree.expressions.push_back({initializer,
                                 {graph.ops[d.initializer.value].origin.value}});
     tree.parameters[d.ordinal].initializer = expression;
   }
@@ -129,11 +142,19 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree) {
     const auto* origin =
         std::get_if<OriginalSite>(&tree.origins[expression.origin.value]);
     Need(origin && origin->site.value == d.initializer.value);
-    if (std::holds_alternative<PhasedEmptyObject>(d.literal)) {
+    if (std::holds_alternative<SignatureCapture>(d.fallback)) {
+      const auto* read = std::get_if<SymbolExpr>(&expression.expression);
+      Need(read && read->symbol.value < tree.symbols.size() &&
+          tree.symbols[read->symbol.value].kind == BindingKind::kCapture &&
+          read->loading == analysis::ModuleLoading::kOrdinary &&
+          read->domain == analysis::ModuleDomain::kOrdinary && !read->approximate_import);
+      continue;
+    }
+    if (std::holds_alternative<PhasedEmptyObject>(d.fallback)) {
       Need(std::holds_alternative<EmptyObjectExpr>(expression.expression));
       continue;
     }
-    if (std::holds_alternative<PhasedEmptyArray>(d.literal)) {
+    if (std::holds_alternative<PhasedEmptyArray>(d.fallback)) {
       Need(std::holds_alternative<EmptyArrayExpr>(expression.expression));
       continue;
     }
@@ -152,7 +173,8 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree) {
             const auto* x = std::get_if<TextId>(actual);
             Need(x && x->value < tree.texts.size());
           } else if constexpr (std::is_same_v<T, PhasedEmptyObject> ||
-                               std::is_same_v<T, PhasedEmptyArray>) {
+                               std::is_same_v<T, PhasedEmptyArray> ||
+                               std::is_same_v<T, SignatureCapture>) {
             Need(false);
           } else
             switch (v) {
@@ -172,9 +194,20 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree) {
                 Need(false);
             }
         },
-        d.literal);
+        d.fallback);
   }
   Need(next == c.defaults.size());
+}
+void VerifyPhasedDefaultBindings(const FunctionTree& tree, const CellPlan* cells,
+    std::span<const std::optional<SymbolId>> bindings) {
+  if (!tree.phased_defaults) return;
+  for (const auto& d : tree.phased_defaults->Evidence().defaults) {
+    if (const auto* capture = std::get_if<SignatureCapture>(&d.fallback)) {
+      const auto expression = *tree.parameters[d.ordinal].initializer;
+      const auto& read = std::get<SymbolExpr>(tree.expressions[expression.value].expression);
+      Need(read.symbol == CaptureSymbol(*capture, cells, bindings));
+    }
+  }
 }
 void VerifyPhasedDefaultInput(const analysis::ValueProgram& graph,
                               const FunctionTree& tree) {
@@ -291,7 +324,7 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
         }
         Need(count == expected.size());
       };
-  const auto check = [&](std::uint32_t ordinal, bool allocation,
+  const auto check = [&](std::uint32_t ordinal, bool allocation, bool captured,
                          const FlowParameterDefault& ports) {
     Need(ports.parameter.value == ordinal &&
          tree.parameters[ordinal].initializer == ports.initializer);
@@ -328,14 +361,18 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
          action.exceptions.thrown == flow.terminal &&
          !action.exceptions.finalizer &&
          action.before.value < flow.events.size());
-    const auto& literal = flow.events[action.before.value];
-    // A fresh empty literal may fail only by resource exhaustion, which
-    // propagates to the caller exactly as the original allocation's exit.
-    Need(literal.expression == ports.initializer && literal.entry_evaluation &&
-         literal.effects &&
-         (literal.effects->exceptional ==
+    const auto& event = flow.events[action.before.value];
+    // Resource failure and the captured binding's TDZ both escape to the
+    // original caller. The native read may later be proved initialized.
+    Need(event.expression == ports.initializer && event.entry_evaluation &&
+         event.effects &&
+         (event.effects->exceptional ==
               analysis::ExceptionalCompletion::kImpossible ||
-          allocation));
+          allocation || captured));
+    if (captured) {
+      const auto& ref = std::get<SymbolExpr>(tree.expressions[ports.initializer.value].expression);
+      Need(event.kind == FlowEventKind::kRead && event.read == ref.symbol);
+    }
     const auto start = flow.expressions[ports.initializer.value];
     if (start != action.before)
       edges(start, {{action.before, FlowCompletion::kNormal}});
@@ -344,7 +381,7 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
          at = flow.edges[*at].outgoing) {
       Need(*at < flow.edges.size() && ++outgoing <= 2);
     }
-    if (allocation && outgoing == 2)
+    if ((allocation || captured) && outgoing == 2)
       edges(action.before, {{ports.missing, FlowCompletion::kNormal},
                             {flow.terminal, FlowCompletion::kThrow}});
     else
@@ -358,13 +395,14 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
              FlowDefinitionKind::kParameter);
   };
   for (std::size_t i = 0; i < c.defaults.size(); ++i) {
-    const auto& literal = c.defaults[i].literal;
+    const auto& literal = c.defaults[i].fallback;
     check(c.defaults[i].ordinal,
           std::holds_alternative<PhasedEmptyObject>(literal) ||
               std::holds_alternative<PhasedEmptyArray>(literal),
+          std::holds_alternative<SignatureCapture>(literal),
           flow.parameter_defaults[i]);
   }
   if (c.length_marker)
-    check(*c.length_marker, false, flow.parameter_defaults[0]);
+    check(*c.length_marker, false, false, flow.parameter_defaults[0]);
 }
 }  // namespace abcd::source

@@ -3,8 +3,8 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [structure, compiler] = process.argv.slice(2);
@@ -121,7 +121,114 @@ async function observePhiCall(run, select, fault) {
   }
 }
 
-async function decompile(source, name, level, api = 12) {
+async function observeArrayCallSuffix(run, absent, fault, replace) {
+  const events = [];
+  const failure = Object.freeze({});
+  const selected = Object.freeze({});
+  const mark = (name, value) => {
+    events.push(name);
+    if (fault === name) throw failure;
+    return value;
+  };
+  const receiver = {
+    get first() { return mark('first', 4); },
+    get last() { return mark('last', 8); },
+    get send() {
+      return mark('send lookup', function (...args) {
+        assert.equal(this, receiver);
+        assert.equal(args[1], selected);
+        return mark('send', {
+          [Symbol.iterator]() {
+            mark('iterator');
+            let index = 0;
+            return {next() {
+              const at = index++;
+              mark('next');
+              return { get done() { return mark('done', at >= args.length); },
+                get value() { return mark('value', args[at]); } };
+            }};
+          },
+        });
+      });
+    },
+  };
+  const input = {
+    get item() { return mark('item', absent ? null : selected); },
+    left() { assert.equal(this, input); return mark('left', selected); },
+    right() { assert.equal(this, input); return mark('right', selected); },
+  };
+  const state = {
+    key() { assert.equal(this, state); return mark('key', 'other'); },
+    get other() {
+      if (replace) Object.defineProperty(receiver, 'send', {
+        value() { assert.fail('callee was evaluated again after the arguments'); },
+      });
+      return mark('other lookup', function (argument) {
+        assert.equal(this, state);
+        assert.equal(argument, input);
+        return mark('other call', 7);
+      });
+    },
+    fallback() { assert.equal(this, state); return mark('fallback', selected); },
+  };
+  const normalize = value => value === selected ? 'selected' : value;
+  try {
+    const result = await run(receiver, input, state, absent, () => mark('await', 1));
+    if (result === failure) return {events, error: 'caught'};
+    return {events, result: result.map(normalize)};
+  } catch (error) {
+    assert.equal(error, failure);
+    return {events, error: 'propagated'};
+  }
+}
+
+function observeArrayCallPrefix(run, select, fault, replace) {
+  const events = [];
+  const marker = Object.freeze({});
+  const argument = Object.freeze({});
+  const chosen = Object.freeze({});
+  const effect = (name, result) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return result;
+  };
+  const state = {
+    get options() {
+      effect('options');
+      if (replace) Object.defineProperty(receiver, 'emit', {
+        value() { return effect('replacement'); },
+      });
+      return { get code() { return effect('code', argument); } };
+    },
+    get status() { return effect('status', 7); },
+    invoke(...values) { return effect('plain call', values); },
+  };
+  const receiver = {
+    get emit() {
+      effect('callee');
+      return function (...values) {
+        assert.equal(this, receiver);
+        return effect('member call', values);
+      };
+    },
+    left() { assert.equal(this, receiver); return effect('left', chosen); },
+    right() { assert.equal(this, receiver); return effect('right', chosen); },
+  };
+  const key = () => ({
+    [Symbol.toPrimitive]() { return effect('key conversion', 'code'); },
+  });
+  const start = {
+    [Symbol.iterator]() { return effect('spread', [3][Symbol.iterator]()); },
+  };
+  const label = value => value === argument ? 'argument' : value === chosen ? 'chosen' : value;
+  const result = run(receiver, state, start, select, key);
+  return {
+    events,
+    result: result === marker ? 'caught' : result.map(value => Array.isArray(value) ? value.map(label) : label(value)),
+  };
+}
+
+async function decompile(source, name, level, api = 12, dependency) {
   const label = `${name}-${api}-O${level}`;
   const abc = join(directory, `${label}.abc`);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -131,7 +238,117 @@ async function decompile(source, name, level, api = 12) {
   const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
   const [record] = records.filter(record => record.source_status !== 2);
   assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
-  return (await import(pathToFileURL(join(output, record.source)))).run;
+  const emitted = join(output, record.source);
+  if (dependency) copyFileSync(join(directory, dependency), join(dirname(emitted), dependency));
+  return (await import(pathToFileURL(emitted))).run;
+}
+
+async function checkSpreadConstructionArms() {
+  const left = 'binding.has(input.list) ? [...(opts.items ?? []), {id: input?.second, value: input?.item?.value}] : undefined';
+  const right = 'binding.has(input.other) ? [...(opts.values ?? []), {id: input?.third, value: input?.other?.value}] : undefined';
+  const variants = {
+    spreadArmObject: `owner.send({a: input?.first, b: ${left}, c: ${right}, d: owner.title + binding.label});`,
+    spreadArmArguments: `owner.send(input?.first, ${left}, ${right}, owner.title + binding.label);`,
+    spreadArmExisting: `owner.send({a: input?.first, b: ${left.replace('...(opts.items ?? [])', 'opts.items ?? []')},
+      c: ${right.replace('...(opts.values ?? [])', 'opts.values ?? []')}, d: owner.title + binding.label});`,
+  };
+  function observe(run, enabled, inputKind, replace, fault) {
+    const events = [];
+    const marker = {};
+    const calls = [];
+    const iterableNames = new Map();
+    const log = (label, value) => {
+      events.push(label);
+      if (events.length === fault) throw marker;
+      return value;
+    };
+    const iterable = name => {
+      const value = { [Symbol.iterator]() {
+        log(`iterator ${name}`);
+        let step = 0;
+        return {
+          next() {
+            const index = log(`next ${name}`, step++);
+            return {get done() { return log(`done ${name}`, index > 0); },
+              get value() { return log(`value ${name}`, name); }};
+          },
+          return() { return log(`close ${name}`, {}); },
+        };
+      }};
+      iterableNames.set(value, name);
+      return value;
+    };
+    function describe(value) {
+      if (iterableNames.has(value)) return {iterable: iterableNames.get(value)};
+      if (Array.isArray(value)) return value.map(describe);
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, describe(item)]));
+      }
+      return value;
+    }
+    const owner = {
+      get send() { return log('read method', function (...args) {
+        assert.equal(this, owner);
+        log('call');
+        calls.push(describe(args));
+      }); },
+      get title() { return log('title', 'report'); },
+    };
+    const binding = {
+      has(key) {
+        assert.equal(this, binding);
+        const bit = Number(key);
+        return log(`test ${bit}`, Boolean(enabled & bit));
+      },
+      get label() { return log('label', ':'); },
+      report(error) { return log(error === marker ? 'catch injected' : `catch ${error.name}`, 'caught'); },
+    };
+    const item = {get value() { return log('item value', 9); }};
+    const other = {valueOf() { return log('other conversion', 2); }, get value() { return log('other value', 8); }};
+    const input = {
+      get first() { return log('first', 1); },
+      get second() { return log('second', 2); },
+      get third() { return log('third', 3); },
+      get list() { return log('list', 1); },
+      get item() { return log('item', inputKind === 'nullish' ? null : item); },
+      get other() { return log('other', inputKind === 'nullish' ? 2 : other); },
+    };
+    const opts = {
+      get items() {
+        if (replace) Object.defineProperty(owner, 'send', {value() { assert.fail('method re-read'); }});
+        return log('items', inputKind === 'nullish' ? null : inputKind === 'invalid' ? 4 : iterable('items'));
+      },
+      get values() { return log('values', inputKind === 'nullish' ? undefined : iterable('values')); },
+    };
+    try {
+      return {events, calls, result: run(owner, input, opts, binding)};
+    } catch (error) {
+      if (error !== marker && !(error instanceof TypeError)) throw error;
+      return {events, calls, error: error === marker ? 'injected' : error.name};
+    }
+  }
+  const counts = {ordinary: 0, protected: 0};
+  for (const [variant, body] of Object.entries(variants)) for (const scope of Object.keys(counts)) {
+    const name = `${variant}-${scope}`;
+    const code = scope === 'protected' ? `try { ${body} } catch (error) { return binding.report(error); }` : body;
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(owner, input, opts, binding) { ${code} }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api);
+      for (const enabled of [0, 1, 2, 3]) for (const replace of [false, true]) {
+        for (const kind of ['iterable', 'nullish', 'invalid']) {
+          const normal = observe(original, enabled, kind, replace, 0);
+          for (let fault = 0; fault <= normal.events.length; ++fault) {
+            assert.deepEqual(observe(emitted, enabled, kind, replace, fault),
+              observe(original, enabled, kind, replace, fault), `${name}-${api}-O${level}/${enabled}/${kind}/${replace}/${fault}`);
+            ++counts[scope];
+          }
+        }
+      }
+    }
+  }
+  return counts;
 }
 
 function observeSavedSpread(run, first, second, fault) {
@@ -701,7 +918,76 @@ async function checkCapturedSpread() {
   }
 }
 
+async function checkForwardedArrayCatch() {
+  async function observe(run, select, before, after) {
+    const events = [];
+    const seed = Symbol.for('seed');
+    const prepared = Symbol.for('prepared');
+    const alternate = Symbol.for('alternate');
+    const early = Symbol.for('early failure');
+    const late = Symbol.for('late failure');
+    const effect = (name, failure) => {
+      events.push(name);
+      if (failure === name) throw failure === before ? early : late;
+    };
+    const receiver = {
+      prepare() { assert.equal(this, receiver); effect('prepare', before); return prepared; },
+      get other() { effect('other', before); return alternate; },
+      items() {
+        assert.equal(this, receiver);
+        effect('items', after);
+        return {
+          *[Symbol.iterator]() { effect('iterator', after); yield prepared; },
+        };
+      },
+      tail() { assert.equal(this, receiver); effect('tail', after); return alternate; },
+      report(error, saved, last) {
+        assert.equal(this, receiver);
+        events.push('report');
+        return [error, saved, last];
+      },
+    };
+    const result = await run(receiver, seed, async () => {
+      await Promise.resolve();
+      effect('await', before);
+    }, select);
+    return { events, result };
+  }
+  const cases = [
+    ['forwardedArrayCatch', 'prior = receiver.prepare();'],
+    ['forwardedArrayBranchCatch', 'if (select) prior = receiver.prepare(); else prior = receiver.other;'],
+  ];
+  for (const [name, prepare] of cases) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export async function run(receiver, seed, step, select) {
+      let prior = seed, saved;
+      try {
+        ${prepare}
+        await step();
+      } catch (last) {
+        try {
+          return [...(select ? (saved = prior, receiver.items()) : (saved = prior, [])), receiver.tail()];
+        } catch (error) {
+          return receiver.report(error, saved, last);
+        }
+      }
+      return prior;
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, 24);
+      for (const select of [false, true]) for (const before of [null, 'prepare', 'other', 'await']) {
+        for (const after of [null, 'items', 'iterator', 'tail']) {
+          assert.deepEqual(await observe(emitted, select, before, after), await observe(original, select, before, after),
+            `${name}-O${level}: ${select} / ${before} / ${after}`);
+        }
+      }
+    }
+  }
+}
+
 try {
+  console.log(`spread construction arm behavior comparisons ${JSON.stringify(await checkSpreadConstructionArms())}`);
   const firstSelection = '(v = p.scan(p.key(), null)) === null || (p.observe, v === undefined) ? p.read(p.slot, null) : v';
   const testSaved = 'w !== null && (p.observe, w !== undefined)';
   const firstTest = testSaved.replace('w !== null', `(w = (${firstSelection})) !== null`);
@@ -731,6 +1017,7 @@ try {
   await checkDecisionCursors();
   await testLiteralReferences();
   await checkArrayPredicateContinuations();
+  await checkForwardedArrayCatch();
   await checkBufferedMemberSpread();
   const lateSpreads = {
     twoOptionalSpreads: '[...input.state?.first, ...input.state?.first?.second]',
@@ -924,6 +1211,73 @@ try {
       }
     }
   }
+  const callSuffixes = [
+    ['protectedCallSuffix', '', `try {
+      return [...out.send(out.first, absent ? input.left() : input.right(), state.other(input), out.last)];
+    } catch (error) { return error; }`],
+    ['resumedCallSuffix', 'async ', `await start();
+      return [...out.send(out.first, input.item ?? state.fallback(), state[state.key()](input), out.last)];`],
+  ];
+  let suffixComparisons = 0;
+  for (const [name, modifier, body] of callSuffixes) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export ${modifier}function run(out, input, state, absent, start) { ${body} }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api);
+      for (const absent of [false, true]) for (const replace of [false, true]) {
+        for (const fault of [null, 'await', 'send lookup', 'first', 'item', 'left', 'right',
+          'fallback', 'key', 'other lookup', 'other call', 'last', 'send', 'iterator', 'next', 'done', 'value']) {
+          assert.deepEqual(await observeArrayCallSuffix(emitted, absent, fault, replace),
+            await observeArrayCallSuffix(original, absent, fault, replace),
+            `${name}-${api}-O${level}: ${absent} / ${fault} / ${replace}`);
+          ++suffixComparisons;
+        }
+      }
+    }
+  }
+  console.log(`${suffixComparisons} spread call suffix behavior comparisons`);
+  const dependency = 'array-bindings.mjs';
+  writeFileSync(join(directory, dependency), `
+    export const bindings = { current: undefined };
+    export function emit(...values) { return bindings.current.invoke(...values); }
+  `);
+  const choice = 'select ? receiver.left() : receiver.right()';
+  const callPrefixes = [
+    ['earlierMemberArguments', '', `receiver.emit(bindings.current.options.code, bindings.current.status, ${choice})`],
+    ['earlierComputedArgument', '', `receiver.emit(bindings.current.options[key()], ${choice})`],
+    ['earlierPlainArgument', '', `emit(bindings.current.options.code, ${choice})`],
+    ['retainedEarlierArgument', 'const saved = bindings.current.options.code;', `receiver.emit(saved, ${choice})`],
+    ['laterMemberArgument', '', `receiver.emit(${choice}, bindings.current.options.code)`],
+  ];
+  let prefixComparisons = 0;
+  for (const [name, before, expression] of callPrefixes) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `
+      import { bindings, emit } from './${dependency}';
+      export function run(receiver, state, start, select, key) {
+        bindings.current = state;
+        try {
+          ${before}
+          return [...start, ${expression}];
+        } catch (error) { return error; }
+      }
+    `);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, api, dependency);
+      for (const select of [false, true]) for (const replace of [false, true]) {
+        for (const fault of [null, 'spread', 'callee', 'options', 'code', 'key conversion',
+          'status', 'left', 'right', 'member call', 'plain call']) {
+          assert.deepEqual(observeArrayCallPrefix(emitted, select, fault, replace),
+            observeArrayCallPrefix(original, select, fault, replace),
+            `${name}-${api}-O${level}: ${select} / ${fault} / ${replace}`);
+          ++prefixComparisons;
+        }
+      }
+    }
+  }
+  console.log(`${prefixComparisons} spread call prefix behavior comparisons`);
   for (const count of [200, 201, 400, 800]) {
     const name = `chainedSeries${count}`;
     const source = join(directory, `${name}.mjs`);

@@ -93,13 +93,13 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput&,
                           const ClassInitializerTreeDraft&,
                           std::span<const ClassSelfOuterBinding> = {},
                           std::optional<FunctionOwnerId> = {});
-// Original input failure at a real root or descendant creation occurrence.
+// Original input or body failure at a real root or descendant creation occurrence.
 // The entire containing class member is omitted; a nested callback never gets
 // a fabricated FunctionTree/body/signature or source receipt.
 struct ClassMemberOmission {
   ClassTreeContext context;
   std::variant<analysis::SemanticProofFailure, analysis::ExceptionInputFailure,
-      PhasedControlFailure, PhasedFlowFailure, MethodTimeout, analysis::SemanticFailure> failure;
+      PhasedControlFailure, PhasedFlowFailure, MethodTimeout, analysis::SemanticFailure, CallPlanFailure> failure;
   abc::EntityOffset root;
   abc::EntityOffset method;
   std::optional<abc::EntityOffset> parent;
@@ -118,6 +118,21 @@ struct ClassMemberOmission {
     }, failure);
   }
   [[nodiscard]] bool InputGap() const {
+    if (const auto* call = std::get_if<CallPlanFailure>(&failure)) {
+      if (!later_body || context.Constructor() || root != context.Target() ||
+          later_body->method != method || later_body->family_root != root || !later_body->first_owner ||
+          !later_body->reserved_owners || later_body->reserved_owners >
+              std::uint64_t{UINT32_MAX} + 1 - later_body->first_owner->value) return false;
+      const auto* built = later_body->MemberCallRefusal();
+      const auto& creation = later_body->failure_creation;
+      const bool nested = later_body->member != FileFamily::kRoot;
+      return built && built->kind == call->kind && built->cause == call->cause &&
+          built->reference == call->reference && built->pc == call->pc &&
+          built->working_pc == call->working_pc && built->working_pc == working_pc &&
+          (method != root) == nested && creation.has_value() == nested &&
+          parent.has_value() == nested && creation_pc.has_value() == nested &&
+          (!creation || (parent == creation->parent && creation_pc == creation->pc));
+    }
     if (const auto* timeout = std::get_if<MethodTimeout>(&failure)) {
       if (timeout->kind != MethodLimitError::kTimeout || timeout->elapsed <= kMethodTimeout ||
           timeout->method != method || root != context.Target() || context.Constructor() ||
@@ -125,7 +140,7 @@ struct ClassMemberOmission {
           working_pc) return false;
       if (!later_body) return true;
       const auto* built = std::get_if<MethodTimeout>(&later_body->cause);
-      const auto& creation = later_body->timeout_creation;
+      const auto& creation = later_body->failure_creation;
       return built && built->method == method && built->elapsed == timeout->elapsed &&
           later_body->method == method && later_body->family_root == root && later_body->first_owner &&
           (method != root) == creation.has_value() &&
@@ -159,7 +174,8 @@ struct ClassMemberOmission {
             earlier->renewal->frame_join->phase == proof.renewal->frame_join->phase &&
             earlier->renewal->frame_join->frames == proof.renewal->frame_join->frames;
       }
-      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout>) return false;
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout> ||
+                         std::is_same_v<std::decay_t<decltype(proof)>, CallPlanFailure>) return false;
       else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, analysis::SemanticFailure>)
         return !context.Constructor() && !later_body && working_pc && (method != root) == parent.has_value() &&
             proof.kind == analysis::SemanticError::kUnnormalizedGeneratorEntry;
@@ -273,22 +289,24 @@ struct ClassPreparation {
   // substantially larger than a successful preparation.
   using Omission = std::unique_ptr<const FamilyPrepareFailure>;
   using Body = std::variant<FamilyPreparation, Omission>;
+  enum class InstanceBody : std::uint8_t { kAbsent, kDirect, kFamily };
   ClassTree layout;
   std::vector<Body> bodies;
   RecoveryMode recovery = RecoveryMode::kCompleteOnly;
   std::uint64_t next_owner = 0;
   std::size_t initializer_owners = 0;
   bool static_field_family = false;
-  bool instance_field_family = false;
+  InstanceBody instance_body = InstanceBody::kAbsent;
   // This occurrence's creator retains these inputs.
   // The final class consumes them only after sealing the original class scope.
   ClassSelfDeferred* shared_members = nullptr;
   std::span<Body> MemberBodies();
   std::span<const Body> MemberBodies() const;
+  std::uint64_t InstanceFieldOwners() const;
 };
-// A surrounding class-self proof needs the actual invoked family's captures
-// and writes even for a leaf initializer. Retain that input through finishing.
-enum class StaticFieldInput { kAutomatic, kFamily };
+// A surrounding class proof needs the captures and writes of field bodies
+// even when they have no children. Retain their inputs through finishing.
+enum class ClassFieldInput { kAutomatic, kFamily };
 [[nodiscard]] std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
@@ -300,7 +318,7 @@ enum class StaticFieldInput { kAutomatic, kFamily };
     const ClassProjection* shared_projection = nullptr,
     FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
     const ClassPrivateInstallation* private_class = nullptr,
-    StaticFieldInput static_fields = StaticFieldInput::kAutomatic);
+    ClassFieldInput field_input = ClassFieldInput::kAutomatic);
 // Fresh unchanged caller and same-file indexes are admitted by the caller.
 // Constructor and every member use the shared family pipeline. Refusal of any
 // member refuses this creation by default. Explicit AllowPartial may retain a

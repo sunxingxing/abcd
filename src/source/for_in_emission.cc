@@ -4,6 +4,7 @@
 #include <memory_resource>
 #include "for_in_emission.h"
 #include "for_in_checks.h"
+#include "for_of_evaluation.h"
 #include "evaluation_plan.h"
 #include "evaluation_liveness.h"
 #include "loop_step_placement.h"
@@ -403,7 +404,12 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
       // projection; emitting it in the body loses exhaustion and throw paths.
       q.witness.operation = OpId{i};
       const auto kind = evaluation.operations[i].kind;
-      q.Require(kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure, ForInError::kCatchState);
+      // A shared loop path can carry the enclosing iterator's state before
+      // reaching the enumeration advance. The checked iterator transport
+      // already has a native owner and introduces no source evaluation.
+      q.Require(kind == EvaluationKind::kAlias || kind == EvaluationKind::kElidedPure ||
+          (kind == EvaluationKind::kForOfEvent && IsForOfTransport(g, evaluation, OpId{i})),
+          ForInError::kCatchState);
     }
     q.witness.operation.reset();
     if (evaluation.phis) for (std::size_t b = 0; b < evaluation.phis->bundles.size(); ++b) {

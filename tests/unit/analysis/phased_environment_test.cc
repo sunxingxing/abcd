@@ -564,11 +564,21 @@ std::uint64_t CheckSharedObserverAncestry(
   const auto environments = std::get<EnvironmentIndex>(EnvironmentIndex::Build(definitions));
   const EnvironmentLayoutBindings view{environments, before, allocations};
   std::vector<EnvironmentCreationCaptures> captures;
+  std::vector<EnvironmentFrameAncestor> class_reads;
   for (const auto& observation : frames.Observations()) {
     if (observer == FrameObserver::kClosureCreation)
       captures.push_back({observation.phase, {}, EnvironmentCaptureAncestry::kPreserveChain});
-    else
+    else {
       test::Check(std::holds_alternative<SendableClassLoad>(observation.operation));
+      class_reads.push_back(observation.ancestor);
+    }
+  }
+  if (!class_reads.empty()) {
+    test::Check(std::holds_alternative<std::uint64_t>(frames.VerifyEntryAncestors(class_reads, {})));
+    test::Check(std::get<EnvironmentFrameError>(frames.VerifyEntryAncestors(class_reads, {1})) ==
+        EnvironmentFrameError::kBinding);
+    for (auto& selection : class_reads) ++selection.depth.value;
+    test::Check(std::holds_alternative<std::uint64_t>(frames.VerifyEntryAncestors(class_reads, {1})));
   }
   test::Check(frames.Observations().size() == count && allocations.size() == 4);
   const auto projected = ProjectEnvironmentLayout(flow, frames, ssa, view, captures,
@@ -644,18 +654,24 @@ void CheckProjectedLoopPops(bool decreases) {
       (decreases ? std::vector{13U, 18U} : std::vector<std::uint32_t>{}));
 }
 
-void CheckManyBindingArrivals(std::uint32_t count) {
+void CheckManyBindingArrivals(std::uint32_t count, bool reenter = false) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
   const auto protected_start = static_cast<std::uint32_t>(bytes.size());
-  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kNEWLEXENV_IMM8), 1});
+  bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+  const auto allocation = bytes.size();
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
   const auto inner_start = static_cast<std::uint32_t>(bytes.size());
   for (std::uint32_t i = 0; i < count; ++i)
     bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
   bytes.push_back(byte(Op::kRETURNUNDEFINED));
   const auto catch_pc = static_cast<std::uint32_t>(bytes.size());
-  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
+  if (reenter) {
+    const auto delta = static_cast<std::uint16_t>(static_cast<std::int64_t>(allocation) - bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), static_cast<std::uint8_t>(delta), static_cast<std::uint8_t>(delta >> 8)});
+  } else bytes.push_back(byte(Op::kRETURN));
   auto body = test::Body(bytes);
   abc::TryRegion region;
   region.offset = {protected_start};
@@ -683,6 +699,12 @@ void CheckManyBindingArrivals(std::uint32_t count) {
   const auto& view = std::get<ExceptionBindingView>(built);
   test::Check(view.Bindings().size() == 1 && view.Bindings()[0].binding.environment ==
       EnvironmentRef{EnvironmentId{0}});
+  if (reenter) {
+    const auto replay = AnalyzeEnvironmentBindingTransitions(flow, view, alternatives, {});
+    const auto& checked = std::get<EnvironmentBindingTransitions>(replay);
+    test::Check(checked.later_allocations == std::vector<std::uint8_t>{0, 1});
+    return;
+  }
   const auto first = alternatives.front();
   const auto handler_phase = flow.nodes[first.source.value].successors[first.ordinal].target;
   const auto grouped = frames.NestedExceptionArrivals(flow, handler_phase);
@@ -692,6 +714,7 @@ void CheckManyBindingArrivals(std::uint32_t count) {
   const auto replay = AnalyzeEnvironmentBindingTransitions(flow, view, partition.nested, reads);
   const auto& checked = std::get<EnvironmentBindingTransitions>(replay);
   test::Check(checked.initial_allocations == std::vector<std::uint8_t>{1, 0});
+  test::Check(checked.later_allocations == std::vector<std::uint8_t>{0, 0});
   test::Check(checked.sites.size() == 1 && checked.sites[0].before == EnvironmentRef{EnvironmentId{0}} &&
       checked.sites[0].after == EnvironmentRef{EnvironmentId{1}});
   auto redirected = flow;
@@ -1069,6 +1092,54 @@ std::uint64_t CheckCaptureTransition(std::size_t padding, bool pop = true) {
   return flow.nodes.size();
 }
 
+void CheckUnobservedEntryPop(std::size_t padding) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  enum class Handler { kProperty, kLexicalRead, kClosure, kSecondPop, kLocalEntry };
+  for (const auto kind : {Handler::kProperty, Handler::kLexicalRead, Handler::kClosure,
+                          Handler::kSecondPop, Handler::kLocalEntry}) {
+    constexpr std::uint8_t kError = 3;
+    std::vector<std::uint8_t> bytes;
+    if (kind == Handler::kLocalEntry) bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+    const auto call = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED)});
+    const auto handler = static_cast<std::uint32_t>(bytes.size());
+    bytes.insert(bytes.end(), {byte(Op::kSTA_V8), kError, byte(Op::kPOPLEXENV)});
+    bytes.insert(bytes.end(), padding, byte(Op::kNOP));
+    switch (kind) {
+      case Handler::kProperty: case Handler::kLocalEntry:
+        bytes.insert(bytes.end(), {byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0});
+        break;
+      case Handler::kLexicalRead:
+        bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0});
+        break;
+      case Handler::kClosure:
+        bytes.insert(bytes.end(), {byte(Op::kDEFINEFUNC_IMM8_ID16_IMM8), 0, 1, 0, 0});
+        break;
+      case Handler::kSecondPop: bytes.push_back(byte(Op::kPOPLEXENV)); break;
+    }
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), kError, byte(Op::kTHROW_PREF_NONE), 0});
+    auto body = test::Body(bytes);
+    body.tries = {{{call}, 2, 0, 1}};
+    body.handlers = {{std::nullopt, {handler}, static_cast<std::uint32_t>(bytes.size()) - handler}};
+    const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+    std::vector<EnvironmentFrameEdge> transitions;
+    for (std::uint32_t n = 0; n < flow.nodes.size(); ++n) {
+      const auto& node = flow.nodes[n];
+      if (flow.instructions[node.instruction.value].pc != abc::CodeOffset{call}) continue;
+      for (std::uint8_t e = 0; e < node.successor_count; ++e) {
+        if (node.successors[e].kind == ExceptionArcKind::kException)
+          transitions.push_back({{n}, e, ExceptionArcKind::kException});
+      }
+    }
+    test::Check(transitions.size() == 1);
+    const auto result = AnalyzeEnvironmentCaptureTransitions(flow, transitions, {}, {},
+        {}, nullptr, EnvironmentCaptureCheck::kUnobservedEntryPop);
+    const auto& checked = std::get<EnvironmentCaptureTransitions>(result);
+    test::Check(checked.entry_pop_unobserved == (kind == Handler::kProperty));
+  }
+}
+
 void CheckConditionalFrameRoutes(std::size_t padding) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
@@ -1174,6 +1245,16 @@ void CheckFrameEntryAndParallelEdges() {
     }
   }
   test::Check(fresh_entry == 1);
+  const ExceptionNodeId entry_phase[]{{0}};
+  test::Check(std::get<EnvironmentFrameError>(loop_frames.VerifyEntryFrames(entry_phase)) ==
+      EnvironmentFrameError::kBinding);
+  const auto balanced = test::Body({
+      byte(Op::kLDA_V8), kCondition, byte(Op::kJEQZ_IMM8), 7,
+      byte(Op::kNEWLEXENV_IMM8), 1, byte(Op::kPOPLEXENV),
+      byte(Op::kJMP_IMM8), static_cast<std::uint8_t>(-7), byte(Op::kRETURNUNDEFINED)});
+  const auto balanced_flow = std::get<ExceptionFlow>(BuildExceptionFlow(balanced, profile, 5));
+  const auto balanced_frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(balanced_flow));
+  test::Check(std::holds_alternative<std::uint64_t>(balanced_frames.VerifyEntryFrames(entry_phase)));
 
   auto body = test::Body({
       byte(Op::kNEWLEXENV_IMM8), 1,
@@ -1442,6 +1523,12 @@ void CheckAllocationAbsenceAtJoin() {
   test::Check(!frames.DistanceToAllocation(frames.Observations().front().phase, allocation));
   const EnvironmentFrameAncestor tail{selected.frame, {1}};
   test::Check(std::holds_alternative<std::uint64_t>(frames.VerifyAllocationAbsent(allocation, std::span(&tail, 1))));
+  // Excluding the local frame does not identify the same invocation ancestor.
+  // One arrival selects entry; the other selects its parent.
+  test::Check(std::get<EnvironmentFrameError>(frames.VerifyEntryAncestors(std::span(&tail, 1), {})) ==
+      EnvironmentFrameError::kBinding);
+  test::Check(std::get<EnvironmentFrameError>(frames.VerifyEntryAncestors(std::span(&tail, 1), {1})) ==
+      EnvironmentFrameError::kBinding);
   const EnvironmentFrameAncestor mixed[]{tail, selected};
   test::Check(std::get<EnvironmentFrameError>(frames.VerifyAllocationAbsent(allocation, mixed)) ==
       EnvironmentFrameError::kCorrespondence);
@@ -1736,6 +1823,14 @@ void CheckFrameExceptionRoutes() {
     return std::pair{std::move(flow), cuts};
   };
   const auto [original, from] = build(FrameCleanup::kSeparate);
+  for (const auto cleanup : {FrameCleanup::kSeparate, FrameCleanup::kShared, FrameCleanup::kMissing}) {
+    const auto [flow, sites] = build(cleanup);
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+    const auto& read = frames.Observations().back();
+    test::Check(read.phase == sites.back());
+    const auto selected = frames.VerifyEntryAncestors(std::span(&read.ancestor, 1), {});
+    test::Check(std::holds_alternative<std::uint64_t>(selected) == (cleanup != FrameCleanup::kMissing));
+  }
   const auto check = [&](FrameCleanup cleanup, bool include_read = true,
       bool bounded = false, bool multiple_entries = false) {
     using Position = EnvironmentFrameRoutePosition;
@@ -1956,6 +2051,57 @@ void CheckCaptureLayoutJoin(std::uint8_t other_slots, std::uint8_t selected_slot
   test::Check(outer.environment == EnvironmentRef{CapturedDepth{0}} &&
               outer.slot == LexicalSlot{2});
   test::Check(summary.bindings.back().binding.environment == local.environment);
+}
+
+void CheckCaptureLexicalAllocationFailure(abc::ProfileId profile, bool language_failure) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const std::array<std::uint8_t, 6> property{byte(Op::kLDA_V8), 0,
+      byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 0, 0};
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
+  const abc::CodeOffset first{static_cast<std::uint32_t>(bytes.size())};
+  bytes.insert(bytes.end(), property.begin(), property.end());
+  bytes.push_back(byte(Op::kPOPLEXENV));
+  if (language_failure) bytes.insert(bytes.end(), property.begin(), property.end());
+  const abc::CodeOffset allocation{static_cast<std::uint32_t>(bytes.size())};
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+  bytes.insert(bytes.end(), property.begin(), property.end());
+  bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), byte(Op::kRETURNUNDEFINED)});
+  const abc::CodeOffset handler{static_cast<std::uint32_t>(bytes.size())};
+  // Both language exceptions arrive with a local frame above the capture.
+  // The original allocation failure can instead reach this access before
+  // installing that frame. A real language throw in the gap must still count.
+  bytes.insert(bytes.end(), {byte(Op::kSTLEXVAR_IMM4_IMM4), 1, byte(Op::kRETURN)});
+  auto body = test::Body(bytes);
+  body.tries.push_back({first, handler.value - first.value, 0, 1});
+  body.handlers.push_back({{}, handler, static_cast<std::uint32_t>(bytes.size()) - handler.value});
+  for (const auto resources : {LexicalAllocationFailures::kObservable, LexicalAllocationFailures::kExcluded}) {
+    const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, 1,
+        nullptr, nullptr, PrivateNameUse::kObserve, nullptr, resources));
+    const auto summary = AnalyzeCaptureEnvironmentBindings(flow);
+    const auto excluded = resources == LexicalAllocationFailures::kExcluded;
+    bool allocation_arc = false;
+    std::size_t language_arcs = 0;
+    for (const auto& node : flow.nodes) {
+      const auto& instruction = flow.instructions[node.instruction.value];
+      for (const auto edge : std::span(node.successors).first(node.successor_count)) {
+        if (edge.kind != ExceptionArcKind::kException) continue;
+        if (instruction.pc == allocation) allocation_arc = true;
+        if (std::holds_alternative<NamedRead>(instruction.operation)) ++language_arcs;
+      }
+    }
+    test::Check(allocation_arc != excluded && language_arcs == (language_failure ? 3U : 2U));
+    if (!excluded || language_failure) {
+      const auto* failure = std::get_if<EnvironmentFlowFailure>(&summary);
+      test::Check(failure && failure->kind == EnvironmentFlowError::kAmbiguousJoin && failure->offset == handler);
+    } else {
+      const auto& capture = std::get<CaptureEnvironmentBindings>(summary);
+      test::Check(capture.bindings.size() == 1);
+      const auto& site = capture.bindings.front();
+      test::Check(flow.instructions[flow.nodes[site.instruction].instruction.value].pc == handler &&
+          site.binding.environment == EnvironmentRef{CapturedDepth{0}} && site.binding.slot == LexicalSlot{0});
+    }
+  }
 }
 }  // namespace
 // A listed transition that arrives with the target's first-state chain keeps
@@ -2232,7 +2378,53 @@ void CheckFrameArrivalsKeepOrdinaryJoins() {
               EnvironmentFrameError::kCorrespondence);
 }
 
-std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool split) {
+void CheckFrameArrivalsAtSharedContinuation(std::uint32_t calls, bool split) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  constexpr std::uint8_t kCallback = 1;
+  std::vector<std::uint8_t> bytes{byte(Op::kNEWLEXENV_IMM8), 1};
+  const auto position = [&] { return static_cast<std::uint32_t>(bytes.size()); };
+  const auto call = [&] {
+    bytes.insert(bytes.end(), {byte(Op::kLDA_V8), kCallback});
+    const auto pc = position();
+    bytes.insert(bytes.end(), {byte(Op::kCALLARG0_IMM8), 0});
+    return pc;
+  };
+  const auto protected_start = position();
+  call();
+  bytes.insert(bytes.end(), {byte(Op::kNEWLEXENV_IMM8), 1});
+  std::vector<std::uint32_t> nested_calls;
+  for (std::uint32_t i = 0; i < calls; ++i) {
+    if (split) bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), 2});
+    nested_calls.push_back(call());
+  }
+  const auto protected_end = position();
+  // Both ordinary exits into the shared continuation need the same height.
+  // The deeper throw must remain an alternate arrival at the handler.
+  bytes.insert(bytes.end(), {byte(Op::kPOPLEXENV), byte(Op::kJMP_IMM8), 4});
+  const auto handler = position();
+  bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), 2});
+  const auto read = position();
+  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0, byte(Op::kRETURN)});
+  auto body = test::Body(bytes);
+  GuardTry(body, protected_start, protected_end, handler, read);
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, abc::ProfileId::kDynamic1301, 5));
+  const auto result = ProposeEnvironmentFrameArrivals(flow);
+  const auto& selected = std::get<RepresentativeFrameArrivals>(result).alternatives;
+  std::vector<EnvironmentFrameEdge> expected;
+  for (const auto pc : nested_calls) expected.push_back(GuardThrow(flow, pc));
+  test::Check(selected == expected);
+  const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+  const auto view = ExceptionBindingView::Build(flow, frames, selected);
+  const auto& ordinary = std::get<ExceptionBindingView>(view);
+  const auto observe = GuardPhase(flow, read, ExceptionPhase::kBefore);
+  const auto routes = AnalyzeEnvironmentBindingTransitions(flow, ordinary, selected, std::span{&observe, 1});
+  const auto& site = std::get<EnvironmentBindingTransitions>(routes).sites.front();
+  test::Check(site.before && site.after && site.before != site.after);
+}
+
+enum class FrameBackedge { kRetain, kRenew };
+std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool split, FrameBackedge backedge_mode) {
   using Op = abc::Opcode;
   const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
   constexpr std::uint8_t kCondition = 3;
@@ -2265,11 +2457,13 @@ std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool
   patch(branch, position());
   bytes.insert(bytes.end(), {byte(Op::kLDA_V8), kCallback, byte(Op::kCALLARG0_IMM8), 0});
   const auto protected_end = position();
-  bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
-      byte(Op::kSTA_V8), kSaved,
-      byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 1,
-      byte(Op::kLDA_V8), kSaved,
-      byte(Op::kSTLEXVAR_IMM4_IMM4), 0});
+  if (backedge_mode == FrameBackedge::kRenew) {
+    bytes.insert(bytes.end(), {byte(Op::kLDLEXVAR_IMM4_IMM4), 0,
+        byte(Op::kSTA_V8), kSaved,
+        byte(Op::kPOPLEXENV), byte(Op::kNEWLEXENV_IMM8), 1,
+        byte(Op::kLDA_V8), kSaved,
+        byte(Op::kSTLEXVAR_IMM4_IMM4), 0});
+  }
   const auto backedge = position();
   bytes.insert(bytes.end(), {byte(Op::kJMP_IMM16), 0, 0});
   patch(backedge, loop);
@@ -2288,8 +2482,19 @@ std::uint64_t CheckFrameArrivalsOnExceptionalBackedges(std::uint32_t calls, bool
   test::Check(partition->alternatives == expected);
   const auto ssa = GuardSsa(flow, 5);
   const auto renewed = ProveEnvironmentRenewal(flow, ssa, EnvironmentRenewalResources::kExcluded, {}, partition->alternatives);
-  test::Check(std::holds_alternative<EnvironmentRenewal>(renewed));
   const ExceptionNodeId observed[]{GuardPhase(flow, loop, ExceptionPhase::kBefore)};
+  if (backedge_mode == FrameBackedge::kRetain) {
+    test::Check(std::get<EnvironmentRenewalFailure>(renewed).kind == EnvironmentRenewalError::kSourceScope);
+    const auto frames = std::get<EnvironmentFrames>(EnvironmentFrames::Build(flow));
+    const auto projection = ExceptionBindingView::Build(flow, frames, partition->alternatives);
+    const auto& ordinary = std::get<ExceptionBindingView>(projection);
+    const auto head = ordinary.Before()[observed[0].value];
+    test::Check(head && std::holds_alternative<EnvironmentId>(*head));
+    const auto cell = ordinary.Environments().Resolve(*head, LexicalAddress{{0}, {0}});
+    test::Check(std::get<LexicalBinding>(cell).environment == *head);
+  } else {
+    test::Check(std::holds_alternative<EnvironmentRenewal>(renewed));
+  }
   const auto replay = GuardProof(AnalyzeEnvironmentCaptureTransitions(
       flow, partition->alternatives, {}, observed, {}, &ssa));
   // Replaying the full graph still sees repeated frame changes. The height
@@ -2709,11 +2914,14 @@ int main() {
   CheckPairedCatchPayloads();
   CheckFrameArrivalsThroughTwoHandlers();
   CheckFrameArrivalsKeepOrdinaryJoins();
-  for (const bool split : {false, true}) {
-    const auto small = CheckFrameArrivalsOnExceptionalBackedges(200, split);
-    const auto boundary = CheckFrameArrivalsOnExceptionalBackedges(201, split);
-    test::Check(CheckFrameArrivalsOnExceptionalBackedges(402, split) < 3 * std::max(small, boundary));
-  }
+  for (const auto calls : {1u, 200u, 201u, 400u})
+    for (const bool split : {false, true}) CheckFrameArrivalsAtSharedContinuation(calls, split);
+  for (const auto mode : {FrameBackedge::kRetain, FrameBackedge::kRenew})
+    for (const bool split : {false, true}) {
+      const auto small = CheckFrameArrivalsOnExceptionalBackedges(200, split, mode);
+      const auto boundary = CheckFrameArrivalsOnExceptionalBackedges(201, split, mode);
+      test::Check(CheckFrameArrivalsOnExceptionalBackedges(402, split, mode) < 3 * std::max(small, boundary));
+    }
   CheckCaptureNeutralCrossing();
   CheckCaptureAfterStateGuard(true);
   CheckCaptureAfterStateGuard(false);
@@ -2740,10 +2948,13 @@ int main() {
   CheckCaptureLayoutJoin(2, 1);
   CheckCaptureLayoutJoin(1, 0);
   CheckCaptureLayoutJoin(2, 2);
+  for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
+    for (const bool language_failure : {false, true}) CheckCaptureLexicalAllocationFailure(profile, language_failure);
   CheckAllocationAbsenceAtJoin();
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckSlotWriterProvenance(padding);
   CheckFrameEntryAndParallelEdges();
   for (const auto count : {3U, 200U, 201U, 402U}) CheckManyBindingArrivals(count);
+  CheckManyBindingArrivals(3, true);
   CheckLoopFramePartition(1, LoopFrames::kRetainedInner);
   CheckLoopFramePartition(1, LoopFrames::kReplacedOuter);
   CheckLoopFramePartition(1, LoopFrames::kBalanced);
@@ -2759,6 +2970,7 @@ int main() {
   const auto repeated_201 = CheckCaptureTransition(201, false);
   test::Check(CheckCaptureTransition(402, false) < 3 * std::max(repeated_200, repeated_201));
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckConditionalFrameRoutes(padding);
+  for (const auto padding : {0U, 200U, 201U, 402U}) CheckUnobservedEntryPop(padding);
   for (const auto padding : {0U, 200U, 201U, 402U}) {
     for (const int delta : {-1, 0, 1}) CheckCaptureRouteCycle(padding, delta);
   }

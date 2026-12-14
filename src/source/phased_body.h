@@ -22,6 +22,10 @@ struct PhasedModuleBinding;
 struct ModuleAliases;
 struct PhasedParameterSource;
 class PhasedParameterPrelude;
+struct PhasedSignatureInput {
+  std::optional<abc::CodeOffset> generator_creation;
+  bool retained_captures = false;
+};
 enum class PhasedMethodError : std::uint8_t {
   kInput, kSsa, kEnvironment, kValues, kImport, kRegion, kControl, kEvaluation,
   kResourceLimit, kWorkLimit, kContract, kModules, kCells
@@ -158,7 +162,8 @@ class PhasedBody {
       bool allow_caller_cleanup = false, bool prepare_parameter_prelude = false,
       ConstructorReturnRetry* constructor_returns = nullptr,
       const ArrayRestStoreGap* raw_rest = nullptr,
-      analysis::LexicalAllocationFailures lexical_allocations = analysis::LexicalAllocationFailures::kObservable);
+      analysis::LexicalAllocationFailures lexical_allocations = analysis::LexicalAllocationFailures::kObservable,
+      PhasedSignatureInput signature = {});
   // One certified placement transition before family publication. Raw owned
   // analyses stay immutable; every subsequent view selects the same retry.
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
@@ -184,6 +189,9 @@ class PhasedBody {
   const std::shared_ptr<const analysis::ValueEnvironments>& SendableEnvironments() const;
   std::span<const analysis::GuardedSendableSlot> GuardedSendableSlots() const;
   std::span<const analysis::InstructionId> InitializedSendableLoads() const;
+  // Present when all original class reads agree on an invocation ancestor
+  // despite a projected lexical binding view. Class ownership is checked later.
+  std::optional<analysis::CapturedDepth> PhysicalSendableClassAncestor() const;
   const CellPlan* Cells() const;
   std::optional<ForOfEvaluationInput> ForOfInput() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;

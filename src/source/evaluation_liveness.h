@@ -31,6 +31,10 @@ enum class EvaluationStorageLifetime : std::uint8_t { kInvocation, kHandler, kIt
 // initialized lexical read with fresh cell/owner proof. Does not prove liveness.
 [[nodiscard]] bool CanElideEvaluation(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::OpId);
+// An independently saved immutable literal can be written at its original
+// uses after their owning intervals are proved.
+[[nodiscard]] bool IsRetainedImmediateCopy(const analysis::ValueProgram&,
+    const EvaluationPlan&, analysis::OpId);
 [[nodiscard]] std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(
     const analysis::ValueProgram&, const EvaluationPlan&, const analysis::ValueOperand&);
 // An original phi edge can forward retained storage or a verified repeatable

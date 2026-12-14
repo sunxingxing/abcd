@@ -5,6 +5,7 @@
 #include "class_initializers.h"
 
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <stdexcept>
 
@@ -18,6 +19,17 @@ const FileFunction* ClassCreator::Normal() const {
 const FilePhasedFunction* ClassCreator::Phase() const {
   const auto p = std::get_if<const FilePhasedFunction*>(&input_);
   return p ? *p : nullptr;
+}
+const ClassPrivateInstallations* ClassCreator::PrivateInstallations() const {
+  const auto* function = Normal();
+  return function ? function->private_installations.get() : nullptr;
+}
+const ClassPrivateInstallation* ClassCreator::PrivateClassAt(analysis::OpId creation) const {
+  const auto* installations = PrivateInstallations();
+  if (!installations) return nullptr;
+  const auto& sites = installations->sites;
+  const auto found = std::ranges::lower_bound(sites, creation, {}, &ClassPrivateInstallation::Creation);
+  return found != sites.end() && found->Creation() == creation && found->Matches(Graph()) ? &*found : nullptr;
 }
 ClassCreator ClassCreator::AsModuleEntry() const {
   ClassCreator result = *this;
@@ -60,17 +72,19 @@ std::span<const ClassDefinitionSite> ClassCreator::Definitions() const {
                  : Normal()->values.definitions.sites;
 }
 std::span<const ClassInitializerCall> ClassCreator::Initializers() const {
-  return Phase() ? std::span<const ClassInitializerCall>{Phase()->Phases().Classes().initializers}
-                 : Normal()->values.initializers.calls;
+  const auto* facts = InitializerFacts();
+  return facts ? std::span<const ClassInitializerCall>{facts->calls}
+               : std::span<const ClassInitializerCall>{};
 }
 const ClassInitializerCalls* ClassCreator::InitializerFacts() const {
-  const auto* normal = Normal();
-  return normal && normal->values.initializers.Matches(normal->values.graph)
-      ? &normal->values.initializers : nullptr;
+  const auto* facts = Phase() ? Phase()->Phases().Classes().initializers.get()
+      : Normal() ? &Normal()->values.initializers : nullptr;
+  return facts && facts->Matches(Graph()) ? facts : nullptr;
 }
 std::span<const ClassInstanceInitializer> ClassCreator::Instances() const {
-  return Phase() ? std::span<const ClassInstanceInitializer>{}
-                 : Normal()->values.initializers.instances;
+  const auto* facts = InitializerFacts();
+  return facts ? std::span<const ClassInstanceInitializer>{facts->instances}
+               : std::span<const ClassInstanceInitializer>{};
 }
 std::span<const analysis::InstructionId> ClassCreator::Children() const {
   return Phase() ? Phase()->Children() : Normal()->input.Children();
@@ -89,7 +103,8 @@ const analysis::ValueEnvironments* ClassCreator::Environments() const {
          : Normal()->values.environments ? &*Normal()->values.environments
                                          : nullptr;
 }
-std::optional<analysis::CaptureChain> ClassCreator::CaptureChainAt(analysis::OpId creation) const {
+std::optional<analysis::CaptureChain> ClassCreator::CaptureChainAt(analysis::OpId creation,
+    const analysis::EnvironmentRef* expected) const {
   const auto* environments = Environments();
   if (!environments || environments->flow.renewal ||
       (environments->flow.demand && !environments->flow.demand->alternative_arrivals.empty()) ||
@@ -97,6 +112,7 @@ std::optional<analysis::CaptureChain> ClassCreator::CaptureChainAt(analysis::OpI
     return {};
   const auto& flow = environments->flow;
   if (creation.value >= flow.before.size() || !flow.before[creation.value]) return {};
+  if (expected && *flow.before[creation.value] != *expected) return {};
   return flow.environments.Chain(*flow.before[creation.value]);
 }
 analysis::EntryFrameCount ClassCreator::EntryFramesAt(analysis::OpId creation) const {
@@ -105,24 +121,29 @@ analysis::EntryFrameCount ClassCreator::EntryFramesAt(analysis::OpId creation) c
   if (creation.value >= graph.ops.size()) return {};
   const auto chain = CaptureChainAt(creation);
   if (!chain) return {};
-  const auto* klass = std::get_if<ValueClassCreation>(&graph.ops[creation.value].operation);
+  const auto& operation = graph.ops[creation.value].operation;
+  const auto* klass = std::get_if<ValueClassCreation>(&operation);
+  const auto* method = std::get_if<ValueFunctionCreation>(&operation);
+  const bool retains_environment = (klass && klass->kind == abc::ClassKind::kOrdinary) ||
+      (method && method->kind == CreationKind::kMethod);
   const bool module_entry = module_entry_ || (Phase() && Phase()->IsModuleEntry());
-  // The pinned loader supplies GlobalEnv to the module function. An ordinary
-  // class captures the verified local chain without another lexical parent.
-  const auto coverage = module_entry && klass && klass->kind == abc::ClassKind::kOrdinary &&
-          !chain->outer.value ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix;
+  // The pinned loader supplies GlobalEnv to the module function. Ordinary
+  // class creation and RuntimeDefineMethod both retain the creator's chain.
+  const auto coverage = module_entry && retains_environment && !chain->outer.value
+      ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix;
   return {chain->locals, coverage};
 }
 analysis::EntryFrameCount ClassCreator::EntryFramesAt(
-    analysis::OpId creation, const analysis::OrdinaryCapture&) const {
+    analysis::OpId creation, const analysis::OrdinaryCapture& capture, analysis::EntryFrameCount parent) const {
   using namespace analysis;
-  if (creation.value >= Graph().ops.size() ||
-      !std::holds_alternative<ValueFunctionCreation>(Graph().ops[creation.value].operation)) return {};
-  const auto chain = CaptureChainAt(creation);
+  const auto chain = CaptureChainAt(creation, &capture.environment);
   if (!chain) return {};
-  const bool module_entry = module_entry_ || (Phase() && Phase()->IsModuleEntry());
-  return {chain->locals, module_entry && !chain->outer.value
-      ? EntryFrameCoverage::kModuleChain : EntryFrameCoverage::kKnownPrefix};
+  // Only a proved retained ancestor may preserve the module boundary.
+  // Local allocations alone still provide a finite prefix.
+  const auto count = parent.Available(*chain);
+  if (chain->outer.value > parent.value || count > std::numeric_limits<std::uint32_t>::max())
+    return {chain->locals};
+  return {static_cast<std::uint32_t>(count), parent.coverage};
 }
 const analysis::ValueEnvironments* ClassCreator::SendableEnvironments() const {
   return Phase() ? Phase()->Phases().SendableEnvironments().get() : nullptr;
@@ -267,8 +288,9 @@ BuildPhasedClassSites(const analysis::ValueProgram& graph) {
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kInput;
     auto& initializers = std::get<ClassInitializerCalls>(calls);
-    sites.initializers = std::move(initializers.calls);
-    auto definitions = FindClassDefinitions(graph);
+    auto definitions = FindClassDefinitions(graph, &initializers);
+    if (!initializers.calls.empty() || !initializers.instances.empty())
+      sites.initializers = std::make_shared<const ClassInitializerCalls>(std::move(initializers));
     if (const auto* error = std::get_if<ClassDefinitionError>(&definitions))
       return *error == ClassDefinitionError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassDefinitionError::kWorkLimit ? Error::kWorkLimit : Error::kInput;

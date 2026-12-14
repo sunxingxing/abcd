@@ -64,8 +64,8 @@ std::optional<FamilyTimeoutSite> FamilyTimeout(const FamilyPrepareFailure& failu
     if (!timeout || !tree->family_root || tree->method != timeout->method) return {};
     if (tree->member == FileFamily::kRoot && tree->family_root == timeout->method)
       return FamilyTimeoutSite{*timeout, *tree->family_root, {}, {}};
-    if (tree->member != FileFamily::kRoot && tree->family_root != timeout->method && tree->timeout_creation)
-      return FamilyTimeoutSite{*timeout, *tree->family_root, tree->timeout_creation->parent, tree->timeout_creation->pc};
+    if (tree->member != FileFamily::kRoot && tree->family_root != timeout->method && tree->failure_creation)
+      return FamilyTimeoutSite{*timeout, *tree->family_root, tree->failure_creation->parent, tree->failure_creation->pc};
   }
   return {};
 }
@@ -315,6 +315,16 @@ std::span<ClassPreparation::Body> ClassPreparation::MemberBodies() {
 std::span<const ClassPreparation::Body> ClassPreparation::MemberBodies() const {
   return shared_members ? std::span<const Body>{shared_members->members.bodies} : std::span<const Body>{bodies};
 }
+std::uint64_t ClassPreparation::InstanceFieldOwners() const {
+  if (instance_body == InstanceBody::kAbsent) return 0;
+  if (instance_body == InstanceBody::kDirect) return 1;
+  const auto members = MemberBodies();
+  const auto& fields = std::get<FamilyPreparation>(members.back());
+  // The instance initializer is the final family in emission order. When
+  // shared, its nested owners still belong to the deferred member plan.
+  return shared_members ? shared_members->Owners(members.size(), fields.MemberCount())
+                        : fields.OwnerCount();
+}
 std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -329,7 +339,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const CaptureStorage* creator_storage, ClassRootBinding root_binding,
     const ClassProjection* shared_projection,
     FamilyModuleInput record_modules, FamilyClassMode class_mode, const ClassPrivateInstallation* private_class,
-    StaticFieldInput static_fields) {
+    ClassFieldInput field_input) {
   try {
     ClassPreparation result;
     result.recovery = recovery;
@@ -354,7 +364,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
           previous.lexical_bindings == desired.lexical_bindings &&
           (!previous.sendable_slots || previous.sendable_slots == desired.sendable_slots)) {
         result.shared_members = self;
-        result.instance_field_family = self->members.instance_field_family;
+        result.instance_body = self->members.instance_body;
         result.next_owner = first_owner.value;
         auto family = std::size_t{1};  // The retained initializer is family zero.
         for (auto& body : result.MemberBodies()) {
@@ -430,12 +440,11 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
         read(Take<ClassTreeContext>(ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
             roles, functions, creator, definition.site.definition, method.kind, identity)));
       }
-    const auto read_fields = [&](FunctionContext context) {
+    const auto read_fields = [&](FunctionContext context,
+                                 const ClassPrivateInstallation* private_fields = nullptr) {
       const auto& method = index.methods[context.Position().value];
-      // A protected initializer needs the family reader's original exception
-      // input even when it has no child creations.
-      const bool retain = static_fields == StaticFieldInput::kFamily &&
-          context.InitializerSite()->kind == ClassInitializerKind::kStatic;
+      // The occurrence census needs a field body's original graph, even for a leaf.
+      const bool retain = field_input == ClassFieldInput::kFamily;
       if (!retain && !functions.HasCreations(context.Target()) && !(method.code && method.code->try_count) &&
           !context.InitializerSite()->sendable_receiver)
         return false;
@@ -451,7 +460,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       auto body = Take<FamilyPreparation>(FamilyPreparation::Read(file, header, index, lookup,
           roles, functions, std::move(context), destination, RecoveryMode::kCompleteOnly,
           modules ? &*modules : nullptr, creator, &classes, creator_storage, root_binding,
-          record_modules, class_mode));
+          record_modules, class_mode, private_fields));
       result.next_owner += body.OwnerCount();
       result.bodies.emplace_back(std::move(body));
       return true;
@@ -494,10 +503,16 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       result.next_owner += result.initializer_owners;
     }
     for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
-      if (result.instance_field_family) throw ClassTreeFailure{Error::kCreation};
+      if (result.instance_body != ClassPreparation::InstanceBody::kAbsent)
+        throw ClassTreeFailure{Error::kCreation};
       auto context = Take<FunctionContext>(ResolveClassInstanceInitializerContext(file, header, index,
-          lookup, roles, functions, *creator.Normal(), instance));
-      result.instance_field_family = read_fields(std::move(context));
+          lookup, roles, functions, creator, instance, private_class));
+      result.instance_body = read_fields(std::move(context), private_class)
+          ? ClassPreparation::InstanceBody::kFamily : ClassPreparation::InstanceBody::kDirect;
+      // A directly emitted field body owns one syntax tree even when it
+      // has no nested family to reserve. Keep the next class disjoint.
+      if (result.instance_body == ClassPreparation::InstanceBody::kDirect)
+        result.next_owner += result.InstanceFieldOwners();
     }
     if (result.next_owner > std::uint64_t{UINT32_MAX} + 1) throw ClassTreeFailure{Error::kResourceLimit};
     return result;
@@ -626,6 +641,25 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
         }
         if (!gap.InputGap()) throw ClassTreeFailure{Error::kMember};
         return gap;
+      }
+      if (const auto* body = std::get_if<FamilyTreeFailure>(&failed->cause);
+          body && body->family_root && body->method) {
+        if (const auto* call = body->MemberCallRefusal()) {
+          auto context = resolve();
+          if (context.Target() != *body->family_root) return {};
+          const auto& creation = body->failure_creation;
+          ClassMemberOmission gap{std::move(context), *call, *body->family_root, *body->method,
+              creation ? std::optional{creation->parent} : std::nullopt,
+              creation ? std::optional{creation->pc} : std::nullopt, call->working_pc,
+              std::make_shared<FamilyTreeFailure>(*body)};
+          // The containing member contributed no publishable tree. Retain the
+          // verified class layout and reserve the original family's owner IDs.
+          if (!gap.InputGap()) return {};
+          if (body->first_owner->value != next_owner)
+            throw ClassTreeFailure{Error::kMember};
+          next_owner += body->reserved_owners;
+          return gap;
+        }
       }
       const auto* family = std::get_if<FamilyFileFailure>(&failed->cause);
       const auto input = family ? FindClassInputOmission(*family) : std::nullopt;
@@ -845,18 +879,30 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
     // fields or the class is refused; it is never silently dropped.
     for (const auto& instance : InstanceInitializersAt(creator.Instances(), operation)) {
       if (tree.instance_fields) throw ClassTreeFailure{Error::kCreation};
-      if (preparation && preparation->instance_field_family) {
-        if (private_class) throw ClassTreeFailure{Error::kCreation};
+      if (preparation && preparation->instance_body == ClassPreparation::InstanceBody::kFamily) {
         if (prepared_body >= bodies.size()) throw ClassTreeFailure{Error::kMember};
         const auto* prepared = std::get_if<FamilyPreparation>(&bodies[prepared_body]);
         if (!prepared) throw ClassTreeFailure{Error::kMember};
-        check_instance_home(instance, prepared->Input().members.front().function.Graph());
+        check_private_field_order(prepared->Input().members.front().function.Graph());
+        if (!instance.prototype_home) {
+          const auto& members = prepared->Input().members;
+          std::vector<std::uint8_t> inherits_home(members.size());
+          for (std::size_t i = 0; i < members.size(); ++i) {
+            const auto& member = members[i];
+            // An arrow can observe its enclosing initializer's home. A
+            // separately owned method keeps its own home and is independent.
+            inherits_home[i] = i == 0 ||
+                (member.incoming && member.context && IsArrowCallable(member.context->Callable()) &&
+                 member.incoming->parent.value < i && inherits_home[member.incoming->parent.value]);
+            if (inherits_home[i]) check_instance_home(instance, member.function.Graph());
+          }
+        }
         auto [context, family] = finish_fields();
         tree.instance_fields.emplace(instance, std::move(context), std::move(family));
         continue;
       }
       auto body = Take<ClassInitializerFunction>(ReadClassInstanceInitializer(
-          file, header, index, lookup, roles, functions, *creator.Normal(),
+          file, header, index, lookup, roles, functions, creator,
           instance,
           globals && globals->module_enclosure
               ? &globals->module_enclosure->Context()

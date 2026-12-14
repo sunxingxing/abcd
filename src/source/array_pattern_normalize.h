@@ -32,9 +32,10 @@ struct ArrayPatternBody {
 // acquisition, each Step and the context end each keep one placeholder
 // instruction certified as an ArrayPatternOperation; all other protocol
 // instructions and their four kinds of try region are removed. A pattern is
-// folded only if no branch or handler outside it enters its interior and no
-// removed register write is live at the pattern's normal or exceptional
-// exits. Step replay can certify a primitive default on the undefined route.
+// folded only if no branch or handler outside it enters its interior and all
+// live exit values survive. Replay may remove writes proved equal to the
+// incoming version and keep a Step-prefix copy needed by an outer catch.
+// Step replay can certify a primitive default on the undefined route.
 // Unmatched acquisitions, including defaults that run user code, stay intact.
 // `pcs` maps the input body to original PCs (empty: identity).
 // Checked replay shares one raw edge index for all candidates. Per candidate,

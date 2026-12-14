@@ -34,6 +34,10 @@ const cases = [
     for (const inner in input) { saved = visit(inner); }
     saved = visit(key);
   }`],
+  ['nested-iterator', `for (const key in input) {
+    try { for (const value of [key]) { saved = visit(value); } }
+    catch (error) { visit(error); saved = key; }
+  }`],
   ['break', 'for (const key in input) { saved = visit(key); if (choose(key)) break; }'],
   ['finally', `try { for (const key in input) { saved = visit(key); } }
     finally { visit(0); }`],

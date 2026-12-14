@@ -46,13 +46,14 @@ std::vector<std::uint8_t> ProtocolPhis(const ValueProgram& graph,
   }
   return owned;
 }
-// Native iteration owns its private phis even when a source catch continues
-// the loop without closing it. Identity phis read their root directly.
+// Private enumeration and iteration phis have no catch slot. The verified
+// copy layout supplies the enumeration ownership of every input; retain the
+// independent for-of coverage check for its projected continuation edges.
 std::vector<std::uint8_t> SlotlessPhis(const ValueProgram& graph, const PhiCopies& copies,
     std::span<const ForOfUseDisposition> for_of, ExceptionCopyProjection projection) {
   auto owned=projection==ExceptionCopyProjection::kForOfProtocol ? ProtocolPhis(graph,for_of) : std::vector<std::uint8_t>{};
   for(std::size_t i=0;i<copies.copies.size();++i) {
-    if(copies.projection[i]!=PhiCopyUse::kIdentity)continue;
+    if(!ConsumedCopyUse(projection,copies.projection[i]))continue;
     if(owned.empty())owned.resize(graph.values.size());
     owned[copies.copies[i].destination.value]=1;
   }

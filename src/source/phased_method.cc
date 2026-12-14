@@ -23,6 +23,7 @@
 #include "module_reads.h"
 #include "method_timing.h"
 #include "phased_parameter_defaults.h"
+#include "../analysis/frame_entry.h"
 #include "../analysis/numeric_completion.h"
 
 namespace abcd::source {
@@ -64,9 +65,10 @@ bool IsOmittablePhasedControl(const PhasedControlFailure& failure) {
   if (!failure.completion_ports_failure) return false;
   if (failure.rest_store_gap) {
     const auto& gap = *failure.rest_store_gap;
+    const auto& location = failure.completion_ports_failure->location;
     return gap.begin < gap.store && gap.store < gap.end && failure.pc == gap.store && failure.working_pc &&
-        region->exception_region->body_pc && *region->exception_region->body_pc >= gap.begin &&
-        *region->exception_region->body_pc < gap.end;
+        location && location->method == failure.method && location->pc &&
+        *location->pc >= gap.begin && *location->pc < gap.end;
   }
   const auto& completion = *failure.completion_ports_failure;
   const auto* advance = UnstableAdvance(completion);
@@ -135,11 +137,13 @@ struct PhasedBody::Storage {
   std::optional<VerifiedProtocolRegionOwnership> protocols;
   std::optional<abc::MethodBody> protocol_body;
   std::shared_ptr<ConditionalFrameBinding> conditional_binding_join;
+  std::optional<analysis::CapturedDepth> physical_sendable_class_ancestor;
   std::shared_ptr<const PhasedOmissionRefusal> omission_refusal;
   std::optional<abc::CodeOffset> generator_invocation_end;
+  std::optional<abc::CodeOffset> signature_invocation_end;
   std::vector<ConstructorReturnPort> constructor_returns;
   analysis::PhasedValueInput Input() const {
-    return {*flow, *ssa, environments, values, proof, frame};
+    return {*flow, *ssa, environments, values, proof, frame, analysis::FreshFrameLocals(identity.profile)};
   }
 };
 struct PhasedBody::ContinuationRetry {
@@ -373,6 +377,34 @@ std::optional<analysis::ExceptionBindingView> RepresentativeBindings(
   return {};
 }
 
+std::optional<analysis::CapturedDepth> ProvePhysicalSendableClassAncestor(
+    const analysis::EnvironmentFrames& frames, const analysis::EnvironmentFlow& representative) {
+  using namespace analysis;
+  std::vector<EnvironmentFrameAncestor> selections;
+  std::optional<CapturedDepth> entry;
+  for (const auto& site : frames.Observations()) {
+    const auto* load = std::get_if<SendableClassLoad>(&site.operation);
+    if (!load) continue;
+    if (site.phase.value >= representative.before.size() || !representative.before[site.phase.value]) return {};
+    const auto selected = representative.environments.Ancestor(*representative.before[site.phase.value], load->depth);
+    const auto* selected_frame = std::get_if<EnvironmentRef>(&selected);
+    const auto* depth = selected_frame ? std::get_if<CapturedDepth>(selected_frame) : nullptr;
+    if (!depth || (entry && entry != *depth)) return {};
+    entry = *depth;
+    selections.push_back(site.ancestor);
+  }
+  if (!entry) return {};
+  // The declaration view proposes an address. The original SSA checks that
+  // address on every arrival before we retire its observations.
+  const auto verified = frames.VerifyEntryAncestors(selections, *entry);
+  if (const auto* failure = std::get_if<EnvironmentFrameError>(&verified)) {
+    if (*failure == EnvironmentFrameError::kResourceLimit) throw Error::kResourceLimit;
+    if (*failure == EnvironmentFrameError::kWorkLimit) throw Error::kWorkLimit;
+    return {};
+  }
+  return entry;
+}
+
 std::optional<analysis::ExceptionBindingView> BindCloseArrivals(
     const analysis::FramedValueInput& framed, std::span<const FrameCloseArrival> arrivals, std::optional<FrameBindingRefusal>& refusal) {
   using namespace analysis;
@@ -433,6 +465,110 @@ std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedVal
   return {};
 }
 
+// Replay the physical exception arcs against an independently checked
+// ordinary binding view. Identify local alternatives by their original
+// allocations so a later source proof can check their actual lifetimes.
+bool ReplayFrameReads(const analysis::FramedValueInput& framed, abc::EntityOffset method,
+    const analysis::ExceptionBindingView& view, std::span<const analysis::EnvironmentFrameEdge> alternatives,
+    FrameReadArrivals& selection, std::optional<PhasedCaptureGap>* capture_gap) {
+  using namespace analysis;
+  const auto observations = framed.frames->Observations();
+  std::vector<ExceptionNodeId> phases;
+  phases.reserve(observations.size());
+  for (const auto& site : observations) { phases.push_back(site.phase); }
+  auto traced = AnalyzeEnvironmentBindingTransitions(framed.flow, view, alternatives, phases);
+  const auto* routes = std::get_if<EnvironmentBindingTransitions>(&traced);
+  if (!routes) return false;
+  std::vector<std::optional<ExceptionNodeId>> allocations;
+  allocations.resize(view.Environments().Size());
+  for (const auto& allocation : view.Allocations()) {
+    if (allocation.environment.value >= allocations.size() || allocations[allocation.environment.value]) return false;
+    allocations[allocation.environment.value] = ExceptionNodeId{allocation.instruction};
+  }
+  const auto declaration = [&](const auto& resolved, bool alternate) -> std::optional<FrameReadBinding> {
+    const auto* storage = std::get_if<LexicalBinding>(&resolved);
+    if (!storage) return {};
+    FrameReadBinding result{*storage, {}};
+    if (const auto* local = std::get_if<EnvironmentId>(&storage->environment)) {
+      if (local->value >= allocations.size() || !allocations[local->value] ||
+          local->value >= routes->initial_allocations.size() || local->value >= routes->later_allocations.size()) return {};
+      result.allocation = allocations[local->value];
+      if (!routes->initial_allocations[local->value]) {
+        // A catch can read the local retained by the selected throw even
+        // after leaving its scope. The source placement still has to capture
+        // that activation before the throw and verify every use.
+        if (!alternate || routes->later_allocations[local->value]) return {};
+        result.capture_at_throw = true;
+      }
+    }
+    return result;
+  };
+  auto& reads = selection.reads;
+  const auto reached = std::ranges::count_if(routes->sites, [&](const auto& site) {
+    return site.after.has_value();
+  });
+  reads.reserve(reached);
+  bool exact_reads = true;
+  // A frame allocated by this invocation has a known slot capacity even
+  // when the method's inherited frame chain reaches the module.
+  const bool check_slot_range = capture_gap != nullptr;
+  for (std::size_t i = 0; i < routes->sites.size(); ++i) {
+    const auto& site = routes->sites[i];
+    if (site.phase != observations[i].phase || !site.before || view.Before()[site.phase.value] != site.before)
+      return false;
+    if (!site.after) continue;
+    const auto* observer = std::get_if<EnvironmentFrameObserver>(&observations[i].operation);
+    // Owner-normalized suspension carries the selected frame across both
+    // exits. The route replay follows them and still checks each later use.
+    if (observer && (*observer == EnvironmentFrameObserver::kAwait || *observer == EnvironmentFrameObserver::kYield))
+      continue;
+    // A deferred GetValue has an exact source projection. Other observations
+    // still leave the representative binding view available for a later,
+    // independently proved slot-range approximation.
+    const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
+    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) {
+      exact_reads = false;
+      if (!check_slot_range) return false;
+      continue;
+    }
+    const auto ordinary = declaration(view.Environments().Resolve(*site.before, cell->address), false);
+    const auto alternate_storage = view.Environments().Resolve(*site.after, cell->address);
+    if (check_slot_range && ordinary) {
+      const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
+      if (error && *error == EnvironmentError::kSlotRange) {
+        const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+        PhasedCaptureGap gap{insn.origin.value_or(insn.pc), insn.pc, cell->address};
+        const auto ancestor = view.Environments().Ancestor(*site.after, cell->address.depth);
+        const auto* frame = std::get_if<EnvironmentRef>(&ancestor);
+        const auto* local = frame ? std::get_if<EnvironmentId>(frame) : nullptr;
+        if (local && local->value < allocations.size() && allocations[local->value]) {
+          const auto* definition = view.Environments().Find(*local);
+          const auto& node = framed.flow.nodes[allocations[local->value]->value];
+          const auto& install = framed.flow.instructions[node.instruction.value];
+          if (definition && cell->address.slot.value >= definition->allocation.slots)
+            gap.slot_range = FrameSlotRangeEvidence{gap.pc, method, install.origin.value_or(install.pc),
+                cell->address.slot, definition->allocation.slots};
+        }
+        gap.approximate_from_join = !exact_reads || !reads.empty();
+        *capture_gap = gap;
+        // A known out-of-range physical read has no JavaScript value proof.
+        // Keep the checked ordinary view as an explicit approximation; unknown
+        // capacity still takes the partial-source route. Scalar effects remain.
+        if (gap.slot_range) return true;
+        return false;
+      }
+    }
+    const auto alternate = declaration(alternate_storage, true);
+    if (!ordinary || !alternate) {
+      exact_reads = false;
+      if (!check_slot_range) return false;
+    }
+    if (exact_reads) reads.push_back({site.phase, *ordinary, *alternate});
+  }
+  if (!exact_reads || reads.empty()) return false;
+  return true;
+}
+
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
     abc::EntityOffset method, analysis::ExceptionNodeId join, FrameReadArrivals& selection,
     std::optional<FrameBindingRefusal>& refusal, std::optional<PhasedCaptureGap>* capture_gap,
@@ -475,133 +611,34 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
 
     }
   }
-  if (!view) return {};
+  if (!view || !ReplayFrameReads(framed, method, *view, alternatives, selection, capture_gap)) return {};
+  if (!capture_gap || !*capture_gap || !(*capture_gap)->slot_range)
+    selection.alternatives = std::move(alternatives);
+  return view;
+}
+
+// A declaration view can span concrete generations and alternate throws.
+// Replay the original arrivals against either kind of verified topology.
+// Exact alternate reads need a fixed entry-relative cell. Captures and
+// writes still need their own placement proofs.
+std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueInput& framed,
+    const analysis::EnvironmentTopologyView& topology, std::span<const analysis::EnvironmentFrameEdge> alternatives,
+    std::span<const analysis::EnvironmentFrameEdge> inactive, analysis::EntryFrameCount entry_frames,
+    std::optional<PhasedCaptureGap>& gap) {
+  using namespace analysis;
+  if (alternatives.empty()) return {};
   const auto observations = framed.frames->Observations();
   std::vector<ExceptionNodeId> phases;
   phases.reserve(observations.size());
   for (const auto& site : observations) { phases.push_back(site.phase); }
-  auto traced = AnalyzeEnvironmentBindingTransitions(framed.flow, *view, alternatives, phases);
-  const auto* routes = std::get_if<EnvironmentBindingTransitions>(&traced);
-  if (!routes) return {};
-  std::vector<std::optional<ExceptionNodeId>> allocations;
-  allocations.resize(view->Environments().Size());
-  for (const auto& allocation : view->Allocations()) {
-    if (allocation.environment.value >= allocations.size() || allocations[allocation.environment.value]) return {};
-    allocations[allocation.environment.value] = ExceptionNodeId{allocation.instruction};
-  }
-  const auto declaration = [&](const auto& resolved) -> std::optional<FrameReadBinding> {
-    const auto* storage = std::get_if<LexicalBinding>(&resolved);
-    if (!storage) return {};
-    FrameReadBinding result{*storage, {}};
-    if (const auto* local = std::get_if<EnvironmentId>(&storage->environment)) {
-      // A source-level invocation binding names one frame for the whole call.
-      // A later installation may also be unique, but needs its own occurrence proof.
-      if (local->value >= allocations.size() || !allocations[local->value] ||
-          local->value >= routes->initial_allocations.size() || !routes->initial_allocations[local->value]) return {};
-      result.allocation = allocations[local->value];
-    }
-    return result;
-  };
-  auto& reads = selection.reads;
-  const auto reached = std::ranges::count_if(routes->sites, [&](const auto& site) {
-    return site.after.has_value();
-  });
-  reads.reserve(reached);
-  bool exact_reads = true;
-  // A frame allocated by this invocation has a known slot capacity even
-  // when the method's inherited frame chain reaches the module.
-  const bool check_slot_range = capture_gap != nullptr;
-  for (std::size_t i = 0; i < routes->sites.size(); ++i) {
-    const auto& site = routes->sites[i];
-    if (site.phase != observations[i].phase || !site.before || view->Before()[site.phase.value] != site.before)
-      return {};
-    if (!site.after) continue;
-    // A deferred GetValue has an exact source projection. Other observations
-    // still leave the representative binding view available for a later,
-    // independently proved slot-range approximation.
-    const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
-    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) {
-      exact_reads = false;
-      if (!check_slot_range) return {};
-      continue;
-    }
-    const auto ordinary = declaration(view->Environments().Resolve(*site.before, cell->address));
-    const auto alternate_storage = view->Environments().Resolve(*site.after, cell->address);
-    if (check_slot_range && ordinary) {
-      const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
-      if (error && *error == EnvironmentError::kSlotRange) {
-        const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
-        PhasedCaptureGap gap{insn.origin.value_or(insn.pc), insn.pc, cell->address};
-        const auto ancestor = view->Environments().Ancestor(*site.after, cell->address.depth);
-        const auto* frame = std::get_if<EnvironmentRef>(&ancestor);
-        const auto* local = frame ? std::get_if<EnvironmentId>(frame) : nullptr;
-        if (local && local->value < allocations.size() && allocations[local->value]) {
-          const auto* definition = view->Environments().Find(*local);
-          const auto& node = framed.flow.nodes[allocations[local->value]->value];
-          const auto& install = framed.flow.instructions[node.instruction.value];
-          if (definition && cell->address.slot.value >= definition->allocation.slots)
-            gap.slot_range = FrameSlotRangeEvidence{gap.pc, method, install.origin.value_or(install.pc),
-                cell->address.slot, definition->allocation.slots};
-        }
-        gap.approximate_from_join = !exact_reads || !reads.empty();
-        *capture_gap = gap;
-        // A known out-of-range physical read has no JavaScript value proof.
-        // Keep the checked ordinary view as an explicit approximation; unknown
-        // capacity still takes the partial-source route. Scalar effects remain.
-        if (gap.slot_range) return view;
-        return {};
-      }
-    }
-    const auto alternate = declaration(alternate_storage);
-    if (!ordinary || !alternate) {
-      exact_reads = false;
-      if (!check_slot_range) return {};
-    }
-    if (exact_reads) reads.push_back({site.phase, *ordinary, *alternate});
-  }
-  if (!exact_reads || reads.empty()) return {};
-  selection.alternatives = std::move(alternatives);
-  return view;
-}
-
-// A renewed declaration can span concrete loop generations. An alternate
-// path must select a fixed entry-relative cell. The ordinary path may read
-// an allocated cell whose physical installation the source verifier can name.
-// Captures and writes still need their own placement proofs.
-std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
-    const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames, std::optional<PhasedCaptureGap>* gap) {
-  using namespace analysis;
-  const auto topology = owner.VerifiedTopology();
-  if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa) return {};
-  const auto reserve = [&]<class T>(std::vector<T>& rows, std::size_t size) {
-    rows.reserve(size);
-  };
-  std::vector<EnvironmentFrameEdge> inactive;
-  reserve(inactive, owner.proof.excluded.size());
-  for (const auto& failure : owner.proof.excluded) {
-    const auto& node = framed.flow.nodes[failure.source.value];
-    for (std::uint8_t ordinal = 0; ordinal < node.successor_count; ++ordinal) {
-      const auto& edge = node.successors[ordinal];
-      if (edge.kind == ExceptionArcKind::kException && edge.target == failure.target)
-        inactive.push_back({failure.source, ordinal, edge.kind});
-    }
-  }
-  FrameReadArrivals result;
-  reserve(result.alternatives, owner.proof.alternative_arrivals.size());
-  std::ranges::set_difference(owner.proof.alternative_arrivals, inactive,
-      std::back_inserter(result.alternatives), [&](auto a, auto b) { return a < b; });
-  if (result.alternatives.empty()) return {};
-  const auto observations = framed.frames->Observations();
-  std::vector<ExceptionNodeId> phases;
-  reserve(phases, observations.size());
-  for (const auto& site : observations) { phases.push_back(site.phase); }
-  auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, result.alternatives, {}, phases, inactive, &framed.ssa);
+  auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, alternatives, {}, phases, inactive, &framed.ssa);
   const auto* paths = std::get_if<EnvironmentCaptureTransitions>(&traced);
   if (!paths) return {};
+  FrameReadArrivals result;
   const auto count = std::ranges::count_if(paths->sites, [&](const auto& site) {
     return site.after_transition.Witness() != nullptr;
   });
-  reserve(result.reads, count);
+  result.reads.reserve(count);
   struct AllocationSite {
     std::optional<ExceptionNodeId> phase;
     bool shared = false;
@@ -613,9 +650,9 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
     const auto* before = site.before_transition.Fixed();
     const auto* after = site.after_transition.Fixed();
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
-    const auto head = topology->before[site.phase.value];
+    const auto head = topology.before[site.phase.value];
     if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead || !head) return {};
-    const auto ordinary = topology->environments->Resolve(*head, cell->address);
+    const auto ordinary = topology.environments->Resolve(*head, cell->address);
     const auto* binding = std::get_if<LexicalBinding>(&ordinary);
     if (!binding) return {};
     if (!before || !after ||
@@ -623,9 +660,9 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
       // A varying physical selection supplies no value proof. A verified
       // ordinary binding can still mark the boundary of an approximation.
       const auto* captured = std::get_if<CapturedDepth>(&binding->environment);
-      if (gap && before && !after && (!captured || captured->value < entry_frames.value)) {
+      if (before && !after && (!captured || captured->value < entry_frames.value)) {
         const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
-        *gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
+        gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
             PhasedCaptureGapKind::kFrameSelection};
       }
       return {};
@@ -641,9 +678,8 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
       const auto* local = std::get_if<EnvironmentId>(&binding->environment);
       if (!local) return {};
       if (allocations.empty()) {
-        reserve(allocations, topology->environments->Size());
-        allocations.resize(topology->environments->Size());
-        for (const auto& allocation : topology->allocations) {
+        allocations.resize(topology.environments->Size());
+        for (const auto& allocation : topology.allocations) {
           if (allocation.environment.value >= allocations.size()) return {};
           auto& location = allocations[allocation.environment.value];
           if (location.phase) location.shared = true;
@@ -663,7 +699,29 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
           {{CapturedDepth{static_cast<std::uint32_t>(shifted)}, cell->address.slot}, {}}});
   }
   if (result.reads.empty()) return {};
+  result.alternatives.assign(alternatives.begin(), alternatives.end());
   return result;
+}
+
+std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
+    const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames,
+    std::optional<PhasedCaptureGap>& gap) {
+  using namespace analysis;
+  const auto topology = owner.VerifiedTopology();
+  if (!topology || owner.flow.get() != &framed.flow || owner.ssa.get() != &framed.ssa) return {};
+  std::vector<EnvironmentFrameEdge> inactive, alternatives;
+  inactive.reserve(owner.proof.excluded.size());
+  for (const auto& failure : owner.proof.excluded) {
+    const auto& node = framed.flow.nodes[failure.source.value];
+    for (std::uint8_t ordinal = 0; ordinal < node.successor_count; ++ordinal) {
+      const auto& edge = node.successors[ordinal];
+      if (edge.kind == ExceptionArcKind::kException && edge.target == failure.target)
+        inactive.push_back({failure.source, ordinal, edge.kind});
+    }
+  }
+  alternatives.reserve(owner.proof.alternative_arrivals.size());
+  std::ranges::set_difference(owner.proof.alternative_arrivals, inactive, std::back_inserter(alternatives));
+  return ProjectFrameReads(framed, *topology, alternatives, inactive, entry_frames, gap);
 }
 
 std::vector<CloseCaptureDemand> CloseCaptureDemands(const analysis::ExceptionFlow& flow,
@@ -737,6 +795,9 @@ PhasedBody& PhasedBody::operator=(PhasedBody&&) noexcept = default;
 PhasedBody::~PhasedBody() = default;
 const analysis::ValueProgram& PhasedBody::Graph() const { return storage_->graph; }
 std::shared_ptr<const ConditionalFrameBinding> PhasedBody::ConditionalBindingJoin() const { return storage_->conditional_binding_join; }
+std::optional<analysis::CapturedDepth> PhasedBody::PhysicalSendableClassAncestor() const {
+  return storage_->physical_sendable_class_ancestor;
+}
 void PhasedBody::RecordCloseSlotRange(FrameSlotRangeEvidence range) {
   const auto& join = storage_->conditional_binding_join;
   // The creator resolves the diagnostic before its family publishes the
@@ -786,7 +847,7 @@ std::optional<ForOfEvaluationInput> PhasedBody::ForOfInput() const {
 PhasedParameterSource PhasedBody::ParameterSource() const {
   return {storage_->identity, storage_->target, storage_->callable, storage_->graph, storage_->Input(),
       storage_->regions, Cells(), &ExceptionControlPlan(),
-      storage_->protocols ? &*storage_->protocols : nullptr};
+      storage_->protocols ? &*storage_->protocols : nullptr, storage_->signature_invocation_end};
 }
 PhasedParameterPrelude::PhasedParameterPrelude(std::unique_ptr<const PhasedBody::Storage> storage,
     const abc::MethodBody& body, PhasedParameterCertificate certificate)
@@ -795,7 +856,8 @@ PhasedParameterPrelude::PhasedParameterPrelude(std::unique_ptr<const PhasedBody:
 PhasedParameterPrelude::~PhasedParameterPrelude() = default;
 PhasedParameterSource PhasedParameterPrelude::Source() const {
   return {storage_->identity, storage_->target, storage_->callable, storage_->graph, storage_->Input(),
-      storage_->regions, storage_->cells ? &*storage_->cells : nullptr};
+      storage_->regions, storage_->cells ? &*storage_->cells : nullptr,
+      nullptr, nullptr, storage_->signature_invocation_end};
 }
 bool PhasedParameterPrelude::Matches(const abc::MethodBody& body, const abc::FrameLayout& frame) const {
   const auto same = [](auto input, const auto& owned) {
@@ -808,11 +870,14 @@ std::variant<std::uint64_t, ExceptionControlError> PhasedBody::RetryLexicalScope
     const abc::MethodBody& body, LexicalScopeDemand scope) {
   using Error = ExceptionControlError;
   try {
-    if (continuation_ || storage_->protocols) return Error::kStructure;
-    if (std::holds_alternative<ForwardCaptureScopeDemand>(scope) && !storage_->control.skeleton.loops.empty())
+    if (continuation_ ||
+        (storage_->protocols && std::holds_alternative<ControlLoopScopeDemand>(scope)))
       return Error::kStructure;
 
-    auto result = BuildExceptionControl(body, storage_->graph, storage_->Input(), storage_->regions, nullptr, {}, {}, TryExitMode::kLexical, scope);
+    const auto* protocols = storage_->protocols ? &*storage_->protocols : nullptr;
+    const auto& original = protocols && storage_->protocol_body ? *storage_->protocol_body : body;
+    auto result = BuildExceptionControl(original, storage_->graph, storage_->Input(), storage_->regions,
+        protocols, storage_->control.continuations, storage_->control.single_pass, TryExitMode::kLexical, scope);
     if (const auto* error = std::get_if<Error>(&result)) return *error;
     auto* control = std::get_if<ExceptionControl>(&result);
     if (!control) return Error::kStructure;
@@ -870,7 +935,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     analysis::EntryFrameCount entry_frames, std::optional<abc::CodeOffset> generator_invocation_end,
     std::span<const analysis::PrivateFieldSite> private_fields, bool allow_caller_cleanup,
     bool prepare_parameter_prelude, ConstructorReturnRetry* constructor_returns,
-    const ArrayRestStoreGap* raw_rest, analysis::LexicalAllocationFailures lexical_allocations) {
+    const ArrayRestStoreGap* raw_rest, analysis::LexicalAllocationFailures lexical_allocations,
+    PhasedSignatureInput signature) {
   MethodPerformanceScope performance(MethodPhase::kPrepare);
   using namespace analysis;
   try {
@@ -1045,6 +1111,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     };
     std::shared_ptr<ConditionalFrameBinding> conditional_binding_join;
     std::shared_ptr<PhasedOmissionRefusal> frame_omission_refusal;
+    std::optional<CapturedDepth> physical_sendable_class_ancestor;
     const auto prepare_environments = [&]() -> std::variant<EnvironmentFlow, PhasedFlowFailure> {
       const auto& ssa = *ssa_owner;
       std::shared_ptr<const EnvironmentDemand> unresolved_demand;
@@ -1108,7 +1175,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                   const bool partial = lexical_bindings == LexicalBindingMode::kPartialMember &&
                       context.ClassContext() && !context.ClassContext()->Constructor() && failure.pc;
                   const bool partial_closure = lexical_bindings == LexicalBindingMode::kPartialClosure;
-                  if (!failure.frame_close_arrivals.empty() || partial || partial_closure) {
+                  const bool check_exact_reads = lexical_bindings == LexicalBindingMode::kStrict && failure.pc;
+                  if (!failure.frame_close_arrivals.empty() || partial || partial_closure || check_exact_reads) {
                     try {
                       std::optional<FrameReadArrivals> reads;
                       const bool module_class_gap = partial && entry_frames.coverage == EntryFrameCoverage::kModuleChain;
@@ -1155,7 +1223,16 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           (*capture_gap)->slot_range.has_value();
                       const bool partial_binding = partial ||
                           (partial_closure && (!failure.frame_close_arrivals.empty() || out_of_range_read));
-                      const bool bind = partial_binding || lexical_bindings == LexicalBindingMode::kDraft;
+                      // A strict family can carry concrete alternate reads to
+                      // source verification, where their physical cells are bound.
+                      const bool exact_binding = check_exact_reads && reads && !reads->reads.empty();
+                      // The terminal proof covers the physical cleanup on every
+                      // close failure. Keep it conditional until the final tree
+                      // verifies the iterator and the sealed entry chain.
+                      const bool terminal_binding = terminal_scope_exit &&
+                          entry_frames.coverage == EntryFrameCoverage::kModuleChain;
+                      const bool bind = partial_binding || exact_binding || terminal_binding ||
+                          lexical_bindings == LexicalBindingMode::kDraft;
                       if (candidate && !bind)
                         failure.frame_bindings = std::make_shared<const ExceptionBindingView>(std::move(*candidate));
                       if (candidate && (!bind || (partial_closure && !reads)) &&
@@ -1171,60 +1248,82 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                         }
                       }
-                      if (!candidate && partial && renewal_arrivals.empty()) {
-                        // A handler's own operands can have different
-                        // unresolved frame tails after another handler
-                        // rethrows. Discover a declaration-only partition
-                        // from the original phase arcs in this case.
+                      if (!candidate && (partial || partial_closure) && renewal_arrivals.empty()) {
+                        // A rethrow can join handlers whose inputs have
+                        // different physical frame tails. Members and
+                        // closures both need a checked declaration view;
+                        // the original exception arrivals still supply reads.
                         auto proposed = ProposeEnvironmentFrameArrivals(flow);
                         if (auto* partition = std::get_if<RepresentativeFrameArrivals>(&proposed)) {
                           renewal_arrivals = std::move(partition->alternatives);
                         }
                       }
                       if (!candidate && !renewal_arrivals.empty()) {
-                        const auto recover_renewed_bindings = [&] {
+                        const auto publish_projection = [&](EnvironmentFlow&& value,
+                            std::optional<FrameReadArrivals> choices, std::optional<PhasedCaptureGap> gap) {
+                          auto condition = std::make_shared<ConditionalFrameBinding>(ConditionalFrameBinding{
+                              context.Target(), *failure.pc, value.bindings.size(), false, {}, std::move(choices)});
+                          if (gap) {
+                            condition->ordinary_frame_approximation = gap->pc;
+                            failure.capture_gap = std::move(gap);
+                          }
+                          conditional_binding_join = std::move(condition);
+                          environment_result = std::move(value);
+                        };
+                        const auto admissible = [&](const std::optional<FrameReadArrivals>& choices,
+                            const std::optional<PhasedCaptureGap>& gap) {
+                          return choices || (lexical_bindings == LexicalBindingMode::kPartialMember &&
+                              gap && gap->kind == PhasedCaptureGapKind::kFrameSelection);
+                        };
+                        const auto recover_partition = [&] {
                           // Only declaration inference uses the alternate
                           // view. Replay physical frame choices separately
                           // and retain the original scalar graph for source checks.
                           auto retried = ProveEnvironmentRenewal(flow, ssa, renewal_resources, {}, renewal_arrivals);
-                          auto* proof = std::get_if<EnvironmentRenewal>(&retried);
-                          if (!proof) return;
-
-                          auto prepared = carry == EnvironmentCarryMode::kTopologyOnly && !proof->carries.empty()
+                          if (const auto* refused = std::get_if<EnvironmentRenewalFailure>(&retried)) {
+                            // A partition with no renewal events can still
+                            // give a stable declaration view. Check it on the
+                            // same arcs before replaying physical selections.
+                            if (module_class_gap && refused->kind == EnvironmentRenewalError::kSourceScope) {
+                              auto ordinary = RepresentativeBindings(framed, renewal_arrivals, failure.frame_binding_refusal);
+                              if (!ordinary) return;
+                              std::optional<PhasedCaptureGap> gap;
+                              auto choices = ProjectFrameReads(framed, EnvironmentTopologyView{ordinary->bindings_},
+                                  renewal_arrivals, {}, entry_frames, gap);
+                              if (!choices && !gap) {
+                                FrameReadArrivals reads;
+                                if (ReplayFrameReads(framed, context.Target(), *ordinary, renewal_arrivals, reads, nullptr)) {
+                                  reads.alternatives = std::move(renewal_arrivals);
+                                  choices = std::move(reads);
+                                }
+                              }
+                              if (admissible(choices, gap))
+                                publish_projection(std::move(ordinary->bindings_), std::move(choices), std::move(gap));
+                            }
+                            return;
+                          }
+                          auto& proof = std::get<EnvironmentRenewal>(retried);
+                          auto prepared = carry == EnvironmentCarryMode::kTopologyOnly && !proof.carries.empty()
                               ? EnvironmentRenewalEvidence::PrepareCarry(
-                                  working_flow, ssa_owner, std::move(*proof))
+                                  working_flow, ssa_owner, std::move(proof))
                               : EnvironmentRenewalEvidence::PrepareConditional(
-                                  working_flow, ssa_owner, std::move(*proof));
+                                  working_flow, ssa_owner, std::move(proof));
                           auto* checked = std::get_if<EnvironmentRenewalEvidence>(&prepared);
                           if (!checked) return;
-                          const auto topology = *checked->VerifiedTopology();
-
-                          auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames,
-                              &failure.capture_gap);
-                          // Approximation keeps the ordinary declaration hypothesis.
-                          // It never certifies physical reads on alternate arrivals.
-                          const bool approximate = !choices &&
-                              lexical_bindings == LexicalBindingMode::kPartialMember &&
-                              failure.capture_gap &&
-                              failure.capture_gap->kind == PhasedCaptureGapKind::kFrameSelection;
-                          if (!choices && !approximate) return;
+                          std::optional<PhasedCaptureGap> gap;
+                          auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, gap);
+                          if (!admissible(choices, gap)) return;
                           auto projected = checked->CopyTopology();
                           auto* value = std::get_if<EnvironmentFlow>(&projected);
                           if (!value) return;
-
-                          auto evidence = std::make_shared<const EnvironmentRenewalEvidence>(std::move(*checked));
-                          auto condition = std::make_shared<ConditionalFrameBinding>(ConditionalFrameBinding{
-                              context.Target(), *failure.pc, value->bindings.size(), false, {}, std::move(choices)});
-                          if (approximate) condition->ordinary_frame_approximation = failure.capture_gap->pc;
-                          value->renewal = std::move(evidence);
-                          conditional_binding_join = std::move(condition);
-                          environment_result = std::move(*value);
+                          value->renewal = std::make_shared<const EnvironmentRenewalEvidence>(std::move(*checked));
+                          publish_projection(std::move(*value), std::move(choices), std::move(gap));
                         };
-                        recover_renewed_bindings();
+                        recover_partition();
                       }
 
                       if (candidate && bind) {
-                        if (partial_binding) {
+                        if (partial_binding || exact_binding || terminal_binding) {
                           auto condition = std::make_shared<ConditionalFrameBinding>(
                               ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
                                   // A live choice names each already bound cell directly. The legacy
@@ -1255,6 +1354,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
           }
           if (const auto* draft = std::get_if<EnvironmentFlow>(&environment_result)) {
             if (conditional_binding_join && error->frame_join) {
+              if (const auto& physical = error->frame_join->frames) {
+                physical_sendable_class_ancestor = ProvePhysicalSendableClassAncestor(*physical, *draft);
+              }
               if (IsOmittablePhasedFrame(failure)) {
                 // Preserve the already-checked frame omission for this member.
                 // The conditional import has no source lifetime proof yet.
@@ -1402,14 +1504,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
     }
     if (locals) loads.insert(loads.end(), locals->loads.begin(), locals->loads.end());
     if (captures) loads.insert(loads.end(), captures->loads.begin(), captures->loads.end());
-    std::vector<EntryValueFact> entries;
-    entries.reserve(ssa.Values().size());
-    for (std::size_t i = 0; i < ssa.Values().size(); ++i) {
-      const auto& value = ssa.Values()[i];
-      const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
-      if (reg && reg->value >= frame.locals && std::holds_alternative<MethodEntry>(value.origin))
-        entries.push_back({{static_cast<std::uint32_t>(i)}, ValueKinds::Language()});
-    }
+    const auto frame_locals = FreshFrameLocals(context.Identity().profile);
+    const auto entries = FrameEntryFacts(ssa.Values(), frame.locals, frame_locals);
     // Guarded module facts apply to the certified pair, never the raw load.
     // Preserve its source correspondence below before any evaluation/publication.
     // Local load facts require completed-store dominance. EVERY store is
@@ -1501,7 +1597,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       auto proof = std::get<ExceptionInputProof>(std::move(verified));
       proof.module_reads = module_reads;
-      const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
+      const PhasedValueInput input{flow, ssa, environments, values, proof, frame, frame_locals};
       auto built_import = BuildPhasedValues(input);
       if (const auto* failure = std::get_if<ValueImportFailure>(&built_import)) {
         auto original = *failure;
@@ -1547,7 +1643,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       }
       std::optional<ValueEnvironments> cell_environments;
       std::optional<CellPlan> cells;
-      if (needs_cells) {
+      if (needs_cells || signature.retained_captures) {
         // Keep working IDs with their owner. Original phase EnvironmentIds are
         // a separate namespace; capture rebasing must use allocation provenance.
         cell_environments = PhaseResult<ValueEnvironments>(BuildPhasedValueEnvironments(
@@ -1675,8 +1771,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               std::move(protocols),
                                               std::move(protocol_body),
                                               conditional_binding_join,
+                                              physical_sendable_class_ancestor,
                                               std::move(omission_refusal),
                                               generator_invocation_end,
+                                              signature.generator_creation,
                                               constructor_returns ? std::move(constructor_returns->ports) :
                                                   std::vector<ConstructorReturnPort>{}});
       };
@@ -1695,7 +1793,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         };
         if (std::ranges::none_of(imported.graph.ops, frame_syntax)) {
           const auto source = PhasedParameterSource{context.Identity(), context.Target(),
-              context.Callable(), imported.graph, input, regions, cells ? &*cells : nullptr};
+              context.Callable(), imported.graph, input, regions, cells ? &*cells : nullptr,
+              nullptr, nullptr, signature.generator_creation};
           auto proposed = ProvePhasedParameterDefaults(source, body, frame, context.Length());
           if (auto* proof = std::get_if<PhasedParameterCertificate>(&proposed); proof && !proof->defaults.empty()) {
             // This is a parameter input only. The residual must build and
@@ -1808,6 +1907,37 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             result.working_pc = advance->working_pc;
             failure.location = TreeLocation{.method = context.Target(), .operation = advance->operation,
                 .pc = result.pc, .working_pc = result.working_pc};
+          }
+          const auto* close = std::get_if<CloseCompletionFailure>(&failure.cause);
+          // The collector replay already established the Set completion and
+          // its handler. Identify the failed close inside that collector,
+          // even if the enclosing control region starts at an earlier action.
+          if (result.kind == Error::kControl && iterator_surface == IteratorSurface::kNative && raw_rest &&
+              close && close->kind == CloseCompletionError::kCompletion && close->derivation &&
+              raw_rest->begin < raw_rest->store && raw_rest->store < raw_rest->end) {
+            const auto original_pc = [](const SemanticInstruction& instruction) {
+              return instruction.origin.value_or(instruction.pc);
+            };
+            auto location = failure.location.value_or(TreeLocation{
+                .method = context.Target(), .pc = result.pc, .working_pc = result.working_pc});
+            const auto& derivation = *close->derivation;
+            if (derivation.node && derivation.node->value < flow.nodes.size()) {
+              const auto& instruction = flow.instructions[flow.nodes[derivation.node->value].instruction.value];
+              location = TreeLocation{.method = context.Target(),
+                  .pc = original_pc(instruction), .working_pc = instruction.pc};
+            } else if (derivation.read) {
+              location = OperationLocation(imported.graph, *derivation.read, context.Target());
+            }
+            if (location.pc && *location.pc >= raw_rest->begin && *location.pc < raw_rest->end) {
+              const auto store = std::ranges::lower_bound(flow.instructions, raw_rest->store, {}, original_pc);
+              if (store != flow.instructions.end() && original_pc(*store) == raw_rest->store &&
+                  std::holds_alternative<ValueWrite>(store->operation)) {
+                failure.location = location;
+                result.rest_store_gap = *raw_rest;
+                result.pc = raw_rest->store;
+                result.working_pc = store->pc;
+              }
+            }
           }
           result.completion_ports_failure=std::move(failure);return result;
         };

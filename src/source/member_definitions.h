@@ -109,9 +109,10 @@ struct MemberDefinitionProjection {
       (role == analysis::OperandRole::kBase || role == analysis::OperandRole::kHomeObject);
 }
 // Proves a closed, unobserved allocation-to-installation effect corridor on
-// fresh ordinary objects, rederiving supplied sites. No class private-cell,
-// prototype-read or instance-initializer exceptions apply. This does not prove
-// descriptor/key merging, buffer state, function bodies or source correspondence.
+// fresh ordinary objects, rederiving supplied sites. An object used as a
+// nested operand keeps its own corridor and exactly one consuming use.
+// Descriptor/key merging, buffer state, function bodies and source
+// correspondence have separate proofs.
 // A checked phased read/guard pair may occupy one operand of the corridor.
 // Supply pairs for this graph, sorted by read, from the guarded-read proof.
 [[nodiscard]] std::variant<MemberDefinitionProjection, MemberDefinitionError>

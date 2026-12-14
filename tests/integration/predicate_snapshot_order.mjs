@@ -254,6 +254,70 @@ async function verifyPostfixSnapshots() {
   return count;
 }
 
+async function verifyNestedSnapshots() {
+  let count = 0;
+  const cases = [
+    ["plain-nested-test", "target", "later.value, text", "typeof saved", true],
+    ["member-nested-test", "target.get", "later.value, later.inner.more, text", "typeof (typeof saved)", true],
+    ["no-intervening-read", "target", "0, text", "typeof saved", true],
+    ["non-test-result", "target", "later.value, text", "typeof saved", false],
+  ];
+  for (const [name, callee, args, spelling, test] of cases) {
+    const input = join(scratch, name + ".mjs");
+    writeFileSync(input, `export function run(read, target, later) {
+      const saved = read();
+      const text = ${spelling};
+      const result = ${callee}(${args});
+      ${test ? "return result === undefined ? saved : result;" : "return [saved, result];"}
+    }`);
+    const original = await import(pathToFileURL(input));
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const recovered = await import(pathToFileURL(recover(name + "-api" + api, input, level, api)));
+      for (const empty of [false, true]) for (const replace of [false, true]) {
+        for (const failure of [null, "read", "lookup", "later", "inner", "more", "call", "replacement"]) {
+          const observe = run => {
+            const events = [];
+            const token = Symbol("exception");
+            const saved = Object.freeze({ name: "saved" });
+            const step = (event, ...values) => {
+              events.push([event, ...values]);
+              if (event === failure) throw token;
+            };
+            const call = function (...arguments_) {
+              assert.equal(this, callee === "target" ? undefined : target);
+              step("call", ...arguments_);
+              return empty ? undefined : "returned";
+            };
+            const target = callee === "target" ? call : { get get() { step("lookup"); return call; } };
+            const read = () => { step("read"); return saved; };
+            const later = {
+              get value() {
+                step("later");
+                if (replace && callee !== "target")
+                  Object.defineProperty(target, "get", { value() { step("replacement"); } });
+                return 1;
+              },
+              get inner() { step("inner"); return { get more() { step("more"); return 2; } }; },
+            };
+            const describe = value => value === saved ? "original result" : value;
+            try {
+              const result = run(read, target, later);
+              return { events, result: Array.isArray(result) ? result.map(describe) : describe(result) };
+            } catch (error) {
+              assert.equal(error, token);
+              return { events, threw: failure };
+            }
+          };
+          assert.deepEqual(observe(recovered.run), observe(original.run),
+            `${name} API${api} O${level} empty=${empty} replace=${replace} failure=${failure}`);
+          ++count;
+        }
+      }
+    }
+  }
+  return count;
+}
+
 try {
   for (const [name, source] of variants) {
     const input = join(scratch, `${name}.mjs`);
@@ -279,7 +343,8 @@ try {
   }
   const deferred = await verifyDeferredSnapshots();
   const postfix = await verifyPostfixSnapshots();
-  console.log(`predicate_snapshot_order_source_test passed ${960 + deferred + postfix} comparisons`);
+  const nested = await verifyNestedSnapshots();
+  console.log(`predicate_snapshot_order_source_test passed ${960 + deferred + postfix + nested} comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

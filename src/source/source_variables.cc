@@ -17,6 +17,27 @@
 #include <stdexcept>
 namespace abcd::source {
 namespace {
+void PrepareGuardedCallCompletions(NullishSyntax& syntax, const BindingInitializers& bindings) {
+  if (syntax.guarded_call_completions.empty()) return;
+  std::vector<std::uint8_t> retained(syntax.effects.size());
+  for (std::size_t i = 0; i < syntax.effects.size(); ++i) {
+    retained[i] = std::visit([&](const auto& effect) {
+      using T = std::decay_t<decltype(effect)>;
+      if constexpr (std::is_same_v<T, NullishEffectSequence>) {
+        return retained[effect.first.value] != 0 || retained[effect.second.value] != 0;
+      } else if constexpr (std::is_same_v<T, NullishExpressionEffect>) {
+        return !bindings.omitted[effect.statement.value];
+      } else if constexpr (std::is_same_v<T, StmtId>) {
+        return !bindings.omitted[effect.value];
+      } else {
+        return true;
+      }
+    }, syntax.effects[i]);
+  }
+  for (auto& completion : syntax.guarded_call_completions) {
+    if (completion) completion->needs_activation = retained[completion->skipped.value] || retained[completion->taken.value];
+  }
+}
 // Partition by complete source-root ownership of the retained effects. The
 // original flow proof and lookup tables are borrowed. No new execution graph
 // or copied edge collection is needed for the syntax boundary.
@@ -248,6 +269,7 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     if(std::holds_alternative<TreeStructureError>(bindings) && !trace.failure.obligation)
       trace.failure.obligation=TreeObligation::kBindings;
     result.bindings=consume(std::move(bindings));
+    PrepareGuardedCallCompletions(result.nullish, result.bindings);
     VerifyGeneratorInvocationBindings(tree, result.bindings, invocation);
     result.generator_prefix = invocation.prefix;
     if (tree.generator_invocation_end && IsGeneratorCallable(tree.callable))

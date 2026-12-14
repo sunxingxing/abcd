@@ -114,6 +114,10 @@ struct LiteralPlan {
 inline bool IsStagedLiteral(const LiteralPlan* plan, analysis::OpId id) {
   return plan && id.value < plan->staged.size() && plan->staged[id.value];
 }
+// Keep all already available key and value operands in the native literal's
+// schedule. Staged definitions still have their ordinary statement operands.
+void PinLiteralFieldOperands(const analysis::ValueProgram&, const EvaluationPlan&,
+    std::span<std::uint8_t> pinned);
 // The array's exact-use and effect replay can publish a staged object's
 // definitions inside the containing array. Staged indexed arrays keep their
 // own cursor proof. Staged field discovery itself does not change.

@@ -6,7 +6,6 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
 
 const [structure, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-forwarded-snapshot-'));
@@ -17,6 +16,20 @@ const relayed = transfer => `for (const item of iterable) {
   try { if (choose(item)) { ${transfer} } after(item); }
   catch (error) { throw error; }
 }`;
+const snapshotRelay = ({chain = false, observe = false} = {}) => {
+  const transfer = `if (choose(item)) break;
+    if (choose(result)) return result;`;
+  const guarded = `try {
+    result = before(item);
+    result = before(result);
+    after(after.snapshot);
+    ${observe ? '' : transfer}
+  } catch (error) { ${observe ? 'after(error); ' : ''}throw error; }
+  ${observe ? transfer : ''}`;
+  return `for (const item of iterable) {
+    ${chain ? `try { ${guarded} } catch (error) { throw error; }` : guarded}
+  }`;
+};
 const capturedCounter = update => `
   const reads = [], writes = [];
   for (let i = 0; i < 3; ${update}) {
@@ -51,6 +64,9 @@ const bodies = {
     body: `${relayed('return item;')} result = before(1); ${relayed('return item;')}`},
   relayedBreak: {initial: 'before(0)', reentry: true,
     body: `${relayed('break;')} result = before(1); ${relayed('break;')}`},
+  privateSnapshot: {body: snapshotRelay(), readSnapshot: true},
+  privateSnapshotChain: {body: snapshotRelay({chain: true}), readSnapshot: true},
+  observedSnapshot: {body: snapshotRelay({observe: true}), readSnapshot: true},
   renewedAfterClose: {body: `${relayed('break;')} ${capturedCounter('++i')}`},
   renewedBeforeClose: {body: `${capturedCounter('i = i + 1')} ${relayed('break;')}`},
 };
@@ -91,19 +107,21 @@ function trace(assess, selected, failure, selectedLoop) {
     };
     return iterator;
   }};
+  const after = input => {
+    if (input === 'enter handler') {
+      call('enter handler');
+      throw entry;
+    }
+    call(input === exception ? 'after exception' : 'after value', input);
+  };
+  Object.defineProperty(after, 'snapshot', {get() { call('read snapshot'); return 'snapshot'; }});
   try {
     const result = assess(iterable, input => { call('before', input); return `saved:${input}`; },
       input => {
         call(`choose ${input}`);
         return input === selected && (selectedLoop === undefined || selectedLoop === count.get('acquire'));
       },
-      input => {
-        if (input === 'enter handler') {
-          call('enter handler');
-          throw entry;
-        }
-        call(input === exception ? 'after exception' : 'after value', input);
-      });
+      after);
     return {events, result: identify(result)};
   } catch (error) {
     assert.equal(error, exception);
@@ -113,7 +131,7 @@ function trace(assess, selected, failure, selectedLoop) {
 
 let comparisons = 0;
 try {
-  for (const [name, {body, initial = 'null', reentry = false}] of Object.entries(bodies)) {
+  for (const [name, {body, initial = 'null', reentry = false, readSnapshot = false}] of Object.entries(bodies)) {
     for (const observation of ['result', 'error']) {
       const code = `export function assess(iterable, before, choose, after) {
         let result = ${initial};
@@ -134,11 +152,14 @@ try {
         const record = manifest.records.find(entry => entry.source_status !== 2);
         assert.ok(record.source_complete,
           `${label} ${JSON.stringify(record.source_failure ?? record.source_printing)}`);
-        const {assess} = await import(pathToFileURL(join(out, record.source)));
+        const recovered = readFileSync(join(out, record.source), 'utf8');
+        const {assess} = await import('data:text/javascript,' + encodeURIComponent(recovered));
         const failures = [undefined, 'before', 'after value', 'after value:2', 'after exception', 'choose null',
           'acquire', 'read next', 'step 0', 'step 1', 'done 1', 'value 1', 'read return', 'close'];
         if (reentry) failures.push('before:2', 'acquire:2', 'read next:2', 'step 0:2', 'done 1:2', 'value 1:2', 'read return:2', 'close:2');
-        for (const selected of [null, 1, 2, 3])
+        if (readSnapshot) failures.push('before:2', 'read snapshot', 'read snapshot:2', 'choose saved:saved:1');
+        const selections = readSnapshot ? [null, 1, 2, 3, 'saved:saved:1'] : [null, 1, 2, 3];
+        for (const selected of selections)
           for (const selectedLoop of reentry ? [undefined, 2] : [undefined])
             for (const failure of failures) {
               assert.deepEqual(trace(assess, selected, failure, selectedLoop),

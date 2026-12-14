@@ -85,13 +85,23 @@ std::optional<analysis::OpId> ArgumentPrefixSnapshot(const analysis::ValueProgra
 // receiver check separately, and the corridor still owns order and catches.
 std::optional<analysis::OpId> ReceiverArgumentLoad(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::OpId check);
-// Reads must stay behind the snapshot assignment. Walk the original def-use
-// links of this private value so earlier operands cannot see an uninitialized
-// source temporary. Canonical alias copies are visited once, without an index.
-std::optional<analysis::UseId> FirstReceiverArgumentUse(const analysis::ValueProgram&,
-    const EvaluationPlan&, analysis::OpId load, analysis::OpId check);
-bool ReceiverArgumentPrefix(const analysis::ValueProgram&, const EvaluationPlan&,
-    std::span<const analysis::OpId>, std::size_t index, analysis::UseId);
+// Within one scheduling pass, an Inline ownership edge is never withdrawn.
+// Compress checked paths to their current endpoint, which can acquire a
+// consumer later. A retry or verification uses its own index.
+class ReceiverArgumentUses {
+ public:
+  ReceiverArgumentUses(const analysis::ValueProgram& graph, const EvaluationPlan& plan)
+      : graph_(graph), plan_(plan) {}
+  std::optional<analysis::UseId> First(analysis::OpId load, analysis::OpId check);
+  bool MatchesPrefix(std::span<const analysis::OpId>, std::size_t, analysis::UseId);
+
+ private:
+  std::optional<analysis::UseId> Argument(analysis::UseId);
+  std::optional<analysis::UseId> Next(analysis::UseId) const;
+  const analysis::ValueProgram& graph_;
+  const EvaluationPlan& plan_;
+  std::vector<std::optional<analysis::UseId>> endpoints_;
+};
 inline bool EagerCallArgument(const analysis::ValueOp& operation, const analysis::OperandUse& use) {
   const auto* invoke = std::get_if<analysis::ValueInvoke>(&operation.operation);
   return invoke && invoke->form == analysis::CallArgumentForm::kRegisters &&

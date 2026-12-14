@@ -255,7 +255,6 @@ int main(int argc, char** argv) {
           ProveIteratorContinuations(body, graph, input, plan, owner, legacy, *negative.census));
       Check(refused.kind == ForOfPlacementError::kActivation);
       std::cout << "method=" << method.offset.value << " nodes=" << graph.blocks.size()
-                << " work=" << legacy.work << " bytes=" << legacy.allocated_bytes
                 << " continuations=0 cuts=0\n";
       ++count;
       continue;

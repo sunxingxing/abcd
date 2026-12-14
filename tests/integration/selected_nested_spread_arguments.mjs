@@ -146,6 +146,54 @@ function observeLiteralCall(make, member, early, fault) {
   return {result: Array.isArray(result) ? [result[0].value, result[1]] : result, trace};
 }
 
+function observeSelectedArguments(run, receiverForm, configure, state, fault) {
+  const trace = [];
+  const marker = {};
+  const effect = (event, value) => {
+    trace.push(event);
+    if (event === fault) throw marker;
+    return value;
+  };
+  function original(...args) {
+    assert.equal(this, receiverForm === 'member' ? receiver : undefined);
+    return effect('call', args);
+  }
+  let current = original;
+  const receiver = { get consume() { return effect('lookup', current); } };
+  Object.defineProperty(globalThis, 'selectedArgumentSink', {
+    configurable: true, get() { return effect('lookup', current); },
+  });
+  if (configure) configure(current);
+  const replace = () => {
+    current = () => assert.fail('callee was read again after its arguments');
+    if (configure) configure(current);
+  };
+  const hooks = {
+    get first() { return effect('first', 1); },
+    get last() { replace(); return effect('last', 9); },
+    choose() { replace(); return effect('choose', state === 1 ? 12 : 0); },
+    left() { return effect('left', 3); },
+    right() { return effect('right', 7); },
+  };
+  const value = state === 2 ? undefined : { get tag() { replace(); return effect('tag', 5); } };
+  const tail = {
+    [Symbol.iterator]() {
+      effect('iterator');
+      let index = 0;
+      return { next() {
+        const done = index++ === 2;
+        return { get done() { return effect('done', done); },
+          get value() { return effect('value', index); } };
+      } };
+    },
+  };
+  try { return { trace, result: run(receiverForm === 'member' ? receiver : original, hooks, value, tail) }; }
+  catch (error) {
+    if (error !== marker) throw error;
+    return { trace, fault };
+  } finally { delete globalThis.selectedArgumentSink; }
+}
+
 try {
   let cases = 0;
   for (const variant of variants) {
@@ -208,6 +256,43 @@ try {
       ++cases;
     }
   }
+  const selectedArguments = [
+    ['boolean', 'hooks.first, hooks.choose() || 0, ...tail, hooks.last'],
+    ['ternary', 'hooks.first, hooks.choose() ? hooks.left() : hooks.right(), ...tail, hooks.last'],
+    ['optional', 'hooks.first, ...tail, value?.tag, hooks.last'],
+  ];
+  const callees = [['parameter', 'callee'], ['global', 'selectedArgumentSink'],
+    ['imported', 'sink'], ['member', 'callee.consume']];
+  let selectedCases = 0;
+  for (const [form, callee] of callees) for (const [selection, args] of selectedArguments)
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const name = `selected-call-${form}-${selection}-${api}-O${opt}`;
+      const work = join(directory, name);
+      mkdirSync(work);
+      const input = join(work, 'input.mjs');
+      const deps = join(work, 'deps.mjs');
+      writeFileSync(deps, 'export let sink; export function configure(value) { sink = value; }\n');
+      const prefix = form === 'imported' ? `import { sink } from '${pathToFileURL(deps).href}';\n` : '';
+      writeFileSync(input, prefix + `export function run(callee, hooks, value, tail) { return ${callee}(${args}); }\n`);
+      const abc = join(work, 'input.abc');
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      const output = join(work, 'export');
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}: ${JSON.stringify(record?.source_failure)}`);
+      const { run: actual } = await load(join(output, record.source));
+      const { run: expected } = await load(input);
+      const configure = form === 'imported' ? (await load(deps)).configure : undefined;
+      for (const state of [0, 1, 2]) for (const fault of [undefined, 'lookup', 'first', 'choose',
+        'left', 'right', 'iterator', 'done', 'value', 'tag', 'last', 'call']) {
+        assert.deepEqual(observeSelectedArguments(actual, form, configure, state, fault),
+          observeSelectedArguments(expected, form, configure, state, fault), `${name}/${state}/${fault}`);
+        ++selectedCases;
+      }
+    }
+  cases += selectedCases;
+  console.log(`${selectedCases} selected argument behavior comparisons`);
   console.log(`${cases} behavior comparisons`);
 } finally {
   rmSync(directory, { recursive: true, force: true });

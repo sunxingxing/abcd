@@ -382,6 +382,9 @@ if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
   add_test(NAME optional_apply_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_apply_arguments.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  add_test(NAME optional_suspension_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_suspension_arguments.mjs $<TARGET_FILE:abc_structure>
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
   add_test(NAME native_close_forward_roots_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/native_close_forward_roots.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
@@ -3461,6 +3464,11 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         ${CMAKE_CURRENT_BINARY_DIR})
+      add_test(NAME deferred_decision_cells_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/deferred_decision_cells.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME conditional_argument_module_guard_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_argument_module_guard.mjs
         $<TARGET_FILE:abc_structure>
@@ -3681,6 +3689,16 @@ if(BUILD_TESTING)
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
       add_test(NAME array_spread_arm_effects_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_spread_arm_effects.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+      add_test(NAME shared_array_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_array_operands.mjs
+        $<TARGET_FILE:abc_structure>
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${CMAKE_CURRENT_BINARY_DIR}")
+      add_test(NAME sendable_class_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_class_operands.mjs
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
         "${CMAKE_CURRENT_BINARY_DIR}")
@@ -4188,6 +4206,18 @@ if(BUILD_TESTING)
           "${suspension_references}/runtime_core/common_interfaces")
         target_link_libraries(ark_previewer_oracle PRIVATE "${suspension_runtime}/libark_jsruntime.dylib")
         set_target_properties(ark_previewer_oracle PROPERTIES BUILD_RPATH "${suspension_runtime}")
+        add_test(NAME break_close_frame_ark_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/break_close_frame.mjs
+          $<TARGET_FILE:abc_structure> "${suspension_compiler}"
+          $<TARGET_FILE:ark_previewer_oracle> ${CMAKE_CURRENT_BINARY_DIR})
+        if(Python3_Interpreter_FOUND)
+          add_test(NAME isa_object_rest_ark_roundtrip_test COMMAND
+            ${CMAKE_COMMAND} -E env "ABCD_ISA_BUILD=${CMAKE_CURRENT_BINARY_DIR}"
+            "ABCD_ISA_BIN=$<TARGET_FILE_DIR:abc_structure>" ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_rest_test.py
+            --ark-oracle $<TARGET_FILE:ark_previewer_oracle>)
+          set_tests_properties(isa_object_rest_ark_roundtrip_test PROPERTIES TIMEOUT 60)
+        endif()
         if(EXISTS "${suspension_sdk}/toolchains/ark_disasm")
           add_test(NAME generator_destination_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_destination.mjs
@@ -4715,10 +4745,15 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
           --semantic $<TARGET_FILE:abc_semantic>)
+        set(renewed_frame_oracle)
+        if(TARGET ark_previewer_oracle)
+          set(renewed_frame_oracle $<TARGET_FILE:ark_previewer_oracle>)
+        endif()
         add_test(NAME renewed_frame_join_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/renewed_frame_join.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          ${renewed_frame_oracle})
         add_test(NAME phased_selection_edge_copies_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_selection_edge_copies.mjs
           $<TARGET_FILE:abc_structure>
@@ -5217,8 +5252,7 @@ if(BUILD_TESTING)
       /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/cache.abc
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/shared.abc
-      $<TARGET_FILE:sendable_module_probe> $<TARGET_FILE:sendable_modules_test> $<TARGET_FILE:abc_semantic>
-      ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/DocsSample/ArkTS/ArkTsConcurrent/ApplicationMultithreadingDevelopment/PracticalCasesSecond/artifacts/entry/default/default/modules/modules.abc)
+      $<TARGET_FILE:sendable_module_probe> $<TARGET_FILE:sendable_modules_test> $<TARGET_FILE:abc_semantic>)
     endif()
     add_executable(sendable_roundtrip_probe tests/unit/source/sendable_roundtrip_probe.cc)
     target_link_libraries(sendable_roundtrip_probe PRIVATE abcd_source abcd_json)
@@ -5272,6 +5306,9 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME generator_return_capture_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_return_capture.mjs
+          $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
+        add_test(NAME generator_default_captures_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_default_captures.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME generator_yield_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_yield_reference.mjs

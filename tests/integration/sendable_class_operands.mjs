@@ -1,0 +1,139 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const [structure, compiler, buildDirectory] = process.argv.slice(2);
+const root = mkdtempSync(join(buildDirectory, 'sendable-class-operands-'));
+const cases = {
+  direct: 'return Owner;',
+  elements: 'return [before(), Owner, after()];',
+  copied: 'const saved = Owner; return [before(), saved, after()];',
+  repeated: 'return [Owner, before(), Owner, after()];',
+  protected: 'try { return [before(), Owner, after()]; } catch (error) { return error; }',
+  spread: 'return [before(), ...Owner.collect(), after()];',
+  property: 'return [before(), Owner.observed, after()];',
+  reference: 'return [before(), Owner.read(after()), after()];',
+  object: 'return { before: before(), owner: Owner, after: after() };',
+  nested: 'return [before(), { owner: Owner }, after()];',
+  other: 'const saved = Owner; return [saved, before(), Other, after()];',
+  closure: 'return async () => [before(), Owner, await after()];',
+};
+
+function fixture(body) {
+  return `
+export class Other { constructor() { "use sendable"; } }
+export class Owner {
+  constructor() { "use sendable"; }
+  static collect() { return [1, 2]; }
+  static read(value) { return [this, value]; }
+  static get observed() { return Owner; }
+  static test(before, after) { ${body} }
+}`;
+}
+
+const run = (exe, args) => execFileSync(exe, args, { encoding: 'utf8', timeout: 30000 });
+let moduleId = 0;
+const load = source => import(`data:text/javascript,${encodeURIComponent(source)}#${moduleId++}`);
+
+async function observe({ Owner, Other }, form, fault, size) {
+  const marker = new Error('original exception');
+  const trace = [];
+  const event = name => {
+    trace.push(name);
+    if (name === fault) throw marker;
+  };
+  const receiver = value => value === Owner ? 'Owner' : value === Other ? 'Other' : 'unexpected';
+  const observed = Object.getOwnPropertyDescriptor(Owner, 'observed');
+  const read = Object.getOwnPropertyDescriptor(Owner, 'read');
+  const collect = Object.getOwnPropertyDescriptor(Owner, 'collect');
+  Object.defineProperty(Owner, 'observed', {
+    ...observed, get() { event(`property:${receiver(this)}`); return this; },
+  });
+  Object.defineProperty(Owner, 'read', {
+    configurable: true,
+    get() {
+      event(`lookup:${receiver(this)}`);
+      return function (value) { event(`call:${receiver(this)}`); return [this, value]; };
+    },
+  });
+  Object.defineProperty(Owner, 'collect', {
+    configurable: true,
+    get() {
+      event(`collect:${receiver(this)}`);
+      return function () {
+        event(`spread:${receiver(this)}`);
+        return {
+          [Symbol.iterator]() {
+            event('iterator');
+            let i = 0;
+            return { next() { event(`next:${i}`); return { done: i >= size, value: i++ }; } };
+          },
+        };
+      };
+    },
+  });
+  const normalize = value => {
+    if (value === marker) return ['caught', 'marker'];
+    if (value === Owner || value === Other) return ['class', receiver(value)];
+    if (Array.isArray(value)) return value.map(normalize);
+    if (value && typeof value === 'object') {
+      return Reflect.ownKeys(value).map(key => [key, normalize(value[key])]);
+    }
+    return value;
+  };
+  try {
+    let result = Owner.test.call(Other,
+      () => { event('before'); return 7; }, () => { event('after'); return 9; });
+    if (form === 'closure') result = await result();
+    return { trace, result: normalize(result) };
+  } catch (error) {
+    assert.equal(error, marker);
+    return { trace, thrown: true };
+  } finally {
+    Object.defineProperty(Owner, 'observed', observed);
+    Object.defineProperty(Owner, 'read', read);
+    Object.defineProperty(Owner, 'collect', collect);
+  }
+}
+
+try {
+  let comparisons = 0;
+  for (const [form, body] of Object.entries(cases)) {
+    const input = fixture(body);
+    const original = await load(input);
+    const src = join(root, `${form}.ts`);
+    writeFileSync(src, input);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const label = `${form}-${api}-${opt}`;
+      const abc = join(root, `${label}.abc`);
+      const out = join(root, label);
+      const compilerOptions = ['--module', '--merge-abc', '--extension=ts',
+        `--target-api-version=${api}`, `--opt-level=${opt}`, `--record-name=${label}`];
+      run(compiler, [...compilerOptions, `--output=${abc}`, src]);
+      run(structure, [abc, out, '--value-source', '--workers', '8', '--debug-artifacts']);
+      const row = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))
+        .records.find(record => record.source_status !== 2);
+      assert.equal(row.source_complete, true, `${label}: ${JSON.stringify(row)}`);
+      assert.equal(row.source_language, 'arkts');
+      const recoveredPath = join(out, row.source);
+      const recoveredText = readFileSync(recoveredPath, 'utf8');
+      const recovered = await load(recoveredText);
+      run(compiler, [...compilerOptions, `--output=${join(root, `${label}-roundtrip.abc`)}`, recoveredPath]);
+      for (const size of form === 'spread' ? [0, 2] : [0]) {
+        for (const fault of ['', 'before', 'after', 'property:Owner', 'lookup:Owner',
+          'call:Owner', 'collect:Owner', 'spread:Owner', 'iterator', 'next:0', 'next:1']) {
+          assert.deepEqual(await observe(recovered, form, fault, size),
+            await observe(original, form, fault, size), `${label} ${fault} ${size}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`${comparisons} Sendable class operand behavior comparisons`);
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

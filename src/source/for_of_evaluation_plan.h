@@ -48,6 +48,8 @@ struct ForOfUseDisposition {
   // This incoming copy lies inside the native close without a source
   // placement. A retained normal entry edge can write its phi before close.
   bool implicit_close = false;
+  // A normal edge carries this value from the close to retained control.
+  bool close_exit = false;
   bool operator==(const ForOfUseDisposition&) const = default;
 };
 struct ForOfNativeOutput {

@@ -31,6 +31,12 @@ struct CaptureCreation {
   FamilyId parent;
   analysis::InstructionId site;
   bool module_sendable_head = false;
+  std::optional<analysis::EnvironmentRef> ordinary_environment;
+};
+struct FrameCreator {
+  ClassCreator creator;
+  analysis::InstructionId site;
+  std::optional<analysis::EnvironmentRef> ordinary_environment;
 };
 enum class SendableStorageAccess : std::uint8_t { kRead, kWrite };
 // literal: next object-literal method of the current object site (Children()[next]).
@@ -61,7 +67,7 @@ class FamilyReader {
                   FamilySourceDestination destination, IteratorSurface iterator_surface,
                   LexicalBindingMode lexical_bindings,
                   const SendableModuleSlots* sendable_slots, const ClassPrivateInstallation* private_class,
-                  PrivateEntryAttempt* private_entry) {
+                  PrivateEntryAttempt* private_entry, std::optional<abc::MethodPosition> module_entry) {
     private_entry_ = private_entry;
     class_sites_ = class_sites;
     class_mode_ = classes;
@@ -111,6 +117,16 @@ class FamilyReader {
     }
     const auto inherited = root_site && root_creator.Phase()
         ? root_creator.Phase()->ModuleInputBefore(*root_site) : std::nullopt;
+    const auto class_site = owner
+        ? OrdinaryClassCaptureSite(root_creator, *owner, entry.owner_offset, root_site) : std::nullopt;
+    if (class_site) class_frame_creator_.emplace(FrameCreator{root_creator, *class_site});
+    const auto entry_frames = [&]() -> analysis::EntryFrameCount {
+      if (class_site) return EntryFramesFor(root_creator, *class_site);
+      if ((module_entry == root || (owner && owner->IsModuleEntry())) &&
+          modules_ && modules_->OrdinarySynchronous(file_, entry.owner_offset))
+        return {0, analysis::EntryFrameCoverage::kModuleChain};
+      return {};
+    }();
     std::optional<ClassPrivateFieldScope> private_scope;
     auto function = [&] {
       ClassPrivateFieldSites fields;
@@ -121,8 +137,8 @@ class FamilyReader {
         fields = std::get<ClassPrivateFieldSites>(std::move(bound));
         private_scope = fields.scope;
       }
-      auto root_body = ReadMethod(root, owner, InputCaptureMode::kConditional,
-          root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites, root_creator, root_site, private_class);
+      auto root_body = ReadMethod(root, owner, entry_frames, InputCaptureMode::kConditional,
+          root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites, root_creator, class_site, private_class);
       return root_body;
     }();
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
@@ -137,6 +153,7 @@ class FamilyReader {
     }
     if (root_modules) result_.root_modules.emplace(*root_modules);
     Add(std::move(function), {}, {}, root);
+    result_.members.front().entry_frames = entry_frames;
     result_.members.front().module_sendable_head = inherited_sendable_head_ || (owner && owner->IsModuleEntry());
     if (private_scope) stack_.back().private_depth = private_scope->depth;
     while (!stack_.empty()) {
@@ -169,7 +186,7 @@ class FamilyReader {
       // its class work only at the actual barrier, preserving first-failure order.
       if (!member.class_projection && class_sites_ && !prepared_record_root &&
           std::holds_alternative<analysis::ClassCreation>(operation)) {
-        PrepareClassProjection(member, cursor.member);
+        PrepareClassProjection(member, cursor.member, root_binding);
       }
       if (member.class_projection) {
         const auto& graph = parent.Graph();
@@ -348,10 +365,17 @@ class FamilyReader {
       // so every eventual checked read retains its exception port.
       const bool carried_environment = cursor.carried_environment || (renewal && renewal->CarriedTopology()) ||
           (parent_phase && !parent_phase->Locals().guarded_activations.empty());
+      const auto* ordinary_capture = std::get_if<analysis::OrdinaryCapture>(&binding->capture);
+      const auto child_frames = [&]() -> analysis::EntryFrameCount {
+        const auto& sites = creator.Graph().input.sites;
+        if (!ordinary_capture || site.value >= sites.size() || !sites[site.value]) return {};
+        return creator.EntryFramesAt(*sites[site.value], *ordinary_capture, member.entry_frames);
+      }();
       const auto read_child = [&](std::span<const analysis::PrivateFieldSite> fields) {
-        return ReadMethod(target, &context, InputCaptureMode::kConditional,
+        return ReadMethod(target, &context, child_frames, InputCaptureMode::kConditional,
             module_input ? &*module_input : nullptr, inherited ? &*inherited : nullptr, carried_environment,
-            CaptureCreation{cursor.member, site, sendable_head}, fields);
+            CaptureCreation{cursor.member, site, sendable_head,
+                ordinary_capture ? std::optional{ordinary_capture->environment} : std::nullopt}, fields);
       };
       auto child = [&] {
         if (!private_depth) return read_child({});
@@ -417,6 +441,7 @@ class FamilyReader {
       FamilyCreation incoming{cursor.member, site, *binding, std::move(cells)};
       if (phase_creation) incoming.phase_operation = phase_creation->operation;
       Add(std::move(child), std::move(context), std::move(incoming), target);
+      result_.members.back().entry_frames = child_frames;
       result_.members.back().module_sendable_head = sendable_head;
       stack_.back().carried_environment = carried_environment;
       if (private_depth) stack_.back().private_depth = private_depth;
@@ -575,15 +600,12 @@ class FamilyReader {
     Require(values.size() <= (std::numeric_limits<std::uint32_t>::max() - 1) / kGrowth, Error::kResourceLimit);
     values.reserve(values.empty() ? 1 : values.size() * kGrowth);
   }
-  bool TransparentRegionsOnly(const abc::MethodInfo& method, const FunctionContext* owner,
-      std::uint32_t instruction_count_hint) {
-    const auto decoded = abc::BorrowMethodBody(file_, header_.profile, *method.code, instruction_count_hint);
-    const auto* body = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded);
+  bool TransparentRegionsOnly(const abc::MethodBody& body, const FunctionContext* owner) {
     const auto* member = owner ? owner->ClassContext() : nullptr;
     // The original completion catch is an input to generator normalization,
     // even if it does nothing but rethrow. Inspect the existing route decode.
-    if (body && member && member->MayHavePrivateGeneratorBody() && HasRawGeneratorCreation(**body)) return false;
-    return body && analysis::HasOnlyTransparentRethrowRegions(**body);
+    if (member && member->MayHavePrivateGeneratorBody() && HasRawGeneratorCreation(body)) return false;
+    return analysis::HasOnlyTransparentRethrowRegions(body);
   }
   bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access,
       std::span<std::uint8_t> readers = {}, bool* reads_slot = nullptr) {
@@ -607,7 +629,7 @@ class FamilyReader {
     }
     return false;
   }
-  void PrepareClassProjection(FileFamilyMember& member, FamilyId id) try {
+  void PrepareClassProjection(FileFamilyMember& member, FamilyId id, ClassRootBinding root_binding) try {
     auto* phase = member.function.Phase();
     const auto creator = phase ? ClassCreator{*phase} : ClassCreator{member.function.Normal()};
     const auto storage = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot &&
@@ -637,14 +659,19 @@ class FamilyReader {
       timing.emplace(member.function.Method(), member.function.Elapsed());
       QualifyModuleSlots(member, std::nullopt);
     }
-    // Requirement readers schedule class edges through their own worklist.
-    if (class_mode_ != FamilyClassMode::kRetainDescendants) {
+    // Deferred requirement readers schedule class edges on their worklist.
+    // Bound families still need the self-store proof before projecting a
+    // descendant's static initializer.
+    if (class_mode_ != FamilyClassMode::kRetainDescendants || root_binding == ClassRootBinding::kBind) {
       if (phase) SelfOrder(*phase, id);
       else SelfOrder(member.function.Normal(), id);
     }
     auto projected = ProjectClassMembers(creator.Graph(), creator.Initializers(),
         creator.Definitions(), creator.SelfOrder(), {}, sendable, storage,
-        creator.InitializerFacts(), {}, module_storage ? &*module_storage : nullptr);
+        creator.InitializerFacts(),
+        creator.PrivateInstallations() ? std::span<const ClassPrivateInstallation>{creator.PrivateInstallations()->sites}
+                                       : std::span<const ClassPrivateInstallation>{},
+        module_storage ? &*module_storage : nullptr);
     order.reset();
     if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
     member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
@@ -703,7 +730,7 @@ class FamilyReader {
     // A hoisted function can be discovered before the first class barrier.
     // Both discovery orders borrow the same creator projection.
     if (!root.class_projection && class_sites_->CreatesSendableClass(root.function.Method()))
-      PrepareClassProjection(root, FileFamily::kRoot);
+      PrepareClassProjection(root, FileFamily::kRoot, ClassRootBinding::kBind);
     if (!sendable_slots_checked_) {
       MethodTiming timing(root.function.Method(), root.function.Elapsed());
       QualifyModuleSlots(root, root.class_projection ? root.class_projection->sendable_allocation : std::nullopt);
@@ -815,41 +842,58 @@ class FamilyReader {
     std::uint64_t consumed = 0, skipped = 0;
     // Demands are ordered by captured depth. Walk each actual creator once,
     // serving every request in its local prefix before moving to its parent.
+    auto next = std::optional{occurrence};
     while (!demands.empty()) {
-      const auto& member = result_.members[occurrence.parent.value];
-      const auto& function = member.function;
-      const auto* phase = function.Phase();
-      const auto creator = phase ? ClassCreator{*phase} : ClassCreator{function.Normal()};
-      const auto* environments = creator.Environments();
+      const bool last_creator = !next;
+      FrameCreator at;
+      if (next) {
+        if (!next->ordinary_environment) return {};
+        const auto& member = result_.members[next->parent.value];
+        const auto& function = member.function;
+        at = {function.Phase() ? ClassCreator{*function.Phase()} : ClassCreator{function.Normal()},
+            next->site, next->ordinary_environment};
+        if (member.incoming) {
+          const auto* ordinary = std::get_if<OrdinaryCapture>(&member.incoming->creation.capture);
+          // Check this method's locals before crossing to a different capture.
+          next = CaptureCreation{member.incoming->parent, member.incoming->site, false,
+              ordinary ? std::optional{ordinary->environment} : std::nullopt};
+        } else {
+          next.reset();
+        }
+      } else {
+        if (!class_frame_creator_) return {};
+        at = *class_frame_creator_;
+      }
+      const auto& creator = at.creator;
       const auto& sites = creator.Graph().input.sites;
-      if (!environments || environments->flow.renewal || (phase && phase->Phases().ConditionalBindingJoin()) ||
-          occurrence.site.value >= sites.size() || !sites[occurrence.site.value]) return {};
-      const auto& before = environments->flow.before;
-      const auto op = sites[occurrence.site.value]->value;
-      if (op >= before.size() || !before[op]) return {};
-      const auto& index = environments->flow.environments;
-      const auto chain = index.Chain(*before[op]);
+      if ((creator.Phase() && creator.Phase()->Phases().ConditionalBindingJoin()) ||
+          at.site.value >= sites.size() || !sites[at.site.value]) return {};
+      const auto op = *sites[at.site.value];
+      const auto chain = creator.CaptureChainAt(op, at.ordinary_environment ? &*at.ordinary_environment : nullptr);
       if (!chain) return {};
+      const auto& flow = creator.Environments()->flow;
+      const auto& index = flow.environments;
       while (!demands.empty()) {
         const auto& demand = demands.front();
         const auto depth = demand.selection.depth.value + skipped - consumed;
         if (depth >= chain->locals) break;
-        const auto resolved = index.AncestorAt(*before[op], {static_cast<std::uint32_t>(depth)});
+        const auto resolved = index.AncestorAt(*flow.before[op.value], {static_cast<std::uint32_t>(depth)});
         const auto* ref = std::get_if<EnvironmentRef>(&resolved);
         const auto* local = ref ? std::get_if<EnvironmentId>(ref) : nullptr;
         const auto* frame = local ? index.Find(*local) : nullptr;
         if (!frame) return {};
         if (demand.selection.slot.value >= frame->allocation.slots) {
-          const auto& instruction = creator.Instructions()[occurrence.site.value];
+          const auto& instruction = creator.Instructions()[at.site.value];
           return FrameSlotRangeEvidence{demand.pc, creator.Method(), instruction.origin.value_or(instruction.pc),
               demand.selection.slot, frame->allocation.slots};
         }
         demands = demands.subspan(1);
       }
-      if (!member.incoming) return {};
+      // The verified class installation owns the last creation edge in this
+      // family. A parent beyond it has no known slot capacity here.
+      if (last_creator) return {};
       consumed += chain->locals;
       skipped += chain->outer.value;
-      occurrence = {member.incoming->parent, member.incoming->site};
     }
     return {};
   }
@@ -858,43 +902,56 @@ class FamilyReader {
     if (site.value >= sites.size() || !sites[site.value]) return {};
     return creator.EntryFramesAt(*sites[site.value]);
   }
-  analysis::EntryFrameCount EntryFramesFor(CaptureCreation occurrence) {
-    const auto& parent = result_.members[occurrence.parent.value].function;
-    const auto creator = parent.Phase() ? ClassCreator{*parent.Phase()} : ClassCreator{parent.Normal()};
-    return EntryFramesFor(creator, occurrence.site);
-  }
   std::optional<analysis::InstructionId> OrdinaryClassCaptureSite(ClassCreator creator, const FunctionContext& owner,
       abc::EntityOffset record, std::optional<analysis::InstructionId> known_site) {
-    const auto* member = owner.ClassSite();
-    if (!creator || !member || member->creation.kind != abc::ClassKind::kOrdinary ||
-        member->creator != creator.Method() || creator.Identity() != owner.Identity() ||
+    const auto* context = owner.ClassContext();
+    if (!creator || !context || creator.Identity() != owner.Identity() ||
         creator.Record() != record) return {};
-    if (!known_site) {
-      known_site = creator.Site(owner);
+    const auto site = known_site ? known_site : creator.Site(owner);
+    if (!site) return {};
+    if (const auto* defined = context->DefinedMember()) {
+      // Installation checks the method's class placement. RuntimeDefineMethod
+      // captures the environment at its own creation, before installation.
+      const auto& function = defined->function;
+      const auto instructions = creator.Instructions();
+      if (!std::holds_alternative<LiveClassMember>(defined->definition) ||
+          function.creator != creator.Method() ||
+          function.creation.kind != analysis::CreationKind::kMethod ||
+          site->value >= instructions.size()) return {};
+      const auto& instruction = instructions[site->value];
+      const auto* creation = std::get_if<analysis::FunctionCreation>(&instruction.operation);
+      if (!creation || *creation != function.creation ||
+          instruction.origin.value_or(instruction.pc) != function.pc) return {};
+      return site;
     }
-    if (!known_site) return {};
-    const auto site = *known_site;
+    const auto occurrence = owner.Occurrence();
+    const auto* creation = std::get_if<analysis::ClassCreation>(&occurrence.creation);
+    if (!creation || creation->kind != abc::ClassKind::kOrdinary ||
+        occurrence.creator != creator.Method()) return {};
     if (const auto* normal = creator.Normal()) {
-      if (!normal->input.IsCreatorOf(owner, record, site)) return {};
+      if (!normal->input.IsCreatorOf(owner, record, *site)) return {};
     } else {
       const auto& graph = creator.Graph();
-      if (site.value >= graph.input.sites.size() || !graph.input.sites[site.value]) return {};
-      const auto point = creator.Point(*graph.input.sites[site.value]);
-      if (!point || point->instruction != site || point->original != member->pc ||
-          site.value >= creator.Instructions().size()) return {};
-      const auto* creation = std::get_if<analysis::ClassCreation>(&creator.Instructions()[site.value].operation);
-      if (!creation || *creation != member->creation) return {};
+      if (site->value >= graph.input.sites.size() || !graph.input.sites[site->value]) return {};
+      const auto point = creator.Point(*graph.input.sites[site->value]);
+      const auto* constructor = owner.ConstructorSite();
+      const auto original = constructor ? constructor->original_pc.value_or(occurrence.pc) : occurrence.pc;
+      if (!point || point->instruction != *site || point->original != original ||
+          site->value >= creator.Instructions().size()) return {};
+      const auto* installed = std::get_if<analysis::ClassCreation>(&creator.Instructions()[site->value].operation);
+      if (!installed || *installed != *creation) return {};
     }
-    // Ordinary methods spelt in the same class literal get the creation's
-    // environment. The later root binder must still prove each captured slot.
+    // RuntimeDefineClassWithBuffer retains the same ordinary chain for the
+    // constructor and literal members. Root binding still checks each slot.
     return site;
   }
   FamilyFunction ReadMethod(abc::MethodPosition position, const FunctionContext* owner,
+      analysis::EntryFrameCount entry_frames,
       InputCaptureMode mode = InputCaptureMode::kClosed, const ParentModuleInput* modules_input = nullptr,
       const InheritedModuleInput* inherited = nullptr, bool carried_environment = false,
       std::optional<CaptureCreation> occurrence = {},
       std::span<const analysis::PrivateFieldSite> private_fields = {},
-      ClassCreator root_creator = {}, std::optional<analysis::InstructionId> root_site = {},
+      ClassCreator root_creator = {}, std::optional<analysis::InstructionId> class_site = {},
       const ClassPrivateInstallation* private_class = nullptr) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
     MethodElapsed elapsed;
@@ -902,8 +959,8 @@ class FamilyReader {
       MethodTiming timing(index_.methods[position.value].offset, elapsed);
       auto function = [&] {
         const MethodPerformanceScope performance(MethodPhase::kRead);
-        return ReadMethodBody(position, owner, mode, modules_input, inherited, carried_environment,
-            occurrence, private_fields, root_creator, root_site, private_class);
+        return ReadMethodBody(position, owner, entry_frames, mode, modules_input, inherited, carried_environment,
+            occurrence, private_fields, root_creator, class_site, private_class);
       }();
       timing.Finish();
       function.Elapsed() = elapsed;
@@ -911,16 +968,34 @@ class FamilyReader {
     } catch (const MethodTimeout& timeout) { Fail(timeout); }
   }
   FamilyFunction ReadMethodBody(abc::MethodPosition position, const FunctionContext* owner,
-      InputCaptureMode mode, const ParentModuleInput* modules_input, const InheritedModuleInput* inherited,
+      analysis::EntryFrameCount entry_frames, InputCaptureMode mode,
+      const ParentModuleInput* modules_input, const InheritedModuleInput* inherited,
       bool carried_environment, std::optional<CaptureCreation> occurrence,
       std::span<const analysis::PrivateFieldSite> private_fields,
-      ClassCreator root_creator, std::optional<analysis::InstructionId> root_site,
+      ClassCreator root_creator, std::optional<analysis::InstructionId> class_site,
       const ClassPrivateInstallation* private_class) {
     // Regions that only rethrow are semantically absent: such a method stays
     // on the normal route, which erases them identically on its own decode.
     const auto count_hint = sites_.InstructionCount(position);
-    const bool regions = index_.methods[position.value].code->try_count &&
-        !TransparentRegionsOnly(index_.methods[position.value], owner, count_hint);
+    const auto& code = *index_.methods[position.value].code;
+    bool regions = code.try_count != 0;
+    bool private_creator = false;
+    const bool inspect_private = owner && class_sites_ && class_sites_->CreatesOrdinaryClass(owner->Target()) &&
+        !owner->IsModuleEntry() &&
+        !IsGeneratorCallable(owner->Callable()) && !carried_environment;
+    if (regions || inspect_private) {
+      const auto decoded = abc::BorrowMethodBody(file_, header_.profile, code, count_hint);
+      if (const auto* body = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded)) {
+        regions = regions && !TransparentRegionsOnly(**body, owner);
+        if (inspect_private) {
+          const std::uint64_t registers = std::uint64_t{code.registers} + code.arguments;
+          private_creator = std::ranges::any_of((*body)->instructions, [&](const auto& instruction) {
+            return std::holds_alternative<analysis::CreatePrivateNames>(
+                analysis::LiftPrivateProperty(instruction.decoded, registers));
+          });
+        }
+      }
+    }
     const bool cleanup_entry = !owner && modules_ && class_mode_ == FamilyClassMode::kRetainRoot && regions;
     const bool sendable_head = occurrence ? occurrence->module_sendable_head : inherited_sendable_head_;
     // The phase graph retains an original exceptional port even for a guard
@@ -934,10 +1009,6 @@ class FamilyReader {
       if (modules_) modules.emplace(PhasedModuleBinding{file_, header_, index_, *modules_, module_owner_});
       const auto carry = IsModuleFamilyDestination(result_.destination)
           ? analysis::EnvironmentCarryMode::kTopologyOnly : analysis::EnvironmentCarryMode::kReject;
-      const auto class_site = occurrence ? std::nullopt :
-          OrdinaryClassCaptureSite(root_creator, *owner, index_.methods[position.value].owner_offset, root_site);
-      const auto entry_frames = occurrence ? EntryFramesFor(*occurrence) :
-          class_site ? EntryFramesFor(root_creator, *class_site) : analysis::EntryFrameCount{};
       const auto callable = owner->Callable();
       const bool module_partial = class_mode_ == FamilyClassMode::kRetainRoot &&
           result_.lexical_bindings == LexicalBindingMode::kStrict;
@@ -1004,16 +1075,25 @@ class FamilyReader {
       Require(result_.sendable_slots.has_value(), Error::kOccurrence);
       return read_phased(&*result_.sendable_slots);
     }
-    if (carried_environment || phased_module_entry || (regions && !cleanup_entry) ||
+    if (carried_environment || phased_module_entry || (regions && !cleanup_entry && !private_creator) ||
         (owner && IsGeneratorCallable(owner->Callable()))) return read_phased();
-    auto body_mode = cleanup_entry ? FunctionBodyMode::kCleanupEntry : FunctionBodyMode::kOriginal;
-    if (owner && owner->Callable() == CallableKind::kDerivedConstructor &&
+    auto body_mode = cleanup_entry ? FunctionBodyMode::kCleanupEntry :
+        private_creator ? FunctionBodyMode::kCleanupPrivateCreator : FunctionBodyMode::kOriginal;
+    if (!private_creator && owner && owner->Callable() == CallableKind::kDerivedConstructor &&
         owner->ClassContext() && !owner->ClassContext()->InstanceInitializer())
       body_mode = FunctionBodyMode::kSelectReceiverPhase;
+    PrivateEntryAttempt creator_attempt;
+    auto* private_attempt = cleanup_entry ? private_entry_ : private_creator ? &creator_attempt : nullptr;
     auto read = ReadFunctionValues(file_, header_, index_, position, identity_,
         InputCaptureMode::kConditional, modules_, owner, modules_input, body_mode, inherited, &lookup_,
-        count_hint, private_fields, cleanup_entry ? private_entry_ : nullptr, private_class);
+        count_hint, private_fields, private_attempt, private_class);
     if (auto* error = std::get_if<FunctionFileFailure>(&read)) {
+      if (private_creator && regions)
+        if (const auto* cleanup = std::get_if<CleanupFailure>(error))
+          if (const auto* reason = std::get_if<CleanupError>(cleanup);
+              reason && (*reason == CleanupError::kHandler || *reason == CleanupError::kRethrow ||
+                         *reason == CleanupError::kEntry))
+            return read_phased();
       if (const auto* route = std::get_if<FunctionFileError>(error);
           route && *route == FunctionFileError::kPhasedReceiver) return read_phased();
       if (auto* input = std::get_if<FunctionInputFailure>(error)) {
@@ -1031,14 +1111,14 @@ class FamilyReader {
       Fail(*error);
     }
     auto function = std::get<FileFunction>(std::move(read));
-    if (cleanup_entry && private_entry_ && private_entry_->selected) {
-      // Keep the one installation binding in the entry's existing method
-      // deadline. The class reader and record projection borrow this result.
+    if (private_attempt && private_attempt->selected) {
+      // Bind installations to this creator's graph before the family
+      // projects any of its classes or resolves the members' field accesses.
       auto prepared = ReadClassPrivateInstallations(file_, header_, index_, lookup_, function,
-          private_entry_->input);
-      std::vector<PrivateEntryInput>().swap(private_entry_->input);
+          private_attempt->input);
+      std::vector<PrivateEntryInput>().swap(private_attempt->input);
       if (const auto* error = std::get_if<ClassInitializerError>(&prepared)) Fail(*error);
-      private_entry_->installations = std::get<std::shared_ptr<const ClassPrivateInstallations>>(std::move(prepared));
+      function.private_installations = std::get<std::shared_ptr<const ClassPrivateInstallations>>(std::move(prepared));
     }
     return function;
   }
@@ -1054,14 +1134,7 @@ class FamilyReader {
     const ClassSelfOrder::ReadWitness read = [&](const ClassInitializerCall& call,
         const ClassSelfOrder::CheckWitness& check) {
       auto closed_failure = [&]() -> std::optional<FamilyFileFailure> {
-        const ClassPrivateInstallation* private_class = nullptr;
-        if (creator.Normal() && private_entry_ && private_entry_->installations) {
-          const auto& installations = private_entry_->installations->sites;
-          const auto found = std::ranges::lower_bound(installations, call.creation, {},
-                                                      &ClassPrivateInstallation::Creation);
-          if (found != installations.end() && found->Creation() == call.creation && found->Matches(creator.Graph()))
-            private_class = &*found;
-        }
+        const auto* private_class = creator.PrivateClassAt(call.creation);
         auto loaded = ReadClassInitializerFunction(file_, header_, index_, lookup_, roles_, sites_,
               creator, call, modules_, InputCaptureMode::kClosed, private_class);
         if (const auto* error = std::get_if<ClassInitializerReadFailure>(&loaded))
@@ -1153,8 +1226,8 @@ class FamilyReader {
       SelfOrder(member.function.Normal(),id);
       const auto& values = member.function.Normal().values;
       const auto& order = member.function.Normal().self_order;
-      const auto installations = private_entry_ && private_entry_->installations ?
-          std::span<const ClassPrivateInstallation>(private_entry_->installations->sites) :
+      const auto& proved = member.function.Normal().private_installations;
+      const auto installations = proved ? std::span<const ClassPrivateInstallation>(proved->sites) :
           std::span<const ClassPrivateInstallation>{};
       auto projected = ProjectClassMembers(values.graph, values.initializers.calls,
           values.definitions.sites, order ? &*order : nullptr, {}, nullptr, ClassStorageSource::kExplicit,
@@ -1182,6 +1255,7 @@ class FamilyReader {
   const RecordModuleContext* modules_;
   ModuleOwnerId module_owner_;
   const analysis::ClassMethodSites* class_sites_ = nullptr;
+  std::optional<FrameCreator> class_frame_creator_;
   FileFamily result_;
   bool sendable_slots_checked_ = false;
   bool inherited_sendable_head_ = false;
@@ -1209,10 +1283,10 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     const CaptureStorage* root_storage, ClassRootBinding root_binding,
     FamilySourceDestination destination, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
     const SendableModuleSlots* sendable_slots, const ClassPrivateInstallation* private_class,
-    PrivateEntryAttempt* private_entry) {
+    PrivateEntryAttempt* private_entry, std::optional<abc::MethodPosition> module_entry) {
   try { return FamilyReader(file, header, index, lookup, roles, sites, identity, modules, module_owner).Read(
       root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding,
-      destination, iterator_surface, lexical_bindings, sendable_slots, private_class, private_entry);
+      destination, iterator_surface, lexical_bindings, sendable_slots, private_class, private_entry, module_entry);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }
@@ -1229,8 +1303,8 @@ FamilyModuleInput FamilyReadInput(const GlobalScope* scope, FamilyModuleInput in
     input.context = &enclosure->Context();
     input.owner = enclosure->Owner();
     input.destination = scope->family_destination;
-  } else if (scope->script_context) {
-    input.context = scope->script_context;
+  } else if (scope->record_context) {
+    input.context = scope->record_context;
     input.owner = {input.context->record().value};
     input.destination = scope->family_destination;
   }

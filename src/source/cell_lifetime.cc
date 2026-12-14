@@ -33,6 +33,7 @@ class Planner {
   CellLifetimes Build(const analysis::ValueEnvironments& environments,
       std::span<const std::optional<analysis::OpId>> deferred = {},
       std::optional<CellScopeEscape>* escape = nullptr) {
+    Require(deferred.empty() || deferred.size() == cells_.cells.size(), Error::kCells);
     const auto verify_cells = exceptions_ ? VerifyPhasedCellPlan : VerifyCellPlan;
     const auto checked_cells = verify_cells(graph_, environments, cells_);
     if (const auto* error = std::get_if<CellError>(&checked_cells)) {
@@ -171,7 +172,14 @@ class Planner {
         // statement scope. Its private fallback can see that binding; the
         // shared arm can also be reached without entering the declaration.
         auto evaluation_scope = task.scope;
-        if (node.decision && node.decision->declaration) {
+        const bool deferred_declaration = node.decision && !node.decision->declaration &&
+            exceptions_ && DecisionDeclaresCell(node, deferred);
+        if (deferred_declaration) {
+          if (result.decision_declarations.empty())
+            Size(result.decision_declarations, exceptions_->control.units.size());
+          result.decision_declarations[node.block.value] = 1;
+        }
+        if (node.decision && (node.decision->declaration || deferred_declaration)) {
           const auto miss = node.decision->evaluate_on_taken ? analysis::FlowEdgeKind::kTaken :
               analysis::FlowEdgeKind::kFallthrough;
           evaluation_scope = add_scope(task.scope, CellArmScope{task.control, miss});
@@ -293,7 +301,6 @@ class Planner {
       Require(allocation_scope.has_value(), Error::kScopeEscape);
       auto declared = *allocation_scope;
       if (!deferred.empty()) {
-        Require(deferred.size() == cells_.cells.size(), Error::kCells);
         if (const auto store = deferred[c]) {
           Require(store->value < graph_.ops.size() && cells_.operations[store->value] == CellId{static_cast<std::uint32_t>(c)}, Error::kCells);
           const auto at = result.blocks[graph_.ops[store->value].block.value];
@@ -384,6 +391,34 @@ class Planner {
       Require(view_->ports[entry.first_port + p].unit == unit, Error::kControl);
     }
   }
+  bool DecisionDeclaresCell(const ControlNode& root, std::span<const std::optional<analysis::OpId>> deferred) {
+    if (deferred.empty()) return false;
+    const auto declares = [&](const ControlNode& node) {
+      if (!std::holds_alternative<std::monostate>(node.synthetic)) return false;
+      const auto* unit = std::get_if<PhaseControlUnit>(&exceptions_->control.units[node.block.value]);
+      if (!unit) return false;
+      const auto operation = graph_.phases[unit->block.value].operation;
+      if (!operation || graph_.ops[operation->value].block != unit->block) return false;
+      const auto cell = cells_.operations[operation->value];
+      return cell && deferred[cell->value] == operation;
+    };
+    // Inspect the owned prefix before each predicate. Conditional arms with
+    // their own block retain their scope. A linear prefix shares the gate
+    // block with later predicates and the conditional fallback.
+    for (auto decision = root.decision; decision;) {
+      auto at = decision->evaluate;
+      const auto predicate = decision->predicate.value_or(at);
+      while (at != predicate) {
+        const auto& node = control_.nodes[at.value];
+        if (declares(node)) return true;
+        if (!node.next) break;
+        at = *node.next;
+      }
+      decision = control_.nodes[predicate.value].decision;
+    }
+    return false;
+  }
+
   const analysis::ValueProgram& graph_;
   const CellPlan& cells_;
   const ControlPlan& control_;

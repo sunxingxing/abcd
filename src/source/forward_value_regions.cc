@@ -416,7 +416,7 @@ ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRe
 static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     std::span<const std::uint8_t> joins, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, std::optional<ForwardCaptureScopeDemand> scope = {},
-    std::span<const std::uint8_t> phased_joins = {}) {
+    std::span<const std::uint8_t> phased_joins = {}, ForwardOrderGroups groups = {}) {
   const auto size = view.NodeCount();
   if (!joins.empty()) Require(joins.size() == size);
   if (!phased_joins.empty()) Require(phased_joins.size() == size);
@@ -492,6 +492,11 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   std::size_t kept = 0;
   for (std::size_t i = 0; i < proof->regions.size(); ++i) {
     auto& region = proof->regions[i];
+    const auto membership = groups.At(region.blocks.front());
+    // An atom preserves the activation of its constituent statements. Its
+    // continuation stays in the enclosing layout with its own membership.
+    if (!groups.offsets.empty() && std::ranges::any_of(std::span(region.blocks).first(region.blocks.size() - 1),
+        [&](auto node) { return !std::ranges::equal(groups.At(node), membership); })) continue;
     try {
       const auto local = LocalProjection(view, region, i, proposed_members);
       region.control = BuildControlSkeleton(local.View(view), {&root, 1});
@@ -519,7 +524,20 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     std::ranges::transform(scope->captures, captures.begin(), project);
     scope = ForwardCaptureScopeDemand{project(scope->declaration), captures};
   }
-  proof->outer = BuildForwardControlView(outer.graph.View(view), outer.entries, outer.transfers, scope);
+  ForwardOrderGroupIndex projected_groups;
+  if (!groups.offsets.empty()) {
+    projected_groups.count = groups.count;
+    projected_groups.offsets.reserve(outer.originals.size() + 1);
+    projected_groups.groups.reserve(groups.groups.size());
+    for (auto node : outer.originals) {
+      projected_groups.offsets.push_back(static_cast<std::uint32_t>(projected_groups.groups.size()));
+      const auto membership = groups.At(node);
+      projected_groups.groups.insert(projected_groups.groups.end(), membership.begin(), membership.end());
+    }
+    projected_groups.offsets.push_back(static_cast<std::uint32_t>(projected_groups.groups.size()));
+  }
+  proof->outer = BuildForwardControlView(outer.graph.View(view), outer.entries, outer.transfers, scope,
+      projected_groups.View());
   proof->outer_nodes.resize(outer.originals.size());
   std::copy(outer.originals.begin(), outer.originals.end(), proof->outer_nodes.begin());
   return Publish(view, std::move(proof), outer, members, false);
@@ -552,7 +570,7 @@ ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const Con
 ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, std::optional<std::span<const analysis::ValueDefinition>> normal_values,
     std::optional<ForwardCaptureScopeDemand> scope,
-    std::span<const analysis::ValueDefinition> phased_values) {
+    std::span<const analysis::ValueDefinition> phased_values, ForwardOrderGroups groups) {
   const auto joins = normal_values ? IndexForwardValueJoins(view, *normal_values) : std::vector<std::uint8_t>{};
   // The normal ControlPlan owner verifies its final mapped layout. Keep an
   // immediate projected replay where callers already depend on it.
@@ -560,7 +578,7 @@ ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const Con
   try {
     if (!normal_values || !joins.empty()) {
       const auto phased_joins = IndexForwardValueJoins(view, phased_values);
-      if (auto structured = BuildRegions(view, joins, entries, transfers, scope, phased_joins)) {
+      if (auto structured = BuildRegions(view, joins, entries, transfers, scope, phased_joins, groups)) {
         if (verify_projection) VerifyScopedForwardControl(view, entries, transfers, *structured);
         return std::move(*structured);
       }
@@ -568,7 +586,7 @@ ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const Con
   } catch (ControlError error) {
     if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
   }
-  auto forward = BuildForwardControlView(view, entries, transfers, scope);
+  auto forward = BuildForwardControlView(view, entries, transfers, scope, groups);
   if (verify_projection) VerifyForwardControlView(view, entries, forward, transfers);
   return forward;
 }

@@ -27,6 +27,8 @@ using ClassDefinitionSite = MemberDefinitionSite;
 struct ClassInitializerCall;
 struct ClassInstanceInitializer;
 struct ClassInitializerCalls;
+struct ClassPrivateInstallations;
+class ClassPrivateInstallation;
 struct FileFunction;
 class FilePhasedFunction;
 struct ClassSelfDeferred;
@@ -53,8 +55,8 @@ struct PhasedClassSites {
     analysis::InstructionId instruction;
   };
   std::vector<Source> sources;
-  // Static-field initializer calls whose ops never throw to a local handler.
-  std::vector<ClassInitializerCall> initializers;
+  // Static calls and stored instance bodies belong to this same phase graph.
+  std::shared_ptr<const ClassInitializerCalls> initializers;
   // Member installations (accessors, out-of-buffer methods), same condition.
   std::vector<ClassDefinitionSite> definitions;
 };
@@ -86,13 +88,18 @@ class ClassCreator {
   std::span<const ClassInitializerCall> Initializers() const;
   std::span<const ClassInstanceInitializer> Instances() const;
   const ClassInitializerCalls* InitializerFacts() const;
+  const ClassPrivateInstallations* PrivateInstallations() const;
+  const ClassPrivateInstallation* PrivateClassAt(analysis::OpId creation) const;
   std::span<const analysis::InstructionId> Children() const;
   const ClassSelfOrder* SelfOrder() const;
   ClassSelfDeferred* Self(analysis::OpId creation) const;
   const analysis::ValueEnvironments* Environments() const;
-  std::optional<analysis::CaptureChain> CaptureChainAt(analysis::OpId creation) const;
+  std::optional<analysis::CaptureChain> CaptureChainAt(analysis::OpId creation,
+      const analysis::EnvironmentRef* expected = nullptr) const;
   analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation) const;
-  analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation, const analysis::OrdinaryCapture&) const;
+  // Compose a checked creation with its caller's physical entry chain.
+  analysis::EntryFrameCount EntryFramesAt(analysis::OpId creation, const analysis::OrdinaryCapture&,
+      analysis::EntryFrameCount parent) const;
   const analysis::ValueEnvironments* SendableEnvironments() const;
   const CellPlan* Cells() const;
   std::optional<analysis::InstructionId> FindSite(

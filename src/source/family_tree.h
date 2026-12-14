@@ -56,11 +56,12 @@ struct FamilyTreeFailure {
   std::optional<abc::EntityOffset> family_root;
   std::optional<FunctionOwnerId> first_owner;
   std::size_t reserved_owners = 0;
-  struct TimeoutCreation {
+  struct FailureCreation {
     abc::EntityOffset parent;
     abc::CodeOffset pc;
   };
-  std::optional<TimeoutCreation> timeout_creation;
+  std::optional<FailureCreation> failure_creation;
+  [[nodiscard]] const CallPlanFailure* MemberCallRefusal() const;
 };
 // Owns the final residual graphs and rebound occurrence demands, before any AST
 // exists. Only Prepare can construct it; Build consumes it without reprojection.

@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 
+#include "carried_slot.h"
 #include "exception_stage_recovery.h"
 #include "tree_checks.h"
 
@@ -17,6 +18,7 @@ struct StatementForm {
   std::optional<SymbolId> target;
   std::optional<DeclarationKind> declaration;
   std::optional<ExprId> member_assignment = {};
+  std::optional<ArrayPatternCarriedTarget> carried = {};
 };
 const ArrayPatternExpr* Pattern(const FunctionTree& tree, ExprId id) {
   return std::get_if<ArrayPatternExpr>(&tree.expressions[id.value].expression);
@@ -105,9 +107,44 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (!save || At(bindings.evaluations, save->value.value) != ExpressionEvaluation::kInert) return false;
     return std::ranges::binary_search(bindings.repeated_pattern_saves, statement->expression);
   };
+  const auto inert_omission = [&](StmtId id) {
+    if (!At(bindings.omitted, id.value) || At(bindings.statement_values, id.value) ||
+        At(bindings.forwarded_values, id.value) || At(bindings.declaration_completions, id.value) ||
+        frame_marker(id)) return false;
+    const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[id.value].statement);
+    if (!statement) return false;
+    // A committed assignment replacement can discard the write even when
+    // the original root required evaluation. Only the retained value can
+    // establish that the omitted statement separates no pattern events.
+    const auto value = At(bindings.replacements, statement->expression.value)
+        .value_or(statement->expression);
+    return At(bindings.evaluations, value.value) == ExpressionEvaluation::kInert;
+  };
+  std::vector<const OriginalCarriedAccess*> carried_stores;
+  if (original) {
+    for (const auto& access : original->carried_accesses) {
+      if (access && access->kind == OriginalCarriedAccessKind::kStore)
+        carried_stores.push_back(&*access);
+    }
+    std::ranges::sort(carried_stores, {}, &OriginalCarriedAccess::expression);
+  }
+  const auto carried_step = [&](ExprId write, SymbolId storage,
+      std::optional<ExprId> transferred) -> std::optional<StatementForm> {
+    const auto entry = std::ranges::lower_bound(carried_stores, write, {}, &OriginalCarriedAccess::expression);
+    if (entry == carried_stores.end() || (*entry)->expression != write || (*entry)->binding != storage)
+      return {};
+    // The original carry proof owns the binding. Recheck the write and its
+    // intrinsic wrapper, then borrow the committed replacement of its value.
+    const auto store = InspectCarriedSlotStore(tree, storage, write,
+        tree.expressions[write.value].origin, CarriedStoreResult::kDiscarded);
+    if (!store) return {};
+    const auto step = retained_value(tree.properties[store->property.value].value, transferred);
+    if (!step || !Pattern(tree, *step, PatternAction::kStep)) return {};
+    return StatementForm{*step, {}, {}, {}, ArrayPatternCarriedTarget{write, store->syntax.wrapper, storage}};
+  };
   // A retained binding at its original statement, with either its original
   // RHS or the exact Step replacement certified by the binding plan.
-  const auto form = [&](StmtId id, std::optional<ExprId> transferred = {}) -> std::optional<StatementForm> {
+  const auto form = [&](StmtId id, std::optional<ExprId> transferred = {}, bool object_field = false) -> std::optional<StatementForm> {
     const auto s = id.value;
     if (At(loops.initializer_owners, s) || At(bindings.omitted, s) || At(readable.omit_snapshots, s) ||
         At(readable.guards, s) == ReadableGuard::kRemove || At(bindings.statement_values, s) ||
@@ -121,7 +158,9 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       const auto value = retained_value(*declaration->initializer, transferred);
       if (!value) return {};
       const auto* step = Pattern(tree, *value);
-      if (!step || (step->action != PatternAction::kStep && step->action != PatternAction::kCollectRest)) return {};
+      const auto* field = object_field ? std::get_if<MemberExpr>(&tree.expressions[value->value].expression) : nullptr;
+      if ((!step || (step->action != PatternAction::kStep && step->action != PatternAction::kCollectRest)) &&
+          (!field || field->lookup != analysis::PropertyLookup::kObject || !std::holds_alternative<NameId>(field->key))) return {};
       const auto kind = tree.symbols[declaration->symbol.value].declaration;
       if (kind != DeclarationKind::kLet && kind != DeclarationKind::kConst) return {};
       return StatementForm{*value, declaration->symbol, kind};
@@ -134,6 +173,9 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     if (initializer && initializer->assignment != expression) return {};
     if (const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[expression.value].expression)) {
       const auto* target = std::get_if<SymbolTarget>(&assignment->target);
+      if (target && !initializer && !frame_marker(id) && !carried_stores.empty()) {
+        if (const auto carried = carried_step(expression, target->symbol, transferred)) return carried;
+      }
       const auto value = retained_value(assignment->value, transferred);
       if (!value) return {};
       if (!target) {
@@ -173,18 +215,70 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         }
         return index;
       };
+      const auto next_step_consumer = [&](std::uint32_t from) {
+        auto following = next_member(from);
+        while (following < block->child_count &&
+               inert_omission(tree.children[block->first_child + following]))
+          following = next_member(following + 1);
+        return following;
+      };
       auto record = *head->target;
       std::vector<SymbolId> parents;
       bool nested = false;
       const auto first = static_cast<std::uint32_t>(out.targets.size());
+      const auto first_store = static_cast<std::uint32_t>(out.stores.size());
       std::optional<StmtId> close;
       bool declared = false, assigned = false, mutable_binding = false, distinct = true;
       bool constant_binding = false, lexical_declarations = false;
       bool strict_rest = false;
       bool member_targets = false;
+      bool carried_targets = false;
       bool private_initialization = true;
       bool stageable_initialization = true;
       std::uint32_t discard_count = 0;
+      const auto local_declaration = [&](SymbolId target, StmtId member) {
+        return !std::holds_alternative<DeclarationStmt>(tree.statements[member.value].statement) ||
+            tree.symbols[bindings.Storage(target).value].scope == block->scope;
+      };
+      const auto record_target = [&](SymbolId target, std::optional<DeclarationKind> declaration, StmtId member) {
+        const auto storage = bindings.Storage(target);
+        lexical_declarations |= std::holds_alternative<DeclarationStmt>(tree.statements[member.value].statement);
+        (declaration ? declared : assigned) = true;
+        mutable_binding |= declaration == DeclarationKind::kLet;
+        constant_binding |= declaration == DeclarationKind::kConst;
+        if (declaration) {
+          const auto use = At(bindings.scope_uses, storage.value);
+          const bool private_storage = use.private_temporary && !use.unlocated && use.first == member;
+          private_initialization &= private_storage;
+          const auto& symbol = tree.symbols[storage.value];
+          stageable_initialization &= private_storage ||
+              (bindings.rest_capture_uses_complete && !use.capture_at_or_before_first_use &&
+               !use.unlocated && use.first == member && symbol.kind == BindingKind::kLocal && symbol.scope == block->scope);
+        }
+        distinct &= !bound[storage.value].pattern_target;
+        bound[storage.value].pattern_target = true;
+      };
+      const auto object_field = [&](StmtId id, std::optional<ExprId> transfer,
+          std::optional<ExprId> element, std::optional<SymbolId> storage) -> std::optional<ArrayPatternTarget> {
+        const auto field = form(id, transfer, true);
+        const auto* access = field ? std::get_if<MemberExpr>(&tree.expressions[field->value.value].expression) : nullptr;
+        const auto* key = access ? std::get_if<NameId>(&access->key) : nullptr;
+        if (!key || field->member_assignment || access->lookup != analysis::PropertyLookup::kObject ||
+            !retained_value(access->base, element) || (!element && binding_read(access->base) != storage) ||
+            frame_marker(id) || (field->target && !local_declaration(*field->target, id))) return {};
+        return ArrayPatternTarget{id, field->target, field->declaration, {}, {}, {}, {}, {}, ArrayTargetKind::kElement, *key};
+      };
+      const auto record_object = [&](StmtId element, std::size_t first_field) {
+        const auto open = ArrayPatternTarget{element, {}, {}, {}, {}, {}, {}, {}, ArrayTargetKind::kOpenObject};
+        out.targets.insert(out.targets.begin() + static_cast<std::ptrdiff_t>(first_field), open);
+        for (auto at = first_field + 1; at < out.targets.size(); ++at) {
+          const auto& field = out.targets[at];
+          if (field.symbol) record_target(*field.symbol, field.declaration, field.statement);
+          else ++discard_count;
+        }
+        out.targets.push_back({out.targets.back().statement, {}, {}, {}, {}, {}, {}, {}, ArrayTargetKind::kCloseObject});
+        nested = true;
+      };
       std::uint32_t j = next_member(i + 1);
       for (; j < block->child_count; j = next_member(j + 1)) {
         auto member = tree.children[block->first_child + j];
@@ -221,10 +315,19 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
               ? std::get_if<AssignmentExpr>(&tree.expressions[producer->expression.value].expression) : nullptr;
           const auto* step = assignment ? Pattern(tree, assignment->value, PatternAction::kStep) : nullptr;
           if (step && ReadsRecord(tree, step->operand, record)) {
-            const auto following = next_member(j + 1);
+            const auto following = next_step_consumer(j + 1);
             if (following < block->child_count) {
               const auto destination = tree.children[block->first_child + following];
               current = form(destination, assignment->value);
+              if (!current && !prepared && !step->fallback && !frame_marker(member)) {
+                if (auto field = object_field(destination, {}, assignment->value, {})) {
+                  const auto first_field = out.targets.size();
+                  out.targets.push_back(std::move(*field));
+                  record_object(member, first_field);
+                  j = following;
+                  continue;
+                }
+              }
               if (!current && !prepared) {
                 const auto target = form(destination);
                 const auto* inner = target && target->target ?
@@ -239,14 +342,44 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             }
           }
         }
-        if (!current && At(bindings.omitted, member.value)) {
-          // Binding omission may defer an effectful RHS. Only an inert
-          // committed occurrence can disappear between protocol operations.
-          const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[member.value].statement);
-          if (statement && At(bindings.evaluations, statement->expression.value) == ExpressionEvaluation::kInert)
-            continue;
-        }
+        if (!current && inert_omission(member)) continue;
         if (!current) break;
+        if (const auto* step = Pattern(tree, current->value, PatternAction::kStep);
+            step && !prepared && current->target && !step->fallback && ReadsRecord(tree, step->operand, record)) {
+          const auto storage = bindings.Storage(*current->target);
+          const auto use = At(bindings.scope_uses, storage.value);
+          if (use.private_temporary && !use.unlocated && use.first == member && use.last && use.last != member &&
+              use.writes == BindingScopeUse::Writes::kOne && !frame_marker(member)) {
+            const auto first_field = out.targets.size();
+            auto following = next_member(j + 1);
+            for (; following < block->child_count; following = next_member(following + 1)) {
+              const auto id = tree.children[block->first_child + following];
+              auto field = object_field(id, {}, {}, storage);
+              if (!field && At(bindings.omitted, id.value) && !frame_marker(id)) {
+                const auto* producer = std::get_if<ExpressionStmt>(&tree.statements[id.value].statement);
+                const auto* assign = producer ? std::get_if<AssignmentExpr>(&tree.expressions[producer->expression.value].expression) : nullptr;
+                const auto destination = next_member(following + 1);
+                if (assign && destination < block->child_count) {
+                  field = object_field(tree.children[block->first_child + destination], assign->value, {}, storage);
+                  if (field) { field->step_statement = id; following = destination; }
+                }
+              }
+              if (!field) break;
+              out.targets.push_back(*field);
+              if (id == use.last || field->statement == use.last) break;
+            }
+            if (out.targets.size() != first_field &&
+                (out.targets.back().statement == use.last || out.targets.back().step_statement == use.last)) {
+              // Each Get remains in the element interval. All uses of the
+              // private element are these receiver reads, so the temporary
+              // store can become the native nested object's input.
+              record_object(member, first_field);
+              j = following;
+              continue;
+            }
+            out.targets.resize(first_field);
+          }
+        }
         if (current->target && j + 1 < block->child_count) {
           const auto* step = Pattern(tree, current->value, PatternAction::kStep);
           const auto storage = bindings.Storage(*current->target);
@@ -257,15 +390,24 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             const auto destination = following < block->child_count ?
                 std::optional{tree.children[block->first_child + following]} : std::nullopt;
             auto next = destination && use.last == destination ? form(*destination) : std::nullopt;
-            if (next && binding_read(next->value) == storage) {
+            if (next) {
+              const auto* inner = next->target && !prepared ?
+                  Pattern(tree, next->value, PatternAction::kAcquire) : nullptr;
               bool destination_ready = false;
-              if (next->member_assignment) {
+              if (inner && binding_read(inner->operand) == storage &&
+                  retained_value(inner->operand, {}) && !frame_marker(member) && !frame_marker(*destination)) {
+                // A retained private Step result can feed a nested acquire
+                // just as a committed replacement can. Its only read is the
+                // iterable operand, after the Step and before any other effect.
+                nested_step = current->value;
+                destination_ready = true;
+              } else if (const bool direct = binding_read(next->value) == storage; direct && next->member_assignment) {
                 const auto& assignment = std::get<AssignmentExpr>(tree.expressions[next->member_assignment->value].expression);
                 const auto& target = std::get<MemberTarget>(assignment.target);
                 const auto* key = std::get_if<ComputedKey>(&target.key);
                 // The member RHS is the private slot's only read, never the base or key.
                 destination_ready = binding_read(target.base) != storage && (!key || binding_read(key->expression) != storage);
-              } else if (next->target && !next->declaration) {
+              } else if (direct && next->target && !next->declaration) {
                 const auto expr = std::get<ExpressionStmt>(tree.statements[destination->value].statement).expression;
                 // The intervening store must commit directly after the step,
                 // before the next advance or any observable iterator close.
@@ -275,7 +417,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
               }
               if (destination_ready) {
                 step_statement = member;
-                next->value = current->value;
+                if (!nested_step) next->value = current->value;
                 current = std::move(next);
                 member = *destination;
                 j = following;
@@ -321,32 +463,49 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
                 !At(bindings.scope_uses, base_binding->value).private_temporary)) break;
           }
           if (current->target) {
-            const auto storage = bindings.Storage(*current->target);
-            if (std::holds_alternative<DeclarationStmt>(tree.statements[member.value].statement)) {
-              // Native bindings retain the block's lexical activation.
-              if (tree.symbols[storage.value].scope != block->scope) break;
-              lexical_declarations = true;
-            }
-            (current->declaration ? declared : assigned) = true;
-            mutable_binding |= current->declaration == DeclarationKind::kLet;
-            constant_binding |= current->declaration == DeclarationKind::kConst;
-            if (current->declaration) {
-              const auto use = At(bindings.scope_uses, storage.value);
-              const bool private_storage = use.private_temporary && !use.unlocated && use.first == member;
-              private_initialization &= private_storage;
-              const auto& symbol = tree.symbols[storage.value];
-              stageable_initialization &= private_storage ||
-                  (bindings.rest_capture_uses_complete && !use.capture_at_or_before_first_use &&
-                   !use.unlocated && use.first == member && symbol.kind == BindingKind::kLocal &&
-                   symbol.scope == block->scope);
-            }
-            distinct &= !bound[storage.value].pattern_target;
-            bound[storage.value].pattern_target = true;
-          } else if (current->member_assignment) {
+            if (!local_declaration(*current->target, member)) break;
+            record_target(*current->target, current->declaration, member);
+          } else if (current->member_assignment || current->carried) {
             member_targets = assigned = true;
           } else if (!rest) ++discard_count;
           out.targets.push_back({member, current->target, current->declaration,
               current->member_assignment, step_statement, base, key, step->fallback});
+          auto& target = out.targets.back();
+          target.carried = current->carried;
+          carried_targets |= current->carried.has_value();
+          if (!rest && current->target && !prepared && !frame_marker(member)) {
+            const auto storage = bindings.Storage(*current->target);
+            target.first_store = static_cast<std::uint32_t>(out.stores.size());
+            bool publishes_snapshot = false;
+            auto last = j;
+            for (auto following = next_step_consumer(j + 1); following < block->child_count;
+                 following = next_step_consumer(following + 1)) {
+              const auto id = tree.children[block->first_child + following];
+              const auto store = form(id);
+              if (!store || !store->target || store->declaration || store->carried || frame_marker(id)) break;
+              const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[id.value].statement);
+              const auto source = binding_read(store->value);
+              if (!statement || !source || !At(bindings.normal_stores, statement->expression.value) ||
+                  At(bindings.evaluations, store->value.value) != ExpressionEvaluation::kInert) break;
+              const auto destination = bindings.Storage(*store->target);
+              const auto& symbol = tree.symbols[destination.value];
+              const bool snapshot = symbol.temporary == TemporaryReason::kExceptionSnapshot;
+              if (bound[destination.value].module_declaration ||
+                  (*source != storage && !snapshot)) break;
+              // The checked local stores run in their original order after
+              // this yielded value, before a later step can fail or reenter.
+              out.stores.push_back({id, statement->expression});
+              publishes_snapshot |= snapshot;
+              last = following;
+            }
+            if (publishes_snapshot) {
+              target.store_count = static_cast<std::uint32_t>(out.stores.size()) - target.first_store;
+              assigned = true;
+              j = last;
+            } else {
+              out.stores.resize(target.first_store);
+            }
+          }
           if (rest) {
             close = member;
             strict_rest = true;
@@ -355,7 +514,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           continue;
         }
         if (const auto* end = Pattern(tree, current->value, PatternAction::kClose);
-            end && !current->target && !current->member_assignment && ReadsRecord(tree, end->operand, record)) {
+            end && !prepared && !current->target && !current->member_assignment && ReadsRecord(tree, end->operand, record)) {
           if (!parents.empty()) {
             out.targets.push_back({member, {}, {}, {}, {}, {}, {}, {}, ArrayTargetKind::kClose});
             record = parents.back();
@@ -382,8 +541,10 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
       if (!close || (declared && !distinct) ||
           (lexical_declarations && mutable_binding && constant_binding && !stage_rest) ||
           ((mixed || strict_rest) && !private_initialization && !stage_rest) ||
-          (strict_rest && (nested || member_targets || tree.strictness != Strictness::kStrict))) {
+          (strict_rest && (nested || member_targets || out.stores.size() != first_store ||
+                           tree.strictness != Strictness::kStrict))) {
         out.targets.resize(first);
+        out.stores.resize(first_store);
         continue;
       }
       ArrayPatternSurface surface{acquire, *close, acquisition->operand, first,
@@ -393,15 +554,17 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         if (declared && !mixed) surface.declaration = mutable_binding ? DeclarationKind::kLet : DeclarationKind::kConst;
         else if (discard_count && !assigned) surface.declaration = DeclarationKind::kConst;
       }
-      out.needs_discard_bindings |= discard_count != 0 || strict_rest;
+      out.needs_discard_bindings |= discard_count != 0 || strict_rest || carried_targets ||
+          out.stores.size() != first_store;
       out.statements[acquire.value] = static_cast<std::uint32_t>(out.patterns.size());
       out.patterns.push_back(surface);
       for (std::uint32_t k = first; k < out.targets.size(); ++k) {
         const auto& target = out.targets[k];
         auto& origin = out.members[target.statement.value];
-        // The native target will publish the original member write span.
+        // The native target will publish the original assignment span.
         // Omitting the statement must keep that span and its printed operands.
-        if (target.member_assignment) origin = *target.member_assignment;
+        if (target.carried) origin = target.carried->write;
+        else if (target.member_assignment) origin = *target.member_assignment;
         else origin = FoldedArrayPatternMember{};
         if (const auto step = target.step_statement) {
           out.members[step->value] = FoldedArrayPatternMember{};
@@ -410,6 +573,10 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         }
         if (const auto& base = target.base) out.members[base->statement.value] = base->value;
         if (const auto& key = target.key) out.members[key->statement.value] = key->value;
+      }
+      for (std::size_t k = first_store; k < out.stores.size(); ++k) {
+        const auto& store = out.stores[k];
+        out.members[store.statement.value] = store.assignment;
       }
       for (std::uint32_t at = i + 1; skipped_saves && at < j; ++at) {
         const auto member = tree.children[block->first_child + at];

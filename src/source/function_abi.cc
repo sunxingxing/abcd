@@ -275,7 +275,8 @@ class AbiBuilder {
           auto checked = ProveRestOwnership(graph_, rest_->body, frame_,
               static_cast<std::uint16_t>(i), nullptr,
               rest_->environments, rest_->guarded_reads,
-              {tree_.strictness, evaluation_ && evaluation_->cells ? &evaluation_->cells->cells : nullptr});
+              {tree_.strictness, evaluation_ && evaluation_->cells ? &evaluation_->cells->cells : nullptr,
+               rest_->modules});
           if (const auto* error = std::get_if<RestOwnershipError>(&checked)) {
             if (*error == RestOwnershipError::kWorkLimit) throw Error::kWorkLimit;
             if (*error == RestOwnershipError::kResourceLimit) throw Error::kResourceLimit;

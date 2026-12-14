@@ -4,7 +4,26 @@
 #include "concurrent_tree.h"
 #include "concurrent_completion.h"
 #include "concurrent_async.h"
+#include <algorithm>
 namespace abcd::source {
+bool MatchesConcurrentCaptureSyntax(const FunctionTree& tree, bool require_signature) {
+  const auto& capture = tree.concurrent->ParameterCapture();
+  if (!capture) return tree.captures.empty();
+  if (tree.captures.size() != 1 || capture->parameter >= tree.parameters.size()) return false;
+  const auto initializer = tree.parameters[capture->parameter].initializer;
+  // The plain tree is checked before BuildDefaultSignature attaches initializers.
+  if (!initializer) return !require_signature && tree.signature.empty();
+  if (initializer->value >= tree.expressions.size()) return false;
+  const auto& expression = tree.expressions[initializer->value];
+  const auto* read = std::get_if<SymbolExpr>(&expression.expression);
+  if (!read || read->symbol != tree.captures.front().symbol || expression.origin.value != capture->origin.value)
+    return false;
+  return std::ranges::any_of(tree.signature, [&](const SignaturePlacement& placement) {
+    return placement.parameter.value == capture->parameter && placement.operation == capture->operation &&
+        placement.origin == expression.origin;
+  });
+}
+
 namespace {
 using Error=TreeStructureError;
 void Match(const FunctionTree& tree,analysis::IrRevision revision,analysis::CfgRevision cfg_revision) {
@@ -14,7 +33,15 @@ void Match(const FunctionTree& tree,analysis::IrRevision revision,analysis::CfgR
       IsConcurrentCallable(tree.callable) && tree.concurrent->Callable()==tree.callable &&
       (!IsMethodCallable(tree.callable) || tree.home_object==HomeObjectBinding::kClass) &&
       IsAsyncCallable(tree.callable)==(tree.concurrent->Async()!=nullptr)&&tree.strictness==Strictness::kStrict&&
-      tree.captures.empty()&&(!tree.self||tree.self_form!=SelfForm::kCreationBinding),Error::kOwnership);
+      MatchesConcurrentCaptureSyntax(tree, false) &&
+      (!tree.self||tree.self_form!=SelfForm::kCreationBinding),Error::kOwnership);
+}
+template <class Operation>
+void CheckParameterCaptureOperation(const ConcurrentParameterCapture& capture,
+                                    std::span<const Operation> operations) {
+  RequireTree(capture.operation.value < operations.size(), Error::kOwnership);
+  const auto& read = operations[capture.operation.value];
+  RequireTree(read.life == analysis::ValueLife::kRemoved && read.origin == capture.origin, Error::kOwnership);
 }
 ConcurrentCompletion Recompute(const analysis::ValueProgram& graph) {
   auto built=BuildConcurrentCompletion(graph);
@@ -39,6 +66,16 @@ void VerifyConcurrentTree(const analysis::ValueProgram& graph,const EvaluationPl
     const FunctionTree& tree,TreeFlow& flow) {
   if(!tree.concurrent){RequireTree(!evaluation.concurrent,Error::kOwnership);return;}
   Match(tree,graph.revision,graph.cfg_revision);
+  if (const auto& capture = tree.concurrent->ParameterCapture()) {
+    CheckParameterCaptureOperation(*capture, std::span{graph.ops});
+    RequireTree(evaluation.cells && capture->cell.value < evaluation.cells->cells.cells.size() &&
+        capture->cell.value < flow.cells.size() &&
+        flow.cells[capture->cell.value] == tree.captures.front().symbol, Error::kOwnership);
+    const auto& cell = evaluation.cells->cells.cells[capture->cell.value];
+    const auto* storage = std::get_if<IncomingCell>(&cell.storage);
+    RequireTree(storage && storage->depth == capture->depth && storage->slot.value == capture->slot.value &&
+        cell.count == 0, Error::kOwnership);
+  }
   if (tree.concurrent->Async()) {
     CheckAsync(*tree.concurrent->Async(), graph);
     RequireTree(!evaluation.concurrent,Error::kOwnership);return;
@@ -70,6 +107,14 @@ void VerifyOriginalConcurrent(const FunctionTree& tree,const OriginalFlow& origi
     return;
   }
   Match(tree,original.value_revision,original.cfg_revision);
+  if (const auto& capture = tree.concurrent->ParameterCapture()) {
+    CheckParameterCaptureOperation(*capture, std::span{original.operations});
+    RequireTree(original.cells && capture->cell.value < original.cells->bindings.size(), Error::kOwnership);
+    const auto& cell = original.cells->bindings[capture->cell.value];
+    const auto* depth = std::get_if<analysis::CapturedDepth>(&cell.storage.environment);
+    RequireTree(depth && *depth == capture->depth && cell.storage.slot.value == capture->slot.value &&
+        cell.binding == tree.captures.front().symbol, Error::kOwnership);
+  }
   RequireTree((tree.concurrent->Async() != nullptr) == original.concurrent_async, Error::kOwnership);
   if (const auto* async = tree.concurrent->Async()) {
     RequireTree(!original.operations.empty() && original.notifications.empty(), Error::kOwnership);

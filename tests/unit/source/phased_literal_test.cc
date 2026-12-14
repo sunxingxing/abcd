@@ -176,6 +176,70 @@ void CheckObjectSearchStorage(const ValueProgram& graph, const EvaluationPlan& e
   run(object.allocation, false);
 }
 
+void InitializedCellInStagedField(abc::ProfileId profile, std::uint32_t copies) {
+  const auto op = [](abc::Opcode code) { return static_cast<std::uint8_t>(code); };
+  constexpr auto guard = static_cast<std::uint16_t>(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16);
+  constexpr unsigned kByteBits = 8;
+  constexpr std::uint8_t object = 0, alias = 1;
+  constexpr std::uint8_t stored = 5, spread = 6;
+  std::vector<std::uint8_t> bytes{op(abc::Opcode::kNEWLEXENV_IMM8), 1,
+      op(abc::Opcode::kLDA_V8), stored, op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0};
+  const auto begin = static_cast<std::uint32_t>(bytes.size());
+  bytes.insert(bytes.end(), {op(abc::Opcode::kCREATEEMPTYOBJECT), op(abc::Opcode::kSTA_V8), object});
+  for (std::uint32_t i = 0; i < copies; ++i) {
+    bytes.insert(bytes.end(), {op(abc::Opcode::kMOV_V8_V8), alias, object, op(abc::Opcode::kJMP_IMM8), 2});
+  }
+  const auto field_base = copies ? alias : object;
+  bytes.insert(bytes.end(), {
+      op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0,
+      static_cast<std::uint8_t>(guard), static_cast<std::uint8_t>(guard >> kByteBits), 0, 0,
+      op(abc::Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8), 0, 0, 0, field_base,
+      op(abc::Opcode::kLDA_V8), spread, op(abc::Opcode::kISTRUE), op(abc::Opcode::kJNEZ_IMM8), 5,
+      op(abc::Opcode::kLDNULL), op(abc::Opcode::kJMP_IMM8), 8, op(abc::Opcode::kLDA_V8), spread,
+      op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16), 0, 1, 0, op(abc::Opcode::kCOPYDATAPROPERTIES_V8), object,
+      op(abc::Opcode::kLDA_V8), object, op(abc::Opcode::kRETURN)});
+  const auto handler = static_cast<std::uint32_t>(bytes.size());
+  bytes.push_back(op(abc::Opcode::kRETURN));
+  auto body = test::Body(bytes);
+  body.tries.push_back({{begin}, handler - begin, 0, 1});
+  body.handlers.push_back({{}, {handler}, 1});
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(2, 5, {true, true, false, true}));
+  const auto flow = std::get<ExceptionFlow>(BuildExceptionFlow(body, profile, frame.registers));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+  std::vector<EntryValueFact> entries;
+  for (std::uint32_t i = 0; i < ssa.Values().size(); ++i) {
+    const auto& input = ssa.Values()[i];
+    const auto* reg = std::get_if<abc::RegisterId>(&input.slot);
+    if (reg && reg->value >= frame.locals && std::holds_alternative<MethodEntry>(input.origin))
+      entries.push_back({{i}, ValueKinds::Language()});
+  }
+  const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto locals = std::get<ExceptionLocals>(ProveExceptionLocals(flow, environments));
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, entries, PendingExceptionValues::kLanguage, locals.loads));
+  const auto proof = std::get<ExceptionInputProof>(VerifyExceptionInputs(flow, ssa, environments, values));
+  const PhasedValueInput input{flow, ssa, environments, values, proof, frame};
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+
+  const auto built = BuildPhasedEvaluationPlan(graph);
+  test::Check(std::holds_alternative<EvaluationPlan>(built));
+  const auto& plan = std::get<EvaluationPlan>(built);
+  test::Check(plan.literals && plan.literals->objects.size() == 1);
+  const auto& literal = plan.literals->objects.front();
+  test::Check(literal.requires_native && literal.count == 2 && plan.cells);
+  const auto allocation = literal.allocation;
+  const auto last = plan.literals->definitions[literal.first + literal.count - 1];
+  const std::pair required{allocation, last};
+  for (const auto domain : {PhasePrefixDomain::kPredicate, PhasePrefixDomain::kSelection}) {
+    auto replay = plan;
+    replay.phase_prefix_domain = domain;
+    test::Check(PublishStagedObjectOperands(graph, replay, {&required, 1}));
+    test::Check(replay.logical_objects[allocation.value] == last);
+    replay.cells.reset();
+    test::Check(!PublishStagedObjectOperands(graph, replay, {&required, 1}));
+  }
+}
+
 enum class Shape {
   kAllPath, kAllPathArray, kAllPathBypass, kAllPathBarrier, kAllPathLoop, kAllPathCatchObserve,
   kStagedRead, kStagedReadBarrier, kStagedSelectionBarrier, kStagedSelectionUnary, kStagedSelectionAlias, kStagedLateSnapshot,
@@ -1107,6 +1171,7 @@ int main(int argc, char** argv) {
   }
   for (const auto profile : {abcd::abc::ProfileId::kDynamic1202, abcd::abc::ProfileId::kDynamic1206,
                             abcd::abc::ProfileId::kDynamic1301}) {
+    for (const auto copies : {0U, 1U, 200U, 201U, 400U}) InitializedCellInStagedField(profile, copies);
     for (const auto copies : {1U, 201U}) {
       Run(profile, Shape::kArmSelectionBinding, copies, 2);
       Run(profile, Shape::kArmSelectionBindingAlias, copies, 2);

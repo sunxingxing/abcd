@@ -14,6 +14,8 @@ inline constexpr std::string_view kSendableStorageNamespace = "ArkStorage";
 inline constexpr std::string_view kSendableReferenceName = "ESObject";
 inline constexpr std::string_view kDiscardedPatternElement = "discardedElement";
 inline constexpr std::string_view kPrivateGenerator = "generator";
+inline constexpr std::string_view kObjectRestKeySelector = "selectRestKey";
+inline constexpr std::string_view kGuardedCallActivation = "didCall";
 struct ClassNames {
   // Borrow the exact name entry, never a property or metadata spelling that
   // happens to have equal text. The plan lives only as long as its trees.
@@ -45,10 +47,15 @@ struct ClassNames {
   // The unqualified type alias preserves TYPE_REF when ESObject is shadowed.
   std::optional<std::size_t> sendable_reference_alias;
   bool sendable_reference_types = false;
+  // A verified constructor spread in any emitted body fixes the compiler
+  // dialect for generated names and their TDZ checks throughout the family.
+  bool ark_construct_spread = false;
   // Reserved family-wide stem. Its decimal group followed by an underscore
   // cannot begin an existing name in any enclosing or descendant scope.
   std::optional<std::size_t> discarded_pattern_group;
   std::optional<std::size_t> private_generator_group;
+  std::optional<std::size_t> object_rest_key_selector;
+  std::optional<std::size_t> guarded_call_activation;
   // Naming also depends on the caller's immutable external binding context.
   const GlobalScope* scope=nullptr;
   [[nodiscard]] Use Lookup(const ClassTree&) const;

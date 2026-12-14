@@ -157,6 +157,17 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     throw EvaluationError::kResourceLimit;
   positions_.resize(graph.blocks.size());
   uses_.resize(graph.values.size());
+  for (const auto& selection : plan.phase_selections) {
+    if (!selection.stages_literal_operand) continue;
+    if (!selection.prefix_dispatch || selection.execution.value >= graph.ops.size() ||
+        selection.prefix_dispatch->value >= graph.ops.size() || selection.Consumer().value >= graph.ops.size())
+      throw EvaluationError::kOwnership;
+    if (literal_stages_.empty()) literal_stages_.resize(graph.ops.size());
+    auto& staged = literal_stages_[selection.execution.value];
+    const LiteralOperandStage stage{*selection.prefix_dispatch, selection.Consumer()};
+    if (staged && *staged != stage) throw EvaluationError::kOwnership;
+    staged = stage;
+  }
   if (literals == PhaseLiteralIntervals::kInclude && plan.literals) {
     literal_ends_.resize(graph.ops.size());
     // LiteralPlan already checked each complete laminar initializer interval.
@@ -485,6 +496,30 @@ std::optional<OpId> PhaseCorridors::SharedPrefix(OpId operation, const Exception
   const auto& stage = emission.groups[*group];
   return stage.position == StagePosition::kPrefix ? std::optional{stage.entry} : std::nullopt;
 }
+bool PhaseCorridors::KeepsOriginalSave(OpId operation, const ExceptionCopyEmission& emission) const {
+  operation = EvaluationThrowSite(plan_, operation);
+  const auto bundle = ThrowBundle(operation);
+  if (!bundle) return false;
+  if (emission.bundles.empty()) return true;
+  if (bundle > emission.bundles.size()) return false;
+  const auto group = emission.bundles[bundle - 1];
+  if (!group) return true;
+  if (*group >= emission.groups.size()) return false;
+  const auto& stage = emission.groups[*group];
+  return stage.root == operation && stage.entry == operation && stage.position == StagePosition::kPrefix;
+}
+const LiteralOperandStage* PhaseCorridors::LiteralStage(OpId field) const {
+  if (field.value >= literal_stages_.size() || !literal_stages_[field.value]) return nullptr;
+  return &*literal_stages_[field.value];
+}
+bool PhaseCorridors::CoversOperandStage(OpId operation, OpId tail, const ExceptionCopyEmission& emission) const {
+  const auto bundle = ThrowBundle(EvaluationThrowSite(plan_, operation));
+  if (!bundle || bundle > emission.bundles.size()) return false;
+  const auto group = emission.bundles[bundle - 1];
+  if (!group || *group >= emission.groups.size()) return false;
+  const auto& stage = emission.groups[*group];
+  return stage.root == tail && stage.entry == tail && stage.position == StagePosition::kAfterOperands;
+}
 bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
   const auto& op = graph_.ops[operation.value].operation;
   if (const auto* yield = std::get_if<ValueYield>(&op)) {
@@ -516,7 +551,9 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   // fusion cannot attach a new child to an already owned expression.
   if (IsArrayInitialization(plan_, producer) || IsArrayInitialization(plan_, consumer) ||
       NestedLiteralUse(plan_, producer) || NestedLiteralUse(plan_, consumer)) return {};
-  if (IsObjectRestTarget(plan_, producer)) return {};
+  // Native rest reads its saved operands at the pattern without repeating
+  // their original producers. Both targets and snapshots own their schedule.
+  if (IsObjectRestRetained(plan_, producer)) return {};
   if (HasArraySelections(plan_)) {
     const auto* array = ArrayLiteralFor(plan_, producer);
     if (array && array->composed) return {};
@@ -588,7 +625,7 @@ std::optional<OpId> PhaseCorridors::ArgumentPrefixStart(OpId call, UseId input) 
   return MemberProperty(graph_, plan_, call);
 }
 bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
-    std::span<const OpId> prefixes, std::size_t position) const {
+    std::span<const OpId> prefixes, std::size_t position, ReceiverArgumentUses& receiver_uses) const {
   const auto prefix = prefixes[position];
   if (!(prefix < call && plan_.argument_prefixes.Owns(prefix) &&
       plan_.argument_prefixes.owners[prefix.value] == input &&
@@ -602,8 +639,7 @@ bool PhaseCorridors::MatchesArgumentPrefix(OpId prior, OpId call, UseId input,
       ArgumentSnapshotReadsFollow(graph_, plan_, prefix, input)) {
     return true;
   }
-  const bool receiver = ReceiverArgumentPrefix(graph_, plan_, prefixes, position, input);
-  return receiver;
+  return receiver_uses.MatchesPrefix(prefixes, position, input);
 }
 bool PhaseCorridors::BeforeInSequence(OpId producer, OpId consumer) const {
   const auto& start = positions_[graph_.ops[producer.value].block.value];

@@ -133,7 +133,10 @@ void CheckDefinitions(const ValueProgram& graph, const PhaseImportInput& input,
           graph.phases[joined->block.value].reachability == PhaseReachability::kReachable, Error::kInputMismatch);
     } else {
       const auto* entry = std::get_if<EntryDefinition>(&target.origin);
-      RequirePhase(entry && MatchesEntryValue(*entry, source.slot, input.frame), Error::kInputMismatch);
+      RequirePhase(entry && MatchesEntryValue(*entry, source.slot, input.frame, input.FrameLocals()),
+          Error::kInputMismatch);
+      if (std::holds_alternative<UndefinedLocalEntry>(*entry))
+        RequirePhase(target.domain == ValueKinds::Language(), Error::kInputMismatch);
     }
   }
 }

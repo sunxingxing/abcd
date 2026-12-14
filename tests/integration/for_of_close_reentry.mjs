@@ -244,6 +244,40 @@ function checkTerminalTryCorridors() {
   if (disassembler) console.log(`${comparisons} terminal and continuing try replay comparisons`);
 }
 
+async function checkCapturedTerminalTry() {
+  const code = `export function run(rows, choose, visit) {
+    let count = 0;
+    for (const item of rows) {
+      const read = () => item;
+      try { if (choose(item)) return read(); }
+      catch (error) { visit(error, item); throw error; }
+      ++count;
+    }
+    return count;
+  }`;
+  const input = join(directory, 'captured-terminal-try.js');
+  writeFileSync(input, code);
+  for (const api of [12, 18]) for (const level of [0, 2]) {
+    const label = `captured-terminal-try-API${api}-O${level}`;
+    const output = join(directory, label), abc = output + '.abc';
+    const flags = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`];
+    execFileSync(compiler, [...flags, '--extension=js', `--output=${abc}`, input]);
+    execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+    assert.ok(record?.source_approximate && record.approximate_source, label);
+    assert.equal(record.source_omitted_members, undefined, label);
+    assert.ok(record.source_conditional_bindings?.length, label);
+    const file = join(output, record.approximate_source);
+    execFileSync(compiler, [...flags, '--extension=ts', `--output=${output}-roundtrip.abc`, file]);
+    const source = readFileSync(file, 'utf8');
+    const {run} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const value = {};
+    assert.equal(run([value], () => true, assert.fail), value, label);
+    assert.equal(run([value], () => false, assert.fail), 1, label);
+  }
+}
+
 function observeNestedClose(run, fault) {
   const events = [];
   const saved = {};
@@ -729,6 +763,7 @@ async function checkImportsInsideIterators() {
 
 try {
   checkTerminalTryCorridors();
+  await checkCapturedTerminalTry();
   for (const {name, body, ark = false, outer = false} of cases) {
     const loop = `for (const x of iterable) { ${body} }`;
     const implementation = outer ? `try { ${loop} } catch (error) { report(undefined, error); }` : loop;

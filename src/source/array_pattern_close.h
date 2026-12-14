@@ -64,11 +64,11 @@ struct ArrayCloseProof {
   std::optional<std::size_t> continuation_jump;
   // Internal close catches. The caller separately owns the context catch.
   std::vector<std::size_t> regions;
-  // Only changed versions at a normal or exceptional exit. Local restores of
-  // an independently proven incoming alias leave no additional live write.
-  std::vector<abc::RegisterId> removed_writes;
-  // A throw may replace a version still needed by the normal continuation.
+  // Changed versions at a normal exit. Local restores of an independently
+  // proven incoming alias leave no additional live write.
   std::vector<abc::RegisterId> normal_writes;
+  // Changes on routes that propagate an exception to the enclosing handler.
+  std::vector<abc::RegisterId> abrupt_writes;
   // Normal routes bypassing the retained entry compare at their true exit.
   std::vector<ArrayCloseExitDifference> exit_differences;
   // Both versions come from unchanged slots at the pattern entry. Their

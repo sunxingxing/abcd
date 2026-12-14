@@ -82,9 +82,17 @@ bool IsPatternExceptionSave(const FunctionTree& tree, const OriginalFlow& flow,
   const auto* saved = std::get_if<OriginalSavedDefinition>(&definition.origin);
   const auto* entry = saved ? std::get_if<analysis::OpId>(&saved->placement) : nullptr;
   if (!entry || entry->value >= flow.operations.size()) return false;
-  const auto expression = flow.operations[entry->value].expression;
-  const auto* pattern = expression ? std::get_if<ArrayPatternExpr>(&tree.expressions[expression->value].expression) : nullptr;
-  return pattern && pattern->action != analysis::PatternAction::kAcquire;
+  const auto& operation = flow.operations[entry->value];
+  const auto expression = operation.expression;
+  if (!expression) return false;
+  // A nested acquisition can also occur inside one native pattern. Its
+  // snapshot needs the same dominating-value proof as a step or close.
+  const auto& node = tree.expressions[expression->value].expression;
+  if (std::holds_alternative<ArrayPatternExpr>(node)) return true;
+  const auto* property = std::get_if<MemberExpr>(&node);
+  // This only requests an equality proof for the save. The array surface
+  // independently checks which named reads belong to its yielded element.
+  return property && property->lookup == analysis::PropertyLookup::kObject && std::holds_alternative<NameId>(property->key);
 }
 std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, const FunctionTree* tree, const LegacyFlowProjection* projection, FlowDominanceCache* topology,
     std::span<const FlowCloseFailureArrival> close_failures, std::span<const FlowOptionalId<ExprId>> projected_reads) {
@@ -503,20 +511,29 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
           std::holds_alternative<FlowExcludedGuardFailure>(*failure) ||
           IsUnconditionalExceptionExclusion(*failure)) return {};
       if (!iterations.view.closes[unit.value]) {
+        if (const auto* owner = std::get_if<analysis::TryId>(&close.dispatch)) {
+          const auto* actual = std::get_if<FlowForwardedException>(&*failure);
+          const auto exit = exits[op->value]->value;
+          const auto& forwarding = iterations.view.forwarding.exits;
+          need(actual && actual->exit.value == exit && actual->handler == edge.target &&
+              exit < forwarding.size() && forwarding[exit] == *owner);
+          return actual->before;
+        }
         // Recovery resolves the qualified bypass to the original action's
         // retained handler before checking the reaching definition here.
         const auto* actual = std::get_if<FlowOriginalException>(&*failure);
         need(actual != nullptr);
         return actual->before;
       }
+      const auto protocol = std::get<IteratorProtocolId>(close.dispatch);
       const auto* actual = std::get_if<FlowIterationException>(&*failure);
       need(actual && actual->original_exit == exits[op->value]->value && actual->before);
-      if (actual->protocol != close.protocol) {
+      if (actual->protocol != protocol) {
         // An inner iterator event can fail before its own close is active.
         // Verify the actual exception target enters the certified outer close.
         const auto member = iterations.operations[op->value];
         need(member && member->protocol == actual->protocol && actual->kind == FlowIterationFailureKind::kStep);
-        const auto statement = iterations.statements[close.protocol.value];
+        const auto statement = iterations.statements[protocol.value];
         need(statement.value < flow.iterations.size() && flow.iterations[statement.value]);
         const auto outer = flow.iterations[statement.value]->throw_close;
         need(outer < flow.iteration_closes.size() && actual->thrown == flow.iteration_closes[outer].entry);

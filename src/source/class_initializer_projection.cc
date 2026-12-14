@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "class_initializers.h"
+#include "../analysis/copy_observations.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_phi.h"
 #include "class_self_order.h"
@@ -341,7 +342,10 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
 
       checked_initializers = &*discovered;
     };
-    if (graph.phases.empty() && !checked_initializers) discover();
+    if (!checked_initializers && (graph.phases.empty() ||
+        std::ranges::any_of(graph.ops, [](const auto& op) {
+          return op.life == ValueLife::kLive && std::holds_alternative<ValueClassCreation>(op.operation);
+        }))) discover();
     const std::span<const ClassInstanceInitializer> instances = checked_initializers
         ? std::span<const ClassInstanceInitializer>(checked_initializers->instances)
         : std::span<const ClassInstanceInitializer>{};
@@ -355,7 +359,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         !private_installations.empty();
     EffectOrder order;
     auto member_result = ProjectClassDefinitions(graph, definitions, self_order,
-        home_consumers, combined_order ? &order : nullptr);
+        home_consumers, combined_order ? &order : nullptr, checked_initializers);
     if (const auto* error = std::get_if<ClassDefinitionError>(&member_result)) {
       switch (*error) {
         case ClassDefinitionError::kInput: return Error::kInput;
@@ -478,7 +482,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     std::optional<OpId> last_instance;
     for (const auto& instance : instances) {
       require(!last_instance || *last_instance < instance.method); last_instance = instance.method;
-      require(instance.creation.value < graph.ops.size() && instance.prototype.value < graph.ops.size() &&
+      require(instance.creation.value < graph.ops.size() &&
           instance.method.value < graph.ops.size() && instance.store.value < graph.ops.size());
       const auto& creation = graph.ops[instance.creation.value];
       require(std::holds_alternative<ValueClassCreation>(creation.operation) && creation.result, Error::kInput);
@@ -489,11 +493,23 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
         result.owners[id.value] = instance.creation;
         if (HasOrderedEffect(op)) effects[id.value] = instance.creation;
       };
-      const auto& read = graph.ops[instance.prototype.value];
-      require(read.result.has_value());
-      const auto first = graph.values[read.result->value].first_use;
-      if (first && !graph.uses[first->value].next && graph.uses[first->value].owner == decltype(graph.uses[first->value].owner){instance.method}) {
-        if (!result.owners[instance.prototype.value]) { project(instance.prototype); result.prototypes.push_back(instance.prototype); }
+      if (const auto prototype = instance.prototype) {
+        require(prototype->value < graph.ops.size());
+        const auto& read = graph.ops[prototype->value];
+        require(read.result.has_value());
+        bool used_by_initializer = false;
+        bool has_other_use = false;
+        const auto observed = VisitCopyObservations(graph, *read.result, [&](UseId, const OperandUse& use) {
+          if (use.owner == decltype(use.owner){instance.method} && use.role == OperandRole::kHomeObject)
+            used_by_initializer = true;
+          else
+            has_other_use = true;
+        });
+        if (std::holds_alternative<ValueSimplifyError>(observed)) throw Error::kResourceLimit;
+        if (used_by_initializer && !has_other_use && !result.owners[prototype->value]) {
+          project(*prototype);
+          result.prototypes.push_back(*prototype);
+        }
       }
       project(instance.method); project(instance.store);
       for (auto use = graph.values[creation.result->value].first_use; use; use = graph.uses[use->value].next) {

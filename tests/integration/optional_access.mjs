@@ -66,7 +66,10 @@ function observe(source, input, fault, callableValue, propertyName) {
 }
 let scenarios = 0;
 for (const report of reports) {
-  if (report.optional) assert.match(report.source, /\?\./);
+  // Each outer check can skip the next prep call. Only the innermost
+  // conditional has a single unconditional prefix for its optional access.
+  if (report.form === 15) assert.match(report.source, /\(key\(\), value\?\.field\)/);
+  else if (report.optional) assert.match(report.source, /\?\./);
   else assert.doesNotMatch(report.source, /\?\./);
   const oracle = `function(value, key) { return ${reference(report.form, report.count)}; }`;
   const propertyName = report.form === 18 ? 'not-an-identifier' : 'field';

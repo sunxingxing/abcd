@@ -6,12 +6,13 @@
 import json, os, re, subprocess, sys, tempfile, unittest
 from dataclasses import replace
 from functools import lru_cache
+from itertools import product
 from pathlib import Path
 from isa_paths import build_dir, tool
 sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(ROOT/'tests/support/abc'),str(ROOT/'tests/support/isa')]
-from builder import Module,FunctionCode,FunctionKind,Instruction,Profile,build,BuildError
+from builder import BuildError, Catch, FunctionCode, FunctionKind, Instruction, Label, Module, Profile, build
 from oracle_evidence import sha,record_node
 BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/native_frame'
 SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
@@ -50,6 +51,28 @@ def specimen(kind,profile,count=1):
     else: child=FunctionCode('f',tuple(op(kind) for _ in range(count))+(op('RETURN'),))
     return Module((op('DEFINEFUNC_IMM8_ID16_IMM8',(0,1,1 if ('THISBYVALUE' in kind or kind=='WIDE_COPYRESTARGS_PREF_IMM16') else 0)),op('STMODULEVAR_IMM8',(0,)),op('RETURNUNDEFINED')),
         profile=profile,functions=(child,),exports=('f',),pool_strings=('p',) if ('THISBY' in kind or kind.startswith(('STOWNBY','THROW_UNDEFINEDIFHOLE'))) else ())
+
+def catch_local_specimen(profile, copied, initialized):
+    opcodes = catalog()
+
+    def op(name, *operands):
+        return encode(opcodes[name], operands)
+
+    start, end, handler, handler_end = map(Label, range(4))
+    code = [op('LDA_V8', 5)]
+    if initialized:
+        code.append(op('STA_V8', 0))
+    code.extend((start, op('LDOBJBYNAME_IMM8_ID16', 0, 2), end,
+                 op('STA_V8', 0), op('RETURN'), handler))
+    if copied:
+        code.append(op('MOV_V8_V8', 1, 0))
+    code.extend((op('LDA_V8', int(copied)), op('RETURN'), handler_end))
+    function = FunctionCode('f', tuple(code), registers=2, arguments=4,
+                            catches=(Catch(start, end, handler, handler_end),))
+    return Module((op('DEFINEFUNC_IMM8_ID16_IMM8', 0, 1, 1),
+                   op('STMODULEVAR_IMM8', 0), op('RETURNUNDEFINED')),
+                  profile=profile, functions=(function,), exports=('f',), pool_strings=('p',))
+
 def probe(abc):
     return [r for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),abc],text=True,stderr=subprocess.DEVNULL).splitlines() if (r:=json.loads(line))['type']=='instruction']
 def generate():
@@ -71,6 +94,42 @@ def generate():
     if not any(x['test']=='isa_native_frame_test' for x in d['oracle_producers']):d['oracle_producers'].append({'test':'isa_native_frame_test','producer':'tests/isa/native_frame_test.py'})
     p.write_text(json.dumps(d,indent=2)+'\n')
 class NativeFrame(unittest.TestCase):
+    def test_fresh_local_through_handler(self):
+        oracle = """
+import assert from "node:assert/strict";
+const { f } = await import(process.argv[1]);
+const initialized = process.argv[2] === "initialized";
+const token = {};
+let reads = 0;
+const success = { get p() { ++reads; return token; } };
+const failure = { get p() { ++reads; throw token; } };
+assert.equal(f(success), token);
+assert.equal(f(failure), initialized ? failure : undefined);
+assert.equal(f(null), initialized ? null : undefined);
+assert.equal(reads, 2);
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profiles = (Profile.DYNAMIC1202, Profile.DYNAMIC1301, Profile.DYNAMIC2400)
+            for profile, copied, initialized in product(profiles, (False, True), (False, True)):
+                with self.subTest(profile=profile, copied=copied, initialized=initialized):
+                    case = f'{profile.name}-{copied}-{initialized}'
+                    abc = root / f'{case}.abc'
+                    abc.write_bytes(build(catch_local_specimen(profile, copied, initialized))[0])
+                    out = root / case
+                    result = subprocess.run([tool(BUILD, 'abcd'), 'd', abc, '-o', out,
+                                             '--workers', '8', '--debug-artifacts'],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    record, = (r for r in json.loads((out / 'manifest.json').read_text())['records']
+                               if r.get('source_status') != 2)
+                    self.assertEqual(record['source_status'], 0, record.get('source_failure'))
+                    emitted = (out / record['source']).as_uri()
+                    checked = subprocess.run(['node', '--input-type=module', '-e', oracle, emitted,
+                                              'initialized' if initialized else 'fresh'],
+                                             capture_output=True, text=True)
+                    self.assertEqual(checked.returncode, 0, checked.stderr)
+
     def test_complete_oracles(self):
         data=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(COMPILER),data['compiler_sha256']);self.assertEqual(sha(DISASM),data['disassembler_sha256'])
         with tempfile.TemporaryDirectory() as d:

@@ -9,6 +9,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "../analysis/guarded_reads.h"
 #include "../analysis/value_phi.h"
 #include "abcd/analysis/dominators.h"
 #include "parameter_plan.h"
@@ -21,13 +22,20 @@ using Error = PhasedParameterError;
 void Need(bool yes, Error e = Error::kInput) {
   if (!yes) throw e;
 }
-bool SameLiteral(const PhasedDefaultLiteral& a, const PhasedDefaultLiteral& b) {
+bool SameDefault(const PhasedDefaultValue& a, const PhasedDefaultValue& b) {
   if (a.index() != b.index()) return false;
   return std::visit(
       [&](const auto& x) {
         using T = std::decay_t<decltype(x)>;
         const auto& y = std::get<T>(b);
-        if constexpr (std::is_same_v<T, SpecialValue> ||
+        if constexpr (std::is_same_v<T, SignatureCapture>)
+          return x.parameter == y.parameter && x.read == y.read &&
+              x.guard == y.guard && x.site == y.site &&
+              x.address.depth.value == y.address.depth.value &&
+              x.address.slot.value == y.address.slot.value &&
+              x.storage.depth == y.storage.depth &&
+              x.storage.slot.value == y.storage.slot.value;
+        else if constexpr (std::is_same_v<T, SpecialValue> ||
                       std::is_same_v<T, PhasedEmptyObject> ||
                       std::is_same_v<T, PhasedEmptyArray>)
           return x == y;
@@ -96,6 +104,10 @@ bool SamePreludeOperation(const SemanticOperation& a,
           if constexpr (std::is_same_v<T, LexicalStore>)
             same &= SameScalar(x.value, y.value);
           return same;
+        } else if constexpr (std::is_same_v<T, HoleGuard>) {
+          const auto* a = std::get_if<HoleNameSlot>(&x.name);
+          const auto* b = std::get_if<HoleNameSlot>(&y.name);
+          return a && b && a->slot == b->slot && SameScalar(x.value, y.value);
         } else if constexpr (std::is_same_v<T, PushEnvironment>)
           return x.slots == y.slots && x.scope == y.scope;
         else if constexpr (std::is_same_v<T, EmptyObjectCreation>)
@@ -111,19 +123,19 @@ enum class AtomKind : std::uint8_t {
   kUnknown,
   kFormal,
   kInitialized,
-  kLiteral,
+  kInitializer,
   kTest,
   kInvalid
 };
 struct Atom {
   AtomKind kind = AtomKind::kUnknown;
   std::uint32_t value = 0;
-  PhasedDefaultLiteral literal = SpecialValue::kUndefined;
+  PhasedDefaultValue fallback = SpecialValue::kUndefined;
   bool equal = true;
 };
 bool Same(const Atom& a, const Atom& b) {
   return a.kind == b.kind && a.value == b.value && a.equal == b.equal &&
-         (a.kind != AtomKind::kLiteral || SameLiteral(a.literal, b.literal));
+         (a.kind != AtomKind::kInitializer || SameDefault(a.fallback, b.fallback));
 }
 class Proof {
  public:
@@ -158,6 +170,17 @@ class Proof {
     auto flow = BuildNormalFlow(body_);
     CheckResult(flow);
     flow_ = std::get<NormalFlow>(std::move(flow));
+    if (Generator() && phases_.invocation_end) {
+      // Normalization proves a single preparation boundary with no return
+      // into its prefix. A resumed loop need not terminate, so it cannot
+      // serve as the exit for invocation-arm postdominance.
+      const auto resume = std::ranges::find_if(flow_.blocks, [&](const FlowBlock& block) {
+        return !Invocation({block.first_instruction + block.instruction_count - 1});
+      });
+      Need(resume != flow_.blocks.end(), Error::kDecision);
+      resume->successor_count = 0;
+      flow_.blocks.erase(resume + 1, flow_.blocks.end());
+    }
     atoms_.resize(g_.values.size());
     known_.resize(g_.values.size());
     visited_.resize(flow_.blocks.size());
@@ -207,6 +230,11 @@ class Proof {
   // A generator evaluates its defaults at invocation. Normalization may
   // remove all generator opcodes, so retain the verified callable kind.
   bool Generator() const { return IsGeneratorCallable(phases_.callable); }
+  bool Invocation(OpId op) const {
+    if (!Generator() || !phases_.invocation_end) return true;
+    const auto& origin = g_.origins[g_.ops[op.value].origin.value];
+    return origin.original.value_or(origin.pc) < *phases_.invocation_end;
+  }
   void Walk() {
     BlockId block{0};
     std::uint32_t next = length_;
@@ -218,6 +246,7 @@ class Proof {
       std::optional<OpId> branch;
       for (std::uint32_t i = b.first_instruction;
            i < b.first_instruction + b.instruction_count; ++i) {
+        if (!Invocation({i})) goto finished;
         if (std::holds_alternative<ValueBranch>(g_.ops[i].operation)) {
           branch = OpId{i};
           break;
@@ -300,21 +329,22 @@ class Proof {
           provided_cells.emplace(cell, cells_[cell]);
           cells_[cell] = old;
         }
+        capture_.reset();
         Arm(missing, join, true, d, saved);
         Need(!d.initializer_ops.empty(), Error::kInitializer);
-        std::optional<PhasedDefaultLiteral> fallback;
+        std::optional<PhasedDefaultValue> fallback;
         for (std::uint32_t k = phi_first_[d.join.value];
              k < phi_first_[d.join.value + 1]; ++k) {
           const auto value = phis_[k];
           std::optional<Atom> first;
           bool different = false;
           bool formal = false;
-          std::optional<PhasedDefaultLiteral> literal;
+          std::optional<PhasedDefaultValue> literal;
           bool alternatives = true, closed = true;
           ForPhi(value, [&](const Atom& a, const OperandUse& use) {
             alternatives &=
                 (a.kind == AtomKind::kFormal && a.value == d.ordinal) ||
-                a.kind == AtomKind::kLiteral;
+                a.kind == AtomKind::kInitializer;
             const auto* edge =
                 use.incoming ? std::get_if<EdgeId>(&*use.incoming) : nullptr;
             if (!edge)
@@ -328,15 +358,15 @@ class Proof {
             else
               different |= !Same(*first, a);
             formal |= a.kind == AtomKind::kFormal && a.value == d.ordinal;
-            if (a.kind == AtomKind::kLiteral) {
+            if (a.kind == AtomKind::kInitializer) {
               if (literal)
-                Need(SameLiteral(*literal, a.literal), Error::kInitializer);
-              literal = a.literal;
+                Need(SameDefault(*literal, a.fallback), Error::kInitializer);
+              literal = a.fallback;
             }
           });
           if (different && formal && literal && alternatives && closed) {
             if (fallback)
-              Need(SameLiteral(*fallback, *literal), Error::kInitializer);
+              Need(SameDefault(*fallback, *literal), Error::kInitializer);
             fallback = literal;
             known_[value.value] = 1;
             atoms_[value.value] = {AtomKind::kInitialized, d.ordinal};
@@ -354,10 +384,10 @@ class Proof {
               provided_cells.contains(cell) ? provided_cells.at(cell) : old;
           const auto absent = cells_[cell];
           if (present.kind == AtomKind::kFormal && present.value == d.ordinal &&
-              absent.kind == AtomKind::kLiteral) {
+              absent.kind == AtomKind::kInitializer) {
             if (fallback)
-              Need(SameLiteral(*fallback, absent.literal), Error::kInitializer);
-            fallback = absent.literal;
+              Need(SameDefault(*fallback, absent.fallback), Error::kInitializer);
+            fallback = absent.fallback;
             cells_[cell] = {AtomKind::kInitialized, d.ordinal};
           } else
             Need(Same(present, absent), Error::kCapture);
@@ -366,40 +396,47 @@ class Proof {
           for (const auto op : d.initializer_ops) {
             if (g_.ops[op.value].result) {
               const auto a = Resolve(ValueOperand{*g_.ops[op.value].result});
-              if (a.kind == AtomKind::kLiteral) {
+              if (a.kind == AtomKind::kInitializer) {
                 if (fallback)
-                  Need(SameLiteral(*fallback, a.literal), Error::kInitializer);
-                fallback = a.literal;
+                  Need(SameDefault(*fallback, a.fallback), Error::kInitializer);
+                fallback = a.fallback;
               }
             }
           }
         Need(fallback.has_value(), Error::kInitializer);
-        d.literal = *fallback;
-        if (const auto* number = std::get_if<Float64Bits>(&d.literal))
+        // A native binding reference owns the read and its TDZ check. An
+        // initializer that discards this read needs a full expression proof.
+        if (capture_) {
+          Need(SameDefault(*fallback, *capture_) && capture_->guard &&
+              prefix_[capture_->guard->value], Error::kInitializer);
+          Need(!Generator() || phases_.invocation_end.has_value(), Error::kInitializer);
+        }
+        d.fallback = *fallback;
+        if (const auto* number = std::get_if<Float64Bits>(&d.fallback))
           Need(std::isfinite(std::bit_cast<double>(number->value)),
                Error::kInitializer);
-        if (const auto* special = std::get_if<SpecialValue>(&d.literal))
+        if (const auto* special = std::get_if<SpecialValue>(&d.fallback))
           Need(*special != SpecialValue::kNaN &&
                    *special != SpecialValue::kInfinity,
                Error::kInitializer);
-        // Every missing-arm value must be the same literal, with no other
+        // Every missing-arm value must be the same initializer, with no other
         // private-state change. A changed accumulator is allowed only if its
         // SSA value is closed by the final use census below.
         for (const auto op : d.initializer_ops) {
           const auto& operation = g_.ops[op.value];
           if (operation.result) {
             const auto a = Resolve(ValueOperand{*operation.result});
-            if (a.kind == AtomKind::kLiteral &&
-                SameLiteral(a.literal, d.literal))
+            if (a.kind == AtomKind::kInitializer &&
+                SameDefault(a.fallback, d.fallback))
               d.initializer = op;
           }
         }
-        if (std::holds_alternative<abc::PoolIndex>(d.literal)) {
+        if (std::holds_alternative<abc::PoolIndex>(d.fallback)) {
           bool found = false;
           for (const auto op : d.initializer_ops) {
             if (const auto* text =
                     std::get_if<ValueString>(&g_.ops[op.value].operation);
-                text && text->string == std::get<abc::PoolIndex>(d.literal)) {
+                text && text->string == std::get<abc::PoolIndex>(d.fallback)) {
               d.initializer = op;
               found = true;
               break;
@@ -407,6 +444,7 @@ class Proof {
           }
           Need(found, Error::kInitializer);
         }
+        if (capture_) d.initializer = capture_->read;
         Need(g_.ops[d.initializer.value].result.has_value(),
              Error::kInitializer);
         } catch (Error e) {
@@ -521,11 +559,11 @@ class Proof {
   }
   Atom Resolve(const ValueOperand& operand) {
     if (const auto* s = std::get_if<SpecialValue>(&operand))
-      return {AtomKind::kLiteral, 0, *s};
+      return {AtomKind::kInitializer, 0, *s};
     if (const auto* n = std::get_if<analysis::IntegerLiteral>(&operand))
-      return {AtomKind::kLiteral, 0, *n};
+      return {AtomKind::kInitializer, 0, *n};
     if (const auto* n = std::get_if<Float64Bits>(&operand))
-      return {AtomKind::kLiteral, 0, *n};
+      return {AtomKind::kInitializer, 0, *n};
     const auto id = ids_.canonical[std::get<ValueId>(operand).value];
     if (known_[id.value]) return atoms_[id.value];
     const auto& v = g_.values[id.value];
@@ -539,13 +577,13 @@ class Proof {
         result = Resolve(g_.uses[o.first_use.value].operand);
       else if (const auto* s = std::get_if<ValueString>(&o.operation);
                s && s->kind == PoolTextKind::kString)
-        result = {AtomKind::kLiteral, 0, s->string};
+        result = {AtomKind::kInitializer, 0, s->string};
       else if (const auto* object = std::get_if<ValueObjectAllocation>(&o.operation);
                object && !object->literal)
-        result = {AtomKind::kLiteral, op->op.value, PhasedEmptyObject{}};
+        result = {AtomKind::kInitializer, op->op.value, PhasedEmptyObject{}};
       else if (const auto* array = std::get_if<ValueArrayAllocation>(&o.operation);
                array && !array->literal)
-        result = {AtomKind::kLiteral, op->op.value, PhasedEmptyArray{}};
+        result = {AtomKind::kInitializer, op->op.value, PhasedEmptyArray{}};
     }
     known_[id.value] = 1;
     atoms_[id.value] = result;
@@ -580,6 +618,21 @@ class Proof {
     return p && op.value < p->operations.size() ? p->operations[op.value]
                                                 : std::nullopt;
   }
+  const GuardedRead* CaptureGuard(OpId read) {
+    if (!guarded_) {
+      auto result = ProveGuardedReads(g_);
+      if (const auto* error = std::get_if<GuardedReadError>(&result)) {
+        if (*error == GuardedReadError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == GuardedReadError::kWorkLimit) throw Error::kWorkLimit;
+        throw Error::kInitializer;
+      }
+      guarded_ = std::get<GuardedReads>(std::move(result));
+    }
+    const auto& reads = guarded_->reads;
+    const auto found = std::ranges::lower_bound(reads, read, {}, &GuardedRead::read);
+    return found != reads.end() && found->read == read && !found->handler
+        ? &*found : nullptr;
+  }
   bool Execute(OpId op, bool initializer, PhasedParameterDefault* d,
                std::pmr::map<std::uint32_t, Atom>* undo = nullptr) {
     const auto& o = g_.ops[op.value];
@@ -587,6 +640,7 @@ class Proof {
     const bool push = std::holds_alternative<ValueEnvironmentPush>(o.operation);
     const bool load = std::holds_alternative<ValueLexicalLoad>(o.operation),
                store = std::holds_alternative<ValueLexicalStore>(o.operation);
+    const bool paired_guard = initializer && capture_ && capture_->guard == op;
     const bool pure = o.normal == LanguageEffect::kNone &&
                       o.before_throw == LanguageEffect::kNone &&
                       o.exceptional == ExceptionalCompletion::kImpossible;
@@ -597,7 +651,7 @@ class Proof {
                             ((object && !object->literal) ||
                              (array && !array->literal)) &&
                             o.use_count == 0;
-    if (!(pure || push || load || store || allocation)) return false;
+    if (!(pure || push || load || store || allocation || paired_guard)) return false;
     if (push) {
       if (initializer) return false;
       Set(op, {});
@@ -605,17 +659,26 @@ class Proof {
                o.exceptional != ExceptionalCompletion::kImpossible)
       return false;
     else if (load || store) {
-      // A cell the prologue does not own (an enclosing environment, or one
-      // allocated later) ends the prologue: body code starts here.
+      // The initializer can consume an enclosing binding reference or read
+      // private frame storage proved initialized on the same entry path.
       const auto cell = CellAt(op);
       if (!cell) return false;
       const auto& storage = phases_.cells->cells[cell->value].storage;
-      if (!std::holds_alternative<AllocatedCell>(storage) ||
-          !prefix_[std::get<AllocatedCell>(storage).allocation.value])
+      if (const auto* incoming = std::get_if<IncomingCell>(&storage)) {
+        if (!initializer || !load || capture_ || !d) return false;
+        const auto* guard = CaptureGuard(op);
+        if (!guard) return false;
+        const auto& origin = g_.origins[o.origin.value];
+        const auto* raw = std::get_if<LexicalLoad>(
+            &phases_.input.flow.instructions[origin.site.value].operation);
+        Need(raw, Error::kCorrespondence);
+        capture_ = SignatureCapture{d->ordinal, op, guard->guard, {origin.site.value}, raw->address, *incoming};
+        Set(op, {AtomKind::kInitializer, op.value, *capture_});
+      } else if (!prefix_[std::get<AllocatedCell>(storage).allocation.value]) {
         return false;
-      if (load)
+      } else if (load) {
         Set(op, cells_[cell->value]);
-      else {
+      } else {
         const auto a = Resolve(Operand(op, OperandRole::kStoredValue));
         if (undo && !undo->contains(cell->value)) {
           undo->emplace(cell->value, cells_[cell->value]);
@@ -623,7 +686,7 @@ class Proof {
         cells_[cell->value] = a;
         if (a.kind == AtomKind::kFormal) cell_stores_[cell->value] = op;
         if (initializer) {
-          Need(d && a.kind == AtomKind::kLiteral, Error::kInitializer);
+          Need(d && a.kind == AtomKind::kInitializer, Error::kInitializer);
           const auto& before = g_.blocks[o.block.value];
           std::optional<WorkBlockId> commit;
           for (std::uint32_t e = 0; e < before.edge_count; ++e) {
@@ -646,22 +709,22 @@ class Proof {
       auto left = Resolve(Operand(op, OperandRole::kLeft)),
            right = Resolve(Operand(op, OperandRole::kRight));
       if (right.kind == AtomKind::kFormal) std::swap(left, right);
-      if (left.kind != AtomKind::kFormal || right.kind != AtomKind::kLiteral ||
-          !std::holds_alternative<SpecialValue>(right.literal) ||
-          std::get<SpecialValue>(right.literal) != SpecialValue::kUndefined)
+      if (left.kind != AtomKind::kFormal || right.kind != AtomKind::kInitializer ||
+          !std::holds_alternative<SpecialValue>(right.fallback) ||
+          std::get<SpecialValue>(right.fallback) != SpecialValue::kUndefined)
         return false;
       Set(op, {AtomKind::kTest, left.value, SpecialValue::kUndefined,
                binary->op == BinaryOperator::kStrictEqual});
     } else if (allocation) {
-      Need(Resolve(ValueOperand{*o.result}).kind == AtomKind::kLiteral,
+      Need(Resolve(ValueOperand{*o.result}).kind == AtomKind::kInitializer,
            Error::kInitializer);
     } else if (std::holds_alternative<ValueCopy>(o.operation) ||
                std::holds_alternative<ValueString>(o.operation)) {
       if (o.result) {
         const auto a = Resolve(ValueOperand{*o.result});
-        if (initializer && a.kind != AtomKind::kLiteral) return false;
+        if (initializer && a.kind != AtomKind::kInitializer) return false;
       }
-    } else if (!std::holds_alternative<ValueNop>(o.operation) &&
+    } else if (!paired_guard && !std::holds_alternative<ValueNop>(o.operation) &&
                !std::holds_alternative<ValueJump>(o.operation))
       return false;
     // Pure body operations can end the preparatory interval. Check raw
@@ -683,7 +746,7 @@ class Proof {
       const auto& b = flow_.blocks[at.value];
       for (std::uint32_t i = b.first_instruction;
            i < b.first_instruction + b.instruction_count; ++i)
-        Need(Execute({i}, missing, &d, &undo), Error::kInitializer);
+        Need(Invocation({i}) && Execute({i}, missing, &d, &undo), Error::kInitializer);
       Need(b.successor_count == 1, Error::kDecision);
       at = b.successors[0].target;
     }
@@ -716,6 +779,8 @@ class Proof {
   NormalFlow flow_;
   DominatorTree post_;
   PhasedParameterCertificate c_;
+  std::optional<GuardedReads> guarded_;
+  std::optional<SignatureCapture> capture_;
   std::vector<Atom> atoms_, cells_;
   std::vector<std::optional<OpId>> cell_stores_;
   std::vector<std::uint8_t> known_, visited_, prefix_, defaulted_;
@@ -760,7 +825,7 @@ std::variant<std::uint64_t, PhasedParameterError> VerifyPhasedParameterDefaults(
       return Error::kDecision;
     if (a.initializer != d.initializer ||
         a.initializer_ops != d.initializer_ops ||
-        !SameLiteral(a.literal, d.literal))
+        !SameDefault(a.fallback, d.fallback))
       return Error::kInitializer;
     if (a.captures.size() != d.captures.size()) return Error::kCapture;
     for (std::size_t k = 0; k < a.captures.size(); ++k) {
@@ -808,7 +873,7 @@ PhasedParameterDefaults::Seal(OriginalInput original, std::optional<abc::MethodB
                                     std::move(c)));
     owner->strings_.reserve(count);
     for (const auto& d : owner->evidence_.defaults)
-      if (const auto* pool = std::get_if<abc::PoolIndex>(&d.literal))
+      if (const auto* pool = std::get_if<abc::PoolIndex>(&d.fallback))
         owner->strings_.push_back({d.initializer, *pool});
     // The raw body, phases, frame and certificate stay immutable together.
     // Check the certificate before publishing that owner. Residual creation

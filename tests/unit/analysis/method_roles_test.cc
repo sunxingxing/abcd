@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "abcd/abc/instruction.h"
 #include "abcd/analysis/method_roles.h"
 #include "abcd/analysis/creation_site_instructions.h"
 
@@ -12,7 +13,7 @@
 namespace {
 void Scale(std::uint32_t count, abcd::abc::LiteralTag tag = abcd::abc::LiteralTag::kMethod,
            abcd::analysis::MethodRole expected = abcd::analysis::MethodRole::kOrdinary,
-           std::optional<abcd::abc::LiteralTag> last = {}) {
+           std::optional<abcd::abc::LiteralTag> last = {}, bool enumerate = false) {
   using namespace abcd;
   constexpr std::uint32_t kPool = 64, kCaller = 80, kTarget = 100,
                           kLiteral = 128;
@@ -41,11 +42,12 @@ void Scale(std::uint32_t count, abcd::abc::LiteralTag tag = abcd::abc::LiteralTa
   };
   uleb(0);
   uleb(0);
-  uleb(count * 4 + 1);
+  uleb(count * 4 + 1 + static_cast<unsigned>(enumerate));
   uleb(0);
   const auto instructions = bytes.size();
   for (std::uint32_t i = 0; i < count; ++i)
     bytes.insert(bytes.end(), {7, 0, 0, 0});
+  if (enumerate) bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kGETPROPITERATOR));
   bytes.push_back(0x65);
   char path[] = "/tmp/abcd-method-role-scale-XXXXXX";
   const auto fd = mkstemp(path);
@@ -54,7 +56,7 @@ void Scale(std::uint32_t count, abcd::abc::LiteralTag tag = abcd::abc::LiteralTa
               static_cast<ssize_t>(bytes.size()));
   test::Check(close(fd) == 0);
   auto opened = corpus::AbcFile::Open(path);
-  const auto& file = *std::get<std::unique_ptr<corpus::AbcFile>>(opened);
+  auto& file = *std::get<std::unique_ptr<corpus::AbcFile>>(opened);
   abc::Header header;
   header.kind = abc::AbcKind::kDynamic;
   header.profile = abc::ProfileId::kDynamic1206;
@@ -69,7 +71,7 @@ void Scale(std::uint32_t count, abcd::abc::LiteralTag tag = abcd::abc::LiteralTa
                     {static_cast<std::uint32_t>(instructions)},
                     0,
                     0,
-                    count * 4 + 1,
+                    count * 4 + 1 + static_cast<unsigned>(enumerate),
                     0};
   index.methods[1].offset = {kTarget};
   const auto lookup =
@@ -84,7 +86,19 @@ void Scale(std::uint32_t count, abcd::abc::LiteralTag tag = abcd::abc::LiteralTa
   test::Check(indexed.At({1}) == expected);
   if (expected == analysis::MethodRole::kOrdinary) {
     using Census = analysis::CreationSiteInstructions;
-    test::Check(Census::Collect(file, header, index).has_value());
+    test::Check(!file.PrepareSnapshot());
+    std::string cache;
+    const auto fresh = Census::CollectIndexed(file, header, index, {}, &cache);
+    test::Check(fresh && !cache.empty());
+    const auto replay = Census::CollectIndexed(file, header, index, cache, nullptr);
+    test::Check(replay && replay->RoleUses().size() == count);
+    for (const auto* sites : {&*census, &*fresh, &*replay}) {
+      const auto methods = sites->PropertyEnumerationMethods();
+      test::Check(methods.size() == static_cast<unsigned>(enumerate));
+      if (enumerate) test::Check(methods.front() == abc::MethodPosition{0});
+    }
+    cache.pop_back();
+    test::Check(!Census::CollectIndexed(file, header, index, cache, nullptr));
   }
   test::Check(unlink(path) == 0);
 }
@@ -161,6 +175,7 @@ int main() {
   for (const std::uint32_t duplicates : {1, 2, 200, 201, 4000}) Nested(duplicates);
   for (const std::uint32_t duplicates : {2, 201, 4000}) Nested(duplicates, true);
   using namespace abcd;
+  Scale(1, abc::LiteralTag::kMethod, analysis::MethodRole::kOrdinary, {}, true);
   for (const std::uint32_t count : {200, 201, 400, 800, 1600}) Scale(count);
   for (const std::uint32_t count : {200, 201, 402}) {
     Scale(count, abc::LiteralTag::kGeneratorMethod, analysis::MethodRole::kGenerator);

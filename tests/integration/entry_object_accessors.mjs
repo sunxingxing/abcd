@@ -413,8 +413,87 @@ function verifyScript(source) {
   assert.equal(box.readonly, 14);
 }
 
+function observeNested(make, fault) {
+  const events = [], failure = {};
+  const step = name => {
+    events.push(name);
+    if (name === fault) throw failure;
+    return events.length;
+  };
+  try {
+    const result = make({
+      step,
+      wrap(child, other) {
+        step("wrap");
+        if (other) assert.equal(other.value, other.seed);
+        return child;
+      },
+      observe(child) { step("observe"); assert.ok(Object.hasOwn(child, "value")); },
+      caught(error) { assert.equal(error, failure); step("caught"); return null; },
+    });
+    if (!result) return { events, caught: true };
+    const inspect = object => Reflect.ownKeys(object).map(key => {
+      const { get, set, value, enumerable, configurable, writable } = Object.getOwnPropertyDescriptor(object, key);
+      return [key, enumerable, configurable, writable, get?.name, set?.name,
+        value && typeof value === "object" ? inspect(value) : value];
+    });
+    const descriptors = inspect(result);
+    const initial = result.summary;
+    result.child.seed = 37;
+    return { events, descriptors, initial, updated: result.summary };
+  } catch (error) {
+    assert.equal(error, failure);
+    return { events, threw: true };
+  }
+}
+
+async function verifyNestedOperands(scratch) {
+  const child = '{ seed: h.step("child"), get value() { return this.seed * 2; } }';
+  const variants = {
+    leading: `return {child: ${child}, get summary() { return this.child.value; }};`,
+    between: `return {get first() { return this.child.seed; }, child: ${child}, get summary() { return this.child.value; }};`,
+    siblings: `return {other: {get value() { return this.seed; }, seed: h.step("other")},
+      child: ${child}, get summary() { return this.other.value + this.child.value; }};`,
+    depth: `return {child: {inner: ${child}, seed: h.step("outer"), get value() { return this.inner.value + this.seed; }},
+      get summary() { return this.child.value; }};`,
+    wrapped: `return {child: h.wrap(${child}), get summary() { return this.child.value; }};`,
+    arguments: `return {child: h.wrap(${child}, {seed: h.step("other"), get value() { return this.seed; }}),
+      get summary() { return this.child.value; }};`,
+    protected: `try { return {child: ${child}, get summary() { return this.child.value; }}; }
+      catch (error) { return h.caught(error); }`,
+    plain: `return {child: {seed: h.step("child")}, get summary() { return this.child.seed; }};`,
+    observed: `const child = ${child}; h.observe(child);
+      return {child, get summary() { return this.child.value; }};`,
+  };
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(variants)) {
+    const text = `export function make(h) { ${body} }`;
+    const source = join(scratch, `${name}.js`);
+    writeFileSync(source, text);
+    const { make: expected } = await import(`data:text/javascript,${encodeURIComponent(text)}`);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const label = `${name}-${api}-${level}`;
+      const output = join(scratch, label);
+      const abc = `${output}.abc`;
+      execFileSync(compiler, ["--module", "--merge-abc", `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${abc}`, source]);
+      execFileSync(decompiler, [abc, output, "--debug-artifacts", "--workers", "8"]);
+      const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
+      const row = records.find(record => record.source_status !== 2);
+      assert.equal(row?.source_complete, true, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const { make: actual } = await import(pathToFileURL(join(output, row.source)));
+      for (const fault of [null, "child", "other", "outer", "wrap", "observe"]) {
+        assert.deepEqual(observeNested(actual, fault), observeNested(expected, fault), `${label}/${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  console.log(`${comparisons} nested object operand behavior comparisons`);
+}
+
 const scratch = mkdtempSync(join(build, "abcd-entry-object-accessors-"));
 try {
+  await verifyNestedOperands(scratch);
   verifyModule(await import(`data:text/javascript,${encodeURIComponent(moduleSource)}`));
   verifyScript(scriptSource);
   for (const [kind, source] of [["module", moduleSource], ["script", scriptSource]]) {

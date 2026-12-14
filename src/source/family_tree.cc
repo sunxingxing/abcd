@@ -127,7 +127,7 @@ class FamilyTrees {
         FamilyTreeError::kResourceLimit);
     std::optional<SendableClassBinding> sendable_class;
     std::vector<std::optional<analysis::CapturedDepth>> sendable_entries;
-    if (root && !sendable_class_name.empty()) {
+    if (root) {
       const auto bind = [&](const auto* site) {
         if (site && site->creation.kind == abc::ClassKind::kSendable)
           sendable_class = SendableClassBinding{site->creator, [&] {
@@ -138,7 +138,7 @@ class FamilyTrees {
       bind(root->ConstructorSite());
       bind(root->ClassSite());
     }
-    if (sendable_class) {
+    if (sendable_class && !sendable_class_name.empty()) {
       // The pinned runtime installs SFunctionEnv on the constructor and its
       // buffered members. Only an ordinary creation retains that frame chain.
       Reserve(sendable_entries, family.members.size());
@@ -185,13 +185,17 @@ class FamilyTrees {
       const auto& function = member.function;
       const auto* phase = function.Phase();
       const auto& graph = function.Graph();
+      const auto* environments = phase ? phase->Phases().CellEnvironments() :
+          (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr);
+      std::optional<ConcurrentParameterCapture> concurrent_parameter;
       if(context.Concurrent()) {
-        auto checked=VerifyConcurrentBoundary(graph,function.Cells());
+        auto checked=VerifyConcurrentBoundary(graph,function.Cells(),function.Defaults().get(),environments);
         if(const auto* error=std::get_if<ConcurrentFailure>(&checked)) {
           auto failure=context.Concurrent()->location;failure.kind=error->kind;
           failure.operation=error->operation;failure.pc=error->pc;failure.working_pc=error->working_pc;
           throw FamilyTreeFailure{member_,failure};
         }
+        concurrent_parameter=std::get<std::optional<ConcurrentParameterCapture>>(checked);
       }
       auto syntax =
           Take<ResolvedSyntax, SyntaxResolutionFailure>(ResolveFunctionSyntax(
@@ -201,12 +205,9 @@ class FamilyTrees {
               phase && phase->ParameterDefaults() ? phase->ParameterDefaults()->SignatureConstants() :
               function.Defaults() ? function.Defaults()->SignatureConstants()
                                   : std::span<const SignatureConstant>{},
-              function.Cells(),
-              phase ? phase->Phases().CellEnvironments()
-                    : (function.Normal().values.environments
-                           ? &*function.Normal().values.environments
-                           : nullptr),
-              member.object_descriptors ? &*member.object_descriptors : nullptr, phase));
+              function.Cells(), environments,
+              member.object_descriptors ? &*member.object_descriptors : nullptr, phase, nullptr,
+              concurrent_parameter));
       const auto record = index_.methods[context.Position().value].owner_offset;
       const auto* attributes = modules_ ? modules_->Attributes(file_, record) : nullptr;
       if (attributes && !attributes->module && !attributes->common_js.value_or(false) &&
@@ -218,15 +219,20 @@ class FamilyTrees {
           function.Defaults() ? function.Defaults()->Expressions() : nullptr;
       if (expression_defaults)
         syntax.syntax.signature_uses_self = expression_defaults->Evidence().callable_entry.has_value();
-      if (aliases || expression_defaults ||
+      // Defaults keep their original operations for module correspondence.
+      // A callable with no module accesses needs no module aliases.
+      const auto& module_operations = expression_defaults
+          ? function.Defaults()->CellParameterOriginal()->ops
+          : graph.ops;
+      if (aliases ||
           (!phase &&
            (!function.Normal().values.modules.pairs.empty() ||
-            std::any_of(
-                graph.ops.begin(), graph.ops.end(), [&](const auto& op) {
-                  return op.life == analysis::ValueLife::kLive &&
-                         analysis::IsValueOperation<analysis::ValueModuleWrite>(
-                             op.operation);
-                })))) {
+            std::ranges::any_of(module_operations, [&](const auto& op) {
+              return op.life == analysis::ValueLife::kLive &&
+                     (analysis::IsValueOperation<analysis::ValueModuleWrite>(op.operation) ||
+                      (expression_defaults &&
+                       analysis::IsValueOperation<analysis::ValueModuleRead>(op.operation)));
+            })))) {
         Require(modules_ != nullptr, FamilyTreeError::kModules);
         Require(syntax.syntax.names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
         const auto first_name = static_cast<std::uint32_t>(syntax.syntax.names.size());
@@ -831,12 +837,13 @@ class FamilyTrees {
         return ArraySourceInput{context.Identity().contract, syntax.View(), syntax.syntax.names};
       };
       const auto build_phased_evaluation = [&] {
+        const ClassCreator creator{*phase};
         return CheckedPhasedEvaluation::Build(graph,
             i == 0 && !family.root_capture
                 ? IncomingCells::kReject
                 : IncomingCells::kConditional,
             body_functions, module_evaluations,
-            demands, phase->Phases().Classes().initializers,
+            demands, creator.Initializers(),
             phase->Locals().writes,
             array_source(), guarded,
             for_of ? &*for_of : nullptr,
@@ -845,7 +852,8 @@ class FamilyTrees {
             PhaseSelectionDomain{phase->Phases().ExceptionControlPlan(), phase->Phases().GeneratorInvocationEnd()},
             cell_coverage, receiver_uses,
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
-            phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks, entries);
+            phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks, entries,
+            EvaluationClassInput{creator.InitializerFacts()});
       };
       const auto build_evaluation = [&] {
         if (phase) return evaluation_result(build_phased_evaluation());
@@ -862,7 +870,11 @@ class FamilyTrees {
                              : std::span<const ClassPrototypeRead>{},
             array_source(),
             derived && derived->native ? &*derived->native : nullptr, deferred[i], object_definitions, bindings,
-            cell_coverage, receiver_uses, EvaluationClassInput{}, lexical_receiver_checks));
+            cell_coverage, receiver_uses,
+            function.Normal().private_installations
+                ? EvaluationClassInput{&function.Normal().values.initializers, function.Normal().private_installations}
+                : EvaluationClassInput{},
+            lexical_receiver_checks));
       };
       auto evaluated = [&]() -> EvaluationResult {
         auto attempted = build_evaluation();
@@ -932,7 +944,7 @@ class FamilyTrees {
 
       }
       auto constants = syntax.View();
-      if (sendable_class && sendable_entries[i]) {
+      if (!sendable_entries.empty() && sendable_entries[i]) {
         auto scope = ClassInnerScopeProof::SelectSendable(*sendable_class, function, *sendable_entries[i]);
         if (const auto* error = std::get_if<TreeStructureError>(&scope)) {
           if (*error == TreeStructureError::kWorkLimit) Fail(FamilyTreeError::kWorkLimit);
@@ -997,7 +1009,7 @@ class FamilyTrees {
           };
           auto result = build_draft(&syntax.syntax);
           if (const auto* failure = std::get_if<FunctionTreeFailure>(&result);
-              failure && failure->cell_scope_escape && !for_of) {
+              failure && failure->cell_scope_escape) {
             const auto scope = std::visit([&](const auto& escape) -> LexicalScopeDemand {
               using Escape = std::decay_t<decltype(escape)>;
               if constexpr (std::is_same_v<Escape, DeferredCaptureScopeEscape>) {
@@ -1008,10 +1020,14 @@ class FamilyTrees {
             }, *failure->cell_scope_escape);
             const auto retried = phase->RetryLexicalScope(scope);
             if (std::holds_alternative<std::uint64_t>(retried)) {
+              // The iterator inputs borrow control units and placements from
+              // the selected layout, even when the protocol owner is unchanged.
               phased_check.reset();
+              for_of.reset();
+              if (auto fresh = phase->Phases().ForOfInput()) for_of.emplace(*fresh);
               auto replacement = Take<CheckedPhasedEvaluation, EvaluationFailure>(build_phased_evaluation());
               *checked_phased = std::move(replacement);
-              phased_check.emplace(*checked_phased, nullptr);
+              phased_check.emplace(*checked_phased, for_of ? &*for_of : nullptr);
               verify_deferred();
               result = build_draft(nullptr);
             }
@@ -1141,9 +1157,18 @@ class FamilyTrees {
         continue;
       }
       if (phase && phase->ParameterDefaults()) {
+        Require(constructed.flow.has_value(), FamilyTreeError::kContext);
+        const auto* cells = evaluation.cells ? &evaluation.cells->cells : nullptr;
+        for (const auto& entry : phase->ParameterDefaults()->Evidence().defaults) {
+          const auto* capture = std::get_if<SignatureCapture>(&entry.fallback);
+          if (!capture) continue;
+          const auto cell = cells ? FindCell(*cells, capture->storage) : std::nullopt;
+          if (!cell || std::ranges::binary_search(carried_cells, *cell))
+            Fail(PhasedParameterError::kCapture);
+        }
         try {
           BuildPhasedDefaultSignature(phase->ParameterDefaults(), graph,
-                                     constructed.tree, constants);
+              constructed.tree, constants, cells, constructed.flow->cells);
         } catch (TreeStructureError error) {
           if (error == TreeStructureError::kResourceLimit) Fail(PhasedParameterError::kResourceLimit);
           if (error == TreeStructureError::kWorkLimit) Fail(PhasedParameterError::kWorkLimit);
@@ -1239,7 +1264,8 @@ class FamilyTrees {
       const RestAbiInput rest_input{phase ? phase->OriginalBody() : function.Body(),
           phase ? phase->Phases().CellEnvironments() :
           (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr),
-          phase ? &phase->GuardedReads() : nullptr};
+          phase ? &phase->GuardedReads() : nullptr,
+          phase ? phase->Phases().Modules() : nullptr};
       auto abi_result = phase ? BuildPhasedFunctionAbi(graph, evaluation, constructed.tree,
           context.Frame(), context.Length(), for_of ? &*for_of : nullptr, &rest_input, lexical_receiver_checks) :
           BuildFunctionAbi(graph, constructed.tree, context.Frame(), context.Length(), &rest_input,
@@ -1307,10 +1333,17 @@ class FamilyTrees {
         }
 
         try {
-          constructed.tree.close_frame_selection = ProveCloseFrameSelection(
+          const auto frame_entry = sendable_class && i == family.kRoot.value
+              ? CloseFrameEntry::kSendableClass : CloseFrameEntry::kOrdinary;
+          auto selection = ProveCloseFrameSelection(
               *phase, constructed.tree, flow, evaluation.cells ? &evaluation.cells->cells : nullptr,
               creator, parent, frames, cells ? &*cells : family.root_capture ? &*family.root_capture : nullptr,
-              constructed.tree.close_frame_entry_access);
+              frame_entry, constructed.tree.close_frame_entry_access);
+          if (std::holds_alternative<UnobservedCloseFrame>(selection)) {
+            constructed.tree.conditional_binding_join.reset();
+          } else if (auto* proved = std::get_if<std::shared_ptr<const CloseFrameSelection>>(&selection)) {
+            constructed.tree.close_frame_selection = std::move(*proved);
+          }
         } catch (TreeStructureError failure) {
           if (failure != TreeStructureError::kWorkLimit && failure != TreeStructureError::kResourceLimit) throw;
         }
@@ -1320,23 +1353,20 @@ class FamilyTrees {
           const auto creator = external->creator;
           const auto& parent = external->source;
           const auto frames = parent.tree.module_entry && parent.tree.tree.method == creator.Method()
-              ? creator.AsModuleEntry().EntryFramesAt(parent.creation) : analysis::EntryFrameCount{};
+              ? member.entry_frames : analysis::EntryFrameCount{};
           certify_close_frames(creator, parent, frames);
-        } else if (entry && !initializer && member.incoming && member.incoming->parent == family.kRoot &&
-                   modules_ && modules_->OrdinarySynchronous(file_, function.Record())) {
-          // The record loader has verified this entry. The already-bound
-          // creation supplies the ordinary lexical chain of the child.
+        } else if (member.incoming && member.entry_frames.coverage == analysis::EntryFrameCoverage::kModuleChain) {
+          // Use the same physical entry bound as method analysis. The
+          // immediate creator still owns the scope and capture proof.
           const auto& binding = *member.incoming;
-          const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&binding.creation.capture);
-          const auto& parent_input = family.members.front().function;
+          const auto& parent_input = family.members[binding.parent.value].function;
           const auto creator = parent_input.Phase() ? ClassCreator{*parent_input.Phase()} : ClassCreator{parent_input.Normal()};
           const auto sites = creator.Graph().input.sites;
-          if (ordinary && binding.site.value < sites.size() && sites[binding.site.value]) {
+          if (binding.site.value < sites.size() && sites[binding.site.value]) {
             const auto creation = *sites[binding.site.value];
-            const auto& outer = trees.front();
-            const auto frames = creator.AsModuleEntry().EntryFramesAt(creation, *ordinary);
-            if (frames.coverage == analysis::EntryFrameCoverage::kModuleChain)
-              certify_close_frames(creator, {{outer.tree, outer.flow, {}, {}, true}, creation}, frames);
+            const auto& outer = trees[binding.parent.value];
+            certify_close_frames(creator, {{outer.tree, outer.flow, outer.carried, outer.source_carried,
+                entry && !initializer && binding.parent == family.kRoot}, creation}, member.entry_frames);
           }
         }
       }
@@ -2491,18 +2521,20 @@ class FamilyTrees {
   std::vector<ReceiverScopes> receiver_scopes_;
 };
 
-void LocateTimeout(FamilyTreeFailure& failure, const FileFamily& family, const FunctionContext& root) {
+void LocateMemberFailure(FamilyTreeFailure& failure, const FileFamily& family, const FunctionContext& root) {
   const auto* timeout = std::get_if<MethodTimeout>(&failure.cause);
+  const auto method = timeout ? std::optional{timeout->method} : failure.method;
   const auto i = failure.member.value;
-  if (!timeout || i >= family.members.size() || timeout->method != family.members[i].function.Method())
+  if ((!timeout && !failure.MemberCallRefusal()) || !method ||
+      i >= family.members.size() || *method != family.members[i].function.Method())
     return;
   const auto& member = family.members[i];
   if (failure.member != FileFamily::kRoot) {
     const auto* site = member.context ? member.context->CreationSite() : nullptr;
     if (!site || !member.incoming || member.incoming->parent.value >= i ||
-        site->target != timeout->method ||
+        site->target != *method ||
         site->creator != family.members[member.incoming->parent.value].function.Method()) return;
-    failure.timeout_creation = FamilyTreeFailure::TimeoutCreation{site->creator, site->pc};
+    failure.failure_creation = FamilyTreeFailure::FailureCreation{site->creator, site->pc};
   }
   failure.family_root = root.Target();
 }
@@ -2523,6 +2555,18 @@ void RebaseFamilyOwners(FileFamily& family, FunctionOwnerId first) {
   family.next_class_owner = std::uint64_t{first.value} + count;
 }
 }  // namespace
+const CallPlanFailure* FamilyTreeFailure::MemberCallRefusal() const {
+  const auto* tree = std::get_if<FunctionTreeFailure>(&cause);
+  if (!tree || tree->kind != FunctionTreeError::kExpression || (tree->method && tree->method != method))
+    return nullptr;
+  const auto* expression = std::get_if<ExpressionFailure>(&tree->cause);
+  if (!expression || expression->kind != ExpressionError::kUnsupportedOperation) return nullptr;
+  const auto* call = std::get_if<CallPlanFailure>(&expression->cause);
+  if (!call || call->kind != CallPlanError::kReference || !call->reference || !call->pc || !call->working_pc)
+    return nullptr;
+  const auto* reason = std::get_if<CallReferenceError>(&call->cause);
+  return reason && *reason == call->reference->kind ? call : nullptr;
+}
 FamilyTreeInput::FamilyTreeInput(FileFamily family,
     std::unique_ptr<DescendantClasses> classes, bool deferred_classes)
     :classes_(std::move(classes)),family_(std::move(family)),deferred_classes_(deferred_classes){}
@@ -2564,7 +2608,7 @@ std::variant<FamilyTreeInput, FamilyTreeFailure> FamilyTreeInput::Prepare(
     auto located = error;
     if (!located.method && error.member.value < family.members.size())
       located.method = family.members[error.member.value].function.Method();
-    LocateTimeout(located, family, root);
+    LocateMemberFailure(located, family, root);
     return located;
   } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit};
   } catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
@@ -2641,7 +2685,7 @@ std::variant<ConstructedFamily, FamilyTreeFailure> FamilyTreeInput::Build(
         ? std::get<FamilyWriteFailure>(error.cause).member : error.member;
     if (!located.method && member.value < family_.members.size()) located.method = family_.members[member.value].function.Method();
     located.family_root=root.Target();located.first_owner=family_.first_owner;located.reserved_owners=OwnerCount();
-    LocateTimeout(located, family_, root);
+    LocateMemberFailure(located, family_, root);
     if(const auto* tree=std::get_if<FunctionTreeFailure>(&located.cause)) {
       // Resource/work failures are terminal. Only a local body-tree refusal
       // can reuse an independently safe earlier omission of that same member.

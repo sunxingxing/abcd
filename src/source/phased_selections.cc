@@ -685,7 +685,43 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   };
   std::vector<OpId> eager_roots;
   std::vector<std::optional<UseId>> observations;
+  struct ArrayArmOwner {
+    std::optional<OpId> allocation;
+    bool shared = false;
+    void Observe(OpId array) {
+      shared |= allocation.has_value();
+      allocation = array;
+    }
+    std::optional<OpId> Unique() const { return shared ? std::nullopt : allocation; }
+  };
+  std::vector<ArrayArmOwner> array_phi_roots, array_transports;
+  if (expanded_prefix && HasArraySelections(evaluation) && !evaluation.literal_arm_inputs.empty()) {
+    const auto& arrays = *ArrayInitializations(evaluation);
+    for (const auto& array : arrays.arrays) {
+      const auto phi = evaluation.literal_arm_inputs[array.allocation.value];
+      const auto& placement = evaluation.operations[array.allocation.value];
+      if (!phi || placement.kind != EvaluationKind::kPhiInput || placement.consumer != phi || !array.selected_inputs) continue;
+      if (array_phi_roots.empty()) array_phi_roots.resize(graph.values.size());
+      for (const auto input : arrays.Selections(array)) {
+        const auto value = *SelectedArrayInput(evaluation, input);
+        array_phi_roots[value.value].Observe(array.allocation);
+        // A selected array input can observe a retained register copy. The
+        // array plan names the exact consuming occurrence; the selection
+        // verifier still checks the copy and all of its original uses.
+        const auto copy = EvaluationProducer(graph, evaluation, input);
+        if (!copy) continue;
+        const auto& op = graph.ops[copy->value];
+        if (!std::holds_alternative<ValueCopy>(op.operation) || op.use_count != 1 || !CanErasePureOp(op) ||
+            ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand) != ValueOperand{value}) continue;
+        if (array_transports.empty()) array_transports.resize(graph.ops.size());
+        array_transports[copy->value].Observe(array.allocation);
+      }
+    }
+  }
   const auto phi_producer = [&](ValueId value) -> std::optional<OpId> {
+    if (!array_phi_roots.empty()) {
+      if (const auto array = array_phi_roots[value.value].Unique()) return array;
+    }
     if (eager_roots.empty()) {
       observations.resize(graph.values.size());
       eager_roots = ScopedExpressionRoots(graph, evaluation, observations, expanded_prefix ? &source_uses() : nullptr);
@@ -715,8 +751,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         ? read : std::nullopt;
   };
   const auto belongs_to_operand = [&](OpId id, OpId producer, std::optional<OpId> callee) {
-    return eager_roots[id.value] == producer || (staged_phi_arm(producer) && roots[id.value] == producer) ||
-        roots[id.value] == callee;
+    if ((!eager_roots.empty() && eager_roots[id.value] == producer) ||
+        (staged_phi_arm(producer) && roots[id.value] == producer) || roots[id.value] == callee ||
+        (!array_transports.empty() && array_transports[id.value].Unique() == producer)) return true;
+    if (array_phi_roots.empty() || !evaluation.literal_arm_inputs[producer.value]) return false;
+    const auto& event = literal_events->events[id.value];
+    return event && event->allocation == producer;
   };
   const auto blocked_argument = [&](ValueId value) {
     const auto& ancestry = references();
@@ -916,14 +956,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto* continuation = consumer && !pending.empty()
             ? FindPhaseSelectionOperand(graph, evaluation, *consumer) : nullptr;
         const PhaseSelectionOperand* argument = nullptr;
-        if (predicate && predicate->consumer && !pending.empty() && !evaluation.phase_selections.empty()) {
+        if ((eager || (predicate && predicate->consumer)) && !pending.empty() && !evaluation.phase_selections.empty()) {
           const auto* selected = FindPhaseSelectionOperand(graph, evaluation, inner.branch);
           const auto* reference = selected ? std::get_if<PhaseCallReference>(&selected->owner) : nullptr;
-          // The selected invocation may itself supply the next test. Earlier
-          // reads inside that invocation belong to its argument's sealed
-          // interval, even if the next test has no published selection yet.
+          // The selected call can supply the next test or the eager Phi
+          // input. Its sealed arguments own their earlier effects in either
+          // case, including literal operands whose local roots stop short of
+          // the call. The enclosing arm still proves its original edge.
           if (reference && selected->value == inner.merged &&
-              (reference->call == predicate->consumer || selected->transport == predicate->consumer))
+              (reference->call == eager || (predicate && predicate->consumer &&
+                  (reference->call == predicate->consumer || selected->transport == predicate->consumer))))
             argument = selected;
         }
         // Before the inner argument has a sealed Reference, its single
@@ -1154,15 +1196,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto* merged = std::get_if<ValueId>(&use.owner);
         if (!value || !merged) return {};
         // The original placement still has priority for a closed expression.
-        // Borrow new literal ownership to resolve a genuinely retained member
-        // Reference. The matching phi occurrence owns this argument, while
-        // the later Reference replay checks where the argument runs.
+        // Borrow the literal's proved operand ownership when a retained
+        // Reference or staged field demands the result. The matching phi
+        // occurrence and later replay still prove where each operand runs.
         // A sealed selection continues to consume these same incoming uses
         // after the member call adopts its argument. Replay the original arm
         // even when this publication has resolved the retained Reference.
         const bool sealed = merged->value < evaluation.logical_values.size() &&
             evaluation.logical_values[merged->value].has_value();
-        if (borrowed_literal && !sealed && !blocked_argument(*merged)) return {};
+        if (borrowed_literal && !sealed && !blocked_argument(*merged) &&
+            !(expanded_prefix && selection_dependency(*merged, kArgumentOrField))) return {};
         if (copies[edge.value] > 1 || retained_effect) {
           // The retained source's writes keep their original edge even
           // when it supplies the only copy. Check any discarded effects in

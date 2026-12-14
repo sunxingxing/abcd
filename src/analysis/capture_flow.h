@@ -25,6 +25,8 @@ namespace abcd::analysis {
 // private bindings or certifying captured lexical writes for the caller.
 // An optional normal output takes the existing topology used during lifting.
 // Its allocation is separate from the retained phased graph.
+// Source consumers can omit only the lexical allocation failures already
+// classified as resource exhaustion by the pinned lifter.
 [[nodiscard]] ExceptionFlowResult BuildCaptureFlow(
     const abc::MethodBody& body, abc::ProfileId profile,
     std::uint64_t frame_size,
@@ -35,7 +37,8 @@ namespace abcd::analysis {
     const abc::MethodBody& body, abc::ProfileId profile,
     std::uint64_t frame_size, const abc::FrameLayout* frame,
     ExceptionDispatch* retained_dispatch, PrivateNameUse private_names,
-    NormalFlow* retained_normal);
+    NormalFlow* retained_normal,
+    LexicalAllocationFailures lexical_allocations = LexicalAllocationFailures::kObservable);
 
 struct CaptureEnvironmentBindings {
   // In the demand projection, definitions describe layouts. Their IDs do

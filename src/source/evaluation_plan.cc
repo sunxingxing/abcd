@@ -71,12 +71,14 @@ enum class RetainedNativeFields { kDefer, kRetry };
 struct LiteralProjectionRetry {
   bool expand_selection_domain = false;
   bool uniform_catch = false;
+  bool array_catch_bindings = false;
   std::optional<analysis::OpId> retain_indexed_selections;
   bool native_after_retention = false;
   RetainedNativeFields retained_native = RetainedNativeFields::kDefer;
   void ResetEvidence() {
     expand_selection_domain = false;
     uniform_catch = false;
+    array_catch_bindings = false;
     retain_indexed_selections.reset();
     native_after_retention = false;
   }
@@ -154,6 +156,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.phase_prefix_domain = phased_prefixes;
     plan.phase_selection_placement = selection_placement.placement;
     plan.retain_indexed_selections = selection_placement.retain_indexed_selections;
+    plan.eager_reference = selection_placement.eager_reference;
     plan.invocation_end = selection_placement.invocation_end;
     if (const auto* projection = selection_placement.projection; projection) {
       const auto& skeleton = projection->skeleton;
@@ -608,16 +611,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         if (flow == EvaluationFlow::kNormal) mark_literal(object.allocation.value);
         else pinned[object.allocation.value] = 1;
       }
-      for (const auto id : plan.literals->definitions) {
-        // Native literal RHSs belong to the allocation's separate interval.
-        // Staged definitions remain statement roots; common operand scheduling
-        // owns their RHS order and snapshots rather than blanket pinning.
-        if (IsStagedLiteral(&*plan.literals, id)) continue;
-        const auto rhs = ResolveEvaluationOperand(plan, graph.uses[graph.ops[id.value].first_use.value + 1].operand);
-        if (const auto* value = std::get_if<analysis::ValueId>(&rhs))
-          if (const auto* result = std::get_if<analysis::OpResult>(&graph.values[value->value].origin))
-            pinned[result->op.value] = 1;
-      }
+      PinLiteralFieldOperands(graph, plan, pinned);
     }
     if (const auto* arrays = ArrayInitializations(plan)) {
       for (std::size_t i = 0; i < arrays->nested.size(); ++i) {
@@ -834,6 +828,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
       }
     }
+    std::optional<ReceiverArgumentUses> receiver_uses{std::in_place, graph, plan};
     std::size_t next_op = 0;
     for (std::size_t group = 0; group < sequence.Groups(); ++group) {
       const auto end = sequence.End(group);
@@ -1075,7 +1070,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             if (receiver) {
               if (receiver_check != prefix) {
                 receiver_check = prefix;
-                receiver_argument = FirstReceiverArgumentUse(graph, plan, *receiver, prefix);
+                receiver_argument = receiver_uses->First(*receiver, prefix);
               }
               if (receiver_argument != use) break;
               const auto load = groups[receiver->value];
@@ -1158,6 +1153,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
       next_op = end;
     }
+    receiver_uses.reset();
     decltype(first_saved_arguments){}.swap(first_saved_arguments);
 
     decltype(groups){}.swap(groups);
@@ -1215,9 +1211,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       BuildMemberUpdates(graph, plan);
     }
     const ClosedPureOperands closed_operands{visible, pinned};
-    if (flow == EvaluationFlow::kNormal && plan.phis) {
+    std::vector<DiscardedSelection> discarded_selections;
+    if (flow == EvaluationFlow::kNormal && (plan.phis || (plan.literals && !plan.literals->staged.empty()))) {
       witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
-      BuildLogicalValues(graph, plan, module_index.peers, class_keys, closed_operands);
+      discarded_selections = BuildLogicalValues(graph, plan, module_index.peers, class_keys, closed_operands);
     }
     if (flow == EvaluationFlow::kNormal) {
       // Closed pure values need no local storage merely because a block was
@@ -1376,7 +1373,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     if (flow == EvaluationFlow::kNormal && plan.literals) {
-      BuildRetainedLiteralCommits(graph, plan, visible, nullptr, &class_keys);
+      BuildRetainedLiteralCommits(graph, plan, visible, nullptr, &class_keys, discarded_selections);
+      std::vector<DiscardedSelection>{}.swap(discarded_selections);
+      BuildLinearLiteralDefinitions(graph, plan);
     }
     if (plan.literals) {
       // Both flow domains have finished projecting native definitions.
@@ -1422,20 +1421,59 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // A private array names the exact input that must have a sealed
       // selection before its ordered span can be replayed. The expanded
       // domain can prove additional effects inside the original arms.
-      for (const auto input : ArrayInitializations(plan)->selection_order) {
-        const auto value = SelectedArrayInput(plan, input);
-        Require(value.has_value(), Error::kOwnership);
-        const auto branch = plan.logical_values.empty() ? std::nullopt : plan.logical_values[value->value];
-        const auto* selected = branch ? FindPhaseSelectionOperand(graph, plan, *branch) : nullptr;
-        if (selected && selected->input == input) continue;
-        const auto consumer = std::get<analysis::OpId>(graph.uses[input.value].owner);
-        auto evidence = EvaluationAt(graph, plan, consumer, EvaluationObligation::kProjection);
-        evidence.input_check = EvaluationInputCheck::kArrayOperandUse;
-        evidence.use = input;
-        evidence.value = value;
+      std::optional<EvaluationFailure> pending;
+      const bool check_bindings = plan.phis && plan.exceptions && !plan.exceptions->slots.empty();
+      std::vector<std::uint8_t> pending_joins;
+      std::vector<std::uint8_t> pending_arrays;
+      const auto& arrays = *ArrayInitializations(plan);
+      for (const auto& array : arrays.arrays) {
+        for (const auto input : arrays.Selections(array)) {
+          const auto value = SelectedArrayInput(plan, input);
+          Require(value.has_value(), Error::kOwnership);
+          const auto branch = plan.logical_values.empty() ? std::nullopt : plan.logical_values[value->value];
+          const auto* selected = branch ? FindPhaseSelectionOperand(graph, plan, *branch) : nullptr;
+          if (selected && selected->input == input) continue;
+          if (!pending) {
+            const auto consumer = std::get<analysis::OpId>(graph.uses[input.value].owner);
+            auto evidence = EvaluationAt(graph, plan, consumer, EvaluationObligation::kProjection);
+            evidence.input_check = EvaluationInputCheck::kArrayOperandUse;
+            evidence.use = input;
+            evidence.value = value;
+            pending.emplace(Error::kOrder, evidence);
+            if (check_bindings) pending_joins.resize(graph.blocks.size());
+            if (check_bindings && !plan.exception_emission.groups.empty())
+              pending_arrays.resize(graph.ops.size());
+          }
+          if (!check_bindings) continue;
+          if (!pending_arrays.empty()) pending_arrays[array.allocation.value] = 1;
+          if (const auto* phi = std::get_if<analysis::PhiDefinition>(&graph.values[value->value].origin))
+            pending_joins[phi->block.value] = 1;
+        }
+      }
+      if (pending) {
+        // A normal edge copy can keep a selection as a statement. An
+        // exceptional copy can require a separate save inside the literal.
+        // Retry only if one of these joins can reuse a proved binding.
+        if (check_bindings) {
+          for (const auto& group : plan.exception_emission.groups) {
+            if (pending_arrays[group.root.value]) pending_joins[group.handler.value] = 1;
+          }
+          if (const auto* order = analysis::PhasedAvailabilityScope::Dominators(graph)) {
+            auto bindings = IndexCatchPhiBindings(graph, plan, *order, CatchPhiBindings::kReuse);
+            if (const auto* error = std::get_if<EvaluationFailure>(&bindings)) return *error;
+            const auto& roots = std::get<std::vector<std::optional<analysis::ValueId>>>(bindings);
+            for (std::uint32_t i = 0; !roots.empty() && i < roots.size(); ++i) {
+              if (!roots[i] || plan.phis->IdentityRoot({i})) continue;
+              const auto& phi = std::get<analysis::PhiDefinition>(graph.values[i].origin);
+              if (!pending_joins[phi.block.value]) continue;
+              literal_retry->array_catch_bindings = true;
+              break;
+            }
+          }
+        }
         literal_retry->expand_selection_domain = true;
         if (retryable) *retryable = true;
-        return EvaluationFailure{Error::kOrder, evidence};
+        return pending;
       }
     }
     return {};
@@ -1797,7 +1835,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     const analysis::ExceptionRegions* exception_regions,
     const std::shared_ptr<const analysis::ValueEnvironments>& sendable_environments,
     ClassStorageSource class_storage, const DerivedNativeProtocol* derived,
-    std::span<const analysis::OpId> lexical_receiver_checks, std::span<const IncomingCell> entry_demands) {
+    std::span<const analysis::OpId> lexical_receiver_checks, std::span<const IncomingCell> entry_demands,
+    EvaluationClassInput class_input) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   // An enclosing method may already own the use-list proof. Standalone
   // callers also share it with retries and the independent plan verifier.
@@ -1822,14 +1861,14 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     }
     return true;
   };
+  LiteralProjectionRetry original_retry;
   {
-    LiteralProjectionRetry original_retry;
     auto original = BuildEvaluation(graph, declarations, object_definitions, incoming, functions, modules,
         EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards, entry_demands,
         self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kPredicate,
         selection_placement, ExceptionStageDomain::kOriginal, nullptr, {}, {}, cell_coverage, receiver_uses,
         exception_regions, &iterator_proof, sendable_environments, class_storage, CatchPhiBindings::kPreserve,
-        &original_retry, {}, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax, &checked_input);
+        &original_retry, class_input, {}, lexical_receiver_checks, &prepared_cells, nullptr, &settled_syntax, &checked_input);
     auto* plan = std::get_if<EvaluationPlan>(&original);
     if (!plan) {
       const auto& error = std::get<EvaluationFailure>(original);
@@ -1847,14 +1886,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       bool* exact = nullptr, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve,
       LiteralProjectionRetry* literal_retry = nullptr, std::span<const analysis::OpId> repeats = {},
       std::optional<analysis::OpId> retain_indexed_selections = {},
-      const EvaluationSyntaxChoices* preferred_syntax = nullptr) {
+      const EvaluationSyntaxChoices* preferred_syntax = nullptr,
+      std::optional<analysis::OpId> eager_reference = {}) {
     auto placement = selection_placement;
     placement.retain_indexed_selections = retain_indexed_selections;
+    placement.eager_reference = eager_reference;
     return BuildEvaluation(graph, declarations, object_definitions, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
         stages, exact, {}, snapshots, cell_coverage, receiver_uses, exception_regions,
-        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, {}, repeats,
+        &iterator_proof, sendable_environments, class_storage, catch_bindings, literal_retry, class_input, repeats,
         lexical_receiver_checks, &prepared_cells, preferred_syntax, nullptr, &checked_input);
   };
   if (settled_syntax) {
@@ -1886,12 +1927,16 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   // Spelling a repeated immediate or sharing a private phi snapshot changes
   // the visible-use census. Replay placement on the same ValueProgram with
   // the checked availability, cells and iteration proofs already in scope.
-  const auto retry_arguments = [&](std::variant<EvaluationPlan, EvaluationFailure> selected)
+  // A returned plan owns its search result. Reuse even a negative result
+  // on the unchanged fallback, but never carry it across a replacement.
+  const auto retry_arguments = [&](std::variant<EvaluationPlan, EvaluationFailure> selected,
+                                   std::optional<Reference>* pending = nullptr)
       -> std::variant<EvaluationPlan, EvaluationFailure> {
     auto* prior = std::get_if<EvaluationPlan>(&selected);
     if (!prior || receiver_uses != ReceiverUses::kMemberReference ||
         prior->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
     const auto missing = first_missing(*prior);
+    if (pending) *pending = missing;
     if (!missing) return selected;
     const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[missing->call.value].operation);
     if (!invoke || !invoke->arguments) return selected;
@@ -1918,7 +1963,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (!repeats.empty()) {
       auto replacement = build_selected(prior->exception_stage_domain, {}, nullptr,
           CatchPhiBindings::kPreserve, nullptr, repeats);
-      if (finish_argument(replacement)) {
+      if (auto* proved = finish_argument(replacement)) {
+        if (pending) *pending = first_missing(*proved);
         return replacement;
       }
     }
@@ -1930,7 +1976,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     auto replacement = build_selected(prior->exception_stage_domain, snapshots->values,
         nullptr, CatchPhiBindings::kPreserve, nullptr, repeats);
     if (auto* proved = finish_argument(replacement)) {
-      if (!first_missing(*proved)) return replacement;
+      if (!first_missing(*proved)) {
+        if (pending) pending->reset();
+        return replacement;
+      }
       return selected;
     }
     return selected;
@@ -1941,7 +1990,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   auto* prior = std::get_if<EvaluationPlan>(&expanded);
   if (!prior) {
     if (!literal_retry.uniform_catch && !literal_retry.retain_indexed_selections &&
-        !literal_retry.native_after_retention) return expanded;
+        !literal_retry.native_after_retention && !original_retry.array_catch_bindings) return expanded;
     // Retain the established uniform-catch route. A failed private array
     // can also keep its early branch values at their original phi bindings,
     // so only the private writes move to the verified final commit.
@@ -1970,12 +2019,38 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       native_retry.retained_native = RetainedNativeFields::kRetry;
       if (auto result = replan(ExceptionStageDomain::kOriginal, {}, &native_retry)) return std::move(*result);
     }
+    if (original_retry.array_catch_bindings) {
+      auto retry = build_selected(ExceptionStageDomain::kUniform, {}, nullptr, CatchPhiBindings::kReuse);
+      if (auto* plan = std::get_if<EvaluationPlan>(&retry))
+        return FinishResultSavedEvaluation(graph, std::move(*plan), for_of, exception_regions);
+      const auto& failure = std::get<EvaluationFailure>(retry);
+      if (failure == Error::kResourceLimit || failure == Error::kWorkLimit) return retry;
+    }
     return expanded;
   }
   if (member_references_inline(*prior)) return expanded;
   if (!prior->exceptions || std::ranges::none_of(prior->exceptions->staging,
       [](const auto& slot) { return slot.has_value(); })) {
-    return retry_arguments(FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions));
+    std::optional<Reference> pending;
+    auto selected = retry_arguments(
+        FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions), &pending);
+    const auto* current = std::get_if<EvaluationPlan>(&selected);
+    if (!current || !current->phis || receiver_uses != ReceiverUses::kMemberReference ||
+        current->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
+    if (!pending) return selected;
+    // Only PendingReferenceArgument consumes eager_reference. Without an
+    // argument edge this rebuild cannot change the ordinary placement.
+    const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[pending->call.value].operation);
+    if (!invoke || !invoke->arguments) return selected;
+    // Preserve the ordinary composition and saved-operand routes when they
+    // already place the Reference. This one trial changes the argument proof
+    // of the unresolved invocation using the same immutable phased inputs.
+    auto direct = build_selected(current->exception_stage_domain, {}, nullptr,
+        CatchPhiBindings::kPreserve, nullptr, {}, {}, nullptr, pending->call);
+    if (const auto* checked = std::get_if<EvaluationPlan>(&direct);
+        checked && MemberProperty(graph, *checked, pending->call) == pending->property &&
+        !first_missing(*checked)) return direct;
+    return selected;
   }
   auto staged = build_selected(ExceptionStageDomain::kUniform, {});
   if (std::holds_alternative<EvaluationPlan>(staged)) {

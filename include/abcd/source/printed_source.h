@@ -117,7 +117,7 @@ struct OmittedClassMember {
   abc::EntityOffset member;
   abc::EntityOffset method;
   std::variant<analysis::SemanticProofError, analysis::ExceptionInputError, MethodLimitError,
-      ExceptionControlError, analysis::EnvironmentFlowError, analysis::SemanticError> cause;
+      ExceptionControlError, analysis::EnvironmentFlowError, analysis::SemanticError, CallReferenceError> cause;
   std::optional<abc::CodeOffset> pc;
   std::optional<abc::CodeOffset> working_pc;
   std::optional<abc::EntityOffset> creation_method;
@@ -137,6 +137,7 @@ struct OmittedClassMember {
   std::optional<std::size_t> frame_binding_candidates;
   bool frame_capture_ancestry_required = false;
   std::optional<FrameSlotRangeEvidence> frame_slot_range;
+  std::optional<CallReferenceEvidence> call_reference;
 };
 struct PrintedSource {
   SourceText text;

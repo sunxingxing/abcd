@@ -9,7 +9,8 @@
 #include <bit>
 namespace abcd::source {
 using namespace analysis;
-SelectionCorridors::SelectionCorridors(const ValueProgram& graph) {
+SelectionCorridors::SelectionCorridors(const ValueProgram& graph,
+    std::span<const DiscardedSelection> discarded) {
     previous.resize(graph.blocks.size());
     corridor.resize(graph.blocks.size()); position.resize(graph.blocks.size());
     tails.resize(graph.blocks.size());
@@ -32,6 +33,19 @@ SelectionCorridors::SelectionCorridors(const ValueProgram& graph) {
       if ((edge.kind != FlowEdgeKind::kTaken && edge.kind != FlowEdgeKind::kFallthrough) ||
           incoming[edge.target.value] != 1) continue;
       next[b] = edge.target; predecessors[edge.target.value] = 1;
+    }
+    if (!discarded.empty()) selections.resize(graph.blocks.size());
+    for (const auto& selection : discarded) {
+      const auto header = graph.ops[selection.branch.value].block;
+      const auto join = selection.join;
+      // Both arms have independently proved their complete paths. A third
+      // entry to the join would break equal execution of header and suffix.
+      if (incoming[join.value] != selection.arms.size() ||
+          selection.arms[0].exit == selection.arms[1].exit ||
+          next[header.value] || predecessors[join.value]) continue;
+      next[header.value] = join;
+      predecessors[join.value] = 1;
+      selections[header.value] = &selection;
     }
     for (std::size_t root = 0; root < graph.blocks.size(); ++root) {
       if (predecessors[root]) continue;

@@ -13,6 +13,12 @@ await module.evaluate();
 assert.equal(module.namespace.answer, 42);
 assert.deepEqual(Object.keys(module.namespace), ['answer']);
 
+const arbitrary = new vm.SourceTextModule(execFileSync(process.argv[2], ['export-arbitrary'], {encoding: 'utf8'}));
+await arbitrary.link(() => { throw new Error('unexpected import'); });
+await arbitrary.evaluate();
+assert.deepEqual(Object.keys(arbitrary.namespace), ['arbitrary name']);
+assert.equal(arbitrary.namespace['arbitrary name'], 42);
+
 for (const args of [['source', 'array'], ['source', 'array', 'late']]) {
 const arraySource = execFileSync(process.argv[2], args, {encoding: 'utf8'});
 assert.match(arraySource, /let answer = \[42\];/);

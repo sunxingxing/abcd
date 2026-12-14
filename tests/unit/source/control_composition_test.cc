@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/source/phase_corridor.h"
 #include "../../../src/source/exception_tree.h"
 #include "../../../src/source/exception_topology.h"
 #include "../../../src/source/forward_control.h"
@@ -415,6 +416,8 @@ void Emit(const abc::MethodBody& body, abc::ProfileId profile, std::uint32_t loc
     test::Check(std::holds_alternative<ExceptionControlError>(
         VerifyExceptionControl(body, graph, input, regions, changed)));
   }
+  // Build and replay assignment placements under the same catch scopes.
+  const ScopedExceptionLayout layout(graph, &regions.layout);
   const auto planned = BuildPhasedEvaluationPlan(graph);
   if (const auto* error = std::get_if<EvaluationFailure>(&planned))
     std::cerr << "composition evaluation error " << static_cast<unsigned>(error->kind) << '\n';

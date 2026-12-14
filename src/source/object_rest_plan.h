@@ -12,6 +12,9 @@ namespace abcd::source {
 struct ObjectRestField {
   std::optional<analysis::OpId> read;
   analysis::ValueOperand key;
+  // The Ark frontend can supply two operands for one computed key. The
+  // exclusion is raw, while the Get performs its own property-key coercion.
+  std::optional<analysis::ValueOperand> extraction_key = {};
 };
 struct ObjectRestEntry {
   analysis::OpId copy;
@@ -38,6 +41,10 @@ struct ObjectRestPlan {
 [[nodiscard]] inline bool IsObjectRestTarget(const EvaluationPlan& plan, analysis::OpId operation) {
   return plan.object_rest && operation.value < plan.object_rest->placements.size() &&
       plan.object_rest->placements[operation.value] == ObjectRestPlacement::kTarget;
+}
+[[nodiscard]] inline bool IsObjectRestRetained(const EvaluationPlan& plan, analysis::OpId operation) {
+  return plan.object_rest && operation.value < plan.object_rest->placements.size() &&
+      plan.object_rest->placements[operation.value] != ObjectRestPlacement::kOrdinary;
 }
 [[nodiscard]] ObjectRestPlan BuildObjectRests(const analysis::ValueProgram&,const EvaluationPlan&);
 [[nodiscard]] bool MatchesObjectRestRead(const analysis::ValueProgram&, const EvaluationPlan&,

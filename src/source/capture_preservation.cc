@@ -21,6 +21,7 @@
 #include "abcd/analysis/detail/register_transport.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_ssa.h"
+#include "abcd/source/source_contract.h"
 #include "../analysis/capture_flow.h"
 #include "object_buffer.h"
 #include "instance_initialization.h"
@@ -485,8 +486,10 @@ class CaptureProof {
   }
   bool InspectException(abc::MethodPosition target, const abc::MethodBody& body,
                         std::uint64_t frame) {
+    constexpr auto lexical_allocations = kSourceResourceFailures == ResourceFailureScope::kExcluded
+        ? analysis::LexicalAllocationFailures::kExcluded : analysis::LexicalAllocationFailures::kObservable;
     const auto built = analysis::BuildCaptureFlow(body, constants_.header.profile,
-        frame, nullptr, nullptr, analysis::PrivateNameUse::kObserve);
+        frame, nullptr, nullptr, analysis::PrivateNameUse::kObserve, nullptr, lexical_allocations);
     const auto* flow = std::get_if<analysis::ExceptionFlow>(&built);
     if (!flow) {
       std::visit([](const auto& error) {

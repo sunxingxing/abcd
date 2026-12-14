@@ -20,7 +20,7 @@ struct CaptureParent {
   std::span<const analysis::SemanticInstruction> instructions;
   std::span<const std::optional<analysis::InstructionId>> allocations;
   ScopeFacts scopes;
-  // Normal creators: certified stored instance initializers. Their slot is
+  // Certified stored instance initializers. Their slot is
   // consumed by class syntax; no child may capture it (capture_cells.cc).
   std::span<const ClassInstanceInitializer> instances = {};
   const DefaultBody* defaults = nullptr;

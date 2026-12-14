@@ -57,7 +57,11 @@ struct EnvironmentCaptureTransitions {
   std::vector<EnvironmentFrameEdge> after_inactive;
   std::uint64_t work = 0;
   bool exact = true;
+  // Changed paths can pop only the invocation entry and cannot otherwise
+  // observe the frame. The caller proves that this original pop is in bounds.
+  bool entry_pop_unobserved = false;
 };
+enum class EnvironmentCaptureCheck : std::uint8_t { kObservations, kUnobservedEntryPop };
 // Observe each requested phase on paths before and after a transition edge.
 // For a proof, the caller must establish that the listed Commit phases cannot
 // execute in the second state, and that the inactive arcs cannot execute.
@@ -77,12 +81,12 @@ struct EnvironmentCaptureTransitions {
 [[nodiscard]] std::variant<EnvironmentCaptureTransitions, EnvironmentFrameError>
 AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow&, std::span<const EnvironmentFrameEdge>,
     std::span<const ExceptionNodeId> blocked_commits, std::span<const ExceptionNodeId> observations, std::span<const EnvironmentFrameEdge> inactive = {},
-    const ExceptionSsa* ssa = nullptr);
+    const ExceptionSsa* ssa = nullptr, EnvironmentCaptureCheck = EnvironmentCaptureCheck::kObservations);
 
-// Propose the exceptional arrivals that disagree with the deepest reachable
-// frame height of their destination. The result is for declaration inference
-// only. Equal height says nothing about frame identity or available values.
-// A different height on ordinary control cannot partition declarations here.
+// Propose the exceptional arrivals that disagree with a declaration layout.
+// Prefer the deepest reached height when ordinary arcs agree. Otherwise keep
+// all ordinary height constraints before choosing exceptional arrivals.
+// The result does not prove frame identity or available slot values.
 struct RepresentativeFrameArrivals {
   std::vector<EnvironmentFrameEdge> alternatives;
   std::uint64_t work;
@@ -127,6 +131,9 @@ struct EnvironmentBindingTransitions {
   // No successful local allocation precedes this Commit on ANY original path.
   // Such an installed frame is unique to this invocation, including on reentry.
   std::vector<std::uint8_t> initial_allocations;
+  // Successful installations reachable after any selected exceptional edge.
+  // An absent installation cannot replace the frame retained at that edge.
+  std::vector<std::uint8_t> later_allocations;
   std::uint64_t work;
 };
 // Replay physical pushes and pops on both sides of the given exceptional

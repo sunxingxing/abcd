@@ -247,7 +247,8 @@ int main() {
     CheckReplay(statements.tree,statement_plan);
     Syntax effects;const auto branch=effects.Effects(count);const auto projected=Plan(effects.tree);
     Check(projected.statement_projections[branch.value].has_value());CheckReplay(effects.tree,projected);
-    std::cout<<nlohmann::json{{"count",count},{"chain_work",plan.work},{"statement_work",statement_plan.work},{"effect_work",projected.work}}<<'\n';
+    std::cout<<nlohmann::json{{"count",count},{"expression_slots",plan.projections.size()},
+        {"statement_slots",statement_plan.statement_projections.size()},{"effects",projected.effects.size()}}<<'\n';
   }
   for(const auto count:{1u,200u,201u,400u,800u})for(const bool split:{false,true})for(const bool discarded:{false,true}) {
     Syntax syntax;const auto root=syntax.StatementChain(count,true,true,false,split,discarded);

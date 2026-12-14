@@ -243,7 +243,8 @@ class ClosedThrowTargets {
 void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceCache& topology,
     std::span<const std::optional<FlowStatementAction>> statement_actions,
     std::span<std::optional<FlowPoint>> relay_targets, std::vector<FlowCloseFailureArrival>* close_arrivals,
-    std::span<const FlowPoint> repeat_targets, std::span<std::optional<FlowPoint>> enumeration_continuations){
+    std::span<const FlowPoint> repeat_targets, std::span<std::optional<FlowPoint>> enumeration_continuations,
+    std::span<std::optional<FlowPoint>> forwarding_targets){
   if(!f.original||!f.original->iterations)return;
   const auto& raw=*f.original;const auto& native=*raw.iterations;
   Need(native.view.close_blocks.size()==raw.blocks.size()&&raw.phases.size()==raw.blocks.size()&&native.operations.size()==raw.operations.size()&&native.values.size()==raw.values.size()&&native.loops.size()==native.statements.size()&&native.view.loops.size()==native.loops.size());
@@ -476,15 +477,26 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     Need(entry.value < close_entries.size() && close_entries[entry.value]);
     const auto close = *close_entries[entry.value];
     const auto& action = f.iteration_closes[close];
-    Need(action.loop == native.statements[protocol.value] && action.target == f.terminal &&
+    Need(action.loop == native.statements[protocol.value] &&
         action.pending == PendingCompletionKind::kReturn && !action.guard_bypass);
     Close(f, action);
     return close;
   };
+  const auto nested_yield_close = [&](std::size_t unit) {
+    return native.view.closes[unit] && native.view.closes[unit]->yield && bound_closes[unit] &&
+        f.iteration_closes[*bound_closes[unit]].target != f.terminal;
+  };
+  bool has_nested_yield_close = false;
   for (const auto& resume : native.yield_returns) {
     const auto& route = resume.route;
-    Need(route.close.value < bound_closes.size() && !bound_closes[route.close.value]);
-    bound_closes[route.close.value] = yield_close(resume.expression, route.yield, route.protocol);
+    Need(route.close.value < bound_closes.size() && !bound_closes[route.close.value] &&
+        native.view.closes[route.close.value] && native.view.closes[route.close.value]->yield == route.yield);
+    const auto close = yield_close(resume.expression, route.yield, route.protocol);
+    bound_closes[route.close.value] = close;
+    if (nested_yield_close(route.close.value)) {
+      Need(certificate && tails[close] && tails[close]->target == f.terminal);
+      has_nested_yield_close = true;
+    }
   }
   for (const auto& resume : native.delegate_returns) {
     const auto& route = resume.route;
@@ -492,7 +504,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     const auto& action = f.iteration_closes[close];
     // The raw closed-return proof routes failures straight to the generator's
     // rejection with no additional source handler or enclosing close.
-    Need(action.await && action.thrown == f.terminal);
+    Need(action.await && action.target == f.terminal && action.thrown == f.terminal);
   }
   std::pmr::vector<std::uint8_t> enclosing_jumps(&scratch);
   if (!native.enclosing_transfers.empty()) {
@@ -683,16 +695,32 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
         relay_targets[i] = routes[root];
       }
     }
+    if (!forwarding_targets.empty()) {
+      Need(forwarding_targets.size() == raw.exceptional_exits.size());
+      for (const auto& item : certificate->forward_entries) {
+        Need(item.original.source.value < raw_blocks.size() && raw_blocks[item.original.source.value]);
+        const auto source = *raw_blocks[item.original.source.value];
+        const auto& block = raw.blocks[source.value];
+        for (std::size_t i = block.first_edge.value; i < std::size_t(block.first_edge.value) + block.edge_count; ++i) {
+          const auto& arc = raw.edges[i];
+          if (arc.successor != item.original.successor ||
+              !native.view.exit_copies.ReplacesStage(EdgeId{static_cast<std::uint32_t>(i)})) continue;
+          const auto op = raw.phases[source.value].operation;
+          Need(arc.kind == FlowEdgeKind::kException && op && exits[op->value] && item.root < routes.size() &&
+              routes[item.root] && !forwarding_targets[*exits[op->value]]);
+          forwarding_targets[*exits[op->value]] = routes[item.root];
+        }
+      }
+    }
   }
   // B's immutable entry-qualified ports must agree with the standard native
   // completion priority. A close-error identity is not the pending payload.
   std::pmr::vector<std::uint8_t> ark_claimed(&scratch);
   if(has_ark_close)ark_claimed.resize(f.iteration_closes.size());
-  if (certificate && has_ark_close) {
-    // Only a chain's initiating close owns an emitted statement. Subsequent
-    // closes must still bind to their original qualified entries through the
-    // exact native action on each preserving outcome. Check every reachable
-    // state once, including tails shared by several original actions.
+  if (certificate && (has_ark_close || has_nested_yield_close)) {
+    // A chain starts at an emitted action or the RETURN edge of a yield.
+    // Bind subsequent closes to their original qualified entries through
+    // each preserving outcome. Shared tails are checked once per state.
     std::pmr::vector<std::optional<std::uint32_t>> actions(routes.size(), {}, &scratch);
     ClosedThrowTargets closed_targets(f, *certificate, native.statements, close_entries, scratch);
     const auto bind = [&](std::uint32_t state, std::uint32_t close) {
@@ -702,7 +730,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     };
     for (std::size_t unit = 0; unit < native.view.closes.size(); ++unit) {
       const auto& local = native.view.closes[unit];
-      if (!local || local->pending.kind == PendingCompletionKind::kThrow || !bound_closes[unit]) continue;
+      if (!local || local->pending.kind == PendingCompletionKind::kThrow || !bound_closes[unit] ||
+          (!has_ark_close && !nested_yield_close(unit))) continue;
       const auto entry = std::lower_bound(certificate->entries.begin(), certificate->entries.end(), local->entry,
           [&](const auto& item, CompletionEdge edge) { return item.original.edge < edge; });
       Need(entry != certificate->entries.end() && entry->original.edge == local->entry &&
@@ -721,7 +750,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
       const auto& close = f.iteration_closes[close_id];
       Need(entry.protocol.value < native.statements.size() && close.loop == native.statements[entry.protocol.value] &&
           close.pending == entry.original.pending.kind && close.pending != PendingCompletionKind::kThrow);
-      ark_claimed[close_id] = 1;
+      if (close.guard_bypass) ark_claimed[close_id] = 1;
       for (auto e = state.first; e < state.first + state.count; ++e) {
         const auto& transition = certificate->transitions[e];
         const auto exit = transition.CloseExit();
@@ -729,7 +758,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
         const auto& original = certificate->exits[*exit].original;
         const auto outcome = std::ranges::find(close.outcomes, original.outcome.kind, &FlowCloseOutcome::outcome);
         Need(outcome != close.outcomes.end() && outcome->completion == original.pending.kind);
-        Need(!ClosePriorityMismatch(entry.original.pending, original, CloseActivationProof::kArkInline));
+        Need(!ClosePriorityMismatch(entry.original.pending, original, close.guard_bypass
+            ? CloseActivationProof::kArkInline : CloseActivationProof::kStandalone));
         Need(!transition.next || *transition.next < routes.size());
         if (original.pending.kind == PendingCompletionKind::kThrow) {
           const auto target = transition.next ? routes[*transition.next] : std::optional{terminal(original.pending)};
@@ -865,7 +895,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
       }
       continue;
     }
-    const bool verified_chain = certificate && has_ark_close && bound_closes[port.unit.value] &&
+    const bool verified_chain = certificate && (has_ark_close || has_nested_yield_close) &&
+        bound_closes[port.unit.value] && (has_ark_close || nested_yield_close(port.unit.value)) &&
         port.pending.kind != PendingCompletionKind::kThrow;
     if(out.pending.kind==PendingCompletionKind::kThrow && !verified_chain) {
       const auto handler=ark?ark->thrown:loop.thrown;

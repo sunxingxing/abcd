@@ -452,7 +452,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
         {context->Position().value},
         defaults ? defaults->SignatureConstants() : std::span<const SignatureConstant>{},
         evaluation->cells ? &evaluation->cells->cells : nullptr,
-        evaluation->cells ? evaluation->cells->environments.get() : nullptr);
+        evaluation->cells ? evaluation->cells->environments.get() : nullptr,
+        nullptr, nullptr, phased ? phased->Modules() : nullptr);
     auto* resolved_syntax = std::get_if<ResolvedSyntax>(&syntax_result);
     if (!resolved_syntax) {
       const auto& failure = std::get<SyntaxResolutionFailure>(syntax_result);
@@ -609,7 +610,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     }
     const auto for_of=phased?phased->TreeInput(*body).for_of:std::optional<ForOfEvaluationInput>{};
     const RestAbiInput rest_input{*body,
-        evaluation->cells ? evaluation->cells->environments.get() : nullptr};
+        evaluation->cells ? evaluation->cells->environments.get() : nullptr,
+        nullptr, phased ? phased->Modules() : nullptr};
     auto census = phased ? BuildPhasedFunctionAbi(graph, *evaluation, function->tree,
         context->Frame(), context->Length(),for_of?&*for_of:nullptr, &rest_input) :
         BuildFunctionAbi(graph, function->tree, context->Frame(), context->Length(),

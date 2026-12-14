@@ -93,7 +93,7 @@ class FilePhasedFunction {
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, const abc::MethodInfo&, const RecordModuleContext*);
   void QualifyLocalFrameCaptures(const ClassCreator&, analysis::OpId creation);
-  std::span<const CaptureUse> FrameCaptures() const;
+  std::span<const CaptureUse> RetainedCaptures() const;
   const analysis::GuardedReads& GuardedReads() const;
   const GuardedStores& GuardedWrites() const;
   std::span<const analysis::InstructionId> Children() const;

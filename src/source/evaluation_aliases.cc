@@ -127,6 +127,18 @@ ValueIdentities IdentityFacts(const ValueProgram& graph) {
   auto result = std::get<ValueIdentities>(std::move(indexed));
   return result;
 }
+std::span<const ValueId> CatchIdentityFacts(const ValueProgram& graph,
+    const EvaluationPlan& plan, ValueIdentities& computed) {
+  if (plan.cells) return plan.cells->identities.canonical;
+  if (plan.for_of) {
+    const auto& iteration = plan.for_of->identity;
+    Require(iteration.revision == graph.revision && iteration.cfg_revision == graph.cfg_revision,
+        Error::kRevision);
+    return iteration.canonical;
+  }
+  computed = IdentityFacts(graph);
+  return computed.canonical;
+}
 std::vector<std::optional<ValueId>> ReceiverSnapshots(
     const ValueProgram& graph, const EvaluationPlan& evaluation, const CellEvaluation* cells,
     const ValueIdentities& identities) {
@@ -276,7 +288,10 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     bool* catch_phi_candidate = nullptr, bool* equivalent_phi_candidate = nullptr) {
   if (graph.phases.empty() || !plan.exceptions || !plan.phis) return {};
   Require(plan.exceptions->staging.size() == plan.phis->copies.size(), Error::kOwnership);
+  const bool selection_copies = domain != SnapshotCopies::kException;
+  const bool catch_copies = domain != SnapshotCopies::kSelection;
   std::vector<std::uint8_t> staged;
+  std::vector<OpId> staged_ops;
   for (std::size_t i = 0; i < plan.phis->copies.size(); ++i) {
     const auto* value = std::get_if<ValueId>(&plan.phis->copies[i].source);
     if (catch_phi_candidate && !*catch_phi_candidate) {
@@ -300,11 +315,29 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     if (!plan.exceptions->staging[i]) continue;
     if (!value) continue;
     Require(value->value < graph.values.size(), Error::kOwnership);
+    if (equivalent_phi_candidate && !*equivalent_phi_candidate && !plan.phis->IdentityRoot(*value)) {
+      // A Before input can read the forwarded phi itself. It does not need
+      // a private register copy to give the equivalent-binding route a new
+      // premise. That route still proves activation and every edge use.
+      const auto root = identities[value->value];
+      Require(root.value < graph.values.size(), Error::kOwnership);
+      const auto* target = std::get_if<PhiDefinition>(&graph.values[value->value].origin);
+      const auto* earlier = std::get_if<PhiDefinition>(&graph.values[root.value].origin);
+      *equivalent_phi_candidate = target && earlier &&
+          ForwardedPhiBinding(graph, *earlier, *target, CatchPhiBindings::kEquivalent) &&
+          HasRetainedCatchSnapshotValue(graph, plan, root) &&
+          (!dominators || ValueAvailableAt(graph, *dominators, root, target->block, 0));
+    }
+    // Only op results participate in storage copies. Keep the phi facts
+    // above even for staged inputs that cannot be copies themselves.
+    const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin);
+    if (!result) continue;
+    Require(result->op.value < graph.ops.size() && graph.ops[result->op.value].result == *value,
+            Error::kOwnership);
     if (staged.empty()) staged.resize(graph.values.size());
+    if (!selection_copies && !staged[value->value]) staged_ops.push_back(result->op);
     staged[value->value] = 1;
   }
-  const bool selection_copies = domain != SnapshotCopies::kException;
-  const bool catch_copies = domain != SnapshotCopies::kSelection;
   if (staged.empty() && !selection_copies) return {};
   enum class SnapshotBinding : std::uint8_t { kNone, kForwarded, kSameJoin };
   std::vector<SnapshotBinding> phi_bindings;
@@ -332,7 +365,11 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     bool exceptional;
   };
   std::vector<Copy> copies;
-  for (const auto& op : graph.ops) {
+  // Exception-only proofs need just the unique staged producers. The
+  // canonical dominance sort below is independent of discovery order.
+  const auto count = selection_copies ? graph.ops.size() : staged_ops.size();
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto& op = graph.ops[selection_copies ? i : staged_ops[i].value];
     if (!op.result) continue;
     const bool exceptional = !staged.empty() && staged[op.result->value];
     if (exceptional ? !catch_copies : !selection_copies) continue;
@@ -432,8 +469,22 @@ enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
 
 std::optional<analysis::ValueId> CatchSnapshotInputAt(const ValueProgram& graph,
     const EvaluationPlan& plan, ValueId snapshot, WorkBlockId block, std::uint32_t order,
-    const DominatorTree& dominators, SnapshotRead read) {
-  const auto* definition = std::get_if<OpResult>(&graph.values[snapshot.value].origin);
+    const DominatorTree& dominators, SnapshotRead read,
+    std::span<const std::optional<ValueId>> save_phi_inputs) {
+  const auto& origin = graph.values[snapshot.value].origin;
+  if (const auto* phi = std::get_if<PhiDefinition>(&origin)) {
+    if (read != SnapshotRead::kBeforeCopy || save_phi_inputs.empty()) return {};
+    Require(save_phi_inputs.size() == graph.values.size(), Error::kOwnership);
+    const auto earlier = save_phi_inputs[snapshot.value];
+    // Each activation reaching the original phi must pass the save after
+    // its anchor becomes available, including on a loop back edge.
+    if (!earlier || !dominators.Dominates({block.value}, {phi->block.value})) return {};
+    const auto input = ResolveEvaluationValue(plan, *earlier);
+    if (HasRetainedCatchSnapshotValue(graph, plan, input) &&
+        ValueAvailableAt(graph, dominators, input, block, order)) return input;
+    return {};
+  }
+  const auto* definition = std::get_if<OpResult>(&origin);
   if (!definition) return {};
   const auto& copy = graph.ops[definition->op.value];
   const auto input = StorageCopyInput(graph, copy);
@@ -616,18 +667,19 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     CatchPhiBindings catch_bindings, std::span<const std::uint8_t> joined) {
   std::vector<std::optional<ValueId>> aliases;
   has_phi_binding_roots = false;
-  struct PhiPlacement { bool close = false; bool protocol = false; };
+  struct PhiPlacement { bool close = false; bool protocol = false; bool close_exit = false; };
   std::vector<PhiPlacement> native;
   RequireTree(for_of.empty() || for_of.size() == graph.uses.size(), TreeStructureError::kOwnership);
   RequireTree(joined.empty() || joined.size() == graph.values.size(), TreeStructureError::kOwnership);
   for (std::size_t i = 0; i < for_of.size(); ++i) {
     const auto& placement = for_of[i];
-    if (!placement.implicit_close && !placement.protocol) continue;
+    if (!placement.implicit_close && !placement.protocol && !placement.close_exit) continue;
     const auto* phi = std::get_if<ValueId>(&graph.uses[i].owner);
     if (!phi || graph.uses[i].life != ValueLife::kLive) continue;
     if (native.empty()) native.resize(graph.values.size());
     native[phi->value].close |= placement.implicit_close;
     native[phi->value].protocol |= placement.protocol.has_value();
+    native[phi->value].close_exit |= placement.close_exit;
   }
   std::optional<FlowCycles> cycles;
   std::vector<PhiActivation> activation;
@@ -684,7 +736,10 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     const bool reused_binding = !in_close &&
         ((catch_bindings != CatchPhiBindings::kPreserve && source_catch) || equivalent ||
          ForwardedPhiBinding(graph, *source, *phi, catch_bindings));
-    const bool native_binding = !for_of.empty() && (in_close || (!source_catch && target_catch));
+    // A retained join after closing can also read the same existing binding.
+    // Prove the full phi and its activation, including inputs that never close.
+    const bool exits_close = !native.empty() && native[i].close_exit;
+    const bool native_binding = !for_of.empty() && (in_close || (!source_catch && (exits_close || target_catch)));
     if ((!reused_binding && !native_binding) ||
         (!native.empty() && (native[i].protocol || native[root.value].close || native[root.value].protocol)) ||
         !ValueAvailableAt(graph, dominators, root, phi->block, 0)) continue;
@@ -812,16 +867,7 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
     const DominatorTree* dominators) {
   try {
     ValueIdentities computed;
-    std::span<const ValueId> identities;
-    if (plan.cells) identities = plan.cells->identities.canonical;
-    else if (plan.for_of) {
-      const auto& iteration = plan.for_of->identity;
-      Require(iteration.revision == graph.revision && iteration.cfg_revision == graph.cfg_revision, Error::kRevision);
-      identities = iteration.canonical;
-    } else {
-      computed = IdentityFacts(graph);
-      identities = computed.canonical;
-    }
+    const auto identities = CatchIdentityFacts(graph, plan, computed);
     Require(identities.size() == graph.values.size(), Error::kOwnership);
     if (!dominators) dominators = PhasedAvailabilityScope::Dominators(graph);
     bool candidate = false, parallel = false;
@@ -829,6 +875,26 @@ std::variant<CatchSnapshotAliases, EvaluationFailure> BuildCatchSnapshotAliases(
         SnapshotCopies::kException, &candidate, &parallel);
     return CatchSnapshotAliases{std::move(values), candidate, parallel};
   } catch (Error error) { return error; }
+    catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+    catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<std::vector<std::optional<analysis::ValueId>>, EvaluationFailure> IndexCatchPhiBindings(
+    const ValueProgram& graph, const EvaluationPlan& plan, const DominatorTree& dominators,
+    CatchPhiBindings bindings) {
+  try {
+    ValueIdentities computed;
+    const auto identities = CatchIdentityFacts(graph, plan, computed);
+    Require(identities.size() == graph.values.size(), Error::kOwnership);
+    const auto iteration = plan.for_of ? std::span<const ForOfUseDisposition>{plan.for_of->uses}
+                                       : std::span<const ForOfUseDisposition>{};
+    bool has_phi_bindings = false;
+    return IndexPhasedPhiAliases(graph, identities, dominators, has_phi_bindings, iteration, bindings);
+  } catch (Error error) { return error; }
+    catch (TreeStructureError error) {
+      return error == TreeStructureError::kResourceLimit ? Error::kResourceLimit
+          : error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
+    }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
 }

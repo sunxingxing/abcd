@@ -182,6 +182,11 @@ void RetainObjectRestOperands(const ValueProgram& graph, const EvaluationPlan& p
     auto& placement = rest.placements[id.value];
     if (placement == ObjectRestPlacement::kOrdinary) placement = ObjectRestPlacement::kSnapshot;
   };
+  const auto retain_key = [&](ValueOperand operand) {
+    if (const auto* value = std::get_if<ValueId>(&operand))
+      if (const auto* producer = std::get_if<OpResult>(&graph.values[value->value].origin))
+        retain(producer->op);
+  };
   std::size_t unresolved_count = 0;
   for (const auto& entry : rest.entries) {
     rest.placements[entry.copy.value] = ObjectRestPlacement::kTarget;
@@ -189,11 +194,10 @@ void RetainObjectRestOperands(const ValueProgram& graph, const EvaluationPlan& p
     // producers even when the empty-pattern sentinel ignores the list.
     const auto& copy = graph.ops[entry.copy.value];
     for (std::uint32_t key = 1; key < copy.use_count; ++key) {
-      const auto operand = Input(graph, plan, entry.copy, key);
-      const auto* value = std::get_if<ValueId>(&operand);
-      if (!value) continue;
-      if (const auto* producer = std::get_if<OpResult>(&graph.values[value->value].origin))
-        retain(producer->op);
+      retain_key(Input(graph, plan, entry.copy, key));
+    }
+    for (const auto& field : entry.fields) {
+      if (field.extraction_key) retain_key(*field.extraction_key);
     }
     if (entry.NeedsFieldSelection()) unresolved_count += entry.fields.size();
   }
@@ -285,6 +289,7 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p){
   for(std::uint32_t i=0;i<g.ops.size();++i){const auto& op=g.ops[i];const auto* rest=std::get_if<ValueObjectRest>(&op.operation);if(!rest||op.life!=ValueLife::kLive)continue;RequireTree(nonnull[i]==3&&exits[i],kProof);auto source=Input(g,p,{i},0);const auto* id=std::get_if<ValueId>(&source);RequireTree(id,kProof);auto& entry=result.entries[next++];entry.copy={i};entry.source=*id;
     const bool empty=rest->keys&&Special(g,p,Input(g,p,{i},1))==SpecialValue::kUndefined;entry.fields.resize(empty?0:rest->keys);OpId cursor{i};
     bool contiguous = true;
+    bool split_keys = false;
     for(std::size_t k=entry.fields.size();k>0;--k){
       auto previous=std::get_if<OpId>(&order->before[cursor.value]);
       while (previous && !handlers[i] && order->after[previous->value] == cursor &&
@@ -313,7 +318,16 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p){
       cursor = *previous;
       const auto& read = g.ops[cursor.value];
       const auto key = Input(g, p, entry.copy, static_cast<std::uint32_t>(k));
-      RequireTree(nonnull[cursor.value] == 3 && MatchesObjectRestRead(g, p, cursor, source, key), kProof);
+      RequireTree(nonnull[cursor.value] == kNonNullish, kProof);
+      std::optional<ValueOperand> extraction_key;
+      if (!MatchesObjectRestRead(g, p, cursor, source, key)) {
+        const auto* computed = std::get_if<ValuePropertyRead>(&read.operation);
+        RequireTree(computed && computed->lookup == PropertyLookup::kObject &&
+            read.life == ValueLife::kLive && read.result &&
+            Same(Input(g, p, cursor, 0), source), kProof);
+        extraction_key = Input(g, p, cursor, 1);
+        split_keys = true;
+      }
       RequireTree(order->after[cursor.value].has_value()&&exits[cursor.value]&&handlers[cursor.value]==handlers[i],kProof);
       for (auto use = heads[std::get<ValueId>(Canonical(p, *read.result)).value]; use; use = links[use->value]) {
         const auto& occurrence = g.uses[use->value];
@@ -321,8 +335,12 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p){
         RequireTree(BeforeUse(g, order, cursor, occurrence), kProof);
         entry.at_first_read = true;
       }
-      entry.fields[k-1]={cursor,key};owned[cursor.value]=ObjectRestPlacement::kTarget;
+      entry.fields[k-1]={cursor,key,extraction_key};owned[cursor.value]=ObjectRestPlacement::kTarget;
     }
+    // A Get using its own saved key must still execute exactly once on every
+    // route through the same copy. A distinct key is no reason to move its
+    // producer or to lose a Get on a normal path that bypasses the copy.
+    if (split_keys && !entry.NeedsFieldSelection()) RequireTree(contiguous, kProof);
     if (entry.at_first_read) {
       // The pattern can precede pure computations and private stores only
       // when every normal route reaches the same next operation and no
@@ -331,10 +349,13 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p){
       const auto& anchor = g.ops[entry.fields.front().read->value];
       for (std::size_t k = 0; k < entry.fields.size(); ++k) {
         const auto& field = entry.fields[k];
-        if (std::holds_alternative<ValuePropertyRead>(g.ops[field.read->value].operation)) {
-          const auto* key = std::get_if<ValueId>(&field.key);
-          RequireTree(key && ValueAvailableAt(g, order->Dominators(), *key, anchor.block, anchor.order), kProof);
-        }
+        if (!std::holds_alternative<ValuePropertyRead>(g.ops[field.read->value].operation)) continue;
+        const auto available = [&](ValueOperand operand) {
+          const auto* key = std::get_if<ValueId>(&operand);
+          return !key || ValueAvailableAt(g, order->Dominators(), *key, anchor.block, anchor.order);
+        };
+        RequireTree(available(field.key) &&
+            (!field.extraction_key || available(*field.extraction_key)), kProof);
       }
     }
   }
@@ -359,7 +380,9 @@ bool VerifyObjectRests(const ValueProgram& graph, const EvaluationPlan& evaluati
     for (std::size_t k = 0; k < expected.fields.size(); ++k) {
       const auto& field = expected.fields[k];
       const auto& candidate = entry.fields[k];
-      if (field.read != candidate.read || !Same(field.key, candidate.key))
+      if (field.read != candidate.read || !Same(field.key, candidate.key) ||
+          field.extraction_key.has_value() != candidate.extraction_key.has_value() ||
+          (field.extraction_key && !Same(*field.extraction_key, *candidate.extraction_key)))
         return false;
     }
   }

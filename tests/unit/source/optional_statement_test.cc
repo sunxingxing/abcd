@@ -180,6 +180,159 @@ void CheckStagedCall(StagedCall form) {
   }
 }
 
+enum class GuardedResultUse { kDiscarded, kTakenTail, kSkippedTail, kBeforeCall, kAfterGuard };
+std::string CheckGuardedCompletion(bool differentNullishOutcomes, GuardedResultUse use = GuardedResultUse::kDiscarded) {
+  Syntax syntax(1, false, false, false, false);
+  auto& tree = syntax.tree;
+  tree.statements.clear(); tree.children.clear(); tree.expressions.clear(); tree.arguments.clear();
+  tree.scopes.resize(2);
+  tree.names[2] = u"didCall0";
+  tree.names.push_back(u"methodSnapshot");
+  const SymbolId method{3}, result{2}, saved{4};
+  tree.symbols.push_back({{1}, {4}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+      NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  if (use != GuardedResultUse::kDiscarded) {
+    tree.names.push_back(u"callResult");
+    tree.symbols.push_back({{1}, {5}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+        NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  }
+  const auto read = [&](SymbolId symbol) { return syntax.E(SymbolExpr{symbol}); };
+  const auto assign = [&](ExprId value) {
+    return syntax.S(ExpressionStmt{syntax.E(AssignmentExpr{SymbolTarget{result}, value})});
+  };
+  const auto store = [&](int value) {
+    return assign(syntax.E(TreeLiteral{IntegerLiteral{value}}));
+  };
+  const auto formation = syntax.E(AssignmentExpr{SymbolTarget{method}, syntax.E(MemberExpr{read({0}), NameId{3}})});
+  const auto nil = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, formation,
+      syntax.E(TreeLiteral{NullLiteral{}})});
+  const auto absent = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, read(method),
+      syntax.E(TreeLiteral{UndefinedLiteral{}})});
+  tree.arguments.push_back(read({1}));
+  const auto call = syntax.E(CallExpr{read(method), {0, 1}, CallReference::kGuardedMember});
+  const auto assignment = use == GuardedResultUse::kDiscarded ? std::nullopt :
+      std::optional{syntax.E(AssignmentExpr{SymbolTarget{saved}, call})};
+  const auto invoke = syntax.S(ExpressionStmt{assignment.value_or(call)});
+  const auto tail = assignment ? assign(read(saved)) : store(2);
+  const auto taken = use == GuardedResultUse::kBeforeCall ? syntax.B({assign(read(saved)), invoke, tail}) :
+      syntax.B({invoke, tail});
+  const auto skipped = syntax.B({use == GuardedResultUse::kSkippedTail ? assign(read(saved)) : store(1)});
+  StmtId guard;
+  if (differentNullishOutcomes) {
+    const auto undefined_branch = syntax.S(IfStmt{absent, syntax.B({store(3)}), taken});
+    const auto non_null = syntax.B({undefined_branch});
+    const auto scope = std::get<BlockStmt>(tree.statements[non_null.value].statement).scope;
+    for (const auto id : {std::get<IfStmt>(tree.statements[undefined_branch.value].statement).consequent, taken})
+      tree.scopes[std::get<BlockStmt>(tree.statements[id.value].statement).scope.value].parent = scope;
+    guard = syntax.S(IfStmt{nil, skipped, non_null});
+  } else {
+    guard = syntax.S(IfStmt{syntax.E(LogicalExpr{TreeLogical::kOr, nil, absent}), skipped, taken});
+  }
+  const auto first = static_cast<std::uint32_t>(tree.children.size());
+  tree.children.push_back(syntax.S(DeclarationStmt{method, {}}));
+  if (assignment) tree.children.push_back(syntax.S(DeclarationStmt{saved, {}}));
+  tree.children.push_back(guard);
+  tree.children.push_back(syntax.S(ReturnStmt{read(use == GuardedResultUse::kAfterGuard ? saved : result)}));
+  tree.body = syntax.S(BlockStmt{{1}, first, static_cast<std::uint32_t>(tree.children.size() - first)});
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
+  if (differentNullishOutcomes || (assignment && use != GuardedResultUse::kTakenTail)) {
+    Check(plan.guarded_call_completions.empty());
+    return {};
+  }
+  Check(plan.guarded_call_completions[guard.value].has_value());
+  Check(plan.statement_assignments[guard.value] == assignment);
+  Check(plan.statement_forms[guard.value] == NullishStatementForm::kProgram);
+  std::ostringstream source;
+  Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, source)));
+  Check(source.str().find("let didCall1 = false;") != std::string::npos);
+  Check(source.str().find("field?.((didCall1 = true, key))") != std::string::npos);
+  const auto completed = source.str().find("if (didCall1)");
+  Check(completed != std::string::npos);
+  Check(source.str().find(assignment ? "didCall0 = callResult" : "didCall0 = 2", completed) != std::string::npos);
+  Check(source.str().find("didCall0 = 1", completed) != std::string::npos);
+  return source.str();
+}
+
+enum class ContinuationEffect { kRetained, kNoArgument, kChangedCallee, kObservedResult };
+std::size_t CheckContinuationEffects(unsigned count, ContinuationEffect kind) {
+  Syntax syntax(1, false, false, false, false);
+  auto& tree = syntax.tree;
+  tree.statements.clear(); tree.children.clear(); tree.expressions.clear(); tree.arguments.clear();
+  tree.scopes.resize(2);
+  tree.names.insert(tree.names.end(), {u"method", u"intermediate", u"result"});
+  const SymbolId method{3}, intermediate{4}, result{5};
+  for (std::uint32_t name = 4; name < 7; ++name)
+    tree.symbols.push_back({{1}, {name}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+        NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  const auto read = [&](SymbolId symbol) { return syntax.E(SymbolExpr{symbol}); };
+  const auto undefined = [&] { return syntax.E(TreeLiteral{UndefinedLiteral{}}); };
+  const auto assign = [&](SymbolId symbol, ExprId value) {
+    return syntax.S(ExpressionStmt{syntax.E(AssignmentExpr{SymbolTarget{symbol}, value})});
+  };
+  const auto guard = [&](ExprId input, SymbolId name) {
+    auto nil = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, input, syntax.E(TreeLiteral{NullLiteral{}})});
+    auto missing = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, read(name), undefined()});
+    return syntax.E(LogicalExpr{TreeLogical::kOr, nil, missing});
+  };
+  const auto formation = syntax.E(AssignmentExpr{SymbolTarget{method}, syntax.E(MemberExpr{read({0}), NameId{3}})});
+  const auto condition = guard(formation, method);
+  const auto absent = syntax.B({assign(result, undefined())});
+  const auto next_condition = guard(read(intermediate), intermediate);
+  const auto missing = syntax.B({assign(result, undefined())});
+  const auto present = syntax.B({assign(result, syntax.E(MemberExpr{read(intermediate), NameId{3}}))});
+  const auto next = syntax.S(IfStmt{next_condition, missing, present});
+  const ScopeId taken_scope{static_cast<std::uint32_t>(tree.scopes.size())};
+  tree.scopes.push_back({ScopeKind::kBlock, ScopeId{1}});
+  for (const auto child : {missing, present})
+    tree.scopes[std::get<BlockStmt>(tree.statements[child.value].statement).scope.value].parent = taken_scope;
+  const auto first = static_cast<std::uint32_t>(tree.children.size());
+  std::vector<ExprId> effects;
+  for (unsigned i = 0; i < count; ++i) {
+    const auto effect = syntax.E(CallExpr{read({2}), {}, CallReference::kValue});
+    effects.push_back(effect);
+    tree.children.push_back(syntax.S(ExpressionStmt{effect}));
+  }
+  if (kind == ContinuationEffect::kChangedCallee) tree.children.push_back(assign(method, read({1})));
+  if (kind != ContinuationEffect::kNoArgument) tree.arguments.push_back(read({1}));
+  const auto call = syntax.E(CallExpr{read(method), {0, static_cast<std::uint32_t>(tree.arguments.size())},
+      CallReference::kGuardedMember});
+  tree.children.push_back(assign(intermediate, call));
+  tree.children.push_back(next);
+  const auto taken = syntax.S(BlockStmt{taken_scope, first, static_cast<std::uint32_t>(tree.children.size()) - first});
+  const auto root = syntax.S(IfStmt{condition, absent, taken});
+  const auto body = static_cast<std::uint32_t>(tree.children.size());
+  for (const auto symbol : {method, intermediate, result}) tree.children.push_back(syntax.S(DeclarationStmt{symbol, {}}));
+  tree.children.push_back(root);
+  tree.children.push_back(syntax.S(ReturnStmt{read(kind == ContinuationEffect::kObservedResult ? intermediate : result)}));
+  tree.body = syntax.S(BlockStmt{{1}, body, 5});
+  Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
+  const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
+  const auto& choice = plan.statement_projections[root.value];
+  if (kind != ContinuationEffect::kRetained) {
+    Check(!choice);
+    return 0;
+  }
+  Check(choice.has_value());
+  const auto& composition = std::get<OptionalContinuationSyntax>(*choice);
+  const auto& prefix = std::get<OptionalCallSyntax>(composition.prefix);
+  Check(prefix.call == call && prefix.effects.has_value());
+  std::vector<NullishEffectId> remaining{*prefix.effects};
+  std::vector<ExprId> retained;
+  while (!remaining.empty()) {
+    const auto effect = remaining.back(); remaining.pop_back();
+    if (const auto* sequence = std::get_if<NullishEffectSequence>(&plan.effects[effect.value])) {
+      remaining.push_back(sequence->second); remaining.push_back(sequence->first);
+    } else {
+      const auto expression = std::get<NullishExpressionEffect>(plan.effects[effect.value]).expression;
+      Check(!plan.Omission(expression));
+      retained.push_back(expression);
+    }
+  }
+  Check(retained == effects);
+  return plan.effects.size();
+}
+
 enum class CopyHistory { kSame, kSourceChanged, kTargetChanged, kConditionalSave, kCapturedTarget };
 void CheckRepeatedExpressionSave(CopyHistory history, bool continuation) {
   Syntax syntax(1, false, false, false, false);
@@ -255,11 +408,28 @@ void CheckRepeatedExpressionSave(CopyHistory history, bool continuation) {
 }
 
 }
-int main(int argc, char**) {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--guarded-completion-source") {
+    std::cout << CheckGuardedCompletion(false);
+    return 0;
+  }
+  CheckGuardedCompletion(false);
+  CheckGuardedCompletion(true);
+  for (const auto use : {GuardedResultUse::kTakenTail, GuardedResultUse::kSkippedTail,
+      GuardedResultUse::kBeforeCall, GuardedResultUse::kAfterGuard}) CheckGuardedCompletion(false, use);
   for(const auto interference:{SaveInterference::kNone,SaveInterference::kSourceWrite,
       SaveInterference::kTargetWrite,SaveInterference::kConditionalSave})CheckGuardedSave(interference);
   for (const auto form : {StagedCall::kArgument, StagedCall::kChangedMethod, StagedCall::kNoArgument})
     CheckStagedCall(form);
+  for (const auto form : {ContinuationEffect::kNoArgument, ContinuationEffect::kChangedCallee,
+      ContinuationEffect::kObservedResult}) CheckContinuationEffects(1, form);
+  CheckContinuationEffects(1, ContinuationEffect::kRetained);
+  auto effects = CheckContinuationEffects(200, ContinuationEffect::kRetained);
+  for (const auto count : {201U, 400U}) {
+    const auto current = CheckContinuationEffects(count, ContinuationEffect::kRetained);
+    Check(current < 3 * effects);
+    effects = current;
+  }
   for (const auto copy : {CopyHistory::kSame, CopyHistory::kSourceChanged, CopyHistory::kTargetChanged,
       CopyHistory::kConditionalSave, CopyHistory::kCapturedTarget})
     for (const bool continuation : {false, true}) CheckRepeatedExpressionSave(copy, continuation);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/reference_arguments.h"
+#include "../../../src/source/reference_schedule.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -274,8 +275,34 @@ void IndexedArrayCall(bool member, bool enclosing) {
   Check(index.ArgumentCall(f.graph.uses[first + 1]) == outer);
   Check(index.arguments[inner.value] == (outer ? outer->value + 1 : ReferenceArguments::kUnowned));
 }
+
+void ScheduleScopedReferences() {
+  constexpr OpId first{0}, unrelated{1}, middle{2}, nested{3};
+  const std::array<std::uint8_t, 4> enclosing{1, 1, 1, 0};
+  const auto without_prefix = OrderReferenceCandidates(enclosing.size(), enclosing, false, [](auto) {});
+  Check(without_prefix == std::vector{first, unrelated, middle, nested});
+  // The outer reference can reuse the middle Reference's prefix only after
+  // both nested attempts. An unrelated enclosing argument stays preferred.
+  const std::array prerequisites{
+      ReferencePrerequisite{first, middle}, ReferencePrerequisite{middle, nested},
+      ReferencePrerequisite{first, middle}};
+  const auto order = OrderReferenceCandidates(enclosing.size(), enclosing, true, [&](auto visit) {
+    for (const auto prerequisite : prerequisites) visit(prerequisite);
+  });
+  Check(order == std::vector{unrelated, nested, middle, first});
+
+  for (const std::uint32_t count : {200u, 201u, 400u}) {
+    const std::vector<std::uint8_t> preferred(count, 1);
+    const auto nested_order = OrderReferenceCandidates(count, preferred, true, [&](auto visit) {
+      for (std::uint32_t i = 1; i < count; ++i) visit(ReferencePrerequisite{{i - 1}, {i}});
+    });
+    Check(nested_order.size() == count);
+    for (std::uint32_t i = 0; i < count; ++i) Check(nested_order[i] == OpId{count - i - 1});
+  }
+}
 }
 int main() {
+  ScheduleScopedReferences();
   Scale(false); Scale(true); Escape(); NoArgumentRoots(); EffectSnapshot(); ComposedLiteralArgument();
   IndexedArrayCall(true, false); IndexedArrayCall(false, false); IndexedArrayCall(true, true);
   for (const bool spread : {false, true}) {
