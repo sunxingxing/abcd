@@ -26,7 +26,7 @@ esac
 
 test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
 dnf install -y --setopt=install_weak_deps=False --enablerepo=powertools \
-  git-core clang llvm "compiler-rt.$TARGET_ARCH" gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl tar xz python3.11 \
+  git-core clang llvm lld "compiler-rt.$TARGET_ARCH" gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl tar xz python3.11 \
   libyaml-devel "zlib-devel.$TARGET_ARCH" "zlib-static.$TARGET_ARCH" "${multilib[@]}"
 export PATH="/opt/rh/gcc-toolset-14/root/usr/bin:$PATH"
 # The runner owns this checkout, while CMake runs as root in the container.
@@ -63,7 +63,9 @@ if [[ ! -s "$deps/openssl/lib/libcrypto.a" || ! -s "$deps/openssl/include/openss
 fi
 
 link_args=()
-link_flags="-static-libstdc++ -static-libgcc"
+# Use the same ThinLTO pipeline during training and publication. The link
+# cache is job-local and shared by the CLI and tests, never across releases.
+link_flags="-static-libstdc++ -static-libgcc -fuse-ld=lld -Wl,--thinlto-jobs=3 -Wl,--thinlto-cache-dir=$PWD/build/thin-cache"
 if [[ "$TARGET_ARCH" == i686 ]]; then
   atomic_archive=$(rpm -ql gcc-toolset-14-libatomic-devel.i686 | grep '/libatomic\.a$')
   test -f "$atomic_archive"
@@ -81,7 +83,9 @@ gcc_install_dir=$(dirname "$(g++ -print-libgcc-file-name)")
 export SCCACHE_DIR="$PWD/.ci-cache/objects" SCCACHE_CACHE_SIZE=512M
 export PATH="$PWD/.ci-tools:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER=clang++ \
-  -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gcc_install_dir $arch_flags" \
+  -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gcc_install_dir $arch_flags -flto=thin" \
+  -DCMAKE_AR="$(command -v llvm-ar)" -DCMAKE_RANLIB="$(command -v llvm-ranlib)" \
+  -DCMAKE_JOB_POOLS=release_links=1 -DCMAKE_JOB_POOL_LINK=release_links \
   -DCMAKE_EXE_LINKER_FLAGS="$link_flags" \
   -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_USE_STATIC_LIBS=ON \
   -DOPENSSL_CRYPTO_LIBRARY="$deps/openssl/lib/libcrypto.a" \
