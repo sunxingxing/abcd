@@ -34,7 +34,7 @@ for (const value of values) {
   ++scenarios;
 }
 if (selector !== '--deferred-source') {
-  const store = source.match(/(local\d+|binding\d+) = restoredValue;/);
+  const store = source.match(/\b(local\d+|binding\d+|restoredValueCaptured\d+) = restoredValue;/);
   assert.ok(store);
   const changed = source.replace(store[0], `(${store[1]} = null);`);
   assert.notEqual(changed, source);

@@ -23,6 +23,7 @@ using SourceIdentityResult = std::variant<SourceIdentity, StructureFailure>;
 // sidecars or source maps. Method payloads are decoded one at a time.
 [[nodiscard]] SourceIdentityResult ReadSourceIdentity(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const abc::RecordInfo& record);
+    const abc::MetadataIndex& index, const abc::RecordInfo& record,
+    SourceDetails* details = nullptr);
 }  // namespace abcd::structure
 #endif  // ABCD_STRUCTURE_SOURCE_IDENTITY_H_

@@ -580,7 +580,7 @@ int Export(const std::filesystem::path& input,
   else
     tools::WriteExportDiagnostic({{"event", "export_started"}, {"output", PathText(output)}});
   std::ofstream manifest, dependencies;
-  bool dependency_comma = false;
+  tools::ManifestRows requests(dependencies, tools::ManifestRows::Table::kDependencies);
   if (debug_artifacts) {
     dependencies.open(output / "dependencies.json", std::ios::binary);
     dependencies << "{\"schema\":1,\"records\":[";
@@ -705,9 +705,10 @@ int Export(const std::filesystem::path& input,
   std::array<RecordTiming, kSlowRecordCount> slow_records{};
   tools::ManifestRows rows(manifest);
   // Archive paths include the entity ID. Source paths already passed file-wide
-  // collision checks. Only the manifest needs to preserve input order.
+  // collision checks. Both JSON tables preserve input order.
   const bool reorder = debug_artifacts && emit_source && workers > 1;
-  if (reorder && !rows.Reorder(output, selected.size())) return Fail(ExportError::kOutput);
+  if (reorder && (!rows.Reorder(output, selected.size()) || !requests.Reorder(output, selected.size())))
+    return Fail(ExportError::kOutput);
   // Diagnostic position maps still consume the source synchronously.
   const unsigned io_workers = emit_source && !debug_artifacts && selected.size() > 1 ? 2 : 0;
   tools::SourceWriter writer(io_workers);
@@ -721,6 +722,15 @@ int Export(const std::filesystem::path& input,
     nlohmann::json record_manifest;
     if (describe) record_manifest["entity"] = record.offset.value;
     structure::SourceDetails details{annotations, {}, {}, {}};
+    const auto describe_module_failure = [&](nlohmann::json& row) {
+      const auto* failure = std::get_if<source::RecordModuleFailure>(&prepared);
+      if (!emit_source || !failure) return false;
+      row["source_complete"] = false;
+      row["executable"] = false;
+      row["source_status"] = static_cast<unsigned>(SourceStatus::kModuleContext);
+      tools::DescribeModuleContextFailure(*failure, row);
+      return true;
+    };
     bool wrote_source = false;
     if (debug_artifacts) {
       const auto planned = structure::PlanRecordPath(record);
@@ -731,6 +741,7 @@ int Export(const std::filesystem::path& input,
         nlohmann::json failed{{"entity", record.offset.value},
             {"structure_failure", {{"domain", source::FailureDomain<structure::PathError>()},
                                    {"value", static_cast<unsigned>(std::get<structure::PathError>(planned))}}}};
+        describe_module_failure(failed);
         return rows.Append(ordinal, failed) ? EXIT_SUCCESS : Fail(ExportError::kOutput, record.offset.value);
       }
       const auto stem = std::filesystem::path("records") / path->stem;
@@ -788,6 +799,7 @@ int Export(const std::filesystem::path& input,
         typed["entity"] = failure.entity.value;
         nlohmann::json failed{{"entity", record.offset.value}, {"structure_failure", typed},
             {"partial_metadata", metadata_path}, {"partial_declarations", declaration_path}};
+        describe_module_failure(failed);
         return rows.Append(ordinal, failed) ? EXIT_SUCCESS : Fail(ExportError::kOutput, record.offset.value);
       }
       metadata.close();
@@ -809,12 +821,14 @@ int Export(const std::filesystem::path& input,
         details.requests.emplace(*module);
       }
       if (details.requests) {
-        if (dependency_comma) dependencies << ',';
-        dependency_comma = true;
-        if (const auto failure = structure::WriteDependencies(dependencies, file, *header,
-                record.offset, *details.requests, conditional_requests)) {
+        std::optional<structure::StructureFailure> failure;
+        if (!requests.AppendWith(ordinal, [&](std::ostream& out) {
+              failure = structure::WriteDependencies(out, file, *header,
+                  record.offset, *details.requests, conditional_requests);
+            })) return Fail(ExportError::kOutput, record.offset.value);
+        if (failure) {
           if (const auto code = process_failed(record.offset.value)) return *code;
-          return Fail(dependencies ? ExportError::kRecord : ExportError::kOutput, failure->entity.value);
+          return Fail(ExportError::kRecord, failure->entity.value);
         }
       }
       record_manifest["metadata"] = metadata_path;
@@ -945,10 +959,7 @@ int Export(const std::filesystem::path& input,
           record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kProgram);
           tools::DescribeRecordFailure(built, record_manifest);
         }
-      } else if (const auto* failure = std::get_if<source::RecordModuleFailure>(&prepared)) {
-        record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kModuleContext);
-        tools::DescribeModuleContextFailure(*failure, record_manifest);
-      } else {
+      } else if (!describe_module_failure(record_manifest)) {
         record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kNoModule);
         // A record without methods or a source owner is structure-only.
         // File, path, module and recovery failures take their own routes.
@@ -983,6 +994,7 @@ int Export(const std::filesystem::path& input,
       {"record_fields", totals.fields},   {"module_requests", totals.requests},
       {"module_imports", totals.imports}, {"module_exports", totals.exports}};
   if (debug_artifacts) {
+    if (!requests.Finish()) return Fail(ExportError::kOutput);
     dependencies << "]}\n";
     dependencies.close();
     if (!dependencies) return Fail(ExportError::kOutput);

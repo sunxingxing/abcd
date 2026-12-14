@@ -32,6 +32,12 @@ enum class PathError {
   kResourceLimit,
   kSourceEvidence
 };
+struct SourceDetails;
+// Single-record inspection uses the same filename evidence as path planning,
+// without assigning an output path or visiting unrelated records.
+[[nodiscard]] std::optional<std::u16string> InspectSourceName(
+    const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::RecordInfo&, std::optional<abc::EntityOffset> bundle_owner, SourceDetails&);
 // Deterministic relative ASCII path. Descriptor bytes are textual data, not
 // host path authority. Entity suffix separates equal descriptors within a file.
 [[nodiscard]] std::variant<RecordPath, PathError> PlanRecordPath(

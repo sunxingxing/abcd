@@ -4,6 +4,7 @@
 """Check ordered export and artifact identity across independent record workers."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -76,7 +77,10 @@ with TemporaryDirectory() as scratch:
     assert partial["performance"]["cache_prefetched_bytes"] == cold["performance"]["source_bytes"]
     warm = selected("selected-warm", records[1:2])
     assert warm["record_cache_hits"] == 1 and warm["performance"]["source_index_builds"] == 0
-    for bad in ("0", "9", "8x", "9999999999999999999999"):
+    help_text = subprocess.check_output([tool, "d", "--help"], env=env, text=True)
+    limit = int(re.search(r"--workers <n>.*?1 to (\d+)", help_text).group(1))
+    assert limit >= 8
+    for bad in ("0", str(limit + 1), "8x", "9999999999999999999999"):
         out = root / f"bad-{bad}"
         result = subprocess.run([tool, abc, out, "--workers", bad], env=env, capture_output=True)
         assert result.returncode and not out.exists(), bad
