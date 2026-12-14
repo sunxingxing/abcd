@@ -5,12 +5,18 @@ name: Build abcd
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: Build only Windows x86
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   linux:
+    if: ${{ !inputs.windows_only }}
     name: ${{ matrix.artifact }}
     runs-on: ${{ matrix.runner }}
     concurrency:
@@ -171,6 +177,7 @@ jobs:
           cd /d "%GITHUB_WORKSPACE%" || exit /b 1
           set "PATH=%CD%\.ci-tools;%PATH%"
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
+            -DCMAKE_JOB_POOLS=ltcg=1 -DCMAKE_JOB_POOL_LINK=ltcg ^
             "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" ^
             -DVCPKG_TARGET_TRIPLET=x86-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ^
             "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF" ^
