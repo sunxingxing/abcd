@@ -1,5 +1,11 @@
 # 当前状态
 
+## 反编译源码文件头
+
+[导出](../../../tools/abc_structure.cc)和[单记录检查](../../../tools/value_source_inspect.cc)共用[文件头](../../../tools/source_header.h)。首行与 `abcd --version` 一致，第二行记录输入 ABC 格式版本，其后按已有证据列出包、模块和来源信息。缓存保存最终文本，命中时不再插入注释。旧版尾注无需平移位置，新版按文件头的 UTF-8 字节数与换行数平移入口、方法及函数区间，保留列号、原始 PC 和调试行列。每份源码只插入一次，时间随文本长度及映射条数线性增长，无新增图分析。
+
+macOS Release 构建和 13 项定向 CTest 通过。[来源测试](../../../tests/integration/source_provenance.mjs)覆盖多字节名称、版本缺失、同名版本、冷缓存与热缓存。[调试恢复](../../../tests/integration/debug_recovery.mjs)验证生成位置和原始位置，[共享模块](../../../tests/integration/shared_lazy_modules.mjs)验证指令仍在首条语句及重新编译。未重跑全量测试或外部语料，旧版恢复缺口仍单独跟踪。
+
 ## 1.0.4 调试导出回归
 
 首轮 macOS Release 全量 CTest 运行 1,358 项，失败 29 项，无跳过。修订后重跑原失败项及相关检查，剩余 9 项曾在较早构建复现。尚未把已有的指令证据、异常与引用恢复失败计为通过。

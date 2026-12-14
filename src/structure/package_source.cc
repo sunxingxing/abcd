@@ -67,7 +67,6 @@ std::string SourceProvenance(const corpus::AbcFile& file, const abc::Header& hea
       throw std::runtime_error("cannot format record identity");
     out << '\n';
   };
-  out << '\n';
   field("Package", package.empty() ? runtime_package : package);
   if (embedded) {
     field("Package version", embedded->version);

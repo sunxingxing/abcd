@@ -3,6 +3,7 @@
 
 // Metadata/diagnostic consistency: old contracts refuse; V3 publishes verified classes/shared modules.
 import assert from 'node:assert/strict';
+import {sourceBody} from './source_header.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -31,7 +32,7 @@ try {
       assert.equal(cli.source_language,'arkts');assert.equal(cli.source_failure,undefined);
 
       assert.equal(shared.source_complete,true);assert.equal(shared.source_language,'arkts');assert.match(shared.source,/\.ets$/);
-      const text=readFileSync(join(out,shared.source),'utf8');assert.match(text,/^"use shared";/);
+      const text=readFileSync(join(out,shared.source),'utf8');assert.match(sourceBody(text), /^"use shared";/);
       const sharedCli=JSON.parse(run(semantic,[input,'25192','--record-source',...flags]));assert.equal(sharedCli.source_language,'arkts');assert.equal(sharedCli.source_failure,undefined);
 
   }

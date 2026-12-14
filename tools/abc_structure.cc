@@ -49,6 +49,7 @@
 #include "source_cli_options.h"
 #include "export_directory.h"
 #include "record_failure_json.h"
+#include "source_header.h"
 #include "../src/source/method_performance.h"
 #include "../src/abc/metadata_cursor.h"
 
@@ -661,8 +662,8 @@ int Export(const std::filesystem::path& input,
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
       if (conditional_module) printed->approximate = true;
       if (printed->arkts) language = SourceLanguage::kArkTs;
-      // Cache the final text. A warm hit must not append a second footer.
-      printed->text.AppendComment(structure::SourceProvenance(
+      // Cache the complete file so a hit never needs a second header.
+      tools::PrependSourceHeader(*printed, header->version, structure::SourceProvenance(
           file, *header, record, std::get<structure::RecordPath>(source_paths[i]),
           attributes ? std::u16string_view{attributes->package_name} : std::u16string_view{}));
       if (source_cache && slots.Owns(i) && !printed->incomplete && !printed->approximate &&
@@ -1107,7 +1108,8 @@ void PrintHelp(std::ostream& out, Command command) {
          "  .ets   ArkTS source, e.g. a module with lazy imports\n"
          "  Extensions describe the output format, not the original filename\n"
          "  or whether recovery is complete.\n"
-         "  Source comments preserve known package names, versions and module paths.\n"
+         "  Source headers identify the abcd build and ABC format version.\n"
+         "  They preserve known package names, versions and module paths.\n"
          "  Version collisions use a ~r record offset instead of version directories.\n\n"
          "With --debug-artifacts, source files go under sources/\n"
          "  manifest.json                       Record status, paths and failures\n"
@@ -1186,13 +1188,7 @@ int Inspect(const std::filesystem::path& input, ResultFormat format, const tools
     case corpus::SampleKind::kUnknown: kind = "unknown"; break;
     case corpus::SampleKind::kInvalid: kind = "invalid"; break;
   }
-  std::string version;
-  if (detection->version) {
-    for (const auto byte : detection->version->bytes) {
-      if (!version.empty()) version += '.';
-      version += std::to_string(byte);
-    }
-  }
+  const auto version = detection->version ? tools::FormatAbcVersion(*detection->version) : std::string{};
   CheckProcessMemory();
   if (format == ResultFormat::kJson) {
     nlohmann::json report{{"input", PathText(input)}, {"kind", kind}, {"size_bytes", hash->size},
@@ -1214,7 +1210,7 @@ int Run(std::span<const std::string_view> args) {
     return EXIT_SUCCESS;
   }
   if (args.size() == 1 && (args.front() == "--version" || args.front() == "-V")) {
-    std::cout << "abcd " ABCD_VERSION " (" ABCD_BUILD_REVISION ")\n";
+    std::cout << tools::kToolVersion << '\n';
     return EXIT_SUCCESS;
   }
   const auto cli_error = [&](std::string_view message, bool legacy = false,

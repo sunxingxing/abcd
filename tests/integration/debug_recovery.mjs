@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
+import {checkGeneratedPositions} from './source_header.mjs';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -70,6 +71,7 @@ try {
       a.members.length === a.elements && a.members.every(e => e.name && Number.isInteger(e.bits)))));
     const spans = read(row.method_positions).positions.filter(s => s.method === compute.entity);
     assert.ok(spans.some(s => s.original?.line === 1 && s.original.column > 0));
+    checkGeneratedPositions(text, spans);
     for (const span of spans) {
       const event = compute.debug.scopes.positions.filter(p => p.pc <= span.pc).at(-1);
       if (event?.line == null) assert.equal(span.original, undefined);

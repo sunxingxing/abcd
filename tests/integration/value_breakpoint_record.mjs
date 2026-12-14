@@ -3,6 +3,7 @@
 
 import {linkFixture} from './fixture_link.mjs';
 import assert from 'node:assert/strict';
+import {sourceBody} from './source_header.mjs';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -33,7 +34,7 @@ assert.match(report.source, /getValue\(currentBreakpoint\)/);
 assert.doesNotMatch(report.source, /INCOMPLETE|UNRECOVERED|let \bvalue\d+\b|\(\{\["BreakpointType"\]/);
 assert.match(pairedText, /export class BreakpointType/);
 assert.match(report.source, /class BreakpointType \{/);
-assert.match(report.source, /^import \{ BreakpointConstants \}/);
+assert.match(sourceBody(report.source), /^import \{ BreakpointConstants \}/);
 for (const field of ['sm', 'md', 'lg']) assert.match(report.source, new RegExp(`this\\.${field} = ${field}`));
 assert.match(report.source, /export \{ BreakpointType as BreakpointType \}/);
 const specifier = 'base/src/main/ets/constants/BreakpointConstants';

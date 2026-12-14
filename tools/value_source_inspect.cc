@@ -4,6 +4,7 @@
 #include "../src/source/tree_print_failure_json.h"
 #include "value_source_inspect.h"
 #include "record_failure_json.h"
+#include "source_header.h"
 #include "family_value_inspect.h"
 #include "tree_position_json.h"
 
@@ -190,7 +191,7 @@ std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     const auto* attributes = ready->Attributes(file, record_id);
     structure::RecordPath path;
     path.embedded_file = std::move(*name);
-    printed->text.AppendComment(structure::SourceProvenance(file, header, *owner, path,
+    tools::PrependSourceHeader(*printed, header.version, structure::SourceProvenance(file, header, *owner, path,
         attributes ? std::u16string_view{attributes->package_name} : std::u16string_view{}));
   }
   return built;
