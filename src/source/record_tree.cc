@@ -38,6 +38,7 @@
 #include "creation_tree_context.h"
 #include "creator_classes.h"
 #include "descendant_classes.h"
+#include "class_capture_flow.h"
 #include "family_route_failure.h"
 #include "family_print.h"
 #include "function_tree.h"
@@ -1037,6 +1038,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       // tree or its storage bindings. Class preparation checks the capture
       // destination against this exact retained correspondence.
       if (!pending_classes.empty() && !result->flow) return fail(Error::kValue);
+      if (!pending_classes.empty()) RetainClassCaptureFlow(*result->flow);
       const auto class_parent = pending_classes.empty() ? std::nullopt : std::optional<CaptureTree>{{
           result->tree, *result->flow, {}, {}, result->tree.method == entry_method.offset}};
       if(next_class_owner>UINT32_MAX)return fail(Error::kResourceLimit);
@@ -1049,6 +1051,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     if (!pending_classes.empty()) {
       // The provisional parent check cannot certify bodies. Recheck actual
       // final constants/constructor kinds before family assembly or printing.
+      result->flow.reset();
       auto checked = VerifyTreeSemantics(graph, *control, *evaluation, result->tree, view);
       if (!std::holds_alternative<TreeSemantics>(checked)) return fail(Error::kValue);
       result->flow=std::move(std::get<TreeSemantics>(checked).flow);

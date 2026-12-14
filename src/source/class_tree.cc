@@ -719,7 +719,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
               return Take<ClassTreeContext>(ClassTreeContext::ResolveDefinedMember(file, header, index, lookup,
                   roles, functions, creator, definition.site.definition, methods[i].kind, identity));
             })) {
-          definition.omissions[i] = std::move(*gap);
+          definition.omissions[i].emplace(std::move(*gap));
           continue;
         }
         auto member = Take<PreparedFamily>(std::move(prepared));

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/class_tree.h"
+#include "../../../src/source/class_capture_flow.h"
 #include "class_names_checks.h"
 #include "../../../src/source/tree_constants.h"
 #include "../../../src/source/family_print.h"
@@ -24,6 +25,35 @@ using namespace abcd;
 using namespace abcd::source;
 void Check(bool ok, const std::source_location& at = std::source_location::current()) {
   if (!ok) { std::cerr << "accessor tree check " << at.line() << '\n'; std::abort(); }
+}
+void ClassCaptureLifetime() {
+  static_assert(sizeof(ClassFieldStorage<ClassMemberOmission>) ==
+                sizeof(std::unique_ptr<ClassMemberOmission>));
+  for (const auto count : {1u, 200u, 201u, 400u, 800u}) {
+    TreeFlow flow;
+    flow.value_revision = {7};
+    flow.cfg_revision = {9};
+    flow.expressions.resize(count);
+    flow.expressions.back() = ExprId{3};
+    flow.statements.resize(count);
+    const auto* map = flow.expressions.data();
+    auto proof = std::make_shared<OriginalFlow>();
+    flow.original = proof;
+    proof->cells.emplace();
+    RetainClassCaptureFlow(flow);
+    Check(flow.original == proof && flow.statements.size() == count);
+    proof->cells.reset();
+    proof->guarded_local_slots.push_back(CellId{0});
+    RetainClassCaptureFlow(flow);
+    Check(flow.original == proof && flow.statements.size() == count);
+    proof->guarded_local_slots.clear();
+    std::weak_ptr<const OriginalFlow> retired = proof;
+    proof.reset();
+    RetainClassCaptureFlow(flow);
+    Check(retired.expired() && flow.statements.empty() &&
+          flow.expressions.data() == map && flow.expressions.back() == ExprId{3} &&
+          flow.value_revision.value == 7 && flow.cfg_revision.value == 9);
+  }
 }
 enum class ObserverFlow { kSameBlock, kSplit, kSelection, kInstallSplit, kInstallDiamond, kReverseInstall, kInitializerSplit, kInitializerDiamond, kInitializerReverse };
 enum class FieldBody { kSameBlock, kSplit, kReverse, kReverseString, kCompoundSplit, kCompoundReverse, kCellSplit, kCellReverse };
@@ -927,6 +957,7 @@ std::string Recover(bool is_static, bool return_prototype = false, int ordinary_
 }
 }
 int main(int argc, char** argv) {
+  ClassCaptureLifetime();
   for (const auto key : {"prototype", "name", "length", "constructor", "safe"})
     Recover(true, false, -1, false, abc::ProfileId::kDynamic1206, false, true, false,
         ObserverFlow::kSameBlock, false, false, FieldBody::kSameBlock, PrototypeRead::kNone, false, key);
