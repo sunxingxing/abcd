@@ -176,6 +176,7 @@ jobs:
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
           cd /d "%GITHUB_WORKSPACE%" || exit /b 1
           set "PATH=%CD%\.ci-tools;%PATH%"
+          python tests/tools/win32_pgo_runtime.py || exit /b 1
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
             -DCMAKE_JOB_POOLS=ltcg=1 -DCMAKE_JOB_POOL_LINK=ltcg ^
             "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" ^
@@ -186,6 +187,7 @@ jobs:
           cmake --build build --target abc_structure --parallel 3 || exit /b 1
           python tests/tools/release_pgo.py train build/abcd.exe build/pgo.json || exit /b 1
           if not exist "build\abcd*.pgc" exit /b 1
+          if exist build\pgort*.dll del build\pgort*.dll
           cmake -S . -B build -DABCD_PGO=USE || exit /b 1
           cmake --build build --target abc_structure record_pipeline_test record_failure_json_test export_directory_test --parallel 3 || exit /b 1
           sccache --show-stats || exit /b 1
