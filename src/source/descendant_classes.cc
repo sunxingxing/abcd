@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include "class_family_inputs.h"
 #include "module_aliases.h"
+#include "tree_constants.h"
 namespace abcd::source {
 std::variant<std::vector<DeferredCellInitialization>, FamilyTreeError>
 CollectRecordEntryDeferredCells(const FileFamily* family, const CreatorClasses& classes) try {
@@ -139,31 +140,28 @@ class Preparation {
              {owner.value}},
             function.Storage()};
   }
-  void Reference(DescendantClasses& result,std::u16string_view name) {
+  void Reference(DescendantClasses& result,std::u16string name) {
     if(result.references.size()==result.references.capacity()){
       const auto n=result.references.size();if(n>SIZE_MAX/2)throw FamilyTreeFailure{owner,FamilyTreeError::kResourceLimit};
       Reserve(result.references,n?2*n:1);
     }
-    result.references.push_back({std::u16string(name),family.Owner(owner)});
+    result.references.push_back({std::move(name),family.Owner(owner)});
   }
   // A class-family free name is reserved in its real creator's subtree. Owner
   // identity is not borrowed from an unrelated class's source namespace.
   void References(DescendantClasses& result,const FileFamily& input,const FunctionContext& root) {
     for(std::size_t m=0;m<input.members.size();++m){
       const auto& member=input.members[m];const auto& function=member.function;
-      const auto& context=m?*member.context:root;
       const auto* phase=function.Phase();
-      auto syntax=Take<ResolvedSyntax>(ResolveFunctionSyntax(file,header,index,context,
-          phase?phase->OriginalBody():function.Body(),function.Graph(),input.Owner({static_cast<std::uint32_t>(m)}),
-          function.Defaults()?function.Defaults()->SignatureConstants():std::span<const SignatureConstant>{},function.Cells(),
-          phase?phase->Phases().CellEnvironments():(function.Normal().values.environments?&*function.Normal().values.environments:nullptr)));
-      const auto& graph=function.Graph();
-      for(std::size_t o=0;o<graph.ops.size();++o){if(graph.ops[o].life!=analysis::ValueLife::kLive ||
-          !std::holds_alternative<analysis::ValueGlobalRead>(graph.ops[o].operation))continue;
-        Require(o<syntax.operations.size() && std::holds_alternative<NameId>(syntax.operations[o]),FamilyCreationCheck::kClassPreparationInput);
-        const auto id=std::get<NameId>(syntax.operations[o]);Require(id.value<syntax.syntax.names.size(),FamilyCreationCheck::kClassPreparationInput);
-        Reference(result,syntax.syntax.names[id.value]);
-      }
+      // The final family builder resolves and verifies full member syntax
+      // once, with the real descriptors, captures and parameter bindings.
+      const auto& context = m ? *member.context : root;
+      Require(context.Target() == function.Method() && context.Identity() == function.Identity(),
+              FamilyCreationCheck::kClassPreparationInput);
+      auto names = ResolveGlobalReadNames(file, header, index, function.Method(), function.Graph());
+      if (const auto* error = std::get_if<TreeConstantError>(&names)) Error(SyntaxResolutionFailure{*error});
+      if (const auto* error = std::get_if<abc::MetadataError>(&names)) Error(SyntaxResolutionFailure{*error});
+      for (auto& name : std::get<std::vector<std::u16string>>(names)) Reference(result, std::move(name));
       const auto* aliases=phase?phase->Phases().Modules():nullptr;
       std::optional<ModuleAliases> normal;
       if(!phase && !function.Normal().values.modules.pairs.empty()){
@@ -310,6 +308,9 @@ class Preparation {
         task_start = prepared.next_owner;
         task.preparation.emplace(std::move(prepared));
       }
+      // Layout validation has consumed the creator-wide projection. Member
+      // evaluation keeps its own checked plan, not this discovery scratch.
+      plan.initialization_projection.reset();
       Take<std::monostate>(CollectCreatorClassDemands(input, plan, owner, demands));
       Take<std::monostate>(VerifyCreatorClassOwners(plan,{static_cast<std::uint32_t>(next)}));
       if(!plan.tasks.empty())next=plan.tasks.back().owners->end;

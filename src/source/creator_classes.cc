@@ -266,6 +266,7 @@ std::variant<std::monostate, CreatorClassFailure> PrepareCreatorClasses(
       q.Require(ValidClassOwnerRange(range,next),Error::kCreation);
       task.owners=range;next=range.end;task.preparation.emplace(std::move(prepared));
     }
+    plan.initialization_projection.reset();
     return std::monostate{};
   });
 }

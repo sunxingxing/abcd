@@ -175,7 +175,6 @@ class FamilyTrees {
       }
     }
     Reserve(syntaxes_, family.members.size()); syntaxes_.resize(family.members.size());
-    Reserve(normal_aliases_, family.members.size()); normal_aliases_.resize(family.members.size());
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
       member_ = FamilyId{static_cast<std::uint32_t>(i)};
       auto& member = family.members[i];
@@ -214,7 +213,6 @@ class FamilyTrees {
       if (attributes && !attributes->module && !attributes->common_js.value_or(false) &&
           GlobalScripts(context.Identity().contract))
         syntax.syntax.script_record = record;
-      auto& normal_aliases = normal_aliases_[i];
       const ModuleAliases* aliases = phase ? phase->Phases().Modules() : nullptr;
       const auto* expression_defaults =
           function.Defaults() ? function.Defaults()->Expressions() : nullptr;
@@ -238,6 +236,10 @@ class FamilyTrees {
         Require(syntax.syntax.names.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
         const auto first_name = static_cast<std::uint32_t>(syntax.syntax.names.size());
         if (!phase) {
+          // Allocate the per-member alias table only on the first normal
+          // module binding. Phased functions own their aliases separately.
+          if (normal_aliases_.empty()) normal_aliases_.resize(family.members.size());
+          auto& normal_aliases = normal_aliases_[i];
           if (expression_defaults) {
             const auto& raw = *function.Defaults()->CellParameterOriginal();
 
@@ -320,7 +322,7 @@ class FamilyTrees {
       syntaxes_[i] = std::move(syntax);
       timing.Finish();
     }
-    ReferenceNames(family, entry.has_value(), class_plans.references);
+    ReferenceNames(family, entry.has_value(), std::move(class_plans.references));
     Reserve(receiver_cells_, family.members.size()); receiver_cells_.resize(family.members.size());
     Reserve(receiver_scopes_, family.members.size()); receiver_scopes_.resize(family.members.size());
     std::vector<CapturedReceiverIdentity> receiver_captures;
@@ -457,8 +459,6 @@ class FamilyTrees {
           file_, header_, *lookup_, external->creator, *root, external->source, external->storage});
     std::optional<FamilyWriteCheck> write_check;
     std::optional<FamilyWriteFailure> write_failure;
-    std::vector<FamilyId> close_order;
-    std::size_t next_close = 0;
     const auto fail_writes = [&](FamilyWriteFailure failure) {
       member_ = failure.member;
       if (recovery_ == RecoveryMode::kCompleteOnly) Fail(failure);
@@ -469,14 +469,6 @@ class FamilyTrees {
     };
     if (retire_inputs) {
       Require(!initializer, FamilyTreeError::kContext);
-      Reserve(close_order, family.members.size());
-      for (std::size_t i = 0; i < family.members.size(); ++i) {
-        close_order.push_back({static_cast<std::uint32_t>(i)});
-      }
-      std::sort(close_order.begin(), close_order.end(), [&](FamilyId a, FamilyId b) {
-        const auto end_a = subtree_end_[a.value], end_b = subtree_end_[b.value];
-        return end_a != end_b ? end_a < end_b : a.value > b.value;
-      });
       try {
         write_check.emplace(index_, family, trees, lookup_,
                             root_writes ? &*root_writes : nullptr);
@@ -499,14 +491,18 @@ class FamilyTrees {
         // Run after the member's construction scope has destroyed all
         // borrowed views. Descendants have now checked every edge and the
         // raw creation barriers can be discharged before releasing inputs.
-        while (next_close < close_order.size() &&
-               subtree_end_[close_order[next_close].value] == i + 1) {
-          member_ = close_order[next_close++];
+        // Only the last descendant and its ancestors can end here.
+        // Parent links were checked when computing subtree_end_.
+        auto cursor = member_;
+        while (subtree_end_[cursor.value] == i + 1) {
+          member_ = cursor;
           auto& closed = family.members[member_.value].function;
           MethodTiming timing(closed.Method(), closed.Elapsed());
           write_check->Close(member_);
           timing.Finish();
           closed.RetirePrivateInput();
+          if (cursor == FileFamily::kRoot) break;
+          cursor = family.members[cursor.value].incoming->parent;
         }
       } catch (const FamilyWriteFailure& failure) { fail_writes(failure); }
     };
@@ -520,6 +516,7 @@ class FamilyTrees {
             file_, header_, index_, *lookup_, family, member_, *class_plans.creators.front(),
             globals, parent, recovery_);
         if (auto* error = std::get_if<FamilyTreeFailure>(&finished)) throw *error;
+        class_plans.creators.front().reset();
       }
       const auto& function = family.members.front().function;
       Require((initializer || !function.Phase()) && !family.members.front().incoming && !entry->incoming &&
@@ -566,8 +563,11 @@ class FamilyTrees {
       // member's original syntax inputs and control/alias plans die here.
       std::optional<ScopedEffectOrder> effect_order;
       if (phase) KeepEffectOrder(graph, effect_order);
-      auto local_aliases = std::move(normal_aliases_[i]);
-      normal_aliases_[i].reset();
+      std::optional<ModuleAliases> local_aliases;
+      if (!normal_aliases_.empty() && normal_aliases_[i]) {
+        local_aliases.emplace(std::move(*normal_aliases_[i]));
+        normal_aliases_[i].reset();
+      }
       auto syntax = std::move(syntaxes_[i]);
       // Pinned DEFINEFUNC copies the current function's home. Only an actual
       // arrow inherits it in source; the family checker proves receiver identity.
@@ -1114,6 +1114,9 @@ class FamilyTrees {
           }
           Require(native_names == native_classes, FamilyTreeError::kContext);
         }
+        // The AST owns the completed class trees. Release occurrence lists
+        // before verifying the creator, retaining only its capture obligation.
+        class_plans.creators[i].reset();
         RetireTreeProof(constructed);
         auto checked = Take<TreeSemantics, TreeSemanticError>(
             phase ? VerifyExceptionTreeSemantics(
@@ -1318,7 +1321,7 @@ class FamilyTrees {
         }
         cells.emplace(std::move(member.incoming->cells));
       }
-      if (!class_plans.creators.empty() && class_plans.creators[i])
+      if (prepares_classes)
         PreserveCaptureScopes(constructed.tree, flow, phase ? ClassCreator{*phase} : ClassCreator{function.Normal()});
       if (phase) constructed.tree.conditional_binding_join = phase->Phases().ConditionalBindingJoin();
       const auto certify_close_frames = [&](ClassCreator creator, const ClassCaptureParent& parent,
@@ -1387,7 +1390,6 @@ class FamilyTrees {
         } catch (const FamilyWriteFailure& failure) { fail_writes(failure); }
       }
       write_check.reset();
-      std::vector<FamilyId>().swap(close_order);
     }
     std::sort(receiver_captures.begin(), receiver_captures.end(), [&](const auto& a, const auto& b) {
       return a.Key() < b.Key();
@@ -1847,7 +1849,7 @@ class FamilyTrees {
         FamilyTreeError::kContext);
     return true;
   }
-  void ReferenceNames(const FileFamily& family, bool entry, std::span<const NameReference> classes) {
+  void ReferenceNames(const FileFamily& family, bool entry, std::vector<NameReference>&& classes) {
     Reserve(subtree_end_, family.members.size()); subtree_end_.resize(family.members.size());
     for (std::size_t i = 0; i < family.members.size(); ++i) { subtree_end_[i] = i + 1; }
     // FileFamily owns preorder occurrences and explicit incoming parent edges.
@@ -1868,10 +1870,11 @@ class FamilyTrees {
           FamilyTreeError::kResourceLimit); count += syntaxes_[i].syntax.modules.size();
     }
     Require(classes.size()<=SIZE_MAX-count,FamilyTreeError::kResourceLimit);
-    Reserve(references_, count+classes.size());
-    for(const auto& reference:classes){
-      references_.push_back(reference);}
-    for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
+    // Prepared classes are consumed exactly once. Move their owned names
+    // into the family index before the first subtree borrows a reservation.
+    references_ = std::move(classes);
+    Reserve(references_, count + references_.size());
+    for (std::size_t i = entry ? 1 : 0; count != 0 && i < family.members.size(); ++i) {
       member_ = FamilyId{static_cast<std::uint32_t>(i)};
       const auto& syntax = syntaxes_[i];
       const auto& graph = family.members[i].function.Graph();

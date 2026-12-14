@@ -45,6 +45,11 @@ using TreeConstantResult = std::variant<TreeConstants, TreeConstantError, abc::M
     std::span<const SignatureConstant> signature = {},
     std::span<const analysis::OpId> named_guards = {},
     const ObjectDescriptorPlan* object_descriptors = nullptr);
+// Pre-construction name reservations only. No expression, signature or
+// class body is authorized by this set of referenced global names.
+using GlobalReadNames = std::variant<std::vector<std::u16string>, TreeConstantError, abc::MetadataError>;
+[[nodiscard]] GlobalReadNames ResolveGlobalReadNames(const corpus::AbcFile&, const abc::Header&,
+    const abc::MetadataIndex&, abc::EntityOffset, const analysis::ValueProgram&);
 struct NamedTdzConstantsResolved {};
 // A late checked capture edge may admit additional named guards after syntax
 // resolution. Append only those sorted distinct guard IDs, preserving all

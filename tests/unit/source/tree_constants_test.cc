@@ -47,13 +47,27 @@ void Run(std::string_view name, bool element) {
     analysis::ValueOp literal{};
     literal.operation = analysis::ValueString{{0}};
     graph.ops.push_back(literal);
+    const auto names = [&](const auto& input) {
+      return ResolveGlobalReadNames(file, header, index, {kMethod}, input);
+    };
+    Check(std::get<std::vector<std::u16string>>(names(graph)).empty());
+    auto reads = graph;
+    for (std::uint32_t i = 0; i < count; ++i)
+      reads.ops[i].operation = analysis::ValueGlobalRead{{}, {i % kAliasSlots}};
+    const auto reserved = names(reads);
+    reads.ops.back().operation = analysis::ValueGlobalRead{{}, {kAliasSlots}};
+    Check(std::holds_alternative<abc::MetadataError>(names(reads)));
+    reads.ops.back().life = analysis::ValueLife::kRemoved;
     const auto resolved = ResolveTreeConstants(file, header, index, {kMethod}, graph);
     if (element) {
+      Check(std::get<TreeConstantError>(reserved) == TreeConstantError::kElementName);
       Check(std::get<TreeConstantError>(resolved) == TreeConstantError::kElementName);
       continue;
     }
     Check(std::holds_alternative<TreeConstants>(resolved));
     const auto& constants = std::get<TreeConstants>(resolved);
+    Check(std::get<std::vector<std::u16string>>(reserved) == constants.names);
+    Check(std::get<std::vector<std::u16string>>(names(reads)) == constants.names);
     Check(constants.names.size() == 1 && constants.texts.size() == 1);
     Check(constants.names[0] == constants.texts[0]);
     Check(constants.names[0] == std::u16string(name.begin(), name.end()));
