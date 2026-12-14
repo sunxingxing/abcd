@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-project(abcd LANGUAGES CXX)
+project(abcd VERSION 1.0.3 LANGUAGES CXX)
 include(CTest)
 option(ABCD_BUILD_TOOLS "Build standalone ABC command-line tools" ON)
 option(ABCD_RESOURCE_DIAGNOSTICS "Enable method time and process memory warnings" ON)
@@ -563,7 +563,9 @@ if(ABCD_BUILD_TOOLS)
   if(NOT ABCD_BUILD_REVISION MATCHES "^[0-9a-f]+$")
     set(ABCD_BUILD_REVISION "source-archive")
   endif()
-  target_compile_definitions(abc_structure PRIVATE ABCD_BUILD_REVISION="${ABCD_BUILD_REVISION}")
+  target_compile_definitions(abc_structure PRIVATE
+    ABCD_VERSION="${PROJECT_VERSION}"
+    ABCD_BUILD_REVISION="${ABCD_BUILD_REVISION}")
   install(TARGETS abc_structure RUNTIME DESTINATION bin)
   install(FILES LICENSE NOTICE DESTINATION .)
   install(FILES docs/licenses/llvm-19.1.7.txt docs/licenses/nlohmann-json-MIT.txt

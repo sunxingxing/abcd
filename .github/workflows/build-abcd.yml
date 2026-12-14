@@ -210,7 +210,8 @@ jobs:
           python -c "from pathlib import Path; p = Path('stage/bin/abcd.exe').read_bytes(); h = int.from_bytes(p[60:64], 'little'); assert p[:2] == b'MZ' and p[h:h+4] == bytes((80, 69, 0, 0)) and int.from_bytes(p[h+4:h+6], 'little') == 0x14c and int.from_bytes(p[h+24:h+26], 'little') == 0x10b"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $revision = git rev-parse --short=12 HEAD
-          if ((& ./stage/bin/abcd.exe --version) -ne "abcd $revision") { throw 'Unexpected build revision' }
+          $version = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
+          if (!$version -or (& ./stage/bin/abcd.exe --version) -ne "abcd $version ($revision)") { throw 'Unexpected build revision' }
           & ./stage/bin/abcd.exe decompile tests/fixtures/isa/completion_ports/ports-O0.abc -o smoke-output -j 8 --debug-artifacts
           if ($LASTEXITCODE -ne 0 -or !(Test-Path smoke-output/manifest.json)) { exit 1 }
           python tests/tools/release_pgo.py verify stage/bin/abcd.exe build/pgo.json

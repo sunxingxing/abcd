@@ -1,5 +1,9 @@
 # 当前状态
 
+## 版本号
+
+[CLI](../../../tools/abc_structure.cc) 的 `--version` 和 `-V` 同时输出 CMake 项目版本和构建提交。无 Git 信息时保留版本并标注 `source-archive`。Linux 和 Windows 打包时核对安装后的版本和提交。macOS Release 四项定向测试通过，另已核对本机构建输出与 CMake 版本和 Git 提交一致。
+
 ## 默认导出并发
 
 [记录管线](../../../tools/record_pipeline.h)和 [CLI](../../../tools/abc_structure.cc)共享硬件线程数检测结果，检测失败回退到 1，显式指定仍兼容八线程命令。实际计算线程数受选中记录数限制。帮助信息显示本机默认值和有效范围。
