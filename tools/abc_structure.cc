@@ -1078,7 +1078,7 @@ void PrintHelp(std::ostream& out) {
          "  help [command]  Show help for abcd or a command\n\n"
          "Options\n"
          "  -h, --help      Show this help\n"
-         "  -V, --version   Show the build revision\n\n"
+         "  -V, --version   Show the version and build revision\n\n"
          "Decompile command\n";
   PrintHelp(out, Command::kDecompile);
   out << "\nInspect command\n";
@@ -1152,7 +1152,7 @@ int Run(std::span<const std::string_view> args) {
     return EXIT_SUCCESS;
   }
   if (args.size() == 1 && (args.front() == "--version" || args.front() == "-V")) {
-    std::cout << "abcd " ABCD_BUILD_REVISION "\n";
+    std::cout << "abcd " ABCD_VERSION " (" ABCD_BUILD_REVISION ")\n";
     return EXIT_SUCCESS;
   }
   const auto cli_error = [&](std::string_view message, bool legacy = false,

@@ -50,7 +50,9 @@ def main():
         assert inspect_help == run("i", "--help").stdout == run("help", "i").stdout
         assert inspect_help == run("help", "inspect").stdout
         assert decompile_help in top_help and inspect_help in top_help
-        assert re.fullmatch(r"abcd (?:[0-9a-f]{12,40}|source-archive)\n", run("--version").stdout)
+        version = run("--version").stdout
+        assert re.fullmatch(r"abcd \d+\.\d+\.\d+ \((?:[0-9a-f]{12,40}|source-archive)\)\n", version)
+        assert run("-V").stdout == version
         before_inspect = set(root.iterdir())
         inspection = run("inspect", sample.name).stdout
         assert "Kind: dynamic" in inspection and inspection == run("i", sample.name).stdout

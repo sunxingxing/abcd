@@ -109,7 +109,9 @@ sccache --stop-server
 ctest --test-dir build --no-tests=error -R '^(abc_file|record_pipeline|record_failure_json|export_directory|abcd_cli)_test$' --output-on-failure
 cmake --install build --prefix stage --strip
 python3.11 tests/tools/release_pgo.py verify stage/bin/abcd build/pgo.json
-test "$(stage/bin/abcd --version)" = "abcd $(git rev-parse --short=12 HEAD)"
+version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build/CMakeCache.txt)
+test -n "$version"
+test "$(stage/bin/abcd --version)" = "abcd $version ($(git rev-parse --short=12 HEAD))"
 readelf -h stage/bin/abcd | tee build/elf-header.txt
 grep -Eq "Class:[[:space:]]+$ELF_CLASS$" build/elf-header.txt
 grep -Eq "Machine:[[:space:]]+$ELF_MACHINE$" build/elf-header.txt
