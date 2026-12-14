@@ -19,6 +19,22 @@ const importFile = path => import(pathToFileURL(path).href);
 
 const cases = [
   {
+    name: 'sibling-name-reservations',
+    source: `export function factory(seed) {
+      return class Ledger {
+        local(n) { return seed + n; }
+        external(n) { return $arg0(n) + $arg0(seed); }
+        nested() { return class Row { read() { return $arg0(seed); } }; }
+      };
+    }`,
+    exercise(factory) {
+      const Ledger = factory(5);
+      const ledger = new Ledger();
+      const Row = ledger.nested();
+      return [ledger.local(4), ledger.external(3), new Row().read()];
+    },
+  },
+  {
     name: 'ordinary-creator',
     source: `export function factory(seed) {
       let total = seed;

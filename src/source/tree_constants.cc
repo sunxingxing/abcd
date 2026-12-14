@@ -38,19 +38,10 @@ class ConstantResolver {
     const auto maximum = std::numeric_limits<std::size_t>::max() - graph_.ops.size();
     if (signature_.size() > maximum || named_guards_.size() > maximum - signature_.size())
       throw Error::kResourceLimit;
-    uses_.reserve(graph_.ops.size() + signature_.size() + named_guards_.size());
+    // Grow with actual text references, not all operations in the graph.
     result_.operations.reserve(graph_.ops.size());
     result_.operations.resize(graph_.ops.size());
-    std::size_t indexed_names = 0;
     bool needs_iter_result = false;
-    for (const auto& op : graph_.ops) {
-      indexed_names += op.life == analysis::ValueLife::kLive &&
-          analysis::IsValueOperation<analysis::ValueIndexedWrite>(op.operation);
-      needs_iter_result |= op.life == analysis::ValueLife::kLive &&
-          analysis::IsValueOperation<analysis::ValueIterResult>(op.operation);
-    }
-    if (needs_iter_result) indexed_names += IterResultConstant::kProperties;
-    result_.names.reserve(indexed_names);
     bool needs_number_type = false;
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       const auto& op = graph_.ops[i];
@@ -61,6 +52,7 @@ class ConstantResolver {
         result_.operations[i] = NameId{static_cast<std::uint32_t>(result_.names.size())};
         result_.names.emplace_back(text.begin(), text.end());
       }
+      else if (analysis::IsValueOperation<analysis::ValueIterResult>(op.operation)) needs_iter_result = true;
       else if (const auto* access = std::get_if<analysis::ValueThisProperty>(&op.operation);access && access->name)
         uses_.push_back({*access->name,id,TextUse::kMember});
       else if (const auto* read = std::get_if<analysis::ValueNamedRead>(&op.operation))
@@ -112,6 +104,7 @@ class ConstantResolver {
       }
     }
     AppendNamedGuards();
+    const auto indexed_names = result_.names.size() + (needs_iter_result ? IterResultConstant::kProperties : 0);
     ResolveUses(indexed_names, needs_number_type, result_.operations, result_.texts);
     if (needs_number_type) {
       result_.number_type_text = TextId{static_cast<std::uint32_t>(result_.texts.size())};
@@ -136,6 +129,20 @@ class ConstantResolver {
     result_.value_revision = graph_.revision;
     result_.cfg_revision = graph_.cfg_revision;
     return std::move(result_);
+  }
+  std::vector<std::u16string> GlobalReads() {
+    // This pass reserves only free names. Do not allocate a graph-sized
+    // expression table or decode unrelated properties and signature literals.
+    for (const auto& op : graph_.ops) {
+      if (op.life != analysis::ValueLife::kLive) continue;
+      if (const auto* global = std::get_if<analysis::ValueGlobalRead>(&op.operation))
+        uses_.push_back({global->name, {}, TextUse::kMember});
+    }
+    if (uses_.empty()) return {};
+    CheckInput();
+    ResolveUses(0, false, {}, result_.texts);
+    if (file_.CheckReadConsistency()) throw abc::MetadataError::kFileChanged;
+    return std::move(result_.names);
   }
   NamedTdzConstantsResolved ResolveNamed(std::span<ExpressionConstant> operations,
                                   std::vector<std::u16string>& texts) {
@@ -234,7 +241,7 @@ class ConstantResolver {
             name = NameId{static_cast<std::uint32_t>(result_.names.size())};
             result_.names.emplace_back(*text);
           }
-          operations[use.operation.value] = *name;
+          if (!operations.empty()) operations[use.operation.value] = *name;
         } else {
           if (!literal) {
             literal = TextId{static_cast<std::uint32_t>(output_texts.size())};
@@ -268,6 +275,14 @@ class ConstantResolver {
   std::span<const analysis::OpId> named_guards_;
 };
 }  // namespace
+GlobalReadNames ResolveGlobalReadNames(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, abc::EntityOffset method, const analysis::ValueProgram& graph) {
+  try { return ConstantResolver(file, header, index, method, graph, {}, {}).GlobalReads();
+  } catch (Error error) { return error;
+  } catch (abc::MetadataError error) { return error;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+  } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
 TreeConstantResult ResolveTreeConstants(const corpus::AbcFile& file,
     const abc::Header& header, const abc::MetadataIndex& index,
     abc::EntityOffset method, const analysis::ValueProgram& graph, std::span<const SignatureConstant> signature,
