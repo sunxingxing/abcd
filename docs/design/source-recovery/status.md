@@ -4,7 +4,7 @@
 
 - 首次 Win32 PGO 训练在生成静态库时报告 LNK1248，归档大小 0x1010702C1。仅在 [MSVC PGO 配置](../../../cmake/ReleasePgo.cmake)中把源码划为两个静态库，同一次 LTCG 链接消费两者。保留 /GL 和 /Z7，Ninja 依次执行链接。
 - 在本地模拟 MSVC 分支生成 Ninja 依赖图，训练和使用阶段均包含两个归档，关闭 PGO 时仍为单库。工作流 YAML 解析通过。Win32 实际构建已通过两个归档和训练程序链接。训练启动返回 0xC000007B。
-- [运行库预检](../../../tests/tools/win32_pgo_runtime.py)在编译工程前运行小型 PGO 程序，按导入表选择同工具链的 x86 运行库，训练后移除。合成 PE 头检查接受 x86，拒绝 x64 和 ARM64。真实训练及最终验证待流水线确认。
+- [运行库预检](../../../tests/tools/win32_pgo_runtime.py)在编译工程前运行小型 PGO 程序，按导入表选择同工具链的 x86 运行库，训练后移除。合成 PE 头检查接受 x86，拒绝 x64 和 ARM64。[Win32 流水线](https://github.com/sunxingxing/abcd/actions/runs/49249651948)在 f3b3e9d58 使用 Hostx86/x86/pgort140.dll，10 项训练和输出比对、4 项发布测试及打包通过。
 
 ## 类成员分析和临时对象生命周期
 
@@ -16,7 +16,7 @@
 ## Linux 发布链接
 
 - [构建脚本](../../../tools/build_linux_release.sh)对训练版和发布版启用 ThinLTO，使用 LLVM 归档工具和 LLD。链接缓存限当前构建目录，单次链接最多三个后端作业，多个目标依次链接。
-- Bash 语法检查通过。Clang 和 LLD 的独立双文件交叉链接检查在 i686 和 AArch64 上均消除了跨归档函数调用。尚未在 Linux 运行完整发布构建、验证 ABI 或测量构建耗时。
+- Bash 语法检查通过。Clang 和 LLD 的独立双文件交叉链接检查在 i686 和 AArch64 上均消除了跨归档函数调用。[Linux 两个任务](https://github.com/sunxingxing/abcd/actions/runs/49239317613)在 828942236 均已通过完整发布构建、ABI 检查、各 5 项发布测试和各 10 项 PGO 训练及输出比对。该运行的 Windows 失败已在后续独立构建中修复。
 
 ## 复用枚举身份和参数原图
 
