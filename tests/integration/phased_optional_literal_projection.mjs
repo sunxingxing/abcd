@@ -566,7 +566,76 @@ function recoverText(name, original, level, compilerOptions = []) {
 }
 const recover = (...args) => load(recoverText(...args));
 
+async function checkNestedOptionalCallArguments() {
+  const observe = async (run, mode, fault) => {
+    const events = [], failure = {};
+    const note = (name, result) => {
+      events.push(name);
+      if (name === fault) throw failure;
+      return result;
+    };
+    const render = function (items, code) {
+      events.push(['inner receiver', this === primary || this === secondary, Array.isArray(items), code]);
+      return note('inner call', code);
+    };
+    const lookup = () => note('inner lookup', mode === 'noncallable' ? 3 : render);
+    const secondary = {get render() { return lookup(); }};
+    const primary = {
+      get render() { return lookup(); },
+      get secondary() { return note('secondary', mode === 'no secondary' ? undefined : secondary); },
+    };
+    const root = {get primary() { return note('primary', mode === 'no primary' ? null : primary); }};
+    const state = {
+      get report() {
+        return note('outer lookup', function (value) {
+          events.push(['outer receiver', this === state, value]);
+          return note('outer call', value);
+        });
+      },
+      get configuration() {
+        for (const object of [primary, secondary]) {
+          Object.defineProperty(object, 'render', {value: () => note('replacement inner')});
+        }
+        return note('configuration', mode === 'missing code' ? null : {get code() { return note('code', 11); }});
+      },
+      fail(error) { return note('handled', error === failure ? 'marker' : error.name); },
+    };
+    const getRoot = () => {
+      Object.defineProperty(state, 'report', {value: () => note('replacement outer')});
+      return note('load', mode === 'no root' ? null : root);
+    };
+    try { return {events, value: await run(state, getRoot)}; }
+    catch (error) {
+      if (error !== failure && !(error instanceof TypeError)) throw error;
+      return {events, thrown: error === failure ? 'marker' : error.name};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, callable, target, protection] of [
+    ['shallow', 'function', 'load()?.primary', true],
+    ['two-guards', 'function', 'load()?.primary?.secondary', true],
+    ['await', 'async function', 'load()?.primary?.secondary', false],
+    ['grouped', 'function', '(load()?.primary?.secondary)', false],
+  ]) {
+    const result = `${callable.startsWith('async') ? 'await ' : ''}state.report(
+      ${target}.render({id: 7, items: []}.items, state.configuration?.code))`;
+    const body = protection ? `try { return ${result}; } catch (error) { return state.fail(error); }` : `return ${result};`;
+    const source = `export ${callable} run(state, load) { ${body} }`;
+    const {run: baseline} = await load(source);
+    const {run: recovered} = await recover(`call-argument-arm-${name}`, source, 2, ['--target-api-version=24']);
+    for (const mode of ['present', 'no root', 'no primary', 'no secondary', 'missing code', 'noncallable']) {
+      for (const fault of [undefined, 'outer lookup', 'load', 'primary', 'secondary', 'inner lookup',
+        'configuration', 'code', 'inner call', 'outer call', 'handled']) {
+        assert.deepEqual(await observe(recovered, mode, fault), await observe(baseline, mode, fault), `${name}/${mode}/${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`${await checkNestedOptionalCallArguments()} nested optional call argument behavior comparisons`);
   await checkGuardedContinuations();
   let cases = 0;
   for (const [member, level] of [[false, 0], [false, 2], [true, 2]]) {

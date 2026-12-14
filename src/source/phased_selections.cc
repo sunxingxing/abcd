@@ -956,14 +956,16 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         const auto* continuation = consumer && !pending.empty()
             ? FindPhaseSelectionOperand(graph, evaluation, *consumer) : nullptr;
         const PhaseSelectionOperand* argument = nullptr;
-        if (predicate && predicate->consumer && !pending.empty() && !evaluation.phase_selections.empty()) {
+        if ((eager || (predicate && predicate->consumer)) && !pending.empty() && !evaluation.phase_selections.empty()) {
           const auto* selected = FindPhaseSelectionOperand(graph, evaluation, inner.branch);
           const auto* reference = selected ? std::get_if<PhaseCallReference>(&selected->owner) : nullptr;
-          // The selected invocation may itself supply the next test. Earlier
-          // reads inside that invocation belong to its argument's sealed
-          // interval, even if the next test has no published selection yet.
+          // The selected call can supply the next test or the eager Phi
+          // input. Its sealed arguments own their earlier effects in either
+          // case, including literal operands whose local roots stop short of
+          // the call. The enclosing arm still proves its original edge.
           if (reference && selected->value == inner.merged &&
-              (reference->call == predicate->consumer || selected->transport == predicate->consumer))
+              (reference->call == eager || (predicate && predicate->consumer &&
+                  (reference->call == predicate->consumer || selected->transport == predicate->consumer))))
             argument = selected;
         }
         // Before the inner argument has a sealed Reference, its single
