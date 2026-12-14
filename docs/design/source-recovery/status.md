@@ -1,5 +1,10 @@
 # 当前状态
 
+## 1.0.3 发布与后续缓存配置
+
+- [手动流水线](https://github.com/sunxingxing/abcd/actions/runs/49266474804)在同一提交 118cea801401 构建 Windows x86、Linux x86 和 Linux ARM64。发布测试分别通过 4、5、5 项，安装后的版本信息一致。[v1.0.3](https://github.com/sunxingxing/abcd/releases/tag/v1.0.3) 指向该提交，三份压缩包和 SHA256SUMS 的远端摘要与本地一致。
+- Windows 恢复了上一版的编译缓存，但 501 次请求均未命中，缓存达到 1 GiB。vcpkg 缓存键包含整个工作流摘要，未恢复任何依赖包。后续手动构建改用目标依赖和镜像版本作为依赖缓存键，保留旧缓存回退及 vcpkg 自身的 ABI 检查，Windows 对象缓存调整为 2 GiB。工作流通过 actionlint 静态检查，尚未测量新配置的命中率和耗时。常规构建不创建发布标签。
+
 ## 版本号
 
 [CLI](../../../tools/abc_structure.cc) 的 `--version` 和 `-V` 同时输出 CMake 项目版本和构建提交。无 Git 信息时保留版本并标注 `source-archive`。Linux 和 Windows 打包时核对安装后的版本和提交。macOS Release 四项定向测试通过，另已核对本机构建输出与 CMake 版本和 Git 提交一致。

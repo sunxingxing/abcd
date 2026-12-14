@@ -301,6 +301,14 @@ authorized. Linked specialist contracts remain binding.
 - Keep GitHub Actions builds manual-only (`workflow_dispatch`) to conserve
   the account's build quota. Dispatch a workflow only on explicit user request.
   Verify normal pushes locally.
+- For a requested new release without an explicit version, increment the
+  patch number of the latest published stable version by one (X.Y.Z to
+  X.Y.(Z+1)). Honor an explicitly requested version. Set the CMake project
+  version before building. Reuse that version on retries of the same release.
+  After verifying the packages and their version output, create the matching
+  vX.Y.Z tag on the verified build commit and publish the versioned packages
+  and SHA256SUMS. Never move an existing release tag. Ordinary builds do not
+  bump the version or create a tag.
 - Continue development in the primary checkout on `feat/abc-foundation`.
   After verifying each integration, push this branch to
   `origin/feat/abc-foundation`. Preserve unrelated local edits and keep them

@@ -153,9 +153,12 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-cache/vcpkg
-          key: vcpkg-x86-static-v1-${{ hashFiles('.github/workflows/build-abcd.yml') }}-${{ steps.win.outputs.image }}
+          # Restore package archives across workflow edits. vcpkg checks
+          # the package ABI before reusing any restored binary.
+          key: vcpkg-x86-static-v2-openssl-zlib-${{ steps.win.outputs.image }}
           restore-keys: |
-            vcpkg-x86-static-v1-${{ hashFiles('.github/workflows/build-abcd.yml') }}-
+            vcpkg-x86-static-v2-openssl-zlib-
+            vcpkg-x86-static-v1-
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973
         with:
           ruby-version: '3.2.3'
@@ -171,7 +174,7 @@ jobs:
           # each cacheable object instead of a shared compiler PDB.
           CXXFLAGS: /Z7
           SCCACHE_DIR: ${{ github.workspace }}\.ci-cache\objects
-          SCCACHE_CACHE_SIZE: 1G
+          SCCACHE_CACHE_SIZE: 2G
         run: |
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
           cd /d "%GITHUB_WORKSPACE%" || exit /b 1
