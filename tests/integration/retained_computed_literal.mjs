@@ -453,7 +453,75 @@ async function checkSelectedFieldCalls() {
 }
 
 let comparisons = 0;
+async function checkCrossBlockFieldValues() {
+  const cases = [
+    ['computed', '"original"', '{[hooks.first]: saved, [hooks.second]: other}'],
+    ['mixed', '"original"', '{first: saved, [hooks.second]: other}'],
+    ['named', '"original"', '{first: saved, second: other}'],
+    ['observed', 'hooks.read()', '{[hooks.first]: saved, [hooks.second]: other}'],
+  ];
+  const observe = (run, branch, mode, fault) => {
+    const trace = [];
+    let current = 'before branch';
+    const event = (name, value) => {
+      trace.push(name);
+      if (name === fault) throw failure;
+      return value;
+    };
+    const hooks = {
+      read() { return event('read', current); },
+      get before() { return event('condition', branch); },
+      note() { current = 'after branch'; event('branch'); },
+      get first() {
+        event('first key');
+        return mode === 'symbol' ? symbol : {[Symbol.toPrimitive]() { return event('coerce', '__proto__'); }};
+      },
+      get second() { return event('second key', mode === 'collision' ? '__proto__' : 'second'); },
+    };
+    try {
+      const value = run(hooks);
+      return {trace, ordinary: Object.getPrototypeOf(value) === Object.prototype,
+        rows: Reflect.ownKeys(value).map(key => [key, Object.getOwnPropertyDescriptor(value, key)])};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {trace, threw: true};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, value, fields] of cases) {
+    const source = `export function run(hooks) {
+      const saved = ${value}, other = "ending";
+      if (hooks.before) hooks.note();
+      return ${fields};
+    }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(root, `cross-block-field-${name}.js`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const stem = `cross-block-field-${name}-O${opt}`;
+      const output = join(root, stem), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${stem} ${JSON.stringify(record?.source_failure)}`);
+      const text = readFileSync(join(output, record.source), 'utf8');
+      const {run: recovered} = await import('data:text/javascript,' + encodeURIComponent(text) + '#' + stem);
+      for (const branch of [false, true]) for (const mode of ['symbol', 'computed', 'collision']) {
+        for (const fault of [null, 'read', 'condition', 'branch', 'first key', 'coerce', 'second key']) {
+          assert.deepEqual(observe(recovered, branch, mode, fault), observe(original, branch, mode, fault),
+            `${stem}/${branch}/${mode}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`${await checkCrossBlockFieldValues()} cross-block field behavior comparisons`);
   for (const [name, body, kind] of cases) {
     for (const opt of [0, 2]) {
       const stem = `${name}-O${opt}`;
