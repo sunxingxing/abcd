@@ -459,8 +459,14 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
               else { matched = false; break; }
             }
             // An unprepared base must be stable across the prepared key.
-            if (!matched || (key && !base && base_binding &&
-                !At(bindings.scope_uses, base_binding->value).private_temporary)) break;
+            if (!matched) break;
+            if (key && !base && base_binding) {
+              const auto& use = At(bindings.scope_uses, base_binding->value);
+              // Entry identity rules out mapped arguments and external writes.
+              // Explicit writes, including those inside the key, still matter.
+              if (!use.private_temporary &&
+                  !(use.stable_entry && use.writes == BindingScopeUse::Writes::kNone)) break;
+            }
           }
           if (current->target) {
             if (!local_declaration(*current->target, member)) break;
