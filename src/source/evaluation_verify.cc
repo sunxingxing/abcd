@@ -465,13 +465,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (flow == EvaluationFlow::kNormal) literal_allocations[object.allocation.value] = 1;
         else pinned[object.allocation.value] = 1;
       }
-      for (const auto id : plan.literals->definitions) {
-        if (IsStagedLiteral(&*plan.literals, id)) continue;
-        const auto rhs = ResolveEvaluationOperand(plan, graph.uses[graph.ops[id.value].first_use.value + 1].operand);
-        if (const auto* value = std::get_if<analysis::ValueId>(&rhs))
-          if (const auto* result = std::get_if<analysis::OpResult>(&graph.values[value->value].origin))
-            pinned[result->op.value] = 1;
-      }
+      PinLiteralFieldOperands(graph, plan, pinned);
     }
     {
       const auto expected = IndexLiteralArmInputs(graph, plan);

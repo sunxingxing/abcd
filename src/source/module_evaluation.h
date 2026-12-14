@@ -55,6 +55,9 @@ struct ClosedPureOperands {
     const auto* owner = std::get_if<analysis::OpId>(&occurrence.owner);
     if (!owner || graph.ops[owner->value].block == graph.ops[id.value].block ||
         NestedLiteralUse(plan, *owner)) return {};
+    // Native field operands are visited by the literal's own schedule.
+    // Keep an earlier value in its binding unless that schedule owns it.
+    if (plan.operations[owner->value].kind == EvaluationKind::kInitializer) return {};
     const auto& consumer = graph.ops[owner->value];
     const auto shape = DescribeEvaluation(consumer.operation);
     if (!shape || shape->NeedsSnapshot(plan, *owner, occurrence.role) ||

@@ -1509,6 +1509,22 @@ std::optional<analysis::ValueOperand> RepeatedLiteralOperand(
   return ImmediateCopyOperand(graph, result->op);
 }
 
+void PinLiteralFieldOperands(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    std::span<std::uint8_t> pinned) {
+  if (!evaluation.literals) return;
+  for (const auto id : evaluation.literals->definitions) {
+    if (IsStagedLiteral(&*evaluation.literals, id)) continue;
+    const auto& field = graph.ops[id.value];
+    for (const auto& use : std::span(graph.uses).subspan(field.first_use.value, field.use_count)) {
+      if (use.role != analysis::OperandRole::kKey && use.role != analysis::OperandRole::kStoredValue) continue;
+      const auto operand = ResolveEvaluationOperand(evaluation, use.operand);
+      if (const auto* value = std::get_if<analysis::ValueId>(&operand))
+        if (const auto* producer = std::get_if<analysis::OpResult>(&graph.values[value->value].origin))
+          pinned[producer->op.value] = 1;
+    }
+  }
+}
+
 std::variant<LiteralPlan, LiteralError> BuildLiteralPlan(
     const analysis::ValueProgram& graph, Guards guards, Guards projected,
     std::span<const analysis::OpId> receiver_guards, const CellEvaluation* cells, EvaluationInputSite* failure, SourceContract contract,
