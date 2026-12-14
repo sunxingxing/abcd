@@ -313,6 +313,89 @@ async function checkDiscardedFieldEffects() {
   return count;
 }
 
+async function checkIndexedArgumentSelections() {
+  const inheritedIndex = 5001;
+  const variants = [
+    {name: 'indexed', fields: [`${inheritedIndex}: flags[0] ? yes : no`, '42: flags[1] ? no : yes']},
+    {name: 'mixed', fields: [`${inheritedIndex}: flags[0] && yes`, 'middle: flags[1] ?? no', '42: flags[2] ? yes : no']},
+    {name: 'separately-stored', fields: [`${inheritedIndex}: flags[0] ? yes : no`, '42: flags[1] ? no : yes'], stored: true},
+    ...[1, 200, 201, 400].map(count => ({
+      name: `width-${count}`,
+      fields: Array.from({length: count}, (_, index) => `${inheritedIndex + 3 * index}: flags[${index}] ? yes : no`),
+    })),
+  ];
+
+  function observe(run, flags, fault) {
+    const events = [];
+    const hit = (event, value) => {
+      events.push(event);
+      if (fault === event) throw marker;
+      return value;
+    };
+    const call = label => function (value) {
+      assert.equal(this, sink);
+      assert.equal(Object.getPrototypeOf(value), Object.prototype);
+      return hit(label, Object.getOwnPropertyDescriptors(value));
+    };
+    const sink = {get send() { return hit('lookup', call('send')); }};
+    const state = {
+      get yes() { return hit('yes', 8); },
+      get no() { return hit('no', 9); },
+      flags: new Proxy({}, {get(target, key) {
+        Object.defineProperty(sink, 'send', {value: call('replacement'), configurable: true});
+        return hit(`flag ${key}`, flags[Number(key) % flags.length]);
+      }}),
+    };
+    const saved = Object.getOwnPropertyDescriptor(Object.prototype, inheritedIndex);
+    let inheritedWrites = 0;
+    Object.defineProperty(Object.prototype, inheritedIndex, {set() { ++inheritedWrites; }, configurable: true});
+    try {
+      const value = run(sink, state);
+      return {events, value, inheritedWrites};
+    } catch (error) {
+      assert.equal(error, marker);
+      return {events, error: fault, inheritedWrites};
+    } finally {
+      if (saved) Object.defineProperty(Object.prototype, inheritedIndex, saved);
+      else delete Object.prototype[inheritedIndex];
+    }
+  }
+
+  let comparisons = 0;
+  for (const {name, fields, stored} of variants) {
+    const object = `{${fields.join(', ')}}`;
+    const body = stored ? `const value = ${object}; return sink.send(value);` : `return sink.send(${object});`;
+    const text = `export function run(sink, state) {
+      const yes = state.yes, no = state.no, flags = state.flags;
+      ${body}
+    }`;
+    const {run: original} = await moduleOf(text);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const stem = `indexed-argument-${name}-${api}-O${opt}`;
+      const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
+      writeFileSync(input, text);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${stem} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await moduleOf(readFileSync(join(output, record.source), 'utf8'));
+      const keyFaults = new Set([0, Math.floor(fields.length / 2), fields.length - 1]);
+      for (const flags of [[false, true, undefined], [true, false, null], [0, 'yes', 1]]) {
+        for (const fault of [undefined, 'yes', 'no', 'lookup', 'send', 'replacement',
+          ...[...keyFaults].map(index => `flag ${index}`)]) {
+          const actual = observe(run, flags, fault);
+          assert.deepEqual(actual, observe(original, flags, fault), `${stem} flags=${flags} fault=${fault}`);
+          assert.equal(actual.inheritedWrites, 0);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 let comparisons = 0;
 try {
   for (const [name, body, conditional] of cases) {
@@ -348,7 +431,8 @@ try {
   }
   const savedArgumentComparisons = await checkSavedArgumentOperands();
   const discardedFieldComparisons = await checkDiscardedFieldEffects();
-  console.log(JSON.stringify({comparisons, savedArgumentComparisons, discardedFieldComparisons}));
+  const indexedArgumentComparisons = await checkIndexedArgumentSelections();
+  console.log(JSON.stringify({comparisons, savedArgumentComparisons, discardedFieldComparisons, indexedArgumentComparisons}));
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

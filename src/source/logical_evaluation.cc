@@ -1507,18 +1507,11 @@ std::optional<SelectedObject> ReferenceObject(const ValueProgram& graph, const E
     }
     for (const auto field : definitions) {
       const auto& op = graph.ops[field.value];
-      // A staged indexed array stores its elements by index (ObjectRoute's
-      // storage); a nested aggregate's field belongs to its own allocation.
-      const auto base = index.fields[field.value].value_or(owner);
-      const bool indexed = index.objects[base.value] && plan.literals->objects[*index.objects[base.value]].indexed_first &&
-          std::holds_alternative<ValueIndexedWrite>(op.operation);
-      const bool computed = IsComputedDataDefinition(op.operation);
-      // The literal plan already proved the private receiver. Keep the spread
-      // as a distinct field event when replaying the full reference interval.
+      // The literal plan proves field ownership for both object indices and
+      // array elements. An array cursor is only needed for the latter.
+      // A prototype mutation still needs the construction-root route.
       const auto* mutation = std::get_if<ValueCopyProperties>(&op.operation);
-      const bool spread = mutation && mutation->kind == ObjectMutationKind::kCopyProperties;
-      if (op.use_count != (computed ? 3U : 2U) ||
-          (!std::holds_alternative<ValueOwnWrite>(op.operation) && !indexed && !computed && !spread) ||
+      if (!index.fields[field.value] || (mutation && mutation->kind != ObjectMutationKind::kCopyProperties) ||
           !std::binary_search(owners.begin(), owners.end(), field, [&](OpId left, OpId right) {
             return left < right;
           })) return {};
