@@ -66,7 +66,7 @@ PhiCopies Plan(const ValueProgram& graph) {
   auto built = BuildPhiCopies(graph);
   Check(std::holds_alternative<PhiCopies>(built));
   auto plan = std::get<PhiCopies>(std::move(built));
-  Check(std::holds_alternative<std::uint64_t>(VerifyPhiCopies(graph, plan)));
+  Check(std::holds_alternative<std::monostate>(VerifyPhiCopies(graph, plan)));
   return plan;
 }
 FunctionSyntax Syntax() {

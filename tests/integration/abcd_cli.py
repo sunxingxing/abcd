@@ -179,6 +179,13 @@ def main():
         env["ABCD_CACHE_DIR"] = str(cache)
         cold = json.loads(run("d", unicode_input, "-o", "cold", "-j8", "--performance-summary").stdout)
         assert cold["performance"]["source_index_builds"] == 1
+        assert cold["performance"]["io_workers"] == 2
+        assert "duplicate shard" in run("d", unicode_input, "--shard=1,1/2", status=2).stderr
+        combined = json.loads(run("d", unicode_input, "-o", "combined", "--shard=1,0/2",
+                                  "--performance-summary").stdout)
+        assert combined["recovery"] == cold["recovery"]
+        assert combined["performance"]["source_index_builds"] == 0
+        assert artifacts(root / "combined") == artifacts(root / "cold")
         if diagnostics:
             assert cold["memory_baseline_bytes"] == 1_500_000_000
             assert not cold["allocation_failure_observed"]
@@ -233,6 +240,14 @@ def main():
         repaired = json.loads(run("d", unicode_input, "-o", "repaired", "-j8", "--performance-summary").stdout)
         assert repaired["performance"]["source_index_builds"] == 1
         assert repaired["record_cache_hits"] == 0
+        assert repaired["performance"]["census_cache_hit"]
+        site_file, = cache.rglob("sites-*.bin")
+        site_file.write_bytes(site_file.read_bytes()[:-1])
+        cached_record.write_bytes(b"broken")
+        rebuilt = json.loads(run("d", unicode_input, "-o", "rebuilt", "-j8",
+                                 "--performance-summary").stdout)
+        assert not rebuilt["performance"]["census_cache_hit"]
+        assert artifacts(root / "rebuilt") == artifacts(root / "cold")
         assert artifacts(root / "repaired") == artifacts(root / "warm")
 
         env["ABCD_CACHE_DIR"] = str(root / "共享缓存")

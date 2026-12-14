@@ -43,6 +43,7 @@
 #include "process_limit.h"
 #include "record_manifest.h"
 #include "record_pipeline.h"
+#include "source_writer.h"
 #include "record_source_cache.h"
 #include "source_cli_options.h"
 #include "export_directory.h"
@@ -303,7 +304,11 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
 // processes can share one corpus file. Every record is still indexed.
 // `--entities FILE`: export only the listed record entities (decimal, one
 // per line), for quick re-checks of a known subset.
-struct Shard { std::size_t index = 0, count = 1; std::vector<std::uint32_t> entities; };
+struct Shard {
+  std::vector<std::size_t> indices{0};
+  std::size_t count = 1;
+  std::vector<std::uint32_t> entities;
+};
 struct RecordTiming {
   abc::EntityOffset entity;
   std::string_view source_stem;
@@ -335,9 +340,7 @@ int Export(const std::filesystem::path& input,
   }
   const auto& file = **owned;
   // Shared input measurement is described in docs/design/export-timing.md.
-  // This bounds an optional cache once per file. Larger inputs still stream.
-  constexpr std::size_t kSharedInputBytes = 128 * 1024 * 1024;
-  if (const auto error = (*owned)->PrepareSnapshot(kSharedInputBytes))
+  if (const auto error = (*owned)->PrepareSnapshot())
     return Fail(*error == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
   const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
@@ -362,12 +365,13 @@ int Export(const std::filesystem::path& input,
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return Fail(ExportError::kIndex);
   std::vector<std::size_t> selected;
-  for (std::size_t i = shard.index; i < index->records.size();) {
+  // The union of shards shares one fingerprint, metadata table, method
+  // lookup and creation-site census. Preserve original record order.
+  for (std::size_t i = 0; i < index->records.size(); ++i) {
+    if (shard.count != 1 && !std::ranges::binary_search(shard.indices, i % shard.count)) continue;
     if (shard.entities.empty() || std::binary_search(shard.entities.begin(), shard.entities.end(),
                                                      index->records[i].offset.value))
       selected.push_back(i);
-    if (index->records.size() - i <= shard.count) break;
-    i += shard.count;
   }
   const bool default_descriptor = std::holds_alternative<std::monostate>(bundle_descriptor);
   const auto looked_up = abc::MethodLookup::Build(index->methods);
@@ -432,6 +436,13 @@ int Export(const std::filesystem::path& input,
   const auto source_cache = emit_source && !file_failure && !selected.empty() && !conditional_module &&
       format != ResultFormat::kLegacyJson && !debug_artifacts && !performance_method && !host && default_descriptor
       ? tools::RecordSourceCache::Open(hash->sha256) : std::nullopt;
+  tools::RecordCacheSlots slots;
+  if (source_cache && index->records.size() > tools::RecordCacheSlots::kCount) {
+    for (const auto selection : selected) {
+      if (!bundle_context || bundle_owner == index->records[selection].offset)
+        slots.Consider(selection, index->records);
+    }
+  }
   const auto cache_open_ns = source_cache && performance_summary ? ElapsedNs(cache_start) : 0;
   const auto read_context = [&](const abc::RecordInfo& record) {
     return source::ReadRecordModuleContext(file, *header, *index, record, *packaging,
@@ -440,13 +451,15 @@ int Export(const std::filesystem::path& input,
   const auto probe_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   std::vector<std::optional<tools::CachedRecordSource>> prefetched;
   std::optional<std::size_t> cache_miss;
-  constexpr auto kProbeLimit = tools::kQueuedSourceBytes / tools::RecordSourceCache::kMaxSourceBytes;
-  const bool probe_cache = source_cache && selected.size() <= kProbeLimit;
+  // Stop based on retained source capacity, not worst-case file sizes.
+  const bool probe_cache = source_cache.has_value();
+  std::size_t retained_cache_bytes = 0;
   std::size_t prefetched_bytes = 0;
   bool verified_hit = false;
   if (probe_cache) {
-    prefetched.reserve(selected.size());
+    prefetched.reserve(std::min<std::size_t>(selected.size(), 64));
     for (const auto selection : selected) {
+      if (retained_cache_bytes > tools::kQueuedSourceBytes - tools::RecordSourceCache::kMaxSourceBytes) break;
       const auto& record = index->records[selection];
       if (bundle_context && bundle_owner != record.offset) {
         prefetched.emplace_back();
@@ -459,12 +472,14 @@ int Export(const std::filesystem::path& input,
         if (!attributes || attributes->common_js.value_or(false)) break;
         prefetched.emplace_back();
       } else {
-        auto cached = source_cache->Load(record.offset);
+        if (!slots.Owns(selection)) break;
+        auto cached = source_cache->Load(selection, record.offset);
         if (!cached) {
           cache_miss = prefetched.size();
           break;
         }
         verified_hit = true;
+        retained_cache_bytes += cached->text.capacity() + 1;
         prefetched_bytes += cached->text.size();
         prefetched.push_back(std::move(cached));
       }
@@ -476,11 +491,34 @@ int Export(const std::filesystem::path& input,
   const bool build_indexes = emit_source && !file_failure && !selected.empty() && !cache_complete;
   const auto index_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   std::int64_t census_ns = 0;
+  bool reused_sites = false;
   if (build_indexes) {
     // Discover roles, functions and classes in one instruction traversal.
     // The consumers own target/literal checks and fall back to their existing
     // scans when a complete census could not be retained.
-    const auto scanned = analysis::CreationSiteInstructions::Collect(file, *header, *index);
+    const auto scanned = [&]() -> std::optional<analysis::CreationSiteInstructions> {
+      using Sites = analysis::CreationSiteInstructions;
+      if (!source_cache || file.Snapshot().empty()) return Sites::Collect(file, *header, *index);
+      try {
+        {
+          const auto saved = source_cache->LoadSites(file.Size());
+          if (!saved.empty()) {
+            auto restored = Sites::CollectIndexed(file, *header, *index, saved, nullptr);
+            if (restored) {
+              reused_sites = true;
+              return restored;
+            }
+          }
+        }
+        std::string data;
+        auto fresh = Sites::CollectIndexed(file, *header, *index, {}, &data);
+        if (fresh && data.size() <= file.Size() && !file.CheckUnchanged())
+          source_cache->StoreSites(data);
+        return fresh;
+      } catch (const std::bad_alloc&) {
+        return Sites::Collect(file, *header, *index);
+      }
+    }();
     if (performance_summary) census_ns = ElapsedNs(index_start);
     const auto* instructions = scanned ? &*scanned : nullptr;
     auto built = analysis::MethodRoleIndex::Build(file, *header, *index, *lookup, instructions);
@@ -567,10 +605,10 @@ int Export(const std::filesystem::path& input,
     if (!emit_source || file_failure || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
     if (bundle_context && bundle_owner != record.offset) return std::monostate{};
-    if (source_cache && ordinal != cache_miss) {
+    if (source_cache && slots.Owns(i) && ordinal != cache_miss) {
       if (ordinal < prefetched.size() && !prefetched[ordinal]) return std::monostate{};
       if (auto cached = ordinal < prefetched.size() ? std::move(prefetched[ordinal])
-                                                   : source_cache->Load(record.offset)) {
+                                                   : source_cache->Load(i, record.offset)) {
         source::PrintedSource printed;
         printed.text = source::SourceText(std::move(cached->text));
         return RecoveredProgram{cached->language, std::move(printed), {}, nullptr, true};
@@ -618,9 +656,9 @@ int Export(const std::filesystem::path& input,
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
       if (conditional_module) printed->approximate = true;
       if (printed->arkts) language = SourceLanguage::kArkTs;
-      if (source_cache && !printed->incomplete && !printed->approximate &&
+      if (source_cache && slots.Owns(i) && !printed->incomplete && !printed->approximate &&
           !tools::AllocationFailureObserved() && !file.ReadFailed() && !file.CheckUnchanged())
-        source_cache->Store(record.offset, language, printed->text.View());
+        source_cache->Store(i, record.offset, language, printed->text.View());
       if (!debug_artifacts) {
         // The production writer owns only the payload and its completion status.
         // Position maps and recovery evidence have no consumer in this mode.
@@ -661,11 +699,14 @@ int Export(const std::filesystem::path& input,
   // collision checks. Only the manifest needs to preserve input order.
   const bool reorder = debug_artifacts && emit_source && workers > 1;
   if (reorder && !rows.Reorder(output, selected.size())) return Fail(ExportError::kOutput);
-  auto write = [&](std::size_t ordinal, const PreparedRecord& prepared) {
+  // Diagnostic position maps still consume the source synchronously.
+  const unsigned io_workers = emit_source && !debug_artifacts && selected.size() > 1 ? 2 : 0;
+  tools::SourceWriter writer(io_workers);
+  auto write = [&](std::size_t ordinal, PreparedRecord& prepared) {
     const auto record_index = selected[ordinal];
     const auto& record = index->records[record_index];
     if (const auto code = process_failed(record.offset.value)) return *code;
-    const auto* program = std::get_if<RecoveredProgram>(&prepared);
+    auto* program = std::get_if<RecoveredProgram>(&prepared);
     const bool describe = debug_artifacts || !program ||
         !std::holds_alternative<source::PrintedSource>(program->result);
     nlohmann::json record_manifest;
@@ -789,7 +830,7 @@ int Export(const std::filesystem::path& input,
             static_cast<unsigned>(SourceStatus::kProgram);
         tools::DescribeRecordFailure(*file_failure, record_manifest);
       } else if (program) {
-        const auto& built = program->result;
+        auto& built = program->result;
         if (program->phases) phases.Merge(*program->phases);
         if (performance_summary) {
           const auto fastest = std::ranges::min_element(slow_records, {}, &RecordTiming::recovery_ns);
@@ -816,7 +857,9 @@ int Export(const std::filesystem::path& input,
         if (performance_record == record.offset)
           program->performance.Write(identity, record.offset, *performance_method, built, workers);
         // Out-of-band process faults stop the export.
-        const bool process_fault = file.ReadFailed() || file.CheckUnchanged().has_value();
+        // Normal output already checked the descriptor on this record's
+        // handoff. Debug export may have read further input since then.
+        const bool process_fault = file.ReadFailed() || (debug_artifacts && file.CheckUnchanged().has_value());
         if (tools::RecordFailureIsFatal(built, process_fault)) {
           // Typed diagnostic for the fatal record failure (S2).
           nlohmann::json failure;
@@ -825,21 +868,18 @@ int Export(const std::filesystem::path& input,
                                       {"entity", record.offset.value}});
           return Fail(ExportError::kRecord, record.offset.value);
         }
-        if (const auto* artifact = std::get_if<source::PrintedSource>(&built)) {
+        if (auto* artifact = std::get_if<source::PrintedSource>(&built)) {
           if (debug_artifacts) tools::DescribeRecordFailure(built, record_manifest);
-          std::filesystem::create_directories(
-              (output / source_stem).parent_path());
-          std::ofstream source_file(output / source_path, std::ios::binary);
-          source_file << artifact->text;
-          // A suffix preserves every byte offset in the generated position maps.
-          if (conditional_module) {
-            source_file << kBundleModuleNote;
-            source_bytes += kBundleModuleNote.size();
-            if (debug_artifacts) record_manifest["bundle_descriptor_required"] = true;
+          const auto suffix = conditional_module ? kBundleModuleNote : std::string_view{};
+          source_bytes += artifact->text.size() + suffix.size();
+          if (debug_artifacts) {
+            if (!tools::SourceWriter::Write(output / source_path, artifact->text, suffix))
+              return Fail(ExportError::kOutput, record.offset.value);
+            if (conditional_module) record_manifest["bundle_descriptor_required"] = true;
+          } else if (const auto failed = writer.Submit(record.offset.value, output / source_path,
+                                                       std::move(artifact->text), suffix)) {
+            return Fail(ExportError::kOutput, *failed);
           }
-          source_file.close();
-          if (!source_file) return Fail(ExportError::kOutput, record.offset.value);
-          source_bytes += artifact->text.size();
           const auto status = artifact->incomplete ? SourceStatus::kIncomplete :
               artifact->approximate ? SourceStatus::kApproximate : SourceStatus::kWritten;
           wrote_source = true;
@@ -899,6 +939,7 @@ int Export(const std::filesystem::path& input,
   const auto pipeline_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   if (const auto status = tools::ExportRecords(selected.size(), workers,
           prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order)) return status;
+  if (const auto failed = writer.Finish()) return Fail(ExportError::kOutput, *failed);
   const auto pipeline_ns = performance_summary ? ElapsedNs(pipeline_start) : 0;
   if (const auto code = process_failed(0)) return *code;
   const auto skipped = selected.size() - written - incomplete - approximate;
@@ -939,10 +980,11 @@ int Export(const std::filesystem::path& input,
           {"methods", record.methods}, {"recovery_wall_ns", record.recovery_ns}});
     }
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
-        {"workers", workers}, {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
+        {"workers", workers}, {"io_workers", io_workers}, {"input_mapped", file.IsMapped()},
+        {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
         {"cache_open_wall_ns", cache_open_ns}, {"source_index_wall_ns", source_index_ns},
         {"cache_probe_wall_ns", probe_ns}, {"source_index_builds", build_indexes ? 1 : 0},
-        {"census_wall_ns", census_ns},
+        {"census_wall_ns", census_ns}, {"census_cache_hit", reused_sites},
         {"cache_prefetched_bytes", prefetched_bytes},
         {"pipeline_wall_ns", pipeline_ns},
         {"record_cache_enabled", source_cache.has_value()},
@@ -1014,7 +1056,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "  abcd d app.abc -o app-source --json --require-complete\n\n"
          "Record selection and diagnostics\n"
          "  --entities <file>   Select record IDs, one decimal ID per line\n"
-         "  --shard <k/n>       Export shard k of n, numbered from 0\n"
+         "  --shard <k/n>       Export shard k of n, numbered from 0 (or 0,2/n)\n"
          "  --performance-summary       Include phase timings and cache use in the JSON result\n"
          "  --performance-method <id>   Trace one method and select its record\n\n"
          "Ark host context\n"
@@ -1063,6 +1105,8 @@ int Inspect(const std::filesystem::path& input, ResultFormat format, const tools
     WritePath(std::cerr << "abcd: cannot open input ", input) << '\n';
     return Fail(ExportError::kOpen);
   }
+  if (const auto error = (*owned)->PrepareSnapshot())
+    return Fail(*error == corpus::FileError::kChanged ? ExportError::kChanged : ExportError::kRead);
   const auto fingerprint = (*owned)->Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(ExportError::kHash);
@@ -1207,9 +1251,22 @@ int Run(std::span<const std::string_view> args) {
       const auto slice = value();
       const auto slash = slice.find('/');
       if (slash == std::string_view::npos ||
-          !ParseUnsigned(slice.substr(0, slash), shard.index) ||
-          !ParseUnsigned(slice.substr(slash + 1), shard.count) || !shard.count || shard.index >= shard.count)
+          !ParseUnsigned(slice.substr(slash + 1), shard.count) || !shard.count)
         return error("--shard requires k/n with 0 <= k < n");
+      auto list = slice.substr(0, slash);
+      shard.indices.clear();
+      for (;;) {
+        const auto comma = list.find(',');
+        std::size_t part = 0;
+        if (!ParseUnsigned(list.substr(0, comma), part) || part >= shard.count)
+          return error("--shard requires k/n with 0 <= k < n");
+        shard.indices.push_back(part);
+        if (comma == std::string_view::npos) break;
+        list.remove_prefix(comma + 1);
+      }
+      std::ranges::sort(shard.indices);
+      if (std::ranges::adjacent_find(shard.indices) != shard.indices.end())
+        return error("duplicate shard index");
       shard_set = true;
     } else if (option == "--entities") {
       if (!shard.entities.empty()) return error("--entities was specified twice");

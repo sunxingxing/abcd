@@ -37,8 +37,6 @@ struct CellLifetimes {
   // deferred declarations may use a private, nonrepeating descendant scope;
   // incoming bindings still need the creation owner, not body locals.
   std::vector<std::variant<CellScopeId, IncomingLifetime>> cells;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 enum class CellLifetimeError : std::uint8_t {
   kCells, kControl, kScopeEscape, kResourceLimit, kWorkLimit
@@ -48,7 +46,6 @@ struct DeferredCaptureScopeEscape {
   analysis::OpId creation;
   // Sorted distinct original phase blocks for this declaration's failed demand.
   std::vector<analysis::WorkBlockId> captures;
-  std::uint64_t work = 0;
   bool operator==(const DeferredCaptureScopeEscape&) const = default;
 };
 struct LoopCellScopeEscape {

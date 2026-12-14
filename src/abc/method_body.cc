@@ -166,10 +166,8 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
   if (const auto error = CheckPrefix(file, code)) return *error;
   if (code.instruction_bytes == 0) return Failure(BodyError::kEmptyBody);
   std::vector<std::uint8_t> buffer;
-  std::span<const std::uint8_t> bytes;
-  if (const auto snapshot = file.Snapshot(); !snapshot.empty()) {
-    bytes = snapshot.subspan(code.instruction_offset.value, code.instruction_bytes);
-  } else {
+  auto bytes = file.View(code.instruction_offset.value, code.instruction_bytes);
+  if (bytes.empty()) {
     if (!Reserve(&buffer, code.instruction_bytes))
       return Failure(BodyError::kResourceLimit);
     buffer.resize(code.instruction_bytes);

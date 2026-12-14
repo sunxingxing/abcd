@@ -53,7 +53,7 @@ inline EvaluationFlowOrder CheckPhiFlow(const analysis::ValueProgram& graph,
       EvaluationFlowOrder order;
       const auto flow = CheckEvaluationFlow(graph, EvaluationFlow::kPhased,
           retain_order ? &order : nullptr);
-      if (const auto* work = std::get_if<std::uint64_t>(&flow)) {
+      if (std::holds_alternative<std::uint64_t>(flow)) {
         return order;
       }
       const auto error = std::get<EvaluationFailure>(flow);
@@ -148,7 +148,7 @@ inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCop
 }
 // Shared implementation behind explicit normal/phased entry points. The mode
 // is checked against both the graph proof and retained plan, not caller text.
-std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
+std::variant<std::monostate, PhiCopyError> VerifyPhiCopiesForFlow(
     const analysis::ValueProgram& graph, const PhiCopies& plan, PhiFlow flow, std::span<const ForOfUseDisposition> for_of = {});
 // Both callers check SSA flow and identity roots before checking the layout.
 // The builder uses the proof it just derived. External checks rederive it.

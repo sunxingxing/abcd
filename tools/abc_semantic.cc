@@ -162,6 +162,7 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
   const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
   if (!owned) return Fail(InspectError::kOpen);
   const auto& file = **owned;
+  if ((*owned)->PrepareSnapshot()) return Fail(InspectError::kHash);
   const auto fingerprint = file.Fingerprint();
   const auto* hash = std::get_if<corpus::FileFingerprint>(&fingerprint);
   if (!hash) return Fail(InspectError::kHash);
@@ -190,8 +191,9 @@ int Inspect(const std::filesystem::path& path, std::uint32_t entity,
   if (code.registers >
       std::numeric_limits<std::uint32_t>::max() - code.arguments)
     return Fail(InspectError::kBody);
-  const auto decoded = abc::DecodeMethodBody(file, header->profile, code);
-  const auto* body = std::get_if<abc::MethodBody>(&decoded);
+  const auto decoded = abc::BorrowMethodBody(file, header->profile, code);
+  const auto* shared = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded);
+  const auto* body = shared ? shared->get() : nullptr;
   if (!body) {
     const auto& failure = std::get<abc::BodyFailure>(decoded);
     return Fail(InspectError::kBody, failure.offset.value);

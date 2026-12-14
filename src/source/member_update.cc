@@ -158,20 +158,21 @@ const MemberUpdatePlan& MemberUpdates(const EvaluationPlan& p) {
   return p.member_updates ? *p.member_updates : empty;
 }
 const MemberUpdate* MemberUpdateAt(const EvaluationPlan& p, OpId id) {
-  const auto& list = MemberUpdates(p).updates;
+  if (!p.member_updates) return nullptr;
+  const auto& list = p.member_updates->updates;
   const auto at =
       std::lower_bound(list.begin(), list.end(), id,
                        [](const auto& x, OpId n) { return x.write < n; });
   return at != list.end() && at->write == id ? &*at : nullptr;
 }
 bool MemberUpdateIntrinsic(const EvaluationPlan& p, OpId id) {
-  return id.value < MemberUpdates(p).events.size() &&
-         MemberUpdates(p).events[id.value] &&
-         MemberUpdates(p).events[id.value] != id;
+  if (!p.member_updates) return false;
+  const auto& events = p.member_updates->events;
+  return id.value < events.size() && events[id.value] && events[id.value] != id;
 }
 bool MemberUpdateWire(const EvaluationPlan& p, UseId id) {
-  return id.value < MemberUpdates(p).wires.size() &&
-         MemberUpdates(p).wires[id.value];
+  return p.member_updates && id.value < p.member_updates->wires.size() &&
+         p.member_updates->wires[id.value];
 }
 MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
                                        const EvaluationPlan& p) {

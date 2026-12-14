@@ -664,7 +664,7 @@ void OriginalEnvironmentFailures(abc::ProfileId profile,bool reverse,bool split,
   const auto& tree=draft.tree;const auto& original=*draft.flow->original;
   Check(original.environments==evaluation.cells->environments);
   const auto& environment=*original.environments;
-  Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCellEvaluation(graph,*evaluation.cells)));
+  Check(std::holds_alternative<std::monostate>(VerifyPhasedCellEvaluation(graph,*evaluation.cells)));
   for(unsigned i=0;i<graph.ops.size();++i) {
     const auto& operation=graph.ops[i];
     if(std::holds_alternative<ValueEnvironmentPop>(operation.operation)) {

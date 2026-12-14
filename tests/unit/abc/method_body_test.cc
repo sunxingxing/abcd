@@ -69,7 +69,7 @@ BodyResult Decode(std::span<const std::uint8_t> instructions,
   Check(std::holds_alternative<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
   if (change_metadata) ++code.registers;
   auto& file = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened);
-  if (snapshot) Check(!file.PrepareSnapshot(bytes.size()) && file.Snapshot().size() == bytes.size());
+  if (snapshot) Check(!file.PrepareSnapshot() && file.Snapshot().size() == bytes.size());
   if (verify_cache) {
     constexpr auto reader_count = 8;
     std::array<std::shared_ptr<const MethodBody>, reader_count> bodies;
@@ -101,6 +101,22 @@ BodyResult Decode(std::span<const std::uint8_t> instructions,
     auto owned = std::get<MethodBody>(DecodeMethodBody(file, profile, code));
     owned.instructions.clear();
     Check(!second->instructions.empty());
+    // A large decode can be borrowed concurrently, but the slot must not
+    // keep its vectors alive after the final reader releases it.
+    MethodBodyCache large;
+    unsigned builds = 0;
+    const auto decode_large = [&]() -> BorrowedBodyResult {
+      ++builds;
+      auto value = std::make_shared<MethodBody>();
+      value->instructions.resize(1024);
+      return std::shared_ptr<const MethodBody>(std::move(value));
+    };
+    {
+      const auto owner = std::get<std::shared_ptr<const MethodBody>>(large.Borrow(profile, code, decode_large));
+      Check(large.Find(profile, code) == owner);
+      Check(std::get<std::shared_ptr<const MethodBody>>(large.Borrow(profile, code, decode_large)) == owner);
+    }
+    Check(builds == 1 && !large.Find(profile, code));
   }
   BodyResult result;
   if (visited) {

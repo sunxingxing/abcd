@@ -73,7 +73,7 @@ void CheckPhiCopyLayout(const analysis::ValueProgram& graph, const PhiCopies& pl
   }
 }
 
-std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
+std::variant<std::monostate, PhiCopyError> VerifyPhiCopiesForFlow(
     const analysis::ValueProgram& graph, const PhiCopies& plan,
     PhiFlow flow, std::span<const ForOfUseDisposition> for_of) {
   try {
@@ -85,17 +85,17 @@ std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopiesForFlow(
         !for_of.empty() || plan.catch_bindings != CatchPhiBindings::kPreserve);
     CheckPhiAliasRoots(graph, plan, dominators.Get(), for_of);
     CheckPhiCopyLayout(graph, plan, for_of);
-    return std::uint64_t{};
+    return std::monostate{};
   } catch (PhiCopyError error) { return error;
   } catch (CopyError error) { return PhiScheduleError(error);
   } catch (const std::bad_alloc&) { return PhiCopyError::kResourceLimit;
   } catch (const std::length_error&) { return PhiCopyError::kResourceLimit; }
 }
-std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopies(
+std::variant<std::monostate, PhiCopyError> VerifyPhiCopies(
     const analysis::ValueProgram& graph, const PhiCopies& plan) {
   return VerifyPhiCopiesForFlow(graph, plan, PhiFlow::kNormal);
 }
-std::variant<std::uint64_t, PhiCopyError> VerifyPhasedPhiCopies(
+std::variant<std::monostate, PhiCopyError> VerifyPhasedPhiCopies(
     const analysis::ValueProgram& graph, const PhiCopies& plan, std::span<const ForOfUseDisposition> for_of) {
   return VerifyPhiCopiesForFlow(graph, plan, PhiFlow::kPhased,for_of);
 }

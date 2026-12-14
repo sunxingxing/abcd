@@ -35,7 +35,6 @@ struct DeclarationCompletion {
 };
 // Whole-preparation dimensions, including candidate graphs and repeated
 // analyses. These counters describe performed work, never optimization limits.
-// allocated_bytes/work below remain the authoritative admission accounting.
 struct RecoveryCost {
   std::uint64_t attempts=0,commits=0,projections=0,nodes=0,edges=0,live_facts=0,witnesses=0;
 };
@@ -144,8 +143,6 @@ struct BindingInitializers {
   std::vector<std::uint32_t> entry_counts;
   // Prefix counts over the canonical block child arena after statement elision.
   std::vector<std::uint32_t> child_counts;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
 };
 // Requires a structurally checked tree and its current loop/nullish projections.
 // Native declarations at the original assignment occurrence. Empty let locals

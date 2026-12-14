@@ -8,7 +8,9 @@
 #endif
 
 #include "record_manifest.h"
+#include "record_source_cache.h"
 #include "record_pipeline.h"
+#include "source_writer.h"
 #include "abcd/process_memory.h"
 
 #include <array>
@@ -65,6 +67,27 @@ void CheckManifestRows() {
     Check(rows.Reorder(staging, 1));
     Check(rows.Append(0, "{}"));
   }
+  {
+    const auto dir = std::filesystem::path(staging) / "nested";
+    abcd::tools::SourceWriter writer(2);
+    for (unsigned i = 0; i < 80; ++i) {
+      const auto text = std::to_string(i);
+      Check(!writer.Submit(i, dir / text, abcd::source::SourceText(text), " suffix"));
+    }
+    Check(!writer.Finish());
+    for (unsigned i = 0; i < 80; ++i) {
+      const auto text = std::to_string(i);
+      std::ifstream input(dir / text);
+      std::string contents;
+      Check(std::getline(input, contents) && contents == text + " suffix");
+      input.close();
+      Check(std::filesystem::remove(dir / text));
+    }
+    abcd::tools::SourceWriter broken_writer(2);
+    Check(!broken_writer.Submit(42, dir, {}, {}));
+    Check(broken_writer.Finish() == 42);
+    Check(std::filesystem::remove(dir));
+  }
   Check(std::filesystem::is_empty(staging));
   Check(std::filesystem::remove(staging));
 }
@@ -105,6 +128,23 @@ void CheckNextAvailableWorker(abcd::tools::RecordWriteOrder order) {
 }  // namespace
 
 int main() {
+  {
+    using Slots = abcd::tools::RecordCacheSlots;
+    std::vector<abcd::abc::RecordInfo> records(Slots::kCount * 2);
+    Slots slots;
+    for (std::size_t i = 0; i < records.size(); ++i) slots.Consider(i, records);
+    for (std::size_t i = 0; i < records.size(); ++i) Check(slots.Owns(i) == (i < Slots::kCount));
+    const auto later = Slots::kCount;
+    const auto earlier = Slots::Slot(later);
+    Check(earlier != 0);
+    records[later].method_count = 10;
+    Slots shard;
+    shard.Consider(later, records);
+    shard.Consider(earlier, records);
+    Check(shard.Owns(later) && !shard.Owns(earlier));
+    slots.Consider(later, records);
+    Check(slots.Owns(later) && !slots.Owns(earlier));
+  }
   CheckManifestRows();
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kInput);
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kCompletion);

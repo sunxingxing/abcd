@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/corpus/abc_file.h"
+#include "abcd/corpus/content_digest.h"
 #include "../abc/constant_pool_cache.h"
 #include "../abc/method_body_cache.h"
 
@@ -12,6 +13,10 @@
 #else
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/mman.h>
+#if defined(__linux__)
+#include <sys/sendfile.h>
+#endif
 #endif
 
 #include <algorithm>
@@ -20,6 +25,8 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <new>
+#include <utility>
 #include <string>
 #if defined(_WIN32)
 #include <vector>
@@ -51,6 +58,26 @@ bool SameFileTimes(const struct stat& left, const struct stat& right) {
 }
 #endif
 }  // namespace
+
+// The published view never points at a mutable POSIX file: MAP_PRIVATE
+// alone cannot protect readers from truncation (SIGBUS).
+struct AbcFile::Storage {
+  std::unique_ptr<std::uint8_t[]> heap;
+  std::span<const std::uint8_t> bytes;
+#if defined(_WIN32)
+  HANDLE pinned = INVALID_HANDLE_VALUE;
+#endif
+  ~Storage() {
+#if defined(_WIN32)
+    if (pinned != INVALID_HANDLE_VALUE) {
+      UnmapViewOfFile(bytes.data());
+      CloseHandle(pinned);
+    }
+#else
+    if (!heap && !bytes.empty()) munmap(const_cast<std::uint8_t*>(bytes.data()), bytes.size());
+#endif
+  }
+};
 
 AbcFile::AbcFile() : constants_(std::make_unique<abc::ConstantPoolCache>()),
     bodies_(std::make_unique<abc::MethodBodyCache>()) {}
@@ -183,20 +210,80 @@ std::uint64_t AbcFile::Size() const {
 }
 #endif
 
-std::optional<FileError> AbcFile::PrepareSnapshot(std::size_t max_bytes) {
-  if (snapshot_ || !Size() || Size() > max_bytes) return std::nullopt;
+std::optional<FileError> AbcFile::PrepareSnapshot() {
+  if (snapshot_ || !Size() || !std::in_range<std::size_t>(Size())) return std::nullopt;
   if (const auto error = CheckUnchanged()) return error;
   const auto size = static_cast<std::size_t>(Size());
-  auto snapshot = std::make_unique_for_overwrite<std::uint8_t[]>(size);
-  if (const auto error = ReadAt(0, std::span(snapshot.get(), size))) return error;
+  std::unique_ptr<Storage> image(new (std::nothrow) Storage);
+  if (!image) return std::nullopt;
+#if defined(_WIN32)
+  // Deny concurrent writes for the lifetime of this mapping. Reopen by
+  // handle so a replacement at the original path cannot redirect reads.
+  HANDLE pinned = ReOpenFile(handle_, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0);
+  if (pinned != INVALID_HANDLE_VALUE) {
+    HANDLE section = CreateFileMappingW(pinned, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (section) {
+      const auto* view = static_cast<const std::uint8_t*>(
+          MapViewOfFile(section, FILE_MAP_READ, 0, 0, size));
+      CloseHandle(section);
+      if (view) {
+        image->pinned = pinned;
+        image->bytes = {view, size};
+      }
+    }
+    if (image->bytes.empty()) CloseHandle(pinned);
+  }
+#else
+#if defined(__linux__) && defined(MFD_CLOEXEC)
+  // Kernel copy to private backing, without an intermediate userspace buffer.
+  const int backing = memfd_create("abcd-input", MFD_CLOEXEC);
+  if (backing >= 0) {
+    off_t offset = 0;
+    while (static_cast<std::size_t>(offset) < size) {
+      const auto n = sendfile(backing, fd_, &offset, size - static_cast<std::size_t>(offset));
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+    }
+    if (static_cast<std::size_t>(offset) == size) {
+      auto* view = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, backing, 0);
+      if (view != MAP_FAILED) image->bytes = {static_cast<const std::uint8_t*>(view), size};
+    }
+    close(backing);
+  }
+#endif
+  // macOS and filesystems without sendfile support.
+  if (image->bytes.empty()) {
+    auto* view = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (view != MAP_FAILED) {
+      auto* data = static_cast<std::uint8_t*>(view);
+      image->bytes = {data, size};
+      if (const auto error = ReadAt(0, {data, size})) return error;
+      if (mprotect(view, size, PROT_READ) != 0) return std::nullopt;
+    }
+  }
+#endif
+  if (image->bytes.empty()) {
+    image->heap.reset(new (std::nothrow) std::uint8_t[size]);
+    if (!image->heap) return std::nullopt;
+    if (const auto error = ReadAt(0, {image->heap.get(), size})) return error;
+    image->bytes = {image->heap.get(), size};
+  }
   if (const auto error = CheckUnchanged()) return error;
-  snapshot_ = std::move(snapshot);
+  snapshot_ = std::move(image);
   return std::nullopt;
 }
 
+bool AbcFile::IsMapped() const { return snapshot_ && !snapshot_->heap; }
+
 std::span<const std::uint8_t> AbcFile::Snapshot() const {
   if (!snapshot_) return {};
-  return {snapshot_.get(), static_cast<std::size_t>(Size())};
+  return snapshot_->bytes;
+}
+
+std::span<const std::uint8_t> AbcFile::View(std::uint64_t offset, std::size_t length) const {
+  const auto bytes = Snapshot();
+  if (offset > bytes.size() || length > bytes.size() - offset) return {};
+  return bytes.subspan(static_cast<std::size_t>(offset), length);
 }
 
 std::optional<FileError> AbcFile::ReadAt(std::uint64_t offset,
@@ -205,7 +292,7 @@ std::optional<FileError> AbcFile::ReadAt(std::uint64_t offset,
     return FileError::kBounds;
   }
   if (snapshot_) {
-    if (!bytes.empty()) std::memcpy(bytes.data(), snapshot_.get() + offset, bytes.size());
+    if (!bytes.empty()) std::memcpy(bytes.data(), snapshot_->bytes.data() + offset, bytes.size());
     return std::nullopt;
   }
   while (!bytes.empty()) {
@@ -258,51 +345,71 @@ std::optional<FileError> AbcFile::CheckUnchanged() const {
   return std::nullopt;
 }
 
-std::variant<FileFingerprint, FileError> AbcFile::Fingerprint() const {
-  if (const auto error = CheckUnchanged()) return *error;
+namespace {
+std::variant<Sha256, FileError> HashContent(const AbcFile& file, FileFingerprint* metadata) {
+  if (const auto error = file.CheckUnchanged()) return *error;
   std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest(
       EVP_MD_CTX_new(), &EVP_MD_CTX_free);
   if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) {
     return FileError::kHash;
   }
-  FileFingerprint result;
-  result.size = Size();
-  result.adler32 = kAdlerSeed;
+  Sha256 hash;
+  const auto size = file.Size();
+  const auto snapshot = file.Snapshot();
+  if (metadata) {
+    metadata->size = size;
+    metadata->adler32 = kAdlerSeed;
+  }
   std::array<std::uint8_t, kStreamBytes> buffer;
-  for (std::uint64_t offset = 0; offset < result.size;) {
+  for (std::uint64_t offset = 0; offset < size;) {
     const auto count = static_cast<std::size_t>(
-        std::min<std::uint64_t>(buffer.size(), result.size - offset));
+        std::min<std::uint64_t>(buffer.size(), size - offset));
     std::span<const std::uint8_t> chunk;
-    if (snapshot_) {
-      chunk = {snapshot_.get() + offset, count};
+    if (!snapshot.empty()) {
+      chunk = {snapshot.data() + offset, count};
     } else {
       auto target = std::span(buffer).first(count);
-      if (const auto error = ReadAt(offset, target)) return *error;
+      if (const auto error = file.ReadAt(offset, target)) return *error;
       chunk = target;
     }
     if (EVP_DigestUpdate(digest.get(), chunk.data(), chunk.size()) != 1) {
       return FileError::kHash;
     }
-    if (offset == 0) {
-      result.prefix_size = std::min(result.prefix.size(), chunk.size());
-      std::copy_n(chunk.begin(), result.prefix_size, result.prefix.begin());
+    if (metadata) {
+      if (offset == 0) {
+        metadata->prefix_size = std::min(metadata->prefix.size(), chunk.size());
+        std::copy_n(chunk.begin(), metadata->prefix_size, metadata->prefix.begin());
+      }
+      const auto skip = static_cast<std::size_t>(
+          offset < kChecksumStart
+              ? std::min<std::uint64_t>(kChecksumStart - offset, chunk.size())
+              : 0);
+      const auto payload = chunk.subspan(skip);
+      metadata->adler32 = static_cast<std::uint32_t>(adler32(
+          metadata->adler32, payload.data(), static_cast<uInt>(payload.size())));
     }
-    const auto skip = static_cast<std::size_t>(
-        offset < kChecksumStart
-            ? std::min<std::uint64_t>(kChecksumStart - offset, chunk.size())
-            : 0);
-    const auto payload = chunk.subspan(skip);
-    result.adler32 = static_cast<std::uint32_t>(adler32(
-        result.adler32, payload.data(), static_cast<uInt>(payload.size())));
     offset += count;
   }
   unsigned int digest_size = 0;
-  if (EVP_DigestFinal_ex(digest.get(), result.sha256.bytes.data(),
+  if (EVP_DigestFinal_ex(digest.get(), hash.bytes.data(),
                          &digest_size) != 1 ||
-      digest_size != result.sha256.bytes.size()) {
+      digest_size != hash.bytes.size()) {
     return FileError::kHash;
   }
-  if (const auto error = CheckUnchanged()) return *error;
+  if (const auto error = file.CheckUnchanged()) return *error;
+  return hash;
+}
+}  // namespace
+
+std::variant<Sha256, FileError> ContentDigest(const AbcFile& file) {
+  return HashContent(file, nullptr);
+}
+
+std::variant<FileFingerprint, FileError> AbcFile::Fingerprint() const {
+  FileFingerprint result;
+  const auto digest = HashContent(*this, &result);
+  if (const auto* error = std::get_if<FileError>(&digest)) return *error;
+  result.sha256 = std::get<Sha256>(digest);
   return result;
 }
 

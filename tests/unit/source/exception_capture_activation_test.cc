@@ -145,8 +145,6 @@ void Run(unsigned width, bool copies) {
   test::Check(std::get<CaptureFailure>(VerifyCapturePlan(scope, input.creation, creation, uses, forged)) == CaptureError::kBinding);
   auto unknown = std::get<ExceptionLocals>(ProveExceptionLocals(flow, env));
   test::Check(unknown.deferred_initializations.empty());
-  auto bounded = std::get<ExceptionLocals>(build());
-  const auto vwork = std::get<std::uint64_t>(verified);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyExceptionDeferredInitializations(flow, env, locals, {}, ClosureWrites::kLanguage)));
 }
 void Native(unsigned width, bool copies, bool repeat = false) {
@@ -182,7 +180,7 @@ void Native(unsigned width, bool copies, bool repeat = false) {
   const DeferredCellInitialization deferred{{0}, store};
   const DeferredCellInitialization conflicting{{0}, creation};
   const DeferredCellInitialization requests[] = {deferred, conflicting};
-  const auto fresh_bytes = evaluation.allocated_bytes;
+  test::Check(evaluation.deferred.empty());
   std::optional<std::size_t> rejected;
   auto carried = evaluation;
   carried.cells.renewals.push_back({{0}, {0}, {0}, CarriedCellBinding{{0}}});
@@ -194,12 +192,12 @@ void Native(unsigned width, bool copies, bool repeat = false) {
       graph, *evaluation.environments, carried.cells)) == CellError::kCoverage);
   test::Check(!MarkDeferredCells(graph, evaluation, requests, &rejected));
   test::Check(rejected == 1 && evaluation.deferred.empty());
-  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}).has_value());
-  const auto merged_bytes = evaluation.allocated_bytes;
-  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}).has_value());
+  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}));
+  test::Check(evaluation.deferred.size() == evaluation.cells.cells.size() && evaluation.deferred[0] == store);
+  test::Check(MarkDeferredCells(graph, evaluation, {&deferred, 1}));
   test::Check(!MarkDeferredCells(graph, evaluation, requests, &rejected));
   test::Check(rejected == 1 && evaluation.deferred[0] == store);
-  test::Check(VerifyDeferredCells(graph, evaluation).has_value());
+  test::Check(VerifyDeferredCells(graph, evaluation));
   std::optional<CellScopeEscape> capture_escape;
   const auto build = [&](const CellPlan& cells) {
     return BuildPhasedCellLifetimes(graph, *evaluation.environments, cells, exceptions,
@@ -215,8 +213,8 @@ void Native(unsigned width, bool copies, bool repeat = false) {
     std::vector<std::optional<OpId>>{}.swap(trial.deferred);
     return MarkDeferredCells(graph, trial, {&deferred, 1});
   };
-  test::Check(mark().has_value());
-  test::Check(VerifyDeferredCells(graph, evaluation).has_value());
+  test::Check(mark());
+  test::Check(VerifyDeferredCells(graph, evaluation));
   const auto scopes = std::get<CellLifetimes>(build(evaluation.cells));
   const auto declared = std::get<CellScopeId>(scopes.cells[0]);
   const auto allocation = std::get<AllocatedCell>(evaluation.cells.cells[0].storage).allocation;

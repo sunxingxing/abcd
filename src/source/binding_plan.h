@@ -67,8 +67,6 @@ struct BindingPlan {
   ParameterPlan parameters;
   std::optional<SymbolId> self;
   std::optional<SymbolId> hole;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   EvaluationFlow flow = EvaluationFlow::kNormal;
   // CatchSlotId indexed private storage, never a phi/cell/parameter alias.
   std::vector<SymbolId> catch_slots;

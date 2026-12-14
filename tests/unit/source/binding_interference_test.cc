@@ -751,7 +751,7 @@ std::uint64_t Many(unsigned count,bool emit){
     std::cerr<<"scale count="<<count<<" print error="<<static_cast<unsigned>(*error)<<'\n';
   Check(std::holds_alternative<PrintedFunction>(printed));
   Check(output.str().find("scratch")==std::string::npos);
-  if(emit)*fixture_output<<nlohmann::json{{"count",count},{"work",bindings.work},{"bytes",bindings.allocated_bytes},{"attempts",bindings.cost.attempts},{"commits",bindings.cost.commits},{"projections",bindings.cost.projections},{"nodes",bindings.cost.nodes},{"edges",bindings.cost.edges},{"live_facts",bindings.cost.live_facts},{"witnesses",bindings.cost.witnesses},{"source",output.str()}}<<'\n';
+  if(emit)*fixture_output<<nlohmann::json{{"count",count},{"statements",bindings.statements.size()},{"attempts",bindings.cost.attempts},{"commits",bindings.cost.commits},{"projections",bindings.cost.projections},{"nodes",bindings.cost.nodes},{"edges",bindings.cost.edges},{"live_facts",bindings.cost.live_facts},{"witnesses",bindings.cost.witnesses},{"source",output.str()}}<<'\n';
   Check(bindings.cost.commits<=bindings.cost.witnesses+2);
   return bindings.statements.size();
 }
@@ -796,7 +796,7 @@ std::uint64_t Chain(unsigned count,bool conflict,bool reverse,bool emit){
     Check(bindings.ReadBinding(*snapshot,mapped(3))==mapped(0));
   }
   std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
-  if(emit)*fixture_output<<nlohmann::json{{"count",count},{"conflict",conflict},{"reverse",reverse},{"work",bindings.work},{"bytes",bindings.allocated_bytes},{"attempts",bindings.cost.attempts},{"commits",bindings.cost.commits},{"projections",bindings.cost.projections},{"nodes",bindings.cost.nodes},{"edges",bindings.cost.edges},{"live_facts",bindings.cost.live_facts},{"witnesses",bindings.cost.witnesses},{"source",output.str()}}<<'\n';
+  if(emit)*fixture_output<<nlohmann::json{{"count",count},{"conflict",conflict},{"reverse",reverse},{"statements",bindings.statements.size()},{"attempts",bindings.cost.attempts},{"commits",bindings.cost.commits},{"projections",bindings.cost.projections},{"nodes",bindings.cost.nodes},{"edges",bindings.cost.edges},{"live_facts",bindings.cost.live_facts},{"witnesses",bindings.cost.witnesses},{"source",output.str()}}<<'\n';
   Check(bindings.cost.commits<=bindings.cost.witnesses+2);
   return bindings.statements.size();
 }
@@ -889,7 +889,7 @@ std::uint64_t ScopedCopies(ScopedForm form,unsigned count,bool reverse,bool emit
   }else Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
   if(form==ScopedForm::kCallback)Check(output.str().find("scratch")==std::string::npos);
   if(form==ScopedForm::kCapturedCallback)Check(output.str().find("scratch")!=std::string::npos);
-  if(emit)*fixture_output<<nlohmann::json{{"form",unsigned(form)},{"count",count},{"reverse",reverse},{"source",output.str()},{"work",bindings.work},{"bytes",bindings.allocated_bytes}}<<'\n';
+  if(emit)*fixture_output<<nlohmann::json{{"form",unsigned(form)},{"count",count},{"reverse",reverse},{"source",output.str()},{"statements",bindings.statements.size()}}<<'\n';
   return bindings.statements.size();
 }
 std::uint64_t DeclarationRenewal(unsigned count,bool reverse,bool emit) {

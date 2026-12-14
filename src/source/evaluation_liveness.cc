@@ -166,7 +166,8 @@ std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(const analysis::
     if (placement.kind == EvaluationKind::kElidedPure && placement.repeats_immediate)
       return ImmediateCopyOperand(graph, result->op);
   }
-  return RepeatedLiteralOperand(graph, plan.literals ? &*plan.literals : nullptr, operand);
+  if (!plan.literals || plan.literals->repeated_immediates.empty()) return {};
+  return RepeatedLiteralOperand(graph, &*plan.literals, operand);
 }
 
 bool HasForwardableSelectionValue(const analysis::ValueProgram& graph,

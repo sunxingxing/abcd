@@ -70,8 +70,6 @@ struct CellPlan {
   // Working EnvironmentId -> allocation OpId, in this revision only.
   // Capture rebasing must never compare these IDs to an input owner's index.
   std::vector<analysis::OpId> allocations;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   std::vector<CellDemand> demands;
   // Incoming storage used outside the residual body (e.g. a native parameter
   // initializer). These are binding obligations, never fabricated body reads

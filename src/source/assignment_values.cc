@@ -75,6 +75,9 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       }
     }
     const auto* arrays = ArrayInitializations(plan);
+    // Consecutive operands of the same operation have the same shape.
+    std::optional<OpId> last_owner;
+    std::optional<EvaluationShape> shape;
     const auto observe = [&](std::size_t u) -> std::optional<Observation> {
       const auto& use = graph.uses[u];
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) return {};
@@ -104,7 +107,11 @@ std::vector<Observations> Census(const ValueProgram& graph, const EvaluationPlan
       if (!owner) return Observation{*value,
           use.role == OperandRole::kPhiInput && use.incoming && std::holds_alternative<EdgeId>(*use.incoming)
               ? ObservationKind::kConsumer : ObservationKind::kOther};
-      const auto& op = graph.ops[owner->value]; const auto shape = DescribeEvaluation(op.operation);
+      const auto& op = graph.ops[owner->value];
+      if (last_owner != *owner) {
+        shape = DescribeEvaluation(op.operation);
+        last_owner = *owner;
+      }
       const bool declaration = std::holds_alternative<ValueLexicalStore>(op.operation) &&
           !IsLexicalAssignment(plan, *owner);
       const bool stored = !declaration && shape && shape->assignment_result == use.role && !op.result &&
@@ -173,7 +180,10 @@ bool IsLexicalAssignment(const EvaluationPlan& plan, analysis::OpId operation) {
   return cell && (cell->value >= deferred.size() || deferred[cell->value] != operation);
 }
 std::optional<analysis::OpId> AssignmentProducer(const EvaluationPlan& plan, analysis::UseId use) {
-  if(use.value<MemberUpdates(plan).results.size() && MemberUpdates(plan).results[use.value])return MemberUpdates(plan).results[use.value];
+  if (plan.member_updates) {
+    const auto& results = plan.member_updates->results;
+    if (use.value < results.size() && results[use.value]) return results[use.value];
+  }
   return use.value < plan.assignment_values.size() ? plan.assignment_values[use.value] : std::nullopt;
 }
 std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram& graph,
@@ -188,12 +198,8 @@ std::optional<analysis::OpId> EvaluationProducer(const analysis::ValueProgram& g
 void BuildAssignmentValues(const ValueProgram& graph, EvaluationPlan& plan,
     std::span<const std::optional<OpId>> module_peers, const EvaluationSequence& sequence,
     std::span<const std::optional<UseId>> rejected) {
-  bool needed = false;
-  for (const auto& op : graph.ops) {
-    const auto shape = DescribeEvaluation(op.operation);
-    needed |= op.life == ValueLife::kLive && shape && shape->assignment_result.has_value();
-  }
-  if (!needed) return;
+  // The caller's live-operation census has established an assignment
+  // candidate. Availability and ownership still depend on this plan.
   std::optional<EffectOrder> order;
   const auto counts = Census(graph, plan, module_peers, order);
   for (std::uint32_t v = 0; v < counts.size(); ++v) {

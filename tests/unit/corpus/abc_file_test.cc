@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/corpus/abc_file.h"
+#include "abcd/corpus/content_digest.h"
 
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -107,6 +109,7 @@ void HashesKnownEmptyDigest() {
   auto result = file->Fingerprint();
   Check(std::holds_alternative<FileFingerprint>(result));
   const auto& fingerprint = std::get<FileFingerprint>(result);
+  Check(std::get<abcd::corpus::Sha256>(ContentDigest(*file)) == fingerprint.sha256);
   constexpr std::array<std::uint8_t, 32> kEmptySha256 = {
       0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4,
       0xc8, 0x99, 0x6f, 0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b,
@@ -124,6 +127,7 @@ void HashesMultipleChunksAndPreservesPrefix() {
   auto result = file->Fingerprint();
   Check(std::holds_alternative<FileFingerprint>(result));
   const auto& fingerprint = std::get<FileFingerprint>(result);
+  Check(std::get<abcd::corpus::Sha256>(ContentDigest(*file)) == fingerprint.sha256);
   constexpr std::array<std::uint8_t, 32> kSha256 = {
       0x6d, 0x1c, 0xf2, 0x2d, 0x7c, 0xc0, 0x9b, 0x08, 0x5d, 0xfc, 0x25,
       0xee, 0x1a, 0x1f, 0x3a, 0xe0, 0x26, 0x58, 0x04, 0xc6, 0x07, 0xbc,
@@ -141,8 +145,9 @@ void HashesMultipleChunksAndPreservesPrefix() {
     b = (b + a) % kAdlerModulus;
   }
   Check(fingerprint.adler32 == (b << 16 | a));
-  Check(!file->PrepareSnapshot(fingerprint.size));
+  Check(!file->PrepareSnapshot());
   const auto cached = std::get<FileFingerprint>(file->Fingerprint());
+  Check(std::get<abcd::corpus::Sha256>(ContentDigest(*file)) == cached.sha256);
   Check(cached.sha256.bytes == kSha256 && cached.adler32 == fingerprint.adler32 &&
         cached.prefix_size == fingerprint.prefix_size && cached.prefix == fingerprint.prefix);
   Check(!file->ReadAt(fingerprint.size, {}));
@@ -161,17 +166,37 @@ void DetectsMutationAndRejectsNonfiles() {
   Check(std::get<FileError>(missing) == FileError::kOpen);
 }
 
+void SnapshotsEntireLargeFileOnce() {
+  FixtureFile fixture;
+  constexpr std::size_t size = 128 * 1024 * 1024 + 1;
+  fixture.Write("a");
+  std::filesystem::resize_file(fixture.path(), size - 1);
+  std::ofstream(fixture.path(), std::ios::binary | std::ios::app).put('z');
+  auto file = Open(fixture);
+  Check(!file->PrepareSnapshot());
+  const auto image = file->Snapshot();
+  Check(file->IsMapped());
+  Check(file->View(size - 1, 1).data() == image.data() + size - 1);
+  Check(file->View(size - 1, 2).empty());
+  Check(file->View(UINT64_MAX, 1).empty());
+  Check(image.size() == size && image.front() == 'a' && image.back() == 'z');
+  Check(!file->PrepareSnapshot() && file->Snapshot().data() == image.data());
+}
+
 void SnapshotKeepsBytesAndRejectsChangedBackingFile() {
   FixtureFile fixture;
   fixture.Write("abc");
   auto snapshot = Open(fixture);
   auto streaming = Open(fixture);
-  Check(!snapshot->PrepareSnapshot(3));
-  Check(!streaming->PrepareSnapshot(2));
+  Check(!snapshot->PrepareSnapshot());
+  Check(streaming->Snapshot().empty());
   const auto original_hash = std::get<FileFingerprint>(streaming->Fingerprint());
   const auto cached_hash = std::get<FileFingerprint>(snapshot->Fingerprint());
   Check(cached_hash.sha256 == original_hash.sha256 && cached_hash.adler32 == original_hash.adler32);
+  // Same-size rewrites can share a timestamp on coarse filesystems.
+  const auto original_time = std::filesystem::last_write_time(fixture.path());
   fixture.Write("xyz");
+  std::filesystem::last_write_time(fixture.path(), original_time - std::chrono::seconds(2));
   std::array<std::uint8_t, 2> bytes{};
   Check(!snapshot->ReadAt(1, bytes) && bytes[0] == 'b' && bytes[1] == 'c');
   Check(!streaming->ReadAt(1, bytes) && bytes[0] == 'y' && bytes[1] == 'z');
@@ -180,6 +205,7 @@ void SnapshotKeepsBytesAndRejectsChangedBackingFile() {
   Check(streaming->CheckReadConsistency() == FileError::kChanged);
   Check(snapshot->CheckUnchanged() == FileError::kChanged);
   Check(std::get<FileError>(snapshot->Fingerprint()) == FileError::kChanged);
+  Check(std::get<FileError>(ContentDigest(*snapshot)) == FileError::kChanged);
 }
 
 void RejectsFifoWithoutBlocking() {
@@ -239,6 +265,7 @@ int main() {
   HashesKnownEmptyDigest();
   HashesMultipleChunksAndPreservesPrefix();
   DetectsMutationAndRejectsNonfiles();
+  SnapshotsEntireLargeFileOnce();
   SnapshotKeepsBytesAndRejectsChangedBackingFile();
   RejectsFifoWithoutBlocking();
   OpensBeneathRootWithoutParentOrSymlinkTraversal();

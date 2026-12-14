@@ -59,9 +59,9 @@ void Run(unsigned count, bool split, bool copy = false) {
   Check(deferred.size()==count);
   const auto bytes=evaluation.cells->cells.cells.size()*sizeof(std::optional<OpId>);
   auto marked = std::make_shared<CellEvaluation>(*evaluation.cells);
-  Check(MarkDeferredCells(graph,*marked,deferred).has_value());
+  Check(MarkDeferredCells(graph,*marked,deferred));
   evaluation.cells = std::move(marked);
-  Check(VerifyDeferredCells(graph, *evaluation.cells).has_value());
+  Check(VerifyDeferredCells(graph, *evaluation.cells));
   auto invalid = *evaluation.cells;
   invalid.deferred[deferred.front().cell.value] = OpId{0};
   Check(!VerifyDeferredCells(graph,invalid));
@@ -136,7 +136,7 @@ void WorkingActivation() {
   Check(allocations.size()==2 && request.has_value());
   Check(graph.ops[allocations.back().value].block!=graph.ops[request->store.value].block);
   auto forged=*evaluation.cells;
-  Check(MarkDeferredCells(graph,forged,{&*request,1}).has_value());
+  Check(MarkDeferredCells(graph,forged,{&*request,1}));
   std::get<AllocatedCell>(forged.cells.cells[request->cell.value].storage).allocation=allocations.back();
   Check(!VerifyDeferredCells(graph,forged));
   Check(!MarkDeferredCells(graph,forged,{&*request,1}));

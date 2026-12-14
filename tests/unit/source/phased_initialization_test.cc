@@ -202,7 +202,7 @@ void Run(abc::ProfileId profile, StoreOrder order, std::size_t count = 1,
   if (count == 1) {
     const auto evaluated = BuildPhasedCellEvaluation(graph);
     test::Check(std::holds_alternative<CellEvaluation>(evaluated));
-    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedCellEvaluation(
+    test::Check(std::holds_alternative<std::monostate>(VerifyPhasedCellEvaluation(
         graph, std::get<CellEvaluation>(evaluated))));
     // The shared initialization verifier now owns environment validation;
     // the CellEvaluation boundary reports its nested failure as initialization.
