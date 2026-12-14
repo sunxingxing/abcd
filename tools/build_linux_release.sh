@@ -26,7 +26,7 @@ esac
 
 test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
 dnf install -y --setopt=install_weak_deps=False --enablerepo=powertools \
-  git-core clang gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl tar xz python3.11 \
+  git-core clang llvm "compiler-rt.$TARGET_ARCH" gcc-toolset-14-gcc-c++ cmake ninja-build make perl-core curl tar xz python3.11 \
   libyaml-devel "zlib-devel.$TARGET_ARCH" "zlib-static.$TARGET_ARCH" "${multilib[@]}"
 export PATH="/opt/rh/gcc-toolset-14/root/usr/bin:$PATH"
 # The runner owns this checkout, while CMake runs as root in the container.
@@ -81,7 +81,7 @@ gcc_install_dir=$(dirname "$(g++ -print-libgcc-file-name)")
 export SCCACHE_DIR="$PWD/.ci-cache/objects" SCCACHE_CACHE_SIZE=512M
 export PATH="$PWD/.ci-tools:$PATH"
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER=clang++ \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gcc_install_dir $arch_flags" \
+  -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_FLAGS="--gcc-install-dir=$gcc_install_dir $arch_flags" \
   -DCMAKE_EXE_LINKER_FLAGS="$link_flags" \
   -DOPENSSL_USE_STATIC_LIBS=ON -DZLIB_USE_STATIC_LIBS=ON \
   -DOPENSSL_CRYPTO_LIBRARY="$deps/openssl/lib/libcrypto.a" \
@@ -91,11 +91,20 @@ cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_C
   -DRuby_EXECUTABLE="$deps/ruby/bin/ruby" \
   -DABCD_ISA_ROOT="$PWD/dependencies/runtime-core/isa" \
   -DABCD_JSON_ROOT="$PWD/dependencies/json" "${link_args[@]}"
+# Train the actual target binary. The final compile reads a fresh IR profile
+# from this job only, never a cached profile from another target or revision.
+cmake --build build --target abc_structure --parallel 3
+mkdir "$work/profiles"
+LLVM_PROFILE_FILE="$work/profiles/%m.profraw" python3.11 tests/tools/release_pgo.py train build/abcd build/pgo.json
+llvm-profdata merge -o build/abcd.profdata "$work"/profiles/*.profraw
+llvm-profdata show build/abcd.profdata
+cmake -S . -B build -DABCD_PGO=USE
 cmake --build build --target abc_structure abc_file_test record_pipeline_test record_failure_json_test export_directory_test --parallel 3
 sccache --show-stats
 sccache --stop-server
 ctest --test-dir build --no-tests=error -R '^(abc_file|record_pipeline|record_failure_json|export_directory|abcd_cli)_test$' --output-on-failure
 cmake --install build --prefix stage --strip
+python3.11 tests/tools/release_pgo.py verify stage/bin/abcd build/pgo.json
 test "$(stage/bin/abcd --version)" = "abcd $(git rev-parse --short=12 HEAD)"
 readelf -h stage/bin/abcd | tee build/elf-header.txt
 grep -Eq "Class:[[:space:]]+$ELF_CLASS$" build/elf-header.txt
