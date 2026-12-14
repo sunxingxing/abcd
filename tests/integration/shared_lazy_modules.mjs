@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
+import {sourceBody} from './source_header.mjs';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -72,7 +73,7 @@ try {
       const label = `case-${index}-O${opt}`;
       const first = exported(compile(input, label, opt), label);
       const text = readFileSync(first.path, 'utf8');
-      assert.match(text, /^"use shared";/);
+      assert.match(sourceBody(text), /^"use shared";/);
       assert.match(text, fixture.lazy);
       assert.deepEqual(first.flags, fixture.flags);
       const rebuiltLabel = `${label}-rebuilt`;

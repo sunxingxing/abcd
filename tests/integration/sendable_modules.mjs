@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
+import {sourceBody} from './source_header.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join,dirname} from 'node:path';
@@ -165,7 +166,7 @@ export class Bridge {
 }
 try {
   const base=exported(input,'plain'),shared=exported(sharedInput,'shared');
-  assert.match(shared.text,/^"use shared";/);assert(!base.text.includes('"use shared"'));
+  assert.match(sourceBody(shared.text), /^"use shared";/);assert(!base.text.includes('"use shared"'));
   const [method]=JSON.parse(readFileSync(join(dir,'shared',shared.r.method_positions),'utf8')).positions;
   assert.ok(Number.isInteger(method?.method));
   const cli=JSON.parse(run(semantic,[sharedInput,String(method.method),'--record-source','--language-source']));

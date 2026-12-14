@@ -569,9 +569,11 @@ if(ABCD_BUILD_TOOLS)
   if(NOT ABCD_BUILD_REVISION MATCHES "^[0-9a-f]+$")
     set(ABCD_BUILD_REVISION "source-archive")
   endif()
-  target_compile_definitions(abc_structure PRIVATE
-    ABCD_VERSION="${PROJECT_VERSION}"
-    ABCD_BUILD_REVISION="${ABCD_BUILD_REVISION}")
+  foreach(tool IN ITEMS abc_structure abc_semantic)
+    target_compile_definitions(${tool} PRIVATE
+      ABCD_VERSION="${PROJECT_VERSION}"
+      ABCD_BUILD_REVISION="${ABCD_BUILD_REVISION}")
+  endforeach()
   install(TARGETS abc_structure RUNTIME DESTINATION bin)
   install(FILES LICENSE NOTICE DESTINATION .)
   install(FILES docs/licenses/llvm-19.1.7.txt docs/licenses/nlohmann-json-MIT.txt

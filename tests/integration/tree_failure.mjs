@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
+import {sourceBody} from './source_header.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -50,7 +51,7 @@ try {
       }
       if(entity===24892) {
         assert.equal(row.source_language,'arkts');assert.match(row.source,/\.ets$/);
-        assert.match(report.source,/^"use shared";/);
+        assert.match(sourceBody(report.source), /^"use shared";/);
 
       }
 

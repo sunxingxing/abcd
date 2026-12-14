@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
+import {sourceBody} from './source_header.mjs';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -194,7 +195,7 @@ class Item { constructor() { "use sendable"; } }
     }
     const published = join(out, record.source);
     const text = readFileSync(published, 'utf8');
-    assert.match(text, /^"use shared";/);
+    assert.match(sourceBody(text), /^"use shared";/);
     const recovered = await load(text);
     for (const value of [-2, 0, 3]) {
       assert.deepEqual(observe(recovered, value), observe(expected, value), `${tag}/${value}`);

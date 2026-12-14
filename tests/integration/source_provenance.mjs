@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
+import {checkGeneratedPositions} from './source_header.mjs';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
@@ -37,7 +38,9 @@ try {
   run('debug', '--debug-artifacts');
   run('cold');
   assert.equal(run('warm').record_cache_hits, cases.length);
-  const rows = JSON.parse(read(join(root, 'debug/manifest.json'))).records.filter(r => r.source);
+  const manifest = JSON.parse(read(join(root, 'debug/manifest.json')));
+  const build = execFileSync(engine, ['--version'], {encoding: 'utf8'}).trim();
+  const rows = manifest.records.filter(r => r.source);
   assert.equal(rows.length, cases.length);
   const seen = new Set();
   for (const row of rows) {
@@ -51,7 +54,10 @@ try {
     assert.equal(read(join(root, 'cold', expected)), text);
     assert.equal(read(join(root, 'warm', expected)), text);
     const packageName = marker === 8 ? 'demo' : pkg;
-    assert.ok(text.includes('// Package: "' + packageName + '"'), text);
+    const header = text.slice(0, text.indexOf('\n\n') + 2);
+    assert.ok(header.startsWith(`// Decompiled with: ${build}\n// ABC version: ${manifest.abc_version.join('.')}\n`), text);
+    assert.ok(header.includes('// Package: "' + packageName + '"'), text);
+    assert.equal(text.indexOf('//', header.length), -1, text);
     assert.ok(!row.metadata.includes('%26') || marker === 2, row.metadata);
     if (marker === 7) assert.ok(text.includes('// Module: "demo/甲"'));
     if (marker === 8) assert.ok(text.includes('// Runtime package: "runtime"'));
@@ -59,13 +65,13 @@ try {
     const language = marker === 3 ? 'ArkTS' : [4,5,6].includes(marker) ? 'TypeScript' : 'JavaScript';
     assert.ok(text.includes('// Source language: "' + language + '"'), text);
     if (marker === 1) assert.ok(text.includes('// Bundle: "bundle"'));
-    if (marker === 2) assert.ok(!text.includes('version:'));
+    if (marker === 2) assert.doesNotMatch(header, /(?:Package|Module) version:/);
     if (marker === 3) assert.ok(text.includes('// Source file: "src/D.ets"'));
     const version = ['1.0', '2.0', null, '3.1', '1', '2', '5', '7', '8'][marker];
     if (version) assert.ok(text.includes('// Package version: "' + version + '"'), text);
     if (marker === 6) assert.ok(text.includes('// Module version: "4"'));
     const spans = JSON.parse(read(join(root, 'debug', row.entry_positions))).positions;
-    assert.ok(spans.length && spans.every(span => span.end[0] <= text.indexOf('// Package:')));
+    checkGeneratedPositions(text, spans);
   }
   assert.equal(seen.size, cases.length);
 } finally {

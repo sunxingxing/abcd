@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
+import {sourceBody} from './source_header.mjs';
 import {spawnSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
@@ -33,7 +34,7 @@ assert.match(pairedText, /class\s+Logger\s*\{/);
 assert.match(report.source, /export default new \(class Logger \{/);
 assert.doesNotMatch(report.source, /\(\{\["Logger"\]: class/);
 assert.ok(!report.source.includes('let defaultValue'));
-assert.match(report.source, /^import hilog from "@ohos:hilog";/);
+assert.match(sourceBody(report.source), /^import hilog from "@ohos:hilog";/);
 assert.match(report.source, /constructor\(prefix\)\s*\{/);
 for (const field of ['format', 'prefix', 'domain']) assert.match(report.source, new RegExp(`this\\.${field} =`));
 assert.doesNotMatch(report.source, /INCOMPLETE|UNRECOVERED|let \bvalue\d+\b/);
