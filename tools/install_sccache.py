@@ -18,7 +18,7 @@ ASSETS = {
     ("Windows", "amd64"): ("x86_64-pc-windows-msvc", "1a2b19e68170ce500784a9d252c2a63eeca37fe5649bccb6a6bc681072241a34"),
 }
 ASSETS[("Darwin", "arm64")] = (
-    "aarch64-apple-darwin", "308184519b646f5125289e8515b36f6ca65a13a041923994aebe702348674e8e"
+    "aarch64-apple-darwin", "64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1"
 )
 
 
