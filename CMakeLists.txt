@@ -554,7 +554,7 @@ if(ABCD_BUILD_TOOLS)
   target_compile_features(abcd_process PUBLIC cxx_std_20)
   add_executable(abc_semantic tools/abc_semantic.cc
     tools/value_source_inspect.cc tools/record_failure_json.cc tools/family_value_inspect.cc tools/tree_position_json.cc)
-  target_link_libraries(abc_semantic PRIVATE abcd_source abcd_json abcd_process)
+  target_link_libraries(abc_semantic PRIVATE abcd_structure abcd_json abcd_process)
   add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/record_pipeline.cc
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)

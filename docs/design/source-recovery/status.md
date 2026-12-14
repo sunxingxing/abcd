@@ -1,5 +1,14 @@
 # 当前状态
 
+## 1.0.4 调试导出回归
+
+首轮 macOS Release 全量 CTest 运行 1,358 项，失败 29 项，无跳过。修订后重跑原失败项及相关检查，剩余 9 项曾在较早构建复现。尚未把已有的指令证据、异常与引用恢复失败计为通过。
+
+- [单记录检查](../../../tools/value_source_inspect.cc)与导出共用[文件名证据](../../../src/structure/record_path.cc)和来源注释。检查时从同一次调试信息解码保留当前位置表，不遍历无关记录。此前两个出口的源码和行列映射不一致。[闭包重入](../../../tests/integration/lexical_close_reentry.mjs)和[近似导入](../../../tests/integration/approximate_import.mjs)覆盖两种出口。
+- [调试导出](../../../tools/abc_structure.cc)在结构解析提前失败时保留独立的模块失败原因。[延迟导入](../../../tests/integration/lazy_import.mjs)同时检查正常输入、请求数量错误和加载阶段错误。
+- 依赖表此前随线程完成顺序变化。现在复用[清单行排序](../../../tools/record_manifest.h)，仅并发调试导出为每个选中记录增加一个偏移，临时文件按输出字节线性增长。仅依赖表允许缺行。[单元测试](../../../tests/unit/tools/record_pipeline_test.cc)检查乱序、稀疏、重复、越界和必需行缺失。[导出测试](../../../tests/integration/record_pipeline.py)比较单线程和八线程的所有文件，并按当前帮助中声明的线程上限检查越界。
+- [闭包测试](../../../tests/integration/deferred_capture.mjs)继续验证赋值变异能被检测。[迭代器规模检查](../../../tests/isa/iterator_continuation_scale_test.py)区分直接证明与重试路径，前者检查图增长和零切分，不要求不存在的重试计数。上述相关检查共 9 项通过。未放宽恢复判定。
+
 ## 1.0.4 聚合初始化兼容性
 
 全量构建发现可选调试名称占用了 [FunctionSyntax](../../../src/source/function_syntax.h) 的第一个初始化位置。将新增字段放在原有成员之后，保留既有参数顺序和默认空值。四个受影响的默认值及参数表达式测试源文件均已通过原构建参数的编译器语法检查。全量运行结果另计。

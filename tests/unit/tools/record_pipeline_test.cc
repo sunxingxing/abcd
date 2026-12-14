@@ -51,6 +51,14 @@ void CheckManifestRows() {
     Check(direct.Finish() && rows.Finish());
     Check(expected.str() == reordered.str());
   }
+  {
+    std::ostringstream output;
+    ManifestRows sparse(output, ManifestRows::Table::kDependencies);
+    Check(sparse.Reorder(staging, 6));
+    Check(sparse.Append(4, "4") && sparse.Append(1, "1"));
+    Check(!sparse.Append(4, "4") && !sparse.Append(6, "6"));
+    Check(sparse.Finish() && output.str() == "1,4");
+  }
   std::ostringstream output;
   ManifestRows missing(output);
   Check(missing.Reorder(staging, 2));

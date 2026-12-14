@@ -153,6 +153,42 @@ struct SourceName {
   // namespace qualification and receives no path (S3).
   bool evidence_failed = false;
 };
+void ReadSourceName(const SourcePathContext& context, const abc::RecordInfo& record,
+                    SourceName& name, SourceDetails* details) {
+  if (context.bundle_owner && context.bundle_owner != record.offset) return;
+  auto read = ReadSourceIdentity(context.file, context.header, context.index, record, details);
+  if (std::holds_alternative<StructureFailure>(read)) {
+    name.evidence_failed = true;
+    return;
+  }
+  auto& identity = std::get<SourceIdentity>(read);
+  if (identity.state != SourceIdentityState::kUnique) return;
+  const auto parsed = ParsePackageSource(identity.file);
+  if (!parsed) {
+    if (context.bundle_owner == record.offset) {
+      const auto separator = identity.file.find_last_of(u"/\\");
+      const auto start = separator == std::u16string_view::npos ? 0 : separator + 1;
+      const auto basename = std::u16string_view(identity.file).substr(start);
+      if (SourceStem(basename)) {
+        identity.file.erase(0, start);
+        name.bundle = true;
+        name.file = std::move(identity.file);
+      }
+    } else if (SourceStem(identity.file)) {
+      // Relative debug filenames can document an origin without assigning
+      // a module path. Never publish an absolute build-machine path.
+      name.file = std::move(identity.file);
+    }
+    return;
+  }
+  const auto& source = *parsed;
+  if (!RelativeSource(source.entry) || !RelativeSource(source.package) ||
+      !RelativeSource(source.version) || !SourceStem(source.path))
+    return;
+  name.file = std::move(identity.file);
+  // Reparse after moving: short-string storage need not retain its address.
+  name.package = ParsePackageSource(name.file);
+}
 // Reserve before parsing views into owned strings. Neither names nor their
 // contents move afterwards. Sort once by the complete producer namespace;
 // entry/version qualification expresses ambiguity, not recovery admission.
@@ -164,41 +200,9 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context) {
   order.reserve(count);
   names.resize(count);
   for (std::size_t i = 0; i < count; ++i) {
-    if (context.bundle_owner && context.bundle_owner != context.index.records[i].offset) continue;
-    auto read = ReadSourceIdentity(context.file, context.header, context.index,
-                                   context.index.records[i]);
-    if (std::holds_alternative<StructureFailure>(read)) {
-      names[i].evidence_failed = true;
-      continue;
-    }
-    auto& identity = std::get<SourceIdentity>(read);
-    if (identity.state != SourceIdentityState::kUnique) continue;
-    const auto parsed = ParsePackageSource(identity.file);
-    if (!parsed) {
-      if (context.bundle_owner == context.index.records[i].offset) {
-        const auto separator = identity.file.find_last_of(u"/\\");
-        const auto start = separator == std::u16string_view::npos ? 0 : separator + 1;
-        const auto basename = std::u16string_view(identity.file).substr(start);
-        if (SourceStem(basename)) {
-          identity.file.erase(0, start);
-          names[i].bundle = true;
-          names[i].file = std::move(identity.file);
-        }
-      } else if (SourceStem(identity.file)) {
-        // Relative debug filenames can document an origin without assigning
-        // a module path. Never publish an absolute build-machine path.
-        names[i].file = std::move(identity.file);
-      }
-      continue;
-    }
-    const auto& source = *parsed;
-    if (!RelativeSource(source.entry) || !RelativeSource(source.package) ||
-        !RelativeSource(source.version) || !SourceStem(source.path))
-      continue;
     auto& name = names[i];
-    name.file = std::move(identity.file);
-    // Reparse after moving: short-string storage need not retain its address.
-    name.package = ParsePackageSource(name.file);
+    ReadSourceName(context, context.index.records[i], name, nullptr);
+    if (!name.package) continue;
     order.push_back(&name);
   }
   const auto key = [](const SourceName* name) {
@@ -278,6 +282,15 @@ std::variant<RecordPath, PathError> SourcePath(const abc::RecordInfo& record,
   return result;
 }
 }  // namespace
+
+std::optional<std::u16string> InspectSourceName(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::RecordInfo& record, std::optional<abc::EntityOffset> bundle_owner, SourceDetails& details) {
+  SourceName name;
+  ReadSourceName({file, header, index, bundle_owner}, record, name, &details);
+  if (name.evidence_failed) return std::nullopt;
+  return std::move(name.file);
+}
 
 std::variant<RecordPath, PathError> PlanRecordPath(
     const abc::RecordInfo& record) {

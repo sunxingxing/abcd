@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "record_text.h"
+#include "abcd/structure/source_details.h"
 
 #include <new>
 #include <stdexcept>
@@ -18,7 +19,7 @@ bool Fatal(abc::MetadataError error) {
          error == abc::MetadataError::kResourceLimit;
 }
 SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
-                      const abc::RecordInfo& record) {
+                      const abc::RecordInfo& record, SourceDetails* details) {
   if (record.first_method > index.methods.size() ||
       record.method_count > index.methods.size() - record.first_method)
     throw StructureFailure{record.offset, StructureFault::kMemberRange};
@@ -48,7 +49,7 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
           text.file, text.header, *method.debug_info);
       if (const auto* error = std::get_if<abc::MetadataError>(&decoded))
         throw StructureFailure{*method.debug_info, *error};
-      const auto scopes = abc::ReadDebugScopes(
+      auto scopes = abc::ReadDebugScopes(
           text.file, text.header, std::get<abc::DebugInfo>(decoded),
           method.code->instruction_bytes);
       if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&scopes)) {
@@ -57,11 +58,14 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
         state = FileEvidence::kIncomplete;
         break;
       }
-      const auto& positions = std::get<abc::DebugScopes>(scopes);
+      auto& positions = std::get<abc::DebugScopes>(scopes);
       // Only filenames are inputs. Never dereference embedded source-code
       // references or open the named files. One method payload stays live.
       for (const auto& position : positions.positions) observe(position.file);
       observe(positions.terminal_file);
+      // Inspection has no metadata writer. Reuse this decode for its span map.
+      if (details && !positions.positions.empty())
+        details->positions.emplace(method.offset, std::move(positions.positions));
     }
   } catch (const StructureFailure& failure) {
     const auto* error = std::get_if<abc::MetadataError>(&failure.error);
@@ -74,9 +78,9 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
 
 SourceIdentityResult ReadSourceIdentity(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const abc::RecordInfo& record) {
+    const abc::MetadataIndex& index, const abc::RecordInfo& record, SourceDetails* details) {
   try {
-    return Gather(RecordText(file, header), index, record);
+    return Gather(RecordText(file, header), index, record, details);
   } catch (const StructureFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {

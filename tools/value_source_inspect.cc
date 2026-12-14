@@ -14,6 +14,8 @@
 #include <sstream>
 #include <type_traits>
 
+#include "abcd/structure/record_path.h"
+#include "abcd/structure/source_details.h"
 #include "abcd/source/tree_printer.h"
 #include "abcd/source/class_method.h"
 #include "abcd/source/record_source.h"
@@ -143,7 +145,7 @@ int Refused(std::ostream& output, MethodRouteReceipt receipt, InspectionError er
 std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const abc::MethodLookup& lookup, abc::EntityOffset record_id, const RouteInputIdentity& identity,
-    RecordSourceMode mode,
+    RecordSourceMode mode, structure::SourceDetails& details,
     const analysis::MethodRoleIndex* roles = nullptr,
     const analysis::ClassMethodSites* classes = nullptr,
     const analysis::FunctionCreationSites* functions = nullptr) {
@@ -178,13 +180,25 @@ std::variant<RecordSourceResult, InspectionError> BuildInspectedRecord(
     if (!result) return InspectionError::kSites;
     classes = &record_classes.emplace(std::move(*result));
   }
-  return BuildRecordSource(file, header, index, lookup, *owner, *ready, *roles,
+  auto built = BuildRecordSource(file, header, index, lookup, *owner, *ready, *roles,
       identity, functions, classes, tools::ReportSlowMethod, nullptr, mode);
+  if (auto* printed = std::get_if<PrintedSource>(&built)) {
+    const auto bundle = *packed == abc::FilePackaging::kBundle ?
+        BundleSourceEntry::Find(index).owner() : std::nullopt;
+    auto name = structure::InspectSourceName(file, header, index, *owner, bundle, details);
+    if (!name) return InspectionError::kLookup;
+    const auto* attributes = ready->Attributes(file, record_id);
+    structure::RecordPath path;
+    path.embedded_file = std::move(*name);
+    printed->text.AppendComment(structure::SourceProvenance(file, header, *owner, path,
+        attributes ? std::u16string_view{attributes->package_name} : std::u16string_view{}));
+  }
+  return built;
 }
 
 int WriteInspectedRecord(std::ostream& output, const RecordSourceResult& built,
     const PrintedSource& source, abc::EntityOffset record,
-    std::optional<abc::EntityOffset> requested = {}) {
+    const structure::SourceDetails& details, std::optional<abc::EntityOffset> requested = {}) {
   nlohmann::json report{{"route", "value_tree"}, {"source", source.text.View()},
       {"source_contract", SourceContractName(source.contract)},
       {"record", record.value}, {"source_complete", !source.incomplete && !source.approximate}, {"executable", false}};
@@ -194,7 +208,7 @@ int WriteInspectedRecord(std::ostream& output, const RecordSourceResult& built,
     report["source_form"] = "record";
     report["requested_method"] = requested->value;
     output << "{\"method_positions\":";
-    tools::WriteRecordMethodSpans(output, source.method_spans, requested);
+    tools::WriteRecordMethodSpans(output, source.method_spans, requested, &details);
     const auto fields = report.dump();
     output << ',' << std::string_view(fields).substr(1) << '\n';
   } else {
@@ -209,8 +223,10 @@ bool WriteContextualMethod(const corpus::AbcFile& file, const abc::Header& heade
     const MethodRouteReceipt& receipt, std::ostream& output,
     const analysis::FunctionCreationSites* functions = nullptr) {
   if (!receipt.record) return false;
+  const abc::AnnotationIndex annotations;
+  structure::SourceDetails details{annotations, {}, {}, {}};
   const auto inspected = BuildInspectedRecord(file, header, index, lookup, *receipt.record, receipt.identity,
-      RecordSourceMode::kVerified, &roles, &classes, functions);
+      RecordSourceMode::kVerified, details, &roles, &classes, functions);
   const auto* built = std::get_if<RecordSourceResult>(&inspected);
   if (!built) return false;
   const auto* source = std::get_if<PrintedSource>(built);
@@ -219,7 +235,7 @@ bool WriteContextualMethod(const corpus::AbcFile& file, const abc::Header& heade
   if (!source || source->incomplete || !std::ranges::any_of(source->method_spans, [&](const auto& span) {
         return span.method == receipt.method && span.span.begin.byte < span.span.end.byte;
       })) return false;
-  WriteInspectedRecord(output, *built, *source, *receipt.record, receipt.method);
+  WriteInspectedRecord(output, *built, *source, *receipt.record, details, receipt.method);
   return true;
 }
 
@@ -302,7 +318,9 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
   if (scope == ValueSourceScope::kRecordTree ||
       scope == ValueSourceScope::kRecordDraft) {
     const auto mode = scope == ValueSourceScope::kRecordDraft ? RecordSourceMode::kBindingDraft : RecordSourceMode::kVerified;
-    const auto inspected = BuildInspectedRecord(file, header, index, *lookup, method.owner_offset, identity, mode);
+    const abc::AnnotationIndex annotations;
+    structure::SourceDetails details{annotations, {}, {}, {}};
+    const auto inspected = BuildInspectedRecord(file, header, index, *lookup, method.owner_offset, identity, mode, details);
     if (const auto* error = std::get_if<InspectionError>(&inspected))
       return Refused(output, receipt, *error);
     const auto& built = std::get<RecordSourceResult>(inspected);
@@ -314,7 +332,7 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
         if (source->approximate) report["source_approximate"] = true;
         report["draft_publication_pending"] = {"native-lexical-frames"};
         output << "{\"draft_method_positions\":";
-        abcd::tools::WriteRecordMethodSpans(output, source->method_spans, method.offset);
+        abcd::tools::WriteRecordMethodSpans(output, source->method_spans, method.offset, &details);
         const auto fields = report.dump();
         output << ',' << std::string_view(fields).substr(1) << '\n';
       } else {
@@ -323,7 +341,7 @@ int InspectValueSource(const abcd::corpus::AbcFile& file,
       return EXIT_FAILURE;
     }
     if (const auto* source = std::get_if<PrintedSource>(&built))
-      return WriteInspectedRecord(output, built, *source, method.owner_offset);
+      return WriteInspectedRecord(output, built, *source, method.owner_offset, details);
     nlohmann::json report{{"route", "value_tree"}, {"record", method.owner_offset.value},
         {"source_complete", false}, {"executable", false}};
     if (const auto* error = std::get_if<RecordProgramFailure>(&built)) {
