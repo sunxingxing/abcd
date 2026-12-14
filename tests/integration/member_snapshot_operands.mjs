@@ -45,6 +45,20 @@ export function project(open, key) {
   result.other = b;
   return result;
 }
+export function decide(test, read) {
+  try {
+    ({});
+    ({seen: read(0)});
+    if (test ? read(1) : read(2) ? read(3) : read(4))
+      return {north: 1, south: 2, east: 3, west: 4};
+  } catch (error) { return error; }
+  return {};
+}
+export function repeat(test, read) {
+  let n = 0;
+  for (; test ? read(n) : n < 2 ? read(n + 1) : false; ++n) {}
+  return n;
+}
 export class Survey {
   collect(open, measure) {
     const point = open();
@@ -144,6 +158,12 @@ try {
     const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(row?.source_complete, true, JSON.stringify(row?.source_failure));
     const actual = await load(readFileSync(join(out, row.source), 'utf8'), 'emitted-O' + level + '.mjs');
+    const decision = actual.decide.toString();
+    assert.doesNotMatch(decision, /\(\{\}\);/);
+    assert.match(decision, /return \{\n\s+north: 1,\n\s+south: 2,/);
+    for (const body of [decision, actual.repeat.toString()]) {
+      assert.match(body, /\n( +)\? .*\n\1: .*\n\1  \? /);
+    }
     const collect = actual.Survey.prototype.collect.toString();
     for (const body of [collect, actual.project.toString()]) {
       assert.match(body, /const (\w+) = \w+\(\);\s+const \w+ = \1\.x;/);
@@ -160,6 +180,15 @@ try {
       }
     }
     for (const mod of [original, actual]) {
+      for (const flag of [true, false]) {
+        const trace = [];
+        assert.deepEqual(mod.decide(flag, i => { trace.push(i); return i !== 2; }),
+          {north: 1, south: 2, east: 3, west: 4});
+        assert.deepEqual(trace, flag ? [0, 1] : [0, 2, 4]);
+        trace.length = 0;
+        assert.equal(mod.repeat(flag, i => { trace.push(i); return i < 2; }), flag ? 2 : 1);
+        assert.deepEqual(trace, flag ? [0, 1, 2] : [1, 2]);
+      }
       const survey = new mod.Survey();
       const events = [];
       const open = () => {

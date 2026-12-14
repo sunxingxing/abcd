@@ -1686,12 +1686,28 @@ class TreePrinter {
       if (unary->operation != TreeUnary::kNot) break;
       inverted = !inverted; condition = unary->operand;
     }
+    // Preserve the conditional and its short-circuit arms. Each scheduled
+    // operand retains its own indentation, including the loop test on reentry.
+    const auto nested = [&](ExprId id) {
+      return std::holds_alternative<ConditionalExpr>(Tree().expressions[id.value].expression);
+    };
+    const bool multiline = observation == ExpressionObservation::kTruthiness ||
+        nested(condition) || nested(node.consequent) || nested(node.alternate);
+    const auto separator = [&](std::string_view compact, std::string_view token) {
+      Push(multiline ? token : compact);
+      if (multiline) {
+        Push(Indent{depth_});
+        Push(std::string_view("\n"));
+      }
+    };
+    if (multiline) ++depth_;
     // The consequent resets the In parameter. The alternate and test retain it.
     Push(ExpressionOperand{inverted ? node.consequent : node.alternate,
         {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}, {}, observation});
-    Push(std::string_view(" : "));
+    separator(" : ", ": ");
     Push(ExpressionOperand{inverted ? node.alternate : node.consequent, {ExpressionGrammar::kAssignmentValue}, {}, observation});
-    Push(std::string_view(" ? "));
+    separator(" ? ", "? ");
+    if (multiline) --depth_;
     // Omitted NOTs retain the actual condition's span. Their end actions run
     // before either branch; no node is falsely located over a swapped arm.
     for (auto id = node.condition; id != condition;) {
@@ -2484,7 +2500,8 @@ class TreePrinter {
   void Run(EndParameter end) { Result().parameters[end.index].end = written_; }
   void Expression(ObjectExpr node, bool grouped = true) {
     const bool array = node.kind == AggregateKind::kArray;
-    bool multiline = false;
+    constexpr std::uint32_t kInlineObjectProperties = 3;
+    bool multiline = !array && node.properties.count > kInlineObjectProperties;
     // Layout follows typed literal nesting, never sample names or printed text. Scan each owned
     // property once.
     for (std::uint32_t i = 0; i < node.properties.count; ++i) {

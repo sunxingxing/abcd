@@ -191,6 +191,30 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     if(!block)continue;
     for(std::uint32_t j=0;j<block->child_count;++j){
       const auto child=tree.children[block->first_child+j];
+      // Only a discarded literal has no observable identity. Keep script
+      // completion, frame checkpoints and other statement projections intact.
+      if (!tree.script_scope && bindings.frame_markers.empty() &&
+          bindings.frame_resets_before.empty() && bindings.frame_transfers_before.empty() &&
+          bindings.frame_resets_after.empty() && !bindings.statements[child.value] &&
+          !bindings.omitted[child.value] && !loops.initializer_owners[child.value] &&
+          !loops.tail_starts[child.value] && !nullish.Omission(child) &&
+          (nullish.statement_projections.empty() || !nullish.statement_projections[child.value])) {
+        auto discarded = bindings.statement_values[child.value];
+        if (!discarded) {
+          if (const auto* effect = std::get_if<ExpressionStmt>(&tree.statements[child.value].statement))
+            discarded = effect->expression;
+        }
+        if (discarded) {
+          while (bindings.replacements[discarded->value])
+            discarded = bindings.replacements[discarded->value];
+          const auto& value = tree.expressions[discarded->value].expression;
+          const auto* literal = std::get_if<ObjectExpr>(&value);
+          const bool empty_object = std::holds_alternative<EmptyObjectExpr>(value) ||
+              (literal && literal->kind == AggregateKind::kObject && !literal->properties.count);
+          if (empty_object && !bindings.transports[discarded->value])
+            out.omit_snapshots[child.value] = 1;
+        }
+      }
       // A switch's repeated cache reads print once. Forward only its sole
       // adjacent private definition; captured/observable/name-inferred values
       // and every additional read/write keep the original snapshot.
