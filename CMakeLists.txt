@@ -552,6 +552,7 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/record_pipeline.cc
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
+  include(cmake/ReleasePgo.cmake)
   # Packaged binaries report the revision of the configured source checkout.
   find_package(Git QUIET)
   if(Git_FOUND)

@@ -170,12 +170,16 @@ jobs:
           call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
           cd /d "%GITHUB_WORKSPACE%" || exit /b 1
           set "PATH=%CD%\.ci-tools;%PATH%"
-          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
             "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" ^
             -DVCPKG_TARGET_TRIPLET=x86-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ^
             "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF" ^
             "-DABCD_ISA_ROOT=%CD%/dependencies/runtime-core/isa" ^
             "-DABCD_JSON_ROOT=%CD%/dependencies/json" || exit /b 1
+          cmake --build build --target abc_structure --parallel 3 || exit /b 1
+          python tests/tools/release_pgo.py train build/abcd.exe build/pgo.json || exit /b 1
+          if not exist "build\abcd*.pgc" exit /b 1
+          cmake -S . -B build -DABCD_PGO=USE || exit /b 1
           cmake --build build --target abc_structure record_pipeline_test record_failure_json_test export_directory_test --parallel 3 || exit /b 1
           sccache --show-stats || exit /b 1
           sccache --stop-server
@@ -200,6 +204,8 @@ jobs:
           if ((& ./stage/bin/abcd.exe --version) -ne "abcd $revision") { throw 'Unexpected build revision' }
           & ./stage/bin/abcd.exe decompile tests/fixtures/isa/completion_ports/ports-O0.abc -o smoke-output -j 8 --debug-artifacts
           if ($LASTEXITCODE -ne 0 -or !(Test-Path smoke-output/manifest.json)) { exit 1 }
+          python tests/tools/release_pgo.py verify stage/bin/abcd.exe build/pgo.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $package = 'stage/abcd-windows-x86.zip'
           Compress-Archive -LiteralPath stage/bin/abcd.exe,stage/LICENSE,stage/NOTICE,stage/licenses -DestinationPath $package
           Expand-Archive -LiteralPath $package -DestinationPath unpacked

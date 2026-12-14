@@ -1,5 +1,10 @@
 # 当前状态
 
+## 发布构建的 PGO
+
+- [手动工作流](../../../.github/workflows/build-abcd.yml)在各目标平台生成训练版，使用[自建训练用例](../../../tests/tools/release_pgo.py)采集并比对所有输出。[构建配置](../../../cmake/ReleasePgo.cmake)为 MSVC 启用全程序优化并重新链接，Clang 在[合并运行数据](../../../tools/build_linux_release.sh)后重新编译。普通构建默认关闭。训练成本和第二轮构建增加流水线用时，未测得发布平台加速比。
+- macOS AppleClang Release 实跑训练、合并及优化重编译，10 个用例的 120 个输出文件逐字节一致，CLI 测试通过。两个标准库 variant 析构分派实例出现控制流哈希差异，编译器分别丢弃至多 12 次和 0 次计数。Windows 和 Linux 的 PGO 流程仍待手动构建验证。未运行全量回归。
+
 ## 类构建内存
 
 - [定义布局](../../../src/source/class_tree.h)按需分配成员遗漏详情。[临时创建者](../../../src/source/class_capture_flow.h)在无存储和参数依赖时只向类体构建传递表达式映射与修订，填充完成后重新验证完整树。[适用条件与剩余开销](shape-restrictions-audit.md#类成员诊断与创建者证明的生命周期)。
