@@ -298,9 +298,9 @@ authorized. Linked specialist contracts remain binding.
   for bounded hashing, atomic persistence, concurrent access and reporting.
 
 ## 6. Agents and Git
-- Keep GitHub Actions builds manual-only (`workflow_dispatch`) to conserve
-  the account's build quota. Dispatch a workflow only on explicit user request.
-  Verify normal pushes locally.
+- Build each pushed branch commit on GitHub-hosted runners. Keep manual
+  dispatch available for targeted builds and releases. Skip tag pushes and
+  branch deletion. Do not cancel earlier commits when new ones arrive.
 - For a requested new release without an explicit version, increment the
   patch number of the latest published stable version by one (X.Y.Z to
   X.Y.(Z+1)). Honor an explicitly requested version. Set the CMake project

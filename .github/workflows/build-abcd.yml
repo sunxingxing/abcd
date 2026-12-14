@@ -4,6 +4,20 @@
 name: Build abcd
 
 on:
+  workflow_call:
+    inputs:
+      source_ref:
+        type: string
+        required: true
+      targets:
+        type: string
+        default: all
+      windows_only:
+        type: boolean
+        default: false
+      suffix:
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       source_ref:
@@ -27,7 +41,7 @@ jobs:
     name: ${{ matrix.artifact }}
     runs-on: ${{ matrix.runner }}
     concurrency:
-      group: build-abcd-${{ github.ref }}-${{ matrix.artifact }}
+      group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-${{ matrix.artifact }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
@@ -63,7 +77,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-cache/objects
-          key: objects-v1-${{ matrix.artifact }}-${{ hashFiles('tools/install_sccache.py') }}-${{ github.sha }}
+          key: objects-v1-${{ matrix.artifact }}-${{ hashFiles('tools/install_sccache.py') }}-${{ inputs.suffix || github.sha }}
           restore-keys: |
             objects-v1-${{ matrix.artifact }}-${{ hashFiles('tools/install_sccache.py') }}-
       - name: Cache host Ruby and target OpenSSL
@@ -118,7 +132,7 @@ jobs:
             '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ matrix.artifact }}${{ inputs.suffix }}
           path: stage/${{ matrix.artifact }}-*.tar.gz
           if-no-files-found: error
 
@@ -127,7 +141,7 @@ jobs:
     name: abcd-windows-x86
     runs-on: windows-2025
     concurrency:
-      group: build-abcd-${{ github.ref }}-abcd-windows-x86
+      group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-abcd-windows-x86
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -149,7 +163,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-cache/objects
-          key: objects-v1-abcd-windows-x86-${{ hashFiles('tools/install_sccache.py') }}-${{ github.sha }}
+          key: objects-v1-abcd-windows-x86-${{ hashFiles('tools/install_sccache.py') }}-${{ inputs.suffix || github.sha }}
           restore-keys: |
             objects-v1-abcd-windows-x86-${{ hashFiles('tools/install_sccache.py') }}-
       - name: Identify the Windows build environment
@@ -238,14 +252,14 @@ jobs:
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: abcd-windows-x86
+          name: abcd-windows-x86${{ inputs.suffix }}
           path: stage/abcd-windows-x86-*.zip
           if-no-files-found: error
       - name: Upload Win32 test crash diagnostics
         if: ${{ failure() && steps.verify_win32.outcome == 'failure' && hashFiles('build/win32-crashes/*.dmp') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: abcd-win32-test-crash
+          name: abcd-win32-test-crash${{ inputs.suffix }}
           path: |
             build/win32-crashes/*.dmp
             build/abcd.pdb
@@ -256,7 +270,7 @@ jobs:
     name: abcd-macos-arm64
     runs-on: macos-15
     concurrency:
-      group: build-abcd-${{ github.ref }}-abcd-macos-arm64
+      group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-abcd-macos-arm64
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -284,7 +298,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-cache/objects
-          key: objects-v1-abcd-macos-arm64-${{ hashFiles('tools/install_sccache.py') }}-${{ github.sha }}
+          key: objects-v1-abcd-macos-arm64-${{ hashFiles('tools/install_sccache.py') }}-${{ inputs.suffix || github.sha }}
           restore-keys: |
             objects-v1-abcd-macos-arm64-${{ hashFiles('tools/install_sccache.py') }}-
       - name: Build optimized Apple Silicon binary
@@ -322,6 +336,6 @@ jobs:
           python3 tests/tools/release_pgo.py verify unpacked/abcd build/pgo.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: abcd-macos-arm64
+          name: abcd-macos-arm64${{ inputs.suffix }}
           path: stage/abcd-macos-arm64-*.zip
           if-no-files-found: error
