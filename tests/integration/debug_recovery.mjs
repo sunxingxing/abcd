@@ -31,11 +31,11 @@ export function shadow(first) {
   const value3 = value2 + 2;
   return [value2, value3, first];
 }`;
-function compile(name, code, debug) {
+function compile(name, code, debug, options = []) {
   const abc = name + '.abc';
   const output = join(root, name);
   writeFileSync(join(root, name + '.js'), code);
-  execFileSync(compiler, ['--module', ...(debug ? ['--debug-info'] : []),
+  execFileSync(compiler, ['--module', ...options, ...(debug ? ['--debug-info'] : []),
     '--output=' + abc, name + '.js'], {cwd: root});
   execFileSync(engine, ['d', abc, '-o', output, '--workers', '8', '--debug-artifacts'],
     {cwd: root, env: {...process.env, ABCD_CACHE_DIR: 'off'}});
@@ -78,6 +78,60 @@ try {
       else assert.deepEqual([span.original.method, span.original.line, span.original.column],
         [compute.entity, event.line, event.column]);
     }
+  }
+  // The captured constructor survives reassignment of the exported binding.
+  // Exercise both an initializer and a direct declaration, including a
+  // descendant closure and names already taken by a field and module binding.
+  for (const [name, fields, opt] of [
+    ['plain', '', 0],
+    ['initialized', 'static current;', 0],
+    ['optimized', 'static current;', 2],
+    ['collision', 'static RegistryRef = 11; static current;', 2],
+  ]) {
+    const conflict = name === 'collision';
+    const {file, text} = compile(name, `
+      ${conflict ? 'export const RegistryClass = 9;' : ''}
+      export class Registry {
+        ${fields}
+        static open() {
+          if (!Registry.current) Registry.current = new Registry();
+          return Registry.current;
+        }
+        read() { return () => Registry.current; }
+      }
+      export function reset() { Registry = null; }
+    `, false, [`--opt-level=${opt}`]);
+    const mod = await import(pathToFileURL(file).href);
+    const original = mod.Registry;
+    const item = original.open();
+    const read = item.read();
+    mod.reset();
+    assert.equal(mod.Registry, null);
+    assert.equal(original.open(), item);
+    assert.equal(read(), item);
+    assert.equal(original.name, 'Registry');
+    assert.match(text, /new RegistryRef\d*\(\)/);
+    assert.doesNotMatch(text, /(?:local|value)\d+\.current/);
+    if (conflict) {
+      assert.equal(mod.RegistryClass, 9);
+      assert.equal(original.RegistryRef, 11);
+      assert.match(text, /new RegistryRef\d+\(\)/);
+      assert.match(text, /const RegistryClass\d+ = class Registry/);
+    }
+  }
+  // A mutable captured binding is not a stable reference to the class.
+  {
+    const {file, text} = compile('writable', `
+      export function make() {
+        let active = class Worker {};
+        return [() => active, next => { active = next; }];
+      }
+    `, false);
+    const [read, write] = (await import(pathToFileURL(file).href)).make();
+    assert.equal(read().name, 'Worker');
+    write(null);
+    assert.equal(read(), null);
+    assert.doesNotMatch(text, /\bWorkerRef\d*\b/);
   }
   const spec = '@normalized:N&&&@scope/demo/lib&1.2';
   const {read, row} = compile('requests', 'import {thing} from "' + spec +
