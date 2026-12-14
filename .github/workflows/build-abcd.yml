@@ -268,7 +268,7 @@ jobs:
   macos_arm64:
     if: ${{ !inputs.windows_only && inputs.targets != 'linux' }}
     name: abcd-macos-arm64
-    runs-on: macos-15
+    runs-on: macos-26
     concurrency:
       group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-abcd-macos-arm64
       cancel-in-progress: false
