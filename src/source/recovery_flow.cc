@@ -97,6 +97,7 @@ struct Context {
   FlowLoopContext loop_scope=UnmodeledScope{};
   ExpressionRole expression_role=ExpressionRole::kValue;
   std::optional<StmtId> iteration;
+  std::uint32_t body_position = 0;
   // Return/jump cleanup and the route to the nearest catch are distinct.
   // A protected body reaches its own catch before any enclosing finally.
   std::optional<Point> throw_cleanup;
@@ -1546,6 +1547,38 @@ class FlowBuilder {
     Append(edges_,{from,to,completion,events_[to.value].incoming,events_[from.value].outgoing});
     events_[to.value].incoming=events_[from.value].outgoing=next;
   }
+  // Before completion analysis, a result save inside a try can appear
+  // to throw into its own handler. Earlier direct body declarations
+  // have committed on every path reaching a subsequent statement. Prove
+  // only the PutValue port here. The RHS keeps all its exception edges.
+  bool InitializedBodyStore(const TreeExpression& node, const Context& context) {
+    if (!context.body_position || !projection_.original ||
+        projection_.original->exception_stages.empty()) return false;
+    const auto* assignment = std::get_if<AssignmentExpr>(&node);
+    const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+    if (!target || Resolve(target->symbol) != target->symbol) return false;
+    if (body_initialized_.empty()) {
+      body_initialized_.resize(tree_.symbols.size());
+      const auto& body = std::get<BlockStmt>(tree_.statements[tree_.body.value].statement);
+      for (std::size_t i = 0; i < body.child_count; ++i) {
+        const auto id = tree_.children[body.first_child + i].value;
+        const auto* decl = std::get_if<DeclarationStmt>(&tree_.statements[id].statement);
+        const auto changed = [&](const auto& rows) { return !rows.empty() && bool(rows[id]); };
+        if (changed(projection_.omitted)) continue;
+        if (!decl || decl->initializer || changed(projection_.initializers) ||
+            changed(projection_.declaration_completions) || changed(projection_.declaration_values) ||
+            changed(projection_.forwarded_values) || changed(projection_.undefined_stores) ||
+            changed(projection_.loop_declarations) || changed(projection_.statement_values)) continue;
+        const auto symbol = decl->symbol;
+        if (tree_.symbols[symbol.value].scope == tree_.body_scope && Resolve(symbol) == symbol &&
+            WritableRecoveryBinding(tree_, symbol))
+          body_initialized_[symbol.value] = i + 1;
+      }
+    }
+    const auto declared = body_initialized_[target->symbol.value];
+    return declared && declared < context.body_position;
+  }
+  std::vector<std::uint32_t> body_initialized_;
   SymbolId Resolve(SymbolId symbol) const {
     return BindingProjection{projection_.aliases,projection_.storage,projection_.read_bindings}.Storage(symbol);
   }
@@ -1645,7 +1678,11 @@ class FlowBuilder {
     const auto& block=std::get<BlockStmt>(tree_.statements[block_id.value].statement);
     RequireTree(first<=end && end<=block.child_count,Error::kOwnership);
     auto next=context.next;
-    for(auto i=end;i>first;--i){next=Stmt(tree_.children[block.first_child+i-1],context.Child(next,parent));}
+    for (auto i = end; i > first; --i) {
+      auto child = context.Child(next, parent);
+      if (block_id == tree_.body) child.body_position = i;
+      next = Stmt(tree_.children[block.first_child + i - 1], child);
+    }
     return next;
   }
   Point CloseFailureTarget(StmtId loop,const Context& context) const {
@@ -2147,7 +2184,7 @@ class FlowBuilder {
     if(carry == CarryKind::kOrdinary &&
         evaluation==ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert &&
-        !projection_.normal_stores[at.id.value])Link(effect,context.thrown,suspension?FlowCompletion::kResumeThrow:FlowCompletion::kThrow);
+        !projection_.normal_stores[at.id.value] && !InitializedBodyStore(node,context))Link(effect,context.thrown,suspension?FlowCompletion::kResumeThrow:FlowCompletion::kThrow);
     if(suspension)events_[effect.value].kind=FlowEventKind::kSuspend;
     if (std::holds_alternative<YieldExpr>(node)) {
       bool closes = false;

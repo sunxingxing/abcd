@@ -53,6 +53,7 @@ class BundleSourceEntry {
 // the task. File identity and indexed method owner must both match.
 class RecordModuleContext {
  public:
+  bool AmbientStore(std::size_t slot) const { return slot < ambient_count_; }
   abc::EntityOffset record() const { return record_; }
   // Immutable same-owner attributes, including absent versus false shared.
   // Holding these facts does not admit shared source or certify initialization.
@@ -95,6 +96,9 @@ class RecordModuleContext {
 
  private:
   friend class RecordModuleNames;
+  friend class RecordStoreProjection;
+  // A record-only projection. Never use this as a proof of initialization.
+  std::size_t ambient_count_ = 0;
   bool HasImports() const;
   friend std::variant<RecordModuleContext, RecordModuleFailure>
   ReadRecordModuleContext(const corpus::AbcFile&, const abc::Header&,

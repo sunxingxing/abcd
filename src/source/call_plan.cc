@@ -560,7 +560,9 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       const bool inline_read = MemberReferenceInline(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property);
       Require(!member->guarded || (!inline_read &&
           GuardedSnapshot(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property)), Error::kBinding);
-      const bool native_reference = inline_read || member->guarded;
+      // With an explicit receiver operation available, preserve the raw
+      // snapshots when the optional call still depends on a later projection.
+      const bool native_reference = inline_read || (member->guarded && (!may_host || alternatives.empty()));
       if (!native_reference) {
         if (!may_host || alternatives.empty()) {
           const OpId call{static_cast<std::uint32_t>(i)};

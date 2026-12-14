@@ -11,6 +11,7 @@
 namespace abcd::source {
 struct GlobalScope;
 struct ModuleBindingNames;
+struct ModuleStorePlan;
 enum class ModuleEnclosureError : std::uint8_t {
   kIdentity, kMissingModule, kName, kDuplicate, kBinding, kShadowed,
   kResourceLimit, kWorkLimit, kFileChanged, kMetadata, kContract, kModuleKind, kRequestPhases
@@ -32,6 +33,7 @@ class ModuleEnclosure {
       const corpus::AbcFile& file, const abc::Header& header,
       const RecordModuleContext& context, RouteInputIdentity identity,
       ModuleOwnerId owner, ModuleBindingNames* names = nullptr);
+  const ModuleStorePlan* Stores() const { return stores_.get(); }
   const RecordModuleContext& Context() const { return context_; }
   const RouteInputIdentity& Identity() const { return identity_; }
   ModuleOwnerId Owner() const { return owner_; }
@@ -52,6 +54,8 @@ class ModuleEnclosure {
   ModuleEnclosure(RecordModuleContext context, RouteInputIdentity identity,
       ModuleOwnerId owner, std::span<const abc::ModuleImport> regular_imports)
       : context_(std::move(context)), identity_(identity), owner_(owner), regular_imports_(regular_imports) {}
+  friend class RecordStoreProjection;
+  std::shared_ptr<const ModuleStorePlan> stores_;
   RecordModuleContext context_;
   RouteInputIdentity identity_;
   ModuleOwnerId owner_;

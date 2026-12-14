@@ -1,6 +1,13 @@
 # 当前状态
 
-## 模块初始化函数作为源码输入
+## 模块入口、回调存储和异常路径
+
+- [记录发布](../../../src/source/record_tree.cc)与[源码打印](../../../src/source/tree_printer.cc)保留同步模块入口的自引用、重入和提前返回。Ark 模块槽可由回调首次写入，私有读屏障保留初始化前的异常。原生引用无法发布且外部读取已需要近似语义时，可保留显式接收者并标明对 Reflect.apply 的依赖。
+- [恢复流](../../../src/source/recovery_flow.cc)区分右值异常与已初始化局部变量的赋值。[异常保存验证](../../../src/source/exception_stage_recovery.cc)复用支配关系、到达定义和双向执行历史。分支方向同时保留迭代步进保存。[共享原因、相邻路径、适用条件与限制](shape-restrictions-audit.md#可调用的模块入口与异常快照)。
+- macOS Release 构建成功，12 项定向 CTest 全部通过。覆盖[自建入口和调用](../../../tests/isa/module_entry_input_test.py)、[迭代和异步异常](../../../tests/integration/for_of_native_snapshot.mjs)、[重复保存与反例](../../../tests/unit/source/exception_result_recovery_test.cc)，以及普通脚本、宿主调用、阶段组合与保护调用。定点导出全部通过语法解析，先前已恢复的同组源码逐字节一致。未运行全量回归或设备验证。
+- 外部模块的未保护读取仍可能在循环依赖中与 JavaScript 异常行为不同，继续标记 APPROXIMATE。未新增内存控制。定点复验仍观察到超过项目峰值目标的进程，资源目标未通过。
+
+## 模块初始化函数作为源码输入（此前阶段）
 
 - **共享根因。** 基线 `0615df41f` 的绑定计划能证明调用帧函数的身份，构造源码树时仍要求已证实的普通函数创建名。模块入口由加载器创建，没有这个源码声明。自建的显式读和隐含寄存器读经过同一绑定检查并在基线被拒绝。 [绑定计划](../../../src/source/binding_plan.cc) [源码树](../../../src/source/function_tree.cc) [自建回归](../../../tests/isa/module_entry_input_test.py)
 - **触发范围。** 保留读取、寄存器重分配、复制和控制流拆分均交付同一个原始函数对象。回归观察对象身份、重复实参、正常和抛出路径、名称冲突及未使用的读取。普通子函数仍使用它自己的具名绑定。脚本入口没有模块入口能力，能提前执行的回调也没有已初始化模块槽的保证。 [行为和反例](../../../tests/isa/module_entry_input_test.py)

@@ -857,8 +857,36 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     }
     return false;
   };
+  // Distinct bytecode prefixes can become saves for one composed
+  // expression. Transfer the count obligation only when every covered
+  // throw sees the same later, equivalent private write in this statement.
+  struct StageOwner {
+    std::optional<ExprId> replacement;
+    bool fixed = false;
+  };
+  std::vector<StageOwner> owners;
+  const auto observe = [&](FlowDefinitionId expected, std::optional<FlowDefinitionId> actual) {
+    const auto from = flow.definitions[expected.value].point;
+    const auto& stage = boundaries[from.value];
+    if (!stage || stage->kind != BoundaryKind::kStage) return;
+    const auto to = actual ? flow.definitions[actual->value].point : from;
+    const auto& target = boundaries[to.value];
+    if (owners.empty()) owners.resize(flow.expressions.size());
+    auto& owner = owners[stage->root.value];
+    if (owner.fixed) return;
+    if (from == to || !target || target->kind != BoundaryKind::kStage ||
+        target->root == stage->root || !order.Dominates(from, to) ||
+        !order.Dominates(to, flow.expressions[stage->root.value]) ||
+        !flow.expression_owners[stage->root.value] ||
+        flow.expression_owners[stage->root.value] != flow.expression_owners[target->root.value] ||
+        (owner.replacement && owner.replacement != target->root)) {
+      owner.fixed = true;
+      owner.replacement.reset();
+    } else owner.replacement = target->root;
+  };
   std::sort(expected_states.begin(), expected_states.end(), less);
   for (std::size_t i = 0; i < expected_states.size();) {
+    const auto first = i;
     const auto expected = expected_states[i++];
     while (i < expected_states.size() && expected_states[i].query == expected.query) {
       need(same_saved_value(expected_states[i++].definition, expected.definition));
@@ -868,6 +896,12 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     for (auto fact = range.first; fact != range.second; ++fact) {
       need(same_saved_value(fact->definition, expected.definition, true));
     }
+    // Several bytecode exits may share the same native throw port.
+    const bool unique = range.second - range.first == 1 &&
+        std::all_of(expected_states.begin() + first, expected_states.begin() + i,
+            [&](const auto& row) { return row.definition == expected.definition; });
+    for (auto j = first; j < i; ++j)
+      observe(expected_states[j].definition, unique ? std::optional{range.first->definition} : std::nullopt);
   }
   // Each definition is anchored to its original normal entry or repeat edge.
   // The same physical Before may run after different such edges. Require a
@@ -913,10 +947,19 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     pattern_saves.resize(repeated);
     flow.repeated_pattern_saves = std::move(pattern_saves);
   }
-  std::vector<FlowStageBoundary> result; result.resize(query_count);
+  std::vector<FlowStageBoundary> result; result.reserve(query_count);
   for (std::size_t i = 0; i < query_count; ++i) {
     const auto point = queries[i]; const auto boundary = *boundaries[point.value];
-    result[i] = {point, boundary.root, boundary.kind};
+    auto root = boundary.root;
+    if (!owners.empty()) {
+      if (const auto other = owners[root.value].replacement; other && owners[other->value].fixed) {
+        // Keep every physical save. The bidirectional execution verifier
+        // still rejects any bypass, throw, repetition or intervening boundary.
+        if (boundary.kind == BoundaryKind::kExpression) continue;
+        root = *other;
+      }
+    }
+    result.push_back({point, root, boundary.kind});
   }
   return result;
 }

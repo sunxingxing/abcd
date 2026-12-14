@@ -24,6 +24,10 @@ const cases = [
   {name: 'changed-backedge', body: 'for (const item of iterable) { result = item; visit(item); }'},
   {name: 'changed-constant', body: 'for (const item of iterable) { result = false; visit(item); }'},
   {name: 'changed-after-call', body: 'for (const item of iterable) { visit(item); result = finish(); }'},
+  // A coalesced header phi still needs the step snapshot on the
+  // directly taken repeat edge when the other arm owns a statement.
+  {name: 'conditional-step', body: 'for (const item of iterable) { result = item; if (enterLoop) visit(item); }'},
+  {name: 'copied-step', body: 'for (const item of iterable) { const next = item; result = next; if (!enterLoop) visit(next); }'},
   {name: 'changed-on-continue',
     body: 'for (const item of iterable) { if (visit(item)) { result = finish(); continue; } }'},
   {name: 'changed-on-separate-continues',
@@ -38,6 +42,11 @@ const cases = [
     body: 'for await (const item of iterable) {}'},
   {name: 'async-changed-backedge', asyncIteration: true,
     body: 'for await (const item of iterable) { result = item; visit(item); }'},
+  {name: 'await-save', asyncIteration: true,
+    body: 'try { result = await finish(); } catch (error) { visit(0); }', tail: 'visit(1);'},
+  {name: 'await-save-copy', asyncIteration: true,
+    body: 'try { const saved = await finish(); result = saved; } catch (error) { visit(0); }',
+    tail: 'if (enterLoop) visit(1);'},
   {name: 'async-body-await', asyncIteration: true,
     body: 'for await (const item of iterable) { visit(await finish(item)); }'},
 ];
