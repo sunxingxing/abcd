@@ -14,6 +14,7 @@
 #include "abcd/source/string_literal.h"
 
 namespace abcd::structure {
+struct SourceDetails;
 enum class StructureFault {
   kMemberRange,
   kOwner,
@@ -51,6 +52,7 @@ struct RecordModuleStructure {
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::RecordInfo& record, abc::FilePackaging packaging,
     std::ostream& metadata, std::ostream& declarations,
-    const RecordModuleStructure* resolved_module = nullptr);
+    const RecordModuleStructure* resolved_module = nullptr,
+    SourceDetails* details = nullptr);
 }  // namespace abcd::structure
 #endif

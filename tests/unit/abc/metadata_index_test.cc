@@ -1,7 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "abcd/abc/metadata_index.h"
+#include "abcd/abc/annotation_index.h"
+#include "abcd/abc/method_proto.h"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -10,6 +11,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <source_location>
+#include <cstdio>
 #include <string>
 #include <variant>
 #include <vector>
@@ -18,8 +21,11 @@
 
 namespace {
 
-void Check(bool condition) {
-  if (!condition) std::abort();
+void Check(bool condition, std::source_location location = std::source_location::current()) {
+  if (!condition) {
+    std::fprintf(stderr, "metadata assertion failed at line %u\n", location.line());
+    std::abort();
+  }
 }
 
 void Put32(std::vector<std::uint8_t>& bytes, std::size_t at,
@@ -107,7 +113,7 @@ struct Fixture {
     bytes[366] = 0xcc;
   }
 
-  std::variant<abcd::abc::MetadataIndex, abcd::abc::MetadataError> Build() const {
+  auto WithFile(auto read) const {
     char path[] = "/tmp/abcd-metadata-XXXXXX";
     const int fd = mkstemp(path);
     Check(fd >= 0);
@@ -117,10 +123,12 @@ struct Fixture {
     auto opened = abcd::corpus::AbcFile::Open(path);
     Check(
         std::holds_alternative<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
-    auto result = abcd::abc::BuildMetadataIndex(
-        *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened), header);
+    auto result = read(*std::get<std::unique_ptr<abcd::corpus::AbcFile>>(opened));
     unlink(path);
     return result;
+  }
+  abcd::abc::MetadataResult Build(abcd::abc::AnnotationIndex* refs = nullptr) const {
+    return WithFile([&](const auto& file) { return abcd::abc::BuildMetadataIndex(file, header, refs); });
   }
 };
 
@@ -151,6 +159,31 @@ int main() {
   Check(!index.methods[0].debug_info);
   Check(index.methods[0].owner_offset.value == 128);
   Check(index.methods[0].proto_offset->value == 300);
+  {
+    using namespace abcd::abc;
+    auto typed = fixture;
+    auto read = [&] {
+      return typed.WithFile([&](const auto& file) { return ReadMethodProto(file, typed.header, index, {300}); });
+    };
+    Put16(typed.bytes, 300, 0x007a);  // f64 (i32)
+    const auto scalar = std::get<MethodProto>(read());
+    Check(scalar.result.kind == ProtoKind::kF64 && scalar.arguments.size() == 1 &&
+          scalar.arguments[0].kind == ProtoKind::kI32);
+    Put16(typed.bytes, 300, 0xde7d);  // reference (i32, tagged, reference)
+    Put16(typed.bytes, 302, 0);
+    Put16(typed.bytes, 304, 0);
+    Put16(typed.bytes, 306, 0);
+    const auto refs = std::get<MethodProto>(read());
+    Check(refs.result.descriptor == EntityOffset{128} && refs.arguments.size() == 3);
+    Check(refs.arguments[1].kind == ProtoKind::kTagged &&
+          refs.arguments[2].descriptor == refs.result.descriptor);
+    Put16(typed.bytes, 306, 1);
+    Check(std::holds_alternative<MetadataError>(read()));
+    for (auto malformed : {0x0000, 0x0017, 0x000f}) {
+      Put16(typed.bytes, 300, malformed);
+      Check(std::get<MetadataError>(read()) == MetadataError::kUnknownTag);
+    }
+  }
   Check(index.methods[0].code.has_value());
   Check(index.methods[0].code->offset.value == 360);
   Check(index.methods[0].code->instruction_offset.value == 364);
@@ -170,7 +203,19 @@ int main() {
       Put32(annotated.bytes, at + 1, 370 + i);
     }
     annotated.bytes[kFirstTag + std::size(tags) * kTaggedReferenceBytes] = 0;
-    const auto parsed = annotated.Build();
+    abcd::abc::AnnotationIndex refs;
+    const auto parsed = annotated.Build(&refs);
+    using abcd::abc::AnnotationKind;
+    Check(refs.size() == 5 && refs[0].kind == AnnotationKind::kRuntime);
+    Check(refs[1].kind == AnnotationKind::kOrdinary && refs[1].item.value == 372);
+    Check(refs[3].kind == AnnotationKind::kType && refs[4].kind == AnnotationKind::kRuntimeType);
+    auto record = fixture;
+    record.bytes[140] = record.bytes[141] = 0;
+    record.bytes[142] = 4;
+    Put32(record.bytes, 143, 370);
+    record.bytes[147] = 0;
+    Check(std::holds_alternative<abcd::abc::MetadataIndex>(record.Build(&refs)));
+    Check(refs.size() == 1 && refs[0].owner.value == 128 && refs[0].item.value == 370);
     Check(std::holds_alternative<abcd::abc::MetadataIndex>(parsed));
     const auto& annotations =
         std::get<abcd::abc::MetadataIndex>(parsed).methods[0].annotations;

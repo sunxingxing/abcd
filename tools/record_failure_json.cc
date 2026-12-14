@@ -14,6 +14,7 @@
 #include "../src/source/exception_region_json.h"
 #include "../src/source/tree_print_failure_json.h"
 #include "record_failure_json.h"
+#include "abcd/structure/source_details.h"
 #include "../src/source/guarded_call_json.h"
 #include "../src/source/control_failure_json.h"
 #include "../src/source/tree_failure_json.h"
@@ -243,7 +244,7 @@ bool RecordFailureIsFatal(const source::RecordSourceResult& result,
 }
 
 void WriteRecordSpan(std::ostream& output, const source::GeneratedSpan& span,
-                     std::optional<abc::EntityOffset> method) {
+                     std::optional<abc::EntityOffset> method, const structure::SourceDetails* details) {
   // These rows contain only unsigned coordinates and a closed enum of ASCII
   // identifiers. Stream the same sorted keys without allocating a JSON tree
   // per span. Decimal conversion must not depend on the stream locale or flags.
@@ -271,18 +272,36 @@ void WriteRecordSpan(std::ostream& output, const source::GeneratedSpan& span,
   }
   output << ",\"origin_kind\":\"" << source::SpanOriginName(span.origin) << "\",\"pc\":";
   number(span.pc.value);
+  if (details && span.origin != source::SpanOrigin::kRecoveryGap) {
+    const auto owner = method ? method : details->entry;
+    if (const auto* original = owner ? details->Original(*owner, span.pc.value) : nullptr) {
+      output << ",\"original\":{\"method\":";
+      number(owner->value);
+      output << ",\"pc\":";
+      number(original->pc);
+      output << ",\"line\":";
+      number(*original->line);
+      output << ",\"column\":";
+      number(original->column);
+      if (original->file) {
+        output << ",\"file_ref\":";
+        number(original->file->value);
+      }
+      output << '}';
+    }
+  }
   output << '}';
 }
 
 void WriteRecordMethodSpans(std::ostream& output, std::span<const source::MethodGeneratedSpan> spans,
-                           std::optional<abc::EntityOffset> method) {
+                           std::optional<abc::EntityOffset> method, const structure::SourceDetails* details) {
   output << '[';
   bool comma = false;
   for (const auto& mapped : spans) {
     if (method && mapped.method != *method) continue;
     if (comma) output << ',';
     comma = true;
-    WriteRecordSpan(output, mapped.span, mapped.method);
+    WriteRecordSpan(output, mapped.span, mapped.method, details);
   }
   output << ']';
 }

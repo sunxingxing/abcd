@@ -140,9 +140,7 @@ bool RelativeSource(std::u16string_view path) {
 std::optional<std::u16string_view> SourceStem(std::u16string_view file) {
   const auto dot = file.rfind(u'.');
   if (dot == std::u16string_view::npos) return {};
-  const auto suffix = file.substr(dot);
-  if (suffix != u".ts" && suffix != u".ets" && suffix != u".js" &&
-      suffix != u".mjs" && suffix != u".cjs") return {};
+  if (!OriginalLanguage(file)) return {};
   const auto stem = file.substr(0, dot);
   if (!RelativeSource(stem) || !RelativeSource(file)) return {};
   return stem;

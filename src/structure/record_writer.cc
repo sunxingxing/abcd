@@ -4,8 +4,10 @@
 #include "abcd/structure/record_writer.h"
 
 #include "abcd/abc/call_type.h"
+#include "abcd/abc/method_proto.h"
 #include "abcd/corpus/abc_file.h"
 #include "record_text.h"
+#include "abcd/structure/source_details.h"
 
 namespace abcd::structure {
 std::u16string RecordText::Read(abc::EntityOffset offset) const {
@@ -59,6 +61,46 @@ void Flag(std::ostream& out, std::optional<bool> value) {
   else
     out << "null";
 }
+void WriteProto(const RecordText& text, const abc::MetadataIndex& index,
+                abc::EntityOffset offset, std::ostream& out) {
+  const auto decoded = abc::ReadMethodProto(text.file, text.header, index, offset);
+  if (const auto* error = std::get_if<abc::MetadataError>(&decoded)) {
+    if (*error == abc::MetadataError::kFileChanged || *error == abc::MetadataError::kRead ||
+        *error == abc::MetadataError::kResourceLimit) throw StructureFailure{offset, *error};
+    out << ",\"proto_error\":" << static_cast<unsigned>(*error);
+    return;
+  }
+  const auto& proto = std::get<abc::MethodProto>(decoded);
+  const auto write = [&](const abc::ProtoType& type) {
+    constexpr std::string_view labels[]{"", "void", "u1", "i8", "u8", "i16", "u16", "i32",
+        "u32", "f32", "f64", "i64", "u64", "reference", "tagged"};
+    static_assert(std::size(labels) == static_cast<unsigned>(abc::ProtoKind::kTagged) + 1);
+    out << "{\"kind\":\"" << labels[static_cast<unsigned>(type.kind)] << '"';
+    if (type.descriptor) {
+      try {
+        const auto name = text.Read(*type.descriptor);
+        out << ",\"descriptor\":";
+        text.String(out, name);
+      } catch (const StructureFailure& failure) {
+        const auto* error = std::get_if<abc::MetadataError>(&failure.error);
+        if (!error || *error == abc::MetadataError::kFileChanged || *error == abc::MetadataError::kRead ||
+            *error == abc::MetadataError::kResourceLimit) throw;
+        out << ",\"descriptor_error\":" << static_cast<unsigned>(*error);
+      }
+    }
+    out << '}';
+  };
+  out << ",\"vm_signature\":{\"return_type\":";
+  write(proto.result);
+  out << ",\"arguments\":[";
+  bool comma = false;
+  for (const auto& argument : proto.arguments) {
+    if (comma) out << ',';
+    comma = true;
+    write(argument);
+  }
+  out << "]}";
+}
 void WriteMethod(const RecordText& text, const abc::MetadataIndex& index,
                  const abc::MethodLookup& lookup, const abc::MethodInfo& method,
                  std::ostream& out, std::ostream& declaration) {
@@ -70,6 +112,7 @@ void WriteMethod(const RecordText& text, const abc::MetadataIndex& index,
   const auto name = text.Read(method.name_offset);
   out << "{\"entity\":" << method.offset.value << ",\"encoded_name\":";
   text.String(out, name);
+  WriteAnnotations(text, index, method.offset, out);
   out << ",\"runtime_name\":";
   bool ascii = true;
   for (const auto ch : name) ascii &= ch != 0 && ch < 0x80;
@@ -88,10 +131,9 @@ void WriteMethod(const RecordText& text, const abc::MetadataIndex& index,
       << "\",\"sendable\":" << (attributes.sendable ? "true" : "false")
       << ",\"debug_info\":";
   OptionalOffset(out, method.debug_info);
-  out << ",\"debug\":";
-  WriteDebugStructure(text, method, out);
   out << ",\"proto\":";
   OptionalOffset(out, method.proto_offset);
+  if (method.proto_offset) WriteProto(text, index, *method.proto_offset, out);
   out << ",\"abi\":";
   declaration << "// method " << method.offset.value << " ";
   text.String(declaration, name);
@@ -117,6 +159,8 @@ void WriteMethod(const RecordText& text, const abc::MetadataIndex& index,
     declaration << " parameter_slots=" << layout.parameters;
   } else
     out << "null";
+  out << ",\"debug\":";
+  WriteDebugStructure(text, method, out, method_frame ? &*method_frame : nullptr);
   WriteClassSites(text, index, lookup, method, out,
                   method_frame ? &*method_frame : nullptr);
   out << '}';
@@ -129,9 +173,9 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::RecordInfo& record, abc::FilePackaging packaging,
     std::ostream& metadata, std::ostream& declarations,
-    const RecordModuleStructure* resolved_module) {
+    const RecordModuleStructure* resolved_module, SourceDetails* details) {
   std::ostream out(metadata.rdbuf()), declaration(declarations.rdbuf());
-  const RecordText text(file, header);
+  const RecordText text(file, header, details);
   try {
     if (record.first_method > index.methods.size() ||
         record.method_count > index.methods.size() - record.first_method ||
@@ -147,6 +191,7 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
       text.String(out, *record.source_file);
     else
       out << "null";
+    WriteAnnotations(text, index, record.offset, out);
     WriteSourceIdentity(text, index, record, out);
     declaration << "// ABC structural declaration view. No function bodies "
                    "recovered.\n// record ";
@@ -156,6 +201,7 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
     out << ",\"module\":";
     const auto write_module = [&](const abc::RecordAttributes& attributes, const abc::ModuleInfo* module) {
       if (module) {
+        if (details) details->requests.emplace(*module);
         counts.requests = module->requests.size();
         counts.imports = module->imports.size() + module->namespace_imports.size();
         counts.exports = module->local_exports.size() + module->indirect_exports.size() + module->star_exports.size();
@@ -178,7 +224,7 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
       const auto& attributes = std::get<abc::RecordAttributes>(parsed);
       if (attributes.module) {
         const auto decoded = abc::ReadModuleInfo(
-            file, header, *attributes.module);
+            file, header, *attributes.module, attributes.request_phases);
         if (const auto* error = std::get_if<abc::ModuleFailure>(&decoded))
           throw StructureFailure{record.offset, *error};
         write_module(attributes, &std::get<abc::ModuleInfo>(decoded));
@@ -217,6 +263,7 @@ std::variant<RecordCounts, StructureFailure> WriteRecordStructure(
         throw StructureFailure{method.offset, StructureFault::kOwner};
       if (comma) out << ',';
       comma = true;
+      if (details && method.name == abc::kDefaultEntryMethod) details->entry = method.offset;
       WriteMethod(text, index, lookup, method, out, declaration);
     }
     out << "],\"pending\":[\"class_layout\",\"globals\",\"local_scopes\","

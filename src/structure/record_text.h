@@ -12,22 +12,25 @@ namespace abcd::structure {
 // These are wire/source boundaries only. All dispatch uses typed metadata.
 class RecordText {
  public:
-  RecordText(const corpus::AbcFile& file, const abc::Header& header)
-      : file(file), header(header) {}
+  RecordText(const corpus::AbcFile& file, const abc::Header& header, SourceDetails* details = nullptr)
+      : file(file), header(header), details(details) {}
   std::u16string Read(abc::EntityOffset offset) const;
   void String(std::ostream& out, std::u16string_view value) const;
   void String(std::ostream& out, abc::EntityOffset offset) const;
   const corpus::AbcFile& file;
   const abc::Header& header;
+  SourceDetails* details;
 };
+void WriteAnnotations(const RecordText&, const abc::MetadataIndex&, abc::EntityOffset, std::ostream&);
 void WriteModuleStructure(const RecordText& text, const abc::ModuleInfo& module,
                           std::ostream& metadata, std::ostream& declarations);
 void WriteDebugStructure(const RecordText& text, const abc::MethodInfo& method,
-                         std::ostream& metadata);
+                         std::ostream& metadata, const abc::FrameLayout* frame = nullptr);
 void WriteSourceIdentity(const RecordText& text, const abc::MetadataIndex& index,
                          const abc::RecordInfo& record, std::ostream& metadata);
 void WriteScopeStructure(const RecordText& text, const abc::MethodInfo& method,
-                         const abc::DebugInfo& debug, std::ostream& metadata);
+                         const abc::DebugInfo& debug, std::ostream& metadata,
+                         const abc::FrameLayout* frame = nullptr);
 void WriteClassSites(const RecordText& text, const abc::MetadataIndex& index,
                      const abc::MethodLookup& lookup,
                      const abc::MethodInfo& method, std::ostream& metadata,

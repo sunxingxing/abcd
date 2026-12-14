@@ -11,7 +11,8 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
                                              const abc::MethodBody& body,
                                              const abc::DebugScopes& scopes,
                                              abc::ProfileId profile,
-                                             ParameterNameDomain domain) {
+                                             ParameterNameDomain domain,
+                                             std::vector<ParameterTypeHint>* types) {
   using Error = ParameterNameError;
   try {
     if (body.instructions.empty() || frame.parameters == 0)
@@ -42,6 +43,7 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
            abc::RegisterId{static_cast<std::uint32_t>(local.reg)}});
       locals.push_back(i);
     }
+    if (types) types->assign(frame.parameters, {});
     if (observations.empty()) {
       if (domain == ParameterNameDomain::kLegacyWriter) return Error::kUnproven;
       ParameterOffsets absent;
@@ -56,6 +58,17 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
     std::vector<std::optional<abc::EntityOffset>> names;
     reserve(names, frame.parameters);
     names.resize(frame.parameters);
+    // An entry range on the ABI slot names the formal itself. A subsequent
+    // copy may have a distinct local spelling. Require SSA agreement either way.
+    std::vector<bool> direct(frame.parameters);
+    const auto is_entry = [&](std::size_t i) {
+      const auto& local = scopes.locals[locals[i]];
+      return local.start == 0 && static_cast<std::uint32_t>(local.reg) ==
+          frame.first_parameter.value + *origins[i];
+    };
+    if (domain == ParameterNameDomain::kSourceTree)
+      for (std::size_t i = 0; i < origins.size(); ++i)
+        if (origins[i] && is_entry(i)) direct[*origins[i]] = true;
     // Ambiguity belongs to one ordinal. Once conflicting, it cannot be
     // resurrected by a later range; unrelated proven formals remain usable.
     enum class Hint { kAbsent, kUnique, kConflicting };
@@ -65,7 +78,9 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
     for (std::size_t i = 0; i < origins.size(); ++i) {
       if (!origins[i]) continue;
       auto& name = names[*origins[i]];
-      const auto candidate = scopes.locals[locals[i]].name;
+      if (direct[*origins[i]] && !is_entry(i)) continue;
+      const auto& local = scopes.locals[locals[i]];
+      const auto candidate = local.name;
       // Repeated ranges can describe the same name. Conflicting names have no
       // unique formal evidence; the final identifier/collision checks remain.
       auto& hint = hints[*origins[i]];
@@ -75,7 +90,16 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
           return Error::kUnproven;
         hint = Hint::kConflicting;
         name.reset();
+        if (types) (*types)[*origins[i]] = {};
       } else {
+        if (types) {
+          auto& type = (*types)[*origins[i]];
+          if (hint == Hint::kAbsent) type = {local.type, local.signature};
+          else {
+            if (type.type != local.type) type.type.reset();
+            if (type.signature != local.signature) type.signature.reset();
+          }
+        }
         hint = Hint::kUnique;
         name = candidate;
       }

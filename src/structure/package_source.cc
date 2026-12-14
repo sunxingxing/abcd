@@ -25,7 +25,6 @@ std::optional<PackageSource> ParsePackageSource(std::u16string_view name) {
   return PackageSource{fields[0], fields[1], fields[2], fields[3]};
 }
 
-namespace {
 // abc2program GetPkgNameFromNormalizedImport treats @scope/name as
 // a single package. Do not infer a package from an arbitrary filename.
 std::u16string_view ModulePackage(std::u16string_view module) {
@@ -34,7 +33,6 @@ std::u16string_view ModulePackage(std::u16string_view module) {
   if (module.starts_with(u'@')) slash = module.find(u'/', slash + 1);
   return slash == module.npos ? std::u16string_view{} : module.substr(0, slash);
 }
-}  // namespace
 
 std::string SourceProvenance(const corpus::AbcFile& file, const abc::Header& header,
     const abc::RecordInfo& record, const RecordPath& path, std::u16string_view runtime_package) {
@@ -75,7 +73,15 @@ std::string SourceProvenance(const corpus::AbcFile& file, const abc::Header& hea
     field("Package version", embedded->version);
     field("Entry", embedded->entry);
   }
-  field("Source file", embedded ? embedded->path : std::u16string_view(path.embedded_file));
+  const auto original = embedded ? embedded->path : std::u16string_view(path.embedded_file);
+  field("Source file", original);
+  if (const auto language = OriginalLanguage(original)) {
+    switch (*language) {
+      case SourceLanguage::kArkTS: field("Source language", u"ArkTS"); break;
+      case SourceLanguage::kTypeScript: field("Source language", u"TypeScript"); break;
+      case SourceLanguage::kJavaScript: field("Source language", u"JavaScript"); break;
+    }
+  }
   if (normalized) {
     field("Bundle", normalized->bundle);
     field("Module", normalized->module);

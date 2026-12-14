@@ -40,6 +40,7 @@
 #include "abcd/source/source_route.h"
 #include "abcd/structure/record_path.h"
 #include "abcd/structure/record_writer.h"
+#include "abcd/structure/source_details.h"
 #include "process_limit.h"
 #include "record_manifest.h"
 #include "record_pipeline.h"
@@ -257,7 +258,7 @@ using PreparedRecord = std::variant<std::monostate, source::RecordModuleFailure,
 
 bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem::path& map_stem,
                        abc::EntityOffset entity, const source::PrintedSource& artifact,
-                       nlohmann::json& record_manifest) {
+                       nlohmann::json& record_manifest, const structure::SourceDetails& details) {
   std::filesystem::create_directories((root / map_stem).parent_path());
   const auto positions_path = map_stem.string() + ".entry-positions.json";
   std::ofstream positions(root / positions_path, std::ios::binary);
@@ -269,7 +270,7 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
   for (const auto& span : artifact.spans) {
     if (span_comma) positions << ',';
     span_comma = true;
-    tools::WriteRecordSpan(positions, span);
+    tools::WriteRecordSpan(positions, span, {}, &details);
   }
   positions << "],\"environment_cleanup\":[";
   bool cleanup_comma = false;
@@ -292,7 +293,7 @@ bool WritePositionMaps(const std::filesystem::path& root, const std::filesystem:
   std::ofstream method_positions(root / methods_path, std::ios::binary);
   method_positions << "{\"record\":" << entity.value
                    << ",\"scope\":\"partial_methods\",\"complete\":false,\"positions\":";
-  tools::WriteRecordMethodSpans(method_positions, artifact.method_spans);
+  tools::WriteRecordMethodSpans(method_positions, artifact.method_spans, {}, &details);
   method_positions << "}\n";
   method_positions.close();
   if (!method_positions) return false;
@@ -361,7 +362,8 @@ int Export(const std::filesystem::path& input,
   // recovery result; the batch layer does not fabricate route refusals.
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
-  const auto indexed = abc::BuildMetadataIndex(file, *header);
+  abc::AnnotationIndex annotations;
+  const auto indexed = abc::BuildMetadataIndex(file, *header, debug_artifacts ? &annotations : nullptr);
   const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
   if (!index) return Fail(ExportError::kIndex);
   std::vector<std::size_t> selected;
@@ -577,8 +579,11 @@ int Export(const std::filesystem::path& input,
     WritePath(std::cout << "Output: ", output) << std::endl;
   else
     tools::WriteExportDiagnostic({{"event", "export_started"}, {"output", PathText(output)}});
-  std::ofstream manifest;
+  std::ofstream manifest, dependencies;
+  bool dependency_comma = false;
   if (debug_artifacts) {
+    dependencies.open(output / "dependencies.json", std::ios::binary);
+    dependencies << "{\"schema\":1,\"records\":[";
     manifest.open(output / "manifest.json", std::ios::binary);
     // Schema 2: single value-tree route; failures carry an explicit
     // source_failure_domain instead of a result-variant index.
@@ -715,6 +720,7 @@ int Export(const std::filesystem::path& input,
         !std::holds_alternative<source::PrintedSource>(program->result);
     nlohmann::json record_manifest;
     if (describe) record_manifest["entity"] = record.offset.value;
+    structure::SourceDetails details{annotations, {}, {}, {}};
     bool wrote_source = false;
     if (debug_artifacts) {
       const auto planned = structure::PlanRecordPath(record);
@@ -747,7 +753,7 @@ int Export(const std::filesystem::path& input,
       }
       const auto result =
           structure::WriteRecordStructure(file, *header, *index, *lookup, record,
-              *packaging, metadata, declarations, resolved_module ? &*resolved_module : nullptr);
+              *packaging, metadata, declarations, resolved_module ? &*resolved_module : nullptr, &details);
       const auto* counts = std::get_if<structure::RecordCounts>(&result);
       if (!counts) {
         const auto& failure = std::get<structure::StructureFailure>(result);
@@ -793,6 +799,24 @@ int Export(const std::filesystem::path& input,
       totals.requests += counts->requests;
       totals.imports += counts->imports;
       totals.exports += counts->exports;
+      // A bundle without a loader descriptor has a real request table but
+      // only conditional module ownership. Preserve that distinction here
+      // and leave the structural module status unresolved.
+      const bool conditional_requests = conditional_module && bundle_owner == record.offset;
+      if (conditional_requests) {
+        const auto& context = std::get<source::RecordModuleContext>(*bundle_context);
+        const auto module = context.ForOwner(file, record.offset);
+        details.requests.emplace(*module);
+      }
+      if (details.requests) {
+        if (dependency_comma) dependencies << ',';
+        dependency_comma = true;
+        if (const auto failure = structure::WriteDependencies(dependencies, file, *header,
+                record.offset, *details.requests, conditional_requests)) {
+          if (const auto code = process_failed(record.offset.value)) return *code;
+          return Fail(dependencies ? ExportError::kRecord : ExportError::kOutput, failure->entity.value);
+        }
+      }
       record_manifest["metadata"] = metadata_path;
       record_manifest["declarations"] = declaration_path;
     }
@@ -901,7 +925,7 @@ int Export(const std::filesystem::path& input,
                 status == SourceStatus::kApproximate ? "approximate_source" : "incomplete_source";
             record_manifest[key] = source_path;
             const auto map_stem = std::filesystem::path("positions") / source_record_path->stem;
-            if (!WritePositionMaps(output, map_stem, record.offset, *artifact, record_manifest))
+            if (!WritePositionMaps(output, map_stem, record.offset, *artifact, record_manifest, details))
               return Fail(ExportError::kOutput, record.offset.value);
             record_manifest["source_contract"] = source::SourceContractName(artifact->contract);
             if (artifact->host_realm)
@@ -959,6 +983,9 @@ int Export(const std::filesystem::path& input,
       {"record_fields", totals.fields},   {"module_requests", totals.requests},
       {"module_imports", totals.imports}, {"module_exports", totals.exports}};
   if (debug_artifacts) {
+    dependencies << "]}\n";
+    dependencies.close();
+    if (!dependencies) return Fail(ExportError::kOutput);
     if (!rows.Finish()) return Fail(ExportError::kOutput);
     manifest << "],\"counts\":" << counts << "}\n";
     manifest.close();
@@ -1072,10 +1099,12 @@ void PrintHelp(std::ostream& out, Command command) {
          "  Version collisions use a ~r record offset instead of version directories.\n\n"
          "With --debug-artifacts, source files go under sources/\n"
          "  manifest.json                       Record status, paths and failures\n"
+         "  dependencies.json                   Module requests and encoded versions by record\n"
          "  records/*.record.json               Record metadata, fields and methods\n"
          "  records/*.d.ts                      Structural declarations without bodies\n"
          "  positions/*.entry-positions.json    Bytecode to source positions for the entry\n"
          "  positions/*.method-positions.json   Partial method position mappings\n"
+         "  When available, original line/column are included in position maps.\n"
          "  Check source, approximate_source or incomplete_source in manifest.json.\n"
          "  ~r0000007b is a record offset in hex. %26 encodes '&' and %25 encodes '%'.\n\n"
          "Record selection and diagnostics\n"

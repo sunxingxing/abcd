@@ -41,10 +41,12 @@ std::size_t RecoveredParameters::AllocatedBytes() const {
 ParameterNameResult RecoverParameterNames(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MethodInfo& method, const abc::FrameLayout& frame,
-    const abc::MethodBody& body, std::string_view self_binding, ParameterNameDomain domain) {
+    const abc::MethodBody& body, std::string_view self_binding, ParameterNameDomain domain,
+    abc::DebugScopes* retained) {
   using Error = ParameterNameError;
   try {
-    if (!method.debug_info || !method.code || frame.parameters == 0)
+    if (retained) *retained = {};
+    if (!method.debug_info || !method.code || (!retained && frame.parameters == 0))
       return Error::kUnproven;
     const auto decoded =
         abc::ReadDebugInfo(file, header, *method.debug_info);
@@ -52,7 +54,7 @@ ParameterNameResult RecoverParameterNames(
       return Fatal(*error) ? ParameterNameResult{*error}
                            : ParameterNameResult{Error::kUnproven};
     const auto& debug = std::get<abc::DebugInfo>(decoded);
-    const auto scoped = abc::ReadDebugScopes(
+    auto scoped = abc::ReadDebugScopes(
         file, header, debug, method.code->instruction_bytes);
     if (const auto* error = std::get_if<abc::DebugScopeFailure>(&scoped)) {
       if (const auto* metadata = std::get_if<abc::MetadataError>(&error->error))
@@ -63,7 +65,8 @@ ParameterNameResult RecoverParameterNames(
                  ? Error::kResourceLimit
                  : Error::kUnproven;
     }
-    const auto& scopes = std::get<abc::DebugScopes>(scoped);
+    if (retained) *retained = std::get<abc::DebugScopes>(std::move(scoped));
+    const auto& scopes = retained ? *retained : std::get<abc::DebugScopes>(scoped);
     const auto mapped = MapParameterDebugNames(frame, body, scopes,
                                                header.profile, domain);
     if (const auto* error = std::get_if<Error>(&mapped)) return *error;

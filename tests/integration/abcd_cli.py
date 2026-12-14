@@ -53,6 +53,7 @@ def main():
         for label, meaning in (
             (".mjs", "ES module"), (".cjs", "CommonJS"), (".js", "JavaScript script"),
             (".ets", "ArkTS"), ("manifest.json", "Record status"),
+            ("dependencies.json", "Module requests"),
             ("records/*.record.json", "metadata"), ("records/*.d.ts", "without bodies"),
             ("positions/*.entry-positions.json", "Bytecode"),
             ("positions/*.method-positions.json", "Partial"),

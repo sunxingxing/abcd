@@ -36,8 +36,18 @@ and publish atomically only after all records and the input identity validate.
 - Executable source may use a debug local as a simple formal name only after
   an entry ABI-copy and scope-start proof. This does not turn debug `any` into
   an original TS type or establish defaults/rest syntax.
-- Retain method name/debug-info entity references in MetadataIndex. Debug name
-  and scope parsing follows this increment; absence is not fabricated metadata.
+- The name planner joins validated local intervals with register writes and
+  merge reads through operation origins. It reserves names only for materialized
+  symbols. Lexical allocations retain their own scope and storage even when a
+  parameter copy has the same spelling.
+- Diagnostic exports preserve debug formals by ABI ordinal and VM prototypes
+  separately. The pinned libpandafile `ProtoDataAccessor::EnumerateTypes` and
+  `types.yaml` define the packed type stream and its reference indices.
+  Class-record and method annotation items preserve descriptor, member names,
+  tags and raw words. No mapping to source decorators is implied.
+- Each generated span uses the latest same-method line event at or before its
+  PC. Recovery gaps and unknown lines have no original location. The module
+  request inventory preserves conditional bundle ownership and lazy phases.
 - Raw record fields are metadata, not proven source class fields. Class-buffer
   decoding/creation sites and initialization stores must establish membership,
   static/instance distinction, constructor and inheritance before class output.
