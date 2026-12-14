@@ -208,9 +208,9 @@ struct Statement {
   bool predicate_cases = false;
 };
 struct EndStatement { StmtId id; };
-struct PrintDerivedSuperContinuation { Statement statement; ExprId call; };
-struct PrintedSuperReceiver { std::size_t owner; ExprId call; bool used = false; };
-struct EndDerivedSuperContinuation { std::optional<PrintedSuperReceiver> previous; };
+struct PrintReceiverContinuation { Statement statement; ExprId expression; std::optional<SymbolId> binding = {}; };
+struct PrintedReceiver { std::size_t owner; ExprId expression; std::optional<SymbolId> binding; bool used = false; };
+struct EndReceiverContinuation { std::optional<PrintedReceiver> previous; };
 // top: the piece fills a whole for/while slot (a full Expression context);
 // its own outer grouping is then redundant.
 struct LoopHeader {
@@ -294,7 +294,7 @@ struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishExpressionPrefix, NullishEffects, QuotedKey, ClassSnapshotWrite,
-    Statement, EndStatement, PrintDerivedSuperContinuation, EndDerivedSuperContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, JoinedOptionalSpine, GuardedArguments, PrintGuardedCompletion, StagedOptionalArgument,
+    Statement, EndStatement, PrintReceiverContinuation, EndReceiverContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, JoinedOptionalSpine, GuardedArguments, PrintGuardedCompletion, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, ArrayCommas, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -2896,13 +2896,13 @@ class TreePrinter {
   }
   void Run(ExpressionOperand operand) {
     const auto id = operand.id;
-    if (derived_super_receiver_ && derived_super_receiver_->owner == current_ &&
-        derived_super_receiver_->call == id) {
-      if (derived_super_receiver_->used) throw Error::kUnsupportedContext;
-      derived_super_receiver_->used = true;
-      // The real construction and its source range were emitted as a
-      // separate statement. GetThisBinding succeeds after that statement.
-      Append("this");
+    if (printed_receiver_ && printed_receiver_->owner == current_ &&
+        printed_receiver_->expression == id) {
+      if (printed_receiver_->used) throw Error::kUnsupportedContext;
+      printed_receiver_->used = true;
+      // The original evaluation and its range belong to the prefix.
+      if (printed_receiver_->binding) Name(*printed_receiver_->binding);
+      else Append("this");
       return;
     }
     BeginExpression(id);
@@ -4364,10 +4364,26 @@ class TreePrinter {
     }
     Result().statements[at.id.value].begin = written_;
     Push(EndStatement{at.id});
+    const auto& receivers = Variables().readable.receivers;
+    if (!StaticBody() && !ProgramBody() && !receivers.empty()) {
+      const auto it = std::ranges::lower_bound(receivers, at.id, {}, &ReceiverInitializer::statement);
+      if (it != receivers.end() && it->statement == at.id) {
+        if (!at.list_item) throw Error::kUnsupportedContext;
+        Push(PrintReceiverContinuation{at, it->assignment, it->binding});
+        Push(Indent{at.depth});
+        Push(std::string_view(";\n"));
+        BeginExpression(it->assignment);
+        Append("const "); Name(it->binding); Append(" = ");
+        const auto& store = std::get<AssignmentExpr>(Tree().expressions[it->assignment.value].expression);
+        Push(ExpressionOperand{store.value, {ExpressionGrammar::kAssignmentValue},
+                               Tree().symbols[it->binding.value].name});
+        return;
+      }
+    }
     const auto& prefixes = Initializers().derived_super_prefixes;
     const auto prefix = std::ranges::lower_bound(prefixes, at.id, {}, &DerivedSuperPrefix::statement);
     if (at.list_item && prefix != prefixes.end() && prefix->statement == at.id) {
-      Push(PrintDerivedSuperContinuation{at, prefix->call});
+      Push(PrintReceiverContinuation{at, prefix->call});
       Push(Indent{at.depth});
       Push(std::string_view(";\n"));
       Push(ExpressionOperand{prefix->call, {ExpressionGrammar::kExpression}});
@@ -4375,14 +4391,14 @@ class TreePrinter {
     }
     PrintStatementBody(at);
   }
-  void Run(PrintDerivedSuperContinuation at) {
-    Push(EndDerivedSuperContinuation{derived_super_receiver_});
-    derived_super_receiver_ = PrintedSuperReceiver{current_, at.call};
+  void Run(PrintReceiverContinuation at) {
+    Push(EndReceiverContinuation{printed_receiver_});
+    printed_receiver_ = PrintedReceiver{current_, at.expression, at.binding};
     PrintStatementBody(at.statement);
   }
-  void Run(EndDerivedSuperContinuation at) {
-    if (!derived_super_receiver_ || !derived_super_receiver_->used) throw Error::kUnsupportedContext;
-    derived_super_receiver_ = at.previous;
+  void Run(EndReceiverContinuation at) {
+    if (!printed_receiver_ || !printed_receiver_->used) throw Error::kUnsupportedContext;
+    printed_receiver_ = at.previous;
   }
   void PrintStatementBody(Statement at) {
     if(const auto value=Initializers().statement_values[at.id.value]) {
@@ -4485,7 +4501,9 @@ class TreePrinter {
         return;
       }
     }
-    if (Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] ||
+    if ((!StaticBody() && !ProgramBody() &&
+         std::ranges::binary_search(Variables().readable.receiver_declarations, child)) ||
+        Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] ||
         Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value] == ReadableGuard::kRemove) {
       Push(ElideStatement{child}); return;
     }
@@ -4812,7 +4830,7 @@ class TreePrinter {
   std::span<const std::uint16_t> private_fields_;
   const PrivateFieldPrintScope* private_scope_ = nullptr;
   ConcurrentReferenceProof* inherited_concurrent_ = nullptr;
-  std::optional<PrintedSuperReceiver> derived_super_receiver_;
+  std::optional<PrintedReceiver> printed_receiver_;
   struct CloseEmission {
     std::vector<std::uint8_t> sites;
     bool declared = false;

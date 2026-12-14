@@ -35,6 +35,42 @@ export function retained(owner) {
     return sink.log('value=' + (++base.count) + '', base.count);
   };
 }
+const left = 'west', right = 'east';
+export function project(open, key) {
+  const pair = open();
+  const a = pair.x;
+  const b = pair.y;
+  const result = {};
+  result[key] = a;
+  result.other = b;
+  return result;
+}
+export class Survey {
+  collect(open, measure) {
+    const point = open();
+    const x = point.x;
+    const y = point.y;
+    const record = {};
+    record[left] = x;
+    record[right] = measure();
+    record.y = y;
+    return record;
+  }
+  fill(output, sample) {
+    try {
+      if (!output[left]) output[left] = 'a' + 'b';
+      if (!output[right]) output[right] = sample();
+      return output;
+    } catch (error) {
+      return error;
+    }
+  }
+  choose(enabled, open) {
+    let point;
+    if (enabled) return (point = open()).x + point.y;
+    return point;
+  }
+}
 export class Counter {
   static update(sink) { return sink.log('value=' + (++Counter.count) + ''); }
 }
@@ -108,6 +144,13 @@ try {
     const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(row?.source_complete, true, JSON.stringify(row?.source_failure));
     const actual = await load(readFileSync(join(out, row.source), 'utf8'), 'emitted-O' + level + '.mjs');
+    const collect = actual.Survey.prototype.collect.toString();
+    for (const body of [collect, actual.project.toString()]) {
+      assert.match(body, /const (\w+) = \w+\(\);\s+const \w+ = \1\.x;/);
+      assert.match(body, /const (\w+) = \{\};\s+\1\[/);
+    }
+    assert.match(collect, /\w+\[\w+\] = \w+\(\);/);
+    assert.doesNotMatch(actual.Survey.prototype.fill.toString(), /const value\d+ = local\d+;/);
     let count = 0;
     for (const name of Object.keys(forms)) for (const value of [0, -0, 4n, '7', undefined, Symbol('value')]) {
       for (const fault of [undefined, 'get log', 'key', 'get count', 'number', 'default', 'rhs', 'set count', 'call']) {
@@ -117,6 +160,29 @@ try {
       }
     }
     for (const mod of [original, actual]) {
+      const survey = new mod.Survey();
+      const events = [];
+      const open = () => {
+        events.push('open');
+        return {get x() { events.push('x'); return 1; }, get y() { events.push('y'); return 2; }};
+      };
+      assert.equal(survey.choose(false, open), undefined);
+      assert.deepEqual(events, []);
+      assert.deepEqual(survey.collect(open, () => { events.push('read'); return 3; }),
+        {west: 1, east: 3, y: 2});
+      assert.deepEqual(events, ['open', 'x', 'y', 'read']);
+      events.length = 0;
+      assert.deepEqual(mod.project(open, 'first'), {first: 1, other: 2});
+      assert.deepEqual(events, ['open', 'x', 'y']);
+      assert.equal(survey.choose(true, open), 3);
+      const fault = new Error();
+      assert.throws(() => survey.collect(() => ({get x() { throw fault; },
+        get y() { assert.fail(); }}), () => assert.fail()), e => e === fault);
+      const output = {};
+      assert.equal(survey.fill(output, () => { throw fault; }), fault);
+      assert.deepEqual(output, {west: 'ab'});
+      output.east = 5;
+      assert.equal(survey.fill(output, () => assert.fail()), output);
       assert.deepEqual(observeEarly(mod.early), ['get log', 'ReferenceError', 'get log', 'value=3', 3]);
       assert.deepEqual(observeRetained(mod.retained), ['base', 'get', 'set', 'get', 'value=3', 3]);
       mod.Counter.count = 7n;

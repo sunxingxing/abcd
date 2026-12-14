@@ -116,15 +116,24 @@ std::variant<FlowMotion,TreeStructureError> AnalyzeFlowBoundaryMotion(
 }
 
 bool ProveSnapshotOperandOrder(const RecoveryFlow& flow,
-    std::span<const FlowSnapshotOperand> operands, std::span<std::uint8_t> visits) {
+    std::span<const FlowSnapshotOperand> operands, std::span<std::uint8_t> visits,
+    std::span<std::optional<FlowPoint>> writes) {
   if (operands.empty() || flow.normal_exits.empty()) return false;
   RequireTree(visits.size() == flow.events.size() &&
       operands.front().initializer.value < flow.statements.size(), TreeStructureError::kOwnership);
   auto point = flow.statements[operands.front().initializer.value];
+  const auto stamp = point;
+  RequireTree(writes.size() == flow.bindings.size(), TreeStructureError::kOwnership);
   const auto exceptions = operands.front().exceptions;
   const auto advance = [&](bool in_initializer = false) {
     if (visits[point.value]) return false;
     visits[point.value] = 1;
+    if (const auto id = flow.events[point.value].definition) {
+      RequireTree(id->value < flow.definitions.size(), TreeStructureError::kOwnership);
+      const auto binding = flow.definitions[id->value].binding;
+      RequireTree(binding.value < writes.size(), TreeStructureError::kBinding);
+      writes[binding.value] = stamp;
+    }
     std::optional<FlowPoint> next;
     for (auto edge = flow.events[point.value].outgoing; edge; edge = flow.edges[*edge].outgoing) {
       const auto& transition = flow.edges[*edge];
@@ -147,7 +156,15 @@ bool ProveSnapshotOperandOrder(const RecoveryFlow& flow,
       if (event.ResetsScopeUnit() || event.ResetsLoopUnit() || event.kind == FlowEventKind::kSuspend)
         return false;
       const auto ordering = event.effects ? event.effects->Ordering() : event.effect;
-      if ((event.read || event.definition || ordering == ExpressionEvaluation::kRequired) &&
+      // A closed, initialized cell read can precede the moved operands
+      // only when none of their evaluations changed that cell. Visits give
+      // each group a unique stamp without clearing a binding table per group.
+      const bool fixed_read = event.read && event.read->value < writes.size() &&
+          writes[event.read->value] != stamp &&
+          !flow.bindings[event.read->value].MayBeChangedByUserCode() &&
+          event.read_completion == FlowReadCompletion::kInitialized &&
+          event.effect == ExpressionEvaluation::kInert;
+      if (((event.read && !fixed_read) || event.definition || ordering == ExpressionEvaluation::kRequired) &&
           (!initializer || event.owner != *initializer)) return false;
       if (!advance(initializer.has_value())) return false;
     }

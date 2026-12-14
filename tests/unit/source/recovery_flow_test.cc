@@ -472,6 +472,7 @@ void OrderedSnapshotOperands() {
         flow.events[value.value].owner = StmtId{i};
         flow.events[value.value].effect = ExpressionEvaluation::kRequired;
         flow.events[commit.value].definition = FlowDefinitionId{i};
+        flow.definitions.push_back({commit, SymbolId{i}, FlowDefinitionKind::kInitializer});
         flow.events[read.value].read = SymbolId{i};
         flow.events[read.value].read_completion = FlowReadCompletion::kInitialized;
         operands.push_back({StmtId{i}, ExprId{i}, commit, read, {thrown, {}}});
@@ -480,11 +481,37 @@ void OrderedSnapshotOperands() {
       }
       for (unsigned i = 0; i + 2 < size; ++i)
         Link(flow, point(i).value, point(i + 1).value);
+      flow.bindings.resize(count + 1);
+      auto& receiver = flow.bindings.back();
+      receiver.kind = BindingKind::kParameter;
+      receiver.stable_entry = true;
       const auto proves = [&] {
         std::vector<std::uint8_t> visits(size);
-        const auto result = ProveSnapshotOperandOrder(flow, operands, visits);
-        return result;
+        std::vector<std::optional<FlowPoint>> writes(flow.bindings.size());
+        return ProveSnapshotOperandOrder(flow, operands, visits, writes);
       };
+      Check(proves());
+      // A receiver read before the first key can commute with snapshots only
+      // while it is initialized, immutable and free of observable effects.
+      auto& base = flow.events[point(4 * count - 1).value];
+      base.read = SymbolId{count};
+      base.read_completion = FlowReadCompletion::kInitialized;
+      Check(proves());
+      receiver.stable_entry = false;
+      Check(!proves());
+      receiver.kind = BindingKind::kCompilerTemporary;
+      receiver.exposure = FlowBindingExposure::kPrivate;
+      Check(proves());
+      flow.definitions.push_back({point(1), SymbolId{count}, FlowDefinitionKind::kAssignment});
+      flow.events[point(1).value].definition = FlowDefinitionId{count};
+      Check(!proves());
+      flow.events[point(1).value].definition = {};
+      base.read_completion = FlowReadCompletion::kUnproved;
+      Check(!proves());
+      base.read_completion = FlowReadCompletion::kInitialized;
+      base.effect = ExpressionEvaluation::kRequired;
+      Check(!proves());
+      base.effect = ExpressionEvaluation::kInert;
       Check(proves());
       std::swap(operands[0].read, operands[1].read);
       Check(!proves());
