@@ -3,6 +3,8 @@
 
 #include "abcd/abc/debug_scopes.h"
 #include "record_text.h"
+#include "../source/parameter_names.h"
+#include "abcd/structure/source_details.h"
 
 namespace abcd::structure {
 namespace {
@@ -21,6 +23,41 @@ void WriteFailure(const abc::DebugScopeFailure& failure, std::ostream& out) {
         << static_cast<unsigned>(std::get<abc::DebugScopeError>(failure.error));
   out << '}';
 }
+// This is an ABI-indexed view of debug ranges. It cannot prove a JS
+// return type, the source arity after defaults, or the meaning of a decorator.
+void WriteFormals(const RecordText& text, const abc::MethodInfo& method,
+                  const abc::FrameLayout& frame, const abc::DebugScopes& scopes,
+                  std::ostream& out) {
+  if (!frame.parameters || scopes.locals.empty()) return;
+  const auto decoded = abc::BorrowMethodBody(text.file, text.header.profile, *method.code);
+  const auto* body = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded);
+  if (!body) return;
+  std::vector<source::ParameterTypeHint> types;
+  const auto mapped = source::MapParameterDebugNames(frame, **body, scopes, text.header.profile,
+      source::ParameterNameDomain::kSourceTree, &types);
+  const auto* names = std::get_if<source::ParameterOffsets>(&mapped);
+  if (!names) {
+    if (std::get<source::ParameterNameError>(mapped) == source::ParameterNameError::kResourceLimit)
+      throw StructureFailure{method.offset, StructureFault::kResourceLimit};
+    return;
+  }
+  const auto optional = [&](std::optional<abc::EntityOffset> value) {
+    if (value) text.String(out, *value);
+    else out << "null";
+  };
+  out << ",\"formals\":[";
+  for (std::size_t i = 0; i < names->size(); ++i) {
+    if (i) out << ',';
+    out << "{\"name\":";
+    optional((*names)[i]);
+    out << ",\"type\":";
+    optional(types[i].type);
+    out << ",\"signature\":";
+    optional(types[i].signature);
+    out << '}';
+  }
+  out << ']';
+}
 void ValidateStrings(const RecordText& text, const abc::DebugScopes& scopes) {
   // Preflight lazy payloads before opening the JSON object. One decoded string
   // at a time; no output-sized buffer or unbounded string cache is needed.
@@ -35,13 +72,14 @@ void ValidateStrings(const RecordText& text, const abc::DebugScopes& scopes) {
 }
 }  // namespace
 void WriteScopeStructure(const RecordText& text, const abc::MethodInfo& method,
-                         const abc::DebugInfo& debug, std::ostream& out) {
+                         const abc::DebugInfo& debug, std::ostream& out,
+                         const abc::FrameLayout* frame) {
   out << ",\"scopes\":";
   if (!method.code) {
     out << "null";
     return;
   }
-  const auto decoded = abc::ReadDebugScopes(
+  auto decoded = abc::ReadDebugScopes(
       text.file, text.header, debug, method.code->instruction_bytes);
   if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&decoded)) {
     // Unusable debug data must not erase validated record/module evidence.
@@ -49,7 +87,7 @@ void WriteScopeStructure(const RecordText& text, const abc::MethodInfo& method,
     WriteFailure(*failure, out);
     return;
   }
-  const auto& scopes = std::get<abc::DebugScopes>(decoded);
+  auto& scopes = std::get<abc::DebugScopes>(decoded);
   try {
     ValidateStrings(text, scopes);
   } catch (const StructureFailure& failure) {
@@ -112,5 +150,8 @@ void WriteScopeStructure(const RecordText& text, const abc::MethodInfo& method,
   else
     out << "null";
   out << '}';
+  if (frame) WriteFormals(text, method, *frame, scopes, out);
+  if (text.details && !scopes.positions.empty())
+    text.details->positions.emplace(method.offset, std::move(scopes.positions));
 }
 }  // namespace abcd::structure

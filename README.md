@@ -48,12 +48,17 @@
 | 路径 | 用途 |
 | --- | --- |
 | `manifest.json` | 导出清单。按记录查看恢复状态、文件路径和失败原因 |
-| `records/*.record.json` | ABC 记录的结构元数据，包括字段和方法信息 |
+| `dependencies.json` | 按记录列出静态模块请求，保留原始路径、可确认的包名、版本及延迟加载标志 |
+| `records/*.record.json` | 记录、方法、注解、调试作用域、形参和虚拟机签名 |
 | `records/*.d.ts` | TypeScript 声明形式的结构摘要，不含函数体，类型和签名可能不完整 |
 | `positions/*.entry-positions.json` | 记录入口的字节码与导出源码位置对照 |
 | `positions/*.method-positions.json` | 方法级位置对照，仅覆盖已建立映射的部分 |
 
 清单中，`source` 指向完整恢复的源码，`approximate_source` 指向近似恢复的源码，`incomplete_source` 指向部分恢复的源码。三者使用相同的后缀规则。
+
+位置映射中的 `begin`、`end` 指向导出源码。有调试行号时，`original` 提供原始方法、字节码位置、行和列。按 `method` 和 `pc` 可在对应记录的 `methods[].debug.scopes.positions` 中查到原始文件。行列沿用 ABC 的计数方式。
+
+`dependencies.json` 用 `entity` 关联 `manifest.json`。标有 `bundle_descriptor_required` 的请求仍需加载器确认归属。动态计算的导入路径可能不在清单中。
 
 ### 文件路径和来源注释
 
@@ -65,10 +70,13 @@
 // Package: "demo"
 // Package version: "1.0"
 // Source file: "src/A.ts"
+// Source language: "TypeScript"
 // Module: "demo/src/A"
 ```
 
 `Package` 可用于识别所属应用包或 SDK 包。`Entry` 表示入口，`Bundle` 表示应用包标识。运行时包名或模块版本与内嵌信息不同时，另列 `Runtime package` 或 `Module version`。导入某个 SDK 只能证明依赖关系。包版本和 ABC 格式版本均不能直接用来判断系统 SDK 的 API 级别。
+
+`Source language` 根据原文件后缀标记。调试信息可用时，形参、局部变量和闭包优先使用有绑定依据的名称。冲突或缺失时会生成安全名称。原始类型与签名可在 `methods[].debug.formals` 和 `methods[].vm_signature` 中查看。`annotations` 保留 ABC 注解及成员的原始标签和值位，部分值是实体引用。工具不会凭这些信息生成可能改变执行行为的装饰器。
 
 ## 反编译常用选项
 

@@ -10,7 +10,7 @@
 #include <new>
 #include <stdexcept>
 
-#include "parameter_names.h"
+#include "debug_names.h"
 #include "parameter_cell_names.h"
 #include "cell_names.h"
 #include "phased_function_file.h"
@@ -115,8 +115,11 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     }
     const auto& frame = context.Frame();
     syntax.parameters.resize(frame.parameters);
-    if (frame.parameters != 0) {
-      const auto recovered = RecoverParameterNames(file, header, method, frame, body, {}, ParameterNameDomain::kSourceTree);
+    if (method.debug_info) {
+      abc::DebugScopes scopes;
+      const auto recovered = RecoverParameterNames(file, header, method, frame, body, {}, ParameterNameDomain::kSourceTree, &scopes);
+      if (const auto error = ResolveDebugNames(file, header, frame, body, graph, scopes,
+              syntax.names, syntax.debug_names)) return SyntaxResolutionFailure{*error};
       if (const auto* error = std::get_if<abc::MetadataError>(&recovered)) {
         if (*error == abc::MetadataError::kResourceLimit || *error == abc::MetadataError::kFileChanged)
           return SyntaxResolutionFailure{*error};

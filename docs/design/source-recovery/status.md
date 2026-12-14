@@ -1,5 +1,11 @@
 # 当前状态
 
+## 调试名称和元数据
+
+[名称分析](../../../src/source/debug_names.cc)向现有绑定提供局部变量及合并值的名称，直接入口形参与闭包副本分别处理。源码注释按原文件扩展名标注语言。调试导出增加模块请求清单、记录和方法注解、虚拟机签名、按参数序号映射的调试类型以及原始行列位置。详见[适用范围与验证](shape-restrictions-audit.md#调试名称类型和来源信息)。
+
+macOS Release 构建通过，22 项定向 CTest 全部通过，包含[自建编译和执行对照](../../../tests/integration/debug_recovery.mjs)及[来源、缓存与导出一致性](../../../tests/integration/source_provenance.mjs)。缺失的类型、未证实的装饰器与运行时加载关系不补猜。完整签名、类字段与函数体的整体恢复仍需独立验证。全量语料及基准保持暂停。
+
 ## 路径与包归属
 
 [路径规划](../../../src/structure/record_path.cc)移除规范化记录和内嵌身份中的版本字段，保留真实路径字符。混合来源曾导致同路径的两个内嵌版本与一个描述符同时出现时规划失败。[路径测试](../../../tests/unit/structure/record_path_test.cc)已复现并验证修复，按来源比较身份后再统一检查冲突。排序保持 O(N log N) 次比较。[来源注释](../../../src/structure/package_source.cc)在缓存写入前追加，保留已有源码位置。详见[适用边界](shape-restrictions-audit.md#记录路径与来源注释)。

@@ -56,6 +56,8 @@ try {
     if (marker === 7) assert.ok(text.includes('// Module: "demo/甲"'));
     if (marker === 8) assert.ok(text.includes('// Runtime package: "runtime"'));
     if (marker === 0) assert.ok(text.includes('// Source file: "A.js"'));
+    const language = marker === 3 ? 'ArkTS' : [4,5,6].includes(marker) ? 'TypeScript' : 'JavaScript';
+    assert.ok(text.includes('// Source language: "' + language + '"'), text);
     if (marker === 1) assert.ok(text.includes('// Bundle: "bundle"'));
     if (marker === 2) assert.ok(!text.includes('version:'));
     if (marker === 3) assert.ok(text.includes('// Source file: "src/D.ets"'));

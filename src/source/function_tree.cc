@@ -933,10 +933,35 @@ class TreeBuilder {
       }
     }
   }
+  std::optional<NameId> DebugBindingName(const BindingSource& binding) const {
+    const auto& hints = syntax_.debug_names;
+    if (hints.empty()) return {};
+    std::optional<analysis::ValueId> value;
+    if (const auto* snapshot = std::get_if<SnapshotBinding>(&binding)) value = snapshot->value;
+    if (const auto* phi = std::get_if<PhiBinding>(&binding)) value = phi->value;
+    if (!value) return {};
+    const auto hint = std::lower_bound(hints.begin(), hints.end(), *value,
+        [](const auto& candidate, auto target) { return candidate.value < target; });
+    if (hint == hints.end() || hint->value != *value) return {};
+    return hint->name;
+  }
   void ReservedNames() {
+    // Inlined branch values do not declare names. Only reserve debug hints
+    // for materialized bindings, including the surviving merge symbol.
+    std::vector<bool> debug_only;
+    if (!syntax_.debug_names.empty()) {
+      debug_only.resize(constants_.name_count);
+      for (const auto& hint : syntax_.debug_names) {
+        Require(hint.name.value < debug_only.size() && hint.value.value < graph_.values.size(), Error::kName);
+        debug_only[hint.name.value] = true;
+      }
+      for (const auto& binding : forest_.bindings.symbols)
+        if (auto id = DebugBindingName(binding)) reserved_names_.push_back(*id);
+    }
     // Includes incoming aliases and textual global references. A generated
     // local must not capture either merely because its preferred name matches.
     for (std::size_t i = 0; i < constants_.name_count; ++i) {
+      if (!debug_only.empty() && debug_only[i]) continue;
       reserved_names_.push_back(NameId{static_cast<std::uint32_t>(i)});
     }
     std::sort(reserved_names_.begin(), reserved_names_.end(), [&](NameId a, NameId b) {
@@ -962,7 +987,7 @@ class TreeBuilder {
     const auto next = first + 1;
     return next == reserved_names_.end() || tree_.names[next->value] != text;
   }
-  std::optional<NameId> LocalName(const AllocatedCell& cell) {
+  std::optional<NameId> LocalName(const AllocatedCell& cell, std::size_t symbol) {
     const auto key = std::pair{cell.allocation.value, cell.slot.value};
     const auto found = std::lower_bound(syntax_.locals.begin(), syntax_.locals.end(), key,
         [&](const LocalNameSyntax& name, auto target) {
@@ -978,7 +1003,13 @@ class TreeBuilder {
           return tree_.names[id.value] < name;
         });
     if (parameter != name_order_.end()) {
-      if (tree_.names[parameter->value] == text) return {};
+      if (tree_.names[parameter->value] == text) {
+        // The parameter and its captured copy remain separate bindings.
+        // Keep the lexical stem without shadowing the initializer.
+        auto captured = text + u"Captured";
+        if (ReservedName(captured)) return {};
+        return SyntheticName(captured, symbol);
+      }
     }
     return UniqueReservedName(found->name) ? std::optional{found->name} : std::nullopt;
   }
@@ -1206,9 +1237,9 @@ class TreeBuilder {
         }
         // Final scope is the actual allocation container, never a hoisted
         // function-wide approximation of a possibly per-iteration cell.
-        const auto name = LocalName(std::get<AllocatedCell>(evaluation_.cells->cells.cells[cell->cell.value].storage));
+        const auto name = LocalName(std::get<AllocatedCell>(evaluation_.cells->cells.cells[cell->cell.value].storage), i);
         tree_.symbols.push_back({kBodyScope, name ? *name : SyntheticName(u"local", i),
-            BindingKind::kLocal, DeclarationKind::kLet, name ? NameEvidence::kMetadata : NameEvidence::kSynthesized, {}});
+            BindingKind::kLocal, DeclarationKind::kLet, name && name->value < constants_.name_count ? NameEvidence::kMetadata : NameEvidence::kSynthesized, {}});
         continue;
       }
       TemporaryReason reason;
@@ -1237,9 +1268,11 @@ class TreeBuilder {
       } else if (std::holds_alternative<PostfixValueBinding>(binding)) {
         reason = TemporaryReason::kPostfixValue; prefix = u"previous";
       } else Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
-      tree_.symbols.push_back({kBodyScope, SyntheticName(prefix, i),
+      auto debug_name = DebugBindingName(binding);
+      if (debug_name && !UniqueReservedName(*debug_name)) debug_name.reset();
+      tree_.symbols.push_back({kBodyScope, debug_name ? *debug_name : SyntheticName(prefix, i),
           BindingKind::kCompilerTemporary, tree_.hole == SymbolId{static_cast<std::uint32_t>(i)} ? DeclarationKind::kConst : DeclarationKind::kLet,
-          NameEvidence::kSynthesized, reason});
+          debug_name ? NameEvidence::kDebugRange : NameEvidence::kSynthesized, reason});
     }
     Require(next_capture == syntax_.captures.size(), Error::kBinding);
     for (const auto& alias : syntax_.modules) {

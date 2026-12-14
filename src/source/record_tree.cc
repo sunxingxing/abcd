@@ -13,6 +13,7 @@
 #include "record_host.h"
 #include "abcd/analysis/exception_binding_view.h"
 #include "cell_names.h"
+#include "debug_names.h"
 #include "deferred_failure.h"
 #include "record_tree.h"
 #include "method_performance.h"
@@ -693,7 +694,19 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
           return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
         return fail_with(Error::kValue, constant_error);
       }
-      proposed_names = !syntax.locals.empty();
+      const auto& method = index.methods[entry.value];
+      if (method.debug_info) {
+        abc::DebugScopes scopes;
+        const auto decoded = RecoverParameterNames(file, header, method, function->frame,
+            function->body, {}, ParameterNameDomain::kSourceTree, &scopes);
+        if (const auto* error = std::get_if<abc::MetadataError>(&decoded))
+          return fail_with(Error::kValue, *error);
+        if (const auto* error = std::get_if<ParameterNameError>(&decoded);
+            error && *error == ParameterNameError::kResourceLimit) return fail(Error::kResourceLimit);
+        if (const auto error = ResolveDebugNames(file, header, function->frame, function->body,
+                graph, scopes, constants->names, syntax.debug_names)) return fail_with(Error::kValue, *error);
+      }
+      proposed_names = !syntax.locals.empty() || !syntax.debug_names.empty();
     }
     // The entry tree's module symbol table: imports read-only, locals mutable,
     // in the shared metadata order above.

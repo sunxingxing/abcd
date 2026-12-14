@@ -258,7 +258,7 @@ target_sources(abcd_source PRIVATE src/source/environment_renewal_binding.cc
 target_sources(abcd_source PRIVATE src/source/completion_ports.cc src/source/iterator_continuation.cc src/source/iterator_continuation_recovery.cc src/source/for_of_scope.cc src/source/for_of_scope_control.cc src/source/for_of_scope_recovery.cc)
 target_sources(abcd_source PRIVATE src/source/tree_constants.cc src/source/cell_names.cc)
 target_sources(abcd_source PRIVATE src/source/carried_slot.cc src/source/carried_declarations.cc src/source/carried_recovery.cc)
-target_sources(abcd_source PRIVATE src/source/syntax_resolution.cc)
+target_sources(abcd_source PRIVATE src/source/syntax_resolution.cc src/source/debug_names.cc)
 target_sources(abcd_source PRIVATE src/source/derived_value_states.cc src/source/phased_derived_projection.cc src/source/implicit_constructor.cc src/source/constructor_forwarding.cc)
 target_sources(abcd_source PRIVATE src/source/effect_order.cc src/source/caller_exit.cc src/source/class_definitions.cc src/source/class_definition_projection.cc src/source/class_key_evaluations.cc src/source/class_key_operands.cc src/source/defined_member_context.cc src/source/class_initializers.cc src/source/class_initializer_projection.cc src/source/class_prototype.cc src/source/class_initializer_file.cc src/source/class_tree_context.cc src/source/constructor_tree_context.cc src/source/derived_projection.cc src/source/class_tree.cc)
 target_sources(abcd_source PRIVATE src/source/creation_tree_context.cc src/source/object_creation_context.cc src/source/concurrent_context.cc src/source/sendable_metadata.cc src/source/sendable_class.cc src/source/sendable_types.cc src/source/shared_module.cc src/source/concurrent_completion.cc src/source/concurrent_async.cc src/source/concurrent_directive.cc src/source/concurrent_tree.cc src/source/concurrent_references.cc src/source/concurrent_boundary.cc)
@@ -300,6 +300,9 @@ if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/commonjs.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
     "${CMAKE_CURRENT_BINARY_DIR}")
+  add_test(NAME debug_recovery_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/debug_recovery.mjs $<TARGET_FILE:abc_structure>
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
   add_test(NAME source_provenance_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/source_provenance.mjs $<TARGET_FILE:abc_structure>
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
@@ -528,7 +531,7 @@ target_include_directories(abcd_source PUBLIC include)
 add_library(abcd_structure src/structure/record_path.cc src/structure/record_writer.cc
   src/structure/module_writer.cc src/structure/source_identity.cc
   src/structure/package_source.cc)
-target_sources(abcd_structure PRIVATE src/structure/debug_writer.cc)
+target_sources(abcd_structure PRIVATE src/structure/debug_writer.cc src/structure/annotation_writer.cc src/structure/dependency_writer.cc)
 target_sources(abcd_structure PRIVATE src/structure/scope_writer.cc)
 target_sources(abcd_structure PRIVATE src/structure/class_writer.cc)
 target_sources(abcd_structure PRIVATE src/structure/property_writer.cc)

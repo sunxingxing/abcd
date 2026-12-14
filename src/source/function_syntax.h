@@ -31,7 +31,9 @@ struct LocalNameSyntax {
   analysis::LexicalSlot slot;
   NameId name;
 };
+struct ValueNameSyntax { analysis::ValueId value; NameId name; };
 struct FunctionSyntax {
+  std::vector<ValueNameSyntax> debug_names;
   RouteInputIdentity identity;
   abc::EntityOffset method;
   FunctionOwnerId owner;

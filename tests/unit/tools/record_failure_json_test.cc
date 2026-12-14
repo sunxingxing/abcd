@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "record_failure_json.h"
+#include "abcd/structure/source_details.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -18,6 +19,17 @@ int main() {
   using namespace abcd;
   static_assert(source::FailureDomain<analysis::SemanticError>() == "abcd::analysis::SemanticError");
   static_assert(source::FailureDomain<source::ValueRouteError>() == "abcd::source::ValueRouteError");
+  {
+    const abc::AnnotationIndex annotations;
+    structure::SourceDetails details{annotations, abc::EntityOffset{11}, {}, {}};
+    details.positions[{11}] = {{4, 3, 1, {}, {}}, {4, 3, 7, {}, {}}, {8, {}, 0, {}, {}}};
+    Check(!details.Original({11}, 3) && !details.Original({12}, 4));
+    Check(details.Original({11}, 6)->column == 7 && !details.Original({11}, 8));
+    source::GeneratedSpan gap{{6}, {}, {}, source::SpanOrigin::kRecoveryGap};
+    std::ostringstream output;
+    tools::WriteRecordSpan(output, gap, {}, &details);
+    Check(!nlohmann::json::parse(output.str()).contains("original"));
+  }
   for (const auto origin : {source::SpanOrigin::kInstruction, source::SpanOrigin::kAwaitProtocol}) {
     const source::GeneratedSpan span{{42}, {0, 1, 0},
         {std::numeric_limits<std::size_t>::max(), 21, 37}, origin};

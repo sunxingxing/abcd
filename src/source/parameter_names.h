@@ -24,6 +24,10 @@ struct RecoveredParameters {
 enum class ParameterNameDomain { kLegacyWriter, kSourceTree };
 enum class ParameterNameError { kUnproven, kResourceLimit };
 using ParameterOffsets = std::vector<std::optional<abc::EntityOffset>>;
+struct ParameterTypeHint {
+  std::optional<abc::EntityOffset> type;
+  std::optional<abc::EntityOffset> signature;
+};
 using ParameterOffsetResult =
     std::variant<ParameterOffsets, ParameterNameError>;
 using ParameterNameResult =
@@ -38,12 +42,14 @@ using ParameterNameResult =
 [[nodiscard]] ParameterOffsetResult MapParameterDebugNames(
     const abc::FrameLayout& frame, const abc::MethodBody& body,
     const abc::DebugScopes& scopes, abc::ProfileId profile,
-    ParameterNameDomain domain = ParameterNameDomain::kLegacyWriter);
+    ParameterNameDomain domain = ParameterNameDomain::kLegacyWriter,
+    std::vector<ParameterTypeHint>* types = nullptr);
 [[nodiscard]] ParameterNameResult RecoverParameterNames(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MethodInfo& method, const abc::FrameLayout& frame,
     const abc::MethodBody& body,
     std::string_view self_binding = {},
-    ParameterNameDomain domain = ParameterNameDomain::kLegacyWriter);
+    ParameterNameDomain domain = ParameterNameDomain::kLegacyWriter,
+    abc::DebugScopes* retained = nullptr);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_PARAMETER_NAMES_H_

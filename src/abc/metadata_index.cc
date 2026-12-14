@@ -1,7 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "abcd/abc/metadata_index.h"
+#include "abcd/abc/annotation_index.h"
+#include "abcd/abc/method_proto.h"
 
 #include <algorithm>
 #include <array>
@@ -177,7 +178,7 @@ std::variant<std::uint32_t, MetadataError> Resolve(
 
 std::optional<MetadataError> ReadClassTags(MetadataCursor* cursor,
                                            const Header& header,
-                                           RecordInfo& record) {
+                                           RecordInfo& record, AnnotationIndex* annotations) {
   bool seen_interfaces = false;
   bool seen_language = false;
   bool seen_source_file = false;
@@ -224,6 +225,17 @@ std::optional<MetadataError> ReadClassTags(MetadataCursor* cursor,
           return std::get<MetadataError>(ref);
         if (!ValidEntity(header, std::get<std::uint32_t>(ref)))
           return MetadataError::kReference;
+        if (annotations) {
+          std::optional<AnnotationKind> kind;
+          switch (static_cast<ClassTag>(tag)) {
+            case ClassTag::kRuntimeAnnotation: kind = AnnotationKind::kRuntime; break;
+            case ClassTag::kAnnotation: kind = AnnotationKind::kOrdinary; break;
+            case ClassTag::kRuntimeTypeAnnotation: kind = AnnotationKind::kRuntimeType; break;
+            case ClassTag::kTypeAnnotation: kind = AnnotationKind::kType; break;
+            default: break;
+          }
+          if (kind) annotations->push_back({record.offset, {std::get<std::uint32_t>(ref)}, *kind});
+        }
         if (static_cast<ClassTag>(tag) == ClassTag::kSourceFile)
           record.source_file = EntityOffset{std::get<std::uint32_t>(ref)};
         break;
@@ -331,7 +343,7 @@ std::variant<CodeInfo, MetadataError> ReadCode(const corpus::AbcFile& file,
 
 std::variant<MethodInfo, MetadataError> ReadMethod(
     MetadataCursor* cursor, const Header& header, const corpus::AbcFile& file,
-    const std::vector<Region>& regions, std::uint32_t owner) {
+    const std::vector<Region>& regions, std::uint32_t owner, AnnotationIndex* annotations) {
   MethodInfo method;
   method.offset.value = cursor->Position();
   std::uint16_t class_index = 0, proto_index = 0;
@@ -410,6 +422,17 @@ std::variant<MethodInfo, MetadataError> ReadMethod(
           return std::get<MetadataError>(ref);
         if (!ValidEntity(header, std::get<std::uint32_t>(ref)))
           return MetadataError::kReference;
+        if (annotations) {
+          std::optional<AnnotationKind> kind;
+          switch (static_cast<MethodTag>(tag)) {
+            case MethodTag::kRuntimeAnnotation: kind = AnnotationKind::kRuntime; break;
+            case MethodTag::kAnnotation: kind = AnnotationKind::kOrdinary; break;
+            case MethodTag::kRuntimeTypeAnnotation: kind = AnnotationKind::kRuntimeType; break;
+            case MethodTag::kTypeAnnotation: kind = AnnotationKind::kType; break;
+            default: break;
+          }
+          if (kind) annotations->push_back({method.offset, {std::get<std::uint32_t>(ref)}, *kind});
+        }
         if (static_cast<MethodTag>(tag) == MethodTag::kDebugInfo)
           method.debug_info = EntityOffset{std::get<std::uint32_t>(ref)};
         if (static_cast<MethodTag>(tag) == MethodTag::kAnnotation) {
@@ -430,8 +453,65 @@ std::variant<MethodInfo, MetadataError> ReadMethod(
 
 }  // namespace
 
+// ProtoDataAccessor::EnumerateTypes, pinned libpandafile. The zero
+// terminator consumes the rest of its word. Class indices follow all words
+// and are relative to the prototype region, not the method region.
+std::variant<MethodProto, MetadataError> ReadMethodProto(
+    const corpus::AbcFile& file, const Header& header, const MetadataIndex& index,
+    EntityOffset offset) {
+  if (header.kind != AbcKind::kDynamic || !std::holds_alternative<DynamicLayout>(header.layout) ||
+      header.profile == ProfileId::kUnknown) return MetadataError::kUnsupportedProfile;
+  if (file.Size() != header.file_size || file.CheckReadConsistency()) return MetadataError::kFileChanged;
+  if (!ValidEntity(header, offset.value)) return MetadataError::kReference;
+  constexpr unsigned kTypeBits = 4;
+  constexpr unsigned kWordBits = std::numeric_limits<std::uint16_t>::digits;
+  constexpr unsigned kTypeMask = (1U << kTypeBits) - 1;
+  MetadataCursor cursor(file, offset.value, header.file_size);
+  MethodProto proto{};
+  bool result = true;
+  bool done = false;
+  while (!done) {
+    const auto word = cursor.U16();
+    if (const auto* error = std::get_if<MetadataError>(&word)) return *error;
+    for (unsigned shift = 0; shift < kWordBits; shift += kTypeBits) {
+      const auto code = (std::get<std::uint16_t>(word) >> shift) & kTypeMask;
+      if (!code) { done = true; break; }
+      if (code > static_cast<unsigned>(ProtoKind::kTagged)) return MetadataError::kUnknownTag;
+      const auto kind = static_cast<ProtoKind>(code);
+      if (result) {
+        proto.result.kind = kind;
+        result = false;
+      } else {
+        if (kind == ProtoKind::kVoid) return MetadataError::kUnknownTag;
+        proto.arguments.push_back({kind, {}});
+      }
+    }
+  }
+  if (result) return MetadataError::kUnknownTag;
+  const auto resolve = [&](ProtoType& type) -> std::optional<MetadataError> {
+    if (type.kind != ProtoKind::kReference) return {};
+    const auto slot = cursor.U16();
+    if (const auto* error = std::get_if<MetadataError>(&slot)) return *error;
+    const auto target = Resolve(file, header, index.regions, offset.value,
+                                std::get<std::uint16_t>(slot), false);
+    if (const auto* error = std::get_if<MetadataError>(&target)) return *error;
+    type.descriptor = EntityOffset{std::get<std::uint32_t>(target)};
+    return {};
+  };
+  if (const auto error = resolve(proto.result)) return *error;
+  for (auto& type : proto.arguments)
+    if (const auto error = resolve(type)) return *error;
+  return proto;
+}
+
 MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
                                   const Header& header) {
+  return BuildMetadataIndex(file, header, nullptr);
+}
+
+MetadataResult BuildMetadataIndex(const corpus::AbcFile& file, const Header& header,
+                                  AnnotationIndex* annotations) {
+  if (annotations) annotations->clear();
   if (header.kind != AbcKind::kDynamic ||
       !std::holds_alternative<DynamicLayout>(header.layout) ||
       header.profile == ProfileId::kUnknown)
@@ -486,7 +566,7 @@ MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
         !Take(cursor.Uleb(), &record.method_count, &error))
       return error;
     if (super && !ValidEntity(header, super)) return MetadataError::kReference;
-    if (const auto failure = ReadClassTags(&cursor, header, record)) return *failure;
+    if (const auto failure = ReadClassTags(&cursor, header, record, annotations)) return *failure;
     const auto remaining = header.file_size - cursor.Position();
     if (record.field_count > remaining / kLocalFieldHeaderBytes ||
         record.method_count > remaining / kLocalMethodHeaderBytes)
@@ -515,7 +595,7 @@ MetadataResult BuildMetadataIndex(const corpus::AbcFile& file,
                 : old_capacity * 2;
         index.methods.reserve(new_capacity);
       }
-      auto parsed = ReadMethod(&cursor, header, file, regions, offset);
+      auto parsed = ReadMethod(&cursor, header, file, regions, offset, annotations);
       if (std::holds_alternative<MetadataError>(parsed))
         return std::get<MetadataError>(parsed);
       index.methods.push_back(std::move(std::get<MethodInfo>(parsed)));

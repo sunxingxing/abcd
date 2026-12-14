@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/abc/call_type.h"
+#include "abcd/abc/annotation_index.h"
 
 #include <algorithm>
 #include <iterator>
@@ -53,12 +54,16 @@ std::variant<bool, MetadataError> MatchName(const corpus::AbcFile& file,
   return name.text.substr(0, name.utf16_length) == expected;
 }
 
-std::variant<CallType, MetadataError> ReadAnnotation(
+struct AnnotationHeader {
+  EntityOffset descriptor;
+  std::uint16_t elements;
+};
+std::variant<AnnotationHeader, MetadataError> ParseAnnotationHeader(
     const corpus::AbcFile& file, const Header& header,
-    const MetadataIndex& index, std::uint32_t offset) {
+    const MetadataIndex& index, std::uint32_t offset, MetadataCursor& cursor) {
   if (offset < kDynamicHeaderSize || offset >= header.file_size)
     return MetadataError::kReference;
-  MetadataCursor cursor(file, offset, header.file_size);
+
   const auto class_index = cursor.U16();
   if (const auto* error = std::get_if<MetadataError>(&class_index))
     return *error;
@@ -81,8 +86,16 @@ std::variant<CallType, MetadataError> ReadAnnotation(
       file, header, region.classes, PoolIndex{std::get<std::uint16_t>(class_index)});
   if (const auto* error = std::get_if<MetadataError>(&descriptor))
     return *error;
-  const auto match = MatchName(
-      file, header, std::get<std::uint32_t>(descriptor), kDescriptor);
+  return AnnotationHeader{{std::get<std::uint32_t>(descriptor)}, elements};
+}
+
+std::variant<CallType, MetadataError> ReadAnnotation(
+    const corpus::AbcFile& file, const Header& header, const MetadataIndex& index, std::uint32_t offset) {
+  MetadataCursor cursor(file, offset, header.file_size);
+  const auto parsed = ParseAnnotationHeader(file, header, index, offset, cursor);
+  if (const auto* error = std::get_if<MetadataError>(&parsed)) return *error;
+  const auto [descriptor, elements] = std::get<AnnotationHeader>(parsed);
+  const auto match = MatchName(file, header, descriptor.value, kDescriptor);
   if (const auto* error = std::get_if<MetadataError>(&match)) return *error;
   if (!std::get<bool>(match)) return CallType{};
   for (std::uint32_t i = 0; i < elements; ++i) {
@@ -102,6 +115,33 @@ std::variant<CallType, MetadataError> ReadAnnotation(
   return CallType{};
 }
 }  // namespace
+
+std::variant<AnnotationItem, MetadataError> ReadAnnotationItem(
+    const corpus::AbcFile& file, const Header& header, const MetadataIndex& index, EntityOffset item) {
+  MetadataCursor cursor(file, item.value, header.file_size);
+  if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
+      !std::holds_alternative<DynamicLayout>(header.layout)) return MetadataError::kUnsupportedProfile;
+  if (file.Size() != header.file_size || file.CheckReadConsistency()) return MetadataError::kFileChanged;
+  const auto parsed = ParseAnnotationHeader(file, header, index, item.value, cursor);
+  if (const auto* error = std::get_if<MetadataError>(&parsed)) return *error;
+  const auto [descriptor, count] = std::get<AnnotationHeader>(parsed);
+  AnnotationItem result{descriptor, {}};
+  result.elements.reserve(count);
+  for (std::uint16_t i = 0; i < count; ++i) {
+    const auto name = cursor.U32();
+    if (const auto* error = std::get_if<MetadataError>(&name)) return *error;
+    const auto value = cursor.U32();
+    if (const auto* error = std::get_if<MetadataError>(&value)) return *error;
+    result.elements.push_back({{std::get<std::uint32_t>(name)}, std::get<std::uint32_t>(value), {}});
+  }
+  // AnnotationDataAccessor puts the parallel type tags after all name/value pairs.
+  for (auto& element : result.elements) {
+    const auto tag = cursor.U8();
+    if (const auto* error = std::get_if<MetadataError>(&tag)) return *error;
+    element.tag = std::get<std::uint8_t>(tag);
+  }
+  return result;
+}
 
 std::variant<CallType, MetadataError> ReadCallType(
     const corpus::AbcFile& file, const Header& header,

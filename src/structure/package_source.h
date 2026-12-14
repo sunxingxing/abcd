@@ -42,6 +42,15 @@ std::optional<NormalizedRecord<Char>> ParseNormalizedRecord(std::basic_string_vi
   return record;
 }
 
+std::u16string_view ModulePackage(std::u16string_view module);
+enum class SourceLanguage { kJavaScript, kTypeScript, kArkTS };
+inline std::optional<SourceLanguage> OriginalLanguage(std::u16string_view file) {
+  if (file.ends_with(u".ets")) return SourceLanguage::kArkTS;
+  if (file.ends_with(u".ts")) return SourceLanguage::kTypeScript;
+  if (file.ends_with(u".js") || file.ends_with(u".mjs") || file.ends_with(u".cjs"))
+    return SourceLanguage::kJavaScript;
+  return {};
+}
 struct PackageSource {
   std::u16string_view entry;
   std::u16string_view package;

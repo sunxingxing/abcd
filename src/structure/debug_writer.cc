@@ -6,7 +6,7 @@
 
 namespace abcd::structure {
 void WriteDebugStructure(const RecordText& text, const abc::MethodInfo& method,
-                         std::ostream& out) {
+                         std::ostream& out, const abc::FrameLayout* frame) {
   if (!method.debug_info) {
     out << "null";
     return;
@@ -31,7 +31,7 @@ void WriteDebugStructure(const RecordText& text, const abc::MethodInfo& method,
   out << "],\"constant_pool\":{\"offset\":" << debug.constant_pool.value
       << ",\"bytes\":" << debug.constant_pool_bytes
       << "},\"line_program\":" << debug.line_program.value;
-  WriteScopeStructure(text, method, debug, out);
+  WriteScopeStructure(text, method, debug, out, frame);
   out << '}';
 }
 }  // namespace abcd::structure

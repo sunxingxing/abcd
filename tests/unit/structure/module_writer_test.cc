@@ -9,6 +9,7 @@
 #include "abcd/abc/module_specifier.h"
 #include "abcd/corpus/abc_file.h"
 #include "record_text.h"
+#include "abcd/structure/source_details.h"
 
 namespace {
 using abcd::abc::SourceModuleSpecifier;
@@ -107,6 +108,15 @@ int main() {
   }
   abc::ModuleInfo module;
   module.requests = {request};
+  {
+    structure::ModuleRequests deps(module);
+    deps.phases = {abc::ModuleRequestPhase::kLazy};
+    std::ostringstream requests;
+    Check(!structure::WriteDependencies(requests, file, header, {1}, deps, false));
+    Check(requests.str() == "{\"entity\":1,\"requests\":[{\"raw\":\"pkg\",\"lazy\":true}]}");
+    deps.phases.push_back(abc::ModuleRequestPhase::kEager);
+    Check(structure::WriteDependencies(requests, file, header, {1}, deps, false).has_value());
+  }
   module.imports = {{a, star, {0}}};
   module.indirect_exports = {{x, star, {0}}};
   module.local_exports = {{a, x}, {a, y}, {b, z}, {a, star}};

@@ -69,6 +69,22 @@ int main() {
   }
   test::Check(std::get<source::ParameterOffsets>(source::MapParameterDebugNames(
       frame, direct, direct_scopes, abc::ProfileId::kDynamic1206)) == mapped);
+  auto alias = scopes;
+  alias.locals.front().name = {120};
+  auto original = direct_scopes.locals.front();
+  original.type = {140};
+  original.signature = abc::EntityOffset{150};
+  alias.locals.push_back(original);
+  std::vector<source::ParameterTypeHint> types;
+  test::Check(std::get<source::ParameterOffsets>(source::MapParameterDebugNames(
+      frame, body, alias, abc::ProfileId::kDynamic1206,
+      source::ParameterNameDomain::kSourceTree, &types)) == mapped);
+  test::Check(types[0].type == original.type && types[0].signature == original.signature);
+  std::reverse(alias.locals.begin(), alias.locals.end());
+  partial(body, alias, mapped[0], mapped[1]);
+  original.name = {160};
+  alias.locals.push_back(original);
+  partial(body, alias, {}, mapped[1]);
   const auto branch = test::Body({0x44, 0x20, 0x02, 0x4f, 7,
       0x44, 0x31, 0x4d, 5, 0xd5, 0x44, 0x31, 0x65});
   auto branch_scopes = scopes;
