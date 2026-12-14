@@ -1678,7 +1678,96 @@ async function checkGroupedOptionalArguments() {
   console.log(`Grouped optional arguments: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkGroupedOptionalInvocations() {
+  const short = 'input.current?.layer?.method';
+  const variants = [
+    {name: 'named', expression: `(${short})?.()`, depth: 1, key: 'layer'},
+    {name: 'computed', expression: '(input.current?.[input.key]?.[input.name])?.()', depth: 1, key: 'layer'},
+    {name: 'evaluated-base', expression: '(input.box()?.layer?.method)?.()', depth: 1, key: 'layer'},
+    {name: 'continuous', expression: `${short}?.()`, depth: 1, key: 'layer'},
+    {name: 'detached', expression: `(0, ${short})?.()`, depth: 1, key: 'layer'},
+    ...[64, 200, 201, 400].map(depth => ({
+      name: `depth-${depth}`, expression: `(input.current${'?.next'.repeat(depth)}?.method)?.()`,
+      depth, key: 'next',
+    })),
+  ];
+
+  function observe(run, {depth, key}, hidden, absence, fault) {
+    const events = [];
+    const marker = new Error('original');
+    const step = event => { events.push(event); if (fault === event) throw marker; };
+    let result = 'skipped';
+    const receiver = {get method() {
+      step('get method');
+      if (hidden === 'method') return absence;
+      if (hidden === 'noncallable') return 7;
+      return function () {
+        step('invoke');
+        result = this === receiver ? 'receiver' : this === undefined ? 'detached' : 'other';
+      };
+    }};
+    let current = receiver;
+    for (let i = depth - 1; i >= 0; --i) {
+      const next = hidden === i ? absence : current;
+      current = {get [key]() { step(`get link ${i}`); return next; }};
+    }
+    const first = hidden === 'base' ? absence : current;
+    const property = (label, name) => {
+      step(`read ${label}`);
+      return {[Symbol.toPrimitive]() { step(`convert ${label}`); return name; }};
+    };
+    const input = {
+      get current() { step('read base'); return first; },
+      box() { assert.equal(this, input); step('evaluate base'); return first; },
+      get key() { return property('key', key); },
+      get name() { return property('name', 'method'); },
+      after() { step('after'); return result; },
+    };
+    try {
+      return {events, result: run(input)};
+    } catch (error) {
+      if (error === marker || error instanceof TypeError)
+        return {events, error: error === marker ? 'original' : 'TypeError'};
+      throw error;
+    }
+  }
+
+  let comparisons = 0;
+  for (const variant of variants) {
+    const code = `export function run(input) { ${variant.expression}; return input.after(); }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+    for (const api of [14, 24]) for (const level of [0, 2]) {
+      const label = `guarded-joined-${variant.name}-${api}-O${level}`;
+      const output = join(root, label);
+      const source = `${output}.js`, abc = `${output}.abc`;
+      writeFileSync(source, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--record-name=${label}`, `--source-file=${label}.js`, `--output=${abc}`, source]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      const positions = new Set([0, Math.floor(variant.depth / 2), variant.depth - 1]);
+      for (const hidden of [undefined, 'base', 'method', 'noncallable', ...positions]) {
+        for (const absence of [null, undefined]) {
+          const trace = observe(original, variant, hidden, absence);
+          const faults = trace.events.filter(event => !event.startsWith('get link') ||
+            positions.has(Number(event.slice('get link '.length))));
+          for (const fault of [undefined, ...faults]) {
+            assert.deepEqual(observe(run, variant, hidden, absence, fault),
+              observe(original, variant, hidden, absence, fault), `${label}/${hidden}/${absence}/${fault}`);
+            ++comparisons;
+          }
+        }
+      }
+    }
+  }
+  console.log(`Grouped optional invocations: ${comparisons} behavior comparisons passed`);
+}
+
 try {
+  await checkGroupedOptionalInvocations();
   await checkGroupedOptionalArguments();
   await checkOptionalLiteralArguments();
   await checkEnclosingJoinArguments();

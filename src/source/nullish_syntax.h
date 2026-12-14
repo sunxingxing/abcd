@@ -56,6 +56,10 @@ struct GuardedCallCompletion {
   // Both paths can reduce to copies retired by binding allocation.
   bool needs_activation = true;
 };
+struct JoinedOptionalInvocation {
+  ExprId base;
+  std::uint32_t first_member, member_count;
+};
 
 // Native nullish syntax over an unchanged verified expression/statement tree.
 // Tests refer to one binding/receiver domain. An ordered reference-forming
@@ -90,6 +94,8 @@ struct NullishSyntax {
   // A verified native callee at a mandatory invocation. The guard's original
   // statement owns source positions for discarded private transfer stores.
   std::vector<std::optional<StmtId>> joined_calls;
+  std::vector<std::optional<JoinedOptionalInvocation>> joined_optional_invocations;
+  std::vector<ExprId> joined_optional_members;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
   [[nodiscard]] std::size_t Storage() const;
