@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <map>
 #include <new>
+#include <set>
 #include <stdexcept>
 namespace abcd::source {
 namespace {
@@ -27,6 +29,7 @@ struct TreeView {
   bool declares_class_name = false;
   bool nested_function = false;
   std::optional<std::size_t> function_candidate;
+  bool creates_class = false;
 };
 struct Owner { FunctionOwnerId owner; std::size_t tree; };
 struct Candidate;
@@ -74,6 +77,7 @@ class NamePlan {
       for (const auto& node : tree->expressions) {
         if (const auto* created = std::get_if<ClassExpr>(&node.expression)) {
           RequireTree(created->definition != nullptr, Error::kBinding);
+          trees_[i].creates_class = true;
           AddClass(*created->definition);
         }
         if (ownership_ == Ownership::kPrinted && !result.ark_construct_spread) {
@@ -427,20 +431,93 @@ class NamePlan {
         any = true;
       }
     }
-    if (!any) return false;
-    // Resolve even aliases only used by statement targets. The same memoized
-    // owner chain covers nested closures and separately emitted class bodies.
+    return any;
+  }
+  struct ClassAlias {
+    const ClassTree* definition;
+    bool temporary;
+    bool captured = false;
+    std::optional<std::size_t> replacement;
+  };
+  using ClassAliases = std::map<const SymbolScope*, ClassAlias>;
+
+  // Class values may flow through several private copies before publication.
+  // Derive spelling only: the captured cell and the mutable export retain their
+  // distinct writes, initialization timing and identities (debug_recovery.mjs).
+  ClassAliases PlanClassAliases() {
+    ClassAliases aliases;
+    if (std::ranges::none_of(trees_, [](const auto& v) { return !v.tree->captures.empty(); }))
+      return aliases;
+    for (std::size_t i = 0; i < trees_.size(); ++i) {
+      const auto& view = trees_[i];
+      const auto& tree = *view.tree;
+      if (!view.creates_class || !entered_[i] || tree.script_scope) continue;
+      const auto& plan = *projections_[i];
+      if (!plan.capture_uses_complete || plan.scope_uses.size() != tree.symbols.size()) continue;
+      std::vector<std::vector<SymbolId>> copies(tree.symbols.size());
+      std::vector<std::pair<SymbolId, const ClassTree*>> pending;
+      const auto define = [&](SymbolId target, ExprId rhs) {
+        target = plan.Storage(target);
+        if (plan.scope_uses[target.value].writes != BindingScopeUse::Writes::kOne) return;
+        const auto& value = tree.expressions[rhs.value].expression;
+        if (const auto* creation = std::get_if<ClassExpr>(&value)) {
+          const auto& candidate = candidates_[Find(*creation->definition)];
+          if (candidate.named && candidate.depth && !creation->definition->sendable &&
+              candidate.Name().find(u'$') == std::u16string_view::npos)
+            pending.emplace_back(target, creation->definition.get());
+        } else if (const auto* read = std::get_if<SymbolExpr>(&value)) {
+          if (!plan.ReadLiteral(rhs, read->symbol))
+            copies[plan.ReadBinding(rhs, read->symbol).value].push_back(target);
+        }
+      };
+      for (const auto& node : tree.statements)
+        if (const auto* decl = std::get_if<DeclarationStmt>(&node.statement); decl && decl->initializer)
+          define(decl->symbol, *decl->initializer);
+      for (const auto& node : tree.expressions)
+        if (const auto* write = std::get_if<AssignmentExpr>(&node.expression))
+          if (const auto* target = std::get_if<SymbolTarget>(&write->target))
+            define(target->symbol, write->value);
+      for (std::size_t at = 0; at < pending.size(); ++at) {
+        const auto [id, cls] = pending[at];
+        const auto& symbol = tree.symbols[id.value];
+        const auto& slot = symbols_[view.symbols + id.value];
+        const bool temporary = symbol.kind == BindingKind::kCompilerTemporary;
+        // A matching binding can already own a native class declaration.
+        if (tree.names[symbol.name.value] == cls->name || slot.declaration ||
+            slot.origin != &slot || slot.external || symbol.evidence != NameEvidence::kSynthesized ||
+            (!temporary && symbol.kind != BindingKind::kLocal)) continue;
+        if (!aliases.emplace(&slot, ClassAlias{cls, temporary, false, {}}).second) continue;
+        for (auto copy : copies[id.value]) pending.emplace_back(copy, cls);
+      }
+    }
+    return aliases;
+  }
+
+  // Resolve aliases used only by statement targets too. Function declarations
+  // and class references share the same memoized capture ownership chain.
+  void CheckCapturedNames(ClassAliases& aliases) {
     for (std::size_t i = 0; i < trees_.size(); ++i) {
       if (!entered_[i]) continue;
       const auto& view = trees_[i];
       for (const auto& capture : view.tree->captures) {
         BindingDepth(i, capture.symbol);
         auto* origin = symbols_[view.symbols + capture.symbol.value].origin;
-        if (origin && projections_[i]->scope_uses[capture.symbol.value].writes != BindingScopeUse::Writes::kNone)
+        if (!origin) continue;
+        if (projections_[i]->scope_uses[capture.symbol.value].writes != BindingScopeUse::Writes::kNone) {
           origin->declaration = nullptr;
+          aliases.erase(origin);
+        } else if (auto hit = aliases.find(origin); hit != aliases.end()) {
+          hit->second.captured = true;
+        }
       }
     }
-    return true;
+    std::set<const ClassTree*> captured;
+    for (const auto& [slot, alias] : aliases)
+      if (alias.captured) captured.insert(alias.definition);
+    std::erase_if(aliases, [&](const auto& pair) {
+      const auto& alias = pair.second;
+      return !alias.captured && !(alias.temporary && captured.contains(alias.definition));
+    });
   }
   void AssignPrivateNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
@@ -450,6 +527,10 @@ class NamePlan {
     std::vector<std::u16string_view> source_names;
     const bool check_members = ownership_ == Ownership::kPrinted && class_count_ != 0;
     const bool declarations = PlanDeclarations();
+    auto aliases = check_members ? PlanClassAliases() : ClassAliases{};
+    if (declarations || !aliases.empty()) CheckCapturedNames(aliases);
+    std::set<std::u16string_view> reserved_names;
+    std::set<std::string_view> reserved_ascii;
     // A unique spelling occurs once as the inferred name itself. A second
     // occurrence (including another proposal, field, import or global) keeps
     // the original binding. Check all destinations in the existing inventory.
@@ -458,6 +539,10 @@ class NamePlan {
     if (declarations) occurrences.resize(names_.size());
     bool reference_shadowed = false;
     const auto remember = [&]<class Text>(const Text& name, bool synthetic = false) {
+      if (!aliases.empty() && !name.empty()) {
+        if constexpr (std::is_same_v<typename Text::value_type, char16_t>) reserved_names.emplace(name);
+        else reserved_ascii.emplace(name);
+      }
       if (declarations && !name.empty()) {
         const auto less = [&](const auto& a, const auto& b) {
           return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
@@ -499,11 +584,11 @@ class NamePlan {
         largest = std::max(largest, view.tree->names.size());
       }
       if (check_members) synthetic.resize(largest);
-      if (declarations) binding_counts.resize(largest);
+      if (declarations || !aliases.empty()) binding_counts.resize(largest);
     }
     for (const auto& view : trees_) {
       const auto& tree = *view.tree;
-      if (declarations) {
+      if (declarations || !aliases.empty()) {
         // BindingName addresses a name entry. A shared entry cannot express
         // different renames, even for two disjoint lexical slots.
         std::fill_n(binding_counts.begin(), tree.names.size(), 0);
@@ -516,7 +601,10 @@ class NamePlan {
           const auto name = tree.symbols[i].name;
           if (tree.inferred_name == name) remember(tree.names[name.value]);
           auto* origin = symbols_[view.symbols + i].origin;
-          if (origin && binding_counts[name.value] > 1) origin->declaration = nullptr;
+          if (origin && binding_counts[name.value] > 1) {
+            origin->declaration = nullptr;
+            aliases.erase(origin);
+          }
         }
       }
       if (check_members) {
@@ -585,11 +673,33 @@ class NamePlan {
       }
       return name++;
     };
-    if (declarations) {
+    if (declarations || !aliases.empty()) {
+      std::map<std::u16string, std::size_t> suffixes;
       for (const auto& view : trees_) {
         const auto& tree = *view.tree;
         for (std::size_t i = 0; i < tree.symbols.size(); ++i) {
           const auto& binding = symbols_[view.symbols + i];
+          if (auto alias = aliases.find(binding.origin); alias != aliases.end()) {
+            auto& role = alias->second;
+            if (!role.replacement) {
+              const auto base = role.definition->name + (role.temporary ? u"Class" : u"Ref");
+              auto& next = suffixes[base];
+              for (;;) {
+                auto name = base;
+                if (++next > 1) {
+                  const auto suffix = std::to_string(next);
+                  name.append(suffix.begin(), suffix.end());
+                }
+                if (reserved_names.contains(name) ||
+                    reserved_ascii.contains(std::string(name.begin(), name.end()))) continue;
+                role.replacement = result.replacements.size();
+                Grow(result.replacements, name);
+                break;
+              }
+            }
+            Grow(result.renames, ClassNames::Rename{&tree.names[tree.symbols[i].name.value], *role.replacement});
+            continue;
+          }
           auto* candidate = binding.origin ? binding.origin->declaration : nullptr;
           if (!candidate || occurrences[candidate->group] != Occurrences::kOne) continue;
           if (!candidate->replacement) {
