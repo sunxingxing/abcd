@@ -278,10 +278,7 @@ jobs:
       - name: Install pinned compiler cache
         run: |
           test "$(uname -m)" = arm64
-          curl -fsSL --retry 3 https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-aarch64-apple-darwin.tar.gz -o cache.tar.gz
-          echo '64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1  cache.tar.gz' | shasum -a 256 -c -
-          mkdir -p .ci-tools
-          tar -xzf cache.tar.gz -C .ci-tools --strip-components=1
+          python3 tools/install_sccache.py
           echo "$PWD/.ci-tools" >> "$GITHUB_PATH"
       - name: Restore compiled objects
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
