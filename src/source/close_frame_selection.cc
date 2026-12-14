@@ -183,7 +183,7 @@ CloseFrameReadStatus ReadSelection(const FilePhasedFunction& method, const Funct
   using Status = CloseFrameReadStatus;
   const auto& graph = method.Phases().Graph();
   const auto& flow = method.Phases().TreeInput(method.Body()).input.flow;
-  const auto& canonical = original.canonical_values;
+  const auto& canonical = original.CanonicalValues();
   const bool can_prove_source = original.cells && original.iterations &&
       canonical.size() == graph.values.size();
   // In the pinned release runtime, POPLEXENV reads a TaggedArray slot.
@@ -448,7 +448,7 @@ bool ProveCreatorCells(ClassCreator creator, const ClassCaptureParent& parent, s
     if (use.use == EnvironmentSlotUse::kCapture && use.phase == point->before && use.overwritten)
       if (auto* cell = lookup({use.frame, use.slot.value})) cell->initialized = true;
   }
-  std::span<const ValueId> canonical = source.flow.original->canonical_values;
+  std::span<const ValueId> canonical = source.flow.original->CanonicalValues();
   ValueIdentities identities;
   if (canonical.empty()) {
     auto built_ids = AnalyzeValueIdentities(graph);

@@ -737,8 +737,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   };
   const auto canonical = [&](const analysis::ValueOperand& operand) -> analysis::ValueOperand {
     const auto* value = std::get_if<analysis::ValueId>(&operand);
-    if (!value || flow.original->canonical_values.empty()) return operand;
-    return flow.original->canonical_values[value->value];
+    if (!value || flow.original->CanonicalValues().empty()) return operand;
+    return flow.original->CanonicalValues()[value->value];
   };
   const auto input_literal = [&](const FlowDefinition& definition) -> std::optional<PrimitiveId> {
     if (!tree || !projection || !definition.original) return {};

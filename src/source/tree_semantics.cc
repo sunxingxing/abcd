@@ -13,7 +13,6 @@
 #include <stdexcept>
 
 
-#include "../analysis/value_phi.h"
 #include "class_initialization_ports.h"
 #include "completion_ports.h"
 #include "environment_renewal_binding.h"
@@ -215,10 +214,11 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       retained.exits.resize(exit_count);
     }
     if (evaluation.for_in) {
-      original->enumeration_operations.resize(evaluation.for_in->operations.size());
-      std::copy(evaluation.for_in->operations.begin(), evaluation.for_in->operations.end(), original->enumeration_operations.begin());
-      original->enumeration_values.resize(evaluation.for_in->values.size());
-      std::copy(evaluation.for_in->values.begin(), evaluation.for_in->values.end(), original->enumeration_values.begin());
+      const auto& plan = *evaluation.for_in;
+      RequireTree(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision &&
+          plan.values.size() == graph.values.size() && plan.operations.size() == graph.ops.size() &&
+          plan.canonical && plan.canonical->size() == graph.values.size(), TreeStructureError::kOwnership);
+      original->enumeration_operations = plan.operations;
     }
     if (evaluation.for_of) {
       // Forward the iterator owner's local equations within mixed copy/phi
@@ -229,20 +229,8 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
       original->canonical_values.resize(identity.canonical.size());
       std::copy(identity.canonical.begin(), identity.canonical.end(), original->canonical_values.begin());
     } else if (evaluation.for_in) {
-      auto identities = analysis::AnalyzeValueIdentities(graph);
-      if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&identities)) {
-        switch (*error) {
-          case analysis::ValueSimplifyError::kWorkLimit: return Error::kWorkLimit;
-          case analysis::ValueSimplifyError::kResourceLimit: return Error::kResourceLimit;
-          case analysis::ValueSimplifyError::kStaleRevision:
-          case analysis::ValueSimplifyError::kRevisionLimit:
-          case analysis::ValueSimplifyError::kInvalidGraph:
-          case analysis::ValueSimplifyError::kCopyCycle:
-          case analysis::ValueSimplifyError::kUnsupportedFlow: return Error::kOperand;
-        }
-      }
-      auto& identity = std::get<analysis::ValueIdentities>(identities);
-      original->canonical_values = std::move(identity.canonical);
+      // Mixed iteration must keep the finer for-of equations above.
+      original->enumeration_identity = evaluation.for_in->canonical;
     }
     if (evaluation.cells) {
       original->environments=evaluation.cells->environments;
@@ -253,7 +241,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
     original->phased_defaults = tree.phased_defaults;
     if (carried || !flow->carried_declarations.empty()) {
       original->carried_accesses.resize(graph.ops.size());
-      if (original->canonical_values.empty() && evaluation.cells) {
+      if (original->CanonicalValues().empty() && evaluation.cells) {
         const auto& canonical = evaluation.cells->identities.canonical;
         original->canonical_values.resize(canonical.size());
         std::copy(canonical.begin(), canonical.end(), original->canonical_values.begin());

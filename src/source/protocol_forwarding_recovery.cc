@@ -68,7 +68,7 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow& flow,
     for(std::uint32_t n=0;n<block.op_count;++n){const auto o=block.first_op.value+n;const auto& op=raw.operations[o];if(op.life!=ValueLife::kLive)continue;
       Need(f.operations[o]==r && !terminal[b] && (op.normal==LanguageEffect::kNone || op.scope_pop) && op.before_throw==LanguageEffect::kNone);
       if(op.forwarding_throw){Need(op.use_count==1 && op.exceptional==ExceptionalCompletion::kAlwaysThrow && exits[o]);const auto& use=raw.uses[op.first_use.value];const auto* value=std::get_if<ValueId>(&use.operand);
-        Need(value && use.role==OperandRole::kThrownValue && raw.canonical_values[value->value]==route.payload && raw.exceptional_exits[*exits[o]].handler==route.destination);terminal[b]=1;
+        Need(value && use.role==OperandRole::kThrownValue && raw.CanonicalValues()[value->value]==route.payload && raw.exceptional_exits[*exits[o]].handler==route.destination);terminal[b]=1;
       }else Need(op.exceptional==ExceptionalCompletion::kImpossible);
     }
   }

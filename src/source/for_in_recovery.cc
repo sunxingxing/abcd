@@ -67,8 +67,8 @@ void RawEvent(const OriginalFlow& raw, const ForInEvent& event,
 void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, std::span<const std::optional<FlowPoint>> enumeration_continuations) {
   if (!flow.original || flow.original->enumerations.empty()) return;
   const auto& raw = *flow.original;
-  Need(raw.enumeration_operations.size() == raw.operations.size() && raw.enumeration_values.size() == raw.values.size() &&
-      raw.canonical_values.size() == raw.values.size() && raw.forwarded_blocks.size() == raw.blocks.size() &&
+  Need(raw.enumeration_operations.size() == raw.operations.size() &&
+      raw.CanonicalValues().size() == raw.values.size() && raw.forwarded_blocks.size() == raw.blocks.size() &&
       raw.forwarded_operations.size() == raw.operations.size());
   auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<std::optional<std::uint32_t>> acquire(raw.operations.size(), {}, &memory);
@@ -119,7 +119,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, std::span
     const auto& next=raw.operations[events.advance.operation.value];
     Need(next.use_count==1 && next.first_use.value<raw.uses.size());
     const auto* enumerator=std::get_if<ValueId>(&raw.uses[next.first_use.value].operand);
-    Need(enumerator && raw.canonical_values[enumerator->value]==raw.canonical_values[events.acquisition.result.value]);
+    Need(enumerator && raw.CanonicalValues()[enumerator->value]==raw.CanonicalValues()[events.acquisition.result.value]);
     Need(events.key.next_result==events.advance.result && events.key.success!=events.key.exhausted &&
         events.key.success.value<raw.edges.size() && events.key.exhausted.value<raw.edges.size());
     const auto& success=raw.edges[events.key.success.value]; const auto& done=raw.edges[events.key.exhausted.value];
@@ -233,7 +233,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, std::span
       if(op.forwarding_throw) {
         Need(op.exceptional==ExceptionalCompletion::kAlwaysThrow && op.use_count==1 && exits[id]);
         const auto& use=raw.uses[op.first_use.value]; const auto* v=std::get_if<ValueId>(&use.operand);
-        Need(use.role==OperandRole::kThrownValue && v && raw.canonical_values[v->value]==route->payload &&
+        Need(use.role==OperandRole::kThrownValue && v && raw.CanonicalValues()[v->value]==route->payload &&
             raw.exceptional_exits[*exits[id]].handler==route->destination);
         bool caught = false;
         for (std::uint32_t edge = 0; edge < block.edge_count; ++edge) {

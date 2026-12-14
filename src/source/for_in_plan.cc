@@ -293,7 +293,8 @@ class Proof {
   }
   ForInPlan Build() {
     Index(); ForInPlan plan; plan.revision = g.revision; plan.cfg_revision = g.cfg_revision;
-    q.Reserve(plan.loops, g.ops.size()); q.Reserve(plan.keys, g.uses.size()); q.Reserve(plan.forwarding, g.ops.size());
+    // Sparse proof rows grow with actual loops and key uses. Index() has
+    // already checked the instruction and use domains against UINT32_MAX.
     for (std::uint32_t o = 0; o < g.ops.size(); ++o) {
       const OpId id{o}; const auto& op = g.ops[o]; if (op.life != ValueLife::kLive) continue;
       const auto* enumeration = std::get_if<ValueEnumeration>(&op.operation); if (!enumeration) continue;
@@ -375,6 +376,7 @@ class Proof {
       q.Require(Dominates(g.ops[loop.decision.value].block, {arcs[e].source.value}), Error::kAdvance);
     }
     Uses(plan); Catches(plan); Members(plan); StepPrefixes(plan, after, owners);
+    plan.canonical = std::make_shared<const std::vector<ValueId>>(std::move(ids.canonical));
     return plan;
   }
   void VerifySinglePassEntries(const ForInPlan& plan, std::span<const Event> event) {
@@ -645,6 +647,7 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInPlan(
   try {
     quota.Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision);
     auto checked = Proof(graph, quota).Build();
+    quota.Require(plan.canonical && *plan.canonical == *checked.canonical, Error::kIdentity);
     quota.Require(plan.operations == checked.operations && plan.values == checked.values && plan.uses == checked.uses);
     quota.Require(plan.loops == checked.loops && plan.keys == checked.keys && plan.forwarding == checked.forwarding);
     quota.Require(plan.step_transports == checked.step_transports && plan.step_prefixes == checked.step_prefixes);
