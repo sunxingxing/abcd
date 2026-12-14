@@ -1,0 +1,23 @@
+# Copyright 2026 sunxingxing
+# SPDX-License-Identifier: Apache-2.0
+
+name: Build pushed commits
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ !github.event.deleted }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # A new branch referencing an existing commit can have an empty list.
+        revision: ${{ github.event.commits[0].id && github.event.commits.*.id || fromJSON(format('["{0}"]', github.sha)) }}
+    uses: ./.github/workflows/build-abcd.yml
+    with:
+      source_ref: ${{ matrix.revision }}
+      suffix: -${{ matrix.revision }}
