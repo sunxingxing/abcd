@@ -472,6 +472,110 @@ std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedVal
   return {};
 }
 
+// Replay the physical exception arcs against an independently checked
+// ordinary binding view. Identify local alternatives by their original
+// allocations so a later source proof can check their actual lifetimes.
+bool ReplayFrameReads(const analysis::FramedValueInput& framed, abc::EntityOffset method,
+    const analysis::ExceptionBindingView& view, std::span<const analysis::EnvironmentFrameEdge> alternatives,
+    FrameReadArrivals& selection, std::optional<PhasedCaptureGap>* capture_gap) {
+  using namespace analysis;
+  const auto observations = framed.frames->Observations();
+  std::vector<ExceptionNodeId> phases;
+  phases.reserve(observations.size());
+  for (const auto& site : observations) { phases.push_back(site.phase); }
+  auto traced = AnalyzeEnvironmentBindingTransitions(framed.flow, view, alternatives, phases);
+  const auto* routes = std::get_if<EnvironmentBindingTransitions>(&traced);
+  if (!routes) return false;
+  std::vector<std::optional<ExceptionNodeId>> allocations;
+  allocations.resize(view.Environments().Size());
+  for (const auto& allocation : view.Allocations()) {
+    if (allocation.environment.value >= allocations.size() || allocations[allocation.environment.value]) return false;
+    allocations[allocation.environment.value] = ExceptionNodeId{allocation.instruction};
+  }
+  const auto declaration = [&](const auto& resolved, bool alternate) -> std::optional<FrameReadBinding> {
+    const auto* storage = std::get_if<LexicalBinding>(&resolved);
+    if (!storage) return {};
+    FrameReadBinding result{*storage, {}};
+    if (const auto* local = std::get_if<EnvironmentId>(&storage->environment)) {
+      if (local->value >= allocations.size() || !allocations[local->value] ||
+          local->value >= routes->initial_allocations.size() || local->value >= routes->later_allocations.size()) return {};
+      result.allocation = allocations[local->value];
+      if (!routes->initial_allocations[local->value]) {
+        // A catch can read the local retained by the selected throw even
+        // after leaving its scope. The source placement still has to capture
+        // that activation before the throw and verify every use.
+        if (!alternate || routes->later_allocations[local->value]) return {};
+        result.capture_at_throw = true;
+      }
+    }
+    return result;
+  };
+  auto& reads = selection.reads;
+  const auto reached = std::ranges::count_if(routes->sites, [&](const auto& site) {
+    return site.after.has_value();
+  });
+  reads.reserve(reached);
+  bool exact_reads = true;
+  // A frame allocated by this invocation has a known slot capacity even
+  // when the method's inherited frame chain reaches the module.
+  const bool check_slot_range = capture_gap != nullptr;
+  for (std::size_t i = 0; i < routes->sites.size(); ++i) {
+    const auto& site = routes->sites[i];
+    if (site.phase != observations[i].phase || !site.before || view.Before()[site.phase.value] != site.before)
+      return false;
+    if (!site.after) continue;
+    const auto* observer = std::get_if<EnvironmentFrameObserver>(&observations[i].operation);
+    // Owner-normalized suspension carries the selected frame across both
+    // exits. The route replay follows them and still checks each later use.
+    if (observer && (*observer == EnvironmentFrameObserver::kAwait || *observer == EnvironmentFrameObserver::kYield))
+      continue;
+    // A deferred GetValue has an exact source projection. Other observations
+    // still leave the representative binding view available for a later,
+    // independently proved slot-range approximation.
+    const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
+    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) {
+      exact_reads = false;
+      if (!check_slot_range) return false;
+      continue;
+    }
+    const auto ordinary = declaration(view.Environments().Resolve(*site.before, cell->address), false);
+    const auto alternate_storage = view.Environments().Resolve(*site.after, cell->address);
+    if (check_slot_range && ordinary) {
+      const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
+      if (error && *error == EnvironmentError::kSlotRange) {
+        const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+        PhasedCaptureGap gap{insn.origin.value_or(insn.pc), insn.pc, cell->address};
+        const auto ancestor = view.Environments().Ancestor(*site.after, cell->address.depth);
+        const auto* frame = std::get_if<EnvironmentRef>(&ancestor);
+        const auto* local = frame ? std::get_if<EnvironmentId>(frame) : nullptr;
+        if (local && local->value < allocations.size() && allocations[local->value]) {
+          const auto* definition = view.Environments().Find(*local);
+          const auto& node = framed.flow.nodes[allocations[local->value]->value];
+          const auto& install = framed.flow.instructions[node.instruction.value];
+          if (definition && cell->address.slot.value >= definition->allocation.slots)
+            gap.slot_range = FrameSlotRangeEvidence{gap.pc, method, install.origin.value_or(install.pc),
+                cell->address.slot, definition->allocation.slots};
+        }
+        gap.approximate_from_join = !exact_reads || !reads.empty();
+        *capture_gap = gap;
+        // A known out-of-range physical read has no JavaScript value proof.
+        // Keep the checked ordinary view as an explicit approximation; unknown
+        // capacity still takes the partial-source route. Scalar effects remain.
+        if (gap.slot_range) return true;
+        return false;
+      }
+    }
+    const auto alternate = declaration(alternate_storage, true);
+    if (!ordinary || !alternate) {
+      exact_reads = false;
+      if (!check_slot_range) return false;
+    }
+    if (exact_reads) reads.push_back({site.phase, *ordinary, *alternate});
+  }
+  if (!exact_reads || reads.empty()) return false;
+  return true;
+}
+
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
     abc::EntityOffset method, analysis::ExceptionNodeId join, FrameReadArrivals& selection,
     std::optional<FrameBindingRefusal>& refusal, std::optional<PhasedCaptureGap>* capture_gap,
@@ -514,102 +618,9 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
 
     }
   }
-  if (!view) return {};
-  const auto observations = framed.frames->Observations();
-  std::vector<ExceptionNodeId> phases;
-  phases.reserve(observations.size());
-  for (const auto& site : observations) { phases.push_back(site.phase); }
-  auto traced = AnalyzeEnvironmentBindingTransitions(framed.flow, *view, alternatives, phases);
-  const auto* routes = std::get_if<EnvironmentBindingTransitions>(&traced);
-  if (!routes) return {};
-  std::vector<std::optional<ExceptionNodeId>> allocations;
-  allocations.resize(view->Environments().Size());
-  for (const auto& allocation : view->Allocations()) {
-    if (allocation.environment.value >= allocations.size() || allocations[allocation.environment.value]) return {};
-    allocations[allocation.environment.value] = ExceptionNodeId{allocation.instruction};
-  }
-  const auto declaration = [&](const auto& resolved, bool alternate) -> std::optional<FrameReadBinding> {
-    const auto* storage = std::get_if<LexicalBinding>(&resolved);
-    if (!storage) return {};
-    FrameReadBinding result{*storage, {}};
-    if (const auto* local = std::get_if<EnvironmentId>(&storage->environment)) {
-      if (local->value >= allocations.size() || !allocations[local->value] ||
-          local->value >= routes->initial_allocations.size() || local->value >= routes->later_allocations.size()) return {};
-      result.allocation = allocations[local->value];
-      if (!routes->initial_allocations[local->value]) {
-        // A catch can read the local retained by the selected throw even
-        // after leaving its scope. The source placement still has to capture
-        // that activation before the throw and verify every use.
-        if (!alternate || routes->later_allocations[local->value]) return {};
-        result.capture_at_throw = true;
-      }
-    }
-    return result;
-  };
-  auto& reads = selection.reads;
-  const auto reached = std::ranges::count_if(routes->sites, [&](const auto& site) {
-    return site.after.has_value();
-  });
-  reads.reserve(reached);
-  bool exact_reads = true;
-  // A frame allocated by this invocation has a known slot capacity even
-  // when the method's inherited frame chain reaches the module.
-  const bool check_slot_range = capture_gap != nullptr;
-  for (std::size_t i = 0; i < routes->sites.size(); ++i) {
-    const auto& site = routes->sites[i];
-    if (site.phase != observations[i].phase || !site.before || view->Before()[site.phase.value] != site.before)
-      return {};
-    if (!site.after) continue;
-    const auto* observer = std::get_if<EnvironmentFrameObserver>(&observations[i].operation);
-    // Owner-normalized suspension carries the selected frame across both
-    // exits. The route replay follows them and still checks each later use.
-    if (observer && (*observer == EnvironmentFrameObserver::kAwait || *observer == EnvironmentFrameObserver::kYield))
-      continue;
-    // A deferred GetValue has an exact source projection. Other observations
-    // still leave the representative binding view available for a later,
-    // independently proved slot-range approximation.
-    const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
-    if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) {
-      exact_reads = false;
-      if (!check_slot_range) return {};
-      continue;
-    }
-    const auto ordinary = declaration(view->Environments().Resolve(*site.before, cell->address), false);
-    const auto alternate_storage = view->Environments().Resolve(*site.after, cell->address);
-    if (check_slot_range && ordinary) {
-      const auto* error = std::get_if<EnvironmentError>(&alternate_storage);
-      if (error && *error == EnvironmentError::kSlotRange) {
-        const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
-        PhasedCaptureGap gap{insn.origin.value_or(insn.pc), insn.pc, cell->address};
-        const auto ancestor = view->Environments().Ancestor(*site.after, cell->address.depth);
-        const auto* frame = std::get_if<EnvironmentRef>(&ancestor);
-        const auto* local = frame ? std::get_if<EnvironmentId>(frame) : nullptr;
-        if (local && local->value < allocations.size() && allocations[local->value]) {
-          const auto* definition = view->Environments().Find(*local);
-          const auto& node = framed.flow.nodes[allocations[local->value]->value];
-          const auto& install = framed.flow.instructions[node.instruction.value];
-          if (definition && cell->address.slot.value >= definition->allocation.slots)
-            gap.slot_range = FrameSlotRangeEvidence{gap.pc, method, install.origin.value_or(install.pc),
-                cell->address.slot, definition->allocation.slots};
-        }
-        gap.approximate_from_join = !exact_reads || !reads.empty();
-        *capture_gap = gap;
-        // A known out-of-range physical read has no JavaScript value proof.
-        // Keep the checked ordinary view as an explicit approximation; unknown
-        // capacity still takes the partial-source route. Scalar effects remain.
-        if (gap.slot_range) return view;
-        return {};
-      }
-    }
-    const auto alternate = declaration(alternate_storage, true);
-    if (!ordinary || !alternate) {
-      exact_reads = false;
-      if (!check_slot_range) return {};
-    }
-    if (exact_reads) reads.push_back({site.phase, *ordinary, *alternate});
-  }
-  if (!exact_reads || reads.empty()) return {};
-  selection.alternatives = std::move(alternatives);
+  if (!view || !ReplayFrameReads(framed, method, *view, alternatives, selection, capture_gap)) return {};
+  if (!capture_gap || !*capture_gap || !(*capture_gap)->slot_range)
+    selection.alternatives = std::move(alternatives);
   return view;
 }
 
@@ -1290,6 +1301,13 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               std::optional<PhasedCaptureGap> gap;
                               auto choices = ProjectFrameReads(framed, EnvironmentTopologyView{ordinary->bindings_},
                                   renewal_arrivals, {}, entry_frames, gap);
+                              if (!choices && !gap) {
+                                FrameReadArrivals reads;
+                                if (ReplayFrameReads(framed, context.Target(), *ordinary, renewal_arrivals, reads, nullptr)) {
+                                  reads.alternatives = std::move(renewal_arrivals);
+                                  choices = std::move(reads);
+                                }
+                              }
                               if (admissible(choices, gap))
                                 publish_projection(std::move(ordinary->bindings_), std::move(choices), std::move(gap));
                             }
