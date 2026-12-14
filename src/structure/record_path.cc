@@ -17,15 +17,36 @@ namespace abcd::structure {
 namespace {
 enum class PathStyle { kArchive, kSource };
 constexpr std::size_t kComponentBytes = 200, kPathBytes = 2048;
+// A literal tilde is percent-escaped. The record suffix therefore cannot
+// collide with any unqualified filename, even on case-insensitive hosts.
+std::variant<RecordPath, PathError> Qualify(RecordPath path, abc::EntityOffset entity) {
+  constexpr std::size_t kEntityDigits = sizeof(entity.value) * 2;
+  std::array<char, kEntityDigits> digits;
+  digits.fill('0');
+  std::array<char, kEntityDigits> encoded{};
+  const auto end =
+      std::to_chars(encoded.data(), encoded.data() + encoded.size(),
+                    entity.value, 16)
+          .ptr;
+  const auto size = static_cast<std::size_t>(end - encoded.data());
+  std::copy(encoded.begin(), encoded.begin() + size, digits.end() - size);
+  constexpr std::string_view marker = "~r";
+  path.stem += marker;
+  path.stem.append(digits.data(), digits.size());
+  if (path.stem.size() > kPathBytes) return PathError::kPathLimit;
+  return path;
+}
 std::variant<RecordPath, PathError> EncodePath(std::string_view descriptor,
                                                abc::EntityOffset entity,
-                                               PathStyle style) {
+                                               PathStyle style, bool from_descriptor = true) {
   constexpr std::string_view kHex = "0123456789abcdef";
   std::string_view name = descriptor;
   if (name.size() < 3 || name.front() != 'L' || name.back() != ';')
     return PathError::kDescriptor;
-  name.remove_prefix(1);
-  name.remove_suffix(1);
+  name = name.substr(1, name.size() - 2);
+  if (from_descriptor) {
+    if (const auto normalized = ParseNormalizedRecord(descriptor)) name = normalized->module;
+  }
   RecordPath path;
   std::size_t component = 0;
   std::size_t position = 0;
@@ -62,20 +83,7 @@ std::variant<RecordPath, PathError> EncodePath(std::string_view descriptor,
   if (component == 0) path.stem += "%00";
   if (path.stem.size() > kPathBytes) return PathError::kPathLimit;
   if (style == PathStyle::kSource) return path;
-  constexpr std::size_t kEntityDigits = sizeof(entity.value) * 2;
-  std::array<char, kEntityDigits> digits;
-  digits.fill('0');
-  std::array<char, kEntityDigits> encoded{};
-  const auto end =
-      std::to_chars(encoded.data(), encoded.data() + encoded.size(),
-                    entity.value, 16)
-          .ptr;
-  const auto size = static_cast<std::size_t>(end - encoded.data());
-  std::copy(encoded.begin(), encoded.begin() + size, digits.end() - size);
-  path.stem += "~r";
-  path.stem.append(digits.data(), digits.size());
-  if (path.stem.size() > kPathBytes) return PathError::kPathLimit;
-  return path;
+  return Qualify(std::move(path), entity);
 }
 unsigned char Fold(unsigned char byte) {
   return byte >= 'A' && byte <= 'Z' ? byte + ('a' - 'A') : byte;
@@ -142,7 +150,7 @@ std::optional<std::u16string_view> SourceStem(std::u16string_view file) {
 struct SourceName {
   std::u16string file;
   std::optional<PackageSource> package;
-  bool entry_scope = false, version_scope = false;
+  bool entry_scope = false, repeated = false, bundle = false;
   // This record's identity evidence could not be read; it is excluded from
   // namespace qualification and receives no path (S3).
   bool evidence_failed = false;
@@ -173,12 +181,15 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context) {
         const auto separator = identity.file.find_last_of(u"/\\");
         const auto start = separator == std::u16string_view::npos ? 0 : separator + 1;
         const auto basename = std::u16string_view(identity.file).substr(start);
-        if (const auto stem = SourceStem(basename)) {
-          const auto length = stem->size();
+        if (SourceStem(basename)) {
           identity.file.erase(0, start);
-          identity.file.resize(length);
+          names[i].bundle = true;
           names[i].file = std::move(identity.file);
         }
+      } else if (SourceStem(identity.file)) {
+        // Relative debug filenames can document an origin without assigning
+        // a module path. Never publish an absolute build-machine path.
+        names[i].file = std::move(identity.file);
       }
       continue;
     }
@@ -194,7 +205,7 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context) {
   }
   const auto key = [](const SourceName* name) {
     const auto& source = *name->package;
-    return std::tie(source.package, source.entry, source.version);
+    return std::tie(source.package, source.entry, source.version, source.path);
   };
   std::sort(order.begin(), order.end(),
             [&](const auto* a, const auto* b) { return key(a) < key(b); });
@@ -204,16 +215,11 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context) {
            order[end]->package->package == order[first]->package->package)
       ++end;
     const bool shared = order[first]->package->entry != order[end - 1]->package->entry;
-    for (auto entry = first; entry < end;) {
-      auto next = entry + 1;
-      while (next < end && order[next]->package->entry == order[entry]->package->entry)
-        ++next;
-      const bool versions = order[entry]->package->version != order[next - 1]->package->version;
-      for (auto i = entry; i < next; ++i) {
-        order[i]->entry_scope = shared;
-        order[i]->version_scope = versions;
-      }
-      entry = next;
+    // Separate occurrences of one debug filename need their own descriptor.
+    for (auto i = first; i < end; ++i) {
+      order[i]->entry_scope = shared;
+      if (i > first && order[i - 1]->file == order[i]->file)
+        order[i - 1]->repeated = order[i]->repeated = true;
     }
     first = end;
   }
@@ -222,7 +228,7 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context) {
 std::variant<RecordPath, PathError> SourcePath(const abc::RecordInfo& record,
                                                const SourceName* name) {
   if (name && name->evidence_failed) return PathError::kSourceEvidence;
-  if (!name || name->file.empty())
+  if (!name || (!name->package && !name->bundle) || name->repeated)
     return EncodePath(record.descriptor, record.offset, PathStyle::kSource);
   // Conversion scratch is bounded by the existing output path limit. Percent
   // encoding stays in the common byte encoder, including traversal/case safety.
@@ -262,17 +268,13 @@ std::variant<RecordPath, PathError> SourcePath(const abc::RecordInfo& record,
     }
     text(source.package);
     byte('/');
-    if (name->version_scope) {
-      text(source.version);
-      byte('/');
-    }
     text(source.path.substr(0, source.path.rfind(u'.')));
   } else {
-    text(name->file);
+    text(std::u16string_view(name->file).substr(0, name->file.rfind(u'.')));
   }
   byte(';');
   auto result =
-      EncodePath({buffer.data(), used}, record.offset, PathStyle::kSource);
+      EncodePath({buffer.data(), used}, record.offset, PathStyle::kSource, false);
   if (auto* path = std::get_if<RecordPath>(&result))
     path->origin = name->package ? SourcePathOrigin::kPackageIdentity : SourcePathOrigin::kBundleFileName;
   return result;
@@ -324,41 +326,59 @@ static std::variant<std::vector<RecordSourcePath>, PathError> PlanSourcePaths(
       return end;
     };
     sort_paths();
-    bool has_fallback = false;
+    // If stripping a version/bundle would merge files, qualify the affected
+    // identities only. Recheck the final namespace before any worker writes.
+    bool qualified = false;
     for (std::size_t first = 0; first < order.size();) {
       const auto end = group_end(first);
       if (end - first > 1) {
-        const auto repeated_identity = !names.empty() && names[order[first]].package &&
-            std::all_of(order.begin() + first + 1, order.begin() + end, [&](std::size_t i) {
-              return names[i].package && names[i].file == names[order[first]].file;
-            });
-        // An identical debug identity can be emitted by separate modules.
-        // It names none uniquely. Fall back for every member of that group.
+        // Descriptor fallbacks can share a stem with several embedded versions.
+        // Compare only the embedded identities, retaining rejection of case aliases.
+        const PackageSource* package = nullptr;
+        std::size_t package_count = 0;
+        bool same_source = true;
         for (auto i = first; i < end; ++i) {
-          const auto record = order[i];
-          paths[record] = repeated_identity ? SourcePath(records[record], nullptr)
-                                           : RecordSourcePath{PathError::kCollision};
-          has_fallback |= repeated_identity && std::holds_alternative<RecordPath>(paths[record]);
+          const auto id = order[i];
+          if (path(id)->origin != SourcePathOrigin::kPackageIdentity) continue;
+          const auto& other = *names[id].package;
+          if (!package) package = &other;
+          if (other.entry != package->entry || other.package != package->package ||
+              other.path != package->path) same_source = false;
+          ++package_count;
+        }
+        const bool versions = same_source && package_count > 1;
+        for (auto i = first; i < end; ++i) {
+          const auto id = order[i];
+          if ((versions && path(id)->origin == SourcePathOrigin::kPackageIdentity) ||
+              (path(id)->origin == SourcePathOrigin::kRecordDescriptor &&
+               ParseNormalizedRecord(std::string_view(records[id].descriptor)))) {
+            paths[id] = Qualify(std::move(*path(id)), records[id].offset);
+            qualified = true;
+          }
         }
       }
       first = end;
     }
-    if (has_fallback) {
+    if (qualified) {
       std::erase_if(order, [&](std::size_t i) { return !std::holds_alternative<RecordPath>(paths[i]); });
       sort_paths();
-      for (std::size_t first = 0; first < order.size();) {
-        const auto end = group_end(first);
-        if (end - first > 1) {
-          // Original paths were already unique. A fallback cannot take one
-          // over, and equal fallback paths are all refused without a winner.
-          for (auto i = first; i < end; ++i) {
-            const auto record = order[i];
-            if (names[record].package && path(record)->origin == SourcePathOrigin::kRecordDescriptor)
-              paths[record] = PathError::kCollision;
-          }
-        }
-        first = end;
+    }
+    // Repeated debug names are fallback candidates and cannot displace
+    // an unambiguous primary path. Preserve rejection of case aliases.
+    const auto fallback = [&](std::size_t id) { return !names.empty() && names[id].repeated; };
+    for (std::size_t first = 0; first < order.size();) {
+      const auto end = group_end(first);
+      if (end - first > 1) {
+        const auto primary = std::count_if(order.begin() + first, order.begin() + end,
+                                           [&](std::size_t id) { return !fallback(id); });
+        for (auto i = first; i < end; ++i)
+          if (primary != 1 || fallback(order[i])) paths[order[i]] = PathError::kCollision;
       }
+      first = end;
+    }
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (auto* planned = std::get_if<RecordPath>(&paths[i]))
+        planned->embedded_file = std::move(names[i].file);
     }
     return paths;
   } catch (PathError error) {

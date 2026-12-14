@@ -84,6 +84,10 @@ class SourceFile {
   auto Plan() const {
     return structure::PlanRecordSourcePaths(*file, header, index);
   }
+  std::string Note(std::u16string_view runtime_package) const {
+    const auto paths = std::get<std::vector<structure::RecordPath>>(Plan());
+    return structure::SourceProvenance(*file, header, index.records[0], paths[0], runtime_package);
+  }
   auto PlanSet() const {
     return structure::PlanRecordSourcePathSet(*file, header, index);
   }
@@ -117,18 +121,30 @@ void EmbeddedPaths() {
   for (std::size_t i = 0; i < paths.size(); ++i)
     Check(paths[i].stem == reversed[paths.size() - i - 1].stem);
 
+  SourceFile unsafe{u"entry|@scope/pkg|1.0|src/Foo.ts"};
+  const auto note = unsafe.Note(u"other\n*/\u2028throw 1;\u2029");
+  Check(note.find("other\\u000a*/\\u2028throw 1;\\u2029") != std::string::npos);
+  Check(note.find("Runtime package") != std::string::npos);
+  SourceFile absolute{u"/build/dir/Example.ets"};
+  Check(absolute.Note(u"").empty());
+
   SourceFile versions{u"app|lib|1.0.0|src/Foo.ts", u"app|lib|2.0.0|src/Foo.ts"};
   auto distinct = std::get<std::vector<RecordPath>>(versions.Plan());
-  Check(distinct[0].stem == "lib/1.0.0/src/Foo");
-  Check(distinct[1].stem == "lib/2.0.0/src/Foo");
+  Check(distinct[0].stem.starts_with("lib/src/Foo~r"));
+  Check(distinct[1].stem.starts_with("lib/src/Foo~r"));
+  Check(distinct[0].stem != distinct[1].stem);
+  Check(distinct[0].embedded_file == u"app|lib|1.0.0|src/Foo.ts");
+  std::reverse(versions.index.records.begin(), versions.index.records.end());
+  const auto swapped = std::get<std::vector<RecordPath>>(versions.Plan());
+  Check(swapped[0].stem == distinct[1].stem && swapped[1].stem == distinct[0].stem);
   SourceFile entries{u"phone|lib|1.0.0|src/Foo.ts",
                      u"tablet|lib|1.0.0|src/Foo.ts",
                      u"phone|lib|2.0.0|src/Foo.ts",
                      u"@scope/sdk|@scope/sdk|1|Index.ts"};
   distinct = std::get<std::vector<RecordPath>>(entries.Plan());
-  Check(distinct[0].stem == "phone/lib/1.0.0/src/Foo");
+  Check(distinct[0].stem.starts_with("phone/lib/src/Foo~r"));
   Check(distinct[1].stem == "tablet/lib/src/Foo");
-  Check(distinct[2].stem == "phone/lib/2.0.0/src/Foo");
+  Check(distinct[2].stem.starts_with("phone/lib/src/Foo~r"));
 
   Check(distinct[3].stem == "@scope/sdk/Index");
 
@@ -172,13 +188,17 @@ void EmbeddedPaths() {
     SourceFile collision{u"app|lib|v|src/Foo.ts", other};
     Check(std::get<PathError>(collision.Plan()) == PathError::kCollision);
   }
-  // Namespace qualification may itself meet a literal path. Reject the real
-  // collision; record order and entity IDs cannot silently select a winner.
+  // A real directory named 1 is unrelated to a package version.
   SourceFile qualified_collision{u"app|lib|1|src/Foo.ts",
                                  u"app|lib|2|src/Foo.ts",
                                  u"app|lib/1|v|src/Foo.ts"};
-  Check(std::get<PathError>(qualified_collision.Plan()) ==
-        PathError::kCollision);
+  const auto literal = std::get<std::vector<RecordPath>>(qualified_collision.Plan());
+  Check(literal[2].stem == "lib/1/src/Foo");
+  Check(literal[0].stem != literal[1].stem && literal[0].stem.starts_with("lib/src/Foo~r"));
+  SourceFile mixed{u"app|lib|1|src/Foo.ts", u"app|lib|2|src/Foo.ts", u"Foo.js"};
+  mixed.index.records[2].descriptor = "L&lib/src/Foo&3;";
+  const auto mixed_paths = std::get<std::vector<RecordPath>>(mixed.Plan());
+  for (const auto& item : mixed_paths) Check(item.stem.starts_with("lib/src/Foo~r"));
   // Per-record plan (S3): collisions refuse every member of their group and
   // unreadable evidence refuses only its record; the others keep their paths.
   SourceFile isolated{u"app|lib|v|src/Foo.ts", u"app|lib|v|src/foo.ts",
@@ -244,8 +264,10 @@ void EmbeddedPaths() {
     SourceFile large(names);
     const auto result = std::get<std::vector<RecordPath>>(large.Plan());
     Check(result.size() == count);
-    for (std::size_t i = 0; i < count; ++i)
-      Check(result[i].stem == "lib/" + std::to_string(i) + "/src/Foo");
+    for (std::size_t i = 0; i < count; ++i) {
+      Check(result[i].stem.starts_with("lib/src/Foo~r"));
+      if (i) Check(result[i - 1].stem < result[i].stem);
+    }
   }
 }
 }  // namespace
@@ -277,6 +299,20 @@ int main() {
         structure::PathError::kComponentLimit);
 
   std::array<abc::RecordInfo, 2> records;
+  records[0].offset = {123};
+  records[1].offset = {124};
+  records[0].descriptor = "L&@scope/lib/src/Foo&1.0;";
+  records[1].descriptor = "Lbundle&@scope/lib/src/Foo&2.0;";
+  const auto pair = std::get<std::vector<structure::RecordPath>>(structure::PlanRecordSourcePaths(records));
+  Check(pair[0].stem == "@scope/lib/src/Foo~r0000007b");
+  Check(pair[1].stem == "@scope/lib/src/Foo~r0000007c");
+  records[1].descriptor = "L&demo/A&;";
+  const auto unique = std::get<std::vector<structure::RecordPath>>(structure::PlanRecordSourcePaths(records));
+  Check(unique[0].stem == "@scope/lib/src/Foo" && unique[1].stem == "demo/A");
+  records[0].descriptor = "Ldemo/A&1.0;";
+  records[1].descriptor = "Ldemo/a&b/C&x;";
+  const auto literal = std::get<std::vector<structure::RecordPath>>(structure::PlanRecordSourcePaths(records));
+  Check(literal[0].stem == "demo/A%261.0" && literal[1].stem == "demo/a%26b/C%26x");
   records[0].descriptor = "Lcom.example.pasteboard/entry/ets/pages/Home;";
   records[1].descriptor = "Lcom.example.pasteboard/entry/ets/pages/PageA;";
   const auto sources = structure::PlanRecordSourcePaths(records);

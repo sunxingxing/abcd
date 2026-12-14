@@ -17,6 +17,8 @@ struct RecordAttributes {
   std::optional<EntityOffset> json_content;
   std::optional<EntityOffset> module;
   std::optional<EntityOffset> request_phases;
+  // JSPandaFile::JSRecordInfo::npmPackageName, independent of imports.
+  std::u16string package_name;
 };
 enum class AttributeError {
   kUnsupportedProfile,

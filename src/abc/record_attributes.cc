@@ -135,7 +135,15 @@ AttributeResult ReadMergedRecordAttributes(const corpus::AbcFile& file,
     if (const auto* error = std::get_if<MetadataError>(&name))
       return AttributeFailure{AttributeError::kName, field.offset, *error};
     const auto kind = DecodeName(std::get<std::u16string>(name));
-    if (kind == RecordField::kOther) continue;
+    if (kind == RecordField::kOther) {
+      // OpenHarmony v7 JSPandaFile::PACKAGE_NAME stores the package in
+      // the field name itself. Like the VM, take the last nonempty suffix.
+      constexpr std::u16string_view prefix = u"pkgName@";
+      const std::u16string_view field_name = std::get<std::u16string>(name);
+      if (field_name.starts_with(prefix) && field_name.size() > prefix.size())
+        attributes.package_name = field_name.substr(prefix.size());
+      continue;
+    }
     if (!field.value) return fail(AttributeError::kMissingValue, field.offset);
     if (field.value->encoding == FieldValueEncoding::kWord) {
       if (const auto error = CheckWordType(file, header, index, field))
