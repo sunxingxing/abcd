@@ -656,6 +656,10 @@ int Export(const std::filesystem::path& input,
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
       if (conditional_module) printed->approximate = true;
       if (printed->arkts) language = SourceLanguage::kArkTs;
+      // Cache the final text. A warm hit must not append a second footer.
+      printed->text.AppendComment(structure::SourceProvenance(
+          file, *header, record, std::get<structure::RecordPath>(source_paths[i]),
+          attributes ? std::u16string_view{attributes->package_name} : std::u16string_view{}));
       if (source_cache && slots.Owns(i) && !printed->incomplete && !printed->approximate &&
           !tools::AllocationFailureObserved() && !file.ReadFailed() && !file.CheckUnchanged())
         source_cache->Store(i, record.offset, language, printed->text.View());
@@ -1063,7 +1067,9 @@ void PrintHelp(std::ostream& out, Command command) {
          "  .js    JavaScript script with global scope\n"
          "  .ets   ArkTS source, e.g. a module with lazy imports\n"
          "  Extensions describe the output format, not the original filename\n"
-         "  or whether recovery is complete.\n\n"
+         "  or whether recovery is complete.\n"
+         "  Source comments preserve known package names, versions and module paths.\n"
+         "  Version collisions use a ~r record offset instead of version directories.\n\n"
          "With --debug-artifacts, source files go under sources/\n"
          "  manifest.json                       Record status, paths and failures\n"
          "  records/*.record.json               Record metadata, fields and methods\n"

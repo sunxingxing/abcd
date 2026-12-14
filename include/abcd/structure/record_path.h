@@ -17,7 +17,13 @@ enum class SourcePathOrigin { kRecordDescriptor, kPackageIdentity, kBundleFileNa
 struct RecordPath {
   std::string stem;
   SourcePathOrigin origin = SourcePathOrigin::kRecordDescriptor;
+  // Validated embedded source identity, including when a repeated name
+  // forced a descriptor fallback. Never dereference this as a host path.
+  std::u16string embedded_file;
 };
+// Build only for records that actually emitted source, before cache storage.
+[[nodiscard]] std::string SourceProvenance(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::RecordInfo& record, const RecordPath& path, std::u16string_view runtime_package);
 enum class PathError {
   kDescriptor,
   kComponentLimit,

@@ -52,6 +52,18 @@ int main() {
   bytes[212] = 10;  // u64
   index.regions.push_back({250, 600, {4, 200}, {}, {}, {}});
   record.field_count = index.fields.size();
+  const auto field_name = [&](std::size_t at, std::string_view text) {
+    auto field = index.fields.front();
+    field.value.reset();
+    field.name_offset = {static_cast<std::uint32_t>(at)};
+    bytes[at++] = static_cast<std::uint8_t>((text.size() << 1) | 1);
+    for (char c : text) bytes[at++] = c;
+    bytes[at] = 0;
+    return field;
+  };
+  const auto package = field_name(510, "pkgName@@scope/kit");
+  const auto empty = field_name(550, "pkgName@");
+  const auto unrelated = field_name(580, "other_pkgName@unused");
   char path[] = "/tmp/abcd-record-attributes-XXXXXX";
   const int fd = mkstemp(path);
   Check(fd >= 0);
@@ -85,6 +97,13 @@ int main() {
             .kind == AttributeError::kUnsupportedProfile);
   auto result = ReadMergedRecordAttributes(file, header, index, record);
   const auto attributes = std::get<RecordAttributes>(result);
+  Check(attributes.package_name.empty());
+  auto packages = index;
+  packages.fields = {package, empty, unrelated};
+  auto owner = record;
+  owner.field_count = packages.fields.size();
+  Check(std::get<RecordAttributes>(ReadMergedRecordAttributes(file, header, packages, owner))
+            .package_name == u"@scope/kit");
   Check(attributes.common_js.has_value() && !*attributes.common_js);
   Check(attributes.json_content->value == 400);
   Check(attributes.module->value == 420);

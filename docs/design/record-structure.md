@@ -56,54 +56,39 @@ ace_ets2bundle `SourceMapGenerator::genKey` / `module_mode.ts` (commit
 Entry and package are different producer fields: equality is not a prerequisite.
 There is no sidecar, source map, embedded source-code or named-file read.
 
-Plan the producer namespaces once for the whole index. A single entry and
-package version emits `package/relative-stem`; packages shared between entries add the entry
-prefix, and multiple versions within one entry/package add the version between
-package and relative stem. Sort the full package/entry/version key, then scan
-each group once. Record order, entity IDs and sample names cannot select a
-filename. Forward-slash package components (including scoped packages) use the
-same component encoder. The output language remains `.mjs`; the original
-filename/extension remains evidence, not proof of original source types.
+Plan the complete namespace before any worker starts. A package file emits
+`package/relative-stem`, with an entry prefix for packages shared between
+entries. Repeated identical embedded filenames fall back to their respective
+descriptors without losing the embedded evidence. A relative debug filename
+alone can describe an origin but cannot choose a merged module path.
 
-Valid UTF-16 scalar filenames convert to canonical UTF-8, then use the common
-reversible ASCII percent encoder. Scalar conversion follows
-[RFC 3629 sections 3–4](https://www.rfc-editor.org/rfc/rfc3629); unpaired
-surrogates never become replacement characters. Literal percent bytes are
-escaped separately. A literal @ remains readable in a scoped package path. Diagnostic/archive stems remain descriptor-based and
-entity-qualified. The public descriptor-only overload retains its behavior.
-Source AST semantics and method rules revision 137 are unchanged: this is a
-fresh export path plan, outside method recovery/caching.
+OpenHarmony v7 es2panda `GetRecordNameFromNormalizedOhmurl` defines
+`bundle&normalizedImport&version`. Only the middle field supplies a path.
+The outer fields may be empty. A lone ampersand does not identify a version.
+Archive files retain their record offset. Colliding versions of one package
+file and colliding normalized descriptor paths get a reserved `~r` suffix with
+the hexadecimal ABC entity offset. Literal tildes and percent signs remain
+escaped. The final namespace is checked again with ASCII case folding.
+Ambiguous source extensions and unqualified case collisions remain errors.
+No host directory lookup participates in naming.
 
-Missing, conflicting, incomplete or unsupported filename identities fall back
-to the descriptor. Current filename adapter coverage is nonempty relative
-components, valid scalars, and the existing `.ts/.ets/.js/.mjs/.cjs` suffix set;
-absolute/traversal/empty components, C0 controls, backslashes, colons and other
-wire formats remain explicit representation gaps. These are not language or
-function recovery invariants. The existing path/component length limits and
-ASCII case-folded collision rejection apply before publication. Equal stems,
-extensions that map to the same stem, and qualified namespace/literal-path
-collisions fail with typed `PathError`; do not silently pick or rename a record.
+The exporter appends provenance after printing and before caching. Embedded
+package, entry, version and source filename come from the validated key.
+The normalized module package follows abc2program
+`GetPkgNameFromNormalizedImport`, including scoped packages. The merged
+attribute adapter reads `pkgName@` from JSPandaFile, and a differing runtime
+package or module version is labeled separately. These are record-level
+claims. No dependency, compiler API level or SDK vendor is inferred from an
+import. The shared string-literal writer escapes control characters and line
+separators. Trailing line comments preserve existing byte and line positions.
+A cached source already includes its footer.
 
-Let R be records, D the total filename/debug payload decoded, T retained UTF-16
-filename storage, P encoded path bytes, and L the maximum compared name/path
-length. Time is O(D + P + R log R * L), space O(R + T + P) plus the existing
-one-method debug/string decoder scratch. Both sorting passes use indexes, not
-per-record scans. Charge actual vector/string capacities, including conservative
-qualification scratch, against the existing 16 MiB path-plan budget. Unsupported
-names are discarded before retained-pool admission. Fixed conversion scratch is
-bounded by the existing 2048-byte output path limit. This does not claim whole
-process RSS validation. The implementation is project-owned, adds no dependency
-or third-party code, and keeps format support in the private adapter.
-
-`record_path_test` uses real file-backed Panda ULEB/MUTF-8 strings through the
-production evidence reader. It covers different entry/package names, scoped
-packages, entry/version namespaces, record reversal, BMP/supplementary scalars,
-literal percent identity, unsupported and malformed names, ownership failure,
-collisions, length/budget failure and 200/201/400/800 records. Current fixed-five
-ABC/six-mode exports recover all 106 source-bearing filenames, including the 67
-previous descriptor fallbacks; each source body and position-map JSON remains
-identical by entity. This closes this measured filename gap, not the remaining
-class/global/signature/body integration or independent acceptance gates.
+For R records, total evidence and path bytes D and maximum comparison length L,
+namespace planning costs O(D + R log R * L) time and O(D + R) retained space.
+The optional second sort only follows qualification. Footer rendering is
+linear in the emitted metadata. See `record_path_test`, `record_attributes_test`
+and `source_provenance_test` for collision, encoding, ownership, cache and
+position checks. No external input or new dependency is required.
 
 ## Executable Module Export Boundary
 

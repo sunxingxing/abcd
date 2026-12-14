@@ -18,6 +18,8 @@ class SourceText {
   explicit SourceText(std::string bytes) noexcept : bytes_(std::move(bytes)) {}
   SourceText(SourceText&&) noexcept = default;
   SourceText& operator=(SourceText&&) noexcept = default;
+  // Trailing metadata leaves every printed source span unchanged.
+  void AppendComment(std::string_view comment) { bytes_.append(comment); }
   std::string_view View() const { return bytes_; }
   const char* data() const { return bytes_.data(); }
   std::size_t size() const { return bytes_.size(); }

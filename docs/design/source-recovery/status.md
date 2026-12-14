@@ -1,5 +1,11 @@
 # 当前状态
 
+## 路径与包归属
+
+[路径规划](../../../src/structure/record_path.cc)移除规范化记录和内嵌身份中的版本字段，保留真实路径字符。混合来源曾导致同路径的两个内嵌版本与一个描述符同时出现时规划失败。[路径测试](../../../tests/unit/structure/record_path_test.cc)已复现并验证修复，按来源比较身份后再统一检查冲突。排序保持 O(N log N) 次比较。[来源注释](../../../src/structure/package_source.cc)在缓存写入前追加，保留已有源码位置。详见[适用边界](shape-restrictions-audit.md#记录路径与来源注释)。
+
+macOS Release 构建通过，9 项定向 CTest 全部通过，包含[自建编译用例](../../../tests/integration/source_provenance.mjs)的冷、热缓存与调试导出。未恢复全量语料和性能测试。包标识不能证明系统 SDK 版本，签名、字段与函数体的整体恢复仍需独立验证。
+
 ## 导出文件说明
 
 [README](../../../README.md#输出文件与后缀) 和 [命令行帮助](../../../tools/abc_structure.cc) 区分源码格式、调试辅助文件、路径编码和恢复状态。macOS Release 构建及 [abcd_cli_test](../../../tests/integration/abcd_cli.py) 通过，覆盖主帮助、子命令别名、各后缀说明及 ASCII 输出。未改变文件命名和恢复行为。
