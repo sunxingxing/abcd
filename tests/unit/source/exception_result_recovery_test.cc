@@ -362,6 +362,56 @@ void RetainedWrites() {
   test::Check(std::holds_alternative<DefinitionElisions>(built));
   test::Check(std::get<DefinitionElisions>(built).writes.size() == 2);
 }
+void ComposedPrefixSnapshots() {
+  // A statement evaluates two throwing operands after two saves. The last
+  // save reaches both throw ports, including the nested operand.
+  enum class Case { kNested, kDifferentValue, kSeparateEntries, kDuplicateExit };
+  for (bool reverse : {false, true}) for (auto mode : {Case::kNested, Case::kDifferentValue,
+                                                      Case::kSeparateEntries, Case::kDuplicateExit}) {
+    const bool different = mode == Case::kDifferentValue;
+    const bool separate = mode == Case::kSeparateEntries;
+    Fixture fixture(2, false);
+    auto& flow = fixture.flow;
+    flow.expression_owners.resize(flow.expressions.size());
+    for (auto& event : flow.events) event.owner = StmtId{0};
+    for (std::uint32_t i = 0; i < 2; ++i) {
+      auto& stage = fixture.original.exception_stages[i];
+      auto& definition = flow.definitions[i];
+      flow.events[definition.point.value].definition.reset();
+      definition.binding = SymbolId{0};
+      auto& saved = *fixture.original.definitions.Find(stage.assignment);
+      saved.binding = definition.binding;
+      stage.entry = stage.operation;
+      saved.origin = OriginalSavedDefinition{analysis::IntegerLiteral{different && i ? 8 : 7}, stage.operation};
+      flow.expression_owners[i] = StmtId{0};
+      flow.expressions[i] = FlowPoint{(i != 0) != separate ? 3U : 9U};
+    }
+    if (separate) {
+      // Both throws see the later save, but the first expression has
+      // already started. Its own count boundary must remain independent.
+      flow.original_actions[1] = flow.original_actions[3];
+    } else std::swap(flow.original_actions[1], flow.original_actions[3]);
+    if (mode == Case::kDuplicateExit)
+      fixture.original.exception_stages.push_back(fixture.original.exception_stages.front());
+    flow.events[8].kind = FlowEventKind::kControl;
+    for (std::uint32_t i = 0; i < 2; ++i) {
+      const auto point = separate && i ? 8U : i + 1;
+      flow.definitions[i].point = FlowPoint{point};
+      flow.events[point].kind = FlowEventKind::kDefinition;
+      flow.events[point].definition = FlowDefinitionId{i};
+    }
+    if (reverse) fixture.ReversePoints();
+    bool accepted = false;
+    try {
+      flow.stage_boundaries = VerifyExceptionStageRecovery(flow);
+      accepted = ExceptionStageCountsMatch(flow);
+      test::Check(flow.stage_boundaries.size() == (separate ? 4U : 3U));
+    } catch (TreeStructureError error) {
+      test::Check(error == TreeStructureError::kOwnership);
+    }
+    test::Check(accepted == !different);
+  }
+}
 void RetainedBeforeSnapshots() {
   Fixture fixture(2, false);
   auto& flow = fixture.flow;
@@ -627,6 +677,7 @@ int main() {
   EquivalentReceiverSnapshots();
   RetainedWrites();
   RetainedBeforeSnapshots();
+  ComposedPrefixSnapshots();
   InitializedGuardExclusion();
   ActionRegionStageDemand();
   ResourceOnlyStageExclusion();

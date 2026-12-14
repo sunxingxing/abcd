@@ -2064,7 +2064,12 @@ class TreeBuilder {
     if (evaluation_.phis) for (const auto& bundle : evaluation_.phis->bundles) {
       if (const auto* edge = std::get_if<analysis::EdgeId>(&bundle.incoming)) {
         RequireDecision(edge->value < copied.size(), DecisionPrefixError::kCopyIndex);
-        if (!bundle.schedule.steps.empty()) copied[edge->value] = 1;
+        // Normal copies include the loop-carried step even when all
+        // parallel phi moves coalesce. The omitted arm must own neither.
+        if (!bundle.schedule.steps.empty() ||
+            (iteration_ && iteration_->step_stages.At(*edge).count) ||
+            (enumeration_ && enumeration_->step_stages.At(*edge).count))
+          copied[edge->value] = 1;
       }
     }
     for (const auto& node : control_.nodes) {

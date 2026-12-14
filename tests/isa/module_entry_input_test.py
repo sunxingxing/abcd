@@ -167,10 +167,172 @@ await run(undefined, false);
             self.assertEqual(record['source_status'], 0, record)
             self.assertNotIn('host_module_entry_binding', record)
 
-    def test_opaque_callback_cannot_assume_module_slot_initialized(self):
+    def test_callable_return_and_reentry(self):
+        oracle = """
+import assert from 'node:assert/strict';
+let entry, count = 0, effects = 0;
+globalThis.observe = fn => {
+  if (entry) assert.equal(fn, entry);
+  entry = fn;
+  return ++count !== 2;
+};
+globalThis.effect = () => ++effects;
+await import(process.argv[1]);
+assert.equal(effects, 0);
+assert.equal(entry(), undefined);
+assert.equal(effects, 1);
+assert.equal(entry(), entry);
+assert.equal(effects, 1);
+const failure = Error('stop');
+globalThis.observe = () => { throw failure; };
+assert.throws(entry, error => error === failure);
+assert.equal(effects, 1);
+"""
         with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
-            run, record, _ = self.export(
-                Path(temporary), initializer_write_in_callback(), 'early-callback')
+            for copied in (False, True):
+                later = Label(0)
+                read = ((op('MOV_V8_V8', 0, 1),) if copied else
+                        (op('LDFUNCTION'), op('STA_V8', 0)))
+                fixture = Module(read + (
+                    op('TRYLDGLOBALBYNAME_IMM8_ID16', 0, 1, 0),
+                    op('CALLARG1_IMM8_V8', 1, 0),
+                    Instruction(OPCODES['JEQZ_IMM8'], target=later, delta_width=1),
+                    op('LDA_V8', 0), op('RETURN'), later,
+                    op('TRYLDGLOBALBYNAME_IMM8_ID16', 3, 2, 0),
+                    op('CALLARG0_IMM8', 4), op('RETURNUNDEFINED')),
+                    pool_strings=('observe', 'effect'),
+                    profile=Profile.DYNAMIC2400 if copied else Profile.DYNAMIC1206)
+                run, record, output = self.export(Path(temporary), fixture, f'reentry-{copied}')
+                self.assertEqual(run.returncode, 0, (run.stderr, record))
+                self.assertEqual(record['source_status'], 0)
+                self.assertNotIn('host_module_entry_binding', record)
+                node = subprocess.run([NODE, '--input-type=module', '-e', oracle,
+                                       (output / record['source']).as_uri()], capture_output=True, text=True)
+                self.assertEqual(node.returncode, 0, node.stderr)
+
+    def test_saved_receiver(self):
+        with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+            directory = Path(temporary)
+            for copied in (False, True):
+                load = (op('LDEXTERNALMODULEVAR_IMM8', 0), op('STA_V8', 0))
+                get = (op('LDOBJBYNAME_IMM8_ID16', 0, 1, 0), op('STA_V8', 1))
+                expose = (op('TRYLDGLOBALBYNAME_IMM8_ID16', 2, 2, 0),
+                          op('CALLARG1_IMM8_V8', 3, 1), op('STA_V8', 2))
+                save = (op('MOV_V8_V8', 3, 1),) if copied else ()
+                invoke = (op('LDA_V8', 3 if copied else 1), op('CALLTHIS1_IMM8_V8_V8', 4, 0, 2),
+                          op('STMODULEVAR_IMM8', 0), op('RETURNUNDEFINED'))
+                fixture = Module(load + get + save + expose + invoke, registers=4,
+                                 pool_strings=('method', 'argument'), imports=(('./dep.mjs', 'obj'),),
+                                 exports=('result',))
+                run, record, output = self.export(directory, fixture, f'saved-{copied}')
+                self.assertEqual(record['source_status'], 5, (run.stderr, record))
+                source = (output / record['approximate_source']).read_text()
+                self.assertIn('Reflect.apply', source)
+                self.assertEqual(run.returncode, 3)
+                (directory / 'dep.mjs').write_text('export const obj = globalThis.receiver;')
+                model = directory / 'saved.mjs'
+                model.write_text(source)
+                oracle = """
+import assert from 'node:assert/strict';
+const log = [];
+function saved(n) { assert.equal(this, receiver); log.push('call'); return n + 1; }
+globalThis.receiver = {get method() { log.push('get'); return saved; }};
+globalThis.argument = fn => {
+  assert.equal(fn, saved);
+  log.push('arg');
+  Object.defineProperty(receiver, 'method', {value: null});
+  return 3;
+};
+assert.equal((await import(process.argv[1])).result, 4);
+assert.deepEqual(log, ['get', 'arg', 'call']);
+"""
+                node = subprocess.run([NODE, '--input-type=module', '-e', oracle, model.as_uri()],
+                                      capture_output=True, text=True)
+                self.assertEqual(node.returncode, 0, node.stderr)
+                # Guarded loads do not authorize a mutable global helper.
+                guard = Instruction(OPCODES['THROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16'],
+                                    bytes((3, 0)), opcode_width=2)
+                guarded = Module((load[0], guard, load[1]) + get + save + expose + invoke,
+                                 registers=4, pool_strings=('method', 'argument', 'obj'),
+                                 imports=fixture.imports, exports=fixture.exports)
+                _, exact, _ = self.export(directory, guarded, f'guarded-{copied}')
+                self.assertEqual(exact['source_status'], 3, exact)
+                self.assertIn('CallReferenceError', str(exact))
+
+    def test_child_only_store(self):
+        with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+            for copied in (False, True):
+                base = initializer_write_in_callback()
+                entry = base.instructions[:-3] + (op('RETURNUNDEFINED'),)
+                if copied:
+                    resume = Label(0)
+                    entry = (op('MOV_V8_V8', 0, 1),
+                             Instruction(OPCODES['JMP_IMM8'], target=resume, delta_width=1),
+                             resume) + entry[2:]
+                fixture = Module(entry, functions=base.functions, pool_strings=base.pool_strings,
+                                 exports=base.exports)
+                run, record, output = self.export(Path(temporary), fixture, f'child-{copied}')
+                self.assertEqual(run.returncode, 0, (run.stderr, record))
+                self.assertEqual(record['source_status'], 0)
+                source = (output / record['source']).read_text()
+                self.assertIn('declare var value: unknown;', source)
+                self.assertEqual(source.count('value = '), 1)
+                self.assertIn('value = 1;', source)
+                self.assertNotIn('host_module_entry_binding', record)
+
+    def test_callback_before_and_after_entry_store(self):
+        # Node models the write-only Ark sink with a local binding. Only
+        # the private read barrier and write ordering are exercised here.
+        oracle = """
+import assert from 'node:assert/strict';
+let read, write, entry;
+globalThis.observe = fn => {
+  if (!entry) { entry = fn; return; }
+  if (!read) {
+    read = fn;
+    assert.throws(read, ReferenceError);
+    return;
+  }
+  write = fn;
+  write();
+  assert.equal(read(), 1);
+};
+const mod = await import(process.argv[1]);
+assert.equal(mod.value, 2);
+assert.equal(read(), 2);
+write();
+assert.equal(mod.value, 1);
+assert.equal(read(), 1);
+"""
+        with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+            directory = Path(temporary)
+            base = initializer_write_in_callback()
+            reader = FunctionCode('readValue', (
+                op('LDLOCALMODULEVAR_IMM8', 0),
+                Instruction(OPCODES['THROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16'], bytes((4, 0)), opcode_width=2), op('RETURN')))
+            observe = (op('TRYLDGLOBALBYNAME_IMM8_ID16', 0, 3, 0), op('CALLARG1_IMM8_V8', 1, 0))
+            entry = base.instructions[:2] + observe
+            for index in (2, 1):
+                entry += (op('DEFINEFUNC_IMM8_ID16_IMM8', 0, index, 0, 0),
+                          op('STA_V8', 0)) + observe
+            fixture = Module(entry + base.instructions[-3:], functions=base.functions + (reader,),
+                             pool_strings=('observe', 'value'), exports=('value',))
+            run, record, output = self.export(directory, fixture, 'read-write')
+            self.assertEqual(run.returncode, 0, (run.stderr, record))
+            source = (output / record['source']).read_text()
+            self.assertEqual(source.count('declare var '), 1)
+            model = directory / 'model.mjs'
+            model.write_text(source.replace('declare var ', 'var ').replace(': unknown;', ';'))
+            node = subprocess.run([NODE, '--input-type=module', '-e', oracle, model.as_uri()],
+                                  capture_output=True, text=True)
+            self.assertEqual(node.returncode, 0, (source, node.stderr))
+
+    def test_without_callable_evidence_no_ambient_projection(self):
+        with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+            base = initializer_write_in_callback()
+            fixture = Module(base.instructions[4:], functions=base.functions,
+                             pool_strings=base.pool_strings, exports=base.exports)
+            run, record, _ = self.export(Path(temporary), fixture, 'early-callback')
             self.assertEqual(run.returncode, 3, run.stderr)
             self.assertEqual(record['source_status'], 3, record)
             self.assertIn({'domain': 'abcd::source::ModuleAliasError', 'value': 5},

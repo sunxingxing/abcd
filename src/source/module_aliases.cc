@@ -191,7 +191,7 @@ class AliasBinder {
       // STMODULEVAR can initialize Hole, whereas native assignment has TDZ.
       // Reuse the immutable creation-time premise, across arbitrary child CFG
       // and effects. Never infer initialization from a metadata export row.
-      if (!input_.entry && (!input_.entry_modules || !input_.entry_modules->Contains(write->slot)) &&
+      if (!input_.entry && !context_.AmbientStore(write->slot.value) && (!input_.entry_modules || !input_.entry_modules->Contains(write->slot)) &&
           !GuardedWrite(analysis::OpId{static_cast<std::uint32_t>(i)}, write->slot)) {
         Require(op.origin.value < graph.origins.size(), Error::kCoverage);
         throw ModuleAliasFailure{Error::kInitialization, graph.origins[op.origin.value].pc};

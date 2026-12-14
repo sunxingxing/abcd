@@ -46,6 +46,8 @@ class Entity(Enum):
     LITERAL_INDEX = auto()
     METHOD_NAME = auto()
     MODULE_NAME = auto()
+    REQUEST = auto()
+    IMPORT = auto()
     MODULE = auto()
     RECORD = auto()
     METHOD = auto()
@@ -134,6 +136,7 @@ class Module:
     # A script record carries isCommonjs = 0 (still a merged record, as es2abc
     # emits) instead of moduleRecordIdx; func_main_0 is its entry.
     script: bool = False
+    imports: tuple[tuple[str, str], ...] = ()
 
 class Writer:
     def __init__(self, limit, offsets, output=None):
@@ -274,9 +277,18 @@ def layout(w, module, labels, code_size, functions):
         w.mark((Entity.METHOD_NAME, i)); w.string(function.name)
     for i, name in enumerate(module.exports):
         w.mark((Entity.MODULE_NAME, i)); w.string(name)
+    for i, (request, name) in enumerate(module.imports):
+        w.mark((Entity.REQUEST, i)); w.string(request)
+        w.mark((Entity.IMPORT, i)); w.string(name)
     w.mark(Entity.MODULE)
-    for _ in range(4):
-        w.uint(0, 4)  # encoded word, requests, imports, namespace imports
+    w.uint(0, 4)  # encoded word
+    w.uint(len(module.imports), 4)
+    for i in range(len(module.imports)):
+        w.ref((Entity.REQUEST, i))
+    w.uint(len(module.imports), 4)
+    for i in range(len(module.imports)):
+        w.ref((Entity.IMPORT, i)); w.ref((Entity.IMPORT, i)); w.uint(i, 2)
+    w.uint(0, 4)  # namespace imports
     w.uint(len(module.exports), 4)
     for i in range(len(module.exports)):
         w.ref((Entity.MODULE_NAME, i)); w.ref((Entity.MODULE_NAME, i))
@@ -339,7 +351,7 @@ def _build(module, budget):
     labels, size, scratch = code_layout(module, budget)
     # Account fixed entity table before constructing it. Output is charged twice
     # for bytearray + immutable returned bytes, plus label/index scratch.
-    scratch += len(Entity) * 256 + len(module.exports) * 256
+    scratch += len(Entity) * 256 + len(module.exports) * 256 + len(module.imports) * 512
     if scratch > budget:
         raise BuildError(BuildErrorKind.BYTES)
     # Prepay per-function layouts and entity offsets before allocating them.

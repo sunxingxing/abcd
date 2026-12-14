@@ -42,6 +42,8 @@
 #include "family_print.h"
 #include "function_tree.h"
 #include "module_aliases.h"
+#include "module_store_plan.h"
+#include <set>
 #include "module_default_export.h"
 #include "module_binding_name.h"
 #include "../analysis/value_flow.h"
@@ -54,6 +56,55 @@
 #include "abcd/source/tree_printer.h"
 
 namespace abcd::source {
+// Only the record publisher can select Ark ambient storage. Its lifetime
+// covers descendant construction, never the input or creation-state caches.
+class RecordStoreProjection {
+ public:
+  static RecordModuleContext Bind(RecordModuleContext context, std::size_t count) {
+    context.ambient_count_ = count;
+    return context;
+  }
+
+  // The final syntax census includes class bodies, defaults and captured
+  // readers. Allocate collision-free names once across all lexical owners.
+  static void Publish(ModuleEnclosure& enclosure, std::size_t count,
+      std::span<const RecordPositionOwner> owners, std::span<const std::u16string> names) {
+    const auto external = enclosure.Names().size();
+    auto plan = std::make_shared<ModuleStorePlan>();
+    plan->exports.resize(count);
+    std::vector<bool> reads(count);
+    std::set<std::u16string_view> used(names.begin(), names.end());
+    std::vector<std::optional<std::size_t>> slots;
+    for (const auto& owner : owners) {
+      const auto& tree = *owner.tree;
+      used.insert(tree.names.begin(), tree.names.end());
+      if (tree.modules.empty()) continue;
+      slots.assign(tree.symbols.size(), std::nullopt);
+      for (const auto& alias : tree.modules) {
+        const auto index = alias.target.symbol.value;
+        if (alias.target.owner == enclosure.Owner() && index >= external && index - external < count)
+          slots.at(alias.symbol.value) = index - external;
+      }
+      for (const auto& node : tree.expressions) {
+        const auto* read = std::get_if<SymbolExpr>(&node.expression);
+        if (read && slots.at(read->symbol.value)) reads[*slots[read->symbol.value]] = true;
+      }
+    }
+    std::size_t next = 0;
+    const auto fresh = [&] {
+      for (;;) {
+        auto candidate = "moduleSlot" + std::to_string(next++);
+        if (!used.contains(std::u16string(candidate.begin(), candidate.end()))) return candidate;
+      }
+    };
+    for (std::size_t i = 0; i < count; ++i) if (reads[i]) {
+      if (plan->hole.empty()) plan->hole = fresh();
+      plan->exports[i] = fresh();
+    }
+    enclosure.stores_ = std::move(plan);
+  }
+};
+
 namespace {
 void AppendSourceComment(std::string& output, std::string_view source,
                          std::string_view heading) {
@@ -350,13 +401,14 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
 }
 }  // namespace
 
-static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, const abc::Header& header,
+static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     const RecordModuleContext& context, abc::MethodPosition entry,
     RouteInputIdentity identity, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names, const HostOperationBindings* host, RecordSourceMode mode,
-    RecordPositionOutput position_output, PrivateEntryAttempt* private_entry) {
+    RecordPositionOutput position_output, PrivateEntryAttempt* private_entry,
+    bool project_receiver, bool& receiver_candidate) {
   const auto lexical_bindings = mode == RecordSourceMode::kBindingDraft
       ? LexicalBindingMode::kDraft : LexicalBindingMode::kStrict;
   using Error = RecordProgramError;
@@ -475,6 +527,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const RecordPrefixGap* record_gap = nullptr;
     std::vector<std::uint8_t> uninitialized;
     std::size_t uninitialized_count = 0;
+    std::optional<RecordModuleContext> projected_stores;
     const auto retain_uninitialized = [&](std::size_t slot) {
       if (!record_gap && identity.contract != SourceContract::kLanguageSourceV10)
         throw fail(Error::kInitializer);
@@ -536,6 +589,14 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       standalone.emplace(std::move(*function)); function = &*standalone;
     }
     if (function) record_gap = function->record_prefix_gap.get();
+    // A record already requiring unchecked import semantics may also need
+    // a saved callee and receiver. Keep the checked explicit operands and
+    // disclose the mutable Reflect.apply assumption at publication.
+    const HostReceiverCallBinding projected_call{u"invokeWithReceiver"};
+    receiver_candidate = mode == RecordSourceMode::kVerified && !host && function && identity.contract == SourceContract::kLanguageSourceV10 &&
+        std::ranges::any_of(function->values.modules.pairs, &ModuleReadSite::approximate);
+    const bool reflect = project_receiver && receiver_candidate;
+    if (reflect) class_scope.receiver_call_binding = &projected_call;
     std::string gap_notice, capture_notice;
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     std::vector<std::u16string> names;
@@ -1050,8 +1111,16 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if(!result->flow)return fail(Error::kValue);
       auto* flow=&*result->flow;
       FamilyMember entry_tree{std::move(result->tree), std::move(*flow), {}, {}, {}, record.offset};
+      // Keep module slots outside a reentrant initializer. No native let
+      // declaration may move into the callable or execute before its store.
+      if (entry_tree.tree.self_form == SelfForm::kModuleEntryInput && entry_tree.tree.self &&
+          !record_gap && context.OrdinarySynchronous(file, record.offset) && slots->slot_count() &&
+          identity.contract == SourceContract::kLanguageSourceV10) {
+        projected_stores.emplace(RecordStoreProjection::Bind(context, slots->slot_count()));
+        needs_arkts = true;
+      }
       auto assembled = BuildRecordFamilyTrees(file, header, index, std::move(*family), std::move(entry_tree),
-          prepared_family->classes, &context, owner, &lookup, &class_scope);
+          prepared_family->classes, projected_stores ? &*projected_stores : &context, owner, &lookup, &class_scope);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&assembled))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(assembled)));
@@ -1208,7 +1277,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // Metadata owns alias selection; the syntax check never dispatches on a
     // printed name. Keep live/read/shared bindings and incomplete trees intact.
     const auto* default_alias = slots->Find(u"default");
-    if (default_alias) {
+    if (default_alias && !projected_stores) {
       const auto local = default_alias->slot;
       const auto slot = external + local.value;
       const auto users = std::count_if(aliases.begin(), aliases.end(),
@@ -1280,8 +1349,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         });
       }
       if (uninitialized_count) for (const auto& alias : tree.modules) {
-        if (alias.target.owner == owner && is_uninitialized(alias.target.symbol.value))
-          return fail(Error::kInitializer);
+        if (alias.target.owner != owner || !is_uninitialized(alias.target.symbol.value)) continue;
+        if (!projected_stores || !projected_stores->AmbientStore(alias.target.symbol.value - external) ||
+            alias.local) return fail(Error::kInitializer);
       }
       for (const auto& expression : tree.expressions) {
         const auto* cls = std::get_if<ClassExpr>(&expression.expression);
@@ -1392,6 +1462,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     std::sort(print_owners.begin(), print_owners.end(), [&](const auto& a, const auto& b) {
       return a.tree->owner < b.tree->owner;
     });
+    if (projected_stores)
+      RecordStoreProjection::Publish(*enclosure, slots->slot_count(), print_owners, names);
     const auto original_destination = class_scope.family_destination;
     std::optional<RecordCloseFrames> close_frames;
     if (!source.conditional_bindings.empty() && omitted_members.empty() && mode == RecordSourceMode::kVerified &&
@@ -1443,6 +1515,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       if (record_gap) output << capture_notice << gap_notice;
       if (!output) throw fail(Error::kWrite);
+      const auto* stores = enclosure->Stores();
+      if (stores && !stores->hole.empty()) {
+        output << "const " << stores->hole << " = {};\n";
+        for (std::size_t i = 0; i < stores->exports.size(); ++i) {
+          if (stores->exports[i].empty()) continue;
+          const auto& name = names[external + i];
+          output << "let " << std::string(name.begin(), name.end()) << " = " << stores->hole << ";\n";
+        }
+      }
       const auto body_start = output.view().size();
       // Lazy module declarations also require the ArkTS frontend. Choose its
       // module-name grammar before emitting exports, not only the file suffix.
@@ -1536,9 +1617,13 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       const auto append = [&](std::string_view text) { output << text; };
       // The pinned Ark frontend retains an exported ambient binding in the
       // module table without emitting a store. The VM slot remains Hole.
-      for (std::size_t slot = 0; slot < uninitialized.size(); ++slot) {
-        if (record_gap || !uninitialized[slot]) continue;
-        append("declare let ");
+      for (std::size_t slot = 0; slot < slots->slot_count(); ++slot) {
+        if (record_gap || (!projected_stores && !is_uninitialized(external + slot))) continue;
+        if (stores && !stores->exports[slot].empty()) {
+          output << "declare var " << stores->exports[slot] << ": unknown;\n";
+          continue;
+        }
+        append(stores ? "declare var " : "declare let ");
         for (const auto unit : names[external + slot]) {
           const char byte = static_cast<char>(unit);
           append({&byte, 1});
@@ -1550,7 +1635,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if ((default_export && &alias == default_alias) ||
             (record_gap && is_uninitialized(external+alias.slot.value))) continue;
         append("export { ");
-        for (const auto unit : names[external + alias.slot.value]) append(std::string(1, static_cast<char>(unit)));
+        if (stores && !stores->exports[alias.slot.value].empty()) append(stores->exports[alias.slot.value]);
+        else for (const auto unit : names[external + alias.slot.value]) append(std::string(1, static_cast<char>(unit)));
         append(" as ");
         // IdentifierName preserves the public name and is accepted by the
         // dynamic Ark parser, including keywords such as default.
@@ -1572,9 +1658,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         }
         append(" };\n");
       }
+      if (reflect && host_operations.Contains(HostOperation::kCallReceiver)) {
+        if (std::ranges::find(names, u"Reflect") != names.end()) throw fail(Error::kValue);
+        append("// APPROXIMATE: saved receiver calls require the original Reflect.apply.\n");
+        append("function invokeWithReceiver(fn, receiver, args) { return Reflect.apply(fn, receiver, args); }\n");
+        host_operations.Remove(HostOperation::kCallReceiver);
+        approximate = true;
+      }
       if(!output)throw fail(Error::kWrite);
-      const auto bytes = output.view().size();
-      return PrintPass{bytes,incomplete,approximate,arkts,host_operations,std::move(module_entry_binding)};
+      return PrintPass{output.view().size(),incomplete,approximate,arkts,host_operations,std::move(module_entry_binding)};
     };
     std::ostringstream output;
     auto printed = write(output);
@@ -1621,6 +1713,47 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     catch (const std::bad_alloc&) { return fail(Error::kAllocationFailure); }
     catch (const std::length_error&) { return fail(Error::kAllocationFailure); }
 }
+static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index, const abc::RecordInfo& record,
+    const RecordModuleContext& context, abc::MethodPosition entry,
+    RouteInputIdentity identity, const abc::MethodLookup& lookup,
+    const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
+    const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names, const HostOperationBindings* host, RecordSourceMode mode,
+    RecordPositionOutput position_output, PrivateEntryAttempt* private_entry) {
+  bool candidate = false;
+  auto native = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
+      roles, functions, classes, metadata_names, proposed_names, host, mode, position_output,
+      private_entry, false, candidate);
+  if (!candidate || (private_entry && private_entry->selected)) return native;
+  // A saved-reference destination changes call planning, captures, statement
+  // ordering and source positions throughout the family. Retry once with the
+  // same immutable record inputs only if native publication lacked that proof.
+  const auto needs_receiver = [](const auto& failure) {
+    if (failure.call_reference) return true;
+    const auto& print = failure.printing;
+    return print && print->kind == TreePrintError::kUnsupportedContext &&
+        (print->site == TreePrintSite::kTokenOutput || print->obligation == TreeObligation::kBindings);
+  };
+  if (const auto* source = std::get_if<PrintedSource>(&native)) {
+    if (std::ranges::none_of(source->omitted_members, [](const auto& member) {
+          return std::holds_alternative<CallReferenceError>(member.cause) || member.later_reference;
+        })) return native;
+  } else if (const auto* failure = std::get_if<RecordProgramFailure>(&native)) {
+    if (!needs_receiver(*failure)) return native;
+  } else if (const auto* refusal = std::get_if<RouteRefusal>(&native)) {
+    if (refusal->failure.method_timeout || !needs_receiver(refusal->failure)) return native;
+  } else return native;
+  bool unused = false;
+  auto projected = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
+      roles, functions, classes, metadata_names, unused, host, mode, position_output, nullptr, true, candidate);
+  if (const auto* source = std::get_if<PrintedSource>(&projected);
+      source && !source->incomplete && source->omitted_members.empty()) return projected;
+  if (const auto* failure = std::get_if<RecordProgramFailure>(&projected);
+      failure && (failure->kind == RecordProgramError::kFileChanged ||
+                   failure->kind == RecordProgramError::kRead)) return projected;
+  return native;
+}
+
 RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     const RecordModuleContext& context, abc::MethodPosition entry,

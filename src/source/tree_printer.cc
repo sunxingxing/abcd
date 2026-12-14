@@ -54,6 +54,7 @@
 #include "switch_syntax.h"
 #include "member_key.h"
 #include "module_default_export.h"
+#include "module_store_plan.h"
 #include "instance_initialization.h"
 
 namespace abcd::source {
@@ -490,7 +491,7 @@ class TreePrinter {
     PrepareClassNames();
     WriteSendableTypePrelude(module);
     if (fields) PushStaticBody(indent);
-    else if (module) Push(Statement{Tree().body, indent});
+    else if (module) PushModuleBody(indent);
     else Push(BeginFunction{});
     Drain();
     FinalizeNullishRanges();
@@ -997,6 +998,22 @@ class TreePrinter {
     }
     if (matched != declarations.size()) throw Error::kUnsupportedContext;
   }
+  bool CallableEntryBody() const {
+    return callable_entry_ && ProgramBody();
+  }
+  // Keep the entry as a real strict callable when no module declaration
+  // would be moved inside it. Self references and all returns then refer
+  // to the same invocation, including reentry through an escaped reference.
+  void PushModuleBody(std::size_t depth) {
+    if (CallableEntryBody()) {
+      Append("(function ");
+      Name(*Tree().self);
+      Append("() {\n");
+      Push(std::string_view("})();"));
+      ++depth;
+    }
+    Push(Statement{Tree().body, depth});
+  }
   void CheckProgramBody() {
     const auto* body = std::get_if<BlockStmt>(&Tree().statements[Tree().body.value].statement);
     if (!body || !body->child_count || !Tree().parameters.empty() || !Tree().captures.empty() ||
@@ -1184,7 +1201,23 @@ class TreePrinter {
         (!ProgramBody() || script_body_ || StaticBody() || !scope_ || !scope_->module_enclosure))
       throw Error::kUnsupportedContext;
     {
-      auto checked = ProgramBody() && !script_body_ && !StaticBody() ?
+      if (ProgramBody() && Tree().self_form == SelfForm::kModuleEntryInput && Tree().self)
+        callable_entry_ = !default_export_ && (Stores() || std::ranges::none_of(Tree().modules,
+            [](const auto& alias) { return alias.local; }));
+      if (const auto* stores = Stores(); stores && !Tree().modules.empty()) {
+        if (store_slots_.empty()) store_slots_.resize(family_ ? family_->members.size() : 1);
+        auto& slots = store_slots_[current_];
+        slots.resize(Tree().symbols.size());
+        const auto external = scope_->module_enclosure->Names().size();
+        for (const auto& alias : Tree().modules) {
+          const auto slot = alias.target.symbol.value;
+          if (alias.symbol.value >= slots.size()) throw Error::kUnsupportedContext;
+          if (alias.target.owner == scope_->module_enclosure->Owner() &&
+              slot >= external && slot - external < stores->exports.size())
+            slots[alias.symbol.value] = slot - external;
+        }
+      }
+      auto checked = ProgramBody() && !script_body_ && !StaticBody() && !CallableEntryBody() ?
           VerifyModuleTreeStructure(Tree(), scope_) : VerifyTreeStructure(Tree(), scope_);
       if(const auto* error=std::get_if<TreeStructureError>(&checked)) {
         if(*error==TreeStructureError::kResourceLimit)throw Error::kResourceLimit;
@@ -1280,6 +1313,29 @@ class TreePrinter {
     const auto& receiver = static_receivers_[symbol.value];
     return receiver && receiver->ready;
   }
+  const ModuleStorePlan* Stores() const {
+    return scope_ && scope_->module_enclosure ? scope_->module_enclosure->Stores() : nullptr;
+  }
+  std::optional<std::size_t> StoreSlot(SymbolId symbol) const {
+    if (store_slots_.empty() || store_slots_[current_].empty()) return {};
+    return store_slots_[current_][symbol.value];
+  }
+  void WriteThrough(SymbolId symbol) {
+    if (const auto slot = StoreSlot(symbol)) {
+      const auto& sink = Stores()->exports[*slot];
+      if (!sink.empty()) { Append(sink); Append(" = "); }
+    }
+  }
+  void ReadName(SymbolId symbol) {
+    const auto slot = StoreSlot(symbol);
+    if (!slot) { Name(symbol); return; }
+    if (Stores()->exports[*slot].empty()) throw Error::kUnsupportedContext;
+    // The sentinel is private to the record. The conditional produces a
+    // value, preserving the undefined receiver of a plain function call.
+    Append("("); Name(symbol); Append(" === "); Append(Stores()->hole); Append(" ? ");
+    NamedTdz(Tree().names[Tree().symbols[symbol.value].name.value]);
+    Append(" : "); Name(symbol); Append(")");
+  }
   void Name(SymbolId id) {
     const auto stored=Initializers().Storage(id);
     if (NativeStaticReceiver(stored)) throw Error::kUnsupportedContext;
@@ -1294,7 +1350,7 @@ class TreePrinter {
       }
     }
     const auto name = Names().BindingName(Tree().names[Tree().symbols[stored.value].name.value]);
-    if (Tree().self_form == SelfForm::kModuleEntryInput && stored == Tree().self &&
+    if (Tree().self_form == SelfForm::kModuleEntryInput && stored == Tree().self && !CallableEntryBody() &&
         !Result().module_entry_binding) {
       // The final name projection may discard an unused frame read.
       // Publish a dependency only for a reference that reaches the source.
@@ -1370,7 +1426,7 @@ class TreePrinter {
   void Expression(SymbolExpr node) {
     if (node.approximate_import) MarkApproximateImport();
     if (NativeStaticReceiver(Initializers().Storage(node.symbol))) Append("this");
-    else Name(node.symbol);
+    else ReadName(node.symbol);
   }
   void Expression(GlobalNameExpr node, InOperatorGrammar in = InOperatorGrammar::kAllowed) {
     if(!node.value){Identifier(Tree().names[node.name.value]);return;}
@@ -1571,7 +1627,9 @@ class TreePrinter {
   }
   void Expression(PatternFailureExpr) { Append("({} = null)"); }
   void Expression(NamedTdzExpr node) {
-    const auto& name = Tree().texts[node.name.value];
+    NamedTdz(Tree().texts[node.name.value]);
+  }
+  void NamedTdz(std::u16string_view name) {
     if ((scope_ && scope_->family_destination == FamilySourceDestination::kArkTsModule) ||
         Names().ark_construct_spread) {
       // A legal lexical closure reads the named binding before its declaration
@@ -1744,7 +1802,7 @@ class TreePrinter {
     Push(ExpressionOperand{node.value, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in},
         symbol ? NameContext{Tree().symbols[Initializers().Storage(symbol->symbol).value].name} : NameContext{}});
     Push(std::string_view(" = "));
-    if (symbol) Push(SymbolName{symbol->symbol});
+    if (symbol) { WriteThrough(symbol->symbol); Push(SymbolName{symbol->symbol}); }
     else {
       const auto& member = std::get<MemberTarget>(node.target);
       if (node.lookup == analysis::PropertyLookup::kSuper)
@@ -2137,7 +2195,7 @@ class TreePrinter {
     }
     if (ProgramBody()) {
       if(script_body_)Append("\"use strict\";\n");
-      Push(EndFunction{start.grouped}); Push(Statement{Tree().body, depth_}); return;
+      Push(EndFunction{start.grouped}); PushModuleBody(depth_); return;
     }
     if (ClassRoot()) {
       const auto* member = class_root_->DefinedMember();
@@ -3032,7 +3090,7 @@ class TreePrinter {
           {operand.context, operand.statement_start});
       if (protect) Append("(");
       if (read->approximate_import) MarkApproximateImport();
-      Name(binding);
+      ReadName(binding);
       if (protect) Append(")");
       return;
     }
@@ -3262,6 +3320,15 @@ class TreePrinter {
     return true;
   }
   void StatementNode(const DeclarationStmt& node, Statement at) {
+    if (CallableEntryBody() && StoreSlot(node.symbol)) {
+      if (!node.initializer || node.form == DeclarationForm::kSendableFunction) throw Error::kUnsupportedContext;
+      WriteThrough(node.symbol);
+      Name(node.symbol);
+      Append(" = ");
+      Push(std::string_view(";"));
+      Push(ExpressionOperand{*node.initializer, {ExpressionGrammar::kAssignmentValue}, Tree().symbols[node.symbol.value].name});
+      return;
+    }
     if (node.form == DeclarationForm::kSendableFunction) {
       if (!ProgramBody() || !node.initializer || Tree().symbols[node.symbol.value].scope != Tree().body_scope)
         throw Error::kUnsupportedContext;
@@ -3942,11 +4009,11 @@ class TreePrinter {
       return;
     }
     if (node.without_await) throw Error::kUnsupportedContext;
-    if (!ProgramBody()) Append("return");
+    if (!ProgramBody() || CallableEntryBody()) Append("return");
     else if (script_body_ && !node.value) Append("void 0");
     Push(std::string_view(";"));
     if (node.value) {
-      if (ProgramBody()) {
+      if (ProgramBody() && !CallableEntryBody()) {
         // A discarded entry completion is an expression statement. Parentheses
         // keep object literals and other leading tokens out of statement grammar.
         Append("("); Push(std::string_view(")"));
@@ -4771,6 +4838,8 @@ class TreePrinter {
   bool script_body_ = false;
   bool retain_family_positions_ = true;
   bool module_body_ = false;
+  bool callable_entry_ = false;
+  std::vector<std::vector<std::optional<std::size_t>>> store_slots_;
   std::optional<ModuleDefaultExport> default_export_;
   bool static_fields_ = false;
   const analysis::IndexedSendableLiteral* static_field_types_ = nullptr;
