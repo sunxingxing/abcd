@@ -14,6 +14,7 @@
 #include "statement_children.h"
 #include "concurrent_boundary.h"
 #include "descendant_classes.h"
+#include "class_capture_flow.h"
 #include "family_cells.h"
 #include "class_inner_scope.h"
 #include "class_self_deferred.h"
@@ -1079,6 +1080,7 @@ class FamilyTrees {
       if (prepares_classes) {
         Require(constructed.flow.has_value(), FamilyTreeError::kContext);
         Require(ClassStackAvailable(), FamilyTreeError::kResourceLimit);
+        RetainClassCaptureFlow(*constructed.flow);
         const CaptureTree parent{constructed.tree, *constructed.flow, carried.rows, source_carried,
             context.IsModuleEntry()};
         auto finished=FinishDescendantClasses(file_,header_,index_,*lookup_,family,member_,*class_plans.creators[i],globals,parent,recovery_);

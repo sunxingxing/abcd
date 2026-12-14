@@ -1,5 +1,11 @@
 # 当前状态
 
+## 类构建内存
+
+- [定义布局](../../../src/source/class_tree.h)按需分配成员遗漏详情。[临时创建者](../../../src/source/class_capture_flow.h)在无存储和参数依赖时只向类体构建传递表达式映射与修订，填充完成后重新验证完整树。[适用条件与剩余开销](shape-restrictions-audit.md#类成员诊断与创建者证明的生命周期)。
+- macOS Release 构建成功，44 项定向 CTest 全部通过。覆盖[捕获生命周期](../../../tests/unit/source/class_accessor_tree_test.cc)、[成员遗漏](../../../tests/unit/source/class_member_gap_test.cc)、嵌套类、Sendable 声明、模块和脚本入口，以及[自建规模变体](../../../tests/integration/class_self_initialization_scale.py)。
+- 八线程定点对照中，源码、清单与调试信息逐字节一致。三轮对照的进程峰值中位数略降，仍超过项目目标。未改变任务调度、缓存策略或恢复条件，未运行全量回归。
+
 ## 模块入口、回调存储和异常路径
 
 - [记录发布](../../../src/source/record_tree.cc)与[源码打印](../../../src/source/tree_printer.cc)保留同步模块入口的自引用、重入和提前返回。Ark 模块槽可由回调首次写入，私有读屏障保留初始化前的异常。原生引用无法发布且外部读取已需要近似语义时，可保留显式接收者并标明对 Reflect.apply 的依赖。

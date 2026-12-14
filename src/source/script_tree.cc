@@ -9,6 +9,7 @@
 
 #include "creator_classes.h"
 #include "descendant_classes.h"
+#include "class_capture_flow.h"
 #include "family_print.h"
 #include "family_route_failure.h"
 #include "family_tree.h"
@@ -196,6 +197,7 @@ RecordSourceResult BuildScriptTree(
     globals.script_scope = root.tree.script_scope.get();
     if (!creator.tasks.empty()) {
       if (!root.flow) return fail(E::kValue);
+      RetainClassCaptureFlow(*root.flow);
       CaptureTree parent{root.tree, *root.flow};
       auto finished = FinishCreatorClasses(
           class_input, creator, &globals,
