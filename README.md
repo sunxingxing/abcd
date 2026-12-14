@@ -32,6 +32,31 @@
 
 不指定 `-o` 时，输出目录位于输入文件旁，名称由完整文件名和时间戳组成。目标已存在时会另建目录，避免覆盖。以程序报告的实际路径为准，中断后已写出的文件仍会保留。
 
+## 输出文件与后缀
+
+默认在输出目录中直接生成源码。**后缀表示导出的代码形式**，不能据此确定原文件的扩展名或恢复是否完整。
+
+| 源码后缀 | 含义 |
+| --- | --- |
+| `.mjs` | JavaScript ES 模块，使用 `import`、`export` 等模块语法 |
+| `.cjs` | JavaScript CommonJS 模块，常见 `require()` 和 `module.exports` |
+| `.js` | 按普通 JavaScript 脚本恢复，使用脚本的全局作用域 |
+| `.ets` | 按 ArkTS 语法输出，例如包含延迟导入的模块 |
+
+使用 `abcd d app.abc -o output --debug-artifacts` 时，源码放在 `sources/` 下，另有以下辅助文件。
+
+| 路径 | 用途 |
+| --- | --- |
+| `manifest.json` | 导出清单。按记录查看恢复状态、文件路径和失败原因 |
+| `records/*.record.json` | ABC 记录的结构元数据，包括字段和方法信息 |
+| `records/*.d.ts` | TypeScript 声明形式的结构摘要，不含函数体，类型和签名可能不完整 |
+| `positions/*.entry-positions.json` | 记录入口的字节码与导出源码位置对照 |
+| `positions/*.method-positions.json` | 方法级位置对照，仅覆盖已建立映射的部分 |
+
+清单中，`source` 指向完整恢复的源码，`approximate_source` 指向近似恢复的源码，`incomplete_source` 指向部分恢复的源码。三者使用相同的后缀规则。
+
+文件名中的 `~r0000007b` 表示记录在 ABC 文件中的十六进制偏移，用于区分同名记录。路径中的 `%26` 是字符 `&` 的转义，`%25` 是字符 `%` 的转义。
+
 ## 反编译常用选项
 
 | 选项 | 用途 |
