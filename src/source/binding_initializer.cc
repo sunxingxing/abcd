@@ -121,7 +121,8 @@ class Initializers {
     for (std::size_t i = 0; i < nullish_.statement_assignments.size(); ++i) {
       const auto assignment = nullish_.statement_assignments[i];
       if (!assignment || (!nullish_.statement_transfers[i] &&
-          (nullish_.statement_tail_effects.empty() || !nullish_.statement_tail_effects[i]))) continue;
+          (nullish_.statement_tail_effects.empty() || !nullish_.statement_tail_effects[i]) &&
+          (nullish_.guarded_call_completions.empty() || !nullish_.guarded_call_completions[i]))) continue;
       const auto& store = std::get<AssignmentExpr>(tree.expressions[assignment->value].expression);
       uses_[std::get<SymbolTarget>(store.target).symbol.value].required_snapshot = true;
     }
