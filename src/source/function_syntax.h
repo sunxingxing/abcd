@@ -33,7 +33,6 @@ struct LocalNameSyntax {
 };
 struct ValueNameSyntax { analysis::ValueId value; NameId name; };
 struct FunctionSyntax {
-  std::vector<ValueNameSyntax> debug_names;
   RouteInputIdentity identity;
   abc::EntityOffset method;
   FunctionOwnerId owner;
@@ -65,6 +64,8 @@ struct FunctionSyntax {
   // Only the checked module-entry context may expose the loader's callable
   // as an external input. An unnamed ordinary function has no such premise.
   bool module_entry = false;
+  // Optional naming evidence follows the established aggregate inputs.
+  std::vector<ValueNameSyntax> debug_names;
 };
 }  // namespace abcd::source
 #endif
