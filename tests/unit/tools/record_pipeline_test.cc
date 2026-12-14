@@ -149,7 +149,11 @@ int main() {
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kInput);
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kCompletion);
   using namespace abcd::tools;
-  constexpr unsigned workers = kMaxRecordWorkers;
+  static_assert(RecordWorkersFor(0).automatic == 1 && RecordWorkersFor(1).automatic == 1);
+  static_assert(RecordWorkersFor(4).automatic == 4 && RecordWorkersFor(4).maximum == 8);
+  static_assert(RecordWorkersFor(8).automatic == 8);
+  static_assert(RecordWorkersFor(32).automatic == 32 && RecordWorkersFor(32).maximum == 32);
+  constexpr unsigned workers = 8;
   constexpr std::size_t records = 201;
   std::array<std::atomic<unsigned>, records> visits{};
   std::latch started(workers);
