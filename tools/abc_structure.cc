@@ -1046,7 +1046,8 @@ void PrintHelp(std::ostream& out, Command command) {
          "Use --debug-artifacts to retain per-record diagnostics.\n\n"
          "Options\n"
          "  -o, --output <dir>   Output directory (default: <filename>_YYYYMMDD_HHMMSS_ffffff beside input)\n"
-         "  -j, --workers <n>   Compute workers, 1 to 8 (default: auto, up to 8)\n"
+         "  -j, --workers <n>   Compute workers, 1 to " << tools::RecordWorkers().maximum
+      << " (default: " << tools::RecordWorkers().automatic << ", hardware threads, minimum 1)\n"
          "      --json          Print a machine-readable result\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
          "      --debug-artifacts   Also write a manifest, structure, and source maps\n"
@@ -1233,8 +1234,8 @@ int Run(std::span<const std::string_view> args) {
     } else if (option == "--workers" || option == "-j") {
       unsigned count = 0;
       if (requested_workers) return error("worker count was specified twice");
-      if (!ParseUnsigned(value(), count) || !count || count > tools::kMaxRecordWorkers)
-        return error("--workers requires an integer from 1 to 8");
+      if (!ParseUnsigned(value(), count) || !count || count > tools::RecordWorkers().maximum)
+        return error("--workers requires an integer from 1 to " + std::to_string(tools::RecordWorkers().maximum));
       requested_workers = count;
     } else if (takes_no_value && option == "--debug-artifacts") {
       debug_artifacts = true;
@@ -1334,8 +1335,7 @@ int Run(std::span<const std::string_view> args) {
     return EXIT_FAILURE;
   }
   if (inspect) return Inspect(*input, format, limit);
-  const auto workers = requested_workers.value_or(std::clamp(std::thread::hardware_concurrency(),
-                                                             1u, tools::kMaxRecordWorkers));
+  const auto workers = requested_workers.value_or(tools::RecordWorkers().automatic);
   const auto host = iterator_binding_names ? std::optional{iterator_binding_names->Bindings()}
                                            : std::nullopt;
   return Export(*input, *output, mode, source::kSourceContract, limit, debug_artifacts, std::move(shard),

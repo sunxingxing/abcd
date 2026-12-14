@@ -1,5 +1,10 @@
 # 当前状态
 
+## 默认导出并发
+
+[记录管线](../../../tools/record_pipeline.h)和 [CLI](../../../tools/abc_structure.cc)共享硬件线程数检测结果，检测失败回退到 1，显式指定仍兼容八线程命令。实际计算线程数受选中记录数限制。帮助信息显示本机默认值和有效范围。
+[管线测试](../../../tests/unit/tools/record_pipeline_test.cc)覆盖检测值 0、1、4、8、32，[CLI 测试](../../../tests/integration/abcd_cli.py)检查默认值、显式覆盖、选中数和越界拒绝。macOS Release 四项定向测试通过。十逻辑处理器环境默认使用十个线程，自建输入写出 160 份源码，另有三条结构记录。未跑全量回归。
+
 ## Windows PGO 归档
 
 - 首次 Win32 PGO 训练在生成静态库时报告 LNK1248，归档大小 0x1010702C1。仅在 [MSVC PGO 配置](../../../cmake/ReleasePgo.cmake)中把源码划为两个静态库，同一次 LTCG 链接消费两者。保留 /GL 和 /Z7，Ninja 依次执行链接。

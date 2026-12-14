@@ -25,9 +25,23 @@
 
 namespace abcd::tools {
 
-// Export acceptance includes eight compute workers. The caller coordinates
-// source submissions and owns the ordered manifest and export statistics.
-inline constexpr unsigned kMaxRecordWorkers = 8;
+// Auto follows logical processors. Keep explicit -j8 valid on smaller
+// hosts for reproducible exports, including when detection returns zero.
+struct RecordWorkerCounts {
+  unsigned automatic;
+  unsigned maximum;
+};
+
+constexpr RecordWorkerCounts RecordWorkersFor(unsigned hardware_threads) {
+  constexpr unsigned kPortableWorkerCount = 8;
+  return {std::max(1u, hardware_threads), std::max(kPortableWorkerCount, hardware_threads)};
+}
+
+inline RecordWorkerCounts RecordWorkers() {
+  static const auto counts = RecordWorkersFor(std::thread::hardware_concurrency());
+  return counts;
+}
+
 inline constexpr std::size_t kQueuedSourceBytes = 8 * 1024 * 1024;
 
 enum class RecordWriteOrder { kInput, kCompletion };
@@ -72,7 +86,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
                   RecordPipelineMetrics* metrics = nullptr,
                   RecordWriteOrder order = RecordWriteOrder::kInput) {
   if (!count) return 0;
-  if (!requested || requested > kMaxRecordWorkers) throw std::invalid_argument("record workers");
+  if (!requested || requested > RecordWorkers().maximum) throw std::invalid_argument("record workers");
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(count, requested));
   using Result = std::invoke_result_t<Prepare&, std::size_t>;
   struct Slot {
@@ -83,7 +97,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   // Four positions per worker absorb bursts of prepared records.
   // Capacity is fixed before launching threads. Payload admission is separate.
   constexpr std::size_t kReadAheadPerWorker = 4;
-  std::vector<Slot> slots(std::min(count, kReadAheadPerWorker * workers));
+  std::vector<Slot> slots(workers > count / kReadAheadPerWorker ? count : kReadAheadPerWorker * workers);
   std::mutex mutex;
   std::condition_variable changed;
   std::size_t claimed = 0, completed = 0, written = 0, queued_bytes = 0;
