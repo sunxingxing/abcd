@@ -180,19 +180,28 @@ void CheckStagedCall(StagedCall form) {
   }
 }
 
-std::string CheckGuardedCompletion(bool differentNullishOutcomes) {
+enum class GuardedResultUse { kDiscarded, kTakenTail, kSkippedTail, kBeforeCall, kAfterGuard };
+std::string CheckGuardedCompletion(bool differentNullishOutcomes, GuardedResultUse use = GuardedResultUse::kDiscarded) {
   Syntax syntax(1, false, false, false, false);
   auto& tree = syntax.tree;
   tree.statements.clear(); tree.children.clear(); tree.expressions.clear(); tree.arguments.clear();
   tree.scopes.resize(2);
   tree.names[2] = u"didCall0";
   tree.names.push_back(u"methodSnapshot");
-  const SymbolId method{3}, result{2};
+  const SymbolId method{3}, result{2}, saved{4};
   tree.symbols.push_back({{1}, {4}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
       NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  if (use != GuardedResultUse::kDiscarded) {
+    tree.names.push_back(u"callResult");
+    tree.symbols.push_back({{1}, {5}, BindingKind::kCompilerTemporary, DeclarationKind::kLet,
+        NameEvidence::kSynthesized, TemporaryReason::kCrossRegionValue});
+  }
   const auto read = [&](SymbolId symbol) { return syntax.E(SymbolExpr{symbol}); };
+  const auto assign = [&](ExprId value) {
+    return syntax.S(ExpressionStmt{syntax.E(AssignmentExpr{SymbolTarget{result}, value})});
+  };
   const auto store = [&](int value) {
-    return syntax.S(ExpressionStmt{syntax.E(AssignmentExpr{SymbolTarget{result}, syntax.E(TreeLiteral{IntegerLiteral{value}})})});
+    return assign(syntax.E(TreeLiteral{IntegerLiteral{value}}));
   };
   const auto formation = syntax.E(AssignmentExpr{SymbolTarget{method}, syntax.E(MemberExpr{read({0}), NameId{3}})});
   const auto nil = syntax.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, formation,
@@ -201,8 +210,13 @@ std::string CheckGuardedCompletion(bool differentNullishOutcomes) {
       syntax.E(TreeLiteral{UndefinedLiteral{}})});
   tree.arguments.push_back(read({1}));
   const auto call = syntax.E(CallExpr{read(method), {0, 1}, CallReference::kGuardedMember});
-  const auto taken = syntax.B({syntax.S(ExpressionStmt{call}), store(2)});
-  const auto skipped = syntax.B({store(1)});
+  const auto assignment = use == GuardedResultUse::kDiscarded ? std::nullopt :
+      std::optional{syntax.E(AssignmentExpr{SymbolTarget{saved}, call})};
+  const auto invoke = syntax.S(ExpressionStmt{assignment.value_or(call)});
+  const auto tail = assignment ? assign(read(saved)) : store(2);
+  const auto taken = use == GuardedResultUse::kBeforeCall ? syntax.B({assign(read(saved)), invoke, tail}) :
+      syntax.B({invoke, tail});
+  const auto skipped = syntax.B({use == GuardedResultUse::kSkippedTail ? assign(read(saved)) : store(1)});
   StmtId guard;
   if (differentNullishOutcomes) {
     const auto undefined_branch = syntax.S(IfStmt{absent, syntax.B({store(3)}), taken});
@@ -216,16 +230,18 @@ std::string CheckGuardedCompletion(bool differentNullishOutcomes) {
   }
   const auto first = static_cast<std::uint32_t>(tree.children.size());
   tree.children.push_back(syntax.S(DeclarationStmt{method, {}}));
+  if (assignment) tree.children.push_back(syntax.S(DeclarationStmt{saved, {}}));
   tree.children.push_back(guard);
-  tree.children.push_back(syntax.S(ReturnStmt{read(result)}));
-  tree.body = syntax.S(BlockStmt{{1}, first, 3});
+  tree.children.push_back(syntax.S(ReturnStmt{read(use == GuardedResultUse::kAfterGuard ? saved : result)}));
+  tree.body = syntax.S(BlockStmt{{1}, first, static_cast<std::uint32_t>(tree.children.size() - first)});
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(tree));
-  if (differentNullishOutcomes) {
+  if (differentNullishOutcomes || (assignment && use != GuardedResultUse::kTakenTail)) {
     Check(plan.guarded_call_completions.empty());
     return {};
   }
   Check(plan.guarded_call_completions[guard.value].has_value());
+  Check(plan.statement_assignments[guard.value] == assignment);
   Check(plan.statement_forms[guard.value] == NullishStatementForm::kProgram);
   std::ostringstream source;
   Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree, source)));
@@ -233,7 +249,7 @@ std::string CheckGuardedCompletion(bool differentNullishOutcomes) {
   Check(source.str().find("field?.((didCall1 = true, key))") != std::string::npos);
   const auto completed = source.str().find("if (didCall1)");
   Check(completed != std::string::npos);
-  Check(source.str().find("didCall0 = 2", completed) != std::string::npos);
+  Check(source.str().find(assignment ? "didCall0 = callResult" : "didCall0 = 2", completed) != std::string::npos);
   Check(source.str().find("didCall0 = 1", completed) != std::string::npos);
   return source.str();
 }
@@ -399,6 +415,8 @@ int main(int argc, char** argv) {
   }
   CheckGuardedCompletion(false);
   CheckGuardedCompletion(true);
+  for (const auto use : {GuardedResultUse::kTakenTail, GuardedResultUse::kSkippedTail,
+      GuardedResultUse::kBeforeCall, GuardedResultUse::kAfterGuard}) CheckGuardedCompletion(false, use);
   for(const auto interference:{SaveInterference::kNone,SaveInterference::kSourceWrite,
       SaveInterference::kTargetWrite,SaveInterference::kConditionalSave})CheckGuardedSave(interference);
   for (const auto form : {StagedCall::kArgument, StagedCall::kChangedMethod, StagedCall::kNoArgument})

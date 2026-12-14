@@ -1168,24 +1168,46 @@ std::optional<StatementTailChoice> ChooseGuardedCompletion(const FunctionTree& t
     if (!SameTailEffect(tree, texts, nil[i], absent[i])) return {};
   }
   std::optional<std::size_t> access;
+  std::optional<ExprId> invoke, assignment;
   for (std::size_t i = 0; i < live.size(); ++i) {
-    const auto expression = EffectExpression(live[i]);
-    const auto* call = expression ? std::get_if<CallExpr>(&tree.expressions[expression->value].expression) : nullptr;
+    const auto effect = EffectExpression(live[i]);
+    if (!effect) continue;
+    const auto* saved = std::get_if<AssignmentExpr>(&tree.expressions[effect->value].expression);
+    const auto expression = saved ? saved->value : *effect;
+    const auto* call = std::get_if<CallExpr>(&tree.expressions[expression.value].expression);
     if (!call || call->reference != CallReference::kGuardedMember ||
         StableReference(tree, call->callee) != meaning.reference) continue;
     if (access || call->array_arguments || !call->arguments.count) return {};
     access = i;
+    invoke = expression;
+    if (saved) assignment = effect;
   }
   if (!access || *access + 1 == live.size()) return {};
   if (!reads) reads.emplace(tree);
   if (!reads->Within(tree, *binding, scope)) return {};
+  if (assignment) {
+    const auto& saved = std::get<AssignmentExpr>(tree.expressions[assignment->value].expression);
+    const auto* target = std::get_if<SymbolTarget>(&saved.target);
+    if (!target || !reads->Private(tree, target->symbol)) return {};
+    const auto& range = reads->reads[target->symbol.value];
+    if (range.first) {
+      const auto& branch = std::get<IfStmt>(tree.statements[scope.value].statement);
+      const auto arm = reads->Contains(branch.consequent, *assignment) ? std::optional{branch.consequent} : branch.alternate;
+      // The optional store also writes undefined on the skipped route.
+      // Keep the store only for a private result whose reads all follow it
+      // inside the original taken arm, even across repeated activations.
+      if (!arm || !reads->Contains(*arm, *assignment) || !reads->Within(tree, target->symbol, *arm) ||
+          *range.first < reads->end[assignment->value]) return {};
+    }
+  }
   auto prefix = meaning;
   for (auto& result : prefix.results) result = StatementResult{{}, result.formation, result.valid};
   auto& call = prefix.results[other];
-  call.expression = *EffectExpression(live[*access]);
+  call.expression = *invoke;
   for (const auto& effect : live.first(*access)) AppendResultEffect(call, effect, plan);
   auto choice = ChooseStatement(tree, prefix, texts, paths, &plan, reads, scope);
   if (!choice || !std::holds_alternative<OptionalCallSyntax>(choice->syntax)) return {};
+  choice->assignment = assignment;
   const auto tail = [&](std::span<const NullishEffect> row) {
     std::optional<NullishEffectId> effects;
     for (const auto& effect : row) effects = FollowEffects(plan, effects, AppendEffect(plan, effect));

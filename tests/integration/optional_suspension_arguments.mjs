@@ -76,7 +76,124 @@ async function observe(module, form, mode, fault) {
   }
 }
 
+async function checkSavedOptionalResults() {
+  const access = 'receiver?.run?.({code: input.code, kind: (saved = input.kind), tag})';
+  const cases = {
+    handlerRead: `try {
+      saved = input.before;
+      const out = await ${access};
+      return out ? input.yes(out) : input.no();
+    } catch (error) { return input.report(error, saved); }`,
+    handlerChange: `try {
+      saved = input.before;
+      const out = await ${access};
+      saved = input.after;
+      if (out) return input.yes(out);
+      return input.no();
+    } catch (error) { return input.report(error, saved); }`,
+    nested: `try {
+      if (input.live) {
+        saved = input.before;
+        try {
+          const out = await ${access};
+          saved = input.after;
+          return out ? input.yes(out) : input.no();
+        } catch (error) { return input.report(error, saved); }
+      }
+      return tag;
+    } catch (error) { return input.rethrow(error, saved); }`,
+    retained: `try {
+      let out = tag;
+      if (input.active) {
+        saved = input.before;
+        out = await ${access};
+        saved = input.after;
+      }
+      input.yes(out);
+      return out;
+    } catch (error) { return input.report(error, saved); }`,
+  };
+  const traceRun = async (run, mode, fault) => {
+    const trace = [], marker = {};
+    const event = (name, result) => {
+      trace.push(name);
+      if (name === fault) throw marker;
+      return result;
+    };
+    const receiver = mode === 'absent' ? null : {get run() {
+      event('lookup');
+      if (mode === 'null') return null;
+      if (mode === 'undefined') return undefined;
+      if (mode === 'noncallable') return 0;
+      return function (arg) {
+        trace.push(['call', this === receiver, {...arg}]);
+        return event('invoke', {get then() {
+          event('then lookup');
+          return (resolve, reject) => {
+            event('await');
+            if (mode === 'reject') reject(marker);
+            else resolve(mode === 'false' ? false : 'done');
+          };
+        }});
+      };
+    }};
+    const input = {
+      get active() { return event('active', mode !== 'inactive'); },
+      get live() { return event('live', mode !== 'inactive'); },
+      get before() { return event('before', 'before value'); },
+      get code() {
+        Object.defineProperty(receiver, 'run', {value: () => event('replacement')});
+        return event('code', 42);
+      },
+      get kind() { return event('kind', 'from argument'); },
+      get after() { return event('after', 'after value'); },
+      yes(value) { trace.push(['yes', this === input, value]); return event('yes'); },
+      no() { return event('no', 'skipped'); },
+      report(error, value) {
+        trace.push(['caught', error === marker ? 'marker' : error.name, value]);
+        return event('reported', 'handled');
+      },
+      rethrow(error, value) {
+        trace.push(['outer handler', error === marker ? 'marker' : error.name, value]);
+        return 'handled outside';
+      },
+    };
+    try { return {trace, result: await run(receiver, input, 'tag')}; }
+    catch (error) {
+      if (error !== marker && !(error instanceof TypeError)) throw error;
+      return {trace, thrown: error === marker ? 'marker' : error.name};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(cases)) {
+    const source = `export async function run(receiver, input, tag) { let saved = tag; ${body} }`;
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(work, `saved-optional-${name}.mjs`);
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(work, `saved-optional-${name}-O${opt}`), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'))
+        .records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure ?? record?.source_printing)}`);
+      const {run: recovered} = await import(pathToFileURL(join(output, record.source)));
+      for (const mode of ['present', 'absent', 'null', 'undefined', 'noncallable', 'false', 'reject', 'inactive']) {
+        for (const fault of [null, 'active', 'live', 'before', 'lookup', 'code', 'kind', 'invoke',
+          'then lookup', 'await', 'after', 'yes', 'no', 'reported']) {
+          assert.deepEqual(await traceRun(recovered, mode, fault), await traceRun(original, mode, fault),
+            `${name}/O${opt}/${mode}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`${await checkSavedOptionalResults()} saved optional result behavior comparisons`);
   const cases = [
     ['return', 'async function', 'return await state.hooks.check?.(value);'],
     ['branch', 'async function', 'const extra = state.items.add(); if (!(await state.hooks.check?.(value, extra))) state.open = false;'],
