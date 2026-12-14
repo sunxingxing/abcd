@@ -50,6 +50,7 @@ struct BindingScopeUse {
   bool unlocated=false;
   bool private_temporary=false;
   bool read_at_first=false;
+  bool stable_entry=false;
   bool capture_at_or_before_first_use=false;
   // Projected writes include loop targets as well as assignment expressions.
   enum class Writes : std::uint8_t { kNone, kOne, kMultiple };

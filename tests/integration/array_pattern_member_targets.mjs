@@ -25,6 +25,8 @@ function trace(run, count, failure, invalidBase, closeResult) {
         },
     });
     const keys = ['a', 'b', 'c'].map(key => ({[Symbol.toPrimitive]() { return hit(`key ${key}`, key); }}));
+    const first = keys[0];
+    keys[0] = Object.assign(() => hit('call key', first), first);
     const xs = {
         [Symbol.iterator]() {
             hit('acquire');
@@ -59,14 +61,18 @@ function trace(run, count, failure, invalidBase, closeResult) {
         },
     };
     let outcome;
-    try { assert.equal(run(xs, invalidBase ? null : out, ...keys), out); }
+    try {
+        const returned = run(xs, invalidBase ? null : out, ...keys);
+        outcome = returned === out ? 'original' : returned === keys[1] ? 'rebound' : 'unexpected';
+    }
     catch (error) { outcome = error instanceof TypeError ? 'TypeError' : error; }
-    return {outcome, target, events};
+    assert.notEqual(outcome, 'unexpected');
+    return {outcome, target, events, rebound: [keys[1].b, keys[1].c]};
 }
 
 let cases = 0;
 for (const count of [0, 1, 3, 5]) for (const invalidBase of [false, true]) {
-    for (const failure of [undefined, 'acquire', 'get next', 'next 0', 'done 0', 'value 0', 'next 1',
+    for (const failure of [undefined, 'call key', 'acquire', 'get next', 'next 0', 'done 0', 'value 0', 'next 1',
         'done 1', 'value 1', 'key a', 'key b', 'key c', 'set a', 'set b', 'set c', 'get return', 'return']) {
         for (const closeResult of ['object', 'primitive', 'absent', 'lookup error', 'call error']) {
             const args = [count, failure, invalidBase, closeResult];

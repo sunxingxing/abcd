@@ -52,6 +52,9 @@ const fixtures = {
   'carried-header-pair': moduleSource(`for (let [head, tail] = input; head < tail; ++head, --tail) {
     report(() => head, () => tail);
   }`),
+  'indexed-swap': moduleSource(`const alias = input;
+    [alias[extra], input[bound + 1]] = [input[bound + 1], alias[extra]];
+    return alias;`),
   'member-swap': moduleSource(`const a = [...input];
     for (let pass = 0; pass < a.length; ++pass) {
       let done = true;
@@ -266,6 +269,28 @@ try {
               ++comparisons;
             }
           }
+        }
+        continue;
+      }
+      if (name === 'indexed-swap') {
+        const trace = (run, right, fault) => {
+          const events = [], data = [1, 2], failure = {};
+          const proxy = new Proxy(data, {
+            get(target, key) { events.push(['get', key]); return target[key]; },
+            set(target, key, value) {
+              events.push(['set', key, value]);
+              if (events.length === fault) throw failure;
+              target[key] = value;
+              return true;
+            },
+          });
+          try { assert.equal(run(proxy, 0, right - 1), proxy); }
+          catch (error) { assert.equal(error, failure); }
+          return {events, data};
+        };
+        for (const right of [0, 1]) for (const fault of [undefined, 3, 4]) {
+          assert.deepEqual(trace(actual, right, fault), trace(expected, right, fault));
+          ++comparisons;
         }
         continue;
       }

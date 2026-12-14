@@ -951,11 +951,18 @@ class Initializers {
     std::size_t count = 0, dependency_count = 0;
     for (std::size_t begin = 0; begin < candidates.size();) {
       auto end = begin;
+      bool pattern_owned = false;
       do {
+        // Iterator protocol values have no standalone expression syntax.
+        // The array pattern plan owns the entire target preparation group,
+        // including key effects before Step and Set after Step. Only the
+        // existing single-value transport has a pattern consumer certificate.
+        const auto value = candidates[end].operand.value;
+        pattern_owned |= std::holds_alternative<ArrayPatternExpr>(tree_.expressions[value.value].expression);
         sequence[end - begin] = candidates[end].operand;
         ++end;
       } while (end < candidates.size() && candidates[end].destination == candidates[begin].destination);
-      if (ProveSnapshotOperandOrder(flow, std::span(sequence).first(end - begin), visits, writes)) {
+      if (!pattern_owned && ProveSnapshotOperandOrder(flow, std::span(sequence).first(end - begin), visits, writes)) {
         for (auto i = begin; i < end; ++i) {
           const auto& candidate = candidates[i];
           if (i != begin) {
@@ -2273,6 +2280,10 @@ class Initializers {
   }
   void PublishScopeUses(const RecoveryFlow& flow) {
     plan_.scope_uses.resize(tree_.symbols.size());
+    if (has_array_steps_) {
+      for (std::size_t i = 0; i < flow.bindings.size(); ++i)
+        plan_.scope_uses[i].stable_entry = flow.bindings[i].stable_entry;
+    }
     // Container intervals intentionally omit ordinary statements; use a full
     // semantic statement order for destination partitioning, never arena IDs.
     std::vector<std::size_t> order;std::vector<StmtId> pending;

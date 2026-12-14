@@ -199,7 +199,8 @@ class ArrayPatterns(unittest.TestCase):
  @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
  def test_member_targets(self):
   targets = {'named': 'out.a, out.b, out.c', 'computed': 'out[a], out[b], out[c]',
-             'effectful': 'out[a()], out[b], out[c]'}
+             'effectful': 'out[a()], out[b], out[c]',
+             'rebind': 'out[(out = b, a())], out[b], out[c]'}
   for kind, target in targets.items():
    for level in (0, 2):
     with self.subTest(kind=kind, level=level), tempfile.TemporaryDirectory() as directory:
@@ -212,13 +213,10 @@ class ArrayPatterns(unittest.TestCase):
      out = root/'recovered'
      subprocess.run([ABC_STRUCTURE, abc, out, '--debug-artifacts', '--workers', '8'], check=True, capture_output=True)
      record = json.loads((out/'manifest.json').read_text())['records'][-1]
-     if kind == 'effectful':
-      self.assertEqual(record['source_status'], 3, record)
-      continue
      self.assertEqual(record['source_status'], 0, record.get('source_failure', record.get('source_causes')))
      emitted = out/record['source']
      observed = json.loads(subprocess.check_output(['node', MEMBER_HARNESS, source, emitted], text=True))
-     self.assertEqual(observed['cases'], 680)
+     self.assertEqual(observed['cases'], 720)
 
  def check_iterator_loop(self, fixture, cases, *options):
   abc,source=(ROOT/fixture[key] for key in ('path','source'))
