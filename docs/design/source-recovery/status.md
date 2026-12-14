@@ -1,5 +1,9 @@
 # 当前状态
 
+## 导出文件说明
+
+[README](../../../README.md#输出文件与后缀) 和 [命令行帮助](../../../tools/abc_structure.cc) 区分源码格式、调试辅助文件、路径编码和恢复状态。macOS Release 构建及 [abcd_cli_test](../../../tests/integration/abcd_cli.py) 通过，覆盖主帮助、子命令别名、各后缀说明及 ASCII 输出。未改变文件命名和恢复行为。
+
 ## 1.0.3 发布与后续缓存配置
 
 - [手动流水线](https://github.com/sunxingxing/abcd/actions/runs/49266474804)在同一提交 118cea801401 构建 Windows x86、Linux x86 和 Linux ARM64。发布测试分别通过 4、5、5 项，安装后的版本信息一致。[v1.0.3](https://github.com/sunxingxing/abcd/releases/tag/v1.0.3) 指向该提交，三份压缩包和 SHA256SUMS 的远端摘要与本地一致。

@@ -50,6 +50,17 @@ def main():
         assert inspect_help == run("i", "--help").stdout == run("help", "i").stdout
         assert inspect_help == run("help", "inspect").stdout
         assert decompile_help in top_help and inspect_help in top_help
+        for label, meaning in (
+            (".mjs", "ES module"), (".cjs", "CommonJS"), (".js", "JavaScript script"),
+            (".ets", "ArkTS"), ("manifest.json", "Record status"),
+            ("records/*.record.json", "metadata"), ("records/*.d.ts", "without bodies"),
+            ("positions/*.entry-positions.json", "Bytecode"),
+            ("positions/*.method-positions.json", "Partial"),
+        ):
+            assert any(line.strip().startswith(label + " ") and meaning in line
+                       for line in decompile_help.splitlines()), label
+        assert "approximate_source" in decompile_help and "incomplete_source" in decompile_help
+        assert "~r0000007b" in decompile_help and "%26" in decompile_help
         version = run("--version").stdout
         assert re.fullmatch(r"abcd \d+\.\d+\.\d+ \((?:[0-9a-f]{12,40}|source-archive)\)\n", version)
         assert run("-V").stdout == version
