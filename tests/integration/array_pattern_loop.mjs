@@ -40,6 +40,18 @@ const fixtures = {
     if (target !== null && target !== undefined) { [head, tail] = input; target(head, tail); }`),
   'nullish-scalar': moduleSource(`const target = choose();
     if (target !== null && target !== undefined) target(start());`),
+  'carried-header': moduleSource(`for (let [head, tail] = input; head < tail; ++head) {
+    report(() => head, tail);
+  }`),
+  'carried-header-update': moduleSource(`for (let [head, tail] = input; head < tail; head = advance(head)) {
+    report(() => head, tail);
+  }`),
+  'carried-header-default': moduleSource(`for (let [head = 0, tail] = input; head < tail; ++head) {
+    report(() => head, tail);
+  }`),
+  'carried-header-pair': moduleSource(`for (let [head, tail] = input; head < tail; ++head, --tail) {
+    report(() => head, () => tail);
+  }`),
   'member-swap': moduleSource(`const a = [...input];
     for (let pass = 0; pass < a.length; ++pass) {
       let done = true;
@@ -151,6 +163,74 @@ async function observe(run, iterations, length, fault, close) {
   }
 }
 
+function observeCarriedHeader(run, values, fault, close) {
+  const events = [];
+  const captures = [];
+  const marker = {};
+  const mark = (name, value) => {
+    events.push(name);
+    if (name === fault) throw marker;
+    return value;
+  };
+  const iterable = {[Symbol.iterator]() {
+    mark('acquire');
+    let index = 0;
+    const iterator = {
+      get next() {
+        return mark('get next', function () {
+          assert.equal(this, iterator);
+          const at = index++;
+          mark(`next ${at}`);
+          return {get done() { return mark(`done ${at}`, at >= values.length); },
+            get value() { return mark(`value ${at}`, values[at]); }};
+        });
+      },
+      get return() {
+        return mark('get return', close === 'missing' ? undefined : function () {
+          assert.equal(this, iterator);
+          return mark('return', close === 'primitive' ? 0 : {});
+        });
+      },
+    };
+    return iterator;
+  }};
+  try {
+    run(iterable, null, null, null, (read, end) => {
+      mark(`report ${read()} / ${typeof end === 'function' ? end() : end}`);
+      captures.push(read);
+      if (typeof end === 'function') captures.push(end);
+    }, value => mark('advance', value + 1));
+    return {events, captures: captures.map(read => read())};
+  } catch (error) {
+    assert.ok(error === marker || error instanceof TypeError);
+    return {events, captures: captures.map(read => read()), error: error === marker ? 'marker' : error.name};
+  }
+}
+
+function observeCarriedCommit(defer) {
+  let state, pending, index = 0;
+  const observed = [];
+  const input = {[Symbol.iterator]() {
+    return {
+      next() {
+        observed.push(state);
+        return {value: index++ === 0 ? undefined : 1, done: false};
+      },
+      return() {
+        observed.push(state);
+        return {};
+      },
+    };
+  }};
+  if (defer) {
+    [pending, ,] = input;
+    state = [pending];
+  } else {
+    [({set value(value) { state = [value]; }}).value, ,] = input;
+  }
+  return observed;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-loop-'));
 try {
   let comparisons = 0;
@@ -167,6 +247,28 @@ try {
       assert.equal(record?.source_complete, true, `${name}/${api}/${level} ${JSON.stringify(record?.source_failure)}`);
       if (name === 'nullish-scalar') assert.match(readFileSync(join(output, record.source), 'utf8'), /\?\.\(/);
       const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      if (name.startsWith('carried-header')) {
+        const emitted = readFileSync(join(output, record.source), 'utf8');
+        const setters = [...emitted.matchAll(/set value\((\w+)\) \{ (\w+ = \[\1\]);/g)];
+        assert.equal(setters.length, name === 'carried-header-pair' ? 2 : 1);
+        const {positions} = JSON.parse(readFileSync(join(output, record.method_positions), 'utf8'));
+        for (const setter of setters) {
+          const write = setter.index + setter[0].lastIndexOf(setter[2]);
+          assert.ok(positions.some(site => site.origin_kind === 'instruction' &&
+            site.begin[0] === write && site.end[0] === write + setter[2].length), setter[2]);
+        }
+        for (const values of [[], [undefined], [undefined, 2], [0, 3], [null, 2], [1, 2, 3]]) {
+          for (const close of ['plain', 'missing', 'primitive']) {
+            for (const fault of [null, 'acquire', 'get next', 'next 0', 'next 1', 'done 1',
+              'value 0', 'value 1', 'get return', 'return', 'report 1 / 3', 'advance']) {
+              assert.deepEqual(observeCarriedHeader(actual, values, fault, close),
+                observeCarriedHeader(expected, values, fault, close), `${name}/${api}/${level}/${fault}/${close}`);
+              ++comparisons;
+            }
+          }
+        }
+        continue;
+      }
       if (name === 'member-swap') {
         const emitted = readFileSync(join(output, record.source), 'utf8');
         const swap = /^ *\[([^,\n]+), ([^\n]+)\] = \[/m.exec(emitted);
@@ -211,7 +313,9 @@ try {
       [head, tail] = input; tail = report(head, tail, i);
     } ${finish}`);
   assert.notDeepEqual(await observe(beforeTest, 0, 3, 0, 'plain'), await observe(afterTest, 0, 3, 0, 'plain'));
-  console.log(JSON.stringify({comparisons, detectedMutations: 1}));
+  assert.deepEqual(observeCarriedCommit(false), [undefined, [undefined], [undefined]]);
+  assert.deepEqual(observeCarriedCommit(true), [undefined, undefined, undefined]);
+  console.log(JSON.stringify({comparisons, detectedMutations: 2}));
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

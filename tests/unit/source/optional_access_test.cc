@@ -124,11 +124,16 @@ int main(int argc, char** argv) {
     for (const bool reversed : {false, true}) {
       Syntax syntax; syntax.Build(form, count);
       if (reversed) syntax.ReverseArena();
-      const bool accepted = form <= Form::kOuterMember || form == Form::kEffectfulBase || form >= Form::kDeadCall;
+      const bool prefixed = form == Form::kEffectfulGuard && count == 1;
+      const bool accepted = form <= Form::kOuterMember || form == Form::kEffectfulBase || prefixed || form >= Form::kDeadCall;
       const auto result = PlanNullishSyntax(syntax.tree);
       Check(std::holds_alternative<NullishSyntax>(result));
       const auto& plan = std::get<NullishSyntax>(result);
       Check((!plan.projections.empty() && bool(plan.projections[syntax.selection.value])) == accepted);
+      if (prefixed) {
+        const auto& prefix = plan.expression_prefixes.at(syntax.selection.value);
+        Check(prefix && !plan.omitted_by[prefix->first.value] && plan.omitted_by[prefix->predicate.value] == syntax.selection);
+      }
       if (accepted) {
         Check(std::get<OptionalMemberSyntax>(*plan.projections[syntax.selection.value]).member == syntax.member);
         Check(std::count_if(plan.projections.begin(), plan.projections.end(), [](const auto& projection) { return bool(projection); }) == 1);
@@ -141,7 +146,7 @@ int main(int argc, char** argv) {
       Check(std::holds_alternative<PrintedFunction>(printed));
       const auto& positions = std::get<PrintedFunction>(printed);
       std::cout << nlohmann::json{{"count", count}, {"form", unsigned(form)}, {"optional", accepted}, {"reversed", reversed},
-          {"source", source.str()}, {"work", plan.work}} << '\n';
+          {"source", source.str()}, {"projection_slots", plan.projections.size()}} << '\n';
       if (accepted) {
         for (std::size_t i = 0; i < plan.omitted_by.size(); ++i)
           if (plan.omitted_by[i]) {

@@ -10,6 +10,7 @@
 
 #include "cell_plan.h"
 #include "evaluation_plan.h"
+#include "module_aliases.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
 #include "abcd/abc/register_access.h"
@@ -144,18 +145,47 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           declarations.push_back({pair.read, RestDeclarationRole::kGuardedCellLoad});
           declarations.push_back({pair.guard, RestDeclarationRole::kCellGuard});
         }
-        std::sort(declarations.begin(), declarations.end(), [&](const auto& a, const auto& b) {
-          return a.operation < b.operation;
-        });
       }
-      const auto guarded_count = declarations.size();
-      std::size_t next_guarded = 0;
+      const auto* modules = frame_evidence.modules;
+      if (modules && modules->revision == graph.revision &&
+          modules->cfg_revision == graph.cfg_revision) {
+        // The phased module owner has proved read/guard correspondence. An
+        // ordinary binding read cannot expose this invocation's rest array.
+        // Keep the actual read and any TDZ guard in the body in original order.
+        // Lazy reads may execute dependency code and need a different proof.
+        for (const auto& evaluation : modules->evaluations) {
+          const auto& pair = evaluation.pair;
+          if (pair.approximate || evaluation.read.loading != ModuleLoading::kOrdinary)
+            continue;
+          if (pair.read.value >= graph.ops.size() ||
+              (pair.guard && pair.guard->value >= graph.ops.size()))
+            refuse(Error::kOrder, pair.read);
+          const auto& read = graph.ops[pair.read.value];
+          if (!prefix(read)) continue;
+          const auto* operation = std::get_if<ValueModuleRead>(&read.operation);
+          if (!operation || *operation != evaluation.read ||
+              read.normal != LanguageEffect::kModuleRead ||
+              read.before_throw != read.normal ||
+              read.exceptional != ExceptionalCompletion::kMayThrow)
+            refuse(Error::kOrder, pair.read);
+          if (pair.guard) {
+            if (!prefix(graph.ops[pair.guard->value])) continue;
+            declarations.push_back({*pair.guard, RestDeclarationRole::kModuleGuard});
+          }
+          declarations.push_back({pair.read, RestDeclarationRole::kModuleRead});
+        }
+      }
+      std::sort(declarations.begin(), declarations.end(), [](const auto& a, const auto& b) {
+        return a.operation < b.operation;
+      });
+      const auto checked_prefix_count = declarations.size();
+      std::size_t next_checked = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         const auto& op = graph.ops[i];
         if (!declaration_prefix(op)) continue;
         const OpId id{static_cast<std::uint32_t>(i)};
-        if (next_guarded < guarded_count && declarations[next_guarded].operation == id) {
-          ++next_guarded;
+        if (next_checked < checked_prefix_count && declarations[next_checked].operation == id) {
+          ++next_checked;
           continue;
         }
         if (op.normal == LanguageEffect::kNone &&

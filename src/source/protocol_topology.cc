@@ -281,6 +281,13 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
       Require(route.position==CompletionPosition{CompletionEntryIndex{index}} &&
           route.executes != closed_return && route.first<=proof->transitions.size() &&
           route.count<=proof->transitions.size()-route.first);
+      if (route.executes && unit.pending.kind == PendingCompletionKind::kReturn) {
+        // An actual native close executes while this iterator is active.
+        // A guard-bypassed return already lies outside that activation.
+        const auto header = summary.iterations[unit.protocol.value].loop_header;
+        if (header && raw[header->value])
+          t.loops.iterator_body_scopes.push_back({{id.value}, {raw[header->value]->value}});
+      }
       for(auto p=route.first;p<route.first+route.count;++p) {
         const auto exit=proof->transitions[p].CloseExit();
         Require(exit && *exit<proof->exits.size() && proof->exits[*exit].entry==index);
@@ -400,6 +407,23 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     std::ranges::sort(iterator_entries, [&](ControlNodeId a, ControlNodeId b) {
       return a < b;
     }, &IteratorLoopEntry::acquisition);
+  }
+  if (summary.completion_ports) {
+    // Body bounds and sealed return actions retain the iterator's original
+    // activation even on routes that never reach a natural backedge.
+    auto& scopes = t.loops.iterator_body_scopes;
+    for (const auto& region : summary.regions) {
+      const auto header = summary.iterations[region.protocol.value].loop_header;
+      if (!header || !raw[header->value]) continue;
+      for (const auto& range : region.boundary->protected_ranges) {
+        if (range.role != ProtectedRangeRole::kLoopBody) continue;
+        for (const auto node : range.ordinary) {
+          if (raw[node.value]) scopes.push_back({{raw[node.value]->value}, {raw[header->value]->value}});
+        }
+      }
+    }
+    std::ranges::sort(scopes);
+    scopes.erase(std::unique(scopes.begin(), scopes.end()), scopes.end());
   }
   if (!t.mapping.continuations) {
     // The verified protocol already identifies normal exhaustion. Retain

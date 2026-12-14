@@ -103,6 +103,37 @@ void InstanceInitializerResultUses() {
   test::Check(initializer->decoded.opcode == Op::kCALLRUNTIME_CALLINIT_PREF_IMM8_V8);
   test::Check(std::get<std::size_t>(ProjectPrivateInstanceInitialization(
       same, frame, captured, CallableKind::kDerivedConstructor, {3}, profile)) == 1);
+
+  for (const std::uint8_t outer_depth : {1, 2}) {
+    auto outer = constructor({byte(Op::kLDLEXVAR_IMM8_IMM8), outer_depth, 3,
+        byte(Op::kSTA_V8), 1, byte(Op::kLDA_V8), 1, byte(Op::kRETURN)}, true);
+    test::Check(std::get<InstanceInitializationError>(ProjectDerivedInstanceInitialization(outer, {3})) ==
+        InstanceInitializationError::kDuplicate);
+    test::Check(std::get<std::size_t>(ProjectPrivateInstanceInitialization(
+        outer, frame, captured, CallableKind::kDerivedConstructor, {3}, profile)) == 1);
+    const auto load = std::ranges::find(outer.instructions, Op::kLDLEXVAR_IMM8_IMM8,
+        [](const auto& site) { return site.decoded.opcode; });
+    test::Check(load != outer.instructions.end() && load->decoded.operands[0].raw_bits == outer_depth &&
+        load->decoded.operands[1].raw_bits == 3);
+  }
+  auto observed_slot = constructor({byte(Op::kLDLEXVAR_IMM8_IMM8), 0, 3, byte(Op::kRETURN)}, true);
+  test::Check(std::get<InstanceInitializationError>(ProjectPrivateInstanceInitialization(
+      observed_slot, frame, captured, CallableKind::kDerivedConstructor, {3}, profile)) ==
+      InstanceInitializationError::kDuplicate);
+  test::Check(std::ranges::count_if(observed_slot.instructions, [](const auto& site) {
+    return site.decoded.opcode == Op::kLDLEXVAR_IMM8_IMM8;
+  }) == 2);
+
+  auto base_outer = constructor({byte(Op::kLDLEXVAR_IMM8_IMM8), 1, 3, byte(Op::kRETURN)});
+  test::Check(std::get<std::size_t>(ProjectInstanceInitialization(base_outer, frame, {3}, profile)) == 1);
+  auto base_local = constructor({byte(Op::kNEWLEXENV_IMM8), 4,
+      byte(Op::kLDUNDEFINED), byte(Op::kSTLEXVAR_IMM8_IMM8), 0, 3,
+      byte(Op::kLDLEXVAR_IMM8_IMM8), 0, 3, byte(Op::kPOPLEXENV), byte(Op::kRETURN)});
+  test::Check(std::get<std::size_t>(ProjectInstanceInitialization(base_local, frame, {3}, profile)) == 1);
+  auto base_duplicate = constructor({byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDLEXVAR_IMM8_IMM8), 1, 3, byte(Op::kPOPLEXENV), byte(Op::kRETURN)});
+  test::Check(std::get<InstanceInitializationError>(ProjectInstanceInitialization(
+      base_duplicate, frame, {3}, profile)) == InstanceInitializationError::kDuplicate);
 }
 
 void CapturedDerivedInitializerOwnership() {
@@ -168,6 +199,17 @@ void BaseInitializerPrefixControl() {
   test::Check(std::get<InstanceInitializationError>(find(Op::kSTA_V8, 4)) == InstanceInitializationError::kReceiver);
   test::Check(std::get<InstanceInitializationError>(find(Op::kLDA_V8, 7)) == InstanceInitializationError::kReentry);
   test::Check(std::get<InstanceInitializationError>(find(Op::kLDA_V8, 254)) == InstanceInitializationError::kReentry);
+
+  for (const auto allocation : {std::vector{byte(Op::kCREATEEMPTYOBJECT)},
+                                std::vector{byte(Op::kCREATEEMPTYARRAY_IMM8), std::uint8_t{0}}}) {
+    auto bytes = allocation;
+    bytes.insert(bytes.end(), {byte(Op::kSTA_V8), 3, byte(Op::kLDLEXVAR_IMM8_IMM8), 0, 3,
+        static_cast<std::uint8_t>(call), static_cast<std::uint8_t>(call >> 8), 0, 2,
+        byte(Op::kLDA_V8), 3, byte(Op::kRETURN)});
+    auto body = test::Body(bytes);
+    test::Check(std::get<std::size_t>(ProjectInstanceInitialization(body, frame, {3})) == 3);
+    test::Check(byte(body.instructions.front().decoded.opcode) == allocation.front());
+  }
 }
 ValueProgram ImportKeyPhases(const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame) {
   const auto flowed = BuildExceptionFlow(body, profile, frame.registers, {}, &frame);
@@ -414,9 +456,8 @@ void SendableReadSchedule() {
         !std::holds_alternative<SendableClassLoad>(op.operation)) continue;
     ++reads;
     const auto shape = DescribeEvaluation(op.operation);
-    const auto source = std::holds_alternative<SendableLoad>(op.operation)
-        ? SourceEvaluation::kDirect : SourceEvaluation::kUnsupported;
-    test::Check(shape && shape->expression && shape->source == source);
+    test::Check(shape && shape->expression && shape->source == SourceEvaluation::kDirect);
+    test::Check(OrderedEvaluation(op));
     test::Check(schedule.operations[i].kind == EvaluationKind::kRoot ||
         schedule.operations[i].kind == EvaluationKind::kInline);
   }
@@ -465,6 +506,45 @@ void PhasedPrototypeObservations() {
     const auto expected = publication == Publication::kNone ? std::optional{site.creation} : std::nullopt;
     test::Check(owners[site.prototype->value] == expected);
   }
+}
+void PhasedStoredInitializer(abc::ProfileId profile, unsigned copies, bool escapes) {
+  using Op = abc::Opcode;
+  const auto byte = [](Op opcode) { return static_cast<std::uint8_t>(opcode); };
+  std::vector<std::uint8_t> bytes{
+      byte(Op::kNEWLEXENV_IMM8), 1,
+      byte(Op::kLDHOLE), byte(Op::kSTA_V8), 0,
+      byte(Op::kDEFINECLASSWITHBUFFER_IMM8_ID16_ID16_IMM16_V8),
+      0, 7, 0, 9, 0, 0, 0, 0,
+      byte(Op::kSTA_V8), 1,
+      byte(Op::kLDOBJBYNAME_IMM8_ID16), 0, 13, 0,
+      byte(Op::kSTA_V8), 2,
+      byte(Op::kLDA_V8), 2,
+      byte(Op::kDEFINEMETHOD_IMM8_ID16_IMM8), 0, 11, 0, 0,
+      byte(Op::kSTA_V8), 3};
+  for (unsigned i = 0; i < copies; ++i)
+    bytes.insert(bytes.end(), {byte(Op::kJMP_IMM8), 2,
+        byte(Op::kLDA_V8), 3, byte(Op::kSTA_V8), 3});
+  if (escapes) bytes.insert(bytes.end(), {byte(Op::kSTMODULEVAR_IMM8), 0});
+  bytes.insert(bytes.end(), {byte(Op::kLDA_V8), 3,
+      byte(Op::kSTLEXVAR_IMM4_IMM4), 0, byte(Op::kPOPLEXENV),
+      byte(Op::kLDA_V8), 1, byte(Op::kRETURN)});
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(4, 0, {}));
+  const auto graph = ImportKeyPhases(test::Body(bytes), profile, frame);
+  const auto facts = std::get<ClassInitializerCalls>(FindClassInitializerCalls(graph));
+  test::Check(facts.calls.empty());
+  if (escapes) {
+    test::Check(facts.instances.empty());
+    return;
+  }
+  test::Check(facts.instances.size() == 1);
+  const auto& field = facts.instances.front();
+  test::Check(field.prototype && field.prototype_home && field.slot.depth.value == 0);
+  const auto projected = ProjectClassMembers(graph, {}, {}, nullptr, {}, nullptr,
+      ClassStorageSource::kExplicit, &facts);
+  const auto& owners = std::get<ClassProjection>(projected).owners;
+  test::Check(owners[field.method.value] == field.creation);
+  test::Check(owners[field.store.value] == field.creation);
+  test::Check(owners[field.prototype->value] == field.creation);
 }
 std::uint64_t ComputedKeys(KeyCase change, unsigned classes = 1) {
   std::vector<std::uint8_t> bytes;
@@ -699,6 +779,75 @@ std::uint64_t ObjectFieldSelections(unsigned count, ObjectFieldFlow flow) {
     if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation))
       test::Check(!members.owners[i]);
   return members.owners.size();
+}
+
+enum class ObjectOperandFlow { kDirect, kSplit, kInterveningEffect, kReused, kExposed };
+void ObjectOperands(unsigned count, ObjectOperandFlow flow) {
+  constexpr std::uint8_t kOuter = 0, kChild = 1, kKey = 2, kGetter = 3, kSetter = 4, kLocals = 5;
+  constexpr std::uint16_t kGetterMethod = 11, kAccessorKey = 15, kFirstField = 16;
+  std::vector<std::uint8_t> bytes;
+  const auto op = [&](abc::Opcode code) { bytes.push_back(static_cast<std::uint8_t>(code)); };
+  const auto word = [&](std::uint16_t value) { bytes.push_back(value); bytes.push_back(value >> 8); };
+  const auto save = [&](std::uint8_t reg) { op(abc::Opcode::kSTA_V8); bytes.push_back(reg); };
+  const auto load = [&](std::uint8_t reg) { op(abc::Opcode::kLDA_V8); bytes.push_back(reg); };
+  const auto accessor = [&](std::uint8_t home) {
+    op(abc::Opcode::kLDA_STR_ID16); word(kAccessorKey); save(kKey);
+    load(home); op(abc::Opcode::kDEFINEMETHOD_IMM8_ID16_IMM8);
+    bytes.push_back(0); word(kGetterMethod); bytes.push_back(0); save(kGetter);
+    op(abc::Opcode::kLDUNDEFINED); save(kSetter);
+    op(abc::Opcode::kLDFALSE); op(abc::Opcode::kDEFINEGETTERSETTERBYVALUE_V8_V8_V8_V8);
+    bytes.insert(bytes.end(), {home, kKey, kGetter, kSetter});
+  };
+  const auto attach = [&](std::uint16_t key) {
+    load(kChild); op(abc::Opcode::kSTOWNBYNAME_IMM8_ID16_V8);
+    bytes.push_back(0); word(key); bytes.push_back(kOuter);
+  };
+  op(abc::Opcode::kCREATEEMPTYOBJECT); save(kOuter);
+  for (unsigned i = 0; i < count; ++i) {
+    op(abc::Opcode::kCREATEEMPTYOBJECT); save(kChild);
+    if (flow == ObjectOperandFlow::kExposed) {
+      load(kChild); op(abc::Opcode::kSTMODULEVAR_IMM8); bytes.push_back(0);
+    }
+    accessor(kChild);
+    if (flow == ObjectOperandFlow::kSplit) {
+      op(abc::Opcode::kJMP_IMM8); bytes.push_back(2);
+    }
+    if (flow == ObjectOperandFlow::kInterveningEffect) op(abc::Opcode::kDEBUGGER);
+    attach(kFirstField + i);
+    if (flow == ObjectOperandFlow::kReused) attach(kFirstField + count);
+  }
+  accessor(kOuter);
+  load(kOuter); op(abc::Opcode::kRETURN);
+
+  const auto body = test::Body(bytes);
+  constexpr auto kProfile = abc::ProfileId::kDynamic1206;
+  const auto method = std::get<SemanticMethod>(BuildSemanticMethod(body, kProfile, kLocals));
+  const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, method, kLocals, 0));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(kLocals, 0, {}));
+  auto graph = std::get<ValueProgram>(ImportNormalValues(body, method, proof, frame));
+  test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  const auto sites = std::get<MemberDefinitionSites>(FindMemberDefinitions(graph, DefinitionReceiver::kObject));
+  test::Check(sites.sites.size() == count + 1);
+  unsigned order_checks = 0;
+  const auto projected = [&] {
+    MethodPerformanceSession measure({}, [](void* state, const MethodPerformanceSample& sample) noexcept {
+      if (sample.phase == MethodPhase::kEffectOrder) ++*static_cast<unsigned*>(state);
+    }, &order_checks);
+    return ProjectObjectDefinitions(graph, sites.sites);
+  }();
+  test::Check(order_checks == 1);
+  if (flow != ObjectOperandFlow::kDirect && flow != ObjectOperandFlow::kSplit) {
+    test::Check(std::get<MemberDefinitionError>(projected) == MemberDefinitionError::kFlow);
+    return;
+  }
+  const auto& members = std::get<MemberDefinitionProjection>(projected);
+  const auto parent = sites.sites.back().creation;
+  for (const auto& site : sites.sites) test::Check(members.owners[site.definition.value] == site.creation);
+  test::Check(members.data_definitions.size() == count);
+  for (const auto& field : members.data_definitions) {
+    test::Check(field.allocation == parent);
+    test::Check(!members.owners[field.definition.value]);
+  }
 }
 
 void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool setter, AccessorCase kind = AccessorCase::kValid, bool ordinary = false, StaticTail tail = StaticTail::kNone, bool object = false, bool buffered = false, std::uint64_t* evaluation_work = nullptr) {
@@ -1280,6 +1429,11 @@ int main(int argc, char** argv) {
     NativeSendableClassAliases();
     SendableReadSchedule();
     PhasedPrototypeObservations();
+    for (const auto profile : {abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+      for (const auto copies : {0U, 1U, 200U, 201U})
+        PhasedStoredInitializer(profile, copies, false);
+      PhasedStoredInitializer(profile, 201, true);
+    }
     for (const auto change : {KeyCase::kCopies, KeyCase::kBranchEffects, KeyCase::kLoop, KeyCase::kReversed,
         KeyCase::kObserved, KeyCase::kShared, KeyCase::kImplicit, KeyCase::kBypass, KeyCase::kProtected}) ComputedKeys(change);
     std::uint64_t previous = 0;
@@ -1294,6 +1448,9 @@ int main(int argc, char** argv) {
     ObjectFieldSelections(1, ObjectFieldFlow::kDirect);
     ObjectFieldSelections(1, ObjectFieldFlow::kExtraEffect);
     ObjectFieldSelections(1, ObjectFieldFlow::kEarlyEscape);
+    for (const auto flow : {ObjectOperandFlow::kDirect, ObjectOperandFlow::kInterveningEffect,
+        ObjectOperandFlow::kReused, ObjectOperandFlow::kExposed}) ObjectOperands(1, flow);
+    for (const auto count : {1U, 200U, 201U, 400U}) ObjectOperands(count, ObjectOperandFlow::kSplit);
     auto field_work = ObjectFieldSelections(200, ObjectFieldFlow::kCopies);
     for (const auto count : {201U, 402U, 804U}) {
       const auto work = ObjectFieldSelections(count, ObjectFieldFlow::kCopies);

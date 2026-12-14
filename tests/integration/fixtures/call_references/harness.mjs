@@ -1,19 +1,41 @@
-const [file] = process.argv.slice(2);
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+const [file, mode] = process.argv.slice(2);
 const log = [];
 let version = 0;
 const make = tag => function (...v) { log.push(`call ${tag} ${this === globalThis.obj} [${v}]`); return v.length; };
 globalThis.obj = {
-  get f() { log.push('get f'); return make('f' + version); },
+  get f() {
+    log.push('get f');
+    if (mode === 'lookup-throw') throw globalThis.sentinel;
+    return make('f' + version);
+  },
   get nf() { log.push('get nf'); return 5; },
 };
 globalThis.k = () => { log.push('key'); return 'f'; };
 globalThis.H = () => { log.push('H'); return 'h'; };
+if (mode) Object.defineProperty(globalThis, 'H', {get() {
+  log.push('predicate');
+  if (mode === 'predicate-throw') throw globalThis.sentinel;
+  return mode !== 'predicate-false';
+}});
 globalThis.R = v => { log.push('R'); version++; Object.defineProperty(globalThis.obj, 'f', {value: make('replaced')}); return v; };
-globalThis.x = { get g() { log.push('get g'); if (globalThis.boom) throw globalThis.sentinel; return { h: 7 }; } };
+globalThis.x = { get g() {
+  log.push('get g');
+  if (globalThis.boom || mode === 'arm-throw') throw globalThis.sentinel;
+  return { h: 7 };
+} };
 globalThis.sentinel = { sentinel: true };
 globalThis.P = { [Symbol.toPrimitive]() { log.push('prim'); return 'p'; } };
 globalThis.Q = { [Symbol.toPrimitive]() { log.push('prim-throw'); throw globalThis.sentinel; } };
-globalThis.G = v => { log.push('G ' + v); return v; };
+globalThis.G = v => {
+  log.push('G ' + v);
+  if (mode === 'argument-throw') throw globalThis.sentinel;
+  if (mode === 'rewrite') Object.defineProperty(globalThis.obj, 'f', {value: make('replaced')});
+  if (mode === 'replace-receiver') globalThis.obj = {f: make('replacement receiver')};
+  return v;
+};
 let m, error = null;
 try { m = await import(file); } catch (e) { error = e === globalThis.sentinel ? 'sentinel' : e.constructor.name; }
 const receiverCases = [];

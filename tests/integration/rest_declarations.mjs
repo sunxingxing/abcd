@@ -13,8 +13,8 @@ const run=(exe,args,options={})=>{
   const r=spawnSync(exe,args,{encoding:'utf8',timeout:60000,...options});
   assert.equal(r.status,0,r.stderr+'\n'+r.stdout);return r.stdout;
 };
-const exported=(abc,out)=>{
- run(structure,[abc,out,'--value-source','--language-source']);
+const exported=(abc,out,flags=[])=>{
+ run(structure,[abc,out,'--value-source','--language-source',...flags]);
  const record=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status!==2);
  assert.ok(record);return record;
 };
@@ -85,6 +85,78 @@ async function checkIndependentInvocationObjects(compiler) {
  }
  return comparisons;
 }
+async function checkCompoundRestPredicates(compiler) {
+ const cases = [
+  ['rest-and', '...entries', 'entries && entries.length > 0 && !this.blocked', 'entries'],
+  ['rest-conditional', '...entries', 'entries ? entries.length > 0 : entries', 'entries'],
+  ['argument-and', 'entries', 'entries && entries.length > 0 && !this.blocked', 'entries'],
+  ['rebound-argument', 'entries', 'entries && entries.length > 0 && !this.blocked',
+   '(entries = this.replacement)'],
+  ['rebound-rest', '...entries', 'entries && entries.length > 0 && !this.blocked',
+   '(entries = this.replacement)'],
+ ];
+ const marker = {}, replacement = [];
+ const observe = (gather, args, mode) => {
+  const trace = [];
+  const receiver = {
+   get blocked() {
+    trace.push('blocked');
+    if (mode === 'condition-throws') throw marker;
+    return mode === 'blocked';
+   },
+   get replacement() { trace.push('replace'); return replacement; },
+   get consume() {
+    trace.push('lookup');
+    if (mode === 'lookup-throws') throw marker;
+    return function (entries) {
+     assert.equal(this, receiver);
+     trace.push(['call', entries, entries === args[0], entries === replacement]);
+     if (mode === 'call-throws') throw marker;
+     return entries;
+    };
+   },
+  };
+  try {
+   const value = gather.apply(receiver, args);
+   return {trace, value, original: value === args[0], replaced: value === replacement};
+  } catch (error) {
+   assert.equal(error, marker);
+   return {trace, thrown: true};
+  }
+ };
+ let comparisons = 0;
+ for (const [name, parameters, condition, consumed] of cases) {
+  const source = `export function gather(${parameters}) {
+    if (${condition}) return this.consume(${consumed});
+    return 0;
+  }`;
+  const input = join(dir, `${name}.js`);
+  writeFileSync(input, source);
+  const original = await import('data:text/javascript,' + encodeURIComponent(source));
+  const rest = parameters.startsWith('...');
+  const packed = [marker, undefined, false];
+  const inputs = rest ? [[], [marker], packed] : [[null], [[]], [packed]];
+  for (const api of [18, 24]) for (const level of [0, 2]) {
+   const out = join(dir, `${name}-${api}-O${level}`);
+   const abc = out + '.abc';
+   run(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+     `--opt-level=${level}`, `--output=${abc}`, input]);
+   const record = exported(abc, out, ['--workers', '8']);
+   assert.equal(record.source_status, 0, JSON.stringify({name, api, level, record}));
+   const recovered = await import(join(out, record.source));
+   assert.equal(recovered.gather.length, original.gather.length);
+   for (const args of inputs) {
+    for (const mode of ['normal', 'blocked', 'condition-throws', 'lookup-throws', 'call-throws']) {
+     assert.deepEqual(observe(recovered.gather, args, mode), observe(original.gather, args, mode));
+     ++comparisons;
+    }
+   }
+   if (rest && consumed === 'entries') assert.notEqual(observe(recovered.gather, packed, 'normal').value,
+    observe(recovered.gather, packed, 'normal').value);
+  }
+ }
+ return comparisons;
+}
 try {
  const manifest=JSON.parse(readFileSync(join(fixture,'manifest.json')));
  for(const [file,hash] of Object.entries(manifest.hashes))
@@ -135,6 +207,7 @@ console.log(JSON.stringify(results));`);
  // exports. String export aliases are adapted to identifier aliases only.
  if(mode==='--round-trip') {
  assert.equal(await checkIndependentInvocationObjects(manifest.compiler), 120);
+ assert.equal(await checkCompoundRestPredicates(manifest.compiler), 300);
  assert.equal(createHash('sha256').update(readFileSync(manifest.compiler)).digest('hex'),manifest.compiler_sha256);
  const recompiled=join(dir,'recompiled.abc'),input=join(dir,'rest.js');
  writeFileSync(input,source.replace(/as "([A-Za-z_$][\w$]*)"/g,'as $1'));
@@ -151,5 +224,5 @@ console.log(JSON.stringify(results));`);
   assert.deepEqual(rest(instructions(abc,before)),[1]);assert.deepEqual(rest(instructions(recompiled,after)),[1]);
  }
  }
- console.log('48 engine/original rest scenarios; freshness, length 1, helpers, captures, getters/throws and signature mutation; captured-rest retains the private overwrite'+(mode==='--round-trip'?'; 3 signature round-trips keep COPYRESTARGS(1) / 2 formal slots; 120 arguments-and-rest comparisons':''));
+ console.log('48 engine/original rest scenarios; freshness, length 1, helpers, captures, getters/throws and signature mutation; captured-rest retains the private overwrite'+(mode==='--round-trip'?'; 3 signature round-trips keep COPYRESTARGS(1) / 2 formal slots; 120 arguments-and-rest comparisons; 300 compound predicate comparisons':''));
 } finally {rmSync(dir,{recursive:true,force:true});}

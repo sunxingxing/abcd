@@ -49,7 +49,21 @@ void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& head
         analysis::EnvironmentCarryMode::kReject, route, LexicalBindingMode::kStrict,
         {}, {}, {}, {}, false, false, nullptr, rest);
   };
-  Check(std::holds_alternative<PhasedControlFailure>(prepare(IteratorSurface::kNative, &gap)));
+  const auto native = std::get<PhasedControlFailure>(prepare(IteratorSurface::kNative, &gap));
+  Check(native.rest_store_gap && native.pc == gap.store && native.working_pc == gap.store);
+  Check(IsOmittablePhasedControl(native));
+  // The failure's enclosing region can start before the verified collector.
+  // Changing its span cannot move the actual failed close to another region.
+  auto enclosed = native;
+  auto& region = std::get<ExceptionControlRegionFailure>(enclosed.cause);
+  Check(region.exception_region && gap.begin.value > 0);
+  region.exception_region->body_pc = abc::CodeOffset{0};
+  Check(IsOmittablePhasedControl(enclosed));
+  enclosed.completion_ports_failure->location->pc = gap.end;
+  Check(!IsOmittablePhasedControl(enclosed));
+  const auto unproved = std::get<PhasedControlFailure>(
+      prepare(IteratorSurface::kNative, static_cast<const ArrayRestStoreGap*>(nullptr)));
+  Check(!unproved.rest_store_gap && !IsOmittablePhasedControl(unproved));
   Check(std::holds_alternative<PhasedControlFailure>(
       prepare(IteratorSurface::kAllowHost, static_cast<const ArrayRestStoreGap*>(nullptr))));
   auto analyzed = std::get<PhasedBody>(prepare(IteratorSurface::kAllowHost, &gap));
@@ -698,6 +712,39 @@ void ParameterBinding(const char* path) {
   // Matching writes on both routes do not make a hidden slot declarable.
   for (auto* write : writes) write->operands[0].raw_bits = frame.function->value;
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+
+  body = unmodified;
+  const auto seed_site = std::ranges::find(original.sites, analysis::PatternAction::kStep,
+      &analysis::PatternSite::action);
+  Check(seed_site != original.sites.end());
+  const auto step = std::ranges::find(original.body.instructions, seed_site->pc,
+      &abc::BodyInstruction::offset);
+  Check(step != original.body.instructions.end());
+  const auto entry = original.source_pcs.at(step - original.body.instructions.begin());
+  const auto absent = std::find_if(body.instructions.rbegin(), body.instructions.rend(),
+      [&](const auto& site) {
+        return site.offset >= entry && site.offset < continuation &&
+            site.decoded.opcode == abc::Opcode::kSTA_V8 &&
+            site.decoded.operands[0].raw_bits == frame.first_parameter.value;
+      });
+  Check(absent != body.instructions.rend());
+  // The exhausted arm can use a value initialized before Step. Removing
+  // that definition would instead expose the incoming argument.
+  constexpr auto self_copy = static_cast<std::uint8_t>(abc::Opcode::kMOV_V4_V4);
+  absent->decoded = test::Body({self_copy, 0}).instructions.front().decoded;
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  const auto waits_for_seed = body;
+  constexpr auto undefined = static_cast<std::uint8_t>(abc::Opcode::kLDUNDEFINED);
+  constexpr auto null = static_cast<std::uint8_t>(abc::Opcode::kLDNULL);
+  constexpr auto save = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
+  const auto parameter = static_cast<std::uint8_t>(frame.first_parameter.value);
+  InsertStepJoin(body, entry, test::Body({undefined, save, parameter}), false);
+  const auto recovered = fold();
+  const auto* seeded = std::get_if<source::ArrayPatternBody>(&recovered);
+  Check(seeded && seeded->folds.size() == 1 && seeded->sites.size() == original.sites.size());
+  body = waits_for_seed;
+  InsertStepJoin(body, entry, test::Body({null, save, parameter}), false);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
 }
 
 void MixedBindingSurface() {
@@ -814,6 +861,61 @@ void CopiedStepBindingSurface() {
   tree.expressions[carrier.value].expression = SymbolExpr{temporary};
   tree.children.insert(tree.children.begin() + 3, debug);
   ++std::get<BlockStmt>(tree.statements[tree.body.value].statement).child_count;
+  Check(project().patterns.empty());
+}
+
+void StepSnapshotPublicationSurface() {
+  using namespace source;
+  using analysis::PatternAction;
+  const SymbolId input{0}, record{1}, element{2}, snapshot{3}, observed{4};
+  const StmtId acquire{1}, first{2}, save{3}, copy{4}, second{5}, close{6};
+  FunctionTree tree;
+  tree.symbols.resize(5);
+  tree.symbols[snapshot.value].temporary = TemporaryReason::kExceptionSnapshot;
+  const auto expression = [&](TreeExpression node) {
+    const ExprId id{static_cast<std::uint32_t>(tree.expressions.size())};
+    tree.expressions.push_back({std::move(node), {}});
+    return id;
+  };
+  const auto read = [&](SymbolId symbol) { return expression(SymbolExpr{symbol}); };
+  const auto store = [&](SymbolId target, ExprId value) {
+    return expression(AssignmentExpr{SymbolTarget{target}, value});
+  };
+  const auto pattern = [&](PatternAction action, SymbolId operand) {
+    return expression(ArrayPatternExpr{action, read(operand)});
+  };
+  const auto acquisition = store(record, pattern(PatternAction::kAcquire, input));
+  const auto stepped = store(element, pattern(PatternAction::kStep, record));
+  const auto saved_value = read(element);
+  const auto saved = store(snapshot, saved_value);
+  const auto copied = store(observed, saved_value);
+  const auto next = pattern(PatternAction::kStep, record);
+  const auto closing = pattern(PatternAction::kClose, record);
+  tree.children = {acquire, first, save, copy, second, close};
+  tree.statements = {{BlockStmt{{}, 0, 6, {}}, {}}, {ExpressionStmt{acquisition}, {}},
+      {ExpressionStmt{stepped}, {}}, {ExpressionStmt{saved}, {}}, {ExpressionStmt{copied}, {}},
+      {ExpressionStmt{next}, {}}, {ExpressionStmt{closing}, {}}};
+  BindingInitializers bindings;
+  bindings.normal_stores.resize(tree.expressions.size());
+  bindings.normal_stores[saved.value] = bindings.normal_stores[copied.value] = 1;
+  bindings.evaluations.resize(tree.expressions.size(), ExpressionEvaluation::kRequired);
+  bindings.evaluations[saved_value.value] = ExpressionEvaluation::kInert;
+  const auto project = [&] { return PlanArrayPatternSurfaces(tree, bindings, {}, {}); };
+  const auto recovered = project();
+  Check(recovered.patterns.size() == 1 && recovered.targets.size() == 2);
+  Check(recovered.targets[0].statement == first && recovered.targets[0].store_count == 2);
+  Check(recovered.targets[1].statement == second && recovered.targets[1].store_count == 0);
+  Check(recovered.stores.size() == 2 && recovered.stores[0].statement == save &&
+        recovered.stores[1].statement == copy);
+  Check(std::get<ExprId>(recovered.members[save.value]) == saved &&
+        std::get<ExprId>(recovered.members[copy.value]) == copied);
+
+  // Both writes precede the second Step. A missing normal-store proof or
+  // a frame update at either site keeps the original effect boundary.
+  bindings.normal_stores[copied.value] = 0;
+  Check(project().patterns.empty());
+  bindings.normal_stores[copied.value] = 1;
+  bindings.frame_markers = {save};
   Check(project().patterns.empty());
 }
 
@@ -1022,4 +1124,5 @@ int main(int argc, char** argv) {
   ParameterBinding(argv[4]);
   MixedBindingSurface();
   CopiedStepBindingSurface();
+  StepSnapshotPublicationSurface();
 }

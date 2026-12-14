@@ -184,6 +184,20 @@ class Boundary {
     enum class Association : std::uint8_t { kNone, kOtherClose, kCurrentClose };
     std::pmr::vector<Association> associated(plan_.regions.size(),Association::kNone,arena_.Resource());
     std::pmr::vector<bool> body_wrapper(plan_.regions.size(),false,arena_.Resource());
+    std::pmr::vector<TryId> close_failures(arena_.Resource());
+    // The complete protocol replay retains the protection of each abrupt
+    // action and checks how close failures re-enter it through the ports.
+    // Standalone closure proofs have no such continuation certificate.
+    if (entry_dominators_ && entry_dominators_->replay == CompletionReplay::kAllProtocols) {
+      for (const auto& leaving : r_.outcomes->leaving) {
+        const auto handler = CloseFailureHandler(flow_, c_.entries[leaving.entry].entry.pending.kind, leaving);
+        if (handler) {
+          Require(handler->value < plan_.regions.size());
+          close_failures.push_back(*handler);
+        }
+      }
+      std::ranges::sort(close_failures);
+    }
     std::optional<InstructionId> live_begin,live_end,body_begin,body_end;
     for(const auto& member:r_.members) {
       const auto site=flow_.nodes[member.node.value].instruction;
@@ -229,6 +243,26 @@ class Boundary {
       if (!required_protection) required_protection = RequiredProtection();
       return required_protection->begin == required_protection->end ||
           (body.begin <= required_protection->begin && required_protection->end <= body.end);
+    };
+    const auto protects_inline_close = [&](InstructionRange body) {
+      // An inline close must keep the original abrupt action and every
+      // observable close event under the same protection.
+      if (!inline_protection) {
+        if (!required_protection) required_protection = RequiredProtection();
+        inline_protection = *required_protection;
+        for (const auto& entry : c_.entries) {
+          const auto kind = entry.entry.pending.kind;
+          if (kind == PendingCompletionKind::kThrow || kind == PendingCompletionKind::kNormal) {
+            inline_protection = InstructionRange{};
+            break;
+          }
+          const auto point = flow_.nodes[entry.entry.edge.source.value].instruction;
+          inline_protection->begin = std::min(inline_protection->begin, point);
+          inline_protection->end = std::max(inline_protection->end, InstructionId{point.value + 1});
+        }
+      }
+      return inline_protection->begin < inline_protection->end &&
+          body.begin <= inline_protection->begin && inline_protection->end <= body.end;
     };
     for(std::uint32_t t=0;t<plan_.layout.regions.size();++t) {
       const auto& region=plan_.layout.regions[t];
@@ -293,29 +327,10 @@ class Boundary {
           out_.enclosures.push_back({t});
           continue;
         }
-        if(entry_dominators_ && entry_dominators_->mixed_advance && !overlaps(region.handler)) {
-          // The raw Ark close for a normal abrupt action may execute inside
-          // a user try in the loop body. Require the actual incoming actions
-          // and every non-transport close event to stay in its protection.
-          // The handler stays ordinary. The native seal still needs a
-          // separate proof of re-lowering for these mixed advances.
-          if(!inline_protection) {
-            if(!required_protection)required_protection=RequiredProtection();
-            inline_protection=*required_protection;
-            for(const auto& entry:c_.entries) {
-              const auto kind=entry.entry.pending.kind;
-              if(kind==PendingCompletionKind::kThrow || kind==PendingCompletionKind::kNormal) {
-                inline_protection=InstructionRange{};break;
-              }
-              const auto point=flow_.nodes[entry.entry.edge.source.value].instruction;
-              inline_protection->begin=std::min(inline_protection->begin,point);
-              inline_protection->end=std::max(inline_protection->end,InstructionId{point.value+1});
-            }
-          }
-          if(inline_protection->begin<inline_protection->end &&
-              region.body.begin<=inline_protection->begin && inline_protection->end<=region.body.end) {
-            out_.enclosures.push_back({t});continue;
-          }
+        if (entry_dominators_ && entry_dominators_->mixed_advance && !overlaps(region.handler) &&
+            protects_inline_close(region.body)) {
+          out_.enclosures.push_back({t});
+          continue;
         }
         // Only the handler holds close code. A try does not protect its own
         // handler, so that close's completion is unaffected by this region.
@@ -337,6 +352,14 @@ class Boundary {
           if(out_.forwarding_enclosures.size()==out_.forwarding_enclosures.capacity())
             Reserve(out_.forwarding_enclosures,out_.forwarding_enclosures.empty()?1:out_.forwarding_enclosures.size()*2);
           out_.forwarding_enclosures.push_back({t});
+          continue;
+        }
+        // Forwarding and protocol wrappers retain their existing roles. A
+        // separate user handler can surround just the inline close if it
+        // catches its failure while acquisition belongs outside the try.
+        if (site && (*site < region.body.begin || *site >= region.body.end) && !overlaps(region.handler) &&
+            std::ranges::binary_search(close_failures, TryId{t}) && protects_inline_close(region.body)) {
+          out_.enclosures.push_back({t});
           continue;
         }
         region_ok=false;

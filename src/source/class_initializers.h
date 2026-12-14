@@ -19,19 +19,19 @@ class PrivateClassSignature;
 // head must not be allocated again along any continuation of its Commit.
 [[nodiscard]] bool CanReenterModuleHead(const analysis::ValueProgram&,
     analysis::WorkBlockId allocation, analysis::WorkBlockId entry);
-// es2abc instance fields: a zero-length DEFINEMETHOD whose home object is the
-// class's own prototype read, stored once into a lexical slot. The class
+// es2abc instance fields: a zero-length DEFINEMETHOD with a proved class home
+// ancestry, stored once into a lexical slot. The class
 // constructor loads that slot and CALLINITs it on its instance. This records
 // the creator occurrence only; the slot's privacy, the constructor event and
 // the body's field definitions are separate obligations.
 struct ClassInstanceInitializer {
   analysis::OpId creation;
-  analysis::OpId prototype;
+  std::optional<analysis::OpId> prototype;
   analysis::OpId method;
   analysis::OpId store;
   analysis::LexicalAddress slot;
-  // The home object is the prototype read itself; otherwise it is another
-  // member function, observable only through super, which the body must lack.
+  // Only the actual prototype supplies native field super semantics.
+  // A constructor or method home requires a body which does not observe it.
   bool prototype_home = true;
   bool operator==(const ClassInstanceInitializer& other) const {
     return creation == other.creation && prototype == other.prototype && method == other.method &&

@@ -153,11 +153,15 @@ void TrivialPhiInsideVaryingCycle() {
       const auto identities = std::get<ValueIdentities>(
           AnalyzeValueIdentities(graph, ValueIdentityMode::kTrivialEquations));
       Check(identities.canonical[header.value] == header);
+      Check(identities.canonical[input.value] == header);
       Check(identities.canonical[join.value] == (different ? join : header));
       const auto components = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
       const auto borrowed = std::get<ValueIdentities>(RefineValueIdentities(graph, components.canonical));
       Check(borrowed.canonical == identities.canonical);
-      if (!different) Check(components.canonical[join.value] == join);
+      if (!different) {
+        Check(components.canonical[join.value] == join);
+        Check(components.canonical[input.value] == input);
+      }
 
       if (different) continue;
       if (copies == 201) work_at_201 = identities.work;

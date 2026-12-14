@@ -35,6 +35,60 @@ function replaceRequest(path, element, replacement, output) {
   writeFileSync(output, data);
 }
 
+function capturedParameterCases() {
+  const compile = (file, abc, extension, level) => [
+    `--extension=${extension}`, '--module', '--merge-abc', '--target-api-version=24',
+    `--opt-level=${level}`, `--output=${abc}`, file,
+  ];
+  const harness = join(dir, 'concurrent-parameter-harness.mjs');
+  writeFileSync(harness, `
+    const {make} = await import(process.argv[2]);
+    const a = make(11), b = make(21);
+    const output = [a.length, a(1), b(1), a(1, undefined), a(1, null), b(1, 17)];
+    console.log(JSON.stringify(output));
+  `);
+  const original = join(dir, 'concurrent-parameter-original.mjs');
+  const source = 'export function make(seed) { ' +
+    'function work(first, value = seed) { "use concurrent"; return first + value; } return work; }';
+  writeFileSync(original, source);
+  const expected = run(process.execPath, [harness, original]);
+  assert.deepEqual(JSON.parse(expected), [1, 12, 22, 12, 1, 18]);
+  const method = file => {
+    const row = JSON.parse(run(probe, [file, '--metadata-only'])).find(record => record.functions.length === 1);
+    const {kind, annotation_present, requests, notifications} = row.functions[0];
+    assert.equal(kind, 7);
+    assert.equal(annotation_present, true);
+    assert.ok(notifications > 0);
+    return {kind, annotation_present, requests};
+  };
+  for (const extension of ['js', 'ts']) for (const level of [0, 2]) {
+    const base = join(dir, `concurrent-parameter-${extension}-O${level}`);
+    const input = base + '.' + extension;
+    const bytecode = base + '.abc';
+    writeFileSync(input, source);
+    run(compiler, compile(input, bytecode, extension, level));
+    run(structure, [bytecode, base, '--workers', '8', '--debug-artifacts']);
+    const record = JSON.parse(readFileSync(join(base, 'manifest.json'))).records.find(row => row.source_status !== 2);
+    assert.equal(record.source_complete, true, JSON.stringify(record));
+    const emitted = base + '-emitted.mjs';
+    const generated = readFileSync(join(base, record.source));
+    writeFileSync(emitted, generated);
+    assert.equal(run(process.execPath, [harness, emitted]), expected);
+    const sdkSource = base + '-emitted.' + extension;
+    const recompiled = base + '-emitted.abc';
+    writeFileSync(sdkSource, generated);
+    run(compiler, compile(sdkSource, recompiled, extension, level));
+    assert.deepEqual(method(recompiled), method(bytecode));
+
+    // The same outer binding is invalid in the concurrent body.
+    writeFileSync(input, source.replace('value = seed', 'value = 0').replace('first + value', 'first + value + seed'));
+    const rejected = spawnSync(compiler, compile(input, base + '-rejected.abc', extension, level), {encoding: 'utf8'});
+    assert.ifError(rejected.error);
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr + rejected.stdout, /Concurrent function should only use import variable or local variable/);
+  }
+}
+
 function erasedRequestCases() {
   const cases = [
     {name: 'named', alias: 'bound', imported: 'import { dependency as bound } from "./request.js";',
@@ -263,5 +317,6 @@ try {
  assert.equal(unicodeRecord.source_failure.pc,undefined);assert.equal(unicodeRecord.source_failure.creation_pc,undefined);
  classCases();
  erasedRequestCases();
+ capturedParameterCases();
  console.log('6 concurrent functions: emitted directive; kind/sendable/ordered requests/module table round trip; completion proof on recompilation; normal/phased Node values/types/traces; result mutation detected. Taskpool/cross-thread not executed.');
 } finally {rmSync(dir,{recursive:true,force:true});}

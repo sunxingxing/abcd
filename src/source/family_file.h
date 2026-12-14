@@ -81,6 +81,8 @@ struct FileFamilyMember {
   std::optional<ObjectCreationContexts> object_contexts;
   // This occurrence keeps the module record or a clone with its Sendable head.
   bool module_sendable_head = false;
+  // Physical bounds at invocation, inherited only through checked capture edges.
+  analysis::EntryFrameCount entry_frames;
 };
 struct FileFamily {
   // Preorder, root at kRoot. FamilyId indexes occurrences; syntax owners live
@@ -150,6 +152,8 @@ struct FamilyFileFailure {
 // Tree/write consumers still require external AST and visibility integration.
 // Result remains conditional: no root enclosure, transitive-write certificate,
 // complete AST, source text or executable receipt is produced here.
+// The record loader can supply its verified module entry separately when the
+// root is read by the normal path without a phased FunctionContext.
 [[nodiscard]] std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -169,6 +173,7 @@ struct FamilyFileFailure {
     LexicalBindingMode lexical_bindings = LexicalBindingMode::kStrict,
     const SendableModuleSlots* sendable_slots = nullptr,
     const ClassPrivateInstallation* private_class = nullptr,
-    PrivateEntryAttempt* private_entry = nullptr);
+    PrivateEntryAttempt* private_entry = nullptr,
+    std::optional<abc::MethodPosition> module_entry = {});
 }  // namespace abcd::source
 #endif

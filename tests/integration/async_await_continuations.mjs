@@ -66,6 +66,80 @@ async function observe(run, entries, fault) {
   return {trace, result};
 }
 
+async function checkLoopSettlements() {
+  const code = `
+export async function counted(state) {
+  for (let index = 0; ; ++index) {
+    if (state.stop(index)) return state.value(index);
+    state.step(index);
+  }
+}
+export async function suspended(state) {
+  for (let index = 0; ; ++index) {
+    if (state.stop(index)) return state.value(index);
+    await state.step(index);
+  }
+}
+export async function trailing(state) {
+  let index = 0;
+  for (; !state.stop(index); ++index) state.step(index);
+  return state.value(index);
+}
+`;
+  const input = join(directory, 'settlements.js');
+  writeFileSync(input, code);
+  const original = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+  async function run(method, suspend, count, fault) {
+    const trace = [], marker = {};
+    let iterations = 0;
+    const event = (name, index) => {
+      trace.push([name, index]);
+      if (`${name}:${index}` === fault) throw marker;
+    };
+    const state = {
+      stop(index) { event('stop', index); return iterations++ === count; },
+      step(index) {
+        event('step', index);
+        if (suspend) return Promise.resolve().then(() => { event('resume', index); });
+      },
+      value(index) {
+        event('value', index);
+        return {then(resolve, reject) {
+          trace.push(['settle', index]);
+          if (fault === 'settle') reject(marker);
+          else resolve(index);
+        }};
+      },
+    };
+    try { return {trace, value: await method(state)}; }
+    catch (error) {
+      assert.equal(error, marker);
+      return {trace, rejected: true};
+    }
+  }
+  let comparisons = 0;
+  for (const api of [18, 24]) for (const level of [0, 2]) {
+    const label = `${api}-O${level}`;
+    const output = join(directory, `settlements-${label}`);
+    const abc = `${output}.abc`;
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+      `--opt-level=${level}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+    const row = records.find(entry => entry.source_status !== 2);
+    assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+    const recovered = await import(pathToFileURL(join(output, row.source)));
+    for (const name of ['counted', 'suspended', 'trailing']) for (const count of [0, 1, 4]) {
+      for (const fault of ['', 'stop:0', 'stop:2', 'step:0', 'step:3', 'resume:0', 'value:' + count, 'settle']) {
+        assert.deepEqual(await run(recovered[name], name === 'suspended', count, fault),
+          await run(original[name], name === 'suspended', count, fault), `${label} ${name} ${count} ${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
   const input = join(directory, 'loops.js');
   writeFileSync(input, source);
@@ -99,6 +173,7 @@ try {
     }
   }
   console.log(`Async await continuations: ${comparisons} behavior comparisons passed`);
+  console.log(`Async loop settlements: ${await checkLoopSettlements()} behavior comparisons passed`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

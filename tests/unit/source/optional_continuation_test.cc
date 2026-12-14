@@ -192,14 +192,12 @@ int main(int argc,char**) {
   // The nullish and invocation paths use distinct private return slots.
   // A changed completion or observable operation must defeat coalescing.
   for (const auto adverse : {Adverse::kNone, Adverse::kDifferentExit, Adverse::kExtraEffect}) {
-    std::uint64_t work = 0;
     for (const unsigned copies : {0u, 3u, 200u, 201u, 402u}) {
       Syntax syntax(1, false, true, copies != 0, adverse, CopyTail::kNone, copies,
           TransferScope::kFunction, false, Completion::kSavedReturn);
       Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
       const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
       Check(plan.statement_assignments[syntax.root.value].has_value() == (adverse == Adverse::kNone));
-      if (copies == 201) work = plan.work;
 
     }
   }
@@ -333,13 +331,11 @@ int main(int argc,char**) {
           {"source",text.str()}}<<'\n';
     }
   }
-  std::uint64_t forward_work = 0;
   for (const unsigned count : {200u, 201u, 402u}) {
     Syntax labeled(count,false,false,true,Adverse::kNone,CopyTail::kNone,0,TransferScope::kLoop,true);
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(labeled.tree)));
     const auto plan=std::get<NullishSyntax>(PlanNullishSyntax(labeled.tree));
     Check(plan.statement_transfers[labeled.root.value].has_value());
-    if (count==201) forward_work=plan.work;
 
   }
   // A projection inside a binding scope cannot consume an outside sibling.

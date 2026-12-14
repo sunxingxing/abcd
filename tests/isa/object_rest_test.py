@@ -172,11 +172,122 @@ export function run(o) {
  def test_refusals(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
-   for i,source in enumerate(['export function f(o,k){const {[k]:v,...rest}=o;return [v,rest];}','export function f(o,k){const {[k()]:v,...rest}=o;return [v,rest];}']):
-    js=root/f'{i}.js';js.write_text(source);abc=root/f'{i}.abc';subprocess.run([COMPILER,'--module','--merge-abc',js,'--output='+str(abc)],check=True,capture_output=True)
-    out=root/f'bad{i}';record=export_fixture(abc, out);self.assertNotEqual(record['source_status'],0);self.assertTrue(record.get('source_failure') or record.get('source_causes'))
+   js=root/'unsaved-key.js';js.write_text('export function f(o,k){const {[k]:v,...rest}=o;return [v,rest];}')
+   abc=root/'unsaved-key.abc';subprocess.run([COMPILER,'--module','--merge-abc',js,'--output='+str(abc)],check=True,capture_output=True)
+   record=export_fixture(abc,root/'unsaved-key');self.assertNotEqual(record['source_status'],0);self.assertTrue(record.get('source_failure') or record.get('source_causes'))
    for profile in [Profile.DYNAMIC1206,Profile.DYNAMIC2400]:
     abc=root/('unguarded-'+profile.name+'.abc');abc.write_bytes(build(specimen('CREATEOBJECTWITHEXCLUDEDKEYS_IMM8_V8_V8',profile,False))[0]);out=root/('unguarded-'+profile.name);record=export_fixture(abc, out);self.assertNotEqual(record['source_status'],0)
+
+
+def verify_ark_keys(oracle):
+    harness = """
+const rows = [];
+for (const mode of modes) {
+  for (const fault of faults) {
+    const sentinel = {};
+    const log = [];
+    const mark = (event, value) => { log.push(event); if (event === fault) throw sentinel; return value; };
+    const symbol = Symbol('entry');
+    const objectKey = {[Symbol.toPrimitive]() { return mark('coerce', 'a'); }};
+    const pair = mode === 'symbol' ? [symbol, symbol] : mode === 'number' ? [1, 'b'] :
+        mode === 'object' ? [objectKey, objectKey] : mode === 'undefined' ? [undefined, 'b'] :
+        mode === 'same' ? ['a', 'a'] : ['a', 'b'];
+    let reads = 0;
+    let bReads = 0;
+    const key = {
+      get name() { const value = pair[reads++]; return mark('key' + reads, value); },
+      make() { if (this !== key) throw 'receiver'; return this.name; }
+    };
+    const source = {
+      get a() { return mark('get:a', 11); },
+      get b() { return mark(++bReads === 1 ? 'get:b' : 'get:b-again', 22); },
+      get '01'() { return mark('get:01', 33); },
+      get [symbol]() { return mark('get:s', 44); }
+    };
+    globalThis.selectRestKey0 = key;
+    try {
+      const [value, rest] = globalThis.abcdOracleConstructor(mode === 'null-source' ? null : source, key);
+      if (rest.caught) rows.push([mode, fault, log, value === sentinel ? 'sentinel' : value.name || value]);
+      else rows.push([mode, fault, log, value, Object.keys(rest), rest[symbol]]);
+    } catch (error) {
+      rows.push([mode, fault, log, error === sentinel ? 'sentinel' : error.name || error]);
+    }
+  }
+}
+globalThis.abcdOracleTrace = JSON.stringify(rows);
+"""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+
+        def compile_source(source, output, optimization, extension, module=True):
+            options = ['--module', '--merge-abc', '--record-name=fixture'] if module else []
+            subprocess.run([COMPILER, *options, f'--extension={extension}', '--target-api-version=24',
+                            f'--opt-level={optimization}', f'--output={output}', source],
+                           check=True, capture_output=True)
+
+        modes = ['different', 'same', 'symbol', 'number', 'undefined', 'null-source']
+        faults = ['', 'key1', 'key2', 'get:a', 'get:b', 'get:b-again', 'get:s', 'coerce']
+        scenarios = [(modes, faults)]
+        # After earlier invocations, Previewer shows different counts of
+        # object coercions even between O0 and O2 of the reference source.
+        # Run each object probe on a fresh VM and compare its complete trace.
+        for fault in ('', 'get:b', 'get:s', 'coerce'):
+            scenarios.append((['object'], [fault]))
+        drivers = []
+        for index, (modes, faults) in enumerate(scenarios):
+            driver = root / f'trace{index}.js'
+            driver.write_text(f'const modes = {json.dumps(modes)};\nconst faults = {json.dumps(faults)};\n' + harness)
+            trace_abc = driver.with_suffix('.abc')
+            compile_source(driver, trace_abc, 2, 'js', module=False)
+            drivers.append(trace_abc)
+
+        def trace(abc):
+            rows = []
+            for driver in drivers:
+                invocation = subprocess.run([oracle, driver, abc, 'fixture', 'bind'],
+                                            check=True, capture_output=True, text=True, timeout=20)
+                marker = 'ABCD-ARK-TRACE '
+                line = next(line for line in invocation.stdout.splitlines() if line.startswith(marker))
+                rows.extend(json.loads(line[len(marker):]))
+            return rows
+
+        count = 0
+        cases = [
+            ('member', 'key.name', False),
+            ('call', 'key.make()', False),
+            ('protected', 'key.name', True),
+            ('reserved-name', 'selectRestKey0.name', True),
+        ]
+        for name, key, protected in cases:
+            source = root / 'bind.js'
+            body = (f'const {{[{key}]: value, ...rest}} = source;\n'
+                    'return [value, rest];\n')
+            if protected:
+                body = 'try {\n' + body + '} catch (error) { return [error, {caught: true}]; }\n'
+            source.write_text('export function bind(source, key) {\n' + body + '}\n')
+            for original_level in (0, 2):
+                abc = root / 'bind.abc'
+                compile_source(source, abc, original_level, 'js')
+                expected = trace(abc)
+                assert expected[0][2][:3] == ['key1', 'key2', 'get:b'], expected[0]
+                out = root / f'{name}-{original_level}'
+                record = export_fixture(abc, out)
+                assert record['source_status'] == 0, record
+                emitted = out / record['source']
+                assert emitted.suffix == '.ets', emitted
+                if name == 'reserved-name':
+                    assert 'let selectRestKey0 =' not in emitted.read_text()
+                for roundtrip_level in (0, 2):
+                    compiled = root / 'roundtrip.abc'
+                    compile_source(emitted, compiled, roundtrip_level, 'ts')
+                    actual = trace(compiled)
+                    assert len(actual) == len(expected), (key, original_level, roundtrip_level)
+                    for original, recovered in zip(expected, actual):
+                        assert recovered == original, (name, original_level, roundtrip_level, original, recovered)
+                    count += len(actual)
+        print(f'{count} Ark object-rest behavior comparisons')
+
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
+ elif '--ark-oracle' in sys.argv:verify_ark_keys(Path(sys.argv[sys.argv.index('--ark-oracle')+1]))
  else:unittest.main()

@@ -13,6 +13,7 @@ namespace abcd::source {
 struct ExceptionResultStages;
 struct EvaluationShape;
 class PhaseSnapshotReads;
+class ReceiverArgumentUses;
 // Borrow the checked lexical layout for this immutable phased graph. An
 // operation without a throw port can still anchor an expression in a try.
 class ScopedExceptionLayout {
@@ -43,6 +44,10 @@ struct PhaseEffectInterval {
 };
 enum class CheckedReadFusion : std::uint8_t { kStandalone, kCompose };
 enum class PhaseLiteralIntervals : std::uint8_t { kExclude, kInclude };
+struct LiteralOperandStage {
+  analysis::OpId prefix, tail;
+  bool operator==(const LiteralOperandStage&) const = default;
+};
 // O(B+E+I+V+U+P+S) indexing. Slot comparisons are charged to uniquely consumed
 // producers; never perform a fresh graph walk per expression or operand.
 // The explicit normal-save overload additionally charges its joint reaching-
@@ -102,6 +107,13 @@ class PhaseCorridors {
   // expression's entry. The exception-copy verifier checks its full coverage.
   [[nodiscard]] std::optional<analysis::OpId> SharedPrefix(
       analysis::OpId operation, const ExceptionCopyEmission&) const;
+  // A standalone Before save stays on its own throwing occurrence, even
+  // when that occurrence becomes an operand of another source expression.
+  [[nodiscard]] bool KeepsOriginalSave(analysis::OpId, const ExceptionCopyEmission&) const;
+  [[nodiscard]] const LiteralOperandStage* LiteralStage(analysis::OpId field) const;
+  [[nodiscard]] bool HasLiteralStages() const { return !literal_stages_.empty(); }
+  [[nodiscard]] bool CoversOperandStage(analysis::OpId operation, analysis::OpId tail,
+      const ExceptionCopyEmission&) const;
   // The value's only canonical (non-receiver, non-identity) occurrence.
   [[nodiscard]] bool SoleUse(analysis::ValueId value, analysis::UseId use) const {
     return UniqueUse(value) == use;
@@ -120,7 +132,7 @@ class PhaseCorridors {
   // caller still verifies effect intervals and the throwing subtree's scope.
   std::optional<analysis::OpId> ArgumentPrefixStart(analysis::OpId call, analysis::UseId input) const;
   bool MatchesArgumentPrefix(analysis::OpId prior, analysis::OpId call, analysis::UseId input,
-      std::span<const analysis::OpId> prefixes, std::size_t position) const;
+      std::span<const analysis::OpId> prefixes, std::size_t position, ReceiverArgumentUses&) const;
   std::size_t EffectCount(analysis::OpId op) const;
   bool IsEvent(analysis::OpId op) const;
   bool IsEvent(analysis::OpId op, const OpEvaluation& placement) const;
@@ -177,6 +189,7 @@ class PhaseCorridors {
   std::vector<std::uint32_t> result_prefix_counts_;
   std::vector<std::optional<analysis::OpId>> module_peers_;
   std::vector<std::optional<analysis::OpId>> literal_ends_;
+  std::vector<std::optional<LiteralOperandStage>> literal_stages_;
 };
 }  // namespace abcd::source
 #endif

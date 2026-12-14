@@ -73,13 +73,21 @@ DescendantClasses PlaceClassSelfFamilies(ClassSelfDeferred& p,
   starts.front() = initializer_start;
   if (member_start) {
     auto next = std::uint64_t{member_start->value};
+    const bool instance = p.members.instance_body == ClassPreparation::InstanceBody::kFamily;
+    q.Require(!instance || direct > 1, Error::kScope);
     for (std::size_t i = 1; i < direct; ++i) {
+      // Keep family indices stable for capture evidence. Source emission
+      // places the static initializer between the members and instance fields.
+      if (instance && i + 1 == direct) {
+        q.Require(next == initializer_start.value, Error::kScope);
+        next += p.InitializerOwners();
+      }
       q.Require(next <= UINT32_MAX && i < families.size() &&
           (p.nested.owner_counts.empty() || i < p.nested.owner_counts.size()), Error::kScope);
       starts[i] = FunctionOwnerId{static_cast<std::uint32_t>(next)};
       next += p.Owners(i, families[i].family.members.size());
     }
-    q.Require(next == initializer_start.value, Error::kScope);
+    if (!instance) q.Require(next == initializer_start.value, Error::kScope);
   }
   if (p.nested.owner_counts.empty()) {
     for (std::size_t i = 1; i < direct && member_start; ++i) {

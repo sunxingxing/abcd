@@ -106,8 +106,12 @@ class Composition {
     }
     Require(edge == arcs.size());
     for (std::size_t i = 0; i < roots.size(); ++i) roots[i] = {t_.entries[i].value};
+    // With no protected-region ports, discovery uses the same ordinary
+    // edges as the control projection. Compact discards this tree if routing
+    // later replaces any of those edges or remaps a node.
     auto found = BuildLoopForest(ControlGraphView{ControlProjection{
-        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots);
+        graph_.revision, graph_.cfg_revision, nodes, arcs}}, roots,
+        t_.ports.empty() ? &t_.loops.dominance : nullptr);
     if (const auto* error = std::get_if<LoopError>(&found)) {
       switch (*error) {
         case LoopError::kResourceLimit: throw Error::kResourceLimit;
@@ -117,6 +121,7 @@ class Composition {
       }
     }
     auto forest = std::get<LoopForest>(std::move(found));
+    if (forest.loops.empty()) t_.loops.dominance = {};
     for (const auto& loop : forest.loops) {
       Require(loop.header.value < t_.blocks.size());
     }
@@ -514,13 +519,16 @@ class Composition {
     }
     std::uint32_t count = 0;
     std::size_t arcs = t_.edges.size() - separated_closes_;
+    bool rerouted = separated_closes_ != 0;
     for (std::size_t n = 0; n < remap.size(); ++n) {
       if (normal_aliases_[n]) continue;
       // Only unused summary ports disappear, never real bytecode phases.
       const auto* exit = std::get_if<TryExitUnit>(&t_.mapping.units[n]);
       if (exit && incoming[n] == 0 && std::holds_alternative<TryId>(exit->source)) continue;
-      remap[n] = ControlNodeId{count++}; if (destinations_[n]) ++arcs;
+      remap[n] = ControlNodeId{count++};
+      if (destinations_[n]) { ++arcs; rerouted = true; }
     }
+    if (rerouted || count != remap.size()) t_.loops.dominance = {};
     std::vector<ControlVertex> nodes;
     std::vector<ControlLink> edges;
     std::vector<ControlArc> origins;
@@ -557,6 +565,10 @@ class Composition {
       t_.loops.owners[id.value] = t_.loops.owners[n]; t_.owners[id.value] = t_.owners[n];
     }
     Require(edge_count == edges.size() && transfers == t_.nested_transfers.size());
+    for (auto& scope : t_.loops.iterator_body_scopes) {
+      Require(remap[scope.node.value] && remap[scope.header.value]);
+      scope = {*remap[scope.node.value], *remap[scope.header.value]};
+    }
     // Headers and roots lie in the stable real-phase/try-wrapper prefix.
     t_.mapping.units.resize(count); t_.loops.owners.resize(count); t_.owners.resize(count);
     t_.blocks = std::move(nodes); t_.edges = std::move(edges); t_.mapping.arcs = std::move(origins);

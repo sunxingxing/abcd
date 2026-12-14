@@ -87,7 +87,8 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
         call.creation, parent.Identity(), nullptr, nullptr,
         definitions, {static_cast<std::uint32_t>(family->members.size())},
         RecoveryMode::kCompleteOnly, nullptr, ClassRootBinding::kRequirements,
-        nullptr, modules, FamilyClassMode::kRetainDescendants);
+        nullptr, modules, FamilyClassMode::kRetainDescendants, nullptr,
+        ClassFieldInput::kFamily);
     auto* members = std::get_if<ClassPreparation>(&prepared);
     if (const auto* error = std::get_if<ClassTreeFailure>(&prepared))
       failure.input_failure = ClassSelfInputCause(*error);

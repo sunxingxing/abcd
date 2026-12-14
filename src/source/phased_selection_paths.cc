@@ -272,6 +272,9 @@ std::vector<SelectionRegion> NestedPhaseSelections(const ValueProgram& graph,
         if (prefix.conflicting || attached->branch != branch || attached->header != region.header ||
             attached->join != region.join || !attached->complete_phi || !attached->arm_prefixes.empty()) continue;
         region.prefix_parent = attached->prefix_parent;
+        // Replacing the inner decision leaves the enclosing arm's entry
+        // intact. Its earlier operands must still be checked from that edge.
+        region.arm_entry = attached->arm_entry;
       }
     }
     region.conditions.resize(1); region.conditions[0] = {branch, true};

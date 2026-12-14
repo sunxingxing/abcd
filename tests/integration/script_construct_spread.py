@@ -34,6 +34,12 @@ class Factory {
 ORDINARY = '''"use strict";
 function constructOrdinary(ctor, value) { return new ctor(value); }
 '''
+TDZ = '''
+function checkTdz(visit) {
+  try { return waiting; let waiting; }
+  catch (error) { return visit(error); }
+}
+'''
 ENTRY = '''"use strict";
 new globalThis.constructEntry(...globalThis.constructArguments);
 '''
@@ -87,6 +93,16 @@ try { constructed.push(constructParam(proxy, iterable(false))); }
 catch (error) { constructed.push(error.name); }
 globalThis.abcdOracleTrace = JSON.stringify({constructed, events});
 '''
+OBSERVE_TDZ = '''
+const originalReferenceError = globalThis.ReferenceError;
+globalThis.ReferenceError = () => { throw new Error('unexpected constructor lookup'); };
+try {
+  const result = JSON.parse(globalThis.abcdOracleTrace);
+  result.tdz = checkTdz(error => [error instanceof originalReferenceError,
+    error.message.includes('waiting')]);
+  globalThis.abcdOracleTrace = JSON.stringify(result);
+} finally { globalThis.ReferenceError = originalReferenceError; }
+'''
 
 
 def run(*command):
@@ -133,11 +149,13 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     spreads = re.compile(r'^\s*newobjapply\b', re.MULTILINE)
+    named_tdz = re.compile(r'throw\.undefinedifholewithname[^\n]*waiting')
     with tempfile.TemporaryDirectory(dir=args.output) as tmp:
         root = Path(tmp)
         for optimization in (0, 2):
             for label, source, extension, language, spread_count in (
                 ('spread', SPREAD, '.ts', 'arkts', 6),
+                ('spread-tdz', SPREAD + TDZ, '.ts', 'arkts', 6),
                 ('entry', ENTRY, '.ts', 'arkts', 1),
                 ('ordinary', ORDINARY, '.js', 'javascript-script', 0),
             ):
@@ -152,7 +170,8 @@ def main():
                 assert row['source_complete'] and row['source_language'] == language, row
                 emitted = output / row['source']
                 assert emitted.suffix == ('.ets' if spread_count else '.js'), emitted
-                assert len(spreads.findall(compile_script(emitted, directory / 'out.abc', optimization))) == spread_count
+                emitted_assembly = compile_script(emitted, directory / 'out.abc', optimization)
+                assert len(spreads.findall(emitted_assembly)) == spread_count
                 if not spread_count:
                     continue
                 if label == 'entry':
@@ -163,14 +182,22 @@ def main():
                         if args.ark_oracle:
                             assert ark_trace == node_trace, ark_trace
                     continue
-                original_trace, ark_original = observe(args.node, args.ark_oracle, original, optimization)
-                emitted_trace, ark_emitted = observe(args.node, args.ark_oracle, emitted, optimization)
+                tail = OBSERVE
+                if label == 'spread-tdz':
+                    assert named_tdz.search(emitted_assembly), emitted_assembly
+                    tail += OBSERVE_TDZ
+                original_trace, ark_original = observe(args.node, args.ark_oracle, original, optimization, tail=tail)
+                emitted_trace, ark_emitted = observe(args.node, args.ark_oracle, emitted, optimization, tail=tail)
                 expected = [[7], [7], ['prefix', 7], True, [7], [7], [7], True]
                 assert original_trace == emitted_trace and original_trace['constructed'] == expected + ['TypeError'], original_trace
+                if label == 'spread-tdz':
+                    assert emitted_trace['tdz'] == [True, True], emitted_trace
                 if args.ark_oracle:
                     assert ark_original == ark_emitted, (ark_original, ark_emitted)
                     assert ark_original['constructed'] == expected + [{'target': True, 'args': [7], 'self': True}], ark_original
                     assert 'trap' in ark_original['events'] and 'trap' not in original_trace['events']
+                    if label == 'spread-tdz':
+                        assert ark_emitted['tdz'] == [True, True], ark_emitted
                 print(json.dumps({'optimization': optimization, 'native_spread_sites': spread_count,
                                   'node': original_trace, 'ark_previewer': ark_original}))
 

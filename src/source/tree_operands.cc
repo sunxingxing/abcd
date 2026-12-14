@@ -676,7 +676,7 @@ class OperandCheck {
         } else if constexpr (std::is_same_v<T, analysis::ValueArrayPattern>) {
           const auto& pattern=Node<ArrayPatternExpr>(expression);
           original_.has_array_patterns = true;
-          if(original_.iterations && original_.iterations->view.completion_ports) {
+          if (original_.iterations) {
             // The pattern owner certifies one native acquire/step/close action.
             // Retain its own exception port inside the enclosing iterator;
             // the internal record result never substitutes for that action.
@@ -1375,6 +1375,17 @@ class OperandCheck {
           original_.operations[i].intrinsic_expression=expression;
           original_.operations[i].completion=OriginalCompletionBoundary::kIntrinsicAction;
           if constexpr (!array) {
+            if (operation.literal && RetainedLiteralAllocation(evaluation_, current_)) {
+              const auto* buffer = std::get_if<AggregateConstant>(&constants_.operations[i]);
+              RequireMeaning(buffer && buffer->kind == kind &&
+                  buffer->first <= constants_.properties.size() &&
+                  buffer->count <= constants_.properties.size() - buffer->first,
+                  Error::kConstant);
+              // CloneObjectLiteral may bind buffered methods to the active
+              // environment. A relocated buffer may only copy data constants.
+              for (const auto& property : constants_.properties.subspan(buffer->first, buffer->count))
+                RequireMeaning(std::holds_alternative<TreeLiteral>(property.value), Error::kOperand);
+            }
             if (constants_.object_descriptors) {
               const auto& buffers = constants_.object_descriptors->buffers;
               const auto found = std::lower_bound(buffers.begin(), buffers.end(), current_,

@@ -10,6 +10,7 @@
 
 #include "semantic_locals.h"
 #include "argument_inputs.h"
+#include "frame_entry.h"
 #include "register_copy.h"
 
 namespace abcd::analysis {

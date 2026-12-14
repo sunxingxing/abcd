@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -75,6 +75,90 @@ function run(make, count, input, fail, mode) {
   } catch (error) {
     return { events, error: error === marker ? "marker" : error.name };
   }
+}
+
+async function checkOptionalResultArguments(directory) {
+  const observe = (run, configure, state, fault) => {
+    const trace = [];
+    const marker = {};
+    const mark = (name, value) => {
+      trace.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const picked = [null, null, undefined, false, 0, 23, "absent method"][state];
+    const child = {
+      get field() { return mark("field", picked); },
+      get read() {
+        return mark("read", state === 6 ? undefined : function () {
+          assert.equal(this, child);
+          return mark("child call", picked);
+        });
+      },
+    };
+    const sink = {get send() {
+      return mark("lookup", function (...args) {
+        assert.equal(this, sink);
+        return mark("call", args);
+      });
+    }};
+    const other = {send(...args) { assert.equal(this, other); return mark("replacement", args); }};
+    function choose(a, b) {
+      assert.equal(this, undefined);
+      assert.deepEqual([a, b], state === 0 ? [undefined, undefined] : [3, 4]);
+      return mark("choose", state === 1 ? null : child);
+    }
+    configure(sink, 5, 7, choose);
+    const input = state === 0 ? null : {
+      get a() { configure(other, 13, 17, choose); return mark("a", 3); },
+      get b() { return mark("b", 4); },
+    };
+    try { return {trace, value: run(input, value => mark("observe", value))}; }
+    catch (error) {
+      if (error !== marker && !(error instanceof TypeError)) throw error;
+      return {trace, error: error === marker ? "marker" : "TypeError"};
+    }
+  };
+  const call = "choose(input?.a, input?.b)";
+  const cases = [
+    ["or", `return sink.send(prefix, second, ${call}?.read() || 0);`],
+    ["and", `return sink.send(prefix, second, ${call}?.read() && 9);`],
+    ["optional-method", `return sink.send(prefix, second, ${call}?.read?.() || 0);`],
+    ["property", `return sink.send(prefix, second, ${call}?.field || 0);`],
+    ["observed", `const saved = ${call}?.field; observe(saved); return sink.send(prefix, second, saved || 0);`],
+  ];
+  let comparisons = 0;
+  for (const [name, body] of cases) for (const api of [18, 24]) for (const opt of [0, 2]) {
+    const label = `optional-result-${name}-${api}-O${opt}`;
+    const work = join(directory, label);
+    mkdirSync(work);
+    const deps = join(work, "deps.mjs");
+    writeFileSync(deps, `export let sink, prefix, second, choose;
+      export function configure(a, b, c, d) { sink = a; prefix = b; second = c; choose = d; }`);
+    const input = join(work, "input.mjs");
+    writeFileSync(input, `import {sink, prefix, second, choose} from "./deps.mjs";
+      export function run(input, observe) { ${body} }`);
+    const abc = join(work, "input.abc");
+    const output = join(work, "export");
+    execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", `--target-api-version=${api}`,
+      `--opt-level=${opt}`, `--output=${abc}`, input]);
+    execFileSync(decompiler, [abc, output, "--workers", "8", "--debug-artifacts"]);
+    const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+      .records.find(row => row.source_status !== 2);
+    assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+    const recovered = join(work, "recovered.mjs");
+    writeFileSync(recovered, readFileSync(join(output, record.source)));
+    const {run: expected} = await import(pathToFileURL(input));
+    const {run: actual} = await import(pathToFileURL(recovered));
+    const {configure} = await import(pathToFileURL(deps));
+    for (const state of [0, 1, 2, 3, 4, 5, 6]) for (const fault of [undefined, "lookup", "a", "b",
+      "choose", "field", "read", "child call", "observe", "call", "replacement"]) {
+      assert.deepEqual(observe(actual, configure, state, fault), observe(expected, configure, state, fault),
+        `${label}/${state}/${fault}`);
+      ++comparisons;
+    }
+  }
+  return comparisons;
 }
 
 async function checkConditionDependencies(directory) {
@@ -767,8 +851,79 @@ function runSuspendedReference(run, completion, stop, fault, delegated, construc
   return {events, results};
 }
 
+async function checkImmediateArgumentPrefixes(directory) {
+  const cases = {
+    trailing: `if (!item) return -1;
+      return receiver.draw(value, item.active ? 6 : 4, 5, (item.other, 0));`,
+    middle: `if (!item) return -1;
+      return receiver.draw(value, item.active ? 6 : 4, (item.other, 0), 5);`,
+    optionalPredicate: `return receiver.draw(value, item?.active ? 6 : 4, 5, (item.other, 0));`,
+    precedingStatement: `if (!item) return -1;
+      const saved = (item.other, 0);
+      return receiver.draw(value, item.active ? 6 : 4, 5, saved);`,
+    followingCall: `const result = receiver.draw(value, item.active ? 6 : 4, 5, (item.other, 0));
+      receiver.draw(item.active ? 1 : 2, item.wide ? 3 : 4);
+      return result;`,
+  };
+  const observe = (run, mode, fault) => {
+    const trace = [], marker = {};
+    const event = (name, ...args) => {
+      trace.push([name, ...args]);
+      if (name === fault) throw marker;
+    };
+    const method = name => function (...args) {
+      event(name, this === receiver, args);
+      return args;
+    };
+    const receiver = {get draw() {
+      event("lookup");
+      return mode === "noncallable" ? 3 : method("call");
+    }};
+    const item = mode === "absent" ? null : {
+      get active() { event("active"); return mode === "true"; },
+      get wide() { event("wide"); return false; },
+      get other() {
+        event("effect");
+        Object.defineProperty(receiver, "draw", {value: method("replacement")});
+        return {};
+      },
+    };
+    try { return {trace, value: run(receiver, item, "tag")}; }
+    catch (error) {
+      if (error !== marker && !(error instanceof TypeError)) throw error;
+      return {trace, error: error === marker ? "marker" : error.name};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(cases)) {
+    const text = `export function run(receiver, item, value) { ${body} }`;
+    const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(text)}`);
+    const input = join(directory, `immediate-argument-${name}.js`);
+    writeFileSync(input, text);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `immediate-argument-${name}-O${opt}`);
+      const abc = output + ".abc";
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=24",
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--workers", "8", "--debug-artifacts"]);
+      const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+        .records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const mode of ["true", "false", "absent", "noncallable"]) {
+        for (const fault of [null, "lookup", "active", "wide", "effect", "call", "replacement"]) {
+          assert.deepEqual(observe(actual, mode, fault), observe(expected, mode, fault), `${name}/O${opt}/${mode}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-nested-reference-"));
 try {
+  console.log(`${await checkImmediateArgumentPrefixes(scratch)} immediate argument behavior comparisons`);
   let suspendedComparisons = 0;
   for (const [name, body, options] of [
     ["named", "receiver.consume(yield source.prepare(value)); return receiver;"],
@@ -1261,6 +1416,7 @@ try {
   console.log(`${toleranceComparisons} shared-test behavior comparisons`);
   console.log(`${await checkConditionDependencies(scratch)} condition dependency behavior comparisons`);
   console.log(`${await checkTransportPlacement(scratch)} phase transport behavior comparisons`);
+  console.log(`${await checkOptionalResultArguments(scratch)} optional result argument behavior comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

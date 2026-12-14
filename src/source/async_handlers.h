@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 
+#include "abcd/abc/frame_layout.h"
 #include "abcd/abc/method_body.h"
 #include "abcd/source/async_failure.h"
 
@@ -14,10 +15,14 @@ namespace abcd::source {
 // The completion region/handler must be last in file order. Earlier regions
 // and every referenced handler stay inside its protected body. This is not a
 // license to erase user catches or to reorder overlapping dispatch regions.
+// A shorter protected range needs a verified, nonthrowing suffix.
+enum class CompletionCatchCoverage : std::uint8_t { kFull, kNonthrowingSuffix };
 bool HasAsyncCompletionCatch(const abc::MethodBody& body,
                              abc::CodeOffset begin,
                              abc::CodeOffset handler,
-                             std::uint64_t code_end);
+                             abc::ProfileId profile,
+                             const abc::FrameLayout& frame,
+                             CompletionCatchCoverage coverage);
 
 // Requires HasAsyncCompletionCatch and matching sorted original-PC provenance.
 // Retains only user regions/handlers, mapping exact retained boundaries or a

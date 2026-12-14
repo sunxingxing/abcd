@@ -33,7 +33,7 @@ class SiteScan {
   // are skipped: ReadObjectBuffer independently refuses them at their creation.
   template <class Visit, class OpenLiteral> void Scan(const corpus::AbcFile& file, const abc::Header& header,
       const abc::MetadataIndex& index, const CreationSiteInstructions* instructions,
-      Visit visit, OpenLiteral open_literal) {
+      Visit visit, OpenLiteral open_literal, std::vector<abc::MethodPosition>* property_enumeration = nullptr) {
     const auto publish = [&](abc::EntityOffset creator, abc::CodeOffset pc, const FunctionSiteAction& action) {
       if (const auto* buffered = std::get_if<BufferedObjectCreation>(&action)) {
         if (!Literal(file, header, index, creator, pc, buffered->literal, visit)) open_literal(creator);
@@ -51,9 +51,11 @@ class SiteScan {
       for (const auto& method : index.methods) {
         creator_ = method.offset; pc_.reset();
         if (!method.code) continue;
+        bool enumerates = false;
         const auto failure = abc::VisitMethodInstructions(
             file, header.profile, *method.code,
             [&](const abc::BodyInstruction& instruction) {
+              if (property_enumeration) enumerates |= instruction.decoded.opcode == abc::Opcode::kGETPROPITERATOR;
               pc_ = instruction.offset;
               const auto lifted = LiftFunctionSiteAction(instruction.decoded);
               if (const auto* action = std::get_if<FunctionSiteAction>(&lifted)) {
@@ -64,6 +66,7 @@ class SiteScan {
               return true;
             });
         if (failure) throw FunctionSiteFailure{*failure, creator_, failure->offset};
+        if (enumerates) property_enumeration->push_back({static_cast<std::uint32_t>(&method - index.methods.data())});
       }
     }
     creator_.reset(); pc_.reset();
@@ -173,6 +176,9 @@ std::span<const FunctionSiteId> FunctionCreationSites::FromCreator(abc::EntityOf
 bool FunctionCreationSites::HasOpenLiteralTargets(abc::EntityOffset creator) const {
   return std::binary_search(open_literal_creators_.begin(), open_literal_creators_.end(), creator);
 }
+bool FunctionCreationSites::HasPropertyEnumeration(abc::MethodPosition method) const {
+  return std::binary_search(property_enumeration_methods_.begin(), property_enumeration_methods_.end(), method);
+}
 std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::Build(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -183,13 +189,13 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
     if (file.Size() != header.file_size || file.CheckUnchanged())
       return FunctionSiteFailure{abc::MetadataError::kFileChanged, {}, {}};
     if (instructions && !instructions->Matches(file, header, index)) instructions = nullptr;
+    FunctionCreationSites result;
     SiteScan scan;
     std::size_t count = 0;
     scan.Scan(file, header, index, instructions, [&](auto, auto, const auto&, auto, auto, auto, auto) {
       if (count >= std::numeric_limits<std::uint32_t>::max()) scan.Fail(Error::kResourceLimit);
       ++count;
-    }, [](auto) {});
-    FunctionCreationSites result;
+    }, [](auto) {}, &result.property_enumeration_methods_);
     result.sites_.reserve(count);
     scan.Scan(file, header, index, instructions, [&](auto caller, auto pc, const auto& creation,
                                        std::optional<abc::EntityOffset> literal,
@@ -233,6 +239,8 @@ std::variant<FunctionCreationSites, FunctionSiteFailure> FunctionCreationSites::
     // Reuse the sizing result after admitting every required occurrence index.
     // It does not affect semantic admission or the fallback index route.
     if (instructions) {
+      const auto methods = instructions->PropertyEnumerationMethods();
+      result.property_enumeration_methods_.assign(methods.begin(), methods.end());
       const auto counts = instructions->InstructionCounts();
       if (!counts.empty()) {
         try {

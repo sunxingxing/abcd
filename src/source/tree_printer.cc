@@ -6,6 +6,7 @@
 #include "sendable_class.h"
 #include "concurrent_references.h"
 #include "concurrent_print.h"
+#include "concurrent_tree.h"
 #include "tree_print_trace.h"
 #include "script_scope.h"
 #include "source_variables.h"
@@ -181,12 +182,12 @@ struct ExpressionOperand {
 // Keep the original parent grammar until a remaining conversion is emitted.
 struct BooleanOperand { ExpressionOperand expression; bool inverted; };
 struct NullishValue {
-  StmtId root;
+  NullishRoot root;
   ExpressionObservation observation;
   bool statement_start = false;
   InOperatorGrammar in = InOperatorGrammar::kAllowed;
 };
-struct NullishEffects { NullishEffectId id; bool trailing_separator = true; };
+struct NullishEffects { NullishEffectId id; bool trailing_separator = true; bool elided = false; };
 struct QuotedKey { NameId name; };
 // `statement_start`: this spine opens an ExpressionStatement; only its
 // leftmost base can trigger ECMA-262 statement-start lookahead hazards.
@@ -206,6 +207,9 @@ struct Statement {
   bool predicate_cases = false;
 };
 struct EndStatement { StmtId id; };
+struct PrintDerivedSuperContinuation { Statement statement; ExprId call; };
+struct PrintedSuperReceiver { std::size_t owner; ExprId call; bool used = false; };
+struct EndDerivedSuperContinuation { std::optional<PrintedSuperReceiver> previous; };
 // top: the piece fills a whole for/while slot (a full Expression context);
 // its own outer grouping is then redundant.
 struct LoopHeader {
@@ -240,6 +244,7 @@ struct Indent { std::size_t depth; };
 struct PropertyKey { MemberKey key; bool optional = false; };
 struct PrivateFieldName { std::uint16_t ordinal; };
 struct SymbolName { SymbolId id; };
+struct FrameMarkerValue { bool marked; };
 struct ClassSnapshotWrite {
   SymbolId symbol;
   std::u16string_view name;
@@ -256,9 +261,12 @@ struct GuardedArguments {
   ArgumentRange range;
   std::optional<NullishEffectId> effects;
   std::optional<ExprId> prefix;
+  bool mark_activation = false;
 };
+struct PrintGuardedCompletion { GuardedCallCompletion completion; std::size_t depth; };
 struct StagedOptionalArgument { ExprId prefix, argument; };
 struct ArgumentCursor { ArgumentRange range; std::uint32_t index; };
+struct JoinedOptionalSpine { JoinedOptionalInvocation invocation; bool statement_start; };
 struct ArrayArgumentCursor { ExprId array; };
 struct ArrayCommas { std::uint64_t count; };
 struct SnapshotCursor { ArgumentRange range; std::uint32_t index; };
@@ -284,8 +292,8 @@ struct BeginGeneratorContinuation { std::size_t depth; };
 struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
-using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishEffects, QuotedKey, ClassSnapshotWrite,
-    Statement, EndStatement, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, ArgumentCursor, GuardedArguments, StagedOptionalArgument,
+using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishExpressionPrefix, NullishEffects, QuotedKey, ClassSnapshotWrite,
+    Statement, EndStatement, PrintDerivedSuperContinuation, EndDerivedSuperContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, JoinedOptionalSpine, GuardedArguments, PrintGuardedCompletion, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, ArrayCommas, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -374,7 +382,8 @@ class TreePrinter {
           *function_->Receipt().record, scope_->module_enclosure->Owner()};
     PreparePositionTables();
     PrepareAnchors();
-    if (Variables().array_patterns.needs_discard_bindings || raw_generator) PrepareClassNames();
+    if (Variables().array_patterns.needs_discard_bindings || raw_generator ||
+        !Nullish().guarded_call_completions.empty()) PrepareClassNames();
     if (constructor) {
       Append("constructor");
     } else {
@@ -472,10 +481,10 @@ class TreePrinter {
     Result().fragment = fields ? FunctionFragment::kStaticFields :
         module ? FunctionFragment::kModuleBody : FunctionFragment::kConditionalExpression;
     Result().arkts |= NeedsArkSuperKeys();
-    Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection() &&
-        !Tree().conditional_binding_join->ordinary_frame_approximation);
-    Result().approximate |= Tree().conditional_binding_join &&
-        Tree().conditional_binding_join->ordinary_frame_approximation;
+    const auto* approximate_frame = FrameApproximation();
+    Result().incomplete = !Tree().recovery_issues.empty() ||
+        (Tree().conditional_binding_join && !CloseSelection() && !approximate_frame);
+    Result().approximate |= approximate_frame != nullptr;
     PreparePositionTables();
     PrepareAnchors();
     PrepareClassNames();
@@ -517,8 +526,6 @@ class TreePrinter {
         if (!field) static_block_ = true;
       }
     }
-    // Instance initializers have no block form: every statement is a field.
-    if (static_block_ && instance_fields_) throw Error::kUnsupportedContext;
     if (static_block_) {
       const auto tail = ImplicitTailCompletion(Tree());
       for (std::size_t s = 0; s < Tree().statements.size(); ++s) {
@@ -534,8 +541,9 @@ class TreePrinter {
     if (static_field_types_) next_static_field_ = static_field_types_->fields.instance_count;
     static_bindings_.resize(Tree().symbols.size());
     if (static_block_) PlanStaticElements();
-    if (family_ && !instance_fields_ && !static_sequences_.empty()) PlanStaticReceivers();
+    if (family_ && !static_sequences_.empty()) PlanStaticReceivers();
     if (static_block_) {
+      if (instance_fields_) throw Error::kUnsupportedContext;
       Run(Indent{indent}); Append("static {\n"); static_scope_ = Tree().body;
     }
     Push(Statement{Tree().body, indent + (static_block_ ? 1 : 0)});
@@ -603,10 +611,10 @@ class TreePrinter {
       else if (ProgramBody()) { if(script_body_)CheckScriptBody();else { CheckProgramBody(); CheckDefaultExport(); } }
       Result().fragment = StaticBody() ? FunctionFragment::kStaticFields : Tree().ImplicitConstructor() ? FunctionFragment::kImplicitConstructor : ProgramBody() ? (script_body_ ? FunctionFragment::kScriptBody : FunctionFragment::kModuleBody) :
           ClassRoot() ? FunctionFragment::kClassMember : FunctionFragment::kConditionalExpression;
-      Result().incomplete = !Tree().recovery_issues.empty() || (Tree().conditional_binding_join && !CloseSelection() &&
-          !Tree().conditional_binding_join->ordinary_frame_approximation);
-      Result().approximate |= Tree().conditional_binding_join &&
-          Tree().conditional_binding_join->ordinary_frame_approximation;
+      const auto* approximate_frame = FrameApproximation();
+      Result().incomplete = !Tree().recovery_issues.empty() ||
+          (Tree().conditional_binding_join && !CloseSelection() && !approximate_frame);
+      Result().approximate |= approximate_frame != nullptr;
       if (!Tree().modules.empty() && scope_ && scope_->module_enclosure) {
         if (!family_->members[i].record) throw Error::kUnsupportedContext;
         has_external_binding_ = true;
@@ -1117,6 +1125,12 @@ class TreePrinter {
   const CloseFrameSelection* CloseSelection() const {
     return Tree().close_frame_selection && scope_ && scope_->close_frames ? scope_->close_frames->Find(Tree()) : nullptr;
   }
+  const ConditionalFrameBinding* FrameApproximation() const {
+    const auto& binding = Tree().conditional_binding_join;
+    if (binding && binding->ordinary_frame_approximation) return binding.get();
+    const auto& selection = Tree().close_frame_selection;
+    return selection && !CloseSelection() ? selection->ordinary_fallback.get() : nullptr;
+  }
   bool PreserveNativeSlots() const { return !(scope_ && scope_->close_frames) && !Tree().native_capture_slots.empty(); }
   PrintedFunction& Result() { return family_ ? draft_.members[current_] : result_; }
   std::vector<LocatedAnchor>& Located() { return family_ ? locations_[current_] : located_; }
@@ -1163,7 +1177,8 @@ class TreePrinter {
         if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
         throw Error::kUnsupportedContext;
       }
-      if (const auto* original = Original()) Result().arkts |= original->requires_ark_generator;
+      if (const auto* original = Original())
+        Result().arkts |= original->requires_ark_generator || original->requires_ark_rest_keys;
     }
     for(const auto& expression:Tree().expressions) {
       const auto* global=std::get_if<GlobalNameExpr>(&expression.expression);
@@ -1535,7 +1550,8 @@ class TreePrinter {
   void Expression(PatternFailureExpr) { Append("({} = null)"); }
   void Expression(NamedTdzExpr node) {
     const auto& name = Tree().texts[node.name.value];
-    if (scope_ && scope_->family_destination == FamilySourceDestination::kArkTsModule) {
+    if ((scope_ && scope_->family_destination == FamilySourceDestination::kArkTsModule) ||
+        Names().ark_construct_spread) {
       // A legal lexical closure reads the named binding before its declaration
       // initializes it. This invokes only a private callback and triggers the
       // VM's own named TDZ, including when the public ReferenceError is replaced.
@@ -1733,13 +1749,13 @@ class TreePrinter {
     return false;
   }
   void CallArguments(const CallExpr& call, std::optional<NullishEffectId> effects = {},
-      std::optional<ExprId> guarded_prefix = {}) {
+      std::optional<ExprId> guarded_prefix = {}, bool mark_activation = false) {
     if (call.array_arguments) {
-      if (effects || guarded_prefix) throw Error::kUnsupportedContext;
+      if (effects || guarded_prefix || mark_activation) throw Error::kUnsupportedContext;
       Push(ArrayArgumentCursor{*call.array_arguments});
-    } else if (effects || guarded_prefix) {
+    } else if (effects || guarded_prefix || mark_activation) {
       if (!call.arguments.count) throw Error::kUnsupportedContext;
-      Push(GuardedArguments{call.arguments, effects, guarded_prefix});
+      Push(GuardedArguments{call.arguments, effects, guarded_prefix, mark_activation});
     }
     else Push(ArgumentCursor{call.arguments, 0});
   }
@@ -2014,7 +2030,8 @@ class TreePrinter {
     if (Tree().concurrent) {
       const auto& directive = *Tree().concurrent;
       ConcurrentPrint::Directive(directive);
-      if (!Tree().captures.empty() || (Tree().self && Tree().self_form == SelfForm::kCreationBinding)) {
+      if (!MatchesConcurrentCaptureSyntax(Tree(), true) ||
+          (Tree().self && Tree().self_form == SelfForm::kCreationBinding)) {
         ConcurrentFailure failure;
         failure.kind = ConcurrentError::kCaptures;
         failure.method = Tree().method;
@@ -2036,7 +2053,9 @@ class TreePrinter {
       close_emissions_[current_].sites.resize(selection->reads.size() + selection->returns.size() +
           (selection->live ? selection->live->reads.size() + Initializers().frame_markers.size() +
               Initializers().frame_resets_before.size() + Initializers().frame_resets_return.size() +
-              Initializers().frame_transfers_before.size() + Initializers().frame_transfers_return.size() : 0));
+              Initializers().frame_transfers_before.size() + Initializers().frame_transfers_return.size() +
+              Initializers().frame_resets_after.size() + Initializers().frame_capture_handlers.size() +
+              Initializers().frame_predicate_resets.size() : 0));
       Result().incomplete |= selection->live && Initializers().frame_markers.empty() &&
           Initializers().frame_transfers_before.empty() && Initializers().frame_transfers_return.empty();
       Result().incomplete |= !selection->returns.empty() && !Initializers().frame_returns_verified;
@@ -2062,8 +2081,8 @@ class TreePrinter {
       for (auto& at : Result().anchors) at = begin;
       Run(EndFunction{start.grouped}); return;
     }
-    if (Tree().conditional_binding_join && Tree().conditional_binding_join->ordinary_frame_approximation) {
-      const auto& binding = *Tree().conditional_binding_join;
+    if (const auto* approximate_frame = FrameApproximation()) {
+      const auto& binding = *approximate_frame;
       Append("/* 近似恢复 (APPROXIMATE): ordinary lexical bindings are assumed after "
              "exceptional frame changes; ");
       Append(binding.approximation_at_join
@@ -2498,8 +2517,18 @@ class TreePrinter {
     }
   }
   void Run(EndProperty property) { Result().properties[property.id.value].end = written_; }
+  void GuardedCallActivationName() {
+    const auto name = Names().guarded_call_activation;
+    if (!name) throw Error::kUnsupportedContext;
+    Append(kGuardedCallActivation);
+    Numeric(*name);
+  }
   void Run(GuardedArguments arguments) {
     Append("(");
+    if (arguments.mark_activation) {
+      GuardedCallActivationName();
+      Append(" = true, ");
+    }
     Push(ArgumentCursor{arguments.range, 1});Push(std::string_view(")"));
     const auto first = Tree().arguments[arguments.range.first];
     if (arguments.prefix) Push(StagedOptionalArgument{*arguments.prefix, first});
@@ -2767,8 +2796,35 @@ class TreePrinter {
         break;
     }
   }
+  void Run(FrameMarkerValue mark) {
+    if (!mark.marked) { Append("false"); return; }
+    const auto* selection = CloseSelection();
+    if (!selection || !selection->live || !selection->live->captures_at_throw) { Append("true"); return; }
+    // These private array entries capture cells without reading their value.
+    // Calling the selected reader in the catch preserves the original timing.
+    Append("[");
+    bool first = true;
+    for (const auto& read : selection->live->reads) {
+      if (!first) Append(", ");
+      first = false;
+      const auto* cell = std::get_if<LiveFrameCell>(&read.alternate);
+      if (cell && cell->capture_at_throw) {
+        Append("() => "); Name(cell->symbol);
+      } else Append("void 0");
+    }
+    Append("]");
+  }
   void Run(ExpressionOperand operand) {
     const auto id = operand.id;
+    if (derived_super_receiver_ && derived_super_receiver_->owner == current_ &&
+        derived_super_receiver_->call == id) {
+      if (derived_super_receiver_->used) throw Error::kUnsupportedContext;
+      derived_super_receiver_->used = true;
+      // The real construction and its source range were emitted as a
+      // separate statement. GetThisBinding succeeds after that statement.
+      Append("this");
+      return;
+    }
     BeginExpression(id);
     if (const auto* selection = CloseSelection()) {
       if (const auto& live = selection->live) {
@@ -2779,7 +2835,11 @@ class TreePrinter {
           // Only the selected native GetValue executes, here in the original
           // catch, after all earlier operands and cleanup callbacks.
           Append("("); Append(scope_->close_frames->Marker()); Append(" ? ");
-          if (const auto* cell = std::get_if<LiveFrameCell>(&it->alternate)) Name(cell->symbol);
+          if (const auto* cell = std::get_if<LiveFrameCell>(&it->alternate)) {
+            if (cell->capture_at_throw) {
+              Append(scope_->close_frames->Marker()); Append("["); Numeric(index); Append("]()");
+            } else Name(cell->symbol);
+          }
           else PrintCloseFrameIntrinsic(std::get<CloseFrameIntrinsic>(it->alternate));
           Append(" : "); Push(std::string_view(")"));
           PrintOriginalExpression({id, {ExpressionGrammar::kAssignmentValue}});
@@ -2803,6 +2863,13 @@ class TreePrinter {
       }
     }
     if (!Nullish().projections.empty() && Nullish().projections[id.value]) {
+      if (!Nullish().expression_prefixes.empty() && Nullish().expression_prefixes[id.value]) {
+        Append("(");
+        Push(std::string_view(")"));
+        Push(NullishValue{id, operand.observation});
+        Push(*Nullish().expression_prefixes[id.value]);
+        return;
+      }
       const auto& projection=*Nullish().projections[id.value];
       // Optional syntax is a LeftHandSideExpression. A following postfix use
       // must still terminate the chain; binary/argument/value contexts do not.
@@ -2831,11 +2898,12 @@ class TreePrinter {
   void Run(NullishEffects effects) {
     const auto& effect = Nullish().effects[effects.id.value];
     if (const auto* pair = std::get_if<NullishEffectSequence>(&effect)) {
-      Push(NullishEffects{pair->second, effects.trailing_separator});
-      Push(NullishEffects{pair->first});
+      Push(NullishEffects{pair->second, effects.trailing_separator, effects.elided});
+      Push(NullishEffects{pair->first, !effects.elided, effects.elided});
       return;
     }
     if (const auto* expression = std::get_if<ExprId>(&effect)) {
+      if (effects.elided) throw Error::kUnsupportedContext;
       if (effects.trailing_separator) Push(std::string_view(", "));
       Push(ExpressionOperand{*expression, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
       return;
@@ -2845,28 +2913,60 @@ class TreePrinter {
     // The binding planner can remove a statement and its only snapshot
     // definition after this guard was planned. Never replay the old read.
     if (Initializers().omitted[statement.value]) {
-      if (!effects.trailing_separator) Push(std::string_view("void 0"));
+      if (!effects.trailing_separator && !effects.elided) Push(std::string_view("void 0"));
       Push(ElideStatement{statement});
       return;
     }
+    if (effects.elided) throw Error::kUnsupportedContext;
     if (effects.trailing_separator) Push(std::string_view(", "));
     Push(LoopHeader{statement, {}, true, owned != nullptr});
   }
   void Run(NullishValue value) {
-    PrintNullishStatementResult(value.root, value.observation, value.statement_start, value.in);
+    if (const auto* statement = std::get_if<StmtId>(&value.root))
+      PrintNullishStatementResult(*statement, value.observation, value.statement_start, value.in);
+    else PrintNullish(Nullish().Projection(value.root), value.observation, value.statement_start, value.in);
+  }
+  void Run(NullishExpressionPrefix prefix) {
+    BeginExpression(prefix.first);
+    const auto& sequence = std::get<SequenceExpr>(Tree().expressions[prefix.first.value].expression);
+    if (sequence.right != prefix.predicate) Push(NullishExpressionPrefix{sequence.right, prefix.predicate});
+    Push(std::string_view(", "));
+    Push(ExpressionOperand{sequence.left, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
+  }
+  void Run(JoinedOptionalSpine spine) {
+    if (!spine.invocation.member_count) {
+      Push(ExpressionOperand{spine.invocation.base, {PostfixContext::kMemberBase}, {},
+          ExpressionObservation::kValue, false, spine.statement_start});
+      return;
+    }
+    const auto id = Nullish().joined_optional_members[
+        spine.invocation.first_member + --spine.invocation.member_count];
+    BeginExpression(id);
+    PrintMemberKey(std::get<MemberExpr>(Tree().expressions[id.value].expression).key, true);
+    Push(spine);
   }
   void PrintNullish(const NullishProjection& projection,ExpressionObservation observation,bool statement_start = false,
-      InOperatorGrammar in = InOperatorGrammar::kAllowed) {
+      InOperatorGrammar in = InOperatorGrammar::kAllowed, bool mark_activation = false) {
       std::visit([&](const auto& syntax) {
         using T = std::decay_t<decltype(syntax)>;
         if constexpr (std::is_same_v<T, OptionalMemberSyntax>) {
           Push(PostfixSpine{syntax.member, syntax.access, syntax.base, syntax.effects, syntax.guarded_prefix, statement_start});
         } else if constexpr (std::is_same_v<T, OptionalCallSyntax>) {
+          if (const auto* joined = std::get_if<ExplicitReceiverCallExpr>(&Tree().expressions[syntax.call.value].expression)) {
+            const auto invocation = Nullish().joined_optional_invocations[syntax.call.value];
+            if (!invocation) throw Error::kUnsupportedContext;
+            BeginExpression(syntax.call);
+            Push(std::string_view(")"));
+            Push(ArgumentCursor{joined->arguments, 0});
+            Push(std::string_view("?.("));
+            Push(JoinedOptionalSpine{*invocation, statement_start});
+            return;
+          }
           const auto& call = std::get<CallExpr>(Tree().expressions[syntax.call.value].expression);
           BeginExpression(syntax.call);
           Push(std::string_view(")"));
           CallArguments(call, syntax.prefix ? std::nullopt : syntax.effects,
-              syntax.prefix ? std::nullopt : syntax.guarded_prefix);
+              syntax.prefix ? std::nullopt : syntax.guarded_prefix, mark_activation);
           Push(std::string_view(syntax.prefix ? "(" : "?.("));
           if (syntax.prefix) {
             Push(PostfixSpine{*syntax.prefix, *syntax.access, syntax.base, syntax.effects, syntax.guarded_prefix, statement_start});
@@ -3083,6 +3183,9 @@ class TreePrinter {
     if (at.id == Tree().body && CloseSelection()) {
       Run(Indent{at.depth + 1});
       Append("let "); Append(scope_->close_frames->Marker()); Append(" = false");
+      if (CloseSelection()->live && CloseSelection()->live->captures_at_throw) {
+        Append(", "); Append(scope_->close_frames->Pending()); Append(" = false");
+      }
       if (!CloseSelection()->returns.empty() || !Initializers().frame_resets_return.empty() ||
           !Initializers().frame_transfers_return.empty()) {
         Append(", "); Append(scope_->close_frames->Payload());
@@ -3090,6 +3193,21 @@ class TreePrinter {
       Append(";\n");
       close_emissions_[current_].declared = true;
       Result().arkts |= !CloseSelection()->returns.empty();
+    }
+    if (const auto* selection = CloseSelection(); selection && selection->live &&
+        selection->live->captures_at_throw) {
+      const auto& plan = Initializers();
+      const auto offset = selection->live->reads.size() + plan.frame_markers.size() +
+          plan.frame_resets_before.size() + plan.frame_resets_return.size() + plan.frame_transfers_before.size() +
+          plan.frame_transfers_return.size() + plan.frame_resets_after.size();
+      if (MarkedFrameSite(at.id, plan.frame_capture_handlers, offset)) {
+        const auto& names = *scope_->close_frames;
+        Run(Indent{at.depth + 1});
+        Append("if ("); Append(names.Pending()); Append(") ");
+        Append(names.Marker()); Append(" = "); Append(names.Pending()); Append(";\n");
+        Run(Indent{at.depth + 1});
+        Append(names.Pending()); Append(" = false;\n");
+      }
     }
     if (PreserveNativeSlots()) {
       const auto& slots = Tree().native_capture_slots[at.id.value];
@@ -3179,6 +3297,12 @@ class TreePrinter {
     Name(node.symbol); Push(std::string_view(";"));
     if (node.initializer) { Append(" = "); Push(ExpressionOperand{*node.initializer, {ExpressionGrammar::kAssignmentValue}, Tree().symbols[node.symbol.value].name}); }
   }
+  void ObjectRestKeySelectorName() {
+    const auto name = Names().object_rest_key_selector;
+    if (!name) throw Error::kUnsupportedContext;
+    Append(kObjectRestKeySelector);
+    Numeric(*name);
+  }
   void Run(ObjectRestCursor at) {
     if(at.index==at.pattern->fields.size()) { Append("...");Name(at.pattern->target);return; }
     const auto& field=at.pattern->fields[at.index];const auto& member=std::get<MemberExpr>(Tree().expressions[field.expression.value].expression);
@@ -3199,7 +3323,21 @@ class TreePrinter {
     Push(SymbolName{field.cell_store ? field.cell_store->target : field.target});
     Push(std::string_view(": "));
     if(const auto* key=std::get_if<NameId>(&member.key))Key(Tree().names[key->value]);
-    else {const auto& rest=std::get<ObjectRestExpr>(Tree().expressions[at.pattern->expression.value].expression);const auto excluded_key=Tree().arguments[rest.keys.first+at.index];
+    else {
+      const auto excluded_key = Tree().arguments[at.pattern->keys.first + at.index];
+      if (field.split_key) {
+        // The pinned Ark frontend evaluates the key first for the raw rest
+        // exclusion and again for the Get. Select the already saved operands
+        // in that order, without evaluating either producer a second time.
+        Append("[("); ObjectRestKeySelectorName(); Append(" = !");
+        ObjectRestKeySelectorName(); Append(") ? ");
+        Push(std::string_view("]"));
+        Push(ExpressionOperand{std::get<ComputedKey>(member.key).expression,
+            {ExpressionGrammar::kAssignmentValue}});
+        Push(std::string_view(" : "));
+        Push(ExpressionOperand{excluded_key, {ExpressionGrammar::kAssignmentValue}});
+        return;
+      }
       // The pinned frontend otherwise excludes an identifier's spelling. A
       // certified private String snapshot is inert to read twice: the value
       // sequence forces the computed-key lowering without repeating its producer.
@@ -3208,6 +3346,12 @@ class TreePrinter {
   }
   void PrintObjectRest(StmtId statement, const ObjectRestSurface& pattern) {
     const auto& rest = std::get<ObjectRestExpr>(Tree().expressions[pattern.expression.value].expression);
+    if (pattern.uses_ark_keys) {
+      Append("{\n"); Run(Indent{depth_ + 1});
+      Append("let "); ObjectRestKeySelectorName(); Append(" = false;\n");
+      Run(Indent{depth_ + 1});
+      Push(std::string_view("}")); Push(Indent{depth_}); Push(std::string_view("\n"));
+    }
     Append("("); Push(std::string_view(");"));
     if (const auto* node = std::get_if<ExpressionStmt>(&Tree().statements[statement.value].statement)) {
       const auto* store = pattern.at_first_read && pattern.fields.front().cell_store
@@ -3251,10 +3395,39 @@ class TreePrinter {
     const auto& target = targets[index];
     Push(ArrayPatternCursor{at.pattern, at.index + 1});
     if (target.kind == ArrayTargetKind::kClose) { Append("]"); return; }
-    if (at.index && targets[index - 1].kind != ArrayTargetKind::kOpen) Append(", ");
+    if (target.kind == ArrayTargetKind::kCloseObject) { Append("}"); return; }
+    if (at.index && targets[index - 1].kind != ArrayTargetKind::kOpen &&
+        targets[index - 1].kind != ArrayTargetKind::kOpenObject) Append(", ");
     if (target.kind == ArrayTargetKind::kOpen) { Append("["); return; }
+    if (target.kind == ArrayTargetKind::kOpenObject) { Append("{"); return; }
+    if (target.property) { Key(Tree().names[target.property->value]); Append(": "); }
     if (target.fallback) Push(ArrayPatternFallback{&*target.fallback});
-    if (target.symbol) {
+    if (const auto& carried = target.carried) {
+      // The private Reference is prepared before the step. Its setter
+      // makes the checked wrapper and publishes it at the original write,
+      // before a later step or IteratorClose can invoke user code.
+      static_assert(kSourceResourceFailures == ResourceFailureScope::kExcluded);
+      Append("({set value("); DiscardedPatternElement(index); Append(") { ");
+      Push(std::string_view("; }}).value"));
+      BeginExpression(carried->write);
+      Name(carried->storage); Append(" = ");
+      BeginExpression(carried->wrapper);
+      Append("["); DiscardedPatternElement(index); Append("]");
+    } else if (target.store_count) {
+      static_assert(kSourceResourceFailures == ResourceFailureScope::kExcluded);
+      Append("({set value("); DiscardedPatternElement(index); Append(") { ");
+      const auto& origin = Variables().array_patterns.members[target.statement.value];
+      if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);
+      Name(*target.symbol); Append(" = "); DiscardedPatternElement(index);
+      Push(std::string_view("; }}).value"));
+      const auto stores = std::span(Variables().array_patterns.stores)
+          .subspan(target.first_store, target.store_count);
+      for (auto store = stores.rbegin(); store != stores.rend(); ++store) {
+        Push(ExpressionOperand{store->assignment, {ExpressionGrammar::kExpression}, {},
+                               ExpressionObservation::kDiscarded, false, true});
+        Push(std::string_view("; "));
+      }
+    } else if (target.symbol) {
       const auto& origin = Variables().array_patterns.members[target.statement.value];
       if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);
       Name(*target.symbol);
@@ -3410,7 +3583,8 @@ class TreePrinter {
         for (std::uint32_t k = 0; k < pattern.target_count; ++k) {
           const auto index = pattern.first_target + k;
           if (patterns.targets[index].kind != ArrayTargetKind::kElement ||
-              patterns.targets[index].symbol || patterns.targets[index].member_assignment) continue;
+              patterns.targets[index].symbol || patterns.targets[index].member_assignment ||
+              patterns.targets[index].carried) continue;
           if (!first) Append(", ");
           DiscardedPatternElement(index);
           first = false;
@@ -3472,7 +3646,9 @@ class TreePrinter {
       Push(std::string_view(", "));
       observation=ExpressionObservation::kDiscarded;
     }
-    PrintNullish(*Nullish().statement_projections[id.value],observation,statement_start,in);
+    const auto& completions = Nullish().guarded_call_completions;
+    const bool activation = !completions.empty() && completions[id.value] && completions[id.value]->needs_activation;
+    PrintNullish(*Nullish().statement_projections[id.value],observation,statement_start,in,activation);
   }
   void PrintNullishStatementValue(StmtId id,bool statement_start = false) {
     const auto assignment=Nullish().statement_assignments[id.value];
@@ -3504,6 +3680,25 @@ class TreePrinter {
   }
   void StatementNode(const IfStmt& node, Statement at) {
     if(!Nullish().statement_projections.empty() && Nullish().statement_projections[at.id.value]) {
+      const auto& completions = Nullish().guarded_call_completions;
+      if (!completions.empty() && completions[at.id.value]) {
+        const auto completion = *completions[at.id.value];
+        if (!completion.needs_activation) {
+          Push(NullishEffects{completion.skipped, false, true});
+          Push(NullishEffects{completion.taken, false, true});
+          Push(std::string_view(";"));
+          PrintNullishStatementValue(at.id, true);
+          return;
+        }
+        Append("{\n");
+        Run(Indent{at.depth + 1});
+        Append("let "); GuardedCallActivationName(); Append(" = false;\n");
+        Run(Indent{at.depth + 1});
+        Push(std::string_view("}")); Push(Indent{at.depth});
+        Push(PrintGuardedCompletion{completion, at.depth + 1});
+        PrintNullishStatementValue(at.id, true);
+        return;
+      }
       const bool program=Nullish().statement_forms[at.id.value]==NullishStatementForm::kProgram;
       if(program) {
         Append("{\n");Run(Indent{at.depth+1});Push(std::string_view("}"));Push(Indent{at.depth});
@@ -3516,10 +3711,28 @@ class TreePrinter {
       return;
     }
     const auto rewrite=Variables().readable.branches[at.id.value];
+    const auto& resets = Initializers().frame_predicate_resets;
+    const auto* selection = CloseSelection();
+    const bool reset = selection && selection->live && !resets.empty() &&
+        MarkedFrameSite(at.id, resets, close_emissions_[current_].sites.size() - resets.size());
+    const auto predicate = [&](bool invert) {
+      ExpressionOperand condition{node.condition, {ExpressionGrammar::kExpression}, {},
+          ExpressionObservation::kTruthiness};
+      if (reset) {
+        // ToBoolean has no user effects. The original predicate executes
+        // once and either successful outcome clears the selector.
+        const auto marker = FrameWriteMarker();
+        Push(std::string_view(" = false, false)")); Push(marker);
+        Push(std::string_view(" = false, true) : (")); Push(marker); Push(std::string_view(" ? ("));
+        condition.context = {ExpressionGrammar::kConditionalTest};
+      }
+      if (invert) Push(BooleanOperand{condition, true});
+      else Push(condition);
+    };
     Append("if (");
     if(rewrite==ReadableBranch::kInvert) {
       Push(Statement{*node.alternate,at.depth});Push(std::string_view(") "));
-      Push(BooleanOperand{{node.condition,{ExpressionGrammar::kExpression},{},ExpressionObservation::kTruthiness},true});
+      predicate(true);
       Push(ElideStatement{node.consequent});return;
     }
     if(rewrite==ReadableBranch::kDropElse)Push(ElideStatement{*node.alternate});
@@ -3527,7 +3740,18 @@ class TreePrinter {
       Push(Statement{*node.alternate, at.depth, Variables().braces.statements[node.alternate->value]==BraceReason::kElseIf ? BlockForm::kElseIf : BlockForm::kBraced}); Push(std::string_view(" else "));
     }
     Push(Statement{node.consequent, at.depth}); Push(std::string_view(") "));
-    Push(ExpressionOperand{node.condition, {ExpressionGrammar::kExpression}, {}, ExpressionObservation::kTruthiness});
+    predicate(false);
+  }
+  void Run(PrintGuardedCompletion at) {
+    Append(";\n");
+    Run(Indent{at.depth});
+    Append("if ("); GuardedCallActivationName(); Append(") {\n");
+    Run(Indent{at.depth + 1}); Append("(");
+    Push(std::string_view("}\n")); Push(Indent{at.depth});
+    Push(std::string_view(");\n")); Push(NullishEffects{at.completion.skipped, false});
+    Push(std::string_view("(")); Push(Indent{at.depth + 1});
+    Push(std::string_view("} else {\n")); Push(Indent{at.depth});
+    Push(std::string_view(");\n")); Push(NullishEffects{at.completion.taken, false});
   }
   void StatementNode(const SwitchStmt& node, Statement at) {
     if (node.label && !Variables().readable.omit_labels[at.id.value]) {
@@ -3619,6 +3843,11 @@ class TreePrinter {
     Push(ExpressionOperand{comparison.right, {ExpressionGrammar::kExpression}});
     Append("case ");
   }
+  std::string_view FrameWriteMarker() const {
+    const auto* selection = CloseSelection();
+    return selection->live && selection->live->captures_at_throw ?
+        scope_->close_frames->Pending() : scope_->close_frames->Marker();
+  }
   bool MarkedFrameSite(StmtId id, std::span<const StmtId> sites, std::size_t offset) {
     if (sites.empty()) return false;
     const auto found = std::ranges::lower_bound(sites, id);
@@ -3649,7 +3878,8 @@ class TreePrinter {
         // from inheriting the synthetic assignment target's name.
         Append("return ("); Append(plan.Payload()); Append(" = (0, ");
         Push(std::string_view(");")); Push(plan.Payload());
-        Push(clear ? std::string_view(" = false, ") : std::string_view(" = true, ")); Push(plan.Marker()); Push(std::string_view("), "));
+        Push(std::string_view(", ")); Push(FrameMarkerValue{!clear});
+        Push(std::string_view(" = ")); Push(retained_close ? plan.Marker() : FrameWriteMarker()); Push(std::string_view("), "));
         if (node.value) Push(ExpressionOperand{*node.value, {ExpressionGrammar::kAssignmentValue}});
         else Push(std::string_view("void 0"));
         if (retained_close) {
@@ -4010,13 +4240,23 @@ class TreePrinter {
       const bool reset = MarkedFrameSite(at.id, plan.frame_resets_before, before_offset);
       const bool transfer = MarkedFrameSite(at.id, plan.frame_transfers_before,
           before_offset + plan.frame_resets_before.size() + plan.frame_resets_return.size());
-      if (reset || transfer) {
+      const bool reset_after = MarkedFrameSite(at.id, plan.frame_resets_after,
+          before_offset + plan.frame_resets_before.size() + plan.frame_resets_return.size() +
+          plan.frame_transfers_before.size() + plan.frame_transfers_return.size());
+      if (reset || transfer || reset_after) {
         if (!at.list_item) {
           Append("{\n"); Run(Indent{at.depth + 1});
           Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
           ++at.depth; depth_ = at.depth; at.list_item = true;
         }
-        Append(scope_->close_frames->Marker()); Append(transfer ? " = true;\n" : " = false;\n"); Run(Indent{at.depth});
+        if (reset_after) {
+          Push(std::string_view(" = false;")); Push(FrameWriteMarker());
+          Push(Indent{at.depth}); Push(std::string_view("\n"));
+        }
+        if (reset || transfer) {
+          Append(FrameWriteMarker()); Append(" = "); Run(FrameMarkerValue{transfer}); Append(";\n");
+          Run(Indent{at.depth});
+        }
       }
       const auto it=std::ranges::lower_bound(markers,at.id);
       if (it!=markers.end() && *it==at.id) {
@@ -4027,14 +4267,35 @@ class TreePrinter {
         else {
           const auto index=selection->live->reads.size()+static_cast<std::size_t>(it-markers.begin());
           Result().incomplete |= close_emissions_[current_].sites[index]++ != 0;
-          Append(scope_->close_frames->Marker()); Append(" = true;\n"); Run(Indent{at.depth});
-          Push(std::string_view(" = false;")); Push(scope_->close_frames->Marker());
+          Append(FrameWriteMarker()); Append(" = "); Run(FrameMarkerValue{true}); Append(";\n"); Run(Indent{at.depth});
+          Push(std::string_view(" = false;")); Push(FrameWriteMarker());
           Push(Indent{at.depth}); Push(std::string_view("\n"));
         }
       }
     }
     Result().statements[at.id.value].begin = written_;
     Push(EndStatement{at.id});
+    const auto& prefixes = Initializers().derived_super_prefixes;
+    const auto prefix = std::ranges::lower_bound(prefixes, at.id, {}, &DerivedSuperPrefix::statement);
+    if (at.list_item && prefix != prefixes.end() && prefix->statement == at.id) {
+      Push(PrintDerivedSuperContinuation{at, prefix->call});
+      Push(Indent{at.depth});
+      Push(std::string_view(";\n"));
+      Push(ExpressionOperand{prefix->call, {ExpressionGrammar::kExpression}});
+      return;
+    }
+    PrintStatementBody(at);
+  }
+  void Run(PrintDerivedSuperContinuation at) {
+    Push(EndDerivedSuperContinuation{derived_super_receiver_});
+    derived_super_receiver_ = PrintedSuperReceiver{current_, at.call};
+    PrintStatementBody(at.statement);
+  }
+  void Run(EndDerivedSuperContinuation at) {
+    if (!derived_super_receiver_ || !derived_super_receiver_->used) throw Error::kUnsupportedContext;
+    derived_super_receiver_ = at.previous;
+  }
+  void PrintStatementBody(Statement at) {
     if(const auto value=Initializers().statement_values[at.id.value]) {
       StatementChildren(Tree(),at.id,[&](StmtId child){Push(ElideStatement{child});});
       ProjectDeclarationOrigins(at.id,value);Push(std::string_view(";"));
@@ -4141,6 +4402,23 @@ class TreePrinter {
     }
     if (StaticBody() && !static_declarations_.empty() && static_declarations_[child.value]) return;
     if (elements) {
+      if (instance_fields_ && !static_receivers_.empty()) {
+        const auto& initializer = Initializers().statements[child.value];
+        if (initializer) {
+          auto& receiver = static_receivers_[initializer->symbol.value];
+          if (receiver && receiver->assignment == initializer->assignment) {
+            // The original one-time initialized receiver is provided by the
+            // native instance field. Its arrow children borrow that same this.
+            receiver->ready = true;
+            Push(ElideStatement{child}); return;
+          }
+        } else if (const auto* declaration = std::get_if<DeclarationStmt>(&Tree().statements[child.value].statement);
+            declaration && !declaration->initializer && !Initializers().undefined_stores[child.value] &&
+            !Initializers().declaration_completions[child.value] && !Initializers().declaration_values[child.value] &&
+            static_receivers_[declaration->symbol.value]) {
+          Push(ElideStatement{child}); return;
+        }
+      }
       const auto* value = std::get_if<ExpressionStmt>(&Tree().statements[child.value].statement);
       const bool field = value && std::holds_alternative<FieldDefinitionExpr>(Tree().expressions[value->expression.value].expression);
       if (static_sequences_[child.value]) { Push(Statement{child, at.depth}); return; }
@@ -4185,7 +4463,11 @@ class TreePrinter {
       static_prelude_field_ = statement.expression;
       WriteStaticFieldHead(std::get<FieldDefinitionExpr>(Tree().expressions[statement.expression.value].expression));
       Append(" = (() => {\n");
-    } else Append("static {\n");
+    } else {
+      // Residual instance statements cannot execute at class evaluation time.
+      if (instance_fields_) throw Error::kUnsupportedContext;
+      Append("static {\n");
+    }
   }
   void PlanStaticElements() {
     try {
@@ -4441,6 +4723,7 @@ class TreePrinter {
   std::span<const std::uint16_t> private_fields_;
   const PrivateFieldPrintScope* private_scope_ = nullptr;
   ConcurrentReferenceProof* inherited_concurrent_ = nullptr;
+  std::optional<PrintedSuperReceiver> derived_super_receiver_;
   struct CloseEmission {
     std::vector<std::uint8_t> sites;
     bool declared = false;
@@ -4715,7 +4998,7 @@ std::optional<PrivateFieldPrintScope> ClassPrivatePrintScope(const ClassTree& tr
     const auto* creation = fields.context.CreationSite();
     const auto& context = fields.context.InitializerSite();
     const auto& body = fields.Tree();
-    if (!creation || creation->creator != owner.first || fields.Family() || !context || context->kind != kind ||
+    if (!creation || creation->creator != owner.first || !context || context->kind != kind ||
         context->creation != tree.operation || context->private_class != pc ||
         context->private_field_count != count || body.body.value >= body.statements.size())
       throw Error::kUnsupportedContext;
@@ -4785,6 +5068,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       const auto& root = family.members[family.root.value].tree;
       if (!root.conditional_binding_join || !root.conditional_binding_join->frame_reads) return nullptr;
       if (globals && globals->close_frames && globals->close_frames->Find(root)) return nullptr;
+      if (root.close_frame_selection && root.close_frame_selection->ordinary_fallback) return nullptr;
       return root.conditional_binding_join.get();
     };
     bool member_gaps = !tree.omissions.empty();
@@ -4964,6 +5248,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           append("; array rest store throws without iterator close at PC ");
         else if (std::holds_alternative<analysis::SemanticFailure>(omitted.failure))
           append("; unnormalized generator entry at PC ");
+        else if (std::holds_alternative<CallPlanFailure>(omitted.failure))
+          append("; unresolved call reference at PC ");
         else append(control ? "; control proof PC " : "; input proof PC ");
         number(pc->value);
       }
@@ -5073,7 +5359,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
           }
         }
         auto positions = TreePrinter(*family, output,
-            nullptr, globals, prepared, nullptr, concurrent).Draft(
+            nullptr, globals, prepared, nullptr, concurrent,
+            initializer->private_class && private_scope ? &*private_scope : nullptr).Draft(
                 indent + 1, false, {}, false, true, instance, body.Captures() != nullptr, static_types);
         const auto offset = result.bytes;
         append_member(positions);

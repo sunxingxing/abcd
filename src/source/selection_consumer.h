@@ -36,7 +36,11 @@ struct SelectionConsumer {
 struct SelectionCorridors {
   std::vector<std::optional<analysis::WorkBlockId>> previous, corridor, tails;
   std::vector<std::size_t> position;
-  SelectionCorridors(const analysis::ValueProgram&);
+  // Branch heads with a verified continuation, borrowed from the owner of
+  // the discarded selections for the lifetime of this interval index.
+  std::vector<const DiscardedSelection*> selections;
+  explicit SelectionCorridors(const analysis::ValueProgram&,
+      std::span<const DiscardedSelection> = {});
   bool Follows(analysis::WorkBlockId start,analysis::WorkBlockId end) const;
 };
 SelectionConsumer FindSelectionConsumer(const analysis::ValueProgram&, const SelectionRegion&,

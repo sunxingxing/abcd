@@ -257,6 +257,12 @@ void NativePhiAliasActivation() {
     graph.phases[caught.value].phase = ExceptionPhase::kBefore;
     graph.edges[catch_edge].kind = FlowEdgeKind::kFallthrough;
     test::Check(IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses).empty());
+    uses[1].close_exit = true;
+    const auto continuation = IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses);
+    if (flow == Flow::kSingle)
+      test::Check(continuation.size() == graph.values.size() && continuation[alias.value] == root);
+    else test::Check(continuation.empty());
+    uses[1].close_exit = false;
     uses[1].implicit_close = true;
     const auto close = IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses);
     if (flow == Flow::kSingle) test::Check(close.size() == graph.values.size() && close[alias.value] == root);
@@ -314,6 +320,12 @@ void NativePhiAliasActivation() {
       if (has_binding_roots)
         test::Check(close_from_catch.size() == graph.values.size() && close_from_catch[alias.value] == root);
       else test::Check(close_from_catch.empty());
+
+      uses[1].implicit_close = false;
+      uses[1].close_exit = true;
+      test::Check(IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses).empty());
+      uses[1].close_exit = false;
+      uses[1].implicit_close = true;
     }
   }
 }
@@ -522,7 +534,7 @@ void CatchSnapshotsFromMixedPhi(bool carries_hole = false) {
     test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationAliases(graph, plan, &order)));
   }
 }
-enum class PhiBindingPath { kNative, kCatch, kCatchToClose, kForwarded };
+enum class PhiBindingPath { kNative, kCloseExit, kCatch, kCatchToClose, kForwarded };
 std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_entry,
     PhiBindingPath path = PhiBindingPath::kNative) {
   constexpr WorkBlockId entry{0}, anchor{1};
@@ -551,15 +563,27 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
   graph.edges.push_back({last, anchor, catch_source ? FlowEdgeKind::kException : FlowEdgeKind::kTaken, 0});
   Append(graph, {root, OperandRole::kPhiInput, ReadPurpose::kOperand, next,
       IncomingKey{EdgeId{static_cast<std::uint32_t>(graph.edges.size() - 1)}}});
+  if (path == PhiBindingPath::kCloseExit) {
+    // This continuation also preserves its own previous value on an ordinary
+    // backedge. Only its other incoming edge closes an iterator.
+    graph.edges.push_back({last, last, FlowEdgeKind::kFallthrough, 1});
+    const ValueId retained{static_cast<std::uint32_t>(graph.values.size() - 1)};
+    Append(graph, {retained, OperandRole::kPhiInput, ReadPurpose::kOperand, retained,
+        IncomingKey{EdgeId{static_cast<std::uint32_t>(graph.edges.size() - 1)}}});
+  }
   const auto order = IndexFixtureEdges(graph);
   // Independent of storage projection, all the original value equations in
   // the chain have one root. With a bypass, dominance must still refuse reuse.
   const auto identities = std::get<ValueIdentities>(AnalyzeValueIdentities(graph)).canonical;
   test::Check(identities[root.value] == root && identities.back() == root);
-  const bool native = path == PhiBindingPath::kNative || path == PhiBindingPath::kCatchToClose;
+  const bool native = path == PhiBindingPath::kNative || path == PhiBindingPath::kCatchToClose ||
+      path == PhiBindingPath::kCloseExit;
   std::vector<ForOfUseDisposition> uses(native ? graph.uses.size() : 0);
-  for (std::size_t i = 0; i < uses.size(); ++i)
-    uses[i].implicit_close = std::get<ValueId>(graph.uses[i].owner) != root;
+  for (std::size_t i = 0; i < uses.size(); ++i) {
+    if (std::get<ValueId>(graph.uses[i].owner) == root) continue;
+    if (path == PhiBindingPath::kCloseExit) uses[i].close_exit = i + 1 < uses.size();
+    else uses[i].implicit_close = true;
+  }
   bool has_binding_roots = false;
   const auto aliases = IndexPhasedPhiAliases(graph, identities, order, has_binding_roots, uses,
       path == PhiBindingPath::kForwarded ? CatchPhiBindings::kEquivalent :
@@ -575,6 +599,7 @@ std::uint64_t NativePhiAliasChain(std::uint32_t length, bool bypass, bool catch_
 void NativePhiAliases() {
   NativePhiAliasActivation();
   NativePhiAliasChain(3, true, true);
+  NativePhiAliasChain(3, true, false, PhiBindingPath::kCloseExit);
   NativePhiAliasChain(3, true, true, PhiBindingPath::kCatch);
   NativePhiAliasChain(3, false, true, PhiBindingPath::kCatch);
   NativePhiAliasChain(3, true, true, PhiBindingPath::kCatchToClose);
@@ -583,6 +608,7 @@ void NativePhiAliases() {
     const auto work = NativePhiAliasChain(length, false, true);
     if (previous_activation) test::Check(work < previous_activation * 3);
     previous_activation = work;
+    test::Check(NativePhiAliasChain(length, false, false, PhiBindingPath::kCloseExit) == work);
     const auto catch_work = NativePhiAliasChain(length, false, true, PhiBindingPath::kCatchToClose);
     if (previous_catch_activation) test::Check(catch_work < previous_catch_activation * 3);
     previous_catch_activation = catch_work;
@@ -712,6 +738,34 @@ void ForwardedPhiSnapshots() {
     const auto aliases = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, &order));
     if (retained_copy) test::Check(aliases.values.empty());
     else test::Check(aliases.values.size() == graph.values.size() && aliases.values[snapshot.value] == root);
+
+    // A physical save may read the dominating binding while the original
+    // graph retains the later phi and the different incoming catch values.
+    const auto save_inputs = std::get<std::vector<std::optional<ValueId>>>(
+        IndexCatchPhiBindings(graph, evaluation, order, CatchPhiBindings::kEquivalent));
+    test::Check(save_inputs[forwarded.value] == root && !save_inputs[caught.value]);
+    test::Check(!ValueAvailableAt(graph, order, forwarded, header, 0));
+    const auto at = [&](ValueId value, WorkBlockId block) {
+      return CatchSnapshotInputAt(graph, evaluation, value, block, 0, order,
+          SnapshotRead::kBeforeCopy, save_inputs);
+    };
+    test::Check(at(forwarded, header) == root);
+    test::Check(!at(forwarded, entry));  // The retained value is not yet available.
+    test::Check(!at(forwarded, copy));   // A branch can bypass this save.
+    test::Check(!at(caught, header));
+    if (retained_copy) test::Check(!save_inputs[other.value]);
+
+    phis.catch_bindings = CatchPhiBindings::kPreserve;
+    phis.identity_roots.clear();
+    phis.has_phi_binding_roots = false;
+    phis.copies.front().source = forwarded;
+    const auto proposal = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, &order));
+    test::Check(proposal.has_equivalent_phi_candidate);
+    if (retained_copy) {
+      phis.copies.front().source = other;
+      const auto distinct = std::get<CatchSnapshotAliases>(BuildCatchSnapshotAliases(graph, evaluation, &order));
+      test::Check(!distinct.has_equivalent_phi_candidate);
+    }
   }
   NativePhiAliasChain(3, true, false, PhiBindingPath::kForwarded);
   NativePhiAliasChain(3, true, true, PhiBindingPath::kForwarded);
@@ -776,6 +830,10 @@ void RetainedCatchPhiInputs() {
         phis.has_phi_binding_roots, {}, phis.catch_bindings);
     test::Check(phis.IdentityRoot(merged) == (separate_copy ? std::nullopt : std::optional{snapshot}));
     test::Check(!phis.IdentityRoot(outer));
+    const auto save_inputs = std::get<std::vector<std::optional<ValueId>>>(
+        IndexCatchPhiBindings(graph, plan, dominators, CatchPhiBindings::kEquivalent));
+    if (separate_copy) test::Check(save_inputs.empty());
+    else test::Check(save_inputs[merged.value] == snapshot && !save_inputs[outer.value]);
     bool preserves = false;
     test::Check(IndexPhasedPhiAliases(graph, identities.canonical, dominators, preserves).empty());
   }

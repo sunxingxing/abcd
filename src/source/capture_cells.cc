@@ -436,7 +436,7 @@ CaptureParent PhaseClassParent(ClassCreator creator,
           phase.Locals().plan.allocations,
           ScopeFacts(ExceptionScopeFacts{
               input.flow, input.environments, phase.Locals(), before,
-              true})};
+              true}), creator.Instances()};
 }
 
 }  // namespace
@@ -529,7 +529,8 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureTargets(
     Require(plan.parent_revision == parent.graph.revision && plan.parent_cfg == parent.graph.cfg_revision &&
         plan.child_revision == child.Graph().revision && plan.child_cfg == child.Graph().cfg_revision, Error::kRevision);
     const auto operation = Creation(parent, site, creation);
-    Require(plan.creation == operation, Error::kCreation);
+    Require(plan.creation == operation &&
+        plan.original_pc == parent.instructions[site.value].origin, Error::kCreation);
     const auto checked = VerifyCapturePlan(parent.scopes,
         site, creation, child.Input().Captures(), plan.input);
     if (const auto* error = std::get_if<CaptureFailure>(&checked)) return InputError(*error);
@@ -591,6 +592,7 @@ std::variant<CaptureCells, CaptureCellFailure> BindCaptureTargets(
     CaptureCells plan{parent.identity, parent.method, child.Input().Method(),
         parent.graph.revision, parent.graph.cfg_revision,
         child.Graph().revision, child.Graph().cfg_revision, operation, std::move(input)};
+    plan.original_pc = parent.instructions[site.value].origin;
     const auto incoming = Incoming(child);
     plan.targets.resize(incoming.cells.size());
     for (std::size_t i = 0; i < incoming.cells.size(); ++i) {

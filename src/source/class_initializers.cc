@@ -3,6 +3,7 @@
 
 #include "class_initializers.h"
 #include "caller_exit.h"
+#include "../analysis/copy_observations.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
 #include <algorithm>
@@ -137,17 +138,75 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
       if (!graph.phases.empty() && (!CallerExit(id) || !CallerExit(*call_id))) continue;
       result.calls.push_back({origin->op, id, *call_id, *receiver});
     }
-    // Stored instance initializers: home is an actual prototype read of a
-    // class creation, and the method's only use is one lexical store. Their
-    // constructor projection has no phased exception-port proof yet.
-    if (graph.phases.empty()) {
+    // The same stored method has a class-relative home in either graph.
+    // Availability was checked above. Follow the copy forest in the phased
+    // graph and keep the method's original creation and store identities.
+    {
       auto reads = FindClassPrototypeReads(graph);
       if (const auto* error = std::get_if<ClassPrototypeError>(&reads))
         return *error == ClassPrototypeError::kResourceLimit ? Error::kResourceLimit :
             *error == ClassPrototypeError::kWorkLimit ? Error::kWorkLimit : Error::kFlow;
       const auto& prototypes = std::get<ClassPrototypeReads>(reads);
 
-      std::size_t count = 0;
+      struct Home {
+        OpId creation;
+        std::optional<OpId> prototype;
+        bool prototype_home;
+      };
+      struct HomeMemo {
+        std::optional<Home> home;
+        bool indexed = false;
+      };
+      std::vector<HomeMemo> homes;
+      std::vector<std::pair<OpId, bool>> chain;
+      const auto resolve_home = [&](ValueId value) -> std::optional<Home> {
+        if (homes.empty()) homes.resize(graph.ops.size());
+        chain.clear();
+        std::optional<Home> home;
+        while (const auto* origin = std::get_if<OpResult>(&graph.values[value.value].origin)) {
+          auto& memo = homes[origin->op.value];
+          if (memo.indexed) {
+            home = memo.home;
+            break;
+          }
+          memo.indexed = true;
+          const auto& definer = graph.ops[origin->op.value];
+          if (definer.life != ValueLife::kLive) break;
+          if (const auto* cls = std::get_if<ValueClassCreation>(&definer.operation);
+              cls && cls->kind == abc::ClassKind::kOrdinary) {
+            home = memo.home = Home{origin->op, {}, false};
+            break;
+          }
+          const auto read = std::ranges::lower_bound(prototypes.reads, origin->op, {}, &ClassPrototypeRead::read);
+          if (read != prototypes.reads.end() && read->read == origin->op) {
+            home = memo.home = Home{read->creation, read->read, true};
+            break;
+          }
+          const ValueId* base = nullptr;
+          const auto* member = std::get_if<ValueFunctionCreation>(&definer.operation);
+          const bool method_home = member && member->kind == CreationKind::kMethod &&
+              member->home_object == HomeObjectInput::kAccumulator;
+          if (std::holds_alternative<ValueCopy>(definer.operation) && CanErasePureOp(definer) &&
+              definer.use_count == 1) {
+            base = std::get_if<ValueId>(&graph.uses[definer.first_use.value].operand);
+          } else if (method_home) {
+            base = std::get_if<ValueId>(&operand(origin->op, 0, OperandRole::kHomeObject, ReadPurpose::kProtocol));
+          } else if (std::holds_alternative<ValueDefineAccessor>(definer.operation)) {
+            // RuntimeDefineGetterSetterByValue returns its base object.
+            base = std::get_if<ValueId>(&operand(origin->op, 0, OperandRole::kBase, ReadPurpose::kOperand));
+          }
+          if (!base) break;
+          chain.push_back({origin->op, method_home});
+          value = *base;
+        }
+        // Memoize a shared ancestry chain once, retaining the distinction
+        // between a method's actual home and the class it came from.
+        for (auto current = chain.rbegin(); current != chain.rend(); ++current) {
+          if (home && current->second) home->prototype_home = false;
+          homes[current->first.value].home = home;
+        }
+        return home;
+      };
       const auto candidate = [&](std::uint32_t i) -> std::optional<ClassInstanceInitializer> {
         const OpId id{i}; const auto& op = graph.ops[i];
         const auto* method = std::get_if<ValueFunctionCreation>(&op.operation);
@@ -155,41 +214,23 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
             method->home_object != HomeObjectInput::kAccumulator || method->length || !op.result) return {};
         const auto* home = std::get_if<ValueId>(&operand(id, 0, OperandRole::kHomeObject, ReadPurpose::kProtocol));
         if (!home) return {};
-        const auto* origin = std::get_if<OpResult>(&graph.values[home->value].origin);
-        // v7 RuntimeDefineGetterSetterByValue returns its object: a home that is
-        // an accessor definition's result is that definition's base object.
-        // es2abc may also leave a preceding member method in acc; that home is
-        // not the prototype and is admitted only for super-free bodies.
-        bool prototype_home = true;
-        for (std::size_t hops = 0; origin && hops < graph.ops.size(); ++hops) {
-          const auto& definer = graph.ops[origin->op.value];
-          if (definer.life != ValueLife::kLive) break;
-          const ValueId* base = nullptr;
-          if (std::holds_alternative<ValueDefineAccessor>(definer.operation)) {
-            base = std::get_if<ValueId>(&operand(origin->op, 0, OperandRole::kBase, ReadPurpose::kOperand));
-          } else if (const auto* member = std::get_if<ValueFunctionCreation>(&definer.operation);
-                     member && member->kind == CreationKind::kMethod && member->home_object == HomeObjectInput::kAccumulator) {
-            base = std::get_if<ValueId>(&operand(origin->op, 0, OperandRole::kHomeObject, ReadPurpose::kProtocol));
-            prototype_home = false;
-          } else break;
-          origin = base ? std::get_if<OpResult>(&graph.values[base->value].origin) : nullptr;
-        }
-        if (!origin) return {};
-        const auto read = std::lower_bound(prototypes.reads.begin(), prototypes.reads.end(), origin->op,
-            [](const auto& item, OpId wanted) { return item.read < wanted; });
-        if (read == prototypes.reads.end() || read->read != origin->op) return {};
-        const auto first = graph.values[op.result->value].first_use;
-        if (!first) return {};
-        const auto& use = graph.uses[first->value];
-        const auto* store_id = std::get_if<OpId>(&use.owner);
-        if (use.next || !store_id || use.role != OperandRole::kStoredValue) return {};
+        std::optional<OpId> store_id;
+        bool disqualified = false;
+        const auto observed = VisitCopyObservations(graph, *op.result, [&](UseId, const OperandUse& use) {
+          const auto* owner = std::get_if<OpId>(&use.owner);
+          if (store_id || !owner || use.role != OperandRole::kStoredValue) disqualified = true;
+          else store_id = *owner;
+        });
+        if (std::holds_alternative<ValueSimplifyError>(observed)) throw Error::kResourceLimit;
+        if (!store_id || disqualified) return {};
         const auto& store = graph.ops[store_id->value];
         const auto* lexical = std::get_if<ValueLexicalStore>(&store.operation);
         if (store.life != ValueLife::kLive || !lexical) return {};
-        return ClassInstanceInitializer{read->creation, read->read, id, *store_id, lexical->address, prototype_home};
+        const auto owner = resolve_home(*home);
+        if (!owner || (!graph.phases.empty() && !CallerExit(id))) return {};
+        return ClassInstanceInitializer{owner->creation, owner->prototype, id, *store_id, lexical->address,
+            owner->prototype_home};
       };
-      for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { count += candidate(i).has_value(); }
-      result.instances.reserve(count);
       for (std::uint32_t i = 0; i < graph.ops.size(); ++i) { if (auto found = candidate(i)) result.instances.push_back(*found); }
       std::sort(result.instances.begin(), result.instances.end(), [&](const auto& a, const auto& b) {
         return std::pair{a.creation, a.method} < std::pair{b.creation, b.method};

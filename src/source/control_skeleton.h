@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_CONTROL_SKELETON_H_
 
 #include "control_plan.h"
+#include "abcd/analysis/dominators.h"
 
 namespace abcd::source {
 struct ScopedControlEntry {
@@ -14,6 +15,10 @@ struct ScopedControlEntry {
 struct IteratorLoopEntry {
   ControlNodeId acquisition, header;
 };
+struct IteratorBodyScope {
+  ControlNodeId node, header;
+  auto operator<=>(const IteratorBodyScope&) const = default;
+};
 // Lexical composition of already discovered natural loops. A contained region
 // can enter inside an enclosing loop without being a new dominance root there.
 struct ControlLoopLayout {
@@ -22,6 +27,11 @@ struct ControlLoopLayout {
   // Original projected phase IDs, ordered by acquisition. Loop reparenting
   // changes LoopIds but leaves this protocol association valid.
   std::vector<IteratorLoopEntry> iterator_entries;
+  // Projected ordinary body membership or a sealed native return action.
+  std::vector<IteratorBodyScope> iterator_body_scopes;
+  // Keep the discovery tree only when this projection preserves its nodes,
+  // roots and ordinary arcs. A summary or rerouted port can change dominance.
+  analysis::DominatorTree dominance;
 };
 enum class ControlFallback : std::uint8_t { kNone, kForward };
 // A nested exit orders its continuation at the enclosing statement. The
@@ -72,7 +82,8 @@ void VerifyControlSkeleton(ControlGraphView graph, std::span<const ControlId> en
 [[nodiscard]] ControlPlan BuildLoopControl(ControlGraphView graph,
     std::span<const ScopedControlEntry> entries, ControlLoopLayout loops, ControlFallback fallback = ControlFallback::kNone,
     std::span<const NestedForwardTransfer> transfers = {},
-    std::span<const LoopExitConstraint> constraints = {});
+    std::span<const LoopExitConstraint> constraints = {},
+    std::optional<ForwardCaptureScopeDemand> capture = {});
 void VerifyScopedLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, const ControlPlan& plan, std::span<const LoopExitConstraint> constraints = {});
 void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,

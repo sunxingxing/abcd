@@ -108,8 +108,10 @@ std::optional<RecordCloseFrames> RecordCloseFrames::Prove(std::span<const Record
       protected_symbols[*key] = true;
     }
   }
-  FreshName marker{"frameClosed"}, payload{"closeValue"};
-  const auto name = [&](const auto& spelling) { marker.Observe(spelling); payload.Observe(spelling); };
+  FreshName marker{"frameClosed"}, pending{"framePending"}, payload{"closeValue"};
+  const auto name = [&](const auto& spelling) {
+    marker.Observe(spelling); pending.Observe(spelling); payload.Observe(spelling);
+  };
   for (std::size_t i = 0; i < owners.size(); ++i) {
     const auto& tree = *owners[i].tree;
     auto local = std::span(protected_symbols).subspan(offsets[i], tree.symbols.size());
@@ -140,6 +142,7 @@ std::optional<RecordCloseFrames> RecordCloseFrames::Prove(std::span<const Record
   if (scope.receiver_call_binding) name(scope.receiver_call_binding->name);
   if (scope.construct_apply_binding) name(scope.construct_apply_binding->name);
   result.marker_ = marker.Finish();
+  result.pending_ = pending.Finish();
   result.payload_ = payload.Finish();
   return result;
 }

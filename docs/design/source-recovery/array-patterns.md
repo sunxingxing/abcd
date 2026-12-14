@@ -224,10 +224,14 @@ discovery and exit checks still run per fold.
 Optimized replay queries only the actual selected exception edges that leave
 the removed range. A retained catch may restore an outer slot before rethrowing
 to a catch that reads it. Its earlier liveness already includes that overwrite.
-An outer catch directly reached from a removed instruction still keeps every
-tracked live slot. Using the exact write set at each such instruction would
-require carrying route-specific completion state. The older fixed-sequence
-adapter retains its existing conservative enclosing-catch test.
+An outer catch directly reached from a removed instruction keeps every tracked
+live slot. Replay can keep an already yielded element's copies along the
+normal prefix of the next Step. The projected Step follows those writes.
+Any other removed write to a live slot must be equal to the incoming value
+on all original predecessors, including internal exception edges. The batch
+of copy obligations shares the existing entry-equality solver and edge index.
+The older adapter continues to check enclosing catches with its single-word
+liveness result.
 
 Candidate discovery still needs an identifiable protected step continuation
 and the existing whole-fold entry and region boundaries. Non-identity
@@ -277,6 +281,11 @@ construction and verification (`ArrayPatternExpr`, record operands typed
 in one block, `r = Acquire(e)`, then each `t_k = Step(r)` / `Step(r)`, then
 `Close(r)`. A private Step result store may be omitted when the following
 retained binding consumes its exact RHS through the committed binding plan.
+When a private result remains materialized, the same scope-use proof may
+associate its sole read with an inner acquisition's iterable. The inner
+acquisition still needs the enclosing Step's result, with no default and no
+intervening effect. The source projection folds the private store while
+preserving both iterator records and their close order.
 Other projections that move or replace pattern operations, including loop
 header moves, still prevent the surface from being used.
 The surface may cross a private exception save whose removal was committed by
@@ -284,7 +293,9 @@ binding recovery, provided it carries no forwarded evaluation or frame marker.
 A retained save may disappear only when the shared exception proof finds an
 earlier dominating write of the same runtime value to that slot, and the
 current read and write complete normally without user effects. The saved value
-before acquisition remains available to its handler throughout the run. With
+remains available to its handler throughout the run. This also applies to a
+save before an inner acquisition. A save outside the pattern stays at its
+original position. With
 no remaining intervening effect, the run is `[t_0, …, t_n] = e` under the
 approved premise.
 Each discarded step gets a private name through the existing family naming
@@ -302,6 +313,47 @@ continue to use their enclosing bindings. A private block supplies initialized
 The name plan reserves the generated prefix against existing names in the
 family and its enclosure. Any other run leaves its nodes unprintable (typed
 refusal).
+
+### Object bindings inside an array element
+
+A nested object can consume a Step result through the accumulator or through
+verified temporary transfers. The typed continuation checks each named Get
+receiver against that result and retains its original Get and binding writes.
+The Step proof preserves the cached next method when the continuation reaches
+another Step. If the continuation reaches Close, it can reuse that register
+for the element or a field. Close verification includes the exception from
+each nested Get, with any intervening binding writes accounted for before
+using handler facts. The exit liveness proof still checks the removed writes.
+
+The source projection groups these named reads only when the element storage
+has no other uses, or when a committed replacement supplies its sole read.
+The nested target retains the property order and binding scopes. An
+independent object destructuring after Close remains a separate source
+operation. Computed keys, effectful defaults, empty patterns, and additional
+member assignment effects require their own representation and proofs.
+
+### Carried lexical bindings
+
+The source projection can consume a carried-slot write when the original
+flow certifies the write and the binding plan identifies the element's Step
+as the wrapper's operand. It preserves the assignment in the native pattern
+through a private setter target. Preparing the reference allocates an
+unobservable object under the source contract. Invoking the setter constructs
+the checked one-element array and writes it after the Step and any default,
+before a later Step or Close. This preserves the distinction between an
+uninitialized slot and a slot initialized with undefined.
+
+The projection keeps the original wrapper and write spans. It reserves the
+private parameter with the existing generated binding names. Other captured
+declaration forms and combinations with rest need their own proof of the
+write and any intervening effects.
+
+An element assignment can also have checked local stores that publish its
+exception snapshot before the next Step or Close. The surface can print the
+assignment and those stores in a private setter using their original order.
+Inert value reads and normally completing stores use the committed binding
+plan. Updates to frame markers or other intervening observable work require
+an independent placement proof.
 
 ## Rest element collection
 

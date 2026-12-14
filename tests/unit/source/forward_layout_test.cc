@@ -370,6 +370,47 @@ void ReadyCorridors() {
   VerifyPlan(graph);
 }
 
+void ActivationReadyOrder(std::uint32_t count, bool reverse, bool external_predecessor) {
+  constexpr std::uint32_t entry = 0, activation = 1, outside = 2, sibling = 3, first = 4;
+  const auto size = first + count;
+  const auto id = [&](std::uint32_t n) { return reverse ? size - 1 - n : n; };
+  std::vector<Targets> targets(size);
+  targets[id(entry)] = {id(activation), id(outside)};
+  targets[id(activation)] = {id(sibling), id(first)};
+  if (external_predecessor) targets[id(outside)] = {id(first), {}};
+  for (auto n = first; n + 1 < size; ++n) targets[id(n)] = {id(n + 1), {}};
+  const auto graph = Graph(targets);
+  const ControlGraphView view(graph);
+  const ControlNodeId roots[]{{id(entry)}};
+  ForwardOrderGroupIndex groups;
+  groups.count = 2;
+  for (std::uint32_t n = 0; n < size; ++n) {
+    groups.offsets.push_back(static_cast<std::uint32_t>(groups.groups.size()));
+    const auto original = id(n);
+    if (original == activation || original >= first) groups.groups.push_back({1});
+    if (original != entry && original != outside) groups.groups.push_back({0});
+  }
+  groups.offsets.push_back(static_cast<std::uint32_t>(groups.groups.size()));
+
+  const auto baseline = BuildForwardForestLayout(view, roots);
+  const auto grouped = BuildForwardForestLayout(view, roots, {}, {}, groups.View());
+  VerifyForwardForestLayout(view, roots, grouped);
+  const auto& order = grouped.layout.order;
+  Check(order[0] == roots[0] && order[1].value == id(activation));
+  Check(baseline.layout.order[2].value == id(outside));
+  if (external_predecessor) {
+    // An outside input can keep an internal candidate disabled. The ready
+    // preference cannot move it ahead of this physical predecessor.
+    Check(std::ranges::find(order, ControlNodeId{id(outside)}) <
+        std::ranges::find(order, ControlNodeId{id(first)}));
+    Check(order[2].value == id(sibling));
+  } else {
+    for (std::uint32_t i = 0; i < count; ++i) Check(order[2 + i].value == id(first + i));
+    Check(order[2 + count].value == id(sibling));
+    Check(order[3 + count].value == id(outside));
+  }
+}
+
 std::uint64_t NestedForwardExits(std::uint32_t count, bool reverse) {
   // The nested statement can finish at any member of an ordered suffix.
   // Its body and handler remain separate projection roots.
@@ -596,6 +637,10 @@ int main() {
   }
   std::uint64_t previous_nested = 0;
   for (const auto count : {1U, 3U, 200U, 201U, 400U, 800U}) {
+    for (bool reverse : {false, true}) {
+      ActivationReadyOrder(count, reverse, false);
+      ActivationReadyOrder(count, reverse, true);
+    }
     const auto work = NestedForwardExits(count, false);
     Check(NestedForwardExits(count, true) == work);
     if (count >= 400) Check(work < 3 * previous_nested);

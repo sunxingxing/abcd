@@ -2,9 +2,8 @@
 # Copyright 2026 sunxingxing
 # SPDX-License-Identifier: Apache-2.0
 
-"""Real compiler, geometric lexical-cell scale; assert charged work, not clocks."""
+"""Compile authored loops and check how renewal evidence grows with lexical cells."""
 import json
-import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -25,12 +24,15 @@ with tempfile.TemporaryDirectory() as temporary:
   start = time.monotonic()
   output = subprocess.check_output([tool(BUILD, "environment_renewal_test"),abc],text=True)
   elapsed = time.monotonic() - start
-  records = [dict(item.split('=',1) for item in line.split()) for line in output.splitlines() if 'work=' in line]
+  records = [dict(item.split('=',1) for item in line.split()) for line in output.splitlines() if 'frame_phases=' in line]
   assert len(records) == 1, output
   record = records[0]
-  assert int(record['transfers']) == count, record
-  work = int(record['work'])
-  rows.append({'cells':count,'work':work,'seconds':round(elapsed,4),'work_per_n_log_n':round(work/(count*math.log2(count+1)),3)})
- assert max(r['work_per_n_log_n'] for r in rows) <= 1.5 * rows[0]['work_per_n_log_n'], rows
- assert rows[-1]['work'] < 12 * rows[0]['work'], rows
+  assert int(record['events']) == 1, record
+  assert int(record['transfers']) == int(record['resets']) == count, record
+  assert int(record['frame_phases']) == int(record['flow_phases']) > 0, record
+  rows.append({'cells':count,'frame_phases':int(record['frame_phases']),
+               'token_inputs':int(record['token_inputs']),'seconds':round(elapsed,4)})
+ first = rows[0]
+ for row in rows:
+  assert row['token_inputs'] == first['token_inputs'] > 0, rows
 print(json.dumps({'cases':len(rows),'rows':rows}))

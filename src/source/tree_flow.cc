@@ -1405,6 +1405,13 @@ class FlowCheck {
                 Require(flow_.expressions[result->op.value] == actual, Error::kSnapshot);
                 return;
               }
+              // PredicateSnapshots already bound a direct native parameter
+              // read through RootExpression. The keep arm uses that same
+              // occurrence without introducing a synthetic assignment.
+              if (flow_.expressions[result->op.value] == actual) {
+                const auto binding = NativeBinding(actual);
+                if (binding && flow_.snapshots[result->op.value] == binding) return;
+              }
               const auto* save = std::get_if<AssignmentExpr>(&tree_.expressions[actual.value].expression);
               const auto* target = save ? std::get_if<SymbolTarget>(&save->target) : nullptr;
               Require(save && target && flow_.snapshots[result->op.value] == target->symbol &&

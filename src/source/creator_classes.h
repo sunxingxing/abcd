@@ -23,7 +23,6 @@ struct CreatorClassInput {
   RouteInputIdentity identity;
   CreatorClassOccurrence occurrence;
   const CaptureStorage* storage = nullptr;
-  const ClassPrivateInstallations* private_installations = nullptr;
 };
 struct ClassOwnerRange {
   std::uint64_t begin, end;  // Half-open; end may be UINT32_MAX + 1.
@@ -68,7 +67,7 @@ struct CreatorClassFailure {
     RecoveryMode,
     ClassRootBinding root_binding = ClassRootBinding::kBind,
     FamilyModuleInput modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
-    StaticFieldInput static_fields = StaticFieldInput::kAutomatic);
+    ClassFieldInput field_input = ClassFieldInput::kAutomatic);
 [[nodiscard]] std::variant<std::monostate, CreatorClassFailure> FinishCreatorClasses(
     const CreatorClassInput&, CreatorClasses&, const GlobalScope*, FunctionOwnerId,
     const CaptureTree*, RecoveryMode);

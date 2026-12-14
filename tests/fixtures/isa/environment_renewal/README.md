@@ -48,9 +48,9 @@ and emitted modules. It compares return/throw identity, old closure writes,
 ordering logs and suspension/rejection behavior. User-error messages are
 compared; VM errors are compared by constructor name.
 
-Owned semantic-body/certificate mutations and resource/work negatives live in
-`tests/unit/analysis/environment_renewal_test.cc`. The geometric scale producer
-compiles temporary real JS methods in a temporary directory; it never modifies
-these fixtures or corpus ABCs. Wide slot/environment formats are exercised at
-400 and 800 captured cells. Neither source text nor paired evaluation source is
-passed to the decompiler.
+`tests/unit/analysis/environment_renewal_test.cc` checks semantic body and
+certificate mutations. The geometric scale test compiles generated loops with
+100, 200, 201, 400, and 800 captured cells. It checks a transfer and reset per
+cell, one index entry per original phase, and a fixed number of frame phi
+inputs as the loop's lexical width grows. The wider cases exercise wide slot
+and environment encodings. The decompiler receives the compiled ABC.

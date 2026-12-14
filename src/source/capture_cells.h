@@ -83,6 +83,8 @@ struct CaptureCells {
   std::vector<DeferredCellInitialization> deferred;
   // Sorted parent cells that need explicit state from the original allocation.
   std::vector<CellId> guarded_slots;
+  // File occurrence identity when the capture plan used renumbered PCs.
+  std::optional<abc::CodeOffset> original_pc;
 };
 enum class CaptureCellError : std::uint8_t {
   kOwner, kRevision, kCreation, kInput, kCell, kCoverage, kBinding,

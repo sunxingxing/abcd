@@ -67,6 +67,7 @@ struct PrivateClassUses {
     std::optional<abc::CodeOffset> observer;
     std::optional<MemberStore> retained;
   };
+  std::vector<MemberStore> stored_members;
   std::vector<PrototypeUse> unresolved_prototype_uses;
 };
 PrivateClassUses FindClassUses(
@@ -141,13 +142,16 @@ PrivateClassUses FindClassUses(
     const auto commit = defining_commit(value);
     return commit && std::holds_alternative<ClassCreation>(instruction(*commit).operation) ? commit : std::nullopt;
   };
-  struct Prototype {
-    ExceptionNodeId klass;
+  struct PrototypeRead {
     ExceptionNodeId read;
     abc::PoolIndex key;
-    std::optional<ExceptionNodeId> allocation;
   };
-  std::vector<std::optional<Prototype>> prototypes;
+  struct ClassHome {
+    ExceptionNodeId klass;
+    std::optional<ExceptionNodeId> allocation;
+    std::optional<PrototypeRead> prototype;
+  };
+  std::vector<std::optional<ClassHome>> receivers;
   PrivateClassUses result;
   std::vector<SsaValueId> mixed;
   std::vector<std::uint8_t> marked;
@@ -181,9 +185,14 @@ PrivateClassUses FindClassUses(
     }
     const auto commit = class_commit(*root);
     if (!commit) continue;
+    const auto ordinary = std::get<ClassCreation>(instruction(*commit).operation).kind == abc::ClassKind::kOrdinary;
+    if (ordinary) {
+      if (receivers.empty()) receivers.resize(values.size());
+      if (!receivers[root->value])
+        receivers[root->value] = ClassHome{*commit,frames.AllocationBefore(*commit),{}};
+    }
     const auto lookup = [&]() -> std::optional<abc::PoolIndex> {
-      if (read.ordinal || std::get<ClassCreation>(instruction(*commit).operation).kind != abc::ClassKind::kOrdinary)
-        return {};
+      if (read.ordinal || !ordinary) return {};
       if (const auto* named = std::get_if<NamedRead>(&op); named && named->lookup == PropertyLookup::kObject)
         return named->name;
       const auto* scalar = std::get_if<ScalarAssignment>(&op);
@@ -202,18 +211,20 @@ PrivateClassUses FindClassUses(
     if (key) {
       const auto write = write_of(observer);
       Require(write.has_value(),Error::kOwnership);
-      if (prototypes.empty()) prototypes.resize(values.size());
-      prototypes[write->value] = Prototype{*commit,observer,*key,frames.AllocationBefore(*commit)};
+      receivers[write->value] = ClassHome{*commit,receivers[root->value]->allocation,PrototypeRead{observer,*key}};
     }
   }
-  const auto add_prototype_use = [&](const Prototype& prototype, std::optional<ExceptionNodeId> observer,
+  const auto add_home_use = [&](const ClassHome& receiver, std::optional<ExceptionNodeId> observer,
                                      std::optional<PrivateClassUses::MemberStore> retained = {}) {
     const auto pc = observer ? std::optional{instruction(*observer).pc} : std::nullopt;
-    result.unresolved_prototype_uses.push_back(PrivateClassUses::PrototypeUse{
-        instruction(prototype.read).pc,instruction(prototype.klass).pc,pc,retained});
-    if (observer) result.observations.push_back(PrivateNameClassObservation{prototype.klass,*observer});
+    if (receiver.prototype) {
+      result.unresolved_prototype_uses.push_back(PrivateClassUses::PrototypeUse{
+          instruction(receiver.prototype->read).pc,instruction(receiver.klass).pc,pc,retained});
+    }
+    if (retained) result.stored_members.push_back(*retained);
+    if (observer) result.observations.push_back(PrivateNameClassObservation{receiver.klass,*observer});
   };
-  enum class HomeKind : std::uint8_t { kUnseen, kUnknown, kPrototype, kMethod, kNestedMethod };
+  enum class HomeKind : std::uint8_t { kUnseen, kUnknown, kReceiver, kMethod, kNestedMethod };
   struct ClassCapture {
     ExceptionNodeId creation;
     CapturedDepth depth;
@@ -233,15 +244,16 @@ PrivateClassUses FindClassUses(
     const auto* method = std::get_if<FunctionCreation>(&op);
     return method && method->kind==CreationKind::kMethod && method->home_object==HomeObjectInput::kAccumulator;
   };
-  // Follow the original SSA home operand once per value. Accessor creation
-  // returns its receiver. A nested method retains its actual (function) home.
+  // Follow the original SSA home operand once per value. Either the class
+  // constructor or its prototype can anchor a chain of methods. Deriving
+  // class ownership does not turn a function home into either object.
   const auto home_of = [&](SsaValueId value) {
-    if (prototypes.empty()) return HomeValue{{},HomeKind::kUnknown};
+    if (receivers.empty()) return HomeValue{{},HomeKind::kUnknown};
     pending.clear();
     HomeValue home;
     for (;;) {
-      if (prototypes[value.value]) {
-        home = {value,HomeKind::kPrototype};
+      if (receivers[value.value]) {
+        home = {value,HomeKind::kReceiver};
         break;
       }
       auto& cached = homes[value.value];
@@ -267,8 +279,8 @@ PrivateClassUses FindClassUses(
     }
     for (const auto& link : pending | std::views::reverse) {
       if (link.method_creation && home.kind != HomeKind::kUnknown) {
-        home.kind = home.kind==HomeKind::kPrototype ? HomeKind::kMethod : HomeKind::kNestedMethod;
-        const auto allocation = prototypes[home.seed.value]->allocation;
+        home.kind = home.kind==HomeKind::kReceiver ? HomeKind::kMethod : HomeKind::kNestedMethod;
+        const auto allocation = receivers[home.seed.value]->allocation;
         const auto depth = allocation ? frames.DistanceToAllocation(*link.method_creation,*allocation) : std::nullopt;
         home.capture = depth ? std::optional{ClassCapture{*link.method_creation,*depth}} : std::nullopt;
       }
@@ -276,7 +288,7 @@ PrivateClassUses FindClassUses(
     }
     return home;
   };
-  if (!prototypes.empty()) {
+  if (!receivers.empty()) {
     homes.resize(values.size());
     struct MemberOperands { std::uint8_t first, count, arity; bool allow_absent; };
     const auto descriptor = [](const SemanticOperation& op) -> std::optional<MemberOperands> {
@@ -289,8 +301,9 @@ PrivateClassUses FindClassUses(
         return MemberOperands{2,1,3,false};
       return {};
     };
-    const auto same_prototype = [](const Prototype& a, const Prototype& b) {
-      return a.klass==b.klass && a.key==b.key;
+    const auto same_receiver = [](const ClassHome& a, const ClassHome& b) {
+      if (a.klass != b.klass || a.prototype.has_value() != b.prototype.has_value()) return false;
+      return !a.prototype || a.prototype->key == b.prototype->key;
     };
     const auto absent_accessor = [&](SsaValueId root) {
       const auto commit = defining_commit(root);
@@ -314,7 +327,7 @@ PrivateClassUses FindClassUses(
       const auto* push = std::get_if<EnvironmentFramePush>(&frames.Definition(ancestor.frame));
       return push ? std::optional{push->phase} : std::nullopt;
     };
-    const auto member_storage = [&](const Prototype& receiver, ExceptionNodeId phase) -> std::optional<LexicalSlot> {
+    const auto member_storage = [&](const ClassHome& receiver, ExceptionNodeId phase) -> std::optional<LexicalSlot> {
       const auto observations = frames.Observations();
       const auto written = std::ranges::lower_bound(observations,phase,{},&EnvironmentFrameObservation::phase);
       if (written==observations.end() || written->phase!=phase) return {};
@@ -348,11 +361,11 @@ PrivateClassUses FindClassUses(
       if (analysis::detail::RegisterTransport(op)) continue;
       const auto home = home_of(*root);
       if (home.kind==HomeKind::kUnknown) continue;
-      const auto& receiver = *prototypes[home.seed.value];
+      const auto& receiver = *receivers[home.seed.value];
       if (!read.ordinal && defines_method(op)) {
         const auto result = write_of(observer);
         if (result && home_of(*result).capture) continue;
-        add_prototype_use(receiver,observer);
+        add_home_use(receiver,observer);
         continue;
       }
       const auto installation = [&] {
@@ -367,18 +380,21 @@ PrivateClassUses FindClassUses(
             if (!id) return false;
             const auto origin = home_of(*id);
             return (origin.kind==HomeKind::kMethod && origin.capture &&
-                    same_prototype(receiver,*prototypes[origin.seed.value])) ||
+                    same_receiver(receiver,*receivers[origin.seed.value])) ||
                    (members->allow_absent && absent_accessor(*id));
           });
         };
-        if (home.kind==HomeKind::kPrototype) return !read.ordinal && compatible_members();
+        if (home.kind==HomeKind::kReceiver) return !read.ordinal && compatible_members();
         if (home.kind!=HomeKind::kMethod || !home.capture || read.ordinal<members->first ||
             read.ordinal>=members->first+members->count) return false;
         const auto base = roots.roots[args.front().value.value];
         if (!base) return false;
         const auto origin = home_of(*base);
-        if (origin.kind!=HomeKind::kPrototype || !same_prototype(receiver,*prototypes[origin.seed.value]))
+        if (origin.kind!=HomeKind::kReceiver || !same_receiver(receiver,*receivers[origin.seed.value]))
           return false;
+        // The fragment emitter publishes instance members only. Static
+        // installations still establish the method's class and observations.
+        if (!receiver.prototype) return true;
         const auto* named = std::get_if<OwnWrite>(&op);
         const auto accessor = std::holds_alternative<DefineAccessor>(op);
         const auto kind = !accessor ? abc::ClassMethodKind::kOrdinary :
@@ -401,7 +417,7 @@ PrivateClassUses FindClassUses(
           }
         }
         result.members.push_back(PrivateMemberCreation{instruction(receiver.klass).pc,
-            instruction(home.capture->creation).pc,home.capture->depth,receiver.key,
+            instruction(home.capture->creation).pc,home.capture->depth,receiver.prototype->key,
             instruction(observer).pc,key,kind});
         return true;
       };
@@ -411,10 +427,10 @@ PrivateClassUses FindClassUses(
       if (storage) {
         const auto commit = commit_of(observer);
         Require(commit.has_value(),Error::kOwnership);
-        add_prototype_use(receiver,observer,PrivateClassUses::MemberStore{
+        add_home_use(receiver,observer,PrivateClassUses::MemberStore{
             receiver.klass,*commit,*storage,home.capture->creation,home.capture->depth});
       } else {
-        add_prototype_use(receiver,observer);
+        add_home_use(receiver,observer);
       }
     }
   }
@@ -425,8 +441,11 @@ PrivateClassUses FindClassUses(
     const auto id = mixed[n];
     if (const auto root = roots.roots[id.value]) {
       const auto home = home_of(*root);
-      if (home.kind!=HomeKind::kUnknown && (!marked[root->value] || id==*root)) {
-        add_prototype_use(*prototypes[home.seed.value],{});
+      if (home.kind!=HomeKind::kUnknown && !class_commit(*root) &&
+          (!marked[root->value] || id==*root)) {
+        const auto& receiver = *receivers[home.seed.value];
+        if (receiver.prototype) add_home_use(receiver,{});
+        else result.unresolved.push_back(PrivateClassDirectUse{instruction(receiver.klass).pc,{},{}});
         marked[root->value] = 1;
       }
       if (const auto commit = class_commit(*root)) {
@@ -531,10 +550,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
   }
   auto class_uses = has_class ? FindClassUses(flow,frames,before) : PrivateClassUses{};
   using MemberStore = PrivateClassUses::MemberStore;
-  std::vector<MemberStore> stored_members;
-  for (const auto& use : class_uses.unresolved_prototype_uses) {
-    if (use.retained) stored_members.push_back(*use.retained);
-  }
+  auto& stored_members = class_uses.stored_members;
   std::sort(class_uses.base_constructors.begin(),class_uses.base_constructors.end(),ordered);
   std::ranges::sort(stored_members,ordered,&MemberStore::Key);
   if (!stored_members.empty())
@@ -746,7 +762,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
 std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
     const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame, const CleanupCaptureContext* captures) {
   try {
-    Require(!body.tries.empty() && !body.handlers.empty(),Error::kNoRegions);
+    Require(body.tries.empty() == body.handlers.empty(),Error::kNoRegions);
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
     Require(body.instructions.size() <= kMaxId && body.handlers.size() <= kMaxId,Error::kResourceLimit);
     // Cleanup proves the handler, not the protected operation's source
@@ -769,6 +785,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
       const auto& op = flow.instructions[node.instruction.value].operation;
       private_creations += PrivateInstallation(op) != nullptr;
     }
+    Require(!body.tries.empty() || private_creations,Error::kNoRegions);
     std::optional<EnvironmentFrames> frames;
     std::optional<EnvironmentFlow> environments;
     if (private_creations) {

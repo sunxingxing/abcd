@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
   const bool anonymous = mode.starts_with("anonymous");
   const bool named_default = mode == "named-default";
   const bool hosted = mode.starts_with("hosted-export");
-  const bool quoted_export = mode == "hosted-export-arbitrary";
+  const bool quoted_export = mode == "hosted-export-arbitrary" || mode == "export-arbitrary";
   String(bytes, kRequest, anonymous || named_default ? "default" :
       quoted_export ? "arbitrary name" : "answer");
   if (anonymous || named_default || quoted_export)
@@ -218,17 +218,18 @@ int main(int argc, char** argv) {
     Check(source.find("*default*") == std::string::npos);
     if (repeated) {
       Check(source.find("export default") == std::string::npos);
-      Check(source.find(" as \"default\" }") != std::string::npos);
+      Check(source.find(" as default }") != std::string::npos);
     } else {
       Check(source.find(array || late ? "export default [42];" : "export default 42;") != std::string::npos);
       Check(source.find("let defaultValue") == std::string::npos);
     }
   } else if (named_default) {
     Check(source.find("let answer = 42;") != std::string::npos);
-    Check(source.find("export { answer as \"default\" }") != std::string::npos);
+    Check(source.find("export { answer as default }") != std::string::npos);
   } else {
     Check(source.find(array ? "[" : "let answer = 42;") != std::string::npos);
-    Check(source.find("export { answer as ") != std::string::npos);
+    Check(source.find(quoted_export ? "export { answer as \"arbitrary name\" };" :
+        "export { answer as answer };") != std::string::npos);
   }
   if (argc > 1) std::cout << source;
   auto invalid_identity = identity; ++invalid_identity.file_size;

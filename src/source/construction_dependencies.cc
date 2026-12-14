@@ -16,7 +16,7 @@ using namespace analysis;
 using Node = std::variant<OpId, ValueId>;
 enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
 enum class Role : std::uint8_t {
-  kIgnored, kOperation, kControl, kModuleGuard, kAllocation, kField, kPhi, kOwnedEffect
+  kIgnored, kOperation, kControl, kModuleGuard, kAllocation, kField, kArrayStep, kPhi, kOwnedEffect
 };
 bool ControlOnly(const ValueOp& op) {
   return op.normal == LanguageEffect::kNone && op.before_throw == LanguageEffect::kNone &&
@@ -56,6 +56,8 @@ struct ConstructionDependencies::Impl {
       // satisfy its own placement and selection requirements.
       case Role::kOwnedEffect: return true;
       case Role::kField: return plan.operations[at].kind == EvaluationKind::kInitializer;
+      case Role::kArrayStep: return plan.operations[at].kind == EvaluationKind::kInitializer ||
+          plan.operations[at].kind == EvaluationKind::kArrayCursor;
       case Role::kPhi: {
         const auto value = at - graph.ops.size();
         if (plan.logical_values.empty() || !plan.logical_values[value]) return false;
@@ -162,7 +164,8 @@ struct ConstructionDependencies::Impl {
       }
       if (plan.literals) for (const auto& object : plan.literals->objects) {
         roles[object.allocation.value] = Role::kAllocation;
-        expression[object.allocation.value] = object.form == LiteralForm::kExpression;
+        expression[object.allocation.value] = object.form == LiteralForm::kExpression ||
+            ArrayOwnsStagedObject(*plan.literals, object);
         for (std::size_t d = 0; d < object.count; ++d) {
           const auto field = plan.literals->definitions[object.first + d];
           fields[field.value] = object.allocation; parents[field.value] = object.allocation; roles[field.value] = Role::kField;
@@ -171,9 +174,22 @@ struct ConstructionDependencies::Impl {
       for (const auto& region : regions) for (const auto& arm : region.constructions) {
         scopes[arm.producer.value] = graph.edges[arm.entry.value].target;
       }
+      const auto* arrays = ArrayInitializations(plan);
+      if (arrays) for (const auto& step : arrays->steps) {
+        const auto id = step.operation.value;
+        const auto owner = arrays->owners[id];
+        // The array plan already checked private identity, cursor uses and
+        // the syntax operand of each step. Keep its events under that owner.
+        RequireTree(owner && !parents[id], TreeStructureError::kOwnership);
+        parents[id] = *owner;
+        roles[id] = Role::kArrayStep;
+      }
       const auto owned_base = [&](UseId id, OpId allocation) {
         const auto* field = std::get_if<OpId>(&graph.uses[id.value].owner);
-        return field && fields[field->value] == allocation && id == graph.ops[field->value].first_use;
+        if (!field) return false;
+        if (fields[field->value] == allocation && id == graph.ops[field->value].first_use) return true;
+        return roles[field->value] == Role::kArrayStep && arrays->owners[field->value] == allocation &&
+            ArrayInitializationOperand(graph, *field) != id;
       };
       for (std::size_t i = 0; i < graph.uses.size(); ++i) {
         const auto& use = graph.uses[i];
@@ -197,7 +213,7 @@ struct ConstructionDependencies::Impl {
       };
       const auto member_owners = EvaluationMemberOwners(plan);
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        if (roles[i] == Role::kIgnored || roles[i] == Role::kModuleGuard || fields[i]) continue;
+        if (roles[i] == Role::kIgnored || roles[i] == Role::kModuleGuard || roles[i] == Role::kArrayStep || fields[i]) continue;
         const auto& placement = plan.operations[i]; const auto& op = graph.ops[i];
         const OpId id{static_cast<std::uint32_t>(i)};
         if (placement.kind == EvaluationKind::kMemberProjection) {

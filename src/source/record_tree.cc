@@ -430,9 +430,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         local_names.rows.size() != slots->Aliases().size()) return fail(Error::kExport);
     for (std::size_t row = 0; row < local_names.rows.size(); ++row)
       if (local_names.rows[row] != slots->Aliases()[row].slot.value) return fail(Error::kExport);
-    // The phased root owns both handler arrivals and the successful Commit
-    // of a Sendable module head. Only indexed Sendable creators need the
-    // storage check when the entry has no handlers.
+    // The native enumeration proof consumes the original Before/Commit
+    // ports, including entries whose handlers only pop their lexical frames.
+    // Reuse the instruction census for route selection, then prove the loop
+    // and its actual handlers in the phased family.
     std::optional<FunctionContext> entry_context;
     const auto& entry_method = index.methods[entry.value];
     const bool sendable_class = classes && classes->CreatesSendableClass(entry_method.offset);
@@ -442,27 +443,30 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           return site && site->creation.kind == analysis::CreationKind::kFunction &&
               site->resolved.attributes.sendable;
         }));
-    if (functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
+    bool phased_entry = functions && functions->HasPropertyEnumeration(entry);
+    if (!phased_entry && functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
       const auto& method = entry_method;
       auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
       auto* body = std::get_if<abc::MethodBody>(&decoded);
       if (!body) return fail_with(Error::kBody, std::get<abc::BodyFailure>(decoded));
-      analysis::EraseTransparentRethrowRegions(*body);
+      static_cast<void>(analysis::EraseTransparentRethrowRegions(*body));
       const std::uint64_t frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
       const bool sendable_storage = sendable_creator && std::ranges::any_of(body->instructions, [&](const auto& instruction) {
         return std::holds_alternative<analysis::PushSendableEnvironment>(
             analysis::LiftLexicalInstruction(instruction.decoded, frame_size));
       });
-      if (sendable_storage || (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body))) {
-        const auto call = abc::ReadCallType(file, header, index, method.annotations);
-        const auto* type = std::get_if<abc::CallType>(&call);
-        if (!type) return fail_with(Error::kRead, std::get<abc::MetadataError>(call));
-        const auto framed = abc::BuildFrameLayout(method.code->registers, method.code->arguments,
-            abc::DecodeCallFlags(type->value));
-        const auto* frame = std::get_if<abc::FrameLayout>(&framed);
-        if (!frame) return fail(Error::kFrame);
-        entry_context.emplace(EntryTreeContext{identity, entry, method.offset, *frame});
-      }
+      phased_entry = sendable_storage || (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body));
+    }
+    if (phased_entry) {
+      if (!entry_method.code) return fail(Error::kBody);
+      const auto call = abc::ReadCallType(file, header, index, entry_method.annotations);
+      const auto* type = std::get_if<abc::CallType>(&call);
+      if (!type) return fail_with(Error::kRead, std::get<abc::MetadataError>(call));
+      const auto framed = abc::BuildFrameLayout(entry_method.code->registers, entry_method.code->arguments,
+          abc::DecodeCallFlags(type->value));
+      const auto* frame = std::get_if<abc::FrameLayout>(&framed);
+      if (!frame) return fail(Error::kFrame);
+      entry_context.emplace(EntryTreeContext{identity, entry, entry_method.offset, *frame});
     }
     std::optional<ConstructedFunction> entry_result;
     ConstructedFunction* result = nullptr;
@@ -499,7 +503,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions, entry, identity, &context, entry_context ? &*entry_context : nullptr, owner,
           FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr, {},
           class_scope.family_destination, SelectIteratorSurface(&class_scope), lexical_bindings,
-          nullptr, nullptr, private_entry);
+          nullptr, nullptr, private_entry, entry);
       if (const auto* error = std::get_if<FamilyFileFailure>(&read))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       family.emplace(std::get<FileFamily>(std::move(read)));
@@ -824,9 +828,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     };
     EvaluationClassInput evaluation_classes{ClassCreator{*function}.InitializerFacts()};
     if (function->cleanup && !record_gap && !function->cleanup->Proof().PrivateNames().empty()) {
-      if (!private_entry || !private_entry->installations)
+      if (!function->private_installations)
         return fail_with(Error::kInitializer, ClassInitializerError::kInput);
-      evaluation_classes.private_installations = private_entry->installations;
+      evaluation_classes.private_installations = function->private_installations;
     }
     std::optional<CreatorClassInput> class_input;
     CreatorClasses creator_classes;
@@ -835,8 +839,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (!functions || !classes) return fail(Error::kClass);
       class_input.emplace(CreatorClassInput{file,header,index,lookup,roles,*functions,*classes,
           ClassCreator{*function}.AsModuleEntry(),identity,
-          {index.methods[entry.value].offset,family?family->first_owner:syntax.owner,{0}},
-          nullptr, evaluation_classes.private_installations.get()});
+          {index.methods[entry.value].offset,family?family->first_owner:syntax.owner,{0}}});
       auto discovered=DiscoverCreatorClasses(*class_input);
       if(const auto* failure=std::get_if<CreatorClassFailure>(&discovered))
         return class_failure(failure->cause,failure->operation);
@@ -1248,7 +1251,10 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     for (std::size_t cursor = 0; cursor < print_owners.size(); ++cursor) {
       const auto& tree = *print_owners[cursor].tree;
       if (tree.conditional_binding_join) {
-        source.conditional_bindings.push_back({tree.conditional_binding_join, tree.close_frame_entry_access});
+        const auto& selection = tree.close_frame_selection;
+        const auto& binding = selection && selection->ordinary_fallback ?
+            selection->ordinary_fallback : tree.conditional_binding_join;
+        source.conditional_bindings.push_back({binding, tree.close_frame_entry_access});
       }
       for (const auto& issue : tree.recovery_issues) {
         if (issue.frame_slot_range) source.capture_slot_gaps.push_back(*issue.frame_slot_range);
@@ -1263,7 +1269,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         });
       }
       const auto* original = print_owners[cursor].original;
-      needs_arkts |= original && (original->requires_ark_super_keys || original->requires_ark_generator);
+      needs_arkts |= original && (original->requires_ark_super_keys || original->requires_ark_generator ||
+          original->requires_ark_rest_keys);
       if (!needs_arkts && original && original->iterations) {
         // Control verification matched each lowering to its exact tree loop.
         // Set the module destination before other members choose spellings.
@@ -1289,6 +1296,8 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
                 }
                 else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, PhasedFlowFailure>)
                   return std::get<analysis::EnvironmentFlowFailure>(proof.cause).kind;
+                else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, CallPlanFailure>)
+                  return std::get<CallReferenceError>(proof.cause);
                 else return proof.kind;
               }, gap.failure),
               gap.Pc(), gap.working_pc, gap.parent, gap.creation_pc, {}, {}};
@@ -1335,7 +1344,9 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
             item.later_causes = OmissionCauseId{static_cast<std::uint32_t>(omission_causes.size())};
             omission_causes.push_back(std::move(causes));
           };
-          if(gap.later_body && !item.elapsed) {
+          if (const auto* call = std::get_if<CallPlanFailure>(&gap.failure)) {
+            item.call_reference = call->reference;
+          } else if(gap.later_body && !item.elapsed) {
             // The published gap stays stable. A failed refinement is separate
             // diagnostic evidence, not a replacement for verified partial text.
             const auto later=FamilyRouteFailure(*gap.later_body);
@@ -1526,16 +1537,15 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         append(": unknown;\n");
       }
       const bool require_identifier_exports = output_syntax.Method().has_value() || arkts;
-      const bool prefer_identifier_exports = require_identifier_exports || !host_operations.Empty();
       for (const auto& alias : aliases) {
         if ((default_export && &alias == default_alias) ||
             (record_gap && is_uninitialized(external+alias.slot.value))) continue;
         append("export { ");
         for (const auto unit : names[external + alias.slot.value]) append(std::string(1, static_cast<char>(unit)));
         append(" as ");
-        // Hosted source can be recompiled by the dynamic Ark frontend when
-        // the original public names have an IdentifierName spelling.
-        if (prefer_identifier_exports && ClassifyMemberKey(alias.exported) == MemberKeySyntax::kIdentifier) {
+        // IdentifierName preserves the public name and is accepted by the
+        // dynamic Ark parser, including keywords such as default.
+        if (ClassifyMemberKey(alias.exported) == MemberKeySyntax::kIdentifier) {
           for (const auto unit : alias.exported) {
             const char byte = static_cast<char>(unit);
             append({&byte, 1});
@@ -1618,7 +1628,6 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     if ((refused && refused->failure.method_timeout) ||
         (failed && (failed->kind == RecordProgramError::kFileChanged || failed->kind == RecordProgramError::kRead)))
       return result;
-    private_entry.installations.reset();
     std::vector<PrivateEntryInput>().swap(private_entry.input);
     // The entry graph covered the entire original method. An independently
     // verified prefix has a different boundary and cannot borrow its flow.

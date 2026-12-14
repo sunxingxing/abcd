@@ -363,7 +363,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   };
   const auto expression_root = [&](OpId operation) -> std::optional<OpId> {
     const auto root = candidate_root(operation);
-    return root && (!staged_fields || !NativeStagedField(graph, evaluation, *root)) ? root : std::nullopt;
+    return root && !IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *root)
+        ? root : std::nullopt;
   };
   struct CalleeOwners { std::optional<OpId> call; bool multiple = false; };
   std::vector<CalleeOwners> callee_owners;
@@ -428,7 +429,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     // and edges. A base read does not own the field's computation.
     const auto root = named_field ? std::optional(*decider) : candidate_root(*decider);
     if (!named_field) {
-      if (!staged_fields || !root || !NativeStagedField(graph, evaluation, *root)) return root.has_value();
+      if (!root || !IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, *root))
+        return root.has_value();
       const auto shape = DescribeEvaluation(consumer.operation);
       if (*root == *decider || !shape || sole.role == OperandRole::kReceiver ||
           shape->NeedsSnapshot(evaluation, *decider, sole.role)) return false;
@@ -442,7 +444,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (named_field) {
       const auto& objects = evaluation.literals->objects;
       const auto object = std::ranges::lower_bound(objects, origin->op, {}, &ObjectInit::allocation);
-      if (object == objects.end() || object->allocation != origin->op || !object->requires_native) return false;
+      // Discover the field's operand before selecting the whole construction.
+      // A child with ordinary named definitions can belong to a parent's
+      // native initializer. The complete interval still proves that ownership.
+      if (object == objects.end() || object->allocation != origin->op) return false;
     }
     const auto& storage = graph.ops[origin->op.value];
     const auto& at = graph.ops[branch.value];
@@ -453,7 +458,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& dominators = NormalSelectionDominators(graph, availability);
     return ValueAvailableAt(graph, dominators, *allocation, at.block, at.order);
   };
-  const auto native_field_result = [&](ValueId value, OpId branch) {
+  const auto staged_field_result = [&](ValueId value, OpId branch) {
     if (!staged_fields) return false;
     const auto& used = value_uses[value.value];
     if (!used.use || used.multiple) return false;
@@ -894,6 +899,23 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         !(Pure(op) && (analysis::IsValueOperation<ValueJump>(op.operation) || analysis::IsValueOperation<ValueNop>(op.operation))) &&
         !(evaluation.cells && IsInitializedCellGuard(graph, *evaluation.cells, id)) && OrderedEvaluation(op);
   };
+  const auto saved_predicate_input = [&](OpId id, const SelectionRegion& selection) {
+    const auto& op = graph.ops[id.value];
+    const auto& placement = evaluation.operations[id.value];
+    if (!placement.temporary || !NormalExpressionRoot(op, placement) ||
+        !HasRetainedEvaluationValue(graph, evaluation, *op.result)) return false;
+    const auto result = ResolveEvaluationValue(evaluation, *op.result);
+    const auto keeps = [&](const SelectionOperand& operand, std::optional<EdgeId> edge) {
+      const auto* snapshot = std::get_if<SelectionSnapshot>(&operand);
+      if (!snapshot || !edge || !edge_inputs[edge->value] ||
+          ResolveEvaluationValue(evaluation, snapshot->value) != result) return false;
+      const auto& use = graph.uses[edge_inputs[edge->value]->value];
+      return use.owner == decltype(use.owner){selection.merged} &&
+          ResolveEvaluationOperand(evaluation, use.operand) == ValueOperand{result};
+    };
+    return keeps(selection.right, selection.evaluate_input) ||
+        (selection.consequent && keeps(*selection.consequent, selection.keep_input));
+  };
   std::vector<OpId> predicate_prefix_roots;
   const auto prove_predicate_prefix = [&](EdgeId entry, std::size_t child, std::span<const SelectionCondition> shared)
       -> std::optional<PredicatePrefixRange> {
@@ -919,7 +941,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     if (!visit([&](OpId id) {
           const auto& op = graph.ops[id.value];
           if (evaluation.argument_prefixes.Owns(id) ||
-              !NormalDiscardedExpression(op, evaluation.operations[id.value])) return true;
+              (!NormalDiscardedExpression(op, evaluation.operations[id.value]) &&
+               !saved_predicate_input(id, selection))) return true;
           if (!graph.values[op.result->value].domain.IsLanguage()) return false;
           const auto previous = predicate_prefix_roots.capacity();
           RequireTree(GrowSyntax(predicate_prefix_roots, 1), TreeStructureError::kResourceLimit);
@@ -1006,7 +1029,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
             // obligation. Existing statement-backed values remain available
             // at their verified storage and do not need another projection.
             if (SelectedArrayInput(evaluation, *observation.use) == *merged ||
-                native_field_result(*merged, first.branch)) sibling_suffix = root;
+                staged_field_result(*merged, first.branch)) sibling_suffix = root;
             return sibling_suffix;
           };
           for(std::uint32_t j=0;j<header.op_count;++j) {
@@ -1103,7 +1126,12 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               argument_literal_member(OpId{id}, enclosing_value) ||
               argument_literal_member(OpId{id}, region.merged) ||
               OwnedGuard(graph, evaluation, modules, id)) continue;
-          if (NormalDiscardedExpression(op, placement)) { needs_predicate_prefix = true; continue; }
+          if (NormalDiscardedExpression(op, placement) || saved_predicate_input(OpId{id}, first)) {
+            // A saved value forwarded by the child still executes before
+            // that child's test, on both outcomes of the inner decision.
+            needs_predicate_prefix = true;
+            continue;
+          }
           // A saved operand may precede this selection, including the member
           // read of a call whose argument is selected here. Preserve its exact
           // occurrence. Domain still proves the full evaluation interval
@@ -1117,7 +1145,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           const auto* consumer = std::get_if<OpId>(&use->owner);
           const bool callee = use->role == OperandRole::kCallee && consumer;
           if (!references.Contains(*use) && (!callee || MemberProperty(graph, evaluation, *consumer) != OpId{id})) {
-            if (!checked_field_root && enclosing_value && native_field_result(*enclosing_value, first.branch)) {
+            if (!checked_field_root && enclosing_value && staged_field_result(*enclosing_value, first.branch)) {
               const auto root = operand_root(first.merged);
               if (root && output_value(*root) == enclosing_value) field_root = root;
             }

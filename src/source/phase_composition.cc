@@ -163,6 +163,23 @@ class Composition {
       }
     }
     if (saved_arguments) {
+      // The first read of a retained value can belong to an inner predicate
+      // whose merged value is tested by an enclosing argument selection.
+      // Borrow the latter's argument identity along the certified predicate
+      // ownership links. Compose still proves the first save, event order,
+      // and catch state at the actual inner predicate.
+      std::vector<std::uint8_t> indexed(regions_.size());
+      for (std::size_t i = 0; i < regions_.size(); ++i) {
+        std::size_t depth = 0;
+        auto at = std::optional{i};
+        while (at && !indexed[*at] && !selection_spans_[*at].saved_argument) {
+          indexed[*at] = 1;
+          span_stack_[depth++] = *at;
+          at = predicate_parent_[*at];
+        }
+        const auto argument = at ? selection_spans_[*at].saved_argument : std::nullopt;
+        while (depth) selection_spans_[span_stack_[--depth]].saved_argument = argument;
+      }
       saved_arguments.reset();
     }
     incoming_.resize(graph.blocks.size()); outgoing_.resize(graph.blocks.size());
@@ -207,8 +224,7 @@ class Composition {
     // predicate subtrees. A predicate snapshot executes at its verified first
     // test even when its result is also read by another test or the call arm.
     owner_.resize(graph.ops.size()); owned_count_.resize(graph.ops.size());
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      const auto root = roots[i];
+    const auto selection_owner = [&](OpId root) {
       std::optional<OpId> owner;
       if (root.value < plan.phase_prefixes.size() && plan.phase_prefixes[root.value]) owner = plan.phase_prefixes[root.value];
       else if (region_of_[root.value] && Committed(root)) owner = root;
@@ -223,7 +239,19 @@ class Composition {
         if (const auto* call = std::get_if<OpId>(&use.owner))
           owner = plan.phase_prefixes[roots[call->value].value];
       }
-      if (!owner || !Event(OpId{static_cast<std::uint32_t>(i)})) continue;
+      return owner;
+    };
+    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      const OpId id{static_cast<std::uint32_t>(i)};
+      if (!Event(id)) continue;
+      auto owner = selection_owner(roots[i]);
+      if (!owner) {
+        // Literal definitions and nested operands execute at their checked
+        // allocation occurrence. Their original events share its selection
+        // owner, while SelectionSpan still replays order and catch state.
+        if (const auto literal = LiteralOwner(id)) owner = selection_owner(roots[literal->value]);
+      }
+      if (!owner) continue;
       owner_[i] = owner; ++owned_count_[owner->value];
     }
     latest_.resize(graph.ops.size());
@@ -265,6 +293,7 @@ class Composition {
   // Returns whether the node has a proved span (kVerify throws instead).
   bool Compose(OpId consumer, Mode mode, std::span<std::optional<WorkBlockId>> argument_joins = {},
       bool replay_local_references = false) {
+    if (consumer.value < entry_thrower_.size()) entry_thrower_[consumer.value].reset();
     const auto& op = graph_.ops[consumer.value];
     const bool may_throw = EvaluationMayThrow(graph_, plan_, consumer);
     const auto fail = [&]() -> bool {
@@ -349,6 +378,7 @@ class Composition {
       begin_[consumer.value] = {op.block, op.order};
       last_[consumer.value] = atom->last;
       if (transitive_) thrower_[consumer.value] = thrower;
+      if (transitive_ && atom->prefix_thrower) SetEntryThrower(consumer, *atom->prefix_thrower);
       return true;
     }
     if (op.life != ValueLife::kLive || excluded_[consumer.value] ||
@@ -360,12 +390,19 @@ class Composition {
     // known; never invent an exception exit on the copy/binary operation.
     // Each insertion checks its real dispatch and pre-throw copy state.
     std::optional<OpId> subtree_thrower;
+    std::optional<OpId> last_thrower;
+    OpId active_throw = consumer;
+    bool staged = false;
+    // Operands are visited backwards. Once a checked child changes the
+    // snapshot, earlier siblings must match its entry, while the parent
+    // still ends with the last stage it evaluated.
     const auto fits_catch = [&](OpId thrower) {
       if (!transitive_)
         return may_throw && corridors_.SameCatch(thrower, consumer) && !corridors_.NeedsLocalStage(thrower);
       if (corridors_.NeedsLocalStage(thrower) ||
           (subtree_thrower && !corridors_.SameCatch(thrower, *subtree_thrower)) ||
-          (may_throw && !corridors_.SameCatch(thrower, consumer))) return false;
+          (may_throw && !corridors_.SameCatch(thrower, active_throw))) return false;
+      if (!last_thrower) last_thrower = thrower;
       subtree_thrower = thrower;
       return true;
     };
@@ -410,7 +447,9 @@ class Composition {
         const auto index = *region_of_[link.selection->value];
         if (stop.kind != Stop::Kind::kJoin || stop.region != index) return fail();
         const auto* span = SelectionSpan(index);
-        if (!span || span->throws.prefix || (span->throws.site && !fits_catch(*span->throws.site))) return fail();
+        if (!span || span->throws.prefix) return fail();
+        if (span->throws.site && !RetainsFieldPredicateStage(*link.selection, *span->throws.site, consumer) &&
+            !fits_catch(*span->throws.site)) return fail();
         const auto inner = span->begin;
         if (!last) last = *link.selection;
         events = selection = true; cursor = inner; stop = Next(cursor);
@@ -456,6 +495,11 @@ class Composition {
       if (!fits) {
         if (link.added) continue;
         return fail();
+      }
+      if (producer.value < entry_thrower_.size() && entry_thrower_[producer.value]) {
+        active_throw = *entry_thrower_[producer.value];
+        subtree_thrower = active_throw;
+        staged = true;
       }
       if (checked_mode_) {
         checked |= checked_tree_[producer.value] != 0;
@@ -520,12 +564,13 @@ class Composition {
     }
     if (transitive_) {
       if (may_throw) {
-        if (subtree_thrower && !corridors_.SameCatch(*subtree_thrower, consumer)) return fail();
+        if (subtree_thrower && !corridors_.SameCatch(*subtree_thrower, active_throw)) return fail();
         // The root itself has not moved: its own staging is allowed. Any
         // parent must prove the same snapshot and a supported staging placement.
-        subtree_thrower = consumer;
+        last_thrower = consumer;
       }
-      thrower_[consumer.value] = subtree_thrower;
+      thrower_[consumer.value] = may_throw || staged ? last_thrower : subtree_thrower;
+      if (staged && subtree_thrower) SetEntryThrower(consumer, *subtree_thrower);
     }
     valid_[consumer.value] = 1; events_[consumer.value] = events; selection_[consumer.value] = selection;
     fresh_[consumer.value] = fresh; begin_[consumer.value] = cursor; last_[consumer.value] = last;
@@ -883,10 +928,12 @@ class Composition {
     return nodes_;
   }
   void VerifyEarlierArgument(const PhaseArgumentOperand& argument,
-      std::span<const std::optional<UseId>> verified_cuts = {}) {
+      std::span<const std::optional<UseId>> verified_cuts = {},
+      std::span<const std::optional<UseId>> reference_cuts = {}) {
     const auto root = argument.producer;
     Require(root.value < graph_.ops.size());
-    if (valid_[root.value]) Require(verified_cuts.empty() || !verified_cuts[root.value]);
+    if (valid_[root.value]) Require((verified_cuts.empty() || !verified_cuts[root.value]) &&
+        (reference_cuts.empty() || !reference_cuts[root.value]));
     else {
       // Replay every owned event and selection join inside the argument.
       ReplayReferences(true);
@@ -1003,7 +1050,7 @@ class Composition {
     return !native_fields_.empty() && native_fields_[id.value].has_value();
   }
   struct StagedField { OpId allocation, previous; };
-  struct StagedOperand { OpId last; UseId input; };
+  struct StagedOperand { OpId last; UseId input; std::optional<OpId> prefix_thrower; };
   void PrepareStagedFields() {
     if (!transitive_ || checked_mode_ || snapshot_reads_ || !plan_.literals ||
         std::none_of(seed_.begin(), seed_.end(), [&](const auto& seed) { return seed.has_value(); })) return;
@@ -1053,6 +1100,14 @@ class Composition {
     if (staged.previous == staged.allocation && EvaluationMayThrow(graph_, plan_, staged.allocation))
       signature = staged.allocation;
     const auto thrown = thrower_[field.value];
+    if (signature && thrown && !corridors_.SameCatch(*signature, *thrown)) {
+      if (const auto* stage = corridors_.LiteralStage(field);
+          stage && corridors_.SameCatch(*signature, stage->prefix) && corridors_.SameCatch(*thrown, stage->tail) &&
+          (!verified_emission_ || corridors_.CoversOperandStage(field, stage->tail, *verified_emission_))) {
+        if (!object->prefix_thrower) object->prefix_thrower = signature;
+        signature = thrown;
+      }
+    }
     if (before.kind != Stop::Kind::kEvent || before.op != staged.previous ||
         (thrown && (corridors_.NeedsLocalStage(*thrown) ||
                     (signature && !corridors_.SameCatch(*signature, *thrown))))) {
@@ -1062,10 +1117,16 @@ class Composition {
     if (object->last != field) return;
     const auto id = staged.allocation;
     const auto& allocation = graph_.ops[id.value];
-    literal_atoms_[id.value] = LiteralReferenceView{field, object->input, signature};
+    literal_atoms_[id.value] = LiteralReferenceView{.last = field, .input = object->input,
+        .thrower = signature, .prefix_thrower = object->prefix_thrower};
+    if (object->prefix_thrower) SetEntryThrower(id, *object->prefix_thrower);
     valid_[id.value] = events_[id.value] = selection_[id.value] = 1;
     begin_[id.value] = {allocation.block, allocation.order};
     last_[id.value] = field;
+  }
+  void SetEntryThrower(OpId root, OpId prefix) {
+    if (entry_thrower_.empty()) entry_thrower_.resize(graph_.ops.size());
+    entry_thrower_[root.value] = prefix;
   }
   void AddPending(std::vector<OpId>& values, OpId id) {
     if (values.empty()) {
@@ -1546,6 +1607,18 @@ class Composition {
   std::optional<OpId> SharedPrefix(OpId operation) const {
     return verified_emission_ ? corridors_.SharedPrefix(operation, *verified_emission_) : std::nullopt;
   }
+  bool RetainsFieldPredicateStage(OpId branch, OpId site, OpId consumer) {
+    const auto* selected = FindPhaseSelectionOperand(graph_, plan_, branch);
+    if (!selected || !selected->prefix_dispatch || selected->StagedCall() ||
+        !IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, selected->execution)) return false;
+    const auto prefix = *selected->prefix_dispatch;
+    // The selection already owns every arm and prefix using the original
+    // snapshot at this predicate. Its enclosing field still owns the tail.
+    return prefix.value < plan_.phase_prefixes.size() && plan_.phase_prefixes[prefix.value] == branch &&
+        corridors_.HasCatchCopies(prefix) && corridors_.SameCatch(prefix, site) &&
+        corridors_.SameDispatch(site, consumer) &&
+        (!verified_emission_ || corridors_.KeepsOriginalSave(prefix, *verified_emission_));
+  }
   // Memoized source intervals include only certified predicate dependencies.
   // Each dependency is visited once, with no recursive C++ stack or repeated
   // ancestor walks. The caller checks the aggregate original throw scope.
@@ -1641,7 +1714,7 @@ class Composition {
   bool replay_references_ = false;
   std::optional<OpId> prefix_root_;
   UseId prefix_end_{};
-  std::vector<std::optional<OpId>> thrower_;
+  std::vector<std::optional<OpId>> thrower_, entry_thrower_;
   std::vector<std::uint8_t> checked_tree_;
   std::vector<ReferenceComposition> references_;
   bool propose_later_arguments_ = false;
@@ -1726,6 +1799,10 @@ ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, con
   // value. The read/guard interval and every later read of the saved value
   // have separate checks in the same composition.
   Composition proof(graph, plan, !plan.guarded_reads.empty(), true, &normal);
+  // An extension must replay the complete saved operand forest. Load its
+  // checked occurrences before enabling new proposals, so an already saved
+  // subexpression keeps its original first event and exception state.
+  if (published) proof.Load(published->composition.operands);
   proof.ReplayReferences(published != nullptr);
   std::vector<std::pair<OpId, UseId>> edges;
   edges.reserve(graph.ops.size());
@@ -2176,6 +2253,10 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     return VerifyResultSavedEvaluation(graph, plan);
   }
   Require(plan.flow == EvaluationFlow::kPhased);
+  for (std::size_t i = 0; i < plan.phase_compositions.size(); ++i) {
+    const auto root = plan.phase_compositions[i];
+    Require(root.value < graph.ops.size() && (!i || plan.phase_compositions[i - 1] < root));
+  }
   // A replay mark selects one verification domain. Shared literal coverage
   // may allow a root in both lists, but cannot justify counting its one
   // replay mark twice or borrowing a different root's mark.
@@ -2194,9 +2275,26 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   }
   mask.resize(graph.ops.size());
   std::vector<std::optional<UseId>> prefix_ends;
+  std::vector<std::optional<UseId>> reference_prefixes;
   std::vector<std::optional<WorkBlockId>> joins;
   for (const auto& selected : plan.phase_selections) {
-    if (!selected.composed_join) continue;
+    if (!selected.composed_join) {
+      const auto* reference = std::get_if<PhaseCallReference>(&selected.owner);
+      if (!reference || !selected.input ||
+          !std::ranges::binary_search(plan.phase_compositions, reference->call)) continue;
+      // The verified direct selection owns the call's lookup and earlier
+      // operands at their exact uses. Its earliest argument bounds the
+      // ordinary replay, even without a composed join. Checked operands
+      // keep their independent read/guard proof.
+      Require(reference->call.value < graph.ops.size() && selected.input->value < graph.uses.size());
+      const auto& input = graph.uses[selected.input->value];
+      Require(input.role == OperandRole::kArgument &&
+          input.owner == decltype(OperandUse::owner){reference->call});
+      if (reference_prefixes.empty()) reference_prefixes.resize(graph.ops.size());
+      auto& cut = reference_prefixes[reference->call.value];
+      if (!cut || *selected.input < *cut) cut = selected.input;
+      continue;
+    }
     const auto* reference = selected.ComposedReference();
     Require(reference && reference->call.value < graph.ops.size() && selected.input &&
         selected.input->value < graph.uses.size());
@@ -2219,10 +2317,9 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   Composition proof(graph, plan, false, true);
   proof.BorrowVerifiedEmission(verified_emission);
   auto replay = plan.phase_reference_replays.begin();
-  for (std::size_t i = 0; i < plan.phase_compositions.size(); ++i) {
-    const auto root = plan.phase_compositions[i];
-    Require(root.value < graph.ops.size() && (!i || plan.phase_compositions[i - 1] < root));
-    const auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
+  for (const auto root : plan.phase_compositions) {
+    auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
+    if (!cut && !reference_prefixes.empty()) cut = reference_prefixes[root.value];
     // A complete outer tree can own a nested call's composed selection.
     // Collect every replayed use's join; a root-local cut only controls the
     // prefix boundary, not which nested proofs must survive this handoff.
@@ -2237,7 +2334,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   if (!plan.phase_compositions.empty()) MaskMemberUpdates(plan, mask);
   proof.MaskLiteralMembers(mask);
   verify_earlier_arguments([&](const PhaseArgumentOperand& argument) {
-    proof.VerifyEarlierArgument(argument, prefix_ends);
+    proof.VerifyEarlierArgument(argument, prefix_ends, reference_prefixes);
   });
   if (!plan.checked_compositions.empty()) {
     const bool checked_staged_arguments = !plan.phase_reference_replays.empty() &&

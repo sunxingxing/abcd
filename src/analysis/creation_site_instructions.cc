@@ -18,7 +18,8 @@ CreationSiteInstructions::CreationSiteInstructions(CreationSiteInstructions&& ot
     : file_(std::exchange(other.file_, nullptr)), header_(other.header_), index_(other.index_),
       functions_(std::move(other.functions_)), classes_(std::move(other.classes_)),
       role_uses_(std::move(other.role_uses_)),
-      instruction_counts_(std::move(other.instruction_counts_)) {}
+      instruction_counts_(std::move(other.instruction_counts_)),
+      property_enumeration_methods_(std::move(other.property_enumeration_methods_)) {}
 
 std::variant<FunctionSiteAction, CreationError> LiftFunctionSiteAction(
     const abc::DecodedInstruction& instruction) {
@@ -66,8 +67,10 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::CollectIndexed
     for (const auto& method : index.methods) {
       if (!method.code) continue;
       std::uint32_t instruction_count = 0;
+      bool enumerates = false;
       const auto frame_size = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
       const auto collect = [&](abc::CodeOffset pc, const abc::DecodedInstruction& decoded) {
+        enumerates |= decoded.opcode == abc::Opcode::kGETPROPITERATOR;
         if (!VisitMethodRoleUses(method.offset, decoded, [&](MethodRoleUse use) {
               result.role_uses_.push_back(use);
               return true;
@@ -100,7 +103,7 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::CollectIndexed
           const auto* instruction = std::get_if<abc::DecodedInstruction>(&decoded);
           const auto before = sites();
           if (!instruction || !instruction->size || instruction->size > bytes.size() - pc ||
-              !collect(abc::CodeOffset{pc}, *instruction) || sites() == before) return {};
+              !collect(abc::CodeOffset{pc}, *instruction) || (sites() == before && instruction->opcode != abc::Opcode::kGETPROPITERATOR)) return {};
           next = pc + instruction->size;
         }
       } else {
@@ -111,7 +114,7 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::CollectIndexed
               ++instruction_count;
               const auto before = sites();
               if (!collect(instruction.offset, instruction.decoded)) return false;
-              if (capture && sites() != before) {
+              if (capture && (sites() != before || instruction.decoded.opcode == abc::Opcode::kGETPROPITERATOR)) {
                 const std::uint32_t pc = instruction.offset.value;
                 capture->append(reinterpret_cast<const char*>(&pc), sizeof(pc));
                 ++count;
@@ -124,8 +127,10 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::CollectIndexed
           std::memcpy(capture->data() + start + sizeof(instruction_count), &count, sizeof(count));
         }
       }
+      const auto position = static_cast<std::uint32_t>(&method - index.methods.data());
       if (!result.instruction_counts_.empty())
-        result.instruction_counts_[&method - index.methods.data()] = instruction_count;
+        result.instruction_counts_[position] = instruction_count;
+      if (enumerates) result.property_enumeration_methods_.push_back(abc::MethodPosition{position});
     }
     if (!saved.empty() || file.CheckReadConsistency()) return {};
     return result;

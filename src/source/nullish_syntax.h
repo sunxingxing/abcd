@@ -47,7 +47,19 @@ struct OptionalContinuationSyntax {
   OptionalPrefix prefix;
 };
 using NullishProjection = std::variant<OptionalMemberSyntax, OptionalCallSyntax, NullishFallbackSyntax, OptionalContinuationSyntax>;
+struct NullishExpressionPrefix {
+  ExprId first, predicate;
+};
 enum class NullishStatementForm : std::uint8_t { kExpression, kProgram };
+struct GuardedCallCompletion {
+  NullishEffectId skipped, taken;
+  // Both paths can reduce to copies retired by binding allocation.
+  bool needs_activation = true;
+};
+struct JoinedOptionalInvocation {
+  ExprId base;
+  std::uint32_t first_member, member_count;
+};
 
 // Native nullish syntax over an unchanged verified expression/statement tree.
 // Tests refer to one binding/receiver domain. An ordered reference-forming
@@ -55,6 +67,9 @@ enum class NullishStatementForm : std::uint8_t { kExpression, kProgram };
 struct NullishSyntax {
   std::vector<NullishEffect> effects;
   std::vector<std::optional<NullishProjection>> projections;
+  // Original leading comma operands still execute before every outcome of
+  // the optional expression, including the short-circuited outcomes.
+  std::vector<std::optional<NullishExpressionPrefix>> expression_prefixes;
   std::vector<std::optional<ExprId>> omitted_by;
   std::vector<std::optional<ExprId>> omitted_properties_by;
   std::vector<std::optional<NullishProjection>> statement_projections;
@@ -67,6 +82,9 @@ struct NullishSyntax {
   // Ordered effects shared by all normal exits of a discarded statement.
   // Allocated only for projections that keep a multi-effect continuation.
   std::vector<std::optional<NullishEffectId>> statement_tail_effects;
+  // Separate normal continuations of a native optional invocation. A local
+  // activation marker is set by its first argument and read after the call.
+  std::vector<std::optional<GuardedCallCompletion>> guarded_call_completions;
   std::vector<std::optional<StmtId>> statement_transfers;
   std::vector<NullishStatementForm> statement_forms;
   std::vector<std::optional<StmtId>> statement_omitted_by;
@@ -76,6 +94,8 @@ struct NullishSyntax {
   // A verified native callee at a mandatory invocation. The guard's original
   // statement owns source positions for discarded private transfer stores.
   std::vector<std::optional<StmtId>> joined_calls;
+  std::vector<std::optional<JoinedOptionalInvocation>> joined_optional_invocations;
+  std::vector<ExprId> joined_optional_members;
   [[nodiscard]] std::size_t Storage() const;
   [[nodiscard]] bool Retains(ExprId root, ExprId child) const;
   [[nodiscard]] ExprId Base(const FunctionTree& tree, ExprId root) const;

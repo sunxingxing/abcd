@@ -26,7 +26,7 @@ const fixtures = {
 };
 
 const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-function observe(run, values, fault) {
+function observe(run, values, fault, invoke = (call, {input, consume, fallback}) => call(input, consume, fallback)) {
   const error = {};
   const trace = [];
   function event(label) {
@@ -61,7 +61,7 @@ function observe(run, values, fault) {
   function consume(...values) { event(['consume', ...values]); return values; }
   function fallback() { event('fallback'); return 'computed'; }
   try {
-    return {trace, result: run(input, consume, fallback)};
+    return {trace, result: invoke(run, {input, consume, fallback, event, error})};
   } catch (caught) {
     if (caught?.name === 'AssertionError') throw caught;
     return {trace, thrown: caught === error ? 'original' : caught?.name};
@@ -96,6 +96,62 @@ try {
         for (const fault of ['', 'get next', 'next 1', 'done 1', 'value 0', 'value 1',
           'value 2', 'done 3', 'value 3', 'get return', 'return', 'primitive step', 'primitive close', 'fallback']) {
           assert.deepEqual(observe(recovered, values, fault), observe(original, values, fault),
+            JSON.stringify({name, api, opt, values, fault}));
+          ++comparisons;
+        }
+      }
+    }
+  }
+  const assignments = {
+    binding: `let value = input.before();
+      try { [value] = input.values; return input.after(value); }
+      catch (error) { return caught(value, error); }`,
+    otherBindings: `let a = input.before(), b = input.second(), c = input.third();
+      try { [a] = input.values; return input.after(a, b, c); }
+      catch (error) { return caught(c, a, b, error); }`,
+  };
+  const invokeAssignment = (call, {input, event, error}) => {
+    const before = {}, second = {}, third = {};
+    const identities = new Map([[before, 'old'], [second, 'second'], [third, 'third'], [error, 'original error']]);
+    const identify = value => identities.get(value) ?? (value instanceof TypeError ? 'TypeError' : value);
+    const receiver = {
+      before() { event('before'); return before; },
+      second() { event('second'); return second; },
+      third() { event('third'); return third; },
+      get values() { event('get values'); return input; },
+      after(...values) {
+        assert.equal(this, receiver);
+        event('after');
+        return ['normal', ...values.map(identify)];
+      },
+    };
+    return call(receiver, (...values) => ['caught', ...values.map(identify)]);
+  };
+  for (const [name, body] of Object.entries(assignments)) {
+    const source = `export function run(input, caught) { ${body} }`;
+    const original = await load(source);
+    const file = join(work, `${name}.js`);
+    writeFileSync(file, source);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const output = join(work, `${name}-API${api}-O${opt}`), abc = output + '.abc';
+      const options = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${opt}`];
+      execFileSync(compiler, [...options, `--output=${abc}`, file]);
+      execFileSync(engine, [abc, output, '--value-source', '--language-source', '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_complete || row.source_failure);
+      assert.equal(record?.source_complete, true, JSON.stringify(record));
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const values of [[], [7], [undefined, 8]]) {
+        for (const fault of ['', 'get values', 'iterate', 'get next', 'next 0', 'done 0', 'value 0',
+          'get return', 'return', 'primitive close', 'primitive step', 'after']) {
+          const expected = observe(original, values, fault, invokeAssignment);
+          if (name === 'binding' && values[0] === 7) {
+            // A failing step leaves the original binding. A failing close
+            // sees the new binding even though the statement never returns.
+            if (fault === 'next 0') assert.deepEqual(expected.result, ['caught', 'old', 'original error']);
+            if (fault === 'return') assert.deepEqual(expected.result, ['caught', 7, 'original error']);
+          }
+          assert.deepEqual(observe(recovered, values, fault, invokeAssignment), expected,
             JSON.stringify({name, api, opt, values, fault}));
           ++comparisons;
         }

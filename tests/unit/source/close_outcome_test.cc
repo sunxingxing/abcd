@@ -84,6 +84,39 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   const auto keys=std::get<IteratorKeys>(ResolveIteratorKeys(file,method.offset,graph));
   const auto scan=std::get<IteratorProtocolScan>(ScanIteratorProtocols(graph,input,regions,keys));
   const auto derived=std::get<CloseEntries>(DeriveCloseEntries(body,file.header.profile,graph,input,regions,keys,scan));
+  if (method.offset.value == 423 && (mutation == Mutation::kNone ||
+      mutation == Mutation::kRegisters || mutation == Mutation::kSplitDone)) {
+    auto summary = std::get<CloseCompletionSummary>(AnalyzeCloseCompletion(
+        body, file.header.profile, graph, input, regions, keys, scan));
+    unsigned bypassed = 0, taken = 0;
+    CloseMember* reached_throw = nullptr;
+    for (auto& region : summary.regions) {
+      if (!region.outcomes) continue;
+      const auto& events = region.outcomes->events;
+      for (auto& member : region.members) {
+        const auto& phase = flow.nodes[member.node.value];
+        if (phase.phase != ExceptionPhase::kBefore || member.role != CloseMemberRole::kCompletion)
+          continue;
+        if (!std::holds_alternative<ThrowOperation>(flow.instructions[phase.instruction.value].operation))
+          continue;
+        const bool visited = std::ranges::binary_search(events, member.node, {}, &CloseEventFact::node);
+        Check(member.infeasible != visited);
+        if (visited) {
+          ++taken;
+          reached_throw = &member;
+        } else {
+          ++bypassed;
+        }
+      }
+    }
+    Check(bypassed > 0 && taken > 0 && reached_throw);
+    const auto verify = [&] {
+      return VerifyCloseCompletion(body, file.header.profile, graph, input, regions, keys, scan, summary);
+    };
+    Check(std::holds_alternative<std::uint64_t>(verify()));
+    reached_throw->infeasible = true;
+    Check(std::get<CloseCompletionFailure>(verify()).kind == CloseCompletionError::kCorrespondence);
+  }
   const CompletionRelationInputs inputs(body, file.header.profile, frame.registers,
       flow, ssa, CompletionReplay::kAwaits, CloseOutcomeQuery{}.exceptions);
   for(const auto& c:derived.closes) {

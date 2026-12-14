@@ -18,6 +18,9 @@ struct LiteralReferenceView {
   // The composer must independently match each to the interval.
   std::optional<std::size_t> ordered_events;
   std::uint32_t selected_inputs = 0;
+  // A separately staged eager operand may change the snapshot in a field.
+  // For this forest, thrower denotes the final stage and this its entry.
+  std::optional<analysis::OpId> prefix_thrower;
   bool operator==(const LiteralReferenceView&) const = default;
 };
 enum class LiteralReferenceDomain {

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <bit>
 
+#include "call_plan.h"
 #include "checked_read_event.h"
 #include "effect_order.h"
 #include "evaluation_aliases.h"
@@ -164,12 +165,87 @@ std::vector<std::optional<OpId>> LiteralStageOwners(const ValueProgram& graph,
 } catch (LiteralEventError) {
   throw EvaluationError::kOwnership;
 }
+// O(ops + definitions + arguments log arguments + owned events log stages).
+// The literal and selection plans own evaluation order. Partition the already
+// placed Reference at those exact saves, keeping earlier throwing operands at
+// the callee prefix and later ones under the last normally committed save.
+void PartitionLiteralCallStages(const ValueProgram& graph, const EvaluationPlan& plan,
+    const EffectOrder& order, std::span<const std::optional<OpId>> field_tails, std::span<OpId> parents) {
+  if (field_tails.empty()) return;
+  struct Argument { OpId call; UseId input; const ObjectInit* object; };
+  std::vector<Argument> arguments;
+  const auto fields = [&](const ObjectInit& object) {
+    return std::span(plan.literals->definitions).subspan(object.first, object.count);
+  };
+  for (const auto& object : plan.literals->objects) {
+    const auto allocation = object.allocation;
+    if (!plan.logical_objects[allocation.value] || !plan.operations[allocation.value].consumer) continue;
+    const auto input = *plan.operations[allocation.value].consumer;
+    const auto& use = graph.uses[input.value];
+    const auto* call = std::get_if<OpId>(&use.owner);
+    if (!call || use.role != OperandRole::kArgument ||
+        !std::binary_search(plan.phase_compositions.begin(), plan.phase_compositions.end(), *call) ||
+        std::ranges::none_of(fields(object), [&](OpId field) { return field_tails[field.value].has_value(); })) continue;
+    arguments.push_back({*call, input, &object});
+  }
+  if (arguments.empty()) return;
+  std::ranges::sort(arguments, {}, [](const Argument& a) { return std::pair{a.call, a.input}; });
+  struct Stages { OpId prefix; std::size_t first, count; };
+  std::vector<Stages> calls;
+  std::vector<std::uint32_t> call_slots;
+  std::vector<OpId> tails;
+  const auto before = [&](OpId earlier, OpId later) {
+    const auto& event = graph.ops[later.value];
+    return order.Before(graph, earlier, event.block, event.order);
+  };
+  for (std::size_t first = 0; first < arguments.size();) {
+    const auto call = arguments[first].call;
+    auto end = first + 1;
+    while (end < arguments.size() && arguments[end].call == call) ++end;
+    const auto group = std::span(arguments).subspan(first, end - first);
+    first = end;
+    const auto callee = MemberProperty(graph, plan, call);
+    if (!callee || !MemberReferenceInline(graph, plan, call, *callee) ||
+        parents[callee->value] != call || parents[call.value] != call) continue;
+    const auto start = tails.size();
+    auto active = *callee;
+    for (const auto& argument : group) {
+      Require(before(active, argument.object->allocation));
+      parents[argument.object->allocation.value] = active;
+      for (const auto field : fields(*argument.object)) {
+        if (const auto tail = field_tails[field.value]) {
+          Require(before(active, *tail) && before(*tail, field) && parents[tail->value] == *tail);
+          active = *tail;
+          tails.push_back(*tail);
+        }
+        // An independently staged field retains its own earlier save.
+        if (parents[field.value] == field) parents[field.value] = active;
+      }
+    }
+    Require(before(active, call));
+    parents[callee->value] = *callee;
+    parents[call.value] = active;
+    if (call_slots.empty()) call_slots.resize(graph.ops.size());
+    calls.push_back({*callee, start, tails.size() - start});
+    call_slots[call.value] = static_cast<std::uint32_t>(calls.size());
+  }
+  if (calls.empty()) return;
+  for (std::size_t i = 0; i < parents.size(); ++i) {
+    const auto slot = call_slots[parents[i].value];
+    if (!slot) continue;
+    const auto& stages = calls[slot - 1];
+    const auto interval = std::span(tails).subspan(stages.first, stages.count);
+    const auto id = OpId{static_cast<std::uint32_t>(i)};
+    const auto tail = std::ranges::partition_point(interval, [&](OpId at) { return before(at, id); });
+    parents[i] = tail == interval.begin() ? stages.prefix : *std::prev(tail);
+  }
+}
 // Inline ownership alone excludes selected arms/prefixes. Add their verified
 // source enclosures, then resolve this functional forest once (no CFG walks
 // per variable or expression). Selection/control verifiers still own execution.
 std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const std::optional<OpId>> literal_owners,
-    std::vector<std::optional<std::uint32_t>>& snapshots, std::vector<OpId>& tails) {
+    std::vector<std::optional<std::uint32_t>>& snapshots, const EffectOrder& order, std::vector<OpId>& tails) {
   auto roots = IndexPhaseInlineRoots(graph, plan);
   std::vector<OpId> parents;
   parents.resize(graph.ops.size());
@@ -241,8 +317,24 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
   for (std::size_t i = 0; i < literal_owners.size(); ++i) {
     if (literal_owners[i]) parents[i] = *literal_owners[i];
   }
+  std::vector<std::optional<OpId>> field_tails;
+  const bool composed_literals = plan.literals && !plan.logical_objects.empty() && !plan.phase_compositions.empty();
   for (const auto& selection : plan.phase_selections) {
     const auto* reference = selection.StagedCall();
+    if (selection.stages_literal_operand) {
+      const auto tail = selection.Consumer();
+      Require(!reference && selection.prefix_dispatch && tail != selection.execution);
+      // The field and the eager tail share the new snapshot. The selection's
+      // earlier prefix has a separate original Before owner above.
+      parents[selection.execution.value] = tail;
+      parents[tail.value] = tail;
+      if (composed_literals) {
+        if (field_tails.empty()) field_tails.resize(graph.ops.size());
+        field_tails[selection.execution.value] = tail;
+      }
+      if (tails.empty()) Reserve(tails, plan.phase_selections.size());
+      tails.push_back(tail);
+    }
     if (!reference) continue;
     const auto tail = selection.Consumer();
     // Before the argument's normal copies, effects share the member's
@@ -266,6 +358,7 @@ std::vector<OpId> Owners(const ValueProgram& graph, const EvaluationPlan& plan,
     if (tails.empty()) Reserve(tails, plan.phase_selections.size());
     tails.push_back(tail);
   }
+  PartitionLiteralCallStages(graph, plan, order, field_tails, parents);
   std::sort(tails.begin(), tails.end(), [&](OpId a, OpId b) { return a < b; });
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
   std::vector<Visit> state;
@@ -409,9 +502,16 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   const auto literal_owners = LiteralStageOwners(graph, plan, snapshots, result.literal_close_owners);
   if (!uniform && !native && literal_owners.empty()) return result;
   Require(plan.flow == EvaluationFlow::kPhased);
+  auto built = BuildEffectOrder(graph);
+  if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
+    if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
+    if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
+    throw EvaluationError::kUnavailableValue;
+  }
+  const auto& order = std::get<EffectOrder>(built);
   std::vector<OpId> owners, tails;
   if (uniform || !literal_owners.empty()) {
-    owners = Owners(graph, plan, literal_owners, snapshots, tails);
+    owners = Owners(graph, plan, literal_owners, snapshots, order, tails);
     if (!uniform) {
       // Preserve independent saves in the original staging domain. A literal
       // still follows its actual final expression owner when it is composed.
@@ -439,13 +539,6 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
     if (owners[read.value] == read && owners[guard.value] == read &&
         snapshots[read.value] != snapshots[guard.value]) owners[guard.value] = guard;
   }
-  auto built = BuildEffectOrder(graph);
-  if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
-    if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
-    if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
-    throw EvaluationError::kUnavailableValue;
-  }
-  const auto& order = std::get<EffectOrder>(built);
   CatchSnapshotAliases equivalents;
   std::vector<std::optional<std::uint32_t>> equivalent_snapshots;
   std::vector<std::uint8_t> equivalent_roots;
@@ -514,6 +607,7 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
   Reserve(result.assignments, plan.phis->copies.size());
   Reserve(result.coverage, plan.phis->copies.size());
   result.bundles.resize(plan.phis->bundles.size()); result.entries.resize(graph.ops.size());
+  std::optional<std::vector<std::optional<ValueId>>> save_phi_inputs;
   for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
     const auto* stage = std::get_if<ThrowCopies>(&plan.exceptions->placements[b]);
     if (!stage || !needed[owners[stage->operation.value].value]) continue;
@@ -534,7 +628,16 @@ ExceptionCopyEmission BuildExceptionCopyEmission(const ValueProgram& graph,
              !ValueAvailableAt(graph, order->Dominators(), *value, start.block, start.order))) {
           // Keep the original copies for snapshot equality and exit coverage.
           // Only this physical save may read an earlier equivalent value.
-          const auto input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order, order->Dominators());
+          auto input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order, order->Dominators());
+          if (!input && std::holds_alternative<PhiDefinition>(graph.values[value->value].origin)) {
+            if (!save_phi_inputs) {
+              auto indexed = IndexCatchPhiBindings(graph, plan, order->Dominators(), CatchPhiBindings::kEquivalent);
+              if (const auto* failure = std::get_if<EvaluationFailure>(&indexed)) throw failure->kind;
+              save_phi_inputs.emplace(std::get<std::vector<std::optional<ValueId>>>(std::move(indexed)));
+            }
+            input = CatchSnapshotInputAt(graph, plan, *value, start.block, start.order,
+                order->Dominators(), SnapshotRead::kBeforeCopy, *save_phi_inputs);
+          }
           Require(input.has_value());
           source = *input;
         }

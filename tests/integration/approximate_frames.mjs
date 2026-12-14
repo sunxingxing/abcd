@@ -67,7 +67,25 @@ function observe(Fixture, fault) {
  try {result=receiver.run(hooks);} catch(error) {assert.equal(error,thrown); result='thrown';}
  return {events,result,saved:saved.map(read=>{const value=read();return value===receiver?'self':value;})};
 }
-let traces=0, refused=0;
+
+async function observeNested(Fixture, outer, inner, mode) {
+ const receiver = new Fixture(), events = [], saved = [];
+ const hooks = {
+  outer, inner,
+  save(read) { saved.push(read); },
+  async work(first, second) { events.push(['work', first, second]); },
+  error(error) { throw error; },
+  done(self) { assert.equal(self, receiver); events.push('done'); return 'done'; },
+  finish(self) { assert.equal(self, receiver); events.push('finish'); return 'finish'; },
+ };
+ const result = await receiver.run(hooks, mode);
+ return {result, events, captures: saved.map(read => {
+  const value = read();
+  return value === receiver ? 'self' : value;
+ })};
+}
+
+let traces=0, approximateTraces=0;
 try {
  for (const [name,program] of variants) for (const opt of [0,2]) {
   const js = join(root,name+'.js'), abc = join(root,`${name}-${opt}.abc`);
@@ -78,15 +96,25 @@ try {
   execFileSync(engine,[abc,out,'--workers','8','--debug-artifacts']);
   const {records}=JSON.parse(readFileSync(join(out,'manifest.json')));
   const record=records.find(x=>x.source_status!==2);
-  assert.equal(record.source_approximate,undefined);
   if(name==='nested') {
-   // The ordinary renewal proof itself is missing. A frame approximation
-   // cannot waive that separate obligation merely because loops look similar.
-   assert.equal(record.source_status,4);
-   assert.ok(record.source_omitted_members[0].causes.some(x=>
-     x.domain==='abcd::analysis::EnvironmentRenewalError' && x.value===9));
-   ++refused; continue;
+   // Ordinary execution is available even if alternative exception routes
+   // still lack a native frame-selection proof.
+   assert.equal(record.source_status,5);
+   assert.equal(record.source_approximate,true);
+   assert.equal(record.source_complete,false);
+   assert.equal(record.source_conditional_bindings[0].approximation,'ordinary-lexical-bindings');
+   const recovered=(await load(readFileSync(join(out,record.approximate_source),'utf8'))).Fixture;
+   const original=(await load(program)).Fixture;
+   for (const [outer, inner] of [[[], [2]], [[1], []], [[1], [2]]]) {
+    for (const mode of ['init', 'return']) {
+     assert.deepEqual(await observeNested(recovered,outer,inner,mode),
+      await observeNested(original,outer,inner,mode),`nested/O${opt}/${outer}/${inner}/${mode}`);
+     ++approximateTraces;
+    }
+   }
+   continue;
   }
+  assert.equal(record.source_approximate,undefined);
   assert.equal(record.source_status,0);
   const recovered=(await load(readFileSync(join(out,record.source),'utf8'))).Fixture;
   const original=(await load(program)).Fixture;
@@ -95,5 +123,5 @@ try {
    ++traces;
   }
  }
- console.log(`${traces} exact neighboring traces and ${refused} independent renewal refusals passed`);
+ console.log(`${traces} exact traces and ${approximateTraces} ordinary-path traces from approximate output passed`);
 } finally {rmSync(root,{recursive:true,force:true});}

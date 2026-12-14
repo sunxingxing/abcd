@@ -3,8 +3,10 @@
 
 #include "../../../src/source/rest_ownership.h"
 #include "../../../src/source/function_values.h"
+#include "../../../src/source/module_aliases.h"
 #include "../../../src/analysis/phased_value_import.h"
 #include "abcd/analysis/exception_captures.h"
+#include "abcd/analysis/exception_modules.h"
 #include "analysis/ssa_fixture.h"
 #include <string_view>
 namespace {
@@ -335,6 +337,96 @@ void GuardedPrefix(bool caught, bool transport) {
   ++stale.revision.value;
   test::Check(std::get<RestOwnershipError>(prove(&stale)) == RestOwnershipError::kOrder);
 }
+
+void ModulePrefix(bool transport, bool lazy, bool caught) {
+  const auto frame = std::get<abc::FrameLayout>(
+      abc::BuildFrameLayout(2, 4, {true, true, true, true}));
+  std::vector<std::uint8_t> code;
+  const auto write = [&](abc::Opcode opcode,
+                         std::initializer_list<std::uint8_t> operands = {}) {
+    const auto value = static_cast<std::uint16_t>(opcode);
+    code.push_back(static_cast<std::uint8_t>(value));
+    if (value > UINT8_MAX) code.push_back(static_cast<std::uint8_t>(value >> 8));
+    code.insert(code.end(), operands);
+  };
+  write(lazy ? abc::Opcode::kCALLRUNTIME_LDLAZYMODULEVAR_PREF_IMM8
+             : abc::Opcode::kLDEXTERNALMODULEVAR_IMM8, {0});
+  if (transport) {
+    write(abc::Opcode::kSTA_V8, {1});
+    write(abc::Opcode::kMOV_V8_V8, {0, 1});
+  }
+  write(abc::Opcode::kTHROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16, {0, 0});
+  const auto end = static_cast<std::uint32_t>(code.size());
+  write(abc::Opcode::kCOPYRESTARGS_IMM8, {0});
+  write(abc::Opcode::kRETURN);
+  const auto handler_pc = static_cast<std::uint32_t>(code.size());
+  if (caught) write(abc::Opcode::kRETURNUNDEFINED);
+  constexpr auto profile = abc::ProfileId::kDynamic2400;
+  abc::MethodBody body;
+  for (std::uint32_t pc = 0; pc < code.size();) {
+    const auto instruction = abc::DecodeInstruction(std::span(code).subspan(pc), profile);
+    test::Check(std::holds_alternative<abc::DecodedInstruction>(instruction));
+    const auto& decoded = std::get<abc::DecodedInstruction>(instruction);
+    body.instructions.push_back({{pc}, decoded, {}});
+    pc += decoded.size;
+  }
+  if (caught) {
+    abc::TryRegion region;
+    region.length = end;
+    region.handler_count = 1;
+    body.tries.push_back(region);
+    abc::CatchHandler handler;
+    handler.offset = {handler_pc};
+    handler.length = 1;
+    body.handlers.push_back(handler);
+  }
+  const auto flow = std::get<ExceptionFlow>(
+      BuildExceptionFlow(body, profile, frame.registers, {}, &frame));
+  const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
+  const auto environments = std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
+  const auto module_proof = std::get<ExceptionModules>(ProveExceptionModules(flow, ssa));
+  test::Check(module_proof.reads.size() == 1);
+  const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
+      flow, ssa, {}, PendingExceptionValues::kLanguage, module_proof.loads));
+  const auto checked = VerifyExceptionInputs(flow, ssa, environments, values);
+  test::Check(std::holds_alternative<ExceptionInputProof>(checked));
+  const PhasedValueInput input{flow, ssa, environments, values,
+                              std::get<ExceptionInputProof>(checked), frame};
+  const auto graph = std::get<ValueProgram>(ImportPhasedValues(input));
+  const auto verified = BuildPhasedModuleGuards(input, graph);
+  test::Check(std::holds_alternative<ModuleGuards>(verified));
+  const auto& guards = std::get<ModuleGuards>(verified);
+  test::Check(guards.pairs.size() == 1 && guards.pairs.front().guard.has_value());
+  const auto& pair = guards.pairs.front();
+  ModuleAliases modules{.revision = graph.revision, .cfg_revision = graph.cfg_revision};
+  modules.evaluations.push_back(
+      {pair, std::get<ValueModuleRead>(graph.ops[pair.read.value].operation), {}});
+  const auto prove = [&](const ModuleAliases* evidence) {
+    return ProveRestOwnership(graph, body, frame, 0, nullptr, nullptr, nullptr,
+                             {Strictness::kStrict, nullptr, evidence});
+  };
+  test::Check(std::get<RestOwnershipError>(prove(nullptr)) == RestOwnershipError::kOrder);
+  const auto proof = prove(&modules);
+  if (lazy || caught) {
+    test::Check(std::holds_alternative<RestOwnershipError>(proof));
+    test::Check(std::get<RestOwnershipError>(proof) == RestOwnershipError::kOrder);
+    return;
+  }
+  test::Check(std::holds_alternative<RestOwnership>(proof));
+  const auto& result = std::get<RestOwnership>(proof);
+  test::Check(result.declarations == std::vector<RestDeclarationEvent>{
+      {pair.read, RestDeclarationRole::kModuleRead}, {*pair.guard, RestDeclarationRole::kModuleGuard}});
+  test::Check(std::holds_alternative<RestOwnership>(VerifyRestOwnership(
+      graph, body, frame, 0, result, nullptr, nullptr,
+      {Strictness::kStrict, nullptr, &modules})));
+  auto stale = modules;
+  ++stale.cfg_revision.value;
+  test::Check(std::get<RestOwnershipError>(prove(&stale)) == RestOwnershipError::kOrder);
+  auto approximate = modules;
+  approximate.evaluations.front().pair.guard.reset();
+  approximate.evaluations.front().pair.approximate = true;
+  test::Check(std::get<RestOwnershipError>(prove(&approximate)) == RestOwnershipError::kOrder);
+}
 }  // namespace
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--prefix-read") {
@@ -345,6 +437,10 @@ int main(int argc, char** argv) {
     GuardedPrefix(false, false);
     GuardedPrefix(false, true);
     GuardedPrefix(true, true);
+    ModulePrefix(false, false, false);
+    ModulePrefix(true, false, false);
+    ModulePrefix(false, true, false);
+    ModulePrefix(false, false, true);
     return 0;
   }
   ProjectedPrefix(false);

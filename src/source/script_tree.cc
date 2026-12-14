@@ -53,7 +53,7 @@ RecordSourceResult BuildScriptTree(
     };
     const auto retire = []<class T>(T& owner) { owner = T{}; };
     auto globals = RecordHostScope(host);
-    globals.script_context = &context;
+    globals.record_context = &context;
     globals.family_destination = FamilySourceDestination::kArkTsScript;
     auto read = ReadFunctionFamily(
         file, header, index, lookup, roles, *functions, entry, identity, &context, nullptr, {record.offset.value},

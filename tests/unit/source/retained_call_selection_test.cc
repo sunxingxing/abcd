@@ -17,6 +17,22 @@ using namespace abcd::analysis;
 using namespace abcd::source;
 using test::Check;
 namespace {
+ValueProgram Import(std::span<const std::uint8_t> bytes, unsigned locals, unsigned parameters) {
+  const auto body = test::Body(bytes);
+  const auto semantic = BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, locals + parameters);
+  Check(std::holds_alternative<SemanticMethod>(semantic));
+  const auto& method = std::get<SemanticMethod>(semantic);
+  const auto proof = VerifySemanticSource(body, method, locals + parameters, locals,
+      CapturedValues::kReject, {}, ClosureWrites::kUnknown, {}, CallResultValues::kLanguage);
+  Check(std::holds_alternative<SemanticProof>(proof));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(locals, parameters, {false, false, false, false}));
+  auto imported = ImportNormalValues(body, method, std::get<SemanticProof>(proof), frame);
+  Check(std::holds_alternative<ValueProgram>(imported));
+  auto graph = std::get<ValueProgram>(std::move(imported));
+  Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
+  return graph;
+}
+
 // o.f(g() || saved): the fallback is an invocation value, not a replayable
 // producer in the selected arm. Copies and jump corridors change no proof.
 ValueProgram Graph(unsigned count=1, bool copy=false, bool split=false,
@@ -34,16 +50,7 @@ ValueProgram Graph(unsigned count=1, bool copy=false, bool split=false,
     else bytes.insert(bytes.end(),{0x2a,0,r(2)});
   }
   bytes.push_back(0x64);
-  const auto body=test::Body(bytes);
-  const auto semantic=BuildSemanticMethod(body,abc::ProfileId::kDynamic1206,shift+6);
-  Check(std::holds_alternative<SemanticMethod>(semantic));
-  const auto proof=VerifySemanticSource(body,std::get<SemanticMethod>(semantic),shift+6,shift+3,CapturedValues::kReject,{},ClosureWrites::kUnknown,{},CallResultValues::kLanguage);
-  Check(std::holds_alternative<SemanticProof>(proof));
-  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(shift+3,3,{false,false,false,false}));
-  auto imported=ImportNormalValues(body,std::get<SemanticMethod>(semantic),std::get<SemanticProof>(proof),frame);
-  Check(std::holds_alternative<ValueProgram>(imported));auto graph=std::get<ValueProgram>(std::move(imported));
-  Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph,graph.revision)));
-  return graph;
+  return Import(bytes, shift + 3, 3);
 }
 EvaluationPlan Plan(const ValueProgram& graph) {
   auto built=BuildEvaluationPlan(graph);Check(std::holds_alternative<EvaluationPlan>(built));
@@ -141,5 +148,74 @@ void Scale() {
     Tree(graph,plan,false);
   }
 }
+
+void ArrayArgumentTail() {
+  // invoke(check() || fallback, ...input) with an optional visible effect
+  // between the array's last construction step and the consuming APPLY.
+  using abc::Opcode;
+  for (const bool gap : {false, true}) for (const bool split : {false, true})
+    for (const std::uint8_t shift : {0, 9}) {
+      const auto reg = [shift](unsigned value) { return static_cast<std::uint8_t>(shift + value); };
+      const auto array = reg(0), selected = reg(1), cursor = reg(2), receiver = reg(3);
+      const auto invoke = reg(4), check = reg(5), fallback = reg(6), input = reg(7);
+      std::vector<std::uint8_t> code;
+      const auto emit = [&](Opcode opcode, std::initializer_list<std::uint8_t> operands = {}) {
+        const auto wire = static_cast<std::uint16_t>(opcode);
+        code.push_back(static_cast<std::uint8_t>(wire));
+        if (wire > UINT8_MAX) code.push_back(static_cast<std::uint8_t>(wire >> 8));
+        code.insert(code.end(), operands.begin(), operands.end());
+      };
+      emit(Opcode::kCREATEEMPTYARRAY_IMM8, {0});
+      emit(Opcode::kSTA_V8, {array});
+      emit(Opcode::kLDA_V8, {check});
+      emit(Opcode::kCALLARG0_IMM8, {1});
+      emit(Opcode::kSTA_V8, {selected});
+      emit(Opcode::kCALLRUNTIME_ISTRUE_PREF_IMM8, {0});
+      emit(Opcode::kJNEZ_IMM8, {6});
+      emit(Opcode::kLDA_V8, {fallback});
+      emit(Opcode::kJMP_IMM8, {4});
+      emit(Opcode::kLDA_V8, {selected});
+      emit(Opcode::kSTOWNBYINDEX_IMM8_V8_IMM16, {2, array, 0, 0});
+      emit(Opcode::kLDAI_IMM32, {1, 0, 0, 0});
+      emit(Opcode::kSTA_V8, {cursor});
+      emit(Opcode::kLDA_V8, {input});
+      emit(Opcode::kSTARRAYSPREAD_V8_V8, {array, cursor});
+      if (split) emit(Opcode::kJMP_IMM8, {2});
+      if (gap) {
+        emit(Opcode::kLDA_V8, {check});
+        emit(Opcode::kCALLARG0_IMM8, {3});
+      }
+      emit(Opcode::kLDUNDEFINED);
+      emit(Opcode::kSTA_V8, {receiver});
+      emit(Opcode::kLDA_V8, {invoke});
+      emit(Opcode::kAPPLY_IMM8_V8_V8, {4, receiver, array});
+      emit(Opcode::kRETURN);
+
+      const auto graph = Import(code, shift + 4, 4);
+      const std::vector<ExpressionConstant> constants(graph.ops.size());
+      const auto built = BuildEvaluationPlan(graph, IncomingCells::kReject, {}, {}, {}, {},
+          ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {kSourceContract, {constants, 0}, {}});
+      Check(std::holds_alternative<EvaluationPlan>(built));
+      const auto& plan = std::get<EvaluationPlan>(built);
+      const auto calls = BuildCallPlan(graph, plan);
+      if (gap) {
+        const auto* refusal = std::get_if<CallPlanFailure>(&calls);
+        Check(refusal && std::get_if<CallSpreadError>(&refusal->cause) &&
+            std::get<CallSpreadError>(refusal->cause) == CallSpreadError::kOrder);
+        auto forged = plan;
+        const auto allocation = ArrayInitializations(plan)->arrays.front().allocation;
+        const auto call = std::ranges::find_if(graph.ops, [](const ValueOp& op) {
+          const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
+          return invoke && invoke->form == CallArgumentForm::kApplyArray;
+        });
+        Check(call != graph.ops.end());
+        forged.operations[allocation.value] = {EvaluationKind::kInline, UseId{call->first_use.value + 2}, {}};
+        Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, forged)));
+      } else {
+        const auto* call_plan = std::get_if<CallPlan>(&calls);
+        Check(call_plan && std::holds_alternative<std::uint64_t>(VerifyCallPlan(graph, plan, *call_plan)));
+      }
+    }
 }
-int main(){Variants();Mutations();const auto graph=Graph();Tree(graph,Plan(graph),true);Scale();std::cout<<"retained_call_selection_test: passed\n";}
+}
+int main(){Variants();Mutations();const auto graph=Graph();Tree(graph,Plan(graph),true);Scale();ArrayArgumentTail();std::cout<<"retained_call_selection_test: passed\n";}

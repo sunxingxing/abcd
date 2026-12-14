@@ -48,7 +48,7 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
 [[nodiscard]] std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceInitializerContext(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
-    const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&, const ClassPrivateInstallation* = nullptr);
+    const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInstanceInitializer&, const ClassPrivateInstallation* = nullptr);
 // Fresh unchanged parent (normal or phased creator) and same-file indexes. Bind the indexed call to the
 // actual DEFINEMETHOD occurrence, then read its body through FunctionInput and
 // FunctionValues with initialized dynamic this. No statement/body substitution.
@@ -65,7 +65,7 @@ using ClassInitializerReadFailure = std::variant<ClassInitializerError, Creation
 [[nodiscard]] std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInstanceInitializer(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const analysis::MethodRoleIndex&,
-    const analysis::FunctionCreationSites&, const FileFunction&, const ClassInstanceInitializer&, const RecordModuleContext* modules = nullptr,
+    const analysis::FunctionCreationSites&, const ClassCreator&, const ClassInstanceInitializer&, const RecordModuleContext* modules = nullptr,
     InputCaptureMode mode = InputCaptureMode::kClosed,
     const ClassPrivateInstallation* private_class = nullptr);
 }

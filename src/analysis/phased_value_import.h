@@ -19,6 +19,7 @@ struct PhasedValueInput {
   const ExceptionValueFlow& values;
   const ExceptionInputProof& proof;
   const abc::FrameLayout& frame;
+  FrameLocalInitialization frame_locals = FrameLocalInitialization::kUnproved;
 };
 struct PhasedImportProof { std::uint64_t work; std::size_t allocated_bytes = 0; };
 struct ImportedPhases {

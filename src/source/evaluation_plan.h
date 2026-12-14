@@ -194,6 +194,7 @@ struct PhaseSelectionDomain {
   const ExceptionControl* projection = nullptr;
   std::optional<abc::CodeOffset> invocation_end;
   std::optional<analysis::OpId> retain_indexed_selections;
+  std::optional<analysis::OpId> eager_reference;
 };
 struct PhaseSelectionControl {
   analysis::WorkBlockId header;
@@ -226,8 +227,8 @@ struct PhaseSelectionOperand {
   // Syntax still consumes input at Consumer(). Inline pure dependencies and
   // checked outer selections carry the original execution/exception scope.
   analysis::OpId execution;
-  // A sub-selection of a staged reference executes before the eager tail's
-  // snapshot is installed. Its original member read owns the prefix throws.
+  // A staged expression can install a different snapshot before its eager
+  // tail. The original throwing root owns the selection's prefix saves.
   std::optional<analysis::OpId> prefix_dispatch;
   std::vector<analysis::OpId> prefix;
   std::vector<ConditionPrefix> condition_prefixes;
@@ -253,6 +254,9 @@ struct PhaseSelectionOperand {
   bool copy_arms = false;
   // The callee read and invocation keep distinct original Before schedules.
   bool separate_stages = false;
+  // The eager operation within a staged literal installs its own Before
+  // save after the selection commits the normal arm copies.
+  bool stages_literal_operand = false;
   // Innermost enclosing references proved to share both stages. The base
   // staged reference, if stored in ancestors, precedes these entries.
   std::uint32_t staged_ancestors = 0;
@@ -261,6 +265,7 @@ struct PhaseSelectionOperand {
     if (const auto* reference = std::get_if<PhaseCallReference>(&owner)) return reference;
     return ancestors.empty() ? nullptr : &ancestors.front();
   }
+  [[nodiscard]] bool HasOperandStage() const { return stages_literal_operand || StagedCall(); }
   // Retained normal definitions between the selected join and invocation.
   std::vector<analysis::OpId> trailing;
   [[nodiscard]] analysis::OpId Consumer() const {
@@ -380,6 +385,9 @@ struct EvaluationPlan {
   // A retry can keep the original phi bindings for the early operands of
   // one private array. Selection refresh must preserve that choice.
   std::optional<analysis::OpId> retain_indexed_selections;
+  // Retry only the unresolved invocation. The operand pass and replay both
+  // prove its original eager suffix before moving its method lookup.
+  std::optional<analysis::OpId> eager_reference;
   // A late selection can retain the original producers of a parallel copy
   // arm. Keep that admission available to independent source replay.
   bool retained_copy_arms = false;
@@ -433,8 +441,8 @@ struct EvaluationPlan {
   // objects and phased operand composition share the native forest/placement.
   // Original snapshots, external leaves, effects and catches remain checked.
   std::vector<std::optional<analysis::OpId>> logical_objects;
-  // Own-index definitions materialized together at the last commit. Unlike
-  // selection-owned literals, their already evaluated operands stay roots.
+  // Private definitions materialized together at the original final commit.
+  // Earlier operands keep their original evaluations and retained bindings.
   std::vector<std::optional<analysis::OpId>> retained_literal_definitions;
   // Replay each published construction arm at its original entry and phi use.
   // Recheck the whole arm after placement, even if it now also looks ordinary.
@@ -932,7 +940,8 @@ BuildEvaluationPlan(
     ClassStorageSource class_storage = ClassStorageSource::kExplicit,
     const DerivedNativeProtocol* derived = nullptr,
     std::span<const analysis::OpId> lexical_receiver_checks = {},
-    std::span<const IncomingCell> entry_demands = {});
+    std::span<const IncomingCell> entry_demands = {},
+    EvaluationClassInput class_input = {});
 [[nodiscard]] std::variant<std::uint64_t, EvaluationFailure> VerifyPhasedEvaluationPlan(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan, const ForOfEvaluationInput* for_of = nullptr,
     const analysis::ExceptionRegions* exception_regions = nullptr);

@@ -6,53 +6,76 @@
 
 #include <algorithm>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 
 
 namespace abcd::analysis {
-std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyEntryFrames(
-    std::span<const ExceptionNodeId> phases) const {
+template<class Selections>
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyEntryAncestorSelections(
+    const Selections& selections, CapturedDepth depth) const {
   using Error = EnvironmentFrameError;
   try {
-    if (phases.empty() || !ancestry_) return Error::kInput;
+    if (selections.empty() || !ancestry_) return Error::kInput;
     std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
-    std::pmr::vector<std::uint8_t> seen(&memory);
-    std::pmr::vector<EnvironmentFrameId> pending(&memory);
+    std::pmr::vector<std::optional<CapturedDepth>> seen(&memory);
+    std::pmr::vector<EnvironmentFrameAncestor> pending(&memory);
     bool entry = false;
-    const auto include = [&](EnvironmentFrameId frame) {
-      const auto normalized = SelectAncestor({frame, {}}, {});
+    const auto include = [&](EnvironmentFrameAncestor ancestor) {
+      const auto normalized = SelectAncestor(ancestor, {});
       const auto* value = std::get_if<EnvironmentFrameAncestor>(&normalized);
-      if (!value || value->depth.value) throw Error::kBinding;
+      if (!value) throw Error::kBinding;
       const auto& definition = Definition(value->frame);
       if (std::holds_alternative<EnvironmentFrameEntry>(definition)) {
+        if (value->depth != depth) throw Error::kBinding;
         entry = true;
         return;
       }
       if (!std::holds_alternative<EnvironmentFramePhi>(definition)) throw Error::kCorrespondence;
-      if (seen.empty()) {
-        seen.resize(definitions_.size());
+      if (seen.empty()) seen.resize(definitions_.size());
+      auto& requested = seen[value->frame.value];
+      if (requested) {
+        // Different offsets in an acyclic parent chain cannot select the
+        // same entry ancestor. Equal obligations close loop-carried phis.
+        if (*requested != value->depth) throw Error::kBinding;
+        return;
       }
-      if (seen[value->frame.value]) return;
-      seen[value->frame.value] = true;
-      pending.push_back(value->frame);
+      requested = value->depth;
+      pending.push_back(*value);
     };
-    for (const auto phase : phases) {
-      const auto frame = Before(phase);
-      if (!frame) return Error::kInput;
-      include(*frame);
+    for (const auto selection : selections) {
+      if (!selection) return Error::kInput;
+      include(*selection);
     }
-    // A backedge phi preserves the entry only if every reaching arm
-    // normalizes to the entry or to another such phi, at the same depth.
     for (std::size_t i = 0; i < pending.size(); ++i) {
-      const auto arms = Inputs(pending[i]);
-      if (arms.empty()) return Error::kInput;
-      for (const auto& arm : arms) include(arm.value);
+      const auto current = pending[i];
+      const auto arms = Inputs(current.frame);
+      if (arms.empty()) throw Error::kInput;
+      for (const auto& arm : arms) include({arm.value, current.depth});
     }
     if (!entry) return Error::kCorrespondence;
     return std::uint64_t{};
   } catch (Error error) { return error; }
   catch (const std::bad_alloc&) { return Error::kResourceLimit; }
   catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyEntryFrames(
+    std::span<const ExceptionNodeId> phases) const {
+  const auto selections = phases | std::views::transform([&](ExceptionNodeId phase)
+      -> std::optional<EnvironmentFrameAncestor> {
+    const auto frame = Before(phase);
+    if (!frame) return {};
+    return EnvironmentFrameAncestor{*frame, {}};
+  });
+  return VerifyEntryAncestorSelections(selections, {});
+}
+
+std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyEntryAncestors(
+    std::span<const EnvironmentFrameAncestor> selections, CapturedDepth depth) const {
+  return VerifyEntryAncestorSelections(selections | std::views::transform([](auto selection) {
+    return std::optional{selection};
+  }), depth);
 }
 
 std::variant<std::uint64_t, EnvironmentFrameError> EnvironmentFrames::VerifyAllocationAbsent(

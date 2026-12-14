@@ -922,94 +922,177 @@ void TraceCaptureRoutes(const ExceptionFlow& flow, CaptureRouteTable<RouteDepth>
   TraceRoutes(flow, table, memory, entry, transfer, join);
 }
 
-}  // namespace
+using FrameHeight = std::int64_t;
+using FrameArrivals = std::variant<RepresentativeFrameArrivals, EnvironmentFrameError>;
 
-std::variant<RepresentativeFrameArrivals, EnvironmentFrameError>
-ProposeEnvironmentFrameArrivals(const ExceptionFlow& flow,
-    void (*checkpoint)()) {
+FrameArrivals ProposeDeepestFrameArrivals(const ExceptionFlow& flow,
+    std::span<std::optional<std::int8_t>> change, void (*checkpoint)()) {
   using Error = EnvironmentFrameError;
   using detail::FrameTransition;
-  using Height = std::int64_t;
+  using Height = FrameHeight;
   constexpr Height kUnreached = std::numeric_limits<Height>::min();
   struct Component {
     std::uint32_t root;
     std::size_t first;
   };
+  const auto count = flow.nodes.size();
+  auto& memory = *std::pmr::new_delete_resource();
+  std::pmr::vector<PhaseComponentVisit> visits(count, {}, &memory);
+  std::pmr::vector<Height> height(count, 0, &memory), shift(count, kUnreached, &memory);
+  std::pmr::vector<std::uint32_t> active(&memory), dfs(&memory), members(&memory);
+  std::pmr::vector<Component> components(&memory);
+  VisitPhaseComponents(visits, active, dfs, 1,
+      [&](std::uint32_t phase) { return flow.nodes[phase].successor_count; },
+      [&](std::uint32_t phase, std::uint8_t ordinal) -> std::optional<std::uint32_t> {
+        const auto next = flow.nodes[phase].successors[ordinal].target.value;
+        if (next >= count) throw Error::kInput;
+        return next;
+      },
+      [&](std::uint32_t phase, std::optional<std::uint32_t> parent) {
+        if (checkpoint) checkpoint();
+        const auto& node = flow.nodes[phase];
+        if (node.instruction.value >= flow.instructions.size() ||
+            node.successor_count > node.successors.size()) throw Error::kInput;
+        const auto transition = detail::EnvironmentTransition(flow.instructions[node.instruction.value], node.phase);
+        if (!transition) throw Error::kInput;
+        change[phase] = (*transition == FrameTransition::kPush) - (*transition == FrameTransition::kPop);
+        if (parent) height[phase] = height[*parent] + *change[*parent];
+      },
+      [&](std::uint32_t root, std::span<const std::uint32_t> component) {
+        components.push_back({root, members.size()});
+        members.insert(members.end(), component.begin(), component.end());
+      });
+  // DFS gives an initial relative height within each component. Ordinary
+  // arcs must agree with it. An exceptional arc can carry a different
+  // height back into its own component. Keep it as an alternate arrival
+  // below, so the physical replay still observes any change on each turn.
+  // On the component DAG retain the greatest reached shift.
+  shift[0] = 0;
+  auto end = members.size();
+  for (auto i = components.rbegin(); i != components.rend(); ++i) {
+    for (const auto phase : std::span(members).subspan(i->first, end - i->first)) {
+      if (checkpoint) checkpoint();
+      const auto& node = flow.nodes[phase];
+      const auto height_out = height[phase] + *change[phase];
+      for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
+        const auto next = arc.target.value;
+        const auto target = visits[next].component;
+        const auto offset = height_out - height[next];
+        if (target == i->root) {
+          if (offset != 0 && arc.kind != ExceptionArcKind::kException)
+            return Error::kCorrespondence;
+        } else {
+          shift[target] = std::max(shift[target], shift[i->root] + offset);
+        }
+      }
+    }
+    end = i->first;
+  }
+  std::pmr::vector<EnvironmentFrameEdge> alternatives(&memory);
+  for (std::uint32_t phase = 0; phase < count; ++phase) {
+    if (checkpoint) checkpoint();
+    const auto component = visits[phase].component;
+    if (component == UINT32_MAX) continue;
+    const auto height_out = height[phase] + shift[component] + *change[phase];
+    const auto& node = flow.nodes[phase];
+    for (std::uint8_t i = 0; i < node.successor_count; ++i) {
+      const auto& arc = node.successors[i];
+      const auto next = arc.target.value;
+      if (height_out == height[next] + shift[visits[next].component]) continue;
+      if (arc.kind != ExceptionArcKind::kException) return Error::kCorrespondence;
+      alternatives.push_back({{phase}, i, arc.kind});
+    }
+  }
+  RepresentativeFrameArrivals result;
+  result.alternatives.reserve(alternatives.size());
+  result.alternatives.assign(alternatives.begin(), alternatives.end());
+  return result;
+}
+
+// Ordinary arcs constrain relative frame heights even across SCC boundaries.
+// Keep them before considering exceptional constraints. An inconsistent
+// exceptional edge becomes an alternate arrival, never a removed effect.
+// Weighted union by rank with path compression keeps the work near linear.
+FrameArrivals ProposeConstrainedFrameArrivals(const ExceptionFlow& flow,
+    std::span<const std::optional<std::int8_t>> change, void (*checkpoint)()) {
+  struct FrameHeightSet {
+    std::uint32_t parent;
+    FrameHeight offset = 0;
+    std::uint8_t rank = 0;
+  };
+  auto& memory = *std::pmr::new_delete_resource();
+  std::pmr::vector<FrameHeightSet> sets(flow.nodes.size(), {}, &memory);
+  for (std::uint32_t phase = 0; phase < sets.size(); ++phase) sets[phase].parent = phase;
+  const auto find = [&](std::uint32_t phase) {
+    auto root = phase;
+    FrameHeight offset = 0;
+    while (sets[root].parent != root) {
+      offset += sets[root].offset;
+      root = sets[root].parent;
+    }
+    auto remaining = offset;
+    while (phase != root) {
+      auto& node = sets[phase];
+      const auto previous = node.parent;
+      const auto step = node.offset;
+      node.parent = root;
+      node.offset = remaining;
+      remaining -= step;
+      phase = previous;
+    }
+    return std::pair{root, offset};
+  };
+  const auto constrain = [&](std::uint32_t source, std::uint32_t target) {
+    const auto [left, from] = find(source);
+    const auto [right, to] = find(target);
+    const auto offset = from + *change[source] - to;
+    if (left == right) return offset == 0;
+    if (sets[left].rank < sets[right].rank) {
+      sets[left].parent = right;
+      sets[left].offset = -offset;
+    } else {
+      sets[right].parent = left;
+      sets[right].offset = offset;
+      if (sets[left].rank == sets[right].rank) ++sets[left].rank;
+    }
+    return true;
+  };
+  for (std::uint32_t phase = 0; phase < sets.size(); ++phase) {
+    if (checkpoint) checkpoint();
+    if (!change[phase]) continue;
+    const auto& node = flow.nodes[phase];
+    for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
+      if (arc.kind != ExceptionArcKind::kException && !constrain(phase, arc.target.value))
+        return EnvironmentFrameError::kCorrespondence;
+    }
+  }
+  RepresentativeFrameArrivals result;
+  for (std::uint32_t phase = 0; phase < sets.size(); ++phase) {
+    if (checkpoint) checkpoint();
+    if (!change[phase]) continue;
+    const auto& node = flow.nodes[phase];
+    for (std::uint8_t ordinal = 0; ordinal < node.successor_count; ++ordinal) {
+      const auto& arc = node.successors[ordinal];
+      if (arc.kind == ExceptionArcKind::kException && !constrain(phase, arc.target.value))
+        result.alternatives.push_back({{phase}, ordinal, arc.kind});
+    }
+  }
+  return result;
+}
+
+}  // namespace
+
+std::variant<RepresentativeFrameArrivals, EnvironmentFrameError>
+ProposeEnvironmentFrameArrivals(const ExceptionFlow& flow, void (*checkpoint)()) {
+  using Error = EnvironmentFrameError;
   try {
     const auto count = flow.nodes.size();
     if (!count || count >= UINT32_MAX) return Error::kInput;
-    auto& memory = *std::pmr::new_delete_resource();
-    std::pmr::vector<PhaseComponentVisit> visits(count, {}, &memory);
-    std::pmr::vector<Height> height(count, 0, &memory), shift(count, kUnreached, &memory);
-    std::pmr::vector<std::int8_t> change(count, 0, &memory);
-    std::pmr::vector<std::uint32_t> active(&memory), dfs(&memory), members(&memory);
-    std::pmr::vector<Component> components(&memory);
-    VisitPhaseComponents(visits, active, dfs, 1,
-        [&](std::uint32_t phase) { return flow.nodes[phase].successor_count; },
-        [&](std::uint32_t phase, std::uint8_t ordinal) -> std::optional<std::uint32_t> {
-          const auto next = flow.nodes[phase].successors[ordinal].target.value;
-          if (next >= count) throw Error::kInput;
-          return next;
-        },
-        [&](std::uint32_t phase, std::optional<std::uint32_t> parent) {
-          if (checkpoint) checkpoint();
-          const auto& node = flow.nodes[phase];
-          if (node.instruction.value >= flow.instructions.size() ||
-              node.successor_count > node.successors.size()) throw Error::kInput;
-          const auto transition = detail::EnvironmentTransition(flow.instructions[node.instruction.value], node.phase);
-          if (!transition) throw Error::kInput;
-          change[phase] = (*transition == FrameTransition::kPush) - (*transition == FrameTransition::kPop);
-          if (parent) height[phase] = height[*parent] + change[*parent];
-        },
-        [&](std::uint32_t root, std::span<const std::uint32_t> component) {
-          components.push_back({root, members.size()});
-          members.insert(members.end(), component.begin(), component.end());
-        });
-    // DFS gives an initial relative height within each component. Ordinary
-    // arcs must agree with it. An exceptional arc can carry a different
-    // height back into its own component. Keep it as an alternate arrival
-    // below, so the physical replay still observes any change on each turn.
-    // On the component DAG retain the greatest reached shift.
-    shift[0] = 0;
-    auto end = members.size();
-    for (auto i = components.rbegin(); i != components.rend(); ++i) {
-      for (const auto phase : std::span(members).subspan(i->first, end - i->first)) {
-        if (checkpoint) checkpoint();
-        const auto& node = flow.nodes[phase];
-        const auto height_out = height[phase] + change[phase];
-        for (const auto& arc : std::span(node.successors).first(node.successor_count)) {
-          const auto next = arc.target.value;
-          const auto target = visits[next].component;
-          const auto offset = height_out - height[next];
-          if (target == i->root) {
-            if (offset != 0 && arc.kind != ExceptionArcKind::kException)
-              return Error::kCorrespondence;
-          } else {
-            shift[target] = std::max(shift[target], shift[i->root] + offset);
-          }
-        }
-      }
-      end = i->first;
-    }
-    std::pmr::vector<EnvironmentFrameEdge> alternatives(&memory);
-    for (std::uint32_t phase = 0; phase < count; ++phase) {
-      if (checkpoint) checkpoint();
-      const auto component = visits[phase].component;
-      if (component == UINT32_MAX) continue;
-      const auto height_out = height[phase] + shift[component] + change[phase];
-      const auto& node = flow.nodes[phase];
-      for (std::uint8_t i = 0; i < node.successor_count; ++i) {
-        const auto& arc = node.successors[i];
-        const auto next = arc.target.value;
-        if (height_out == height[next] + shift[visits[next].component]) continue;
-        if (arc.kind != ExceptionArcKind::kException) return Error::kCorrespondence;
-        alternatives.push_back({{phase}, i, arc.kind});
-      }
-    }
-    RepresentativeFrameArrivals result;
-    result.alternatives.reserve(alternatives.size());
-    result.alternatives.assign(alternatives.begin(), alternatives.end());
-    return result;
+    std::pmr::vector<std::optional<std::int8_t>> change(count, {}, std::pmr::new_delete_resource());
+    auto deepest = ProposeDeepestFrameArrivals(flow, change, checkpoint);
+    const auto* failure = std::get_if<Error>(&deepest);
+    if (!failure || *failure != Error::kCorrespondence) return deepest;
+    return ProposeConstrainedFrameArrivals(flow, change, checkpoint);
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }
     catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -1057,7 +1140,8 @@ AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow,
     std::span<const EnvironmentFrameEdge> transitions,
     std::span<const ExceptionNodeId> blocked_commits,
     std::span<const ExceptionNodeId> observations,
-    std::span<const EnvironmentFrameEdge> inactive, const ExceptionSsa* ssa) {
+    std::span<const EnvironmentFrameEdge> inactive, const ExceptionSsa* ssa,
+    EnvironmentCaptureCheck check) {
   using Error = EnvironmentFrameError;
   try {
     const auto count = flow.nodes.size();
@@ -1137,6 +1221,37 @@ AnalyzeEnvironmentCaptureTransitions(const ExceptionFlow& flow,
             flow, *ssa, {before, after, edges, blocked, excluded, guarded},
             guarded, result.after_inactive, memory))
       trace();
+    if (check == EnvironmentCaptureCheck::kUnobservedEntryPop && blocked_commits.empty()) {
+      const auto entry_frame = [](const RouteDepth& route) {
+        const auto* chain = route.Fixed();
+        return chain && chain->outer == CapturedDepth{} && chain->locals == 0;
+      };
+      // A neutral arrival can be considered unchanged here only when both
+      // paths reach the actual invocation entry, with no local allocations.
+      const bool entries = std::ranges::all_of(transitions, [&](const auto& edge) {
+        const auto n = edge.source.value;
+        return flow.nodes[n].phase == ExceptionPhase::kBefore &&
+            edge.kind == ExceptionArcKind::kException && entry_frame(before[n]) &&
+            (!after[n].Witness() || entry_frame(after[n]));
+      });
+      if (entries) {
+        result.entry_pop_unobserved = true;
+        for (std::size_t n = 0; n < count; ++n) {
+          const auto& phase = flow.nodes[n];
+          if (phase.phase != ExceptionPhase::kBefore || !after[n].Witness()) continue;
+          const auto& instruction = flow.instructions[phase.instruction.value];
+          if (std::holds_alternative<PopEnvironment>(instruction.operation)) {
+            // A later pop could dereference a value reached by the first
+            // pop. It has no entry-frame certificate.
+            if (entry_frame(after[n])) continue;
+          } else if (!detail::ObservesEnvironment(instruction) && !EnvironmentFrames::Observe(instruction.operation)) {
+            continue;
+          }
+          result.entry_pop_unobserved = false;
+          break;
+        }
+      }
+    }
     result.sites.reserve(observations.size());
     for (const auto phase : observations) {
       if (phase.value >= count) return Error::kInput;
@@ -1238,6 +1353,11 @@ AnalyzeEnvironmentBindingTransitions(const ExceptionFlow& flow, const ExceptionB
     };
     TraceRoutes(flow, CaptureRouteTable<Binding>{before, after, edges}, memory,
         Binding{DepthState::kFixed, CapturedDepth{}}, transfer, join);
+    result.later_allocations.resize(layout.Size());
+    for (const auto& allocation : view.Allocations()) {
+      if (allocation.environment.value >= result.later_allocations.size()) return Error::kCorrespondence;
+      result.later_allocations[allocation.environment.value] |= after[allocation.instruction].state != DepthState::kUnreached;
+    }
     result.sites.reserve(observations.size());
     for (const auto phase : observations) {
       if (phase.value >= count) return Error::kInput;

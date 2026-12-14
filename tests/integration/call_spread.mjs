@@ -130,4 +130,91 @@ try {
      run(process.execPath, [nestedRunner, nestedOracle, mode]), mode);
  }
 
+ // A source saved before the member lookup is still read at the spread.
+ // Selection and array replay must keep the original getter and iterator order.
+ const selectedCalls = [
+   ['rest', 'receiver, input, key, ...tail', 'return receiver.post(input.read()?.field, input.b, ...tail);'],
+   ['computed', 'receiver, input, key, ...tail', 'return receiver[key](input.publish(input.read()?.field), input.b, ...tail);'],
+   ['saved', 'receiver, input', 'const items = input.items; return receiver.post(input.read()?.field, input.b, ...items);'],
+   ['spreadFirst', 'receiver, input, key, ...tail', 'return receiver.post(...tail, input.read()?.field, input.b);'],
+   ['inline', 'receiver, input', 'return receiver.post(input.read()?.field, input.b, ...input.items);'],
+ ];
+ const loadRun = async text => (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
+ function observeSelected(call, absent, fault, replace) {
+   const events = [], token = {}, item = {};
+   const event = (label, value) => {
+     events.push(label);
+     if (label === fault) throw token;
+     return value;
+   };
+   const receiver = {
+     get post() {
+       return event('get post', function (...values) {
+         assert.equal(this, receiver);
+         event('post');
+         return values.map(value => value === item ? 'original item' : value);
+       });
+     },
+   };
+   const input = {
+     read() {
+       if (replace) Object.defineProperty(receiver, 'post', {value: () => event('replacement')});
+       return event('read', absent ? null : {get field() { return event('field', item); }});
+     },
+     get publish() {
+       return event('get publish', function (value) {
+         assert.equal(this, input);
+         return event('publish', value);
+       });
+     },
+     get b() { return event('b', 7); },
+     get items() {
+       return event('get items', {
+         get [Symbol.iterator]() {
+           return event('get iterator', () => {
+             event('iterator');
+             let first = true;
+             return {next() {
+               const done = !first;
+               first = false;
+               return event('next', {
+                 get done() { return event('done', done); },
+                 get value() { return event('value', item); },
+               });
+             }};
+           });
+         },
+       });
+     },
+   };
+   try {
+     return {result: call(receiver, input, 'post', item, 13), events};
+   } catch (error) {
+     assert.equal(error, token);
+     return {threw: true, events};
+   }
+ }
+ for (const [name, parameters, body] of selectedCalls) {
+   const source = `export function run(${parameters}) { ${body} }`;
+   const original = await loadRun(source);
+   const js = join(dir, `${name}.js`);
+   writeFileSync(js, source);
+   for (const api of [18, 24]) for (const opt of [0, 2]) {
+     const dest = join(dir, `${name}-${api}-O${opt}`), abc = dest + '.abc';
+     const options = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${opt}`];
+     run(metadata.compiler, [...options, `--output=${abc}`, js]);
+     run(structure, [abc, dest, '--workers', '8', '--value-source', '--language-source']);
+     const selected = JSON.parse(readFileSync(join(dest, 'manifest.json'))).records.find(row => row.source_status !== 2);
+     assert.equal(selected?.source_complete, true, `${name}/${api}/O${opt}: ${JSON.stringify(selected?.source_failure)}`);
+     const recovered = await loadRun(readFileSync(join(dest, selected.source), 'utf8'));
+     for (const absent of [false, true]) for (const replace of [false, true]) {
+       const {events} = observeSelected(original, absent, undefined, replace);
+       for (const fault of [undefined, ...new Set(events)]) {
+         assert.deepEqual(observeSelected(recovered, absent, fault, replace),
+           observeSelected(original, absent, fault, replace), `${name}/${api}/O${opt}/${absent}/${replace}/${fault}`);
+       }
+     }
+   }
+ }
+
 } finally {rmSync(dir,{recursive:true,force:true});}

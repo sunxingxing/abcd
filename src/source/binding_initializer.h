@@ -33,6 +33,10 @@ struct DeclarationCompletion {
   DeclarationCompletionKind kind=DeclarationCompletionKind::kInitialize;
   bool operator==(const DeclarationCompletion&) const = default;
 };
+struct DerivedSuperPrefix {
+  StmtId statement;
+  ExprId call;
+};
 // Whole-preparation dimensions, including candidate graphs and repeated
 // analyses. These counters describe performed work, never optimization limits.
 struct RecoveryCost {
@@ -68,9 +72,11 @@ struct BindingInitializers {
   // witness a real emitted statement boundary and catch read for each site.
   std::vector<StmtId> frame_markers, frame_resets_before, frame_resets_return;
   std::vector<StmtId> frame_transfers_before, frame_transfers_return;
+  std::vector<StmtId> frame_resets_after, frame_capture_handlers, frame_predicate_resets;
   bool frame_returns_verified = false;
   // Final flow proof for repeated exception saves inside native array patterns.
   std::vector<ExprId> repeated_pattern_saves;
+  std::vector<DerivedSuperPrefix> derived_super_prefixes;
   RecoveryCost cost;
   std::vector<std::optional<BindingInitializer>> statements;
   std::vector<std::uint8_t> omitted;

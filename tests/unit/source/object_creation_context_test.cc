@@ -7,6 +7,7 @@
 
 #include "../../../src/source/creation_tree_context.h"
 #include "../../../src/source/function_file.h"
+#include "../../../src/source/method_performance.h"
 #include "../../../src/source/object_descriptor_file.h"
 #include "../../../src/source/runtime_name.h"
 #include "../../../src/source/syntax_resolution.h"
@@ -57,10 +58,17 @@ void Run(const std::filesystem::path& path,
           *file, header, index, lookup, roles, functions, parent,
           descriptors.sites, identity);
     };
-    auto contexts = Take<ObjectCreationContexts>(resolve());
-
-    if (scale)
-      std::cout << "scale=" << *scale << " work=" << contexts.work << '\n';
+    unsigned order_checks = 0;
+    auto contexts = [&] {
+      MethodPerformanceSession measure({}, [](void* state, const MethodPerformanceSample& sample) noexcept {
+        if (sample.phase == MethodPhase::kEffectOrder) ++*static_cast<unsigned*>(state);
+      }, &order_checks);
+      return Take<ObjectCreationContexts>(resolve());
+    }();
+    if (scale) {
+      test::Check(order_checks == 1);
+      std::cout << "scale=" << *scale << " order_checks=" << order_checks << '\n';
+    }
     test::Check(contexts.members.size() == (scale ? 2U * *scale : 3U));
     test::Check(std::holds_alternative<ObjectCreationContexts>(resolve()));
 

@@ -87,6 +87,62 @@ const computedCases = [
   {name: 'methodKey', source: computed('[box.key]() { return 3; }') + read, arkts: false, tdz: true},
 ];
 
+const constructCases = [
+  {name: 'constructOnly', source: 'export function make(box, items) { return new box.ctor(...items); }',
+    arkts: true, tdz: false},
+  {name: 'constructSibling', source: `export function make(box, items) {
+    return new box.ctor(1, ...items, 2);
+  }\n${read}`, arkts: true, tdz: true},
+  {name: 'constructCaptured', source: `export function make(box, items) {
+    const run = source => new box.ctor(...source);
+    return run(items);
+  }\n${read}`, arkts: true, tdz: true},
+  {name: 'constructClass', source: `class Factory {
+    make(box, items) { return new box.ctor(...items); }
+  }
+  export function make(box, items) { return new Factory().make(box, items); }\n${read}`,
+    arkts: true, tdz: true},
+  {name: 'constructDirect', source: `export function make(box, items) {
+    return new (function (...values) { this.values = values; })(...items);
+  }\n${read}`, arkts: false, tdz: true},
+  {name: 'constructRegisters', source: `export function make(box, items) {
+    return new box.ctor(items);
+  }\n${read}`, arkts: false, tdz: true},
+];
+
+function observeConstruct(module, fault) {
+  const events = [], marker = new Error('constructor test');
+  const note = label => { events.push(label); if (fault === label) throw marker; };
+  function Constructor(...values) {
+    assert.equal(new.target, Constructor);
+    note('construct');
+    this.values = values;
+  }
+  const box = { get ctor() { note('constructor read'); return Constructor; } };
+  const items = {
+    [Symbol.iterator]() {
+      note('iterator');
+      let finished = false;
+      return {next() {
+        note('next');
+        if (finished) return {done: true};
+        finished = true;
+        return {done: false, get value() { note('value'); return 7; }};
+      }};
+    },
+  };
+  module.check?.(error => {
+    assert.ok(error instanceof nativeError && error.message.includes("'waiting'"), String(error));
+    note('named TDZ');
+  });
+  try {
+    return {events, values: module.make(box, items).values.map(value => value === items ? 'input' : value)};
+  } catch (error) {
+    assert.equal(error, marker);
+    return {events, thrown: true};
+  }
+}
+
 function observeKey(module, keyKind, fault, flag) {
   const events = [], marker = new Error('computed property');
   const symbol = Symbol('target');
@@ -176,6 +232,34 @@ try {
     }
   }
   console.log(`${keyComparisons} computed-property and named TDZ comparisons`);
+  let constructComparisons = 0;
+  for (const {name, source, arkts, tdz} of constructCases) {
+    const input = join(directory, `${name}.js`);
+    writeFileSync(input, source);
+    const expected = await load(source);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `${name}-O${opt}`);
+      const abc = output + '.abc';
+      compile(input, abc, 'js', opt);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_status, 0, `${name}-O${opt} ${JSON.stringify(record)}`);
+      assert.equal(record.source.endsWith('.ets'), arkts);
+      const emitted = join(output, record.source);
+      if (arkts) {
+        const assembly = compile(emitted, output + '-roundtrip.abc', 'ts', opt, ['--dump-assembly']);
+        assert.match(assembly, /^\s*newobjapply\b/m);
+        if (tdz) assert.match(assembly, /throw\.undefinedifholewithname [^\n]*waiting/);
+      }
+      const actual = await load(readFileSync(emitted, 'utf8'));
+      for (const fault of ['', 'constructor read', 'iterator', 'next', 'value', 'construct']) {
+        assert.deepEqual(observeConstruct(actual, fault), observeConstruct(expected, fault), `${name}-O${opt} ${fault}`);
+        ++constructComparisons;
+      }
+    }
+  }
+  console.log(`${constructComparisons} constructor spread and named TDZ comparisons`);
 } finally {
   globalThis.ReferenceError = nativeError;
   rmSync(directory, {recursive: true, force: true});

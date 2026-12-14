@@ -174,7 +174,10 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
       const auto module = modules->ForOwner(file, record);
       const bool script = !module && !enclosure && module_owner.value == record.value &&
           GlobalScripts(root.Identity().contract) && modules->GlobalScriptOwner(file, record);
-      Require((module || script) && (!enclosure || enclosure->Identity() == root.Identity()), Error::kModules);
+      const bool common_js = !enclosure && module_owner.value == record.value &&
+          modules->CommonJsOwner(file, record);
+      Require((module || script || common_js) &&
+          (!enclosure || enclosure->Identity() == root.Identity()), Error::kModules);
       if (enclosure && record_modules.context)
         Require(record_modules.owner == module_owner &&
             record_modules.context->ForOwner(file, record) == module, Error::kModules);
@@ -323,8 +326,13 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           ((&member == &family.members[family.root.value] && root.ClassContext()) ?
               HomeObjectBinding::kClass : lexical ? HomeObjectBinding::kLexicalClass :
               HomeObjectBinding::kNone), Error::kCallable);
-      if (member.tree.conditional_binding_join)
-        Require(recovery == RecoveryMode::kAllowPartial, Error::kSources);
+      if (const auto& frame = member.tree.conditional_binding_join) {
+        // A proved frame selection can survive family preparation. Record
+        // publication still checks the original throw ports and marker placement.
+        Require(recovery == RecoveryMode::kAllowPartial ||
+                    (member.tree.close_frame_selection && !frame->ordinary_frame_approximation),
+                Error::kSources);
+      }
       if (member.tree.recovery_issues.empty()) {
         Require(member.abi.has_value(), Error::kAbi);
         Require(member.sources.has_value(), Error::kSources);

@@ -534,7 +534,7 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
   bool staged_reference = false;
   std::pmr::vector<const PhaseSelectionOperand*> invocation_stages{};
   for (const auto& selection : evaluation_.phase_selections) {
-    if (!selection.StagedCall()) continue;
+    if (!selection.HasOperandStage()) continue;
     if (invocation_stages.empty()) ScratchArray(invocation_stages, graph_.ops.size());
     const auto operation = selection.Consumer();
     Require(!invocation_stages[operation.value], TreeFlowError::kPlacement);
@@ -558,7 +558,7 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
       const auto& op = graph_.ops[operation.value];
       Require(entry == operation && tail->input, TreeFlowError::kPlacement);
       std::optional<ExprId> operand;
-      if (tail->StagedCall()->call == operation) {
+      if (const auto* reference = tail->StagedCall(); reference && reference->call == operation) {
         const auto* call = std::get_if<CallExpr>(&operation_syntax);
         Require(call && call->reference == CallReference::kMember && !call->array_arguments &&
             call->arguments.count == std::get<analysis::ValueInvoke>(op.operation).arguments, TreeFlowError::kPlacement);
@@ -567,6 +567,9 @@ void TreeEdgeFlow::EmbeddedStages(const std::function<void(analysis::OpId, ExprI
         operand = tree_.arguments[call->arguments.first + (tail->input->value - first)];
       } else {
         VisitExpressionChildren(tree_, operation_syntax, [&](ExprId child) {
+          const auto* sequence = std::get_if<SequenceExpr>(&tree_.expressions[child.value].expression);
+          if (!sequence || flow_.expressions[tail->branch.value] != sequence->left) return;
+          Require(!operand, TreeFlowError::kPlacement);
           operand = child;
         });
       }
@@ -799,7 +802,10 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
   for(std::size_t b=0;b<evaluation_.phis->bundles.size();++b) {
     const auto* id=std::get_if<analysis::EdgeId>(&evaluation_.phis->bundles[b].incoming);if(!id)continue;
     const auto& edge=graph_.edges[id->value];
-    if(!view.close_blocks[edge.source.value] && !view.close_blocks[edge.target.value])continue;
+    // A verified forwarding ingress can retire private stage copies before
+    // it enters the close forest. Consume the planner's replacement claim.
+    if (!view.close_blocks[edge.source.value] && !view.close_blocks[edge.target.value] &&
+        !view.exit_copies.ReplacesStage(*id)) continue;
     const auto placement = view.exit_copies.Placement(*id);
     if (placement == ForOfCopyPlacement::kAfterClose || placement == ForOfCopyPlacement::kStepSnapshot) {
       Require(visited_[b], TreeFlowError::kSequence);
@@ -815,9 +821,15 @@ void TreeEdgeFlow::ProtocolOwned(const ForOfEmissionView& view) {
         !view.close_blocks[edge.source.value] && view.close_blocks[edge.target.value]) continue;
     Require(flow_.copies[b].expressions.empty() && flow_.copies[b].temporaries.empty(),TreeFlowError::kSequence);visited_[b]=1;
   }
-  if(evaluation_.exceptions)for(std::size_t c=0;c<evaluation_.exceptions->commits.size();++c) {
-    const auto& commit=evaluation_.exceptions->commits[c];if(!view.close_blocks[commit.block.value])continue;
-    Require(commit.count==0 || view.exit_copies.Private(commit.first),TreeFlowError::kSequence);committed_[c]=1;
+  if (evaluation_.exceptions) for (std::size_t c = 0; c < evaluation_.exceptions->commits.size(); ++c) {
+    const auto& commit = evaluation_.exceptions->commits[c];
+    const bool forwarded = view.completion_ports && !view.forwarding.blocks.empty() &&
+        view.forwarding.blocks[commit.block.value];
+    if (!view.close_blocks[commit.block.value] && !forwarded) continue;
+    for (std::uint32_t i = 0; i < commit.count; ++i) {
+      Require(view.exit_copies.Private(CatchSlotId{commit.first.value + i}), TreeFlowError::kSequence);
+    }
+    committed_[c] = 1;
   }
 }
 void TreeEdgeFlow::Finish() {

@@ -22,6 +22,7 @@ const complete = ['single', 'twoargs', 'computed', 'rewrite', 'throwing', 'nonca
   'phplain', 'phtrue', 'phfalse', 'phthrow', 'phrewrite', 'phnoncall', 'realmlit',
   // Composed across committed selections (call-references.md §5.4).
   'phconcat', 'phtwo', 'phsiblings', 'phprim', 'phprimthrow', 'phrewritearm', 'phassign', 'phthrowarm', 'phorphan', 'phnested',
+  'phcomma',
   // A nested `??` selection whose constant fallback is shared (shared_fallbacks).
   'optarg', 'phireceiver-o0', 'phireceiver-o2'];
 const throwsBeforeCall = new Set(['throwing', 'phthrow', 'phprimthrow', 'phthrowarm']);
@@ -37,8 +38,10 @@ try {
     assert.equal(records.length, 1, name);
     return {output, record: records[0]};
   };
-  const evaluate = file => {
-    const run = spawnSync(process.execPath, [join(fixtures, 'harness.mjs'), file], {encoding: 'utf8'});
+  const evaluate = (file, mode) => {
+    const args = [join(fixtures, 'harness.mjs'), file];
+    if (mode) args.push(mode);
+    const run = spawnSync(process.execPath, args, {encoding: 'utf8'});
     assert.equal(run.status, 0, run.stderr);
     return run.stdout.trim();
   };
@@ -51,6 +54,12 @@ try {
     const decompiled = join(output, record.source);
     const expected = evaluate(original);
     assert.equal(evaluate(decompiled), expected, name);
+    if (name === 'phcomma') {
+      for (const mode of ['lookup-throw', 'argument-throw', 'rewrite', 'replace-receiver',
+        'predicate-false', 'predicate-throw', 'arm-throw']) {
+        assert.equal(evaluate(decompiled, mode), evaluate(original, mode), mode);
+      }
+    }
     const text = readFileSync(decompiled, 'utf8');
     for (const [kind, replace] of [
         ['detach', member => `(0, ${member})(`],
@@ -64,20 +73,6 @@ try {
     }
   }
   assert.ok(mutations.detach > 0 && mutations.reread > 0, JSON.stringify(mutations));
-  // The independent comma effect still breaks the Reference's order proof.
-  const {record} = exportRecord('phcomma');
-  assert.equal(record.source_status, 3, 'phcomma');
-  const causes = record.source_failure?.causes ?? record.source_causes;
-  assert.deepEqual(causes.slice(0, 3).map(cause => cause.domain.split('::').at(-1) + '=' + cause.value),
-    ['FunctionTreeError=1', 'ExpressionError=4', 'CallPlanError=4']);
-  assert.deepEqual(causes.slice(3).map(cause => cause.domain.split('::').at(-1)),
-    ['CallReferenceError', 'EvaluationKind', 'TemporaryReason']);
-  const evidence = record.source_failure?.call_reference ?? record.source_call_reference;
-  assert.equal(evidence.kind, 1);
-  assert.equal(causes[3].value, evidence.kind);
-  assert.equal(causes[4].value, evidence.placement);
-  assert.equal(causes[5].value, evidence.temporary);
-  assert.ok(Number.isInteger(evidence.call) && Number.isInteger(evidence.property));
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

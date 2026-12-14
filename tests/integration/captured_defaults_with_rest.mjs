@@ -7,7 +7,8 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 
 const [engine, compiler] = process.argv.slice(2);
-const load = text => import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
+const moduleUrl = text => 'data:text/javascript;base64,' + Buffer.from(text).toString('base64');
+const load = text => import(moduleUrl(text));
 const directory = mkdtempSync(join(process.cwd(), 'abcd-captured-default-rest-'));
 const cases = [
   ['async', 'export async function run(a = "", b, c, ...tail) { return new Promise(resolve => resolve([a, b, c, tail])); }', 0],
@@ -48,6 +49,15 @@ const guardedModule = `export async function run(a, b, c, d = later, ...tail) {
   return new Promise(resolve => resolve([a, b, c, d, tail]));
 }
 let later = 'ready';`;
+const provider = moduleUrl('export let value; export function set(next) { value = next; }');
+const moduleDefaultCases = [
+  ['import-default', 'import {value} from "./provider.mjs";', 'value', 'return [a, b, tail];'],
+  ['import-closure', 'import {value as fallback} from "./provider.mjs";', 'fallback',
+    'return new Promise(resolve => resolve([a, b, tail]));'],
+  ['import-member', 'import {value} from "./provider.mjs";', 'value.tag', 'return [a, b, tail];'],
+  ['module-local', 'let value = "local"; export {value};', 'value', 'return [a, b, tail];'],
+];
+const loadModuleDefault = source => load(source.replaceAll('./provider.mjs', provider));
 
 function exportRecord(label, source, opt) {
   const input = join(directory, label + '.js');
@@ -154,9 +164,46 @@ async function observeCallback(module, label, length, mode) {
   return effects;
 }
 
+async function observeModuleDefault(module, bindings, label, marker) {
+  const {run} = module;
+  const member = label === 'import-member';
+  const local = label === 'module-local';
+  assert.equal(run.length, 1);
+  const events = [];
+  for (const value of [marker, 0]) {
+    bindings.set(member ? {get tag() { events.push('get'); return value; }} : value);
+    const [, omitted, empty] = await run('first');
+    const [, explicit, rest] = await run('first', undefined, marker, 4);
+    assert.equal(omitted, local ? 'local' : value);
+    assert.equal(explicit, omitted);
+    assert.deepEqual(empty, []);
+    assert.deepEqual(rest, [marker, 4]);
+    assert.equal(rest[0], marker);
+    const [, provided, other] = await run('first', null, marker, 4);
+    assert.equal(provided, null);
+    assert.notEqual(rest, other);
+    rest.pop();
+    assert.deepEqual(other, [marker, 4]);
+  }
+  if (member) {
+    assert.equal(events.length, 4);
+    const failure = new Error('module default');
+    bindings.set({get tag() { events.push('throwing get'); throw failure; }});
+    const rejected = run(0).then(() => assert.fail('default should reject'), error => {
+      assert.equal(error, failure);
+      events.push('reject');
+    });
+    events.push('promise');
+    queueMicrotask(() => events.push('tick'));
+    await rejected;
+  }
+  return events;
+}
+
 let comparisons = 0;
 let guardedComparisons = 0;
 let callbackComparisons = 0;
+let moduleComparisons = 0;
 try {
   const marker = {};
   for (const [label, source, length] of cases) {
@@ -211,6 +258,18 @@ try {
         ++callbackComparisons;
       }
     }
+    for (const [label, prefix, initializer, body] of moduleDefaultCases) {
+      const source = `${prefix}
+export async function run(a, b = ${initializer}, ...tail) { ${body} }`;
+      const {output, record} = exportRecord(label, source, opt);
+      assert.ok(record.source_complete, `${label} O${opt} ${JSON.stringify(record.source_failure)}`);
+      const original = await loadModuleDefault(source);
+      const recovered = await loadModuleDefault(readFileSync(join(output, record.source), 'utf8'));
+      const bindings = await import(provider);
+      assert.deepEqual(await observeModuleDefault(recovered, bindings, label, marker),
+        await observeModuleDefault(original, bindings, label, marker));
+      ++moduleComparisons;
+    }
     const original = await load(exposedTail);
     const result = await original.run(readTail => {
       assert.throws(readTail, ReferenceError);
@@ -223,7 +282,8 @@ try {
       cause.domain === 'abcd::source::RestOwnershipError' && cause.value === 3));
   }
   console.log(`${comparisons} captured-default/rest, ${guardedComparisons} TDZ, ` +
-    `${callbackComparisons} callback comparisons and two early-closure refusals`);
+    `${callbackComparisons} callback and ${moduleComparisons} module comparisons, ` +
+    'two early-closure refusals');
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

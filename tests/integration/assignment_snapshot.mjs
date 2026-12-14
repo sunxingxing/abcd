@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -35,6 +34,44 @@ export function joined(target, start, state) {
     if (value === '"' || value === "'") state.quote = value;
     return value;
   };
+}
+export function beforeNamed(value, key, prepare, visit, handle) {
+  let saved = value;
+  try {
+    if (value.key === 0) visit(() => saved);
+  } catch (error) {
+    handle(error, () => saved);
+  }
+  return () => saved;
+}
+export function beforeComputed(value, key, prepare, visit, handle) {
+  let saved = value;
+  try {
+    if (value[key] === 0) visit(() => saved);
+  } catch (error) {
+    handle(error, () => saved);
+  }
+  return () => saved;
+}
+export function inside(value, key, prepare, visit, handle) {
+  let saved;
+  try {
+    saved = value;
+    if (value.key === 0) visit(() => saved);
+  } catch (error) {
+    handle(error, () => saved);
+  }
+  return () => saved;
+}
+export function beforeThrowingRhs(value, key, prepare, visit, handle) {
+  const input = prepare(value);
+  let saved = input;
+  try {
+    if (input.key === 0) visit(() => saved);
+  } catch (error) {
+    handle(error, () => saved);
+  }
+  return () => saved;
 }
 `;
 
@@ -88,22 +125,55 @@ function run(fn, name, value, failure, replace) {
   }
 }
 
+function runProtected(fn, condition, failure, rethrow) {
+  const events = [];
+  const token = Symbol("original error");
+  const alternate = Symbol("handler error");
+  const step = label => {
+    events.push(label);
+    if (failure === label) throw token;
+  };
+  const value = {
+    get key() { step("property"); return condition; },
+  };
+  const key = {
+    [Symbol.toPrimitive]() { step("key conversion"); return "key"; },
+  };
+  const prepare = input => { step("prepare"); assert.equal(input, value); return input; };
+  const visit = read => { step("callback"); assert.equal(read(), value); };
+  const handle = (error, read) => {
+    assert.equal(error, token);
+    assert.equal(read(), value);
+    events.push("handler");
+    if (rethrow) throw alternate;
+  };
+  try {
+    const read = fn(value, key, prepare, visit, handle);
+    assert.equal(read(), value);
+    return { events };
+  } catch (error) {
+    assert.ok(error === token || error === alternate);
+    return { events, exception: error === token ? "original" : "handler" };
+  }
+}
+
 const original = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-const scratch = mkdtempSync(join(tmpdir(), "abcd-assignment-snapshot-"));
+const scratch = mkdtempSync(join(process.cwd(), "abcd-assignment-snapshot-"));
 try {
   const input = join(scratch, "assignment.js");
   writeFileSync(input, source);
-  for (const level of [0, 2]) {
-    const output = join(scratch, `result-${level}`);
+  let protectedComparisons = 0;
+  for (const api of [18, 24]) for (const level of [0, 2]) {
+    const output = join(scratch, `result-${api}-${level}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,
-      "--extension=js", "--record-name=assignment", `--output=${abc}`, input]);
-    execFileSync(decompiler, [abc, output, "--value-source"]);
+      "--extension=js", "--record-name=assignment", `--target-api-version=${api}`, `--output=${abc}`, input]);
+    execFileSync(decompiler, [abc, output, "--value-source", "--workers", "8"]);
     const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
     const record = records.find(row => row.source_complete);
     assert.ok(record, JSON.stringify(records));
     const recovered = await import(pathToFileURL(join(output, record.source)));
-    for (const name of Object.keys(original)) {
+    for (const name of ["lexical", "property", "joined"]) {
       assert.equal(typeof recovered[name], "function");
       for (const value of ['"', "'", "name"]) for (const replace of [false, true]) {
         for (const fail of [undefined, "get read", "read", "get start", "set start",
@@ -114,7 +184,19 @@ try {
         }
       }
     }
+    for (const name of ["beforeNamed", "beforeComputed", "inside", "beforeThrowingRhs"]) {
+      assert.equal(typeof recovered[name], "function");
+      for (const condition of [0, 1]) for (const rethrow of [false, true]) {
+        for (const fail of [undefined, "prepare", "key conversion", "property", "callback"]) {
+          assert.deepEqual(runProtected(recovered[name], condition, fail, rethrow),
+            runProtected(original[name], condition, fail, rethrow),
+            `API ${api} O${level} ${name}, throw at ${fail}`);
+          ++protectedComparisons;
+        }
+      }
+    }
   }
+  console.log(`${protectedComparisons} protected assignment behavior comparisons`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

@@ -31,14 +31,12 @@ bool DischargedInitializationGuard(const ValueProgram& graph, const EvaluationPl
       (plan.operations[owner.value].kind == EvaluationKind::kReceiverGuard &&
        InitializedReceiverCheckInput(graph, owner).has_value());
 }
-enum class TestOwner : std::uint8_t { kUnseen, kPending, kOther, kCondition };
 struct Interval {
   std::size_t count = 0, end = 0;
   bool has_snapshot = false;
   bool expands_snapshot = false;
   bool included = false;
   bool restore = false;
-  TestOwner test = TestOwner::kUnseen;
 };
 // The ordinary expression forest executes these roots at an exact argument
 // occurrence. Logical Reference prefixes have a separate interval proof.
@@ -50,6 +48,12 @@ std::optional<UseId> LocalArgumentOwner(const EvaluationPlan& plan, OpId op) {
   if (plan.flow != EvaluationFlow::kNormal || !plan.argument_prefixes.Owns(op)) return {};
   const auto owner = plan.argument_prefixes.owners[op.value];
   return plan.argument_prefixes.InLogicalReference(*owner) ? std::nullopt : owner;
+}
+std::optional<UseId> EagerConsumerUse(const EvaluationPlan& plan, OpId op) {
+  const auto& placement = plan.operations[op.value];
+  if (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kPredicateSnapshot)
+    return placement.consumer;
+  return LocalArgumentOwner(plan, op);
 }
 // The event counters below are block-relative. A prefix already scheduled in
 // another block contributes there, while the eager read walk visits all roots.
@@ -658,9 +662,7 @@ void RestoreSnapshotEvaluations(const analysis::ValueProgram& graph, EvaluationP
   std::vector<std::uint8_t> lost;
   if (!plan.snapshot_operands.empty()) lost.resize(graph.ops.size());
   const auto eager_owner = [&](OpId child) -> std::optional<OpId> {
-    const auto placement = plan.operations[child.value];
-    const auto use = placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kPredicateSnapshot
-        ? placement.consumer : LocalArgumentOwner(plan, child);
+    const auto use = EagerConsumerUse(plan, child);
     if (!use) return {};
     const auto* owner = std::get_if<OpId>(&graph.uses[use->value].owner);
     if (!owner || graph.ops[owner->value].block != graph.ops[child.value].block) return {};
@@ -861,56 +863,14 @@ void BuildPredicateSnapshots(const ValueProgram& graph, EvaluationPlan& plan, st
       plan.operations[i] = {EvaluationKind::kPredicateSnapshot, candidates[i].consumer, TemporaryReason::kMultipleUses};
   }
   if (blocked_snapshot) {
-    // A control test can later move into a selected argument. Its original
-    // inline forest must still be ordered after introducing assignment
-    // snapshots. Other expression owners keep their established scheduling.
-    // Resolve the forest's semantic owner once, including previously checked
-    // inline edges that cross a normal corridor. No new CFG queries are needed.
-    const auto inline_use = [&](OpId id) {
-      const auto& placement = plan.operations[id.value];
-      return placement.kind == EvaluationKind::kInline ? placement.consumer : LocalArgumentOwner(plan, id);
-    };
-    const auto feeds_test = [&](OpId first) {
-      bool condition = false;
-      auto cursor = first;
-      for (;;) {
-        auto& state = intervals[cursor.value].test;
-        if (state != TestOwner::kUnseen) {
-          condition = state == TestOwner::kCondition;
-          break;
-        }
-        const auto consumer = inline_use(cursor);
-        if (!consumer) {
-          state = TestOwner::kOther;
-          break;
-        }
-        const auto& use = graph.uses[consumer->value];
-        const auto* owner = std::get_if<OpId>(&use.owner);
-        if (!owner) { state = TestOwner::kOther; break; }
-        if (use.role == OperandRole::kCondition &&
-            analysis::IsValueOperation<ValueBranch>(graph.ops[owner->value].operation)) {
-          state = TestOwner::kCondition;
-          condition = true;
-          break;
-        }
-        state = TestOwner::kPending;
-        cursor = *owner;
-      }
-      for (cursor = first; intervals[cursor.value].test == TestOwner::kPending;) {
-        intervals[cursor.value].test = condition ? TestOwner::kCondition : TestOwner::kOther;
-        cursor = std::get<OpId>(graph.uses[inline_use(cursor)->value].owner);
-      }
-      return condition;
-    };
-    // Only successful local inclusions add a snapshot to a blocked interval.
-    // In each block the local scheduler has processed the earlier definition
-    // before the owner, so reverse operation order restores all its sources.
+    // An intervening event invalidates the enlarged inline interval for any
+    // consumer. Trace its accepted eager inputs back to the snapshots that
+    // extended it. Original local definition order makes one reverse pass
+    // sufficient, including when an eager operand is itself saved on use.
     for (std::size_t i = intervals.size(); i-- > 0;) {
       auto& interval = intervals[i];
-      if (interval.restore) interval.restore = feeds_test({static_cast<std::uint32_t>(i)});
       if (interval.restore || !interval.included || !interval.expands_snapshot) continue;
-      const auto& placement = plan.operations[i];
-      const auto consumer = placement.consumer ? placement.consumer : LocalArgumentOwner(plan, {static_cast<std::uint32_t>(i)});
+      const auto consumer = EagerConsumerUse(plan, {static_cast<std::uint32_t>(i)});
       if (!consumer) continue;
       const auto& use = graph.uses[consumer->value];
       const auto* owner = std::get_if<OpId>(&use.owner);

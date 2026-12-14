@@ -7,14 +7,17 @@
 
 #include "../../../src/analysis/phased_value_import.h"
 #include "../../../src/source/call_plan.h"
+#include "../../../src/source/phase_corridor.h"
 #include "abcd/analysis/exception_captures.h"
 #include "analysis/ssa_fixture.h"
 using namespace abcd;
 using namespace abcd::analysis;
 using namespace abcd::source;
 namespace {
+enum class FieldValue { kConstructor, kSeparateSnapshot, kDefinitionSnapshot };
 ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
-                   bool escape = false, bool rename = false, bool chained = false, bool prefixed = false) {
+                   bool escape = false, bool rename = false, bool chained = false, bool prefixed = false,
+                   FieldValue field_value = FieldValue::kConstructor) {
   std::vector<std::uint8_t> code;
   const auto op = [&](abc::Opcode o) {
     const auto n = static_cast<std::uint16_t>(o);
@@ -42,6 +45,11 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
     const auto delta = static_cast<std::uint32_t>(code.size() - at);
     for (unsigned j = 0; j < 4; ++j) code[at + 1 + j] = delta >> (8 * j);
   };
+  const bool separate_snapshot = field_value != FieldValue::kConstructor;
+  if (separate_snapshot) {
+    load(9);
+    save(4);
+  }
   load(9);
   op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
   code.insert(code.end(), {0, 0, 0});
@@ -60,21 +68,47 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
     op(abc::Opcode::kLDOBJBYNAME_IMM8_ID16);
     code.insert(code.end(), {0, 0, 0});
     save(2);
-    for (unsigned arg = 0; arg < 2; ++arg) {
-      load(10);
+    if (separate_snapshot) {
+      // The getter sees the incoming snapshot. Only its false arm changes
+      // the state observed by the field value's later conversion.
       op(abc::Opcode::kISTRUE);
       const auto no = jump(abc::Opcode::kJEQZ_IMM32);
-      op(abc::Opcode::kLDAI_IMM32);
-      code.insert(code.end(), {1, 0, 0, 0});
+      load(2);
+      save(3);
       const auto done = jump(abc::Opcode::kJMP_IMM32);
       bind(no);
+      load(10);
+      save(4);
       op(abc::Opcode::kLDAI_IMM32);
-      code.insert(code.end(), {2, 0, 0, 0});
+      code.insert(code.end(), {1, 0, 0, 0});
+      save(3);
       bind(done);
-      save(3 + arg);
+      load(11);
+      op(abc::Opcode::kADD2_IMM8_V8);
+      code.insert(code.end(), {0, 3});
+      if (field_value == FieldValue::kDefinitionSnapshot) {
+        save(5);
+        load(9);
+        save(4);
+        load(5);
+      }
+    } else {
+      for (unsigned arg = 0; arg < 2; ++arg) {
+        load(10);
+        op(abc::Opcode::kISTRUE);
+        const auto no = jump(abc::Opcode::kJEQZ_IMM32);
+        op(abc::Opcode::kLDAI_IMM32);
+        code.insert(code.end(), {1, 0, 0, 0});
+        const auto done = jump(abc::Opcode::kJMP_IMM32);
+        bind(no);
+        op(abc::Opcode::kLDAI_IMM32);
+        code.insert(code.end(), {2, 0, 0, 0});
+        bind(done);
+        save(3 + arg);
+      }
+      op(abc::Opcode::kNEWOBJRANGE_IMM8_IMM8_V8);
+      code.insert(code.end(), {0, 3, 2});
     }
-    op(abc::Opcode::kNEWOBJRANGE_IMM8_IMM8_V8);
-    code.insert(code.end(), {0, 3, 2});
     if (copies) {
       save(5);
       load(5);
@@ -110,6 +144,7 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
   }
   op(abc::Opcode::kRETURN);
   const auto handler = static_cast<std::uint32_t>(code.size());
+  if (separate_snapshot) load(4);
   op(abc::Opcode::kRETURN);
   auto body = test::Body(code);
   abc::TryRegion region;
@@ -118,7 +153,7 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
   region.handler_count = 1;
   abc::CatchHandler caught;
   caught.offset = {handler};
-  caught.length = 1;
+  caught.length = static_cast<std::uint32_t>(code.size()) - handler;
   body.tries.push_back(region);
   body.handlers.push_back(caught);
   const auto frame = std::get<abc::FrameLayout>(
@@ -144,11 +179,58 @@ ValueProgram Graph(unsigned count, bool copies = false, bool split = false,
 
   const auto values = std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(
       flow, ssa, entries, PendingExceptionValues::kLanguage,
-      captures.loads, {}, CallResultValues::kLanguage));
+      captures.loads, {}, CallResultValues::kLanguage,
+      FrameReceiver::kUnknown, ArithmeticSemantics::kSourceNumeric));
   const auto proof = std::get<ExceptionInputProof>(
       VerifyExceptionInputs(flow, ssa, env, values));
   const PhasedValueInput input{flow, ssa, env, values, proof, frame};
   return std::get<ValueProgram>(ImportPhasedValues(input));
+}
+void SeparateFieldPredicateSnapshot() {
+  for (const bool copies : {false, true}) {
+    const auto graph = Graph(1, copies, false, false, false, false, false, FieldValue::kSeparateSnapshot);
+    const auto built = BuildPhasedEvaluationPlan(graph);
+    const auto* plan = std::get_if<EvaluationPlan>(&built);
+    test::Check(plan && plan->literals);
+    const auto witness = std::ranges::find_if(plan->phase_selections, [&](const auto& selected) {
+      return selected.prefix_dispatch && IsStagedLiteral(&*plan->literals, selected.execution);
+    });
+    test::Check(witness != plan->phase_selections.end());
+    PhaseCorridors corridor(graph, *plan);
+    test::Check(corridor.SameDispatch(*witness->prefix_dispatch, witness->execution));
+    test::Check(!corridor.SameCatch(*witness->prefix_dispatch, witness->execution));
+    test::Check(corridor.KeepsOriginalSave(*witness->prefix_dispatch, plan->exception_emission));
+    test::Check(witness->stages_literal_operand);
+    const auto tail = witness->Consumer();
+    test::Check(plan->exception_emission.entries.size() == graph.ops.size());
+    const auto group = plan->exception_emission.entries[tail.value];
+    test::Check(group.has_value());
+    const auto& stage = plan->exception_emission.groups[*group];
+    test::Check(stage.root == tail && stage.entry == tail && stage.position == StagePosition::kAfterOperands);
+    test::Check(std::ranges::any_of(plan->exception_emission.coverage, [&](const auto& copy) {
+      return copy.operation == witness->execution && copy.group == *group;
+    }));
+    test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedEvaluationPlan(graph, *plan)));
+    auto forged = *plan;
+    forged.phase_selections[witness - plan->phase_selections.begin()].prefix_dispatch = witness->execution;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+    forged = *plan;
+    forged.exception_emission.groups[*group].position = StagePosition::kPrefix;
+    test::Check(std::holds_alternative<EvaluationFailure>(VerifyPhasedEvaluationPlan(graph, forged)));
+  }
+  const auto distinct = Graph(1, false, false, false, false, false, false, FieldValue::kDefinitionSnapshot);
+  const auto plan = std::get<EvaluationPlan>(BuildPhasedEvaluationPlan(distinct));
+  const auto operation = [&](auto kind) {
+    const auto at = std::ranges::find_if(distinct.ops, [&](const auto& op) {
+      return std::holds_alternative<decltype(kind)>(op.operation);
+    });
+    test::Check(at != distinct.ops.end());
+    return OpId{static_cast<std::uint32_t>(at - distinct.ops.begin())};
+  };
+  const auto eager = operation(ValueBinary{}), field = operation(ValueOwnWrite{});
+  PhaseCorridors corridor(distinct, plan);
+  test::Check(corridor.SameDispatch(eager, field) && !corridor.SameCatch(eager, field));
+  test::Check(std::ranges::none_of(plan.phase_selections, &PhaseSelectionOperand::stages_literal_operand));
 }
 auto Run(unsigned count, bool copies = false, bool split = false,
          bool rename = false, bool chained = false, bool prefixed = false) {
@@ -251,6 +333,7 @@ auto Run(unsigned count, bool copies = false, bool split = false,
 }
 }  // namespace
 int main() {
+  SeparateFieldPredicateSnapshot();
   Run(1);
   Run(1, true);
   Run(1, false, true);

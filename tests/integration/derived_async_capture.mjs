@@ -334,6 +334,71 @@ async function checkReceiverInSelectedLiteral() {
   return comparisons;
 }
 
+async function checkRenewedCaptureFrames() {
+  async function observe(Collector, length, fault) {
+    const events = [];
+    const marker = new Error('loop observer');
+    const instance = new Collector(7, function () {
+      assert.equal(this, instance);
+      events.push('finish');
+      return fault === 'finish' ? Promise.reject(marker) : Promise.resolve();
+    }, function (error) {
+      assert.equal(this, instance);
+      assert.equal(error, marker);
+      events.push('caught');
+      return this.saved;
+    });
+    const values = new Proxy(Array.from({length}, (_, i) => i * 2), {
+      get(array, key) {
+        events.push(key);
+        if (key === fault) throw marker;
+        return Reflect.get(array, key);
+      },
+    });
+    const collect = instance.collect;
+    let result;
+    try { result = await collect(values); }
+    catch (error) { assert.equal(error, marker); result = 'rethrown'; }
+    return {events, result, saved: instance.saved};
+  }
+  let comparisons = 0;
+  for (const suspend of [false, true]) for (const rethrow of [false, true]) {
+    const code = `class Base { constructor(seed) { this.seed = seed; } }
+      export class Collector extends Base {
+        constructor(seed, finish, report) {
+          super(seed);
+          this.finish = finish;
+          this.report = report;
+          this.collect = ${suspend ? 'async ' : ''}(input) => {
+            const callbacks = [];
+            try {
+              for (let i = 0; i < input.length; ++i) {
+                const value = input[i];
+                callbacks.push(() => value + this.seed + i);
+              }
+              ${suspend ? 'await this.finish();' : ''}
+              return callbacks.map(callback => callback());
+            } catch (failure) { ${rethrow ? 'throw failure;' : 'return this.report(failure);'} }
+          };
+          this.saved = this.seed;
+        }
+      }`;
+    const {Collector: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+    const name = `renewed-frame-${suspend ? 'async' : 'sync'}-${rethrow ? 'rethrow' : 'catch'}`;
+    for (const level of [0, 2]) {
+      const {row, output} = compile(name, level, code, 24);
+      assert.ok(row.source_complete, `${name}/O${level} ${JSON.stringify(row.source_failure)}`);
+      const {Collector: recovered} = await import(pathToFileURL(join(output, row.source)));
+      for (const length of [0, 1, 4]) for (const fault of ['', 'length', '1', 'finish']) {
+        assert.deepEqual(await observe(recovered, length, fault), await observe(original, length, fault),
+          `${name}/O${level} length=${length} fault=${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function checkCleanupCaptures() {
   const variants = [
     ['sync-break', '', 'break'],
@@ -471,10 +536,69 @@ async function checkCapturedFieldInitialization() {
   return comparisons;
 }
 
+async function checkBareReceiverReturns() {
+  const layouts = {
+    captured: ['const read = () => this.value; this.read = read; return;'],
+    nested: ['const read = () => () => this.value; this.read = read(); return;'],
+    explicit: ['const read = () => this.value; this.read = read;', 'return visit(this);'],
+  };
+  const observe = (Derived, fault) => {
+    const events = [];
+    const marker = {}, explicit = {};
+    let retained;
+    const event = (name, value) => {
+      events.push(name);
+      if (name === fault) throw marker;
+      return value;
+    };
+    const receiver = {
+      set read(fn) { retained = fn; event('publish'); },
+      get value() { return event('read', 13); },
+      set saved(error) { assert.equal(error, marker); event('catch'); },
+    };
+    const outcome = run => {
+      try { return run(); }
+      catch (error) { assert.equal(error, marker); return 'thrown'; }
+    };
+    const result = outcome(() => new Derived(receiver, current => {
+      assert.equal(current, receiver);
+      return event('explicit return', explicit);
+    }));
+    const captured = retained && outcome(retained);
+    return {events, result: result === receiver ? 'receiver' : result === explicit ? 'explicit' : result, captured};
+  };
+  let comparisons = 0;
+  for (const [name, [body, completion = '']] of Object.entries(layouts)) {
+    const code = `export class Base { constructor(receiver) { return receiver; } }
+      export class Derived extends Base {
+        constructor(receiver, visit) {
+          super(receiver);
+          try { ${body} } catch (error) { this.saved = error; }
+          ${completion}
+        }
+      }`;
+    const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+    const {Derived: original} = await load(code);
+    for (const level of [0, 2]) {
+      const label = `bare-receiver-${name}-O${level}`;
+      const {row, output} = compile(`bare-receiver-${name}`, level, code, 24);
+      assert.ok(row.source_complete, `${label} ${JSON.stringify(row.source_failure ?? row.source_printing)}`);
+      const {Derived: recovered} = await load(readFileSync(join(output, row.source), 'utf8'));
+      for (const fault of ['', 'publish', 'read', 'explicit return']) {
+        assert.deepEqual(observe(recovered, fault), observe(original, fault), `${label} ${fault}`);
+        ++comparisons;
+      }
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`Derived bare returns: ${await checkBareReceiverReturns()} behavior comparisons passed`);
   console.log(`Captured field initialization: ${await checkCapturedFieldInitialization()} behavior comparisons passed`);
   console.log(`Selected literal receiver: ${await checkReceiverInSelectedLiteral()} behavior comparisons passed`);
   console.log(`Derived capture cleanup: ${await checkCleanupCaptures()} behavior comparisons passed`);
+  console.log(`Derived renewed capture frames: ${await checkRenewedCaptureFrames()} behavior comparisons passed`);
   await checkSelectedReferences();
   let comparisons = 0;
   for (const [name, body, state] of [

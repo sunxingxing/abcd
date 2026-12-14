@@ -109,6 +109,12 @@ std::variant<std::uint64_t, SinglePassFailure> VerifySinglePassScopes(
 struct OriginalFlow;
 struct OriginalIterations;
 struct RecoveryFlow;
+struct ForwardOrderGroupIndex;
+// Project the original activation witness through retained phase and try units.
+[[nodiscard]] analysis::ExceptionNodeId SinglePassSource(const analysis::ValueProgram&,
+    const ExceptionControl&, const ExceptionControlUnit&);
+[[nodiscard]] ForwardOrderGroupIndex BuildSinglePassOrderGroups(const analysis::ValueProgram&,
+    const ExceptionControl&, const SinglePassScopes&);
 void VerifySinglePassRecovery(const OriginalFlow&, const OriginalIterations&,
                               const RecoveryFlow&);
 void PlaceSinglePassScopes(const analysis::ValueProgram&, ExceptionControl&,

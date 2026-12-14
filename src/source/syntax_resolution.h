@@ -59,11 +59,9 @@ ResolveFunctionSyntax(
     std::span<const SignatureConstant> signature = {},
     const CellPlan* cells = nullptr,
     const analysis::ValueEnvironments* environments = nullptr,
-    const ObjectDescriptorPlan* object_descriptors = nullptr);
-[[nodiscard]] std::variant<ResolvedSyntax, SyntaxResolutionFailure>
-ResolveFunctionSyntax(const corpus::AbcFile&, const abc::Header&,
-    const abc::MetadataIndex&, const FunctionContext&,
-    const abc::MethodBody&, const analysis::ValueProgram&, FunctionOwnerId, std::span<const SignatureConstant>, const CellPlan*,
-    const analysis::ValueEnvironments*, const ObjectDescriptorPlan*, const FilePhasedFunction*);
+    const ObjectDescriptorPlan* object_descriptors = nullptr,
+    const FilePhasedFunction* phases = nullptr,
+    const ModuleAliases* modules = nullptr,
+    std::optional<ConcurrentParameterCapture> concurrent_parameter = {});
 }  // namespace abcd::source
 #endif

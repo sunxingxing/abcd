@@ -11,6 +11,7 @@
 #include "../../../src/source/tree_flow.h"
 #include "abcd/source/exception_region_failure.h"
 #include "analysis/ssa_fixture.h"
+#include <array>
 
 using namespace abcd;
 using namespace abcd::source;
@@ -59,7 +60,7 @@ struct Family {
     trees[1].conditional_binding_join = std::make_shared<ConditionalFrameBinding>();
     trees[2].captures.push_back({{1}, {{0}, {0}}});
     trees[3].captures.push_back({{1}, {{2}, {1}}});
-    trees.back().names = {u"frameClosed", u"frameClosed_", u"closeValue"};
+    trees.back().names = {u"frameClosed", u"frameClosed_", u"framePending", u"closeValue"};
     reader.cells.emplace();
     reader.cells->bindings.push_back({{analysis::CapturedDepth{0}, {0}}, {1}, {}});
     reader.operations.resize(1);
@@ -151,6 +152,186 @@ void ReceiverCopies() {
   phases[3].inactive_edges = 0;
   Check(!prove());
 }
+void FrameExceptionEvaluations() {
+  using namespace analysis;
+  FunctionTree tree{};
+  tree.parameter_scope = {0};
+  tree.body_scope = {1};
+  tree.scopes = {{ScopeKind::kParameters, {}}, {ScopeKind::kFunctionBody, ScopeId{0}}};
+  tree.names = {u"binding"};
+  tree.symbols = {{{1}, {0}, BindingKind::kModule, DeclarationKind::kLet, NameEvidence::kMetadata, {}}};
+  tree.modules = {{{0}, {{0}, {0}}}};
+  tree.origins = {OriginalSite{{0}, {0}}};
+  tree.expressions = {{SymbolExpr{{0}}, {0}}};
+  tree.statements = {{BlockStmt{{1}, 0, 1}, {0}}, {ReturnStmt{ExprId{0}}, {0}}};
+  tree.children = {{1}};
+  auto selection = std::make_shared<CloseFrameSelection>();
+  selection->live = LiveFrameSelection{{0}, {}};
+  tree.close_frame_selection = selection;
+
+  OriginalFlow original{};
+  original.statements = tree.statements.size();
+  original.bindings = tree.symbols.size();
+  original.input_ranges.resize(tree.expressions.size());
+  constexpr OpId read{0}, guard{1};
+  original.operations.resize(2);
+  original.operations[read.value].block = {0};
+  original.operations[guard.value].block = {1};
+  original.operations[guard.value].exceptional = ExceptionalCompletion::kMayThrow;
+  original.phases = {{{0}, {0}, ExceptionPhase::kBefore, read},
+      {{1}, {1}, ExceptionPhase::kBefore, guard}, {{2}, {1}, ExceptionPhase::kCommit, guard}};
+  original.action_regions = {{{0}, read, guard, read, SymbolId{0}, WorkBlockId{2}}};
+  original.action_region_members = {OriginalActionRegionId{0}, OriginalActionRegionId{0}};
+  original.exceptional_exits = {{guard}};
+  std::array<std::optional<SymbolId>, 1> aliases{};
+  std::array<std::optional<PrimitiveId>, 1> literals{};
+  std::array<std::optional<ExprId>, 1> replacements{};
+  std::array<std::uint8_t, 2> omitted{};
+  const std::array evaluations{ExpressionEvaluation::kRequired};
+  const std::array<std::uint8_t, 1> stores{1};
+  LegacyFlowProjection projection{aliases, literals, replacements, omitted, evaluations, stores};
+  projection.original = &original;
+  RecoveryFlow flow;
+  for (const bool split : {false, true}) {
+    if (split) {
+      original.phases.insert(original.phases.begin() + 1, {{3}, {0}, ExceptionPhase::kCommit});
+      original.operations[guard.value].block = {2};
+      original.action_regions[0].commit = WorkBlockId{3};
+    }
+    flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+    Check(!flow.original_actions[guard.value]);
+    const auto& route = std::get<FlowOriginalException>(*flow.original_exceptions[0]);
+    Check(flow.original_regions[0] && route.before == flow.original_regions[0]->before);
+    Check(flow.original_exception_evaluations[0] == route.before);
+    IndexOriginalEvaluationDemand(flow);
+    Check(flow.original_evaluation_demand == std::vector<std::uint8_t>{1});
+  }
+  tree.close_frame_selection.reset();
+  flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+  Check(flow.original_exceptions[0] && !flow.original_exception_evaluations[0]);
+  tree.close_frame_selection = std::move(selection);
+  original.action_regions[0].reference.reset();
+  flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+  Check(!flow.original_exceptions[0] && !flow.original_exception_evaluations[0]);
+
+  // A guard with a verified initialized captured read uses the same demand
+  // channel. A different raw value cannot inherit that physical read.
+  tree.modules.clear();
+  tree.capture_scope = ScopeId{2};
+  tree.scopes.push_back({ScopeKind::kCaptures, {}});
+  tree.scopes[0].parent = tree.capture_scope;
+  tree.symbols[0].scope = *tree.capture_scope;
+  tree.symbols[0].kind = BindingKind::kCapture;
+  tree.owner = {1};
+  tree.captures = {{{0}, {{0}, {0}}}};
+  original.action_regions.clear();
+  original.action_region_members.clear();
+  original.cells.emplace();
+  original.cells->bindings.push_back({{CapturedDepth{0}, {0}}, {0}, *tree.capture_scope});
+  original.cells->references = {OriginalCellReference{{0}, CellAccessKind::kLoad, {0}}, {}};
+  original.values.push_back({OpResult{read}, ValueKinds::Language(), {}});
+  original.operations[read.value].result = ValueId{0};
+  original.operations[read.value].result_expression = ExprId{0};
+  original.operations[read.value].intrinsic_expression = ExprId{0};
+  original.operations[guard.value].evidence.Edit().initialized_guard = OriginalInitializedGuard{read, {0}};
+  flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+  Check(flow.original_exceptions[0].has_value());
+  const auto& excluded = std::get<FlowExcludedGuardFailure>(*flow.original_exceptions[0]);
+  Check(flow.original_exception_evaluations[0] == excluded.input);
+  IndexOriginalEvaluationDemand(flow);
+  Check(flow.original_evaluation_demand == std::vector<std::uint8_t>{1});
+  original.operations[guard.value].evidence.Edit().initialized_guard->value = {1};
+  flow = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(flow)));
+  Check(!flow.original_exceptions[0] && !flow.original_exception_evaluations[0]);
+}
+void ScopedMarkerBoundary() {
+  using namespace analysis;
+  constexpr ScopeId body{0}, inner{1};
+  constexpr SymbolId captured{1};
+  constexpr FlowPoint allocation{0}, initialize{1}, marker{2}, call{3}, normal{4}, handler{5}, read{6}, done{7};
+  FunctionTree tree{};
+  tree.body_scope = body;
+  tree.scopes = {{ScopeKind::kFunctionBody, {}}, {ScopeKind::kBlock, body}};
+  tree.statements.resize(4);
+  tree.statements[3].statement = BlockStmt{};
+  OriginalFlow original{};
+  original.cells.emplace();
+  original.cells->bindings = {{{CapturedDepth{0}, {0}}, {0}, body}, {{EnvironmentId{0}, {0}}, captured, inner}};
+  original.cells->references = {std::nullopt, OriginalCellReference{{0}, CellAccessKind::kLoad, {0}}};
+  original.exceptional_exits = {{{0}}};
+
+  RecoveryFlow flow{};
+  flow.original = &original;
+  flow.linked_edges = true;
+  flow.events.resize(8);
+  auto scopes = MakeFlowScopes(tree);
+  scopes->events = {{body, inner}, {inner, inner}, {inner, inner}, {inner, inner},
+      {inner, body}, {body, body}, {body, body}, {body, body}};
+  flow.scopes = scopes;
+  flow.entry = allocation;
+  flow.terminal = done;
+  flow.bindings.resize(3);
+  flow.bindings[0].lifetime = EnclosingBindingLifetime{};
+  auto& binding = flow.bindings[captured.value];
+  binding.kind = BindingKind::kLocal;
+  binding.declaration = StmtId{2};
+  binding.lifetime = ScopeBindingLifetime{inner, allocation, normal};
+  binding.allocation = allocation;
+  binding.scope = OriginalBindingScope{SourceRegionId{0}};
+  flow.source_regions = {{{0}, {1}}};
+  flow.source_occurrences = {SourcePosition{0}, SourcePosition{1}, SourcePosition{0}, SourcePosition{1}};
+  flow.original_cell_units = {FlowOriginalUnit{{}, EnclosingBindingLifetime{}},
+      FlowOriginalUnit{inner, binding.lifetime, allocation}};
+  flow.original_actions = {FlowOriginalAction{call, normal, {handler}}};
+  flow.original_exceptions = {FlowOriginalException{call, handler}};
+  flow.statements = {marker, read, initialize, handler};
+  flow.statement_semantics.resize(tree.statements.size());
+  flow.statement_semantics[0].emplace().normal_exit = normal;
+  flow.events[allocation.value].kind = FlowEventKind::kEnterScope;
+  flow.events[call.value].owner = StmtId{0};
+  flow.events[handler.value].owner = StmtId{3};
+  flow.events[read.value].kind = FlowEventKind::kRead;
+  flow.events[read.value].read = SymbolId{0};
+  flow.events[read.value].read_completion = FlowReadCompletion::kInitialized;
+  flow.references = {{read, {0}, FlowReferenceKind::kRead, ExprId{0}, {}, StmtId{1}}};
+  flow.original_cell_references = {std::nullopt, FlowReferenceId{0}};
+  flow.normal_kinds = {ValueKinds::Language()};
+  flow.normal_truths = {TruthDomains::All()};
+  const auto edge = [&](FlowPoint from, FlowPoint to, FlowCompletion completion = FlowCompletion::kNormal) {
+    flow.edges.emplace_back(from, to, completion, flow.events[to.value].incoming, flow.events[from.value].outgoing);
+    flow.events[from.value].outgoing = flow.events[to.value].incoming = flow.edges.size() - 1;
+  };
+  edge(allocation, initialize); edge(initialize, marker); edge(marker, call); edge(call, normal); edge(normal, done);
+  edge(call, handler, FlowCompletion::kThrow); edge(handler, read); edge(read, done);
+  edge(call, read); // This read runs before reset, but no exception has selected the pending cell.
+  LiveFrameSelection selection{{0}, {{{1}, {0}, LiveFrameCell{{1}, captured, false, true}}}, true};
+  const auto place = [&] { return PlaceFrameMarkers(tree, flow, selection, NullishSyntax{}); };
+
+  flow.definitions = {{.point=handler, .binding=SymbolId{2}, .kind=FlowDefinitionKind::kCatch,
+      .catch_entry=handler}};
+  flow.events[handler.value].definition = FlowDefinitionId{0};
+  Check(!place()); // Capturing a TDZ cell cannot justify an initialized read.
+  flow.definitions.push_back({.point=initialize, .binding=captured, .kind=FlowDefinitionKind::kInitializer,
+      .declaration=StmtId{2}});
+  flow.events[initialize.value].definition = FlowDefinitionId{1};
+  Check(place().has_value());
+  Check(place()->statements == std::vector<StmtId>{{0}});
+  Check(place()->capture_handlers == std::vector<StmtId>{{3}});
+  edge(allocation, handler, FlowCompletion::kThrow);
+  Check(place().has_value()); // This throw reaches the same catch without a pending cell.
+  edge(marker, handler, FlowCompletion::kThrow);
+  Check(!place()); // An unrelated throw from a marked region cannot commit the cell.
+  flow.edges.back().active = false;
+  auto& cell = std::get<LiveFrameCell>(selection.reads[0].alternate);
+  cell.capture_at_throw = false;
+  Check(!place()); // The cell is out of scope at the catch's original use.
+  cell.capture_at_throw = true;
+  flow.events[read.value].read_completion = FlowReadCompletion::kUnproved;
+  edge(read, done, FlowCompletion::kThrow);
+  Check(place().has_value());
+  binding.allocation = flow.original_cell_units[1]->allocation = call;
+  Check(!place()); // A new activation between capture and throw invalidates the closure.
+}
 // A projected optional call either skips its member or enters the throwing
 // operation. Both normal paths can meet a later shallow-frame throw.
 void OptionalMarkerBoundary() {
@@ -166,7 +347,7 @@ void OptionalMarkerBoundary() {
   flow.value_revision = tree.value_revision;
   flow.entry = {0};
   flow.linked_edges = true;
-  flow.events.resize(7);
+  flow.events.resize(8);
   flow.bindings.resize(2);
   for (std::uint32_t i = 0; i < 2; ++i) {
     original.cells->bindings.push_back({{analysis::CapturedDepth{i}, {0}}, {i}, {}});
@@ -308,6 +489,19 @@ void OptionalMarkerBoundary() {
   original.exceptional_exits.pop_back();
   flow.original_exceptions.pop_back();
 
+  // An unrelated handler can exit or rejoin at the reset without using
+  // the selector. Its live edge into a selected read must still be rejected.
+  constexpr unsigned other_handler = 7;
+  flow.events[other_handler].owner = StmtId{2};
+  edge(1, other_handler, FlowCompletion::kThrow);
+  edge(other_handler, 6);
+  Check(place().has_value());
+  edge(other_handler, 5);
+  Check(!place());
+  flow.edges.back().active = false;
+  edge(other_handler, 3);
+  Check(place().has_value());
+
   // Missing the short-circuit exit leaves a stale selector for the next throw.
   flow.statement_semantics[0]->normal_exit = FlowPoint{6};
   Check(!place());
@@ -324,6 +518,75 @@ void OptionalMarkerBoundary() {
   flow.events[5].read_completion = FlowReadCompletion::kUnproved;
   original.cells->bindings[1].binding = {2};
   Check(!place());
+}
+void PredicateMarkerBoundary(FlowCompletion transfer, bool has_alternate) {
+  constexpr StmtId branch{0}, on_true{1}, on_false{2}, reader{3};
+  constexpr ExprId value{0}, condition{1};
+  constexpr FlowPoint entry{0}, before{1}, predicate{2}, truth{3}, yes{4}, no{5},
+      exit{6}, cleanup{7}, read{8}, terminal{9};
+  FunctionTree tree{};
+  tree.statements.resize(4);
+  tree.statements[branch.value].statement = IfStmt{condition, on_true,
+      has_alternate ? std::optional{on_false} : std::nullopt};
+  OriginalFlow original{};
+  original.cells.emplace();
+  original.cells->references = {std::nullopt, OriginalCellReference{{0}, CellAccessKind::kLoad, value}};
+  original.exceptional_exits = {{{0}}, {{2}}};
+  RecoveryFlow flow{};
+  flow.original = &original;
+  flow.linked_edges = true;
+  flow.entry = entry;
+  flow.terminal = terminal;
+  flow.events.resize(10);
+  flow.bindings.resize(2);
+  for (std::uint32_t i = 0; i < 2; ++i) {
+    original.cells->bindings.push_back({{analysis::CapturedDepth{i}, {0}}, {i}, {}});
+    flow.bindings[i].lifetime = EnclosingBindingLifetime{};
+    flow.original_cell_units.push_back(FlowOriginalUnit{{}, EnclosingBindingLifetime{}});
+  }
+  flow.original_actions = {FlowOriginalAction{predicate, truth, {read}}, std::nullopt,
+      FlowOriginalAction{cleanup, terminal, {read}}};
+  flow.original_exceptions = {FlowOriginalException{predicate, read}, FlowOriginalException{cleanup, read}};
+  flow.statements = {before, yes, no, read};
+  flow.statement_semantics.resize(tree.statements.size());
+  flow.statement_semantics[branch.value] = FlowStatement{.normal_exit=exit, .entry_value=condition};
+  flow.events[predicate.value].owner = branch;
+  flow.events[truth.value].kind = FlowEventKind::kTruthBranch;
+  flow.events[truth.value].expression = condition;
+  flow.events[truth.value].owner = branch;
+  flow.references.push_back({read, {0}, FlowReferenceKind::kRead, value, {}, reader});
+  flow.original_cell_references = {std::nullopt, FlowReferenceId{0}};
+  flow.normal_exits = {terminal, truth};
+  flow.normal_kinds = {analysis::ValueKinds::Language(), analysis::ValueKinds::Language()};
+  flow.normal_truths = {TruthDomains::All(), TruthDomains::All()};
+  const auto edge = [&](FlowPoint from, FlowPoint to, FlowCompletion completion = FlowCompletion::kNormal) {
+    flow.edges.emplace_back(from, to, completion, flow.events[to.value].incoming, flow.events[from.value].outgoing);
+    flow.events[from.value].outgoing = flow.events[to.value].incoming = flow.edges.size() - 1;
+  };
+  edge(entry, before); edge(before, predicate); edge(predicate, truth);
+  edge(predicate, read, FlowCompletion::kThrow);
+  edge(truth, yes, FlowCompletion::kTaken);
+  edge(truth, has_alternate ? no : exit, FlowCompletion::kNotTaken);
+  if (has_alternate) edge(no, exit);
+  edge(exit, cleanup); edge(cleanup, terminal); edge(cleanup, read, FlowCompletion::kThrow);
+  edge(read, terminal); edge(read, terminal, FlowCompletion::kThrow);
+  edge(yes, exit);
+  const LiveFrameSelection selection{{0}, {{{1}, value, LiveFrameCell{{1}, {1}}}}};
+  const auto place = [&] { return PlaceFrameMarkers(tree, flow, selection, NullishSyntax{}); };
+  const auto normal = place();
+  Check(normal && normal->reset_predicates.empty());
+
+  // An early transfer can run cleanup before any statement-exit reset.
+  flow.edges.back().active = false;
+  edge(yes, cleanup, transfer);
+  const auto redirected = place();
+  Check(redirected && redirected->statements == std::vector<StmtId>{branch});
+  Check(redirected->reset_predicates == std::vector<StmtId>{branch});
+  flow.normal_exits[condition.value].reset();
+  Check(!place());
+  flow.normal_exits[condition.value] = truth;
+  edge(before, read, FlowCompletion::kThrow);
+  Check(!place()); // A distinct predicate failure still observes the stale marker.
 }
 void RetainFailedFrameRefinement() {
   using namespace analysis;
@@ -403,7 +666,11 @@ int main() {
     Check(tree.conditional_binding_join->ordinary_frame_approximation == abc::CodeOffset{19});
     Check(tree.conditional_binding_join->frame_slot_range.has_value());
   }
+  FrameExceptionEvaluations();
+  ScopedMarkerBoundary();
   OptionalMarkerBoundary();
+  PredicateMarkerBoundary(FlowCompletion::kJump, true);
+  PredicateMarkerBoundary(FlowCompletion::kReturn, false);
   ReceiverCopies();
   TerminalEntryFrames();
   for (const auto size : {0, 200, 201, 400, 800}) {
@@ -421,6 +688,7 @@ int main() {
     Check(family.Prove().has_value());
     Check(proof->Find(family.trees[1]) == family.trees[1].close_frame_selection.get());
     Check(proof->Marker() == "frameClosed__" && proof->Payload() == "closeValue__");
+    Check(proof->Pending() == "framePending_");
     FunctionTree elsewhere{};
     elsewhere.owner = family.trees[1].owner;
     Check(!proof->Find(elsewhere));

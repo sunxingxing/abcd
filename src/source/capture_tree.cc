@@ -374,10 +374,11 @@ static std::variant<std::uint64_t, CaptureTreeError> CheckClassSyntax(
     const auto& layout = *syntax->definition;
     const auto creation = layout.operation;
     Require(layout.identity == cells.identity && layout.creation.creator == cells.parent, Error::kOwner);
+    const auto occurrence_pc = cells.original_pc.value_or(cells.input.pc);
     if (const auto& initializer = owner.InitializerSite()) {
       const auto* site = owner.CreationSite();
       Require(site && site->creator == cells.parent && initializer->creation == creation &&
-          initializer->method == cells.creation && cells.input.pc == site->pc &&
+          initializer->method == cells.creation && occurrence_pc == site->pc &&
           cells.input.target == owner.Position(), Error::kCreation);
       if (initializer->kind == ClassInitializerKind::kStatic)
         Require(layout.initializer_site && layout.initializer_site->method == initializer->method,
@@ -403,7 +404,7 @@ static std::variant<std::uint64_t, CaptureTreeError> CheckClassSyntax(
       const auto* defined = owner.ClassContext()->DefinedMember();
       const auto* live = defined ? std::get_if<LiveClassMember>(&defined->definition) : nullptr;
       Require(live && !owner.ClassContext()->Occurrence() && defined->function.creator == cells.parent &&
-          cells.input.pc == defined->function.pc && cells.input.target == owner.Position(), Error::kCreation);
+          occurrence_pc == defined->function.pc && cells.input.target == owner.Position(), Error::kCreation);
       const auto found = std::lower_bound(layout.definitions.begin(), layout.definitions.end(), live->operation,
           [](const auto& definition, auto wanted) { return definition.site.definition < wanted; });
       Require(found != layout.definitions.end() && found->site.definition == live->operation &&

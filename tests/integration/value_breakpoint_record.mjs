@@ -35,7 +35,7 @@ assert.match(pairedText, /export class BreakpointType/);
 assert.match(report.source, /class BreakpointType \{/);
 assert.match(report.source, /^import \{ BreakpointConstants \}/);
 for (const field of ['sm', 'md', 'lg']) assert.match(report.source, new RegExp(`this\\.${field} = ${field}`));
-assert.match(report.source, /export \{ BreakpointType as "BreakpointType" \}/);
+assert.match(report.source, /export \{ BreakpointType as BreakpointType \}/);
 const specifier = 'base/src/main/ets/constants/BreakpointConstants';
 const values = [Symbol('small'), {size: 'medium'}, Symbol('large')];
 const thrown = Symbol('arbitrary thrown value');

@@ -427,9 +427,27 @@ void ConstructionForests() {
     auto built=BuildEvaluationPlan(graph);test::Check(std::holds_alternative<EvaluationPlan>(built));
     const auto& plan=std::get<EvaluationPlan>(built);
     test::Check(!std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph,plan)));
-    test::Check(std::holds_alternative<CallPlan>(BuildCallPlan(graph,plan))!=foreign);
-    if(!foreign) {
-      test::Check(plan.logical_reference_routes.size()==1);
+    const auto calls = BuildCallPlan(graph, plan);
+    test::Check(std::holds_alternative<CallPlan>(calls) != foreign);
+    if (!foreign) {
+      // Ordinary composition can own this forest without a separate route.
+      // Require the original method lookup and receiver in either spelling.
+      const auto& bindings = std::get<CallPlan>(calls);
+      test::Check(std::holds_alternative<std::uint64_t>(VerifyCallPlan(graph, plan, bindings)));
+      unsigned members = 0;
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        const auto& op = graph.ops[i];
+        const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
+        if (!invoke || invoke->receiver != InvokeReceiver::kExplicit) continue;
+        const auto* member = std::get_if<MemberCall>(&bindings.operations[i]);
+        test::Check(member && member->receiver.value == op.first_use.value + 1);
+        const auto& lookup = graph.ops[member->property.value];
+        test::Check(std::holds_alternative<ValueNamedRead>(lookup.operation));
+        test::Check(ResolveEvaluationOperand(plan, graph.uses[lookup.first_use.value].operand) ==
+                    ResolveEvaluationOperand(plan, graph.uses[member->receiver.value].operand));
+        ++members;
+      }
+      test::Check(members == 1);
       unsigned objects=0;for(const auto owner:plan.logical_objects)if(owner)++objects;
       test::Check(objects==count+1);
       auto missing=plan;missing.logical_objects.clear();

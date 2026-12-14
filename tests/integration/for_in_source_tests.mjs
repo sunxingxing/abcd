@@ -122,8 +122,87 @@ async function checkSinglePass() {
   console.log(`Single-pass for-in: ${comparisons} behavior comparisons passed`);
 }
 
+async function checkModuleEnumeration() {
+  const fixtures = {
+    captured: 'for (const key in fixture.object) { readers.push(() => key); fixture.observe(key); }',
+    updated: `let count = 0;
+      for (let key in fixture.object) {
+        const before = key, position = ++count;
+        readers.push(() => [before, key, position, count]);
+        if (key === "a") key += "!";
+      }`,
+    nested: `for (const key in fixture.object) {
+      for (const child in fixture.object[key]) { readers.push(() => [key, child]); fixture.observe(child); }
+    }`,
+    continued: `for (const key in fixture.object) {
+      if (key === "skip") continue;
+      readers.push(() => key); fixture.observe(key);
+    }`,
+    earlyExit: 'for (const key in fixture.object) { readers.push(() => key); fixture.observe(key); break; }',
+    caught: `try { for (const key in fixture.object) { readers.push(() => key); fixture.observe(key); } }
+      catch (error) { fixture.caught(error); }`,
+    noEnumeration: 'for (const key of Object.keys(fixture.object)) { readers.push(() => key); fixture.observe(key); }',
+  };
+  let version = 0;
+  async function observe(text, keys, inherited, fault) {
+    const events = [];
+    const failure = {};
+    const step = (site, detail) => {
+      events.push([site, detail]);
+      if (site === fault) throw failure;
+    };
+    const proto = inherited ? {parent: {inheritedChild: 2}} : null;
+    const target = Object.assign(Object.create(proto), Object.fromEntries(keys.map(key => [key, {child: 1}])));
+    const object = new Proxy(target, {
+      ownKeys(input) { step('keys'); return Reflect.ownKeys(input); },
+      getOwnPropertyDescriptor(input, key) { step('descriptor', key); return Reflect.getOwnPropertyDescriptor(input, key); },
+      get(input, key, receiver) { step('read', key); return Reflect.get(input, key, receiver); },
+    });
+    const previous = Object.getOwnPropertyDescriptor(globalThis, '__moduleEnumerationFixture');
+    Object.defineProperty(globalThis, '__moduleEnumerationFixture', {configurable: true, value: {
+      object, observe(key) { step('loop body', key); }, caught(error) { assert.equal(error, failure); step('caught'); },
+    }});
+    try {
+      const module = await import(`data:text/javascript,${encodeURIComponent(text)}#${++version}`);
+      return {events, result: module.readers.map(read => read())};
+    } catch (error) {
+      assert.equal(error, failure);
+      return {events, threw: true};
+    } finally {
+      if (previous) Object.defineProperty(globalThis, '__moduleEnumerationFixture', previous);
+      else delete globalThis.__moduleEnumerationFixture;
+    }
+  }
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(fixtures)) {
+    const original = `const fixture = globalThis.__moduleEnumerationFixture; export const readers = []; ${body}`;
+    const input = join(directory, `module-${name}.mjs`);
+    writeFileSync(input, original);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const label = `module-${name}-API${api}-O${opt}`;
+      const output = join(directory, label), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure ?? record?.source_causes)}`);
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      for (const keys of [[], ['a'], ['z', '10', '2', 'skip', 'a']]) for (const inherited of [false, true]) {
+        for (const fault of [undefined, 'keys', 'descriptor', 'read', 'loop body']) {
+          assert.deepEqual(await observe(recovered, keys, inherited, fault), await observe(original, keys, inherited, fault),
+            `${label}/${JSON.stringify(keys)}/${inherited}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  console.log(`Module for-in: ${comparisons} behavior comparisons passed`);
+}
+
 try {
   await checkSinglePass();
+  await checkModuleEnumeration();
   const original = await load(source);
   const input = join(directory, 'fixture.mjs');
   writeFileSync(input, source);

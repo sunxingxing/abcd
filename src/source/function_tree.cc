@@ -741,7 +741,7 @@ class TreeBuilder {
     Require(evaluation_.cells && evaluation_.cells->environments, Error::kBinding);
     const auto& states = *evaluation_.cells->environments;
     std::optional<CellScopeEscape> escape;
-    const auto lifetimes = BuildPhasedCellLifetimes(graph_, states, evaluation_.cells->cells,
+    auto lifetimes = BuildPhasedCellLifetimes(graph_, states, evaluation_.cells->cells,
         *exceptions_, evaluation_.for_of ? &*evaluation_.for_of : nullptr,
         iteration_ ? &*iteration_ : nullptr, evaluation_.cells->deferred, &escape);
     if (const auto* error = std::get_if<CellLifetimeError>(&lifetimes)) {
@@ -763,7 +763,7 @@ class TreeBuilder {
       }
       Fail(Error::kBinding, std::monostate{}, TreeObligation::kBindings);
     }
-    const auto& scopes = std::get<CellLifetimes>(lifetimes);
+    auto& scopes = std::get<CellLifetimes>(lifetimes);
 
     const auto& plan = *evaluation_.cells;
     if (std::any_of(plan.cells.renewals.begin(), plan.cells.renewals.end(), [](const auto& row) {
@@ -779,6 +779,7 @@ class TreeBuilder {
       carried_.emplace(std::get<CarriedLifetimes>(std::move(scheduled)));
 
     }
+    decision_declarations_ = std::move(scopes.decision_declarations);
     // This candidate never authorizes hoisting. Tree semantics independently
     // checks allocation origins, declaration placement and actual use scopes.
   }
@@ -809,7 +810,7 @@ class TreeBuilder {
         iteration_recorded_, enumeration_drafts_, enumeration_parents_, enumeration_exhaustion_drafts_,
         switch_entries_, switch_tests_, switch_statements_, deferred_drafts_, carry_pending_, name_order_,
         reserved_names_, edge_ranges_, loops_, regions_, forward_prefixes_, catch_symbols_,
-        embedded_stage_entries_, catch_ranges_, throw_ranges_);
+        embedded_stage_entries_, catch_ranges_, throw_ranges_, decision_declarations_);
   }
   bool PlainFieldValue(PropertyId id) const {
     const auto& property = tree_.properties[id.value];
@@ -1735,7 +1736,7 @@ class TreeBuilder {
     std::vector<const PhaseSelectionOperand*> selection_stages;
     std::size_t trailing_nodes = 0;
     for (const auto& selected : evaluation_.phase_selections) {
-      if (!selected.StagedCall()) continue;
+      if (!selected.HasOperandStage()) continue;
       if (selection_stages.empty()) {
         Grow(selection_stages, graph_.ops.size()); selection_stages.resize(graph_.ops.size());
       }
@@ -1781,7 +1782,7 @@ class TreeBuilder {
         const auto condition = forest_.operations[tail->branch.value];
         Require(tail->input && condition, Error::kOwnership);
         ExprId* operand = nullptr;
-        if (tail->StagedCall()->call == operation) {
+        if (const auto* reference = tail->StagedCall(); reference && reference->call == operation) {
           const auto* call = std::get_if<CallExpr>(&syntax);
           Require(call && call->reference == CallReference::kMember && !call->array_arguments &&
               call->arguments.count == std::get<analysis::ValueInvoke>(op.operation).arguments, Error::kOwnership);
@@ -1790,6 +1791,8 @@ class TreeBuilder {
           operand = &tree_.arguments[call->arguments.first + (tail->input->value - first)];
         } else {
           VisitExpressionChildren(tree_, syntax, [&](ExprId& child) {
+            if (child != *condition) return;
+            Require(!operand, Error::kOwnership);
             operand = &child;
           });
         }
@@ -2098,6 +2101,7 @@ class TreeBuilder {
     // Select a representation from the common evaluation placements. Statement
     // roots and lexical declarations retain their conditional statement scope.
     // No opcode/layout admission; expression/anchor placement stays shared.
+    if (!decision_declarations_.empty() && decision_declarations_[root.block.value]) return true;
     const bool has_array_pattern = exceptions_ && !exceptions_->input.flow.patterns.empty();
     const auto* iteration_steps = iteration_ && !iteration_->step_stages.edges.empty()
         ? &iteration_->step_stages : nullptr;
@@ -3197,6 +3201,7 @@ class TreeBuilder {
   struct DecisionPart { analysis::OpId branch; ExprId condition; };
   std::vector<DecisionPart> decision_path_;
   std::vector<ExprId> decision_roots_;
+  std::vector<std::uint8_t> decision_declarations_;
   std::vector<std::optional<std::size_t>> logical_branches_;
   std::vector<std::uint8_t> original_prefixes_;
   const EvaluationPlan& evaluation_;

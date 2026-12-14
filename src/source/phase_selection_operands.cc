@@ -41,37 +41,6 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 void Require(bool value) { if (!value) throw EvaluationError::kOwnership; }
-// The sole live use of an operation's result (an admitted earlier operand).
-// The sole canonical use of an operation's result: register copies are
-// followed (as the evaluator resolves them) and a TDZ check the cell proof
-// discharged is not an observation. Bounded by the copy chain length.
-std::optional<UseId> uses_of(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
-  const auto& op = graph.ops[id.value];
-  if (!op.result) return {};
-  std::optional<UseId> found;
-  ValueId pending[8]; std::size_t count = 0, next = 0;
-  pending[count++] = *op.result;
-  while (next < count) {
-    const auto value = pending[next++];
-    for (auto at = graph.values[value.value].first_use; at; at = graph.uses[at->value].next) {
-      const auto& use = graph.uses[at->value];
-      if (use.life != ValueLife::kLive) continue;
-      if (const auto* owner = std::get_if<OpId>(&use.owner)) {
-        const auto kind = plan.operations[owner->value].kind;
-        if (GuardedInput(plan, id) && GuardedPeer(plan, id) == *owner) continue;
-        if (plan.cells && IsInitializedCellGuard(graph, *plan.cells, *owner)) continue;
-        if (kind == EvaluationKind::kElidedPure) continue;
-        if (kind == EvaluationKind::kAlias) {
-          if (!graph.ops[owner->value].result || count == std::size(pending)) return {};
-          pending[count++] = *graph.ops[owner->value].result; continue;
-        }
-      }
-      if (found) return {};
-      found = *at;
-    }
-  }
-  return found;
-}
 bool MemberRead(const ValueOperation& operation) {
   return std::holds_alternative<ValueNamedRead>(operation) || std::holds_alternative<ValuePropertyRead>(operation);
 }
@@ -100,7 +69,7 @@ class OperandSelections {
         predicates_(IndexPhasePredicatePrefixes(graph, plan,
             literal_roots.empty() ? std::span<const OpId>{roots_} : literal_roots, UsesPhasePredicateEnclosures(plan) ? regions : std::span<const SelectionRegion>{}, arguments,
             PhasePredicateOwnerIndex::kRetain, PhasedAvailabilityScope::Dominators(graph))),
-        corridors_(graph, plan) {
+        corridors_(graph, plan, PhaseLiteralIntervals::kInclude, CheckedReadFusion::kCompose) {
     // Selection indexes live only for this traversal. Their containers own
     // the storage directly. Only published plan storage crosses this boundary.
     incoming_.resize(graph.blocks.size());
@@ -794,7 +763,7 @@ class OperandSelections {
           argument_joins[last.input.value] == regions[last.region].join;
       if (calls.empty() && (invoke || AssignedArgument(consumer, roots_[consumer.value]) ||
           (composed && EnclosingArgument(consumer, roots_[consumer.value])) ||
-          (arguments && NestedReferenceArgument(consumer, roots_[consumer.value])) ||
+          (arguments && PendingReferenceArgument(consumer, roots_[consumer.value])) ||
           (copy_arms && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
            EnclosingArgument(consumer, roots_[consumer.value]))))
         calls.resize(graph_.ops.size());
@@ -818,7 +787,10 @@ class OperandSelections {
         if (!start) continue;
         auto& group = groups[*owner];
         const auto& input = operands[group.first];
-        if (BeforeLogicalFusion(graph_, plan_, input.consumer.value).kind != EvaluationKind::kPhiInput)
+        // The selected value may feed an eager operand of the incoming
+        // expression. Its earlier siblings still execute inside this arm.
+        const auto root = roots_[input.consumer.value];
+        if (BeforeLogicalFusion(graph_, plan_, root.value).kind != EvaluationKind::kPhiInput)
           continue;
         if (input.region == *index) group.arm_start = start;
         start = nullptr;
@@ -931,7 +903,7 @@ class OperandSelections {
               !Inert(join, graph_.ops[final.consumer.value].block, true)
           ? EnclosingArgument(final.consumer, *execution) : std::nullopt;
       if (!enclosing_argument && execution && arguments)
-        enclosing_argument = NestedReferenceArgument(final.consumer, *execution);
+        enclosing_argument = PendingReferenceArgument(final.consumer, *execution);
       const auto base = selected.size();
       auto last_selected = base;
       std::optional<WorkBlockId> previous;
@@ -1390,7 +1362,7 @@ class OperandSelections {
         !std::holds_alternative<ValueInvoke>(graph_.ops[execution.value].operation)) return {};
     return input;
   }
-  std::optional<UseId> NestedReferenceArgument(OpId operand, OpId execution) const {
+  std::optional<UseId> PendingReferenceArgument(OpId operand, OpId execution) {
     if (plan_.phase_prefix_domain != PhasePrefixDomain::kSelection || operand == execution) return {};
     const auto input = argument_inputs_[operand.value];
     if (!input) return {};
@@ -1398,8 +1370,16 @@ class OperandSelections {
     const auto* call = std::get_if<OpId>(&use.owner);
     // The nearest argument occurrence and the final execution root are
     // independent. Recover only the pending Reference of this invocation.
-    if (use.role != OperandRole::kArgument || !call || *call == execution || roots_[call->value] != execution ||
+    if (use.role != OperandRole::kArgument || !call || roots_[call->value] != execution ||
         !ReferenceArguments::PendingProperty(graph_, plan_, *call)) return {};
+    // An eager operand can feed the final Reference directly. Its selection
+    // proof covers the original join up to that operand. From the operand
+    // onward, the existing inline owner must cover every original effect
+    // and catch, including the remaining arguments, up to the invocation.
+    if (*call == execution &&
+        (plan_.eager_reference != *call ||
+         !ReferenceInterval(graph_.ops[operand.value].block, graph_.ops[call->value].block,
+                            *call, *call, true))) return {};
     // The inner invocation's interval ends before suspension. Leave selection
     // placement at a suspension root to the existing route that checks its
     // statement anchors and resume boundary.
@@ -1473,10 +1453,12 @@ class OperandSelections {
       // snapshot. The argument stage still belongs to the Reference's read.
       // A separated schedule publishes new Before owners. The native
       // literal route supplies a single already owned Reference.
+      // Uniform staging checks the inner and enclosing saves even when the
+      // normal arm copies need no discarded effects to be retained.
       separate_stages = !literal_callee && allow_separate_stages &&
           (execution == consumer ||
-           (plan_.retained_copy_arms && roots_[consumer.value] == execution &&
-            corridors_.SameCatch(consumer, execution))) &&
+           ((plan_.retained_copy_arms || plan_.exception_stage_domain == ExceptionStageDomain::kUniform) &&
+            roots_[consumer.value] == execution && corridors_.SameCatch(consumer, execution))) &&
           RetainedReferenceInterval(region, consumer, input, callee, *result->commit, staged_operand);
       if (!separate_stages) {
         Refuse(consumer, local_stage ? CallRouteGate::kLocalStage : CallRouteGate::kSplitCatch, callee);
@@ -1497,7 +1479,8 @@ class OperandSelections {
         separate_stages ? std::optional{callee} : std::nullopt, {}, staged_operand, &inline_calls)) return {};
     return CallPrefixProof{{callee, consumer}, prefix_count, separate_stages, literal_callee};
   }
-  bool RetainedPlainCallee(OpId consumer, WorkBlockId selection, OpId outer_property) {
+  bool RetainedPlainCallee(OpId consumer, WorkBlockId selection,
+      std::optional<OpId> outer_property) {
     const auto& op = graph_.ops[consumer.value];
     const auto& invoke = std::get<ValueInvoke>(op.operation);
     if (invoke.receiver != InvokeReceiver::kUndefined || invoke.form != CallArgumentForm::kRegisters) return false;
@@ -1505,11 +1488,12 @@ class OperandSelections {
     const auto* value = std::get_if<ValueId>(&operand);
     if (!value || !HasRetainedEvaluationValue(graph_, plan_, *value)) return false;
     const auto& dom = Availability();
-    // A saved operation result is an inert callee read only if its successful
-    // definition already reached the outer member lookup. A lookup inside
-    // the argument interval keeps its own effect and dispatch proof.
-    if (std::holds_alternative<OpResult>(graph_.values[value->value].origin)) {
-      const auto& outer = graph_.ops[outer_property.value];
+    // The plain callee reads an already retained value. Any operation that
+    // produced it keeps its own evaluation site. When this call is inside a
+    // pending outer Reference, its operation result must also be available
+    // at that Reference's lookup before using this local operand proof.
+    if (outer_property && std::holds_alternative<OpResult>(graph_.values[value->value].origin)) {
+      const auto& outer = graph_.ops[outer_property->value];
       if (!ValueAvailableAt(graph_, dom, *value, outer.block, outer.order)) return false;
     }
     return ValueAvailableAt(graph_, dom, *value, selection, 0);
@@ -1535,12 +1519,14 @@ class OperandSelections {
           SelectedArrayInput(plan_, input) == region.merged)) return {};
     std::variant<OpId, PhaseCallReference, PhaseSelectionArm, PhaseSelectionBinding> owner = consumer;
     std::optional<CallPrefixProof> reference;
-    if (invoke && !(outer_property && RetainedPlainCallee(consumer, region.header, *outer_property))) {
-      reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
-      if (!reference) return {};
-      // The literal already owns this exact callee occurrence. Keep its
-      // placement while proving the selection's original effect interval.
-      if (!reference->literal_callee) owner = reference->reference;
+    if (invoke) {
+      const bool retained = RetainedPlainCallee(consumer, region.header, outer_property);
+      if (!outer_property || !retained) {
+        reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
+        if (!reference && !retained) return {};
+        // An existing literal enclosing the exact callee keeps its placement.
+        if (reference && !reference->literal_callee) owner = reference->reference;
+      }
     } else if (assignment && !region.copy_arms) {
       reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false, inline_calls);
     } else {
@@ -1592,6 +1578,7 @@ class OperandSelections {
         dispatch = reference->reference.call;
     }
     std::size_t prefix_count = 0;
+    bool stages_literal_operand = false;
     if (!reference) {
       inline_calls.used.clear();
       operands_.clear();
@@ -1599,6 +1586,28 @@ class OperandSelections {
       // Publish only the current predicate's own prefix with its operand.
       const auto& first = arm_start ? *arm_start : region;
       const auto begin = arm_start ? arm_start->arm_entry : previous;
+      if (!prefix_dispatch && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
+          IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, execution)) {
+        // The field tail executes after its value. A predicate can read
+        // the original Before state before an arm executes parallel copies.
+        // Let its exact throwing prefix own that save. PredicatePrefix and
+        // ArmScope still prove every event against that original dispatch.
+        const auto range = predicates_.ranges[first.branch.value];
+        for (const auto root : std::span(predicates_.operations).subspan(range.first, range.count)) {
+          if (!EvaluationMayThrow(graph_, plan_, root)) continue;
+          if (corridors_.SameDispatch(root, execution) && !corridors_.SameCatch(root, execution)) {
+            prefix_dispatch = root;
+            dispatch = root;
+            const auto& eager = graph_.ops[consumer.value];
+            const auto shape = DescribeEvaluation(eager.operation);
+            stages_literal_operand = region.copy_arms && consumer != execution && eager.result && shape && shape->expression &&
+                shape->inputs == InputEvaluation::kEager && shape->source == SourceEvaluation::kDirect &&
+                corridors_.HasCatchCopies(consumer) && corridors_.SameCatch(consumer, execution) &&
+                Inert(region.join, eager.block, true);
+          }
+          break;
+        }
+      }
       auto count = PredicatePrefix(first, execution, Placement::kConsumer, dispatch, &inline_calls,
                                    enclosing_lookup, lexical_anchor);
       if (!count) return {};
@@ -1625,6 +1634,7 @@ class OperandSelections {
     selected.prefix_dispatch = prefix_dispatch;
     selected.copy_arms = region.copy_arms;
     selected.separate_stages = reference && reference->separate_stages;
+    selected.stages_literal_operand = stages_literal_operand;
     if (region.copy_arms && !TrailingDefinitions(region.join, consumer, selected)) return {};
     selected.prefix.resize(prefix_count);
     std::copy_n(prefix_.begin(), prefix_count, selected.prefix.begin());
@@ -1664,7 +1674,9 @@ class OperandSelections {
         const auto& op = graph_.ops[id.value];
         if (op.life != ValueLife::kLive ||
             BeforeLogicalFusion(graph_, plan_, id.value).kind != EvaluationKind::kRoot) continue;
-        if (!selected.separate_stages || !corridors_.HasCatchCopies(call) || !op.result || !Pure(op))
+        // The Reference's ancestor link is published after this walk.
+        if ((!selected.separate_stages && !selected.stages_literal_operand) ||
+            !corridors_.HasCatchCopies(call) || !op.result || !Pure(op))
           return false;
         const auto shape = DescribeEvaluation(op.operation);
         if (!shape || shape->source != SourceEvaluation::kPure) return false;
@@ -1710,9 +1722,13 @@ class OperandSelections {
       const auto* result = op.result ? std::get_if<OpResult>(&graph_.values[op.result->value].origin) : nullptr;
       if (!uniform || !shape || !shape->expression || shape->inputs != InputEvaluation::kEager ||
           shape->source != SourceEvaluation::kDirect || !result || !result->commit ||
-          staged_operand->input.value + 1 != op.first_use.value + op.use_count ||
+          staged_operand->input.value < op.first_use.value ||
+          staged_operand->input.value - op.first_use.value >= op.use_count ||
           !corridors_.SameCatch(stage, call) ||
           !ReferenceInterval(*result->commit, invoke.block, call, call, true)) return false;
+      // The selected operand may precede other eager values. The indexed
+      // corridor below excludes intervening effects, exceptions and copies.
+      // Source flow independently checks the resulting binding reads.
       end_of_operands = op.block;
     }
     if (!Inert(region.join, end_of_operands, true)) return false;
@@ -2685,12 +2701,10 @@ class OperandSelections {
     if (placement.kind != EvaluationKind::kRoot || (!checked && placement.temporary != TemporaryReason::kCrossRegionValue) ||
         !op.result || corridors_.NeedsLocalStage(id)) return {};
     auto input = UniqueUse(*op.result);
-    // The shared corridor census excludes only a module read's paired guard
-    // dependency. Prefix still checks both of their original throw events.
-    if (std::holds_alternative<ValueModuleRead>(op.operation))
+    // The shared census excludes the verified guard dependency. The prefix
+    // or suffix still visits the guard and proves its original throw state.
+    if (std::holds_alternative<ValueModuleRead>(op.operation) || GuardedInput(plan_, id))
       input = corridors_.UniqueUse(*op.result);
-    else if (checked && GuardedInput(plan_, id))
-      input = uses_of(graph_, plan_, id);
     return input;
   }
   std::optional<UseId> ArgumentOccurrence(std::optional<UseId> input, std::optional<OpId> eager_consumer) const {
@@ -3183,6 +3197,8 @@ class OperandSelections {
     const MemberUpdate* earlier_update = nullptr;
     std::optional<OpId> chained_consumer;
     std::optional<OpId> saved_root, inline_root;
+    InlineOccurrences literal_occurrences;
+    std::optional<UseId> literal_argument;
     const auto saved_roots = plan_.result_saved && plan_.result_saved->selection_prefixes
         ? std::span<const OpId>{plan_.result_saved->composition.roots} : std::span<const OpId>{};
     const bool has_composed_roots = !saved_roots.empty() || !plan_.phase_compositions.empty() ||
@@ -3291,7 +3307,8 @@ class OperandSelections {
     };
     for (std::size_t visited = 0; visited < graph_.blocks.size(); ++visited) {
       if (at == end) return (!literal && !prefix_guard && !earlier_result && !earlier_argument && !earlier_update && !saved_root && !inline_root &&
-          (!checked_operand || ordered) && (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
+          !literal_argument && (!checked_operand || ordered) &&
+          (!sibling_predicates || (*sibling_predicates == count && ordered))) ||
           Refuse(call, CallRouteGate::kPrefixEvent);
       if ((incoming_[at.value] != 1 && !(join_entry && visited == 0) && !chain_entry) || graph_.phases[at.value].phase == ExceptionPhase::kCatch) return Refuse(call, CallRouteGate::kPrefixEntry);
       chain_entry = false;
@@ -3326,6 +3343,36 @@ class OperandSelections {
         // this same selection cannot advance this prefix past its boundary.
         const auto* child = id == branch ? nullptr : Chain(id);
         const bool child_prefix = ChildPrefix(branch, id, end);
+        if (limit && plan_.literals && !literal && !earlier_result && !earlier_argument &&
+            !prefix_guard && !saved_root && !inline_root && !earlier_update) {
+          // The native literal already owns the earlier argument's operands.
+          // Follow their exact uses without publishing a second placement.
+          const auto event = LaterOperandSite(id);
+          const auto argument_root = roots_[event.value];
+          const auto use = NestedLiteralUse(plan_, argument_root);
+          if (use) {
+            const auto input = ArgumentOccurrence(InlineInput(event, call, literal_occurrences), {});
+            if (input && *input < *limit) {
+              const auto current = position(*input);
+              if (predicate_started || count || child || child_prefix ||
+                  (literal_argument ? literal_argument != input : (last && *last >= current)))
+                return Refuse(call, CallRouteGate::kPrefixEvent, id);
+              if (corridors_.NeedsLocalStage(id)) return Refuse(call, CallRouteGate::kPrefixLocalStage, id);
+              if (op.exceptional == ExceptionalCompletion::kMayThrow && !corridors_.SameCatch(id, dispatch))
+                return Refuse(call, CallRouteGate::kPrefixCatch, id);
+              const auto completion = corridors_.ModuleReadGuard(argument_root).value_or(
+                  EvaluationThrowSite(plan_, argument_root));
+              literal_argument = input;
+              if (*use == *input && id == completion) {
+                last = current;
+                literal_argument.reset();
+              }
+              continue;
+            }
+          }
+        }
+        if (literal_argument && (!Pure(op) || child || child_prefix))
+          return Refuse(call, CallRouteGate::kPrefixEvent, id);
         const auto& member_owners = MemberUpdates(plan_).owned;
         const auto member = member_owners.empty() ? std::nullopt : member_owners[id.value];
         if (!earlier_update && member && limit && !literal && !prefix_guard &&
@@ -3590,20 +3637,6 @@ class OperandSelections {
           composed_prefix = false;
           continue;
         }
-        if (kind == EvaluationKind::kNestedLiteral && limit) {
-          // Earlier native literal operands already execute at their exact
-          // argument sites. Visit their events for the catch and order proof
-          // without publishing a second operand placement.
-          const auto input = ArgumentOccurrence(NestedLiteralUse(plan_, id), {});
-          if (input && graph_.uses[input->value].owner == decltype(OperandUse::owner){call} &&
-              *input < *limit) {
-            const auto current = position(*input);
-            if ((last && *last >= current) || predicate_started || count)
-              return Refuse(call, CallRouteGate::kPrefixEvent, id);
-            last = current;
-            continue;
-          }
-        }
         if (kind == EvaluationKind::kRoot && !guarded && !prefix_guard) {
           if (const auto sibling = earlier_in_argument(id)) {
             record(id, sibling->input, true, false, {}, sibling->depth);
@@ -3657,45 +3690,52 @@ class OperandSelections {
     std::map<OpId, std::optional<UseId>> inputs;
     std::vector<OpId> pending;
   };
-  bool OwnsLaterInput(OpId id, OpId consumer, UseId last, InlineOccurrences* occurrences) {
+  std::optional<UseId> LaterInput(OpId id, OpId consumer, UseId last, InlineOccurrences& occurrences) {
     if (roots_[id.value] == roots_[consumer.value] && IsLaterArgument(argument_inputs_[id.value], consumer, last))
-      return true;
+      return argument_inputs_[id.value];
     if (roots_[id.value] != roots_[consumer.value]) {
+      // An array's operand forest can already own a later argument and its
+      // callee. Follow the proved uses to this consumer without proposing a
+      // second placement for those effects.
+      if (NestedLiteralUse(plan_, roots_[id.value])) {
+        const auto input = InlineInput(id, consumer, occurrences);
+        if (IsLaterArgument(input, consumer, last)) return input;
+      }
       // Definitions and nested operands belong to the verified literal
       // allocation. Follow that allocation's existing inline argument edge.
       // The corridor still checks every original event and exception.
       IndexLiteralArguments();
-      if (literal_members_.empty() || !literal_members_[id.value]) return false;
+      if (literal_members_.empty() || !literal_members_[id.value]) return {};
       id = *literal_members_[id.value];
       const auto& literal = (*literal_arguments_)[id.value];
       if (!literal || !literal->input || BeforeLogicalFusion(graph_, plan_, id.value).consumer != literal->input)
-        return false;
+        return {};
     }
     if (roots_[consumer.value] == consumer) {
       const auto input = root_inputs_[id.value];
-      return roots_[id.value] == consumer && input && *input > last;
+      return roots_[id.value] == consumer && input && *input > last ? input : std::nullopt;
     }
-    if (roots_[id.value] != roots_[consumer.value]) return false;
+    if (roots_[id.value] != roots_[consumer.value]) return {};
     auto cursor = corridors_.ModuleGuardRead(id).value_or(id);
     if (const auto peer = GuardedPeer(plan_, id); peer && !GuardedInput(plan_, id))
       cursor = *peer;
     const auto input = InlineInput(cursor, consumer, occurrences);
-    return input && *input > last;
+    return input && *input > last ? input : std::nullopt;
   }
   // An eager consumer has its own operand boundary inside the final root.
-  // Follow the verified inline occurrences to the input of that consumer.
-  std::optional<UseId> InlineInput(OpId cursor, OpId consumer, InlineOccurrences* occurrences) {
-    if (roots_[cursor.value] != roots_[consumer.value]) return {};
+  // Follow verified inline and literal occurrences to its exact input.
+  std::optional<UseId> InlineInput(OpId cursor, OpId consumer, InlineOccurrences& occurrences) {
     std::optional<UseId> input;
-    if (occurrences) occurrences->pending.clear();
-    while (cursor != roots_[cursor.value]) {
-      if (occurrences) {
-        const auto cached = occurrences->inputs.find(cursor);
-        if (cached != occurrences->inputs.end()) { input = cached->second; break; }
-        occurrences->pending.push_back(cursor);
-      }
+    occurrences.pending.clear();
+    while (cursor != consumer) {
+      const auto cached = occurrences.inputs.find(cursor);
+      if (cached != occurrences.inputs.end()) { input = cached->second; break; }
+      occurrences.pending.push_back(cursor);
       const auto placement = BeforeLogicalFusion(graph_, plan_, cursor.value);
-      if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
+      if (!placement.consumer ||
+          (placement.kind != EvaluationKind::kInline &&
+           !(placement.kind == EvaluationKind::kNestedLiteral &&
+             NestedLiteralUse(plan_, cursor) == placement.consumer))) break;
       const auto* owner = std::get_if<OpId>(&graph_.uses[placement.consumer->value].owner);
       if (!owner) break;
       if (*owner == consumer) { input = placement.consumer; break; }
@@ -3703,8 +3743,8 @@ class OperandSelections {
     }
     // The route has one unchanged target. Share successes and refusals along
     // its existing functional inline-use chain; no edge or path is retained.
-    if (occurrences) for (auto operation : occurrences->pending) {
-      occurrences->inputs.try_emplace(operation, input);
+    for (auto operation : occurrences.pending) {
+      occurrences.inputs.try_emplace(operation, input);
     }
     return input;
   }
@@ -3734,9 +3774,7 @@ class OperandSelections {
     // has no throw dispatch. Its proved execution owner supplies the scope
     // for throwing later operands inside the enclosing expression.
     const auto dispatch = EvaluationMayThrow(graph_, plan_, consumer) ? consumer : execution;
-    std::optional<InlineOccurrences> inline_occurrences;
-    if (eager_argument || !plan_.literal_fields.objects.empty()) inline_occurrences.emplace();
-    auto* occurrences = inline_occurrences ? &*inline_occurrences : nullptr;
+    InlineOccurrences occurrences;
     bool selected_join = false;
     auto ordered = last;
     std::optional<OpId> pending_argument;
@@ -3894,9 +3932,9 @@ class OperandSelections {
         if (Pure(op) && pending_argument != id) continue;
         if (EvaluationMayThrow(graph_, plan_, id) && !corridors_.SameCatch(id, dispatch))
           return Refuse(consumer, CallRouteGate::kLaterCatch, id);
-        if (!pending_argument && OwnsLaterInput(site, consumer, last, occurrences)) {
-          const auto input = argument_inputs_[site.value];
-          if (IsLaterArgument(input, consumer, last) && !follows(*input))
+        const auto owned_input = pending_argument ? std::nullopt : LaterInput(site, consumer, last, occurrences);
+        if (owned_input) {
+          if (IsLaterArgument(owned_input, consumer, last) && !follows(*owned_input))
             return Refuse(consumer, CallRouteGate::kLaterEvent, id);
           continue;
         }
@@ -4255,16 +4293,6 @@ static void ApplyPhaseSelections(const ValueProgram& graph, EvaluationPlan& plan
   if (publication) publication->Rows(std::move(operands));
   else plan.phase_selections = std::move(operands);
 }
-static bool RetainedImmediate(const ValueProgram& graph, const EvaluationPlan& plan, OpId id) {
-  const auto& placement = plan.operations[id.value];
-  // A copy feeding a conditional's incoming edge can be retained across
-  // regions even with a sole canonical use. The same immediate and original
-  // argument-ownership proofs apply to both forms.
-  return placement.kind == EvaluationKind::kRoot &&
-      (placement.temporary == TemporaryReason::kMultipleUses ||
-       placement.temporary == TemporaryReason::kCrossRegionValue) &&
-      ImmediateCopyOperand(graph, id).has_value();
-}
 std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, const EvaluationPlan& plan,
     OpId call) {
   std::vector<OpId> repeats;
@@ -4272,7 +4300,7 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
     enum class Observation : std::uint8_t { kOther, kCandidate, kObserved, kCheckedScope };
     std::vector<Observation> observations;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      if (!RetainedImmediate(graph, plan, {static_cast<std::uint32_t>(i)})) continue;
+      if (!IsRetainedImmediateCopy(graph, plan, {static_cast<std::uint32_t>(i)})) continue;
       if (observations.empty()) observations.resize(graph.ops.size());
       observations[i] = Observation::kCandidate;
     }
@@ -4321,7 +4349,7 @@ std::variant<InitialPhaseSelections, EvaluationError> BuildPhaseSelectionOperand
   // until control can expose a nested expression region with the same owners.
   if (plan.phase_selection_placement == PhaseSelectionPlacement::kStatements) return {};
   for (const auto id : repeated_immediates) {
-    if (RetainedImmediate(graph, plan, id))
+    if (IsRetainedImmediateCopy(graph, plan, id))
       plan.operations[id.value] = {EvaluationKind::kElidedPure, {}, {}, LogicalObservations::kOrdinary, true};
   }
   std::vector<PhaseSelectionOperand> operands;
@@ -4558,6 +4586,7 @@ bool RefreshPhaseSelectionExecutions(const ValueProgram& graph, EvaluationPlan& 
       if (a.owner != b.owner || a.value != b.value || a.input != b.input || a.saved != b.saved ||
           a.transport != b.transport || a.transport_origin != b.transport_origin || a.composed_join != b.composed_join ||
           a.prefix_dispatch != b.prefix_dispatch || a.copy_arms != b.copy_arms || a.separate_stages != b.separate_stages ||
+          a.stages_literal_operand != b.stages_literal_operand ||
           a.staged_ancestors != b.staged_ancestors || a.trailing != b.trailing ||
           // Replay can expose an earlier unowned prefix after composition.
           // Its order and ownership were checked without discovering new arms.
@@ -4803,14 +4832,26 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, c
   const auto absorbed = [&](OpId id) {
     return plan.result_saved->original[id.value] != plan.operations[id.value];
   };
+  std::vector<OpId> execution_roots;
   const auto retains_selection = [&](const PhaseSelectionOperand& old, const PhaseSelectionOperand& row) {
     if (old == row) return true;
-    if (std::tie(old.owner, old.branch, old.value, old.input, old.transport, old.execution,
+    if (std::tie(old.owner, old.branch, old.value, old.input, old.transport,
                  old.prefix_dispatch, old.saved, old.transport_origin,
-                 old.composed_join, old.copy_arms, old.separate_stages, old.staged_ancestors, old.trailing) !=
-        std::tie(row.owner, row.branch, row.value, row.input, row.transport, row.execution,
+                 old.composed_join, old.copy_arms, old.separate_stages, old.stages_literal_operand,
+                 old.staged_ancestors, old.trailing) !=
+        std::tie(row.owner, row.branch, row.value, row.input, row.transport,
                  row.prefix_dispatch, row.saved, row.transport_origin,
-                 row.composed_join, row.copy_arms, row.separate_stages, row.staged_ancestors, row.trailing)) return false;
+                 row.composed_join, row.copy_arms, row.separate_stages, row.stages_literal_operand,
+                 row.staged_ancestors, row.trailing)) return false;
+    if (old.execution != row.execution) {
+      // The saved composition already proved that this original result is
+      // evaluated by its enclosing operand. Replay the selection under that
+      // exact root while retaining its input and original dispatch checks.
+      if (execution_roots.empty()) execution_roots = IndexPhaseInlineRoots(graph, plan);
+      if (execution_roots[old.execution.value] != row.execution) return false;
+      uses_saved_root = true;
+      discovered.reference |= ReferenceArguments::PendingProperty(graph, plan, row.execution).has_value();
+    }
     // A saved call can complete an earlier argument of an enclosing
     // Reference. Keep the existing selection and append its newly proved
     // ancestors and their operands in the same order as discovery.

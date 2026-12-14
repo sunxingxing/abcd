@@ -51,6 +51,23 @@ const variants = {
       return error;
     }
   }`,
+  literalObject: `export function select(items, make) {
+    for (const item of items) if (item) {
+      return item === 'plain' ? {kind: 0} : {kind: 1, value: make(item)};
+    }
+  }`,
+  literalArray: `export function select(items, make) {
+    for (const item of items) if (item) {
+      return item === 'plain' ? [0] : [1, make(item)];
+    }
+  }`,
+  literalRetained: `export function select(items, make, observe) {
+    for (const item of items) if (item) {
+      const result = item === 'plain' ? {kind: 0} : {kind: 1, value: make(item)};
+      observe(result);
+      return result;
+    }
+  }`,
 };
 
 function trace(select, scenario, name) {
@@ -58,6 +75,7 @@ function trace(select, scenario, name) {
   const failures = new Map();
   let result;
   let selected;
+  let observed;
   const make = value => {
     events.push(['make', value]);
     if (scenario.makeThrows) {
@@ -97,13 +115,27 @@ function trace(select, scenario, name) {
   }});
   const groups = [wrap('earlier', [false, false], 'call'),
     wrap('inner', scenario.noMatch ? [false] : [false, scenario.item ?? 'match', 'unused'], scenario.inner)];
-  const input = wrap('outer', name === 'three' ? [wrap('middle', groups, scenario.middle)] : groups,
-    scenario.outer);
+  const literal = name.startsWith('literal');
+  const input = literal ? groups[1] :
+    wrap('outer', name === 'three' ? [wrap('middle', groups, scenario.middle)] : groups, scenario.outer);
   let completion;
   try {
-    selected = select(input, make);
-    completion = selected === undefined ? ['undefined'] : selected === result ? ['value', result.value]
-      : ['caught', failures.get(selected) ?? selected.name];
+    selected = select(input, make, value => {
+      events.push(['observe', value.kind]);
+      observed = value;
+    });
+    if (literal && selected !== undefined) {
+      const array = Array.isArray(selected);
+      assert.equal(array, name === 'literalArray');
+      const kind = array ? selected[0] : selected.kind;
+      const value = array ? selected[1] : selected.value;
+      assert.equal(value, result);
+      if (name === 'literalRetained') assert.equal(selected, observed);
+      completion = ['literal', kind, value?.value];
+    } else {
+      completion = selected === undefined ? ['undefined'] : selected === result ? ['value', result.value]
+        : ['caught', failures.get(selected) ?? selected.name];
+    }
   } catch (error) {
     completion = ['throw', failures.get(error) ?? error.name];
   }
@@ -128,7 +160,8 @@ try {
       const actual = await import(pathToFileURL(join(out, record.source)));
       const modes = ['success', 'missing', 'getter', 'call', 'primitive'];
       const middleModes = name === 'three' ? ['success', 'call'] : ['missing'];
-      for (const inner of modes) for (const outer of modes) {
+      const literal = name.startsWith('literal');
+      for (const inner of modes) for (const outer of literal ? ['missing'] : modes) {
         for (const middle of middleModes) for (const makeThrows of [false, true]) {
           const scenario = {inner, outer, middle, makeThrows};
           assert.deepEqual(trace(actual.select, scenario, name), trace(expected.select, scenario, name),
@@ -138,6 +171,12 @@ try {
             const discard = {...scenario, item: 'discard'};
             assert.deepEqual(trace(actual.select, discard, name), trace(expected.select, discard, name),
               `${name}/O${level} ${JSON.stringify(discard)}`);
+            compared++;
+          }
+          if (literal) {
+            const plain = {...scenario, item: 'plain'};
+            assert.deepEqual(trace(actual.select, plain, name), trace(expected.select, plain, name),
+              `${name}/O${level} ${JSON.stringify(plain)}`);
             compared++;
           }
         }

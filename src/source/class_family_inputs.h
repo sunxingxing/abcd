@@ -186,7 +186,7 @@ class ClassFamilyInputs {
       Take<std::monostate>(PrepareCreatorClasses(input, discovered, globals_,
           {static_cast<std::uint32_t>(next_owner_)}, recovery_,
           ClassRootBinding::kRequirements, modules_, FamilyClassMode::kRetainDescendants,
-          StaticFieldInput::kFamily));
+          ClassFieldInput::kFamily));
       auto plan = std::make_unique<CreatorClasses>(std::move(discovered));
       Append(creators_, ClassSelfNestedCreator{family_id, static_cast<std::uint32_t>(m), graph, *plan, inputs_.size()});
       for (auto& task : plan->tasks) {

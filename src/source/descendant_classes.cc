@@ -304,7 +304,7 @@ class Preparation {
             {static_cast<std::uint32_t>(task_start)}, recovery, input.storage, ClassRootBinding::kRequirements,
             projection,
             {.lexical_bindings = family.lexical_bindings, .sendable_slots = slots},
-            FamilyClassMode::kRetainDescendants));
+            FamilyClassMode::kRetainDescendants, input.creator.PrivateClassAt(task.operation)));
         PrepareMembers(result, prepared);
         task.owners = ClassOwnerRange{task_start, prepared.next_owner};
         task_start = prepared.next_owner;
