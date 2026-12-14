@@ -266,6 +266,7 @@ struct GuardedArguments {
 struct PrintGuardedCompletion { GuardedCallCompletion completion; std::size_t depth; };
 struct StagedOptionalArgument { ExprId prefix, argument; };
 struct ArgumentCursor { ArgumentRange range; std::uint32_t index; };
+struct JoinedOptionalSpine { JoinedOptionalInvocation invocation; bool statement_start; };
 struct ArrayArgumentCursor { ExprId array; };
 struct ArrayCommas { std::uint64_t count; };
 struct SnapshotCursor { ArgumentRange range; std::uint32_t index; };
@@ -292,7 +293,7 @@ struct EndGeneratorMethodBody {};
 struct ParameterCursor { std::uint32_t index; };
 struct EndParameter { std::uint32_t index; };
 using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view, ExprId, EndExpression, ProjectedExpression, ProjectElidedOperands, ExpressionOperand, BooleanOperand, PostfixSpine, StagedMemberReference, NullishValue, NullishExpressionPrefix, NullishEffects, QuotedKey, ClassSnapshotWrite,
-    Statement, EndStatement, PrintDerivedSuperContinuation, EndDerivedSuperContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, GuardedArguments, PrintGuardedCompletion, StagedOptionalArgument,
+    Statement, EndStatement, PrintDerivedSuperContinuation, EndDerivedSuperContinuation, BlockCursor, Indent, PropertyKey, PrivateFieldName, SymbolName, FrameMarkerValue, ArgumentCursor, JoinedOptionalSpine, GuardedArguments, PrintGuardedCompletion, StagedOptionalArgument,
     ObjectCursor, ObjectRestCursor, ArrayRestCursor, ArrayPatternCursor, ArrayPatternFallback, EndProperty, BeginFunction, EndFunction, BeginGeneratorMethodBody,
     BeginGeneratorContinuation, EndGeneratorMethodBody, EndStaticField,
     ParameterCursor, EndParameter, SnapshotCursor, DerivedClassBody, ArrayArgumentCursor, ArrayCommas, LoopHeader, LoopHeaderCursor, ElideStatement, LoopBody, LoopTransitionEnd, LoopInitializerCursor, LoopDeclarationCursor, LoopKeyword, BlockBoundary>;
@@ -2933,6 +2934,18 @@ class TreePrinter {
     Push(std::string_view(", "));
     Push(ExpressionOperand{sequence.left, {ExpressionGrammar::kAssignmentValue}, {}, ExpressionObservation::kDiscarded});
   }
+  void Run(JoinedOptionalSpine spine) {
+    if (!spine.invocation.member_count) {
+      Push(ExpressionOperand{spine.invocation.base, {PostfixContext::kMemberBase}, {},
+          ExpressionObservation::kValue, false, spine.statement_start});
+      return;
+    }
+    const auto id = Nullish().joined_optional_members[
+        spine.invocation.first_member + --spine.invocation.member_count];
+    BeginExpression(id);
+    PrintMemberKey(std::get<MemberExpr>(Tree().expressions[id.value].expression).key, true);
+    Push(spine);
+  }
   void PrintNullish(const NullishProjection& projection,ExpressionObservation observation,bool statement_start = false,
       InOperatorGrammar in = InOperatorGrammar::kAllowed, bool mark_activation = false) {
       std::visit([&](const auto& syntax) {
@@ -2940,6 +2953,16 @@ class TreePrinter {
         if constexpr (std::is_same_v<T, OptionalMemberSyntax>) {
           Push(PostfixSpine{syntax.member, syntax.access, syntax.base, syntax.effects, syntax.guarded_prefix, statement_start});
         } else if constexpr (std::is_same_v<T, OptionalCallSyntax>) {
+          if (const auto* joined = std::get_if<ExplicitReceiverCallExpr>(&Tree().expressions[syntax.call.value].expression)) {
+            const auto invocation = Nullish().joined_optional_invocations[syntax.call.value];
+            if (!invocation) throw Error::kUnsupportedContext;
+            BeginExpression(syntax.call);
+            Push(std::string_view(")"));
+            Push(ArgumentCursor{joined->arguments, 0});
+            Push(std::string_view("?.("));
+            Push(JoinedOptionalSpine{*invocation, statement_start});
+            return;
+          }
           const auto& call = std::get<CallExpr>(Tree().expressions[syntax.call.value].expression);
           BeginExpression(syntax.call);
           Push(std::string_view(")"));
