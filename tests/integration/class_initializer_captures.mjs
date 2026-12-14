@@ -91,7 +91,82 @@ async function observeBufferedFields(url, kind, value, stop) {
   }
 }
 
+async function checkInstanceReceivers() {
+  const cases = {
+    single: 'export class Fields { callback = () => this; }',
+    multiple: `export class Fields {
+      before = globalThis.observeFieldReceiver('before', this);
+      callback = () => this;
+      nested = () => () => this;
+      after = globalThis.observeFieldReceiver('after', this);
+    }`,
+    derived: `class Base {
+      constructor() { globalThis.observeFieldReceiver('base', this); }
+      set callback(value) { globalThis.observeFieldReceiver('setter', this); }
+    }
+    export class Fields extends Base {
+      callback = globalThis.observeFieldReceiver('factory', () => this);
+      after = globalThis.observeFieldReceiver('after', this);
+      constructor() { super(); globalThis.observeFieldReceiver('constructor', this); }
+    }`,
+    ordinaryFunction: 'export class Fields { callback = function callReceiver() { return this; }; }',
+    precedingEffect: `export class Fields {
+      callback = (this.before = globalThis.observeFieldReceiver('before', this), () => this);
+    }`,
+  };
+  const observe = async (url, stop) => {
+    const events = [], thrown = {};
+    globalThis.observeFieldReceiver = (name, value) => {
+      events.push([name, typeof value, Object.keys(value)]);
+      if (name === stop) throw thrown;
+      return value;
+    };
+    try {
+      const {Fields} = await import(url);
+      assert.deepEqual(events, []);
+      const first = new Fields(), second = new Fields(), other = {};
+      const callback = first.callback;
+      const descriptor = Object.getOwnPropertyDescriptor(first, 'callback');
+      return {
+        events,
+        sameFunction: second.callback === first.callback,
+        directReceiver: first.callback() === first,
+        detachedReceiver: callback() === first,
+        rebindableReceiver: callback.call(other) === other,
+        secondReceiver: second.callback() === second,
+        nestedReceiver: first.nested?.()() === first,
+        keys: Object.keys(first),
+        descriptor: [descriptor.enumerable, descriptor.writable, descriptor.configurable, callback.name],
+      };
+    } catch (error) {
+      assert.equal(error, thrown);
+      return {events, threw: true};
+    } finally {
+      delete globalThis.observeFieldReceiver;
+    }
+  };
+  let comparisons = 0;
+  for (const [name, source] of Object.entries(cases)) for (const api of [18, 24]) for (const opt of [0, 2]) {
+    const label = `instance-receiver-${name}-${api}-O${opt}`;
+    const {record, output} = exportModule(label, source, opt, api);
+    if (name === 'precedingEffect' && !record?.source_complete) {
+      assert.equal(record?.source_status, 3, `${label} must not move the effect into a static block`);
+      continue;
+    }
+    assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure ?? record?.source_printing)}`);
+    const actual = pathToFileURL(join(output, record.source));
+    for (const stop of ['', 'before', 'base', 'factory', 'after', 'constructor']) {
+      actual.searchParams.set('stop', stop);
+      const expected = `data:text/javascript,${encodeURIComponent(source)}#${label}-${stop}`;
+      assert.deepEqual(await observe(actual.href, stop), await observe(expected, stop), `${label}/${stop}`);
+      ++comparisons;
+    }
+  }
+  return comparisons;
+}
+
 try {
+  console.log(`${await checkInstanceReceivers()} instance field receiver behavior comparisons`);
   for (const kind of ['static', 'instance', 'buffer-method']) for (const api of [18, 24])
     for (const optimization of [0, 2]) {
       const name = `buffered-${kind}-API${api}-O${optimization}`;

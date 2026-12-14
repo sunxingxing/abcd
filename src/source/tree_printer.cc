@@ -525,8 +525,6 @@ class TreePrinter {
         if (!field) static_block_ = true;
       }
     }
-    // Instance initializers have no block form: every statement is a field.
-    if (static_block_ && instance_fields_) throw Error::kUnsupportedContext;
     if (static_block_) {
       const auto tail = ImplicitTailCompletion(Tree());
       for (std::size_t s = 0; s < Tree().statements.size(); ++s) {
@@ -542,8 +540,9 @@ class TreePrinter {
     if (static_field_types_) next_static_field_ = static_field_types_->fields.instance_count;
     static_bindings_.resize(Tree().symbols.size());
     if (static_block_) PlanStaticElements();
-    if (family_ && !instance_fields_ && !static_sequences_.empty()) PlanStaticReceivers();
+    if (family_ && !static_sequences_.empty()) PlanStaticReceivers();
     if (static_block_) {
+      if (instance_fields_) throw Error::kUnsupportedContext;
       Run(Indent{indent}); Append("static {\n"); static_scope_ = Tree().body;
     }
     Push(Statement{Tree().body, indent + (static_block_ ? 1 : 0)});
@@ -4381,6 +4380,23 @@ class TreePrinter {
     }
     if (StaticBody() && !static_declarations_.empty() && static_declarations_[child.value]) return;
     if (elements) {
+      if (instance_fields_ && !static_receivers_.empty()) {
+        const auto& initializer = Initializers().statements[child.value];
+        if (initializer) {
+          auto& receiver = static_receivers_[initializer->symbol.value];
+          if (receiver && receiver->assignment == initializer->assignment) {
+            // The original one-time initialized receiver is provided by the
+            // native instance field. Its arrow children borrow that same this.
+            receiver->ready = true;
+            Push(ElideStatement{child}); return;
+          }
+        } else if (const auto* declaration = std::get_if<DeclarationStmt>(&Tree().statements[child.value].statement);
+            declaration && !declaration->initializer && !Initializers().undefined_stores[child.value] &&
+            !Initializers().declaration_completions[child.value] && !Initializers().declaration_values[child.value] &&
+            static_receivers_[declaration->symbol.value]) {
+          Push(ElideStatement{child}); return;
+        }
+      }
       const auto* value = std::get_if<ExpressionStmt>(&Tree().statements[child.value].statement);
       const bool field = value && std::holds_alternative<FieldDefinitionExpr>(Tree().expressions[value->expression.value].expression);
       if (static_sequences_[child.value]) { Push(Statement{child, at.depth}); return; }
@@ -4425,7 +4441,11 @@ class TreePrinter {
       static_prelude_field_ = statement.expression;
       WriteStaticFieldHead(std::get<FieldDefinitionExpr>(Tree().expressions[statement.expression.value].expression));
       Append(" = (() => {\n");
-    } else Append("static {\n");
+    } else {
+      // Residual instance statements cannot execute at class evaluation time.
+      if (instance_fields_) throw Error::kUnsupportedContext;
+      Append("static {\n");
+    }
   }
   void PlanStaticElements() {
     try {
