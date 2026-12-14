@@ -50,15 +50,15 @@ class Index {
         Operation({i}, *access);
     }
     CheckPrivateUses();
-    if (!original_.canonical_values.empty()) {
-      Require(original_.canonical_values.size() == result_.opaque_values.size());
+    if (!original_.CanonicalValues().empty()) {
+      Require(original_.CanonicalValues().size() == result_.opaque_values.size());
       for (std::size_t i = 0; i < result_.opaque_values.size(); ++i) {
-        const auto canonical = original_.canonical_values[i].value;
+        const auto canonical = original_.CanonicalValues()[i].value;
         Require(canonical < result_.opaque_values.size());
         if (result_.opaque_values[i]) result_.opaque_values[canonical] = 1;
       }
       for (std::size_t i = 0; i < result_.opaque_values.size(); ++i) {
-        result_.opaque_values[i] |= result_.opaque_values[original_.canonical_values[i].value];
+        result_.opaque_values[i] |= result_.opaque_values[original_.CanonicalValues()[i].value];
       }
     }
     return std::move(result_);
@@ -193,9 +193,9 @@ class Index {
     const auto* value = std::get_if<ValueId>(&operand.operand);
     Require(operand.owner == decltype(operand.owner){id} && operand.role == OperandRole::kGuardValue &&
         operand.life == ValueLife::kLive && value && (*value == *raw.result ||
-        (value->value < original_.canonical_values.size() &&
-         raw.result->value < original_.canonical_values.size() &&
-         original_.canonical_values[value->value] == original_.canonical_values[raw.result->value])));
+        (value->value < original_.CanonicalValues().size() &&
+         raw.result->value < original_.CanonicalValues().size() &&
+         original_.CanonicalValues()[value->value] == original_.CanonicalValues()[raw.result->value])));
     const TreeOriginId read_origin{raw.origin.value};
     Require(access.expression.value < tree_.expressions.size());
     const auto* choice = std::get_if<ConditionalExpr>(&tree_.expressions[access.expression.value].expression);

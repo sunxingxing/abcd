@@ -46,6 +46,18 @@ struct ModuleAliasFailure {
       abc::MetadataError> cause;
   std::optional<abc::CodeOffset> pc;
 };
+// Borrow the graph and its guards for this synchronous binding pass. Default
+// expressions use the original graph, while the body owns the residual graph.
+struct NormalModuleInput {
+  const FunctionValues& owner;
+  const analysis::ValueProgram& graph;
+  const ModuleGuards& guards;
+  NormalModuleInput(const FunctionValues& input)
+      : owner(input), graph(input.graph), guards(input.modules) {}
+  NormalModuleInput(const FunctionValues& input, const analysis::ValueProgram& original,
+                    const ModuleGuards& checked)
+      : owner(input), graph(original), guards(checked) {}
+};
 // Re-resolve the actual record table and guarded/initialized read proof. Source
 // symbols use canonical record binding order: external slots, then local slots
 // (NOT local-export rows). Thus siblings agree independently of which bindings
@@ -60,7 +72,7 @@ struct ModuleAliasFailure {
 [[nodiscard]] std::variant<ModuleAliases, ModuleAliasFailure> BindModuleAliases(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const FunctionInput& input,
-    const FunctionValues& values, const RecordModuleContext& context,
+    NormalModuleInput source, const RecordModuleContext& context,
     ModuleOwnerId owner, NameId first_name = {},
     ModuleAccess access = ModuleAccess::kReadOnly);
 

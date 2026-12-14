@@ -241,18 +241,12 @@ class FamilyTrees {
           if (expression_defaults) {
             const auto& raw = *function.Defaults()->CellParameterOriginal();
 
-            FunctionValues original;
-            original.identity = function.Normal().values.identity;
-            original.method = function.Normal().values.method;
-            original.record = function.Normal().values.record;
-            original.capture_mode = function.Normal().values.capture_mode;
-            original.graph = raw;
-            original.modules = Take<ModuleGuards, ModuleGuardError>(
+            const auto guards = Take<ModuleGuards, ModuleGuardError>(
                 BuildModuleGuards(function.Normal().input, raw));
             normal_aliases =
                 Take<ModuleAliases, ModuleAliasFailure>(BindModuleAliases(
-                    file_, header_, index_, function.Normal().input, original,
-                    *modules_, module_owner_, {first_name},
+                    file_, header_, index_, function.Normal().input,
+                    {function.Normal().values, raw, guards}, *modules_, module_owner_, {first_name},
                     ModuleAccess::kMutable));
             std::vector<std::uint8_t> moved;
             Reserve(moved, raw.ops.size());

@@ -248,7 +248,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
   if(!f.original||!f.original->iterations)return;
   const auto& raw=*f.original;const auto& native=*raw.iterations;
   Need(native.view.close_blocks.size()==raw.blocks.size()&&raw.phases.size()==raw.blocks.size()&&native.operations.size()==raw.operations.size()&&native.values.size()==raw.values.size()&&native.loops.size()==native.statements.size()&&native.view.loops.size()==native.loops.size());
-  Need(raw.canonical_values.size()==raw.values.size()&&native.bindings.size()==native.loops.size()&&native.binding_values.size()==raw.values.size());
+  Need(raw.CanonicalValues().size()==raw.values.size()&&native.bindings.size()==native.loops.size()&&native.binding_values.size()==raw.values.size());
   VerifySinglePassRecovery(raw,native,f);
   VerifyIteratorContinuationRecoveryFacts(raw,native);
   if (native.view.continuations) {
@@ -412,8 +412,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     const auto& call=raw.operations[loop.advance.value];bool callee=false,receiver=false;
     for(std::uint32_t u=call.first_use.value;u<call.first_use.value+call.use_count;++u){const auto& use=raw.uses[u];Need(use.life==ValueLife::kLive&&std::get_if<OpId>(&use.owner)&&std::get<OpId>(use.owner)==loop.advance);const auto* value=std::get_if<ValueId>(&use.operand);Need(value);
       if(use.role==OperandRole::kCallee){Need(!callee&&(loop.advance_callee ? *value==*loop.advance_callee :
-          raw.canonical_values[value->value]==raw.canonical_values[loop.cached_next.value]));callee=true;}
-      else if(use.role==OperandRole::kReceiver){Need(!receiver&&raw.canonical_values[value->value]==raw.canonical_values[loop.iterator.value]);receiver=true;}}
+          raw.CanonicalValues()[value->value]==raw.CanonicalValues()[loop.cached_next.value]));callee=true;}
+      else if(use.role==OperandRole::kReceiver){Need(!receiver&&raw.CanonicalValues()[value->value]==raw.CanonicalValues()[loop.iterator.value]);receiver=true;}}
     Need(callee&&receiver);
   }
   for(std::uint32_t s=0;s<f.iterations.size();++s){Need(!f.iterations[s]||claimed[s]);}
@@ -980,7 +980,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     const auto* result=std::get_if<OpResult>(&raw.values[d.value.value].origin);
     Need(op.result==d.value&&result&&result->op==d.operation&&result->commit==commit.commit&&commit.commit.value<raw.phases.size());
     Need(native.input_values[d.value.value].value==d.original.value&&raw.phases[commit.commit.value].input==commit.original_commit);
-    Need(raw.canonical_values[d.value.value]==raw.canonical_values[loop.key.value]);
+    Need(raw.CanonicalValues()[d.value.value]==raw.CanonicalValues()[loop.key.value]);
     const auto& view=native.view.loops[d.protocol.value];const auto& success=raw.edges[view.success.value];const auto& exhausted=raw.edges[view.exhausted.value];
     Need(commit.success==CompletionEdge{raw.phases[success.source.value].input,success.successor}&&commit.exhausted==CompletionEdge{raw.phases[exhausted.source.value].input,exhausted.successor});
     Need(success.source==exhausted.source&&view.success!=view.exhausted);

@@ -195,9 +195,13 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
 
     }
 
-    Check(draft.flow.enumerations.size() == events.loops.size());
+    Check(draft.flow.enumerations.empty() && draft.flow.forwarded_operations.empty() &&
+          draft.flow.forwarded_blocks.empty());
+    Check(evaluation.for_in && evaluation.for_in->canonical &&
+          draft.flow.original->CanonicalValues().data() == evaluation.for_in->canonical->data());
+    Check(draft.flow.original->enumerations.size() == events.loops.size());
     for (std::size_t i=0;i<events.loops.size();++i) {
-      Check(draft.flow.enumerations[i].original == events.loops[i]);
+      Check(draft.flow.original->enumerations[i].original == events.loops[i]);
       Check(!draft.flow.expressions[plan.loops[i].acquisition.value] && !draft.flow.expressions[plan.loops[i].advance.value]);
     }
     Check(std::count_if(draft.tree.statements.begin(), draft.tree.statements.end(), [](const auto& n) {
@@ -209,8 +213,8 @@ ValueProgram Import(const abc::MethodBody& body, std::uint32_t locals, std::uint
       const auto independent = VerifyExceptionTreeSemantics(graph, context, evaluation, draft.tree, constants.View());
       Check(std::holds_alternative<TreeSemantics>(independent));
       const auto& fresh = std::get<TreeSemantics>(independent).flow;
-      Check(fresh.forwarded_operations == draft.flow.forwarded_operations &&
-          fresh.forwarded_blocks == draft.flow.forwarded_blocks &&
+      Check(fresh.original->forwarded_operations == draft.flow.original->forwarded_operations &&
+          fresh.original->forwarded_blocks == draft.flow.original->forwarded_blocks &&
           fresh.forwarded_stages == draft.flow.forwarded_stages &&
           fresh.enumeration_copy_placements == draft.flow.enumeration_copy_placements &&
           fresh.original->enumeration_steps.plan == draft.flow.original->enumeration_steps.plan);
@@ -393,6 +397,14 @@ void SinglePass() {
     const auto proved = Prove(graph);
     Check(proved.loops.size() == 1 && proved.loops[0].execution == ForInExecution::kOnce);
     auto changed = proved;
+    auto wrong = *proved.canonical;
+    wrong.front() = ValueId{static_cast<std::uint32_t>(wrong.size())};
+    changed.canonical = std::make_shared<const std::vector<ValueId>>(std::move(wrong));
+    Check(std::holds_alternative<ForInFailure>(BuildForInEvents(graph, changed)));
+    changed = proved;
+    ++changed.cfg_revision.value;
+    Check(std::holds_alternative<ForInFailure>(BuildForInEvents(graph, changed)));
+    changed = proved;
     changed.loops[0].execution = ForInExecution::kRepeat;
     Check(std::holds_alternative<ForInFailure>(VerifyForInPlan(graph, changed)));
   }

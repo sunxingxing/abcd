@@ -2340,8 +2340,8 @@ class OperandCheck {
     const auto alias = ResolveEvaluationOperand(evaluation_, operand);
     const auto resolved = RepeatedEvaluationOperand(graph_, evaluation_, alias).value_or(alias);
     if (const auto* value = std::get_if<analysis::ValueId>(&resolved);
-        value && !original_.enumeration_values.empty() && original_.enumeration_values[value->value]) {
-      const auto member = *original_.enumeration_values[value->value];
+        value && evaluation_.for_in && evaluation_.for_in->values[value->value]) {
+      const auto member = *evaluation_.for_in->values[value->value];
       RequireMeaning(member.role == ForInRole::kNextResult && member.loop < original_.enumerations.size(), Error::kOperand);
       const auto& native = original_.enumerations[member.loop];
       RequireMeaning(Node<SymbolExpr>(expression).symbol == native.key, Error::kOperand);

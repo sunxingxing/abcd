@@ -1,5 +1,10 @@
 # 当前状态
 
+## 复用枚举身份和参数原图
+
+- [枚举分析与模块绑定](shape-restrictions-audit.md#枚举身份和参数原图交接)共享不可变身份向量，移动已验证的转发表，默认参数绑定同步借用原始图。
+- macOS Release 构建和 24 项定向 CTest 通过，覆盖枚举协议、树、异常快照、模块别名、参数表达式和 CLI。未运行全量回归。
+
 ## 发布构建的 PGO
 
 - [手动工作流](../../../.github/workflows/build-abcd.yml)在各目标平台生成训练版，使用[自建训练用例](../../../tests/tools/release_pgo.py)采集并比对所有输出。[构建配置](../../../cmake/ReleasePgo.cmake)为 MSVC 启用全程序优化并重新链接，Clang 在[合并运行数据](../../../tools/build_linux_release.sh)后重新编译。普通构建默认关闭。训练成本和第二轮构建增加流水线用时，未测得发布平台加速比。

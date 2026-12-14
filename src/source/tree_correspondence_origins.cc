@@ -180,7 +180,7 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
     const auto& op = graph.ops[i];
     if ((evaluation.for_of && evaluation.for_of->operations[i]) || (evaluation.for_in && evaluation.for_in->operations[i]) ||
-        (!flow.forwarded_operations.empty() && flow.forwarded_operations[i])) continue;
+        (!original.forwarded_operations.empty() && original.forwarded_operations[i])) continue;
     if (evaluation.operations[i].kind == EvaluationKind::kModulePrologue ||
         IsReceiverGuard(tree, analysis::OpId{static_cast<std::uint32_t>(i)}) || evaluation.operations[i].kind == EvaluationKind::kCellGuard || evaluation.operations[i].kind == EvaluationKind::kArrayCursor || evaluation.operations[i].kind == EvaluationKind::kMemberProjection || evaluation.operations[i].kind == EvaluationKind::kTemplateConstruction || IsAbsentHeritageTransport(graph, evaluation, op) || op.life != analysis::ValueLife::kLive ||
         evaluation.operations[i].kind == EvaluationKind::kElidedPure || evaluation.operations[i].kind == EvaluationKind::kPostfixUpdate || evaluation.operations[i].kind == EvaluationKind::kCellUpdate ||

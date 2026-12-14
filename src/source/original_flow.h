@@ -565,9 +565,13 @@ struct OriginalFlow {
   std::vector<OriginalExceptionRegion> exception_regions;
   std::vector<analysis::InactiveExceptionRegion> inactive_regions;
   std::vector<OriginalEnumeration> enumerations;
-  std::vector<std::optional<ForInMember>> enumeration_operations, enumeration_values;
+  std::vector<std::optional<ForInMember>> enumeration_operations;
   std::vector<std::optional<std::uint32_t>> forwarded_operations, forwarded_blocks;
   std::vector<analysis::ValueId> canonical_values;
+  std::shared_ptr<const std::vector<analysis::ValueId>> enumeration_identity;
+  const std::vector<analysis::ValueId>& CanonicalValues() const {
+    return enumeration_identity ? *enumeration_identity : canonical_values;
+  }
   std::vector<OriginalEnumerationInput> enumeration_inputs;
   std::vector<OriginalEnumerationExit> enumeration_exits;
   std::vector<analysis::ValueDefinition> values;

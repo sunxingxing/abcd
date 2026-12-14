@@ -268,6 +268,19 @@ int main() {
   const auto wrong = Make(fixture, bad_name);
   const auto failed = std::get<ModuleAliasFailure>(Bind(fixture, wrong));
   test::Check(std::get<ModuleAliasError>(failed.cause) == ModuleAliasError::kGuardName && failed.pc == abc::CodeOffset{2});
+  // Residual storage is distinct. The signature's source graph and its own
+  // guards must stay paired, even if the residual carries different facts.
+  auto residual = Make(fixture, std::span(accesses).first(1));
+  const auto bind_original = [&](const ModuleGuards& guards) {
+    return BindModuleAliases(*fixture.file, fixture.header, fixture.index, mixed.input,
+        {residual.values, mixed.values.graph, guards}, *fixture.context, kOwner, kFirstName);
+  };
+  const auto original = std::get<ModuleAliases>(bind_original(mixed.values.modules));
+  test::Check(original.names == bound.names && original.evaluations.size() == std::size(accesses));
+  auto stale = mixed.values.modules;
+  ++stale.revision.value;
+  test::Check(std::get<ModuleGuardError>(std::get<ModuleAliasFailure>(
+      bind_original(stale)).cause) == ModuleGuardError::kRevision);
   auto changed = Make(fixture, accesses);
   ++changed.values.modules.revision.value;
   test::Check(std::get<ModuleGuardError>(std::get<ModuleAliasFailure>(Bind(fixture, changed)).cause) == ModuleGuardError::kRevision);

@@ -358,13 +358,14 @@ std::variant<ModuleAliases, ModuleAliasFailure> BindAliases(
 std::variant<ModuleAliases, ModuleAliasFailure> BindModuleAliases(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const FunctionInput& input,
-    const FunctionValues& values, const RecordModuleContext& context,
+    NormalModuleInput source, const RecordModuleContext& context,
     ModuleOwnerId owner, NameId first_name, ModuleAccess access) {
+  const auto& values = source.owner;
   if (values.identity != input.Identity() || values.method != input.Method() ||
       values.record != input.Record() || values.capture_mode != input.Mode())
     return ModuleAliasFailure{Error::kIdentity};
   return BindAliases(file, header, index, {input.Identity(), input.Method(), input.Record(),
-      values.graph, values.modules, &input.EntryModules(), access, false, std::cref(input)}, context, owner, first_name);
+      source.graph, source.guards, &input.EntryModules(), access, false, std::cref(input)}, context, owner, first_name);
 }
 std::variant<ModuleAliases, ModuleAliasFailure> BindPhasedModuleAliases(
     const corpus::AbcFile& file, const abc::Header& header,

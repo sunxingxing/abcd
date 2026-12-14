@@ -95,24 +95,19 @@ class Events {
   std::pmr::vector<std::optional<std::uint32_t>> exits;
   std::pmr::vector<std::optional<WorkBlockId>> commits;
 };
-void Protocol(const ValueProgram& graph, const ForInPlan& plan, detail::ForInChecks& q) {
+void Protocol(const ValueProgram& graph, const ForInPlan& plan) {
   if (ScopedForInPlan::Checked(graph) == &plan) {
     return;
   }
-  const auto built = BuildForInPlan(graph);
-  if (const auto* error = std::get_if<ForInFailure>(&built)) throw *error;
-  const auto& checked = std::get<ForInPlan>(built);
-  q.Require(plan.operations == checked.operations && plan.values == checked.values && plan.uses == checked.uses);
-  q.Require(plan.revision == checked.revision && plan.cfg_revision == checked.cfg_revision &&
-      plan.loops == checked.loops && plan.keys == checked.keys && plan.forwarding == checked.forwarding);
-  q.Require(plan.step_transports == checked.step_transports && plan.step_prefixes == checked.step_prefixes);
+  const auto checked = VerifyForInPlan(graph, plan);
+  if (const auto* failure = std::get_if<ForInFailure>(&checked)) throw *failure;
 }
 } // namespace
 std::variant<ForInEvents, ForInFailure> BuildForInEvents(
     const ValueProgram& graph, const ForInPlan& plan) {
   detail::ForInChecks q;
   try {
-    Protocol(graph, plan, q); Events events(graph, q);
+    Protocol(graph, plan); Events events(graph, q);
     ForInEvents result{graph.revision, graph.cfg_revision};
     q.Reserve(result.loops, plan.loops.size());
     for (const auto& loop : plan.loops) { result.loops.push_back(events.Pair(loop)); }
@@ -127,7 +122,7 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInEvents(
   try {
     q.Require(proof.revision == graph.revision && proof.cfg_revision == graph.cfg_revision &&
         proof.loops.size() == plan.loops.size());
-    Protocol(graph, plan, q); Events events(graph, q);
+    Protocol(graph, plan); Events events(graph, q);
     for (std::size_t i = 0; i < plan.loops.size(); ++i) {
       q.Require(events.Pair(plan.loops[i]) == proof.loops[i]);
     }

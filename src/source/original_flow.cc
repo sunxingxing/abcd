@@ -77,9 +77,9 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
     result->concurrent_operations.resize(graph.ops.size());
     for(std::size_t i=0;i<graph.ops.size();++i){result->concurrent_operations[i]=graph.ops[i].operation;}
   }
-  copy(result->enumerations,flow.enumerations);
-  copy(result->forwarded_operations,flow.forwarded_operations);
-  copy(result->forwarded_blocks,flow.forwarded_blocks);
+  result->enumerations = std::move(flow.enumerations);
+  result->forwarded_operations = std::move(flow.forwarded_operations);
+  result->forwarded_blocks = std::move(flow.forwarded_blocks);
   result->enumeration_steps.plan = std::move(flow.enumeration_steps);
   if(!result->enumerations.empty()) {
     std::pmr::vector<std::optional<std::uint32_t>> owners(tree.statements.size(), &scratch);

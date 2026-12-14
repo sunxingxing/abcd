@@ -41,6 +41,9 @@ struct ForInMember {
 struct ForInPlan {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
+  // The protocol proof already solved the graph's copy/phi equations.
+  // Keep just that immutable map alive after the evaluation plan retires.
+  std::shared_ptr<const std::vector<analysis::ValueId>> canonical;
   std::vector<ForInLoop> loops; // acquisition order
   std::vector<ForInKeyUse> keys; // original UseId order
   std::vector<ForInForwarding> forwarding;
