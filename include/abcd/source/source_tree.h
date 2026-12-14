@@ -83,7 +83,7 @@ enum class BindingKind : std::uint8_t {
   kClassInner,
   kCaptureRequirement
 };
-enum class SelfForm : std::uint8_t { kNamedFunction, kCreationBinding };
+enum class SelfForm : std::uint8_t { kNamedFunction, kCreationBinding, kModuleEntryInput };
 // Preserve the ABC callable kind. A method carrier supplies an arrow owner's
 // native invocation only after receiver/new.target observation is excluded.
 enum class InvocationForm : std::uint8_t { kDeclared, kArrowMethod };
@@ -672,8 +672,8 @@ struct FunctionTree {
   // from the private const and uses the same computed naming boundary.
   // Empty strings are names too; absence is missing evidence, not an empty name.
   std::optional<NameId> inferred_name;
-  // Both forms bind this exact owner immutably. CreationBinding uses a private
-  // creation-time const, separate from the target's runtime name and body.
+  // All forms name this exact callable immutably. CreationBinding uses a
+  // private creation-time const. ModuleEntryInput requires a loader binding.
   SelfForm self_form = SelfForm::kNamedFunction;
   InvocationForm invocation = InvocationForm::kDeclared;
   // LabelId -> loop or block statement, function-local and separate from names.

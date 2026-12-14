@@ -844,6 +844,11 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_spread_test.py)
     add_test(NAME isa_native_frame_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/native_frame_test.py")
+    if(ABCD_NODE_EXECUTABLE)
+      add_test(NAME isa_module_entry_input_test COMMAND ${CMAKE_COMMAND} -E env
+        "ABCD_TEST_NODE=${ABCD_NODE_EXECUTABLE}" ${Python3_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/module_entry_input_test.py")
+    endif()
     add_test(NAME isa_recovery_variants_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/recovery_variants_test.py")
     add_test(NAME isa_verified_variants_test COMMAND ${Python3_EXECUTABLE}

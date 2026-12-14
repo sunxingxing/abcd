@@ -902,6 +902,8 @@ int Export(const std::filesystem::path& input,
             record_manifest["source_contract"] = source::SourceContractName(artifact->contract);
             if (artifact->host_realm)
               record_manifest["host_realm_binding"] = artifact->host_realm->binding;
+            if (artifact->module_entry_binding)
+              record_manifest["host_module_entry_binding"] = *artifact->module_entry_binding;
             if (const auto& operations = artifact->host_operations) {
               nlohmann::json bindings = nlohmann::json::object();
               if (!operations->acquire_iterator.empty()) bindings["acquire_iterator"] = operations->acquire_iterator;

@@ -54,6 +54,7 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
     syntax.identity = identity; syntax.method = method.offset; syntax.owner = owner;
     syntax.callable = context.Callable(); syntax.strictness = context.Mode();
     syntax.module_domain = context.ModuleDomain();
+    syntax.module_entry = context.IsModuleEntry();
     if(const auto* site=context.ConstructorSite();site && site->creation.kind==abc::ClassKind::kSendable) {
       Require(SendableOutput(identity.contract)==SendableOutputPolicy::kArkDirectiveV1,Error::kContext);
       syntax.sendable=SendableDirective{method.offset,site->creator,site->pc,site->creation.constructor,site->creation.literal};
