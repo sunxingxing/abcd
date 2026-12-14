@@ -54,6 +54,19 @@ export function decide(test, read) {
   } catch (error) { return error; }
   return {};
 }
+export function walk(limit, observe) {
+  let i, x, y, z;
+  for (i = 0, x = 1, y = 2, z = 3; i < limit; x += y, y += z, z += x, ++i) {
+    observe(i, x, y, z);
+  }
+}
+export function advance(step) {
+  for (let i = 0; i < 3; step(i), step(i + 1), step(i + 2), ++i) {
+    if (i === 0) continue;
+    if (i === 2) break;
+    step(-1);
+  }
+}
 export function repeat(test, read) {
   let n = 0;
   for (; test ? read(n) : n < 2 ? read(n + 1) : false; ++n) {}
@@ -158,6 +171,7 @@ try {
     const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(row?.source_complete, true, JSON.stringify(row?.source_failure));
     const actual = await load(readFileSync(join(out, row.source), 'utf8'), 'emitted-O' + level + '.mjs');
+    assert.match(actual.walk.toString(), /for \(\n(?:[^;]+;\n){2}[^;]+,\n\s+\+\+\w+\n\s*\)/);
     const decision = actual.decide.toString();
     assert.doesNotMatch(decision, /\(\{\}\);/);
     assert.match(decision, /return \{\n\s+north: 1,\n\s+south: 2,/);
@@ -189,6 +203,12 @@ try {
         assert.equal(mod.repeat(flag, i => { trace.push(i); return i < 2; }), flag ? 2 : 1);
         assert.deepEqual(trace, flag ? [0, 1, 2] : [1, 2]);
       }
+      const positions = [];
+      mod.walk(3, (...args) => positions.push(args));
+      assert.deepEqual(positions, [[0, 1, 2, 3], [1, 3, 5, 6], [2, 8, 11, 14]]);
+      const updates = [];
+      mod.advance(i => updates.push(i));
+      assert.deepEqual(updates, [0, 1, 2, -1, 1, 2, 3]);
       const survey = new mod.Survey();
       const events = [];
       const open = () => {

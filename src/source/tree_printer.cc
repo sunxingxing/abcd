@@ -220,7 +220,7 @@ struct LoopHeader {
   bool top = false;
   InOperatorGrammar in = InOperatorGrammar::kAllowed;
 };
-struct LoopHeaderCursor { StmtId block; std::uint32_t index; std::uint32_t count; std::optional<StmtId> retained; bool discarded = false; bool top = false; };
+struct LoopHeaderCursor { StmtId block; std::uint32_t index; std::uint32_t count; std::optional<StmtId> retained; bool discarded = false; bool top = false; bool multiline = false; };
 struct LoopTransitionEnd { StmtId block; std::uint32_t first; };
 // Prefix effects live in the enclosing statement list. Only the remaining
 // header items are subject to the for initializer's Expression[~In] grammar.
@@ -229,8 +229,9 @@ struct LoopInitializerCursor {
   std::uint32_t end;
   bool emitted = false;
   std::optional<std::size_t> prefix_depth = {};
+  bool multiline = false;
 };
-struct LoopDeclarationCursor { std::uint32_t index; std::uint32_t end; bool emitted = false; };
+struct LoopDeclarationCursor { std::uint32_t index; std::uint32_t end; bool emitted = false; bool multiline = false; };
 struct LoopKeyword { std::optional<LabelId> label; };
 struct ElideStatement { StmtId id; std::optional<ExprId> retained = {}; };
 struct LoopBody { StmtId block; LoopConditionSyntax syntax; std::size_t depth; };
@@ -4088,28 +4089,52 @@ class TreePrinter {
         Append(native_for ? "for (" : "while (");
       }
       Push(LoopBody{node.body, *syntax, at.depth}); Push(std::string_view(") "));
+      // Preserve the update slot: continue must reach every update after
+      // any pending finally. Count only roots surviving projection.
+      constexpr auto kInlineLoopRoots = 3U;
+      const auto& plan = Initializers();
+      const bool long_entry = initializer && plan.entry_counts[initializer->end] -
+          plan.entry_counts[declarations.value_or(initializer->first)] > kInlineLoopRoots;
+      bool long_update = false;
+      if (transition) {
+        const auto base = std::get<BlockStmt>(Tree().statements[transition->block.value].statement).first_child;
+        long_update = plan.child_counts[base + transition->end] -
+            plan.child_counts[base + transition->first] > kInlineLoopRoots;
+      }
+      const bool multiline = long_entry || long_update;
+      const auto separator = [&] {
+        if (multiline) Push(Indent{depth_});
+        Push(std::string_view(multiline ? ";\n" : "; "));
+      };
+      if (multiline) {
+        Push(Indent{depth_});
+        Push(std::string_view("\n"));
+        ++depth_;
+      }
       if (native_for) {
         if (transition) {
           Push(LoopTransitionEnd{transition->block, transition->end});
-          Push(LoopHeaderCursor{transition->block, transition->first, transition->end, {}, true, true});
+          Push(LoopHeaderCursor{transition->block, transition->first, transition->end, {}, true, true, long_update});
         }
-        Push(std::string_view("; "));
+        separator();
       }
       Push(LoopHeaderCursor{node.body, 0, syntax->header_count, syntax->body, false, true});
       if (native_for) {
-        Push(std::string_view("; "));
+        separator();
         if (initializer) {
           if (declarations) {
-            Push(LoopDeclarationCursor{*declarations, initializer->end}); Push(std::string_view("let "));
+            Push(LoopDeclarationCursor{*declarations, initializer->end, false, long_entry}); Push(std::string_view("let "));
+            if (multiline) { Push(Indent{depth_}); Push(std::string_view("\n")); }
             Push(LoopKeyword{node.label});
             if (Initializers().entry_counts[initializer->first] != Initializers().entry_counts[*declarations]) {
               // Prefix effects execute once, before the new lexical loop scope.
               // Keeping them outside the RHS also preserves NamedEvaluation.
               Push(LoopInitializerCursor{initializer->first, *declarations, false, at.depth});
             }
-          } else Push(LoopInitializerCursor{initializer->first, initializer->end});
+          } else Push(LoopInitializerCursor{initializer->first, initializer->end, false, {}, long_entry});
         }
       }
+      if (multiline && !declarations) { Push(Indent{depth_}); Push(std::string_view("\n")); }
     } else {
       if (node.label) { Label(*node.label); Append(": "); }
       Append("while (true) "); Push(Statement{node.body, at.depth});
@@ -4211,19 +4236,20 @@ class TreePrinter {
     }
     const auto child = Tree().children[block.first_child + at.index];
     if (Initializers().omitted[child.value]) {
-      Push(LoopHeaderCursor{at.block, at.index + 1, at.count, at.retained, at.discarded, at.top});
+      Push(LoopHeaderCursor{at.block, at.index + 1, at.count, at.retained, at.discarded, at.top, at.multiline});
       Push(ElideStatement{child});return;
     }
     const auto& meaning = Loops().meanings[child.value];
     const bool follows = counts[block.first_child + at.index + 1] != counts[block.first_child + at.count];
     if (follows) {
       if (meaning.exit) Push(std::string_view(")"));
-      Push(LoopHeaderCursor{at.block, at.index + 1, at.count, at.retained, at.discarded, at.top});
-      Push(std::string_view(meaning.exit ? " && (" : ", "));
+      Push(LoopHeaderCursor{at.block, at.index + 1, at.count, at.retained, at.discarded, at.top, at.multiline});
+      if (at.multiline && !meaning.exit) Push(Indent{depth_});
+      Push(std::string_view(meaning.exit ? " && (" : at.multiline ? ",\n" : ", "));
     } else {
       // Walk remaining elided roots as well: they emit no separator, but their
       // source identities still need omission events at the predicate boundary.
-      Push(LoopHeaderCursor{at.block, at.index + 1, at.count, at.retained, at.discarded, at.top});
+      Push(LoopHeaderCursor{at.block, at.index + 1, at.count, at.retained, at.discarded, at.top, at.multiline});
     }
     if (const auto* effect = std::get_if<ExpressionStmt>(&Tree().statements[child.value].statement); effect && follows) {
       Result().statements[child.value].begin = written_; Push(EndStatement{child});
@@ -4258,7 +4284,7 @@ class TreePrinter {
     Boundary(root.boundary);
     const BlockBoundary after{root.boundary.block, root.boundary.index + 1};
     const bool omitted = Initializers().omitted[root.statement.value];
-    Push(LoopInitializerCursor{at.index + 1, at.end, at.emitted || !omitted, at.prefix_depth});
+    Push(LoopInitializerCursor{at.index + 1, at.end, at.emitted || !omitted, at.prefix_depth, at.multiline});
     if (at.prefix_depth && !omitted) {
       Push(Indent{*at.prefix_depth});
       Push(std::string_view("\n"));
@@ -4268,7 +4294,10 @@ class TreePrinter {
     }
     Push(after);
     if (omitted) { Push(ElideStatement{root.statement});return; }
-    if (at.emitted) Append(", ");
+    if (at.emitted) {
+      Append(at.multiline ? ",\n" : ", ");
+      if (at.multiline) Run(Indent{depth_});
+    }
     Push(LoopHeader{root.statement, {}, true, false, InOperatorGrammar::kDisallowed});
   }
   void Run(LoopKeyword at) {
@@ -4280,9 +4309,12 @@ class TreePrinter {
     const auto& root = Loops().initializer_roots[at.index]; Boundary(root.boundary);
     const BlockBoundary after{root.boundary.block, root.boundary.index + 1};
     const bool omitted = Initializers().omitted[root.statement.value];
-    Push(LoopDeclarationCursor{at.index + 1,at.end,at.emitted || !omitted});Push(after);
+    Push(LoopDeclarationCursor{at.index + 1,at.end,at.emitted || !omitted, at.multiline});Push(after);
     if (omitted) { Push(ElideStatement{root.statement});return; }
-    if (at.emitted) Append(", ");
+    if (at.emitted) {
+      Append(at.multiline ? ",\n" : ", ");
+      if (at.multiline) Run(Indent{depth_});
+    }
     Result().statements[root.statement.value].begin = written_;
     const auto& binding = *Initializers().statements[root.statement.value];
     if(const auto& completion=Initializers().declaration_completions[root.statement.value]) {
