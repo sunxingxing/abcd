@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/abc/register_access.h"
+#include "register_validation.h"
+
+#include <optional>
 
 namespace abcd::abc {
 namespace {
@@ -44,22 +47,22 @@ WindowRule RangeRule(Opcode opcode) {
       return WindowRule::kNone;
   }
 }
-}  // namespace
 
-RegisterAccessResult GetRegisterAccesses(const DecodedInstruction& instruction,
-                                         std::uint64_t frame_size) {
+template <class Emit>
+std::optional<RegisterAccessError> CheckRegisterWindows(
+    const DecodedInstruction& instruction, std::uint64_t frame_size, Emit emit) {
   if (instruction.operand_count > instruction.operands.size())
     return RegisterAccessError::kMalformedInstruction;
   const auto rule = RangeRule(instruction.opcode);
   std::optional<std::size_t> range_base;
-  std::optional<std::size_t> range_count;
-  for (std::size_t i = 0; i < instruction.operand_count; ++i) {
-    const auto& operand = instruction.operands[i];
-    if (operand.kind == OperandKind::kRegister) range_base = i;
-    if (operand.kind == OperandKind::kImmediate) range_count = i;
-  }
   std::uint64_t window_count = 0;
   if (rule != WindowRule::kNone) {
+    std::optional<std::size_t> range_count;
+    for (std::size_t i = 0; i < instruction.operand_count; ++i) {
+      const auto& operand = instruction.operands[i];
+      if (operand.kind == OperandKind::kRegister) range_base = i;
+      if (operand.kind == OperandKind::kImmediate) range_count = i;
+    }
     if (!range_base || !range_count)
       return RegisterAccessError::kMalformedInstruction;
     window_count = instruction.operands[*range_count].raw_bits;
@@ -72,22 +75,35 @@ RegisterAccessResult GetRegisterAccesses(const DecodedInstruction& instruction,
         rule == WindowRule::kNonemptyCountPlusOne)
       ++window_count;
   }
-  RegisterAccesses result;
-  result.accumulator_read = instruction.accumulator_read;
-  result.accumulator_write = instruction.accumulator_write;
   for (std::size_t i = 0; i < instruction.operand_count; ++i) {
     const auto& operand = instruction.operands[i];
     if (operand.kind != OperandKind::kRegister) continue;
-    const auto count =
-        rule != WindowRule::kNone && range_base == i ? window_count : 1;
+    const auto count = range_base == i ? window_count : 1;
     if (count == 0) continue;
     if (operand.raw_bits > UINT32_MAX || operand.raw_bits >= frame_size ||
         count > frame_size - operand.raw_bits)
       return RegisterAccessError::kFrameRange;
-    result.windows[result.count++] = {
-        RegisterId{static_cast<std::uint32_t>(operand.raw_bits)},
-        static_cast<std::uint32_t>(count), operand.access};
+    emit(RegisterWindow{RegisterId{static_cast<std::uint32_t>(operand.raw_bits)},
+                        static_cast<std::uint32_t>(count), operand.access});
   }
+  return std::nullopt;
+}
+}  // namespace
+
+bool ValidRegisterAccesses(const DecodedInstruction& instruction,
+                           std::uint64_t frame_size) {
+  return !CheckRegisterWindows(instruction, frame_size, [](RegisterWindow) {});
+}
+
+RegisterAccessResult GetRegisterAccesses(const DecodedInstruction& instruction,
+                                         std::uint64_t frame_size) {
+  RegisterAccesses result;
+  result.accumulator_read = instruction.accumulator_read;
+  result.accumulator_write = instruction.accumulator_write;
+  const auto error = CheckRegisterWindows(instruction, frame_size, [&](RegisterWindow window) {
+    result.windows[result.count++] = window;
+  });
+  if (error) return *error;
   return result;
 }
 }  // namespace abcd::abc

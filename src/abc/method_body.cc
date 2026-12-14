@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/abc/method_body.h"
-#include "abcd/abc/register_access.h"
 
 #include <algorithm>
 #include <limits>
@@ -12,6 +11,7 @@
 
 #include "metadata_cursor.h"
 #include "method_body_cache.h"
+#include "register_validation.h"
 
 namespace abcd::abc {
 namespace {
@@ -202,30 +202,29 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
     const auto& instruction = std::get<DecodedInstruction>(decoded);
     if (instruction.size == 0 || instruction.size > code.instruction_bytes - pc)
       return Failure(BodyError::kCodeRange, pc);
-    if (std::holds_alternative<RegisterAccessError>(
-            GetRegisterAccesses(instruction, frame_size)))
+    if (!ValidRegisterAccesses(instruction, frame_size))
       return Failure(BodyError::kRegisterRange, pc);
-    BodyInstruction located{CodeOffset{pc}, instruction, {}};
+    std::optional<CodeOffset> target;
     if (instruction.branch_delta) {
       const auto delta = *instruction.branch_delta;
       if (delta < -static_cast<std::int64_t>(pc) ||
           delta >= static_cast<std::int64_t>(code.instruction_bytes) - pc)
         return Failure(BodyError::kBranchRange, pc);
-      located.branch_target = CodeOffset{
+      target = CodeOffset{
           static_cast<std::uint32_t>(static_cast<std::int64_t>(pc) + delta)};
     }
     if (visit) {
-      if (located.branch_target) {
+      if (target) {
         if (!Reserve(&branches, branches.size() + 1))
           return Failure(BodyError::kResourceLimit, pc);
-        branches.push_back({located.offset, *located.branch_target});
+        branches.push_back({CodeOffset{pc}, *target});
       }
-      if (!visit(context, located))
+      if (!visit(context, BodyInstruction{CodeOffset{pc}, instruction, target}))
         return Failure(BodyError::kResourceLimit, pc);
     } else {
       if (!Reserve(&body.instructions, body.instructions.size() + 1))
         return Failure(BodyError::kResourceLimit, pc);
-      body.instructions.push_back(std::move(located));
+      body.instructions.emplace_back(CodeOffset{pc}, instruction, target);
     }
     MarkBoundary(boundaries, pc);
     pc += instruction.size;
