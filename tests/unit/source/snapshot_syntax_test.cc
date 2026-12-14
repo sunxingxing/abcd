@@ -121,6 +121,6 @@ int main() {
       const auto json = nlohmann::json::parse(mapping.str());
       for (std::size_t i = 0; i < plan.omitted_by.size(); ++i) if (plan.omitted_by[i])
         Check(json["expressions"][i]["projection"] == plan.omitted_by[i]->value);
-      std::cout << nlohmann::json{{"form", form}, {"count", count}, {"reversed", reversed}, {"source", source.str()}, {"work", plan.work}} << '\n';
+      std::cout << nlohmann::json{{"form", form}, {"count", count}, {"reversed", reversed}, {"source", source.str()}, {"retainedBytes", plan.Storage()}} << '\n';
     }
 }

@@ -145,12 +145,14 @@ ProbeResult ProbeClasses(const AbcFile& file, const abc::Header& header) {
     if (consumed > kTotalProbeBytes - kClassIndexWidth) {
       return {.tag_offset = {}, .limit = true, .error = {}};
     }
-    std::array<std::uint8_t, kClassIndexWidth> entry{};
-    if (const auto error =
-            file.ReadAt(layout.classes.offset +
-                            kClassIndexWidth * static_cast<std::uint64_t>(i),
-                        entry))
-      return {.tag_offset = {}, .limit = false, .error = *error};
+    const auto address = layout.classes.offset + kClassIndexWidth * static_cast<std::uint64_t>(i);
+    std::array<std::uint8_t, kClassIndexWidth> buffer{};
+    auto entry = file.View(address, kClassIndexWidth);
+    if (entry.empty()) {
+      if (const auto error = file.ReadAt(address, buffer))
+        return {.tag_offset = {}, .limit = false, .error = *error};
+      entry = buffer;
+    }
     consumed += entry.size();
     const std::uint32_t offset = U32(entry, 0);
     if (offset < abc::kStaticHeaderSize || offset >= file.Size() ||
@@ -165,9 +167,14 @@ ProbeResult ProbeClasses(const AbcFile& file, const abc::Header& header) {
         std::min<std::uint64_t>(kClassProbeBytes, file.Size() - offset));
     if (length > kTotalProbeBytes - consumed)
       return {.tag_offset = {}, .limit = true, .error = {}};
-    std::vector<std::uint8_t> bytes(length);
-    if (const auto error = file.ReadAt(offset, bytes))
-      return {.tag_offset = {}, .limit = false, .error = *error};
+    std::vector<std::uint8_t> scratch;
+    auto bytes = file.View(offset, length);
+    if (bytes.empty()) {
+      scratch.resize(length);
+      if (const auto error = file.ReadAt(offset, scratch))
+        return {.tag_offset = {}, .limit = false, .error = *error};
+      bytes = scratch;
+    }
     consumed += length;
     if (const auto tag = EtsTagOffset(bytes, offset))
       return {.tag_offset = tag, .limit = false, .error = {}};

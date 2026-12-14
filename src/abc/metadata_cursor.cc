@@ -173,16 +173,24 @@ bool MetadataCursor::Skip(std::uint64_t count) {
 
 std::variant<std::string, MetadataError> ReadMetadataString(
     MetadataCursor* cursor, std::uint32_t* utf16_length) {
+  std::string value;
+  auto scanned = ScanMetadataString(cursor, utf16_length, &value);
+  if (auto* error = std::get_if<MetadataError>(&scanned)) return *error;
+  return value;
+}
+
+std::variant<std::size_t, MetadataError> ScanMetadataString(
+    MetadataCursor* cursor, std::uint32_t* utf16_length, std::string* output) {
   const auto prefix = cursor->Uleb();
   if (std::holds_alternative<MetadataError>(prefix))
     return std::get<MetadataError>(prefix);
   const auto encoded = std::get<std::uint32_t>(prefix);
   *utf16_length = encoded >> kStringLengthShift;
   const bool ascii = (encoded & kStringAsciiFlag) != 0;
-  std::string value;
+  const auto start = cursor->Position();
   const auto append = [&](std::uint8_t byte) -> bool {
-    if (value.size() >= kMaxStringBytes) return false;
-    value.push_back(static_cast<char>(byte));
+    if (cursor->Position() - start > kMaxStringBytes) return false;
+    if (output) output->push_back(static_cast<char>(byte));
     return true;
   };
   std::uint32_t units = 0;
@@ -193,7 +201,7 @@ std::variant<std::string, MetadataError> ReadMetadataString(
     const auto raw = std::get<std::uint8_t>(byte);
     if (raw == 0) {
       if (units != *utf16_length) return MetadataError::kBadString;
-      return value;
+      return static_cast<std::size_t>(cursor->Position() - start - 1);
     }
     if (ascii && raw > kAsciiMax) return MetadataError::kBadString;
     if (!append(raw)) return MetadataError::kResourceLimit;

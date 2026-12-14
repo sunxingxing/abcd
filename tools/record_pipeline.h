@@ -25,8 +25,8 @@
 
 namespace abcd::tools {
 
-// Export acceptance includes eight compute workers. The caller is the sole
-// disk writer and owns the ordered manifest and atomic publication.
+// Export acceptance includes eight compute workers. The caller coordinates
+// source submissions and owns the ordered manifest and export statistics.
 inline constexpr unsigned kMaxRecordWorkers = 8;
 inline constexpr std::size_t kQueuedSourceBytes = 8 * 1024 * 1024;
 

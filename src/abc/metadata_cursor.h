@@ -75,6 +75,10 @@ class MetadataCursor {
   std::array<std::uint8_t, kMetadataWindowBytes> buffer_;
 };
 
+// Validates the same encoding and returns its byte length without copying.
+std::variant<std::size_t, MetadataError> ScanMetadataString(
+    MetadataCursor* cursor, std::uint32_t* utf16_length, std::string* output = nullptr);
+
 std::variant<std::string, MetadataError> ReadMetadataString(
     MetadataCursor* cursor, std::uint32_t* utf16_length);
 

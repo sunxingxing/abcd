@@ -66,11 +66,14 @@ class AbcFile {
   AbcFile& operator=(const AbcFile&) = delete;
 
   std::uint64_t Size() const;
-  // Populate before sharing the file with workers. Oversized inputs keep
-  // positional reads; admitted inputs share one immutable byte image.
-  [[nodiscard]] std::optional<FileError> PrepareSnapshot(std::size_t max_bytes);
+  // Populate before sharing the file with workers. Share one immutable image
+  // of the entire input, falling back to positional reads if allocation fails.
+  [[nodiscard]] std::optional<FileError> PrepareSnapshot();
   // Borrows immutable bytes until this file is destroyed. Empty for streaming input.
   std::span<const std::uint8_t> Snapshot() const;
+  // A non-owning slice. Empty if positional I/O is needed or the range is invalid.
+  [[nodiscard]] std::span<const std::uint8_t> View(std::uint64_t offset, std::size_t length) const;
+  [[nodiscard]] bool IsMapped() const;
   abc::ConstantPoolCache& Constants() const { return *constants_; }
   abc::MethodBodyCache& Bodies() const { return *bodies_; }
   std::optional<FileError> ReadAt(std::uint64_t offset,
@@ -108,7 +111,8 @@ class AbcFile {
   struct stat stamp_{};
 #endif
   mutable std::atomic<bool> read_failed_{false};
-  std::unique_ptr<const std::uint8_t[]> snapshot_;
+  struct Storage;
+  std::unique_ptr<Storage> snapshot_;
   std::unique_ptr<abc::ConstantPoolCache> constants_;
   std::unique_ptr<abc::MethodBodyCache> bodies_;
 };

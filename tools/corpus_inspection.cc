@@ -176,6 +176,11 @@ FileReport IndexFile(const std::filesystem::path& root,
     return report;
   }
   const auto file = std::move(std::get<std::unique_ptr<AbcFile>>(opened));
+  if (const auto error = file->PrepareSnapshot()) {
+    report.outcome = IndexOutcome::kFileFailure;
+    report.file_error = *error;
+    return report;
+  }
   auto hashed = file->Fingerprint();
   if (const auto* error = std::get_if<FileError>(&hashed)) {
     report.outcome = IndexOutcome::kFileFailure;

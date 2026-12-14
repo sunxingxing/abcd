@@ -35,13 +35,13 @@ struct CellEvaluation {
 // allocation in independently verified normal or phased working flow.
 // Exception edges bypass the allocation Commit. Tree scope/activation
 // and original capture requirements remain separate obligations.
-// Returns no value when any entry fails these checks.
-[[nodiscard]] std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& graph,
+// Returns false on failure and identifies the rejected entry when available.
+[[nodiscard]] bool MarkDeferredCells(const analysis::ValueProgram& graph,
     CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred,
     std::optional<std::size_t>* rejected = nullptr, CellEvaluationError* failure = nullptr);
 // Recheck entries and rebuild cross-block dominance once: O((V+E) log V),
 // plus indexed cell accesses.
-[[nodiscard]] std::optional<std::uint64_t> VerifyDeferredCells(const analysis::ValueProgram& graph,
+[[nodiscard]] bool VerifyDeferredCells(const analysis::ValueProgram& graph,
     const CellEvaluation& cells, CellEvaluationError* failure = nullptr);
 [[nodiscard]] bool IsInitializedCellGuard(const analysis::ValueProgram&, const CellEvaluation&, analysis::OpId);
 [[nodiscard]] std::optional<analysis::ValueId> InitializedCellGuardInput(const analysis::ValueProgram&, const CellEvaluation&, analysis::OpId);
@@ -58,7 +58,7 @@ struct CellEvaluation {
     std::span<const CellDemand> demands = {},
     std::span<const IncomingCell> entry_demands = {}, EvaluationInputSite* failure = nullptr,
     std::span<const CellStorage> binding_demands = {});
-[[nodiscard]] std::variant<std::uint64_t, CellEvaluationError> VerifyCellEvaluation(
+[[nodiscard]] std::variant<std::monostate, CellEvaluationError> VerifyCellEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure = nullptr);
 // Phase-aware storage and completed-store witnesses, not source lifetimes.
 // Keep publication closed until exception scopes/capture ownership are proved.
@@ -68,7 +68,7 @@ struct CellEvaluation {
     analysis::ClosureWrites writes = analysis::ClosureWrites::kUnknown,
     std::span<const CellDemand> demands = {}, EvaluationInputSite* failure = nullptr,
     std::span<const IncomingCell> entry_demands = {});
-[[nodiscard]] std::variant<std::uint64_t, CellEvaluationError> VerifyPhasedCellEvaluation(
+[[nodiscard]] std::variant<std::monostate, CellEvaluationError> VerifyPhasedCellEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure = nullptr);
 
 // Lend the identity equations checked by the cell verifier to another

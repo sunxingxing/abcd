@@ -45,10 +45,10 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
   for (std::size_t i=0;i<graph.uses.size();++i) {
     const auto& use = graph.uses[i];
     const auto use_id = UseId{static_cast<std::uint32_t>(i)};
-    if (TemplateHidden(plan, use_id) || MemberUpdateWire(plan, use_id)) continue;
+    if (TemplateHidden(plan, use_id) || (plan.member_updates && MemberUpdateWire(plan, use_id))) continue;
     if ((plan.concurrent && plan.concurrent->uses[i]) || use.life != ValueLife::kLive ||
         IsIdentityPhiInput(plan, use) || (plan.for_in && plan.for_in->uses[i]) ||
-        IsForOfProjectedUse(graph, plan, use_id)) continue;
+        (plan.for_of && IsForOfProjectedUse(graph, plan, use_id))) continue;
     const auto producer = EvaluationProducer(graph, plan, use_id);
     if (!producer) continue;
     const auto id = *producer;
@@ -68,7 +68,7 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
       }
       // The verified native literal owns its definition base. A staged write
       // or a key/RHS that reads the same value is an actual observation.
-      if (literal_allocations[id.value] && use.role == OperandRole::kBase &&
+      if (use.role == OperandRole::kBase && !literal_allocations.empty() && literal_allocations[id.value] &&
           IsLiteralDefinition(graph.ops[owner->value].operation) &&
           !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, *owner)) continue;
     }

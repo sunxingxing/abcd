@@ -68,7 +68,7 @@ enum class PhiCopyError : std::uint8_t {
 // Checks complete occurrence coverage and supplied edge bundles/schedules, not
 // a regenerated plan. Source publication additionally needs EdgePlacement and
 // provisional Symbol ownership; a successful report alone cannot admit phis.
-[[nodiscard]] std::variant<std::uint64_t, PhiCopyError> VerifyPhiCopies(
+[[nodiscard]] std::variant<std::monostate, PhiCopyError> VerifyPhiCopies(
     const analysis::ValueProgram& graph, const PhiCopies& plan);
 // Fresh PhiCopies, checked module/literal indexes and optional verified flat
 // alias identities are prerequisites. Alias transport keeps the original UseId.
@@ -100,7 +100,7 @@ enum class PhiCopyError : std::uint8_t {
     const analysis::ValueProgram& graph,
     PhiDomain domain = PhiDomain::kLanguage, const ForInPlan* for_in = nullptr,
     std::span<const ForOfUseDisposition> for_of = {}, CatchPhiBindings catch_bindings = CatchPhiBindings::kPreserve);
-[[nodiscard]] std::variant<std::uint64_t, PhiCopyError> VerifyPhasedPhiCopies(
+[[nodiscard]] std::variant<std::monostate, PhiCopyError> VerifyPhasedPhiCopies(
     const analysis::ValueProgram& graph, const PhiCopies& plan, std::span<const ForOfUseDisposition> for_of = {});
 
 // A synchronous, read-only check of these exact inputs. The graph, plan and

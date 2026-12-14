@@ -433,9 +433,10 @@ class CaptureProof {
     const auto& info = constants_.index.methods[target.value];
     if (!info.code) return false;
     const auto frame = std::uint64_t(info.code->registers) + info.code->arguments;
-    const auto decoded = abc::DecodeMethodBody(constants_.file, constants_.header.profile,
+    const auto decoded = abc::BorrowMethodBody(constants_.file, constants_.header.profile,
                                                *info.code);
-    const auto* body = std::get_if<abc::MethodBody>(&decoded);
+    const auto* shared = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded);
+    const auto* body = shared ? shared->get() : nullptr;
     if (!body) {
       if (std::get<abc::BodyFailure>(decoded).kind == abc::BodyError::kResourceLimit)
         throw Resource();

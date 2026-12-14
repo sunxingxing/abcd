@@ -76,8 +76,6 @@ struct NullishSyntax {
   // A verified native callee at a mandatory invocation. The guard's original
   // statement owns source positions for discarded private transfer stores.
   std::vector<std::optional<StmtId>> joined_calls;
-  std::size_t allocated_bytes = 0;
-  std::uint64_t work = 0;
   [[nodiscard]] std::size_t Storage() const;
   [[nodiscard]] bool Retains(ExprId root, ExprId child) const;
   [[nodiscard]] ExprId Base(const FunctionTree& tree, ExprId root) const;

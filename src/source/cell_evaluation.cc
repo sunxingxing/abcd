@@ -150,33 +150,33 @@ bool DeferredStore(const analysis::ValueProgram& graph, const CellPlan& plan, Ce
   return local->allocation < store && (found == first || std::prev(found)->operation < local->allocation);
 }
 }  // namespace
-std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& graph,
+bool MarkDeferredCells(const analysis::ValueProgram& graph,
     CellEvaluation& cells, std::span<const DeferredCellInitialization> deferred,
     std::optional<std::size_t>* rejected, CellEvaluationError* failure) {
   if (failure) *failure = Error::kInitialization;
-  const auto fail = [&](Error error) -> std::optional<std::uint64_t> { if (failure) *failure = error; return {}; };
+  const auto fail = [&](Error error) { if (failure) *failure = error; return false; };
   if (rejected) rejected->reset();
   const auto count = cells.cells.cells.size();
   const bool has_declarations = !cells.deferred.empty();
   if (cells.cells.revision != graph.revision || cells.cells.cfg_revision != graph.cfg_revision ||
-      (has_declarations && cells.deferred.size() != count)) return {};
+      (has_declarations && cells.deferred.size() != count)) return false;
   // Keep requests separate from retained declarations. A matching retained
   // store is validated once on the current graph before reuse.
   std::vector<std::optional<analysis::OpId>> requested(count);
   DeferredActivation activation;
   for (const auto& entry : deferred) {
     if (rejected) *rejected = static_cast<std::size_t>(&entry - deferred.data());
-    if (entry.cell.value >= requested.size()) return {};
+    if (entry.cell.value >= requested.size()) return false;
     if (!cells.cells.renewals.empty()) {
       const auto* renewal = FindRenewedCell(cells.cells, entry.cell);
-      if (renewal && std::holds_alternative<CarriedCellBinding>(renewal->binding)) return {};
+      if (renewal && std::holds_alternative<CarriedCellBinding>(renewal->binding)) return false;
     }
     if (has_declarations) {
       const auto retained = cells.deferred[entry.cell.value];
-      if (retained && *retained != entry.store) return {};
+      if (retained && *retained != entry.store) return false;
     }
     auto& slot = requested[entry.cell.value];
-    if (slot) { if (*slot != entry.store) return {}; continue; }
+    if (slot) { if (*slot != entry.store) return false; continue; }
     if (!DeferredStore(graph, cells.cells, entry.cell, entry.store, activation)) return fail(activation.failure);
     slot = entry.store;
   }
@@ -187,21 +187,21 @@ std::optional<std::uint64_t> MarkDeferredCells(const analysis::ValueProgram& gra
     cells.deferred = std::move(requested);
   }
   if (rejected) rejected->reset();
-  return std::uint64_t{};
+  return true;
 }
-std::optional<std::uint64_t> VerifyDeferredCells(const analysis::ValueProgram& graph,
+bool VerifyDeferredCells(const analysis::ValueProgram& graph,
     const CellEvaluation& cells, CellEvaluationError* failure) {
   if (failure) *failure = Error::kInitialization;
-  const auto fail = [&](Error error) -> std::optional<std::uint64_t> { if (failure) *failure = error; return {}; };
-  if (cells.deferred.empty()) return std::uint64_t{};
+  const auto fail = [&](Error error) { if (failure) *failure = error; return false; };
+  if (cells.deferred.empty()) return true;
   if (cells.deferred.size() != cells.cells.cells.size() || cells.cells.revision != graph.revision ||
-      cells.cells.cfg_revision != graph.cfg_revision) return {};
+      cells.cells.cfg_revision != graph.cfg_revision) return false;
   DeferredActivation activation;
   for (std::size_t i = 0; i < cells.deferred.size(); ++i) {
     if (cells.deferred[i] && !DeferredStore(graph, cells.cells, CellId{static_cast<std::uint32_t>(i)},
         *cells.deferred[i], activation)) return fail(activation.failure);
   }
-  return std::uint64_t{};
+  return true;
 }
 bool IsInitializedCellGuard(const analysis::ValueProgram& graph, const CellEvaluation& cells, analysis::OpId id) {
   return InitializedCellGuardInput(graph,cells,id).has_value();
@@ -216,7 +216,7 @@ bool NeedsCellEvaluation(const analysis::ValueOperation& operation) {
       analysis::IsValueOperation<analysis::ValueLexicalStore>(operation);
 }
 namespace {
-std::variant<std::uint64_t, CellEvaluationError> VerifyEvaluation(
+std::variant<std::monostate, CellEvaluationError> VerifyEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan,
     CellFlow flow, EvaluationInputSite* failure) {
   try {
@@ -243,7 +243,7 @@ std::variant<std::uint64_t, CellEvaluationError> VerifyEvaluation(
     Identities(graph, plan.cells, plan.incoming, failure);
     const auto identities=Take(analysis::AnalyzeValueIdentities(graph),Error::kInternalIdentity);
     if(plan.identities.canonical!=identities.canonical)throw Error::kInternalIdentity;
-    return std::uint64_t{};
+    return std::monostate{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
@@ -295,7 +295,7 @@ std::variant<CellEvaluation, CellEvaluationError> BuildCellEvaluation(
   if (failure) *failure = {};
   return BuildEvaluation(graph, incoming, writes, CellFlow::kNormal, demands, entry_demands, failure, binding_demands);
 }
-std::variant<std::uint64_t, CellEvaluationError> VerifyCellEvaluation(
+std::variant<std::monostate, CellEvaluationError> VerifyCellEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure) {
   if (failure) *failure = {};
   return VerifyEvaluation(graph, plan, CellFlow::kNormal, failure);
@@ -307,7 +307,7 @@ std::variant<CellEvaluation, CellEvaluationError> BuildPhasedCellEvaluation(
   if (failure) *failure = {};
   return BuildEvaluation(graph, incoming, writes, CellFlow::kPhased, demands, entry_demands, failure, {});
 }
-std::variant<std::uint64_t, CellEvaluationError> VerifyPhasedCellEvaluation(
+std::variant<std::monostate, CellEvaluationError> VerifyPhasedCellEvaluation(
     const analysis::ValueProgram& graph, const CellEvaluation& plan, EvaluationInputSite* failure) {
   if (failure) *failure = {};
   return VerifyEvaluation(graph, plan, CellFlow::kPhased, failure);

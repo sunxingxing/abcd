@@ -50,16 +50,16 @@ std::variant<const EncodedString*, MetadataError> Encoded(
       [&]() -> std::variant<EncodedString, MetadataError> {
         MetadataCursor cursor(file, offset.value, header.file_size);
         EncodedString result{};
-        auto parsed = ReadMetadataString(&cursor, &result.utf16_length);
-        if (const auto* error = std::get_if<MetadataError>(&parsed)) return *error;
-        auto& text = std::get<std::string>(parsed);
-        const auto snapshot = file.Snapshot();
-        if (header.file_size <= snapshot.size()) {
-          // The wire prefix is variable-width and the trailing NUL was
-          // validated but excluded from text.
-          const auto begin = cursor.Position() - text.size() - 1;
-          result.text = {reinterpret_cast<const char*>(snapshot.data() + begin), text.size()};
+        if (header.file_size <= file.Snapshot().size()) {
+          auto scanned = ScanMetadataString(&cursor, &result.utf16_length);
+          if (const auto* error = std::get_if<MetadataError>(&scanned)) return *error;
+          const auto length = std::get<std::size_t>(scanned);
+          const auto bytes = file.View(cursor.Position() - length - 1, length);
+          result.text = {reinterpret_cast<const char*>(bytes.data()), length};
         } else {
+          auto parsed = ReadMetadataString(&cursor, &result.utf16_length);
+          if (const auto* error = std::get_if<MetadataError>(&parsed)) return *error;
+          auto& text = std::get<std::string>(parsed);
           result.streamed = std::make_unique<std::string>(std::move(text));
           result.text = *result.streamed;
         }

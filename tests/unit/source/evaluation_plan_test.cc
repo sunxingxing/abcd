@@ -301,17 +301,20 @@ void CrossBlock() {
   Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, *plan)));
 }
 void LongExpression() {
-  for (const std::uint32_t count : {200U, 201U, 4096U}) {
+  // Exercise shallow paths, the first stack growth and deep iterative replay.
+  for (const std::uint32_t count : {1U, 15U, 16U, 17U, 200U, 201U, 4096U}) {
     Fixture fixture;
     for (std::uint32_t i = 0; i < count; ++i)
       fixture.Add(analysis::ValueUnary{analysis::UnaryOperator::kLogicalNot}, true,
           {{analysis::OperandRole::kInput, analysis::ValueId{i}}});
     fixture.Return({count});
-    const auto plan = fixture.Plan();
+    auto plan = fixture.Plan();
     for (std::uint32_t i = 0; i < count; ++i)
       Check(plan.operations[i].kind == EvaluationKind::kInline);
     Check(plan.operations.back().kind == EvaluationKind::kRoot);
-    constexpr std::uint64_t kWorkPerOperationBound = 128;
+    Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(fixture.graph, plan)));
+    plan.operations.front().consumer.reset();
+    Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(fixture.graph, plan)));
   }
 }
 void PredicateReads() {

@@ -1263,13 +1263,11 @@ std::pair<std::uint64_t,std::size_t> JointProjectionSource(bool reverse,unsigned
   const auto plan=std::get<BindingInitializers>(PlanBindingInitializers(tree,loops,nullish));
   if(!before)for(const auto sequence:sequences)Check(plan.replacements[sequence.value].has_value());
   else if(count)Check(!plan.replacements[sequences[0].value]);
-  if(count==1) {
-  }
   if(emit) {
     std::ostringstream output;Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output)));
-    std::cout<<nlohmann::json{{"source",output.str()},{"count",count},{"reverse",reverse},{"before",before},{"work",plan.work},{"bytes",plan.allocated_bytes}}<<'\n';
+    std::cout<<nlohmann::json{{"source",output.str()},{"count",count},{"reverse",reverse},{"before",before},{"nodes",plan.cost.nodes},{"edges",plan.cost.edges}}<<'\n';
   }
-  return {plan.work,plan.allocated_bytes};
+  return {plan.cost.nodes + plan.cost.edges, plan.replacements.size()};
 }
 void Case(bool reverse) {
   Fixture f(1,reverse);
@@ -1781,7 +1779,7 @@ void CurrentUnitSource(bool captured,unsigned count,bool reverse,bool emit,bool 
     Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family,output)));
   } else Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(tree,output,nullptr,&original)));
   if(emit)std::cout<<nlohmann::json{{"source",output.str()},{"captured",captured},{"count",count},{"reverse",reverse},
-      {"work",plan.work},{"bytes",plan.allocated_bytes},{"update",update}}<<'\n';
+      {"nodes",plan.cost.nodes},{"edges",plan.cost.edges},{"update",update}}<<'\n';
 }
 void UpdateSource(bool reverse,bool numeric,bool increment,bool prefix,bool emit,bool caught=false) {
   Fixture f(1,reverse);auto& tree=f.tree;
@@ -3198,7 +3196,11 @@ int main(int argc,char** argv) {
     std::pair<std::uint64_t,std::size_t> previous;
     for(unsigned count:{0U,1U,200U,201U,400U,800U}) {
       const auto current=JointProjectionSource(reverse,count,before,false);
-      if(previous.first&&count>=201){Check(current.first<previous.first*3);Check(current.second<previous.second*3);}
+      if (count >= 200) Check(current.first > 0 && current.second > 0);
+      if (count >= 201) {
+        Check(current.first < previous.first * 3);
+        Check(current.second < previous.second * 3);
+      }
       previous=current;
     }
   }

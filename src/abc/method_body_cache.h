@@ -13,7 +13,7 @@
 
 namespace abcd::abc {
 // Per open file, retain only recent method bodies used by an inspection and
-// then by recovery. Collisions and large bodies fall through to the decoder.
+// then by recovery. Large bodies are shared only while readers hold them.
 // The bound governs retention only; it never refuses a method.
 class MethodBodyCache {
  public:
@@ -46,10 +46,11 @@ class MethodBodyCache {
     if (const auto* body = std::get_if<Body>(&result)) {
       const auto bytes = (*body)->instructions.capacity() * sizeof(BodyInstruction) +
           (*body)->tries.capacity() * sizeof(TryRegion) + (*body)->handlers.capacity() * sizeof(CatchHandler);
-      if (bytes <= kRetentionBytesPerSlot) {
-        std::lock_guard publish(slot.mutex);
-        slot.entry = {key, *body};
-      }
+      std::lock_guard publish(slot.mutex);
+      if (bytes <= kRetentionBytesPerSlot)
+        slot.entry = {key, *body, {}};
+      else
+        slot.entry = {key, {}, *body};
     }
     return result;
   }
@@ -65,6 +66,7 @@ class MethodBodyCache {
   struct Entry {
     Key key;
     Body body;
+    std::weak_ptr<const MethodBody> active;
   };
   struct Slot {
     std::mutex mutex;
@@ -83,11 +85,11 @@ class MethodBodyCache {
     }
   };
   static Body WaitForBody(Slot& slot, std::unique_lock<std::mutex>& lock, const Key& key) {
-    const auto matches = [&] { return slot.entry.key == key; };
     // The producer already runs synchronously with no deferred worker work.
     // Wait only for the same decode, never for an unrelated slot collision.
-    slot.ready.wait(lock, [&] { return matches() || slot.decoding != key; });
-    return matches() ? slot.entry.body : Body{};
+    slot.ready.wait(lock, [&] { return slot.decoding != key; });
+    if (slot.entry.key != key) return {};
+    return slot.entry.body ? slot.entry.body : slot.entry.active.lock();
   }
   [[nodiscard]] Slot& SlotFor(EntityOffset offset) {
     const auto id = offset.value;

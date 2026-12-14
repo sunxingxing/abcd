@@ -157,7 +157,8 @@ std::uint64_t Run(std::uint32_t count) {
   test::Check(std::holds_alternative<CellPlan>(BuildCellPlan(graph, environments)));
 
 
-  std::cout << count << " normal deferred work=" << narrowed.work << " bytes=" << narrowed.allocated_bytes << '\n';
+  std::cout << count << " normal deferred blocks=" << narrowed.blocks.size()
+            << " cells=" << narrowed.cells.size() << '\n';
   return narrowed.blocks.size() + narrowed.cells.size();
 }
 void DeferredScope(bool repeat) {

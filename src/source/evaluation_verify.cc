@@ -245,9 +245,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
 
     std::vector<std::uint8_t> pinned(graph.ops.size());
 
-    std::vector<std::uint8_t> literal_allocations(graph.ops.size());
+    std::vector<std::uint8_t> literal_allocations;
+    const auto mark_literal = [&](std::size_t i) {
+      if (literal_allocations.empty()) literal_allocations.resize(graph.ops.size());
+      literal_allocations[i] = 1;
+    };
     std::vector<EvaluationUses> visible;
-    std::vector<std::size_t> environment_epochs(graph.ops.size());
+    std::vector<std::size_t> environment_epochs;
     std::size_t environment_epoch = 0;
     if (plan.sendable_environments) {
       Require(flow == EvaluationFlow::kPhased && !plan.class_projection.sendable_stores.empty(), Error::kOwnership);
@@ -303,8 +307,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const auto shape = op.life == analysis::ValueLife::kLive ? DescribeEvaluation(op.operation) : std::nullopt;
       has_object_rest |= op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueObjectRest>(op.operation);
       has_arguments |= shape && shape->NeedsArgumentFrame();
-      if (op.life == analysis::ValueLife::kLive && IsEnvironmentState(op.operation)) ++environment_epoch;
-      environment_epochs[i] = environment_epoch;
+      if (op.life == analysis::ValueLife::kLive && IsEnvironmentState(op.operation)) {
+        if (environment_epochs.empty()) environment_epochs.resize(graph.ops.size());
+        ++environment_epoch;
+      }
+      if (environment_epoch) environment_epochs[i] = environment_epoch;
       has_spread |= op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueArraySpread>(op.operation);
       const bool projected = projected_op(i);
       const bool computed_method = projected && ComputedFunctionNames(plan.call_spread_contract) &&
@@ -440,7 +447,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         // Recompute observations of the same verified construction atom;
         // ordinary ownership/order verification, not a consumer whitelist,
         // proves whether its one native expression can be inline.
-        literal_allocations[array.allocation.value] = 1;
+        mark_literal(array.allocation.value);
       }
       for (const auto& item : arrays->steps) if (item.value) {
         const auto operand = ResolveEvaluationOperand(plan, graph.uses[item.value->value].operand);
@@ -463,7 +470,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       }
       for (const auto& object : plan.literals->objects) {
         if (object.form == LiteralForm::kStatements) continue;
-        if (flow == EvaluationFlow::kNormal) literal_allocations[object.allocation.value] = 1;
+        if (flow == EvaluationFlow::kNormal) mark_literal(object.allocation.value);
         else pinned[object.allocation.value] = 1;
       }
       for (const auto id : plan.literals->definitions) {
@@ -480,7 +487,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       for (std::size_t i = 0; i < expected.size(); ++i) {
         if (expected[i]) {
           pinned[i] = 0;
-          literal_allocations[i] = 1;
+          mark_literal(i);
         }
       }
       // The independent arm proof needs its full peak. Only writes into
@@ -625,11 +632,13 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     const auto expressions = VerifyPhaseExpressionForest(graph, plan,
         CheckedPhaseProjection{checked_emission}, class_keys);
     if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
-    const auto& phase_cost = std::get<PhaseEvaluationCost>(expressions);
 
-    std::vector<EvaluationFrame> stack(graph.ops.size());
+    // Reuse the deepest expression stack across roots. No frame reference
+    // survives a push. The visit marks still enforce acyclic ownership.
+    std::vector<EvaluationFrame> stack;
+    // Reserve a shallow expression path once, then grow on demand.
+    stack.reserve(std::min<std::size_t>(graph.ops.size(), 16));
     std::vector<EvaluationVisit> visits(graph.ops.size());
-    Require(stack.capacity() <= graph.ops.size() && visits.capacity() <= graph.ops.size(), Error::kResourceLimit);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
       witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);
@@ -931,11 +940,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (root_kind != EvaluationKind::kRoot && root_kind != EvaluationKind::kPhiInput) continue;
         witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kDuplicateVisit);
         Require(visits[i] == EvaluationVisit::kUnseen, Error::kOwnership);
-        std::size_t depth = 1;
-        stack[0] = {{static_cast<std::uint32_t>(i)}, 0};
+        stack.push_back({{static_cast<std::uint32_t>(i)}, 0});
         visits[i] = EvaluationVisit::kActive;
-        while (depth != 0) {
-          auto& frame = stack[depth - 1];
+        while (!stack.empty()) {
+          auto& frame = stack.back();
           const auto& op = graph.ops[frame.op.value];
           const EvaluationOperands operands{op, MemberUpdateAt(plan, frame.op)};
           const auto keys = class_keys.ForClass(frame.op);
@@ -947,9 +955,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                 ? argument_prefixes.For(use_id) : std::span<const analysis::OpId>{};
             if (frame.argument_prefix < prefixes.size()) {
               const auto prefix = prefixes[frame.argument_prefix++];
-              Require(visits[prefix.value] == EvaluationVisit::kUnseen && depth < stack.size(), Error::kOwnership);
+              Require(visits[prefix.value] == EvaluationVisit::kUnseen && stack.size() < graph.ops.size(), Error::kOwnership);
               visits[prefix.value] = EvaluationVisit::kActive;
-              stack[depth++] = {prefix, 0, frame.literal_boundary};
+              stack.push_back({prefix, 0, frame.literal_boundary});
               continue;
             }
             frame.argument_prefix = 0; ++frame.next_operand;
@@ -965,9 +973,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               Require(placement.consumer == use_id && (producer.block == op.block || cross(result->value) ||
                        (!plan.normal_expressions.empty() && plan.normal_expressions[result->value] == use_id && sequence.Before(*result, frame.op))) &&
                       visits[result->value] == EvaluationVisit::kUnseen, Error::kOwnership);
-              Require(depth < stack.size(), Error::kResourceLimit);
+              Require(stack.size() < graph.ops.size(), Error::kResourceLimit);
               visits[result->value] = EvaluationVisit::kActive;
-              stack[depth++] = {*result, 0, frame.literal_boundary};
+              stack.push_back({*result, 0, frame.literal_boundary});
             } else {
               if (ForOfOperation(plan,*result)) {
                 // Only the success value is an ordinary source result. Internal
@@ -1008,14 +1016,14 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           } else if (frame.next_operand - operands.Size() < keys.size()) {
             const auto& key = keys[frame.next_operand++ - operands.Size()];
             witness.At(plan, key.conversion, EvaluationObligation::kOperandOwnership);
-            Require(visits[key.conversion.value] == EvaluationVisit::kUnseen && depth < stack.size(), Error::kOwnership);
+            Require(visits[key.conversion.value] == EvaluationVisit::kUnseen && stack.size() < graph.ops.size(), Error::kOwnership);
             visits[key.conversion.value] = EvaluationVisit::kActive;
-            stack[depth++] = {key.conversion, 0, frame.literal_boundary};
+            stack.push_back({key.conversion, 0, frame.literal_boundary});
           } else {
             witness.At(plan, frame.op, EvaluationObligation::kPlan);
             // Check the final expression root, not only the immediate
             // consumer: a pure wrapper must not carry a closure past pop/push.
-            if (CapturesEnvironment(op.operation))
+            if (!environment_epochs.empty() && CapturesEnvironment(op.operation))
               Require(environment_epochs[frame.op.value] == environment_epochs[i], Error::kOrder);
             if (sequence.Ordered(op) && !skip_order(frame.op.value)) {
               Require(!frame.literal_boundary || sequence.Before(*frame.literal_boundary, frame.op), Error::kOrder);
@@ -1047,7 +1055,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               Require(visits[prefix.value] == EvaluationVisit::kUnseen, Error::kOwnership);
               visits[prefix.value] = EvaluationVisit::kActive;
               frame = {prefix, 0, literal_prefixes.previous_field[prefix.value]};
-            } else --depth;
+            } else stack.pop_back();
           }
         }
       }

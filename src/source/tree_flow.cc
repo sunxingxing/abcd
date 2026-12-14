@@ -286,8 +286,7 @@ class FlowCheck {
     if (evaluation_.cells && !evaluation_.cells->deferred.empty()) {
       // Recheck successful Commit dominance on the actual normal/exception
       // graph. Native declaration scope is an additional independent proof.
-      const auto checked = VerifyDeferredCells(graph_, *evaluation_.cells);
-      Require(checked.has_value(), Error::kEvaluation);
+      Require(VerifyDeferredCells(graph_, *evaluation_.cells), Error::kEvaluation);
     }
     if(evaluation_.for_of) {
       Require(exceptions_ && exceptions_->for_of,Error::kControl);

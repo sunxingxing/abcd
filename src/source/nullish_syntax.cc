@@ -2089,8 +2089,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
   } catch (TreeStructureError error) { return error; }
 }
 std::size_t NullishSyntax::Storage() const {
-  // Only these flat arenas survive planning. Keep peak admission evidence,
-  // but do not charge destroyed ownership/domain indexes to later stages.
+  // Only the flat arenas survive planning. Temporary ownership indexes are gone.
   const auto bytes=[]<class T>(const std::vector<T>& values){return values.capacity()*sizeof(T);};
   return bytes(effects)+bytes(projections)+bytes(omitted_by)+bytes(omitted_properties_by)+
       bytes(statement_projections)+bytes(statement_assignments)+bytes(statement_continuations)+bytes(statement_tail_effects)+bytes(statement_transfers)+bytes(statement_forms)+

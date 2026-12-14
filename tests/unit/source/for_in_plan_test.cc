@@ -714,7 +714,7 @@ void Evaluation() {
       cycle, PhiDomain::kLanguage, cyclic.for_in.get(), close_uses));
   Check(composed.for_of_inputs == std::vector<UseId>{overlap});
   Check(std::ranges::equal(composed.for_in_inputs, std::span(enumeration_inputs).subspan(1)));
-  Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(cycle, composed, close_uses)));
+  Check(std::holds_alternative<std::monostate>(VerifyPhasedPhiCopies(cycle, composed, close_uses)));
   auto duplicate_owner = composed;
   duplicate_owner.for_in_inputs.insert(duplicate_owner.for_in_inputs.begin(), overlap);
   Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(cycle, duplicate_owner, close_uses)) ==

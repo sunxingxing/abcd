@@ -95,10 +95,10 @@ std::optional<ConcurrentFailure> CompleteConcurrentMetadata(
     return fail(ConcurrentError::kOutputPolicy);
   if (!metadata.requests.present) return fail(ConcurrentError::kAnnotationPresence);
   if (!method.code) return fail(ConcurrentError::kOwner);
-  const auto body = abc::DecodeMethodBody(file, header.profile, *method.code);
+  const auto body = abc::BorrowMethodBody(file, header.profile, *method.code);
   if (const auto* error = std::get_if<abc::BodyFailure>(&body))
     return fail(error->kind == abc::BodyError::kResourceLimit ? ConcurrentError::kResourceLimit : ConcurrentError::kPreparationGate);
-  const auto& instructions = std::get<abc::MethodBody>(body).instructions;
+  const auto& instructions = std::get<std::shared_ptr<const abc::MethodBody>>(body)->instructions;
   for (const auto& instruction : instructions) {
     const auto lifted = analysis::LiftSemanticInstruction(instruction, header.profile,
         method.code->registers + std::uint64_t(method.code->arguments));

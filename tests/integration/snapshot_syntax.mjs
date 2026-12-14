@@ -42,11 +42,13 @@ function observe(fn, kind, nextKind, seed, mutate, failAt) {
     throw error;
   }
 }
-// Geometric work must remain linear in composed guards, independent of arena order.
+// Check actual retained storage for both arena orders as the guard count doubles.
 for (let form = 0; form < 10; ++form) for (const reversed of [false, true]) {
   const small = reports.find(report => report.form === form && report.reversed === reversed && report.count === 201);
   const large = reports.find(report => report.form === form && report.reversed === reversed && report.count === 402);
-  assert.ok(large.work <= small.work * 2.1);
+  assert.ok(Number.isSafeInteger(small.retainedBytes) && small.retainedBytes > 0);
+  assert.ok(Number.isSafeInteger(large.retainedBytes) && large.retainedBytes > 0);
+  assert.ok(large.retainedBytes <= small.retainedBytes * 2.1);
 }
 let scenarios = 0;
 for (const report of reports) {

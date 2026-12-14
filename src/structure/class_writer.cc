@@ -242,7 +242,7 @@ void WriteClassSites(const RecordText& text, const abc::MetadataIndex& index,
     out << "null,\"property_writes\":null,\"global_accesses\":null";
     return;
   }
-  const auto decoded = abc::DecodeMethodBody(
+  const auto decoded = abc::BorrowMethodBody(
       text.file, text.header.profile, *method.code);
   if (const auto* failure = std::get_if<abc::BodyFailure>(&decoded)) {
     if (failure->kind == abc::BodyError::kFile)
@@ -253,7 +253,7 @@ void WriteClassSites(const RecordText& text, const abc::MetadataIndex& index,
         << "},\"property_writes\":null,\"global_accesses\":null";
     return;
   }
-  const auto& body = std::get<abc::MethodBody>(decoded);
+  const auto& body = *std::get<std::shared_ptr<const abc::MethodBody>>(decoded);
   std::variant<std::vector<analysis::ClassHeritage>, analysis::HeritageError>
       heritage = std::vector<analysis::ClassHeritage>{};
   if (frame)
@@ -264,7 +264,7 @@ void WriteClassSites(const RecordText& text, const abc::MetadataIndex& index,
   out << '[';
   bool comma = false;
   for (const auto& instruction :
-       std::get<abc::MethodBody>(decoded).instructions) {
+       body.instructions) {
     if (!ClassOpcode(instruction.decoded.opcode)) continue;
     auto kind = analysis::HeritageKind::kUnknown;
     if (facts) {
@@ -307,9 +307,9 @@ void WriteClassSites(const RecordText& text, const abc::MetadataIndex& index,
   if (const auto* error = std::get_if<analysis::HeritageError>(&heritage))
     out << ",\"heritage_scan_error\":{\"code\":"
         << static_cast<unsigned>(*error) << '}';
-  WritePropertySites(text, index, method, std::get<abc::MethodBody>(decoded),
+  WritePropertySites(text, index, method, body,
                      out, frame);
-  WriteGlobalSites(text, index, method, std::get<abc::MethodBody>(decoded),
+  WriteGlobalSites(text, index, method, body,
                    out);
 }
 }  // namespace abcd::structure

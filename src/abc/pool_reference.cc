@@ -39,6 +39,10 @@ std::variant<std::uint32_t, MetadataError> ReadPoolSlot(
       table.count > (header.file_size - table.offset) / kEntityOffsetBytes ||
       slot.value >= table.count)
     return MetadataError::kIndexRange;
+  // The immutable view already serves as a shared, dense slot index.
+  // Avoid cache locks, page allocation and decoding unused neighbors.
+  const auto word = file.View(table.offset + slot.value * kEntityOffsetBytes, kEntityOffsetBytes);
+  if (!word.empty()) return std::get<std::uint32_t>(ByteReader(word).ReadU32Le());
   // One contiguous group of slots is mostly dense in real ABCs. Retain
   // decoded words together and keep validation of each referenced entity at
   // its use. An invalid unused neighbor must not reject a valid slot.

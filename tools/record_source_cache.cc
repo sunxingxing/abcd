@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "record_source_cache.h"
+#include "abcd/corpus/content_digest.h"
 
 #include <algorithm>
 #include <array>
@@ -30,7 +31,6 @@
 namespace abcd::tools {
 namespace {
 namespace fs = std::filesystem;
-constexpr std::size_t kSlots = 4096;
 constexpr std::size_t kSlotsPerDirectory = 64;
 constexpr std::size_t kDigestBytes = sizeof(corpus::Sha256::bytes);
 constexpr std::size_t kRecordBytes = sizeof(abc::EntityOffset::value);
@@ -123,11 +123,11 @@ std::optional<corpus::Sha256> CacheKey(const corpus::Sha256& input) {
     if (error) return {};
     auto opened = corpus::AbcFile::Open(path);
     const auto* file = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
-    if (!file || (*file)->Size() > kProcessMemoryBytes) return {};
-    const auto stamp = (*file)->Fingerprint();
-    const auto* fingerprint = std::get_if<corpus::FileFingerprint>(&stamp);
+    if (!file) return {};
+    const auto stamp = corpus::ContentDigest(**file);
+    const auto* fingerprint = std::get_if<corpus::Sha256>(&stamp);
     if (!fingerprint) return {};
-    hashes.push_back(fingerprint->sha256);
+    hashes.push_back(*fingerprint);
   }
   std::ranges::sort(hashes);
   std::vector<std::uint8_t> key(input.bytes.begin(), input.bytes.end());
@@ -219,19 +219,16 @@ std::optional<RecordSourceCache> RecordSourceCache::Open(const corpus::Sha256& i
   return RecordSourceCache(std::move(root), *key);
 }
 
-fs::path RecordSourceCache::Slot(abc::EntityOffset record) const {
-  // Real ABCs can place records with regularly spaced offsets. Hash the
-  // checked identity before selecting a slot to avoid systematic collisions.
-  const auto header = CacheHeader(key_, record, SourceLanguage::kModule);
-  const auto hash = Digest(std::span(header).first<kKeyBytes - 1>());
-  if (!hash) return {};
-  const auto word = (std::size_t{hash->bytes[0]} << 8) | hash->bytes[1];
-  const auto slot = word % kSlots;
+fs::path RecordSourceCache::Slot(std::size_t index) const {
+  // Slot selection is only a placement hint. The header and payload digest
+  // still verify the complete engine/input key, entity offset and language.
+  const auto salt = (std::size_t{key_.bytes[0]} << 8) | key_.bytes[1];
+  const auto slot = (RecordCacheSlots::Slot(index) ^ salt) % RecordCacheSlots::kCount;
   return root_ / std::to_string(slot / kSlotsPerDirectory) / (std::to_string(slot) + ".record");
 }
 
-std::optional<CachedRecordSource> RecordSourceCache::Load(abc::EntityOffset record) const {
-  const auto path = Slot(record);
+std::optional<CachedRecordSource> RecordSourceCache::Load(std::size_t index, abc::EntityOffset record) const {
+  const auto path = Slot(index);
   if (path.empty()) return {};
   // A cache directory is user-owned data. Avoid traversing a link at a slot's
   // directory and use the existing regular-file reader to reject file links.
@@ -261,14 +258,51 @@ std::optional<CachedRecordSource> RecordSourceCache::Load(abc::EntityOffset reco
   return CachedRecordSource{language, std::move(text)};
 }
 
-void RecordSourceCache::Store(abc::EntityOffset record, SourceLanguage language, std::string_view text) const {
+void RecordSourceCache::Store(std::size_t index, abc::EntityOffset record, SourceLanguage language, std::string_view text) const {
   if (text.empty() || text.size() > kMaxSourceBytes) return;
-  const auto path = Slot(record);
+  const auto path = Slot(index);
   if (path.empty() || !PrivateDirectory(path.parent_path())) return;
   auto header = CacheHeader(key_, record, language);
   const auto digest = Digest(std::span(header).first<kKeyBytes>(), text);
   if (!digest) return;
   std::ranges::copy(digest->bytes, header.begin() + kKeyBytes);
   WriteSlot(path, header, text);
+}
+// Site lists have their own namespace and replacement slots. Keying on
+// both ABC and engine prevents reuse across instruction schema changes.
+namespace {
+Header SiteHeader(const corpus::Sha256& key) {
+  return CacheHeader(key, abc::EntityOffset{1}, static_cast<SourceLanguage>(0xff));
+}
+fs::path SitePath(const fs::path& root, const corpus::Sha256& key) {
+  return root / ("sites-" + std::to_string(key.bytes.front() % 8) + ".bin");
+}
+}  // namespace
+
+std::string RecordSourceCache::LoadSites(std::uint64_t input_size) const {
+  auto opened = corpus::AbcFile::Open(SitePath(root_, key_));
+  const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
+  if (!owned) return {};
+  const auto& file = **owned;
+  Header stored;
+  const auto expected = SiteHeader(key_);
+  if (file.Size() <= stored.size() || file.Size() - stored.size() > input_size ||
+      file.ReadAt(0, stored) ||
+      !std::equal(stored.begin(), stored.begin() + kKeyBytes, expected.begin())) return {};
+  std::string data(static_cast<std::size_t>(file.Size() - stored.size()), 0);
+  if (file.ReadAt(stored.size(), {reinterpret_cast<std::uint8_t*>(data.data()), data.size()}) ||
+      file.CheckUnchanged()) return {};
+  const auto digest = Digest(std::span(expected).first<kKeyBytes>(), data);
+  if (!digest || !std::equal(digest->bytes.begin(), digest->bytes.end(), stored.begin() + kKeyBytes)) return {};
+  return data;
+}
+
+void RecordSourceCache::StoreSites(std::string_view data) const {
+  if (data.empty() || data.size() > UINT32_MAX) return;
+  auto header = SiteHeader(key_);
+  const auto digest = Digest(std::span(header).first<kKeyBytes>(), data);
+  if (!digest) return;
+  std::ranges::copy(digest->bytes, header.begin() + kKeyBytes);
+  WriteSlot(SitePath(root_, key_), header, data);
 }
 }  // namespace abcd::tools

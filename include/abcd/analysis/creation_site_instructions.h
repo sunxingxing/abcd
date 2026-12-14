@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -49,6 +51,11 @@ class CreationSiteInstructions {
   CreationSiteInstructions(CreationSiteInstructions&&) noexcept;
   [[nodiscard]] static std::optional<CreationSiteInstructions> Collect(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&);
+  // Replay only a digest-verified site list for this input and engine.
+  // Offsets refer to the original mapped instructions, never serialized IR.
+  [[nodiscard]] static std::optional<CreationSiteInstructions> CollectIndexed(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+      std::string_view saved, std::string* capture);
   [[nodiscard]] bool Matches(const corpus::AbcFile&, const abc::Header&,
                              const abc::MetadataIndex&) const;
   [[nodiscard]] std::span<const FunctionSiteInstruction> Functions() const { return functions_; }

@@ -43,7 +43,7 @@ abcd::abc::StringResult Read(std::vector<std::uint8_t> payload,
   }
   auto frozen = abcd::corpus::AbcFile::Open(path);
   auto& snapshot = *std::get<std::unique_ptr<abcd::corpus::AbcFile>>(frozen);
-  Check(!snapshot.PrepareSnapshot(bytes.size()));
+  Check(!snapshot.PrepareSnapshot());
   Check(ReadStringEntity(snapshot, header, {kDynamicHeaderSize}) == result);
   if (const auto* decoded = std::get_if<std::u16string>(&result)) {
     const auto raw = ReadEncodedStringEntity(snapshot, header, {kDynamicHeaderSize});

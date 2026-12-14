@@ -46,6 +46,10 @@ struct EvaluationSyntaxChoices {
   std::vector<analysis::OpId> excluded_updates;
 };
 struct EvaluationSyntaxCensus {
+  bool arguments = false;
+  bool object_rest = false;
+  bool array_spread = false;
+  bool cells = false;
   bool writes = false;
   bool calls_with_arguments = false;
   bool conversions = false;
@@ -85,7 +89,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     std::span<const MemberDefinitionSite> object_definitions, IncomingCells incoming, std::span<const FunctionBinding> functions,
     std::span<const ModuleEvaluation> modules, EvaluationFlow flow,
     std::shared_ptr<const CellEvaluation>& prepared_cells,
-    std::optional<EvaluationInputChecks>& checked_input,
+    EvaluationInputFacts& facts,
     std::span<const CellDemand> demands,
     std::span<const ClassInitializerCall> initializers,
     analysis::ClosureWrites closure_writes,
@@ -198,8 +202,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.receiver_uses = receiver_uses;
     plan.exception_stage_domain = staging;
     plan.call_spread_contract = array_source.contract;
-    if (checked_input) {
-    } else {
+    if (!facts.checks) {
       EvaluationInputChecks checked;
       for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
         const analysis::OpId id{i};
@@ -214,9 +217,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             analysis::IsValueOperation<analysis::ValueEnumeration>(op.operation);
         checked.holes |= analysis::IsValueOperation<analysis::ValueHole>(op.operation);
       }
-      checked_input.emplace(checked);
+      facts.checks.emplace(checked);
     }
-    const auto& input = *checked_input;
+    const auto& input = *facts.checks;
     const bool has_template = input.template_object;
     const bool has_holes = input.holes;
     if(input.notification) {
@@ -325,20 +328,22 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (const auto* error = std::get_if<EvaluationFailure>(&indexed_modules)) return *error;
     auto module_index = std::get<ModuleEvaluationIndex>(std::move(indexed_modules));
     std::vector<std::uint8_t> pinned(graph.ops.size());
-    std::vector<std::uint8_t> literal_allocations(graph.ops.size());
+    std::vector<std::uint8_t> literal_allocations;
+    const auto mark_literal = [&](std::size_t i) {
+      if (literal_allocations.empty()) literal_allocations.resize(graph.ops.size());
+      literal_allocations[i] = 1;
+    };
     std::vector<EvaluationUses> visible;
-    bool has_definitions = false, has_spread = false, has_object_rest = false;
+    const auto& syntax = *facts.syntax;
+    const bool has_spread = syntax.array_spread;
+    const bool has_object_rest = syntax.object_rest;
+    bool has_definitions = false;
     bool has_length_write = false;
     const bool has_constants = array_source.constants.operations.size() == graph.ops.size();
-    bool has_cells = !demands.empty() || !entry_demands.empty() || !binding_demands.empty();
-    bool has_arguments = false;
+    const bool has_cells = syntax.cells || !demands.empty() || !entry_demands.empty() || !binding_demands.empty();
     std::size_t next_function = 0;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
-      const auto shape = op.life == analysis::ValueLife::kLive ? DescribeEvaluation(op.operation) : std::nullopt;
-      has_object_rest |= op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueObjectRest>(op.operation);
-      has_arguments |= shape && shape->NeedsArgumentFrame();
-      has_spread |= op.life == analysis::ValueLife::kLive && analysis::IsValueOperation<analysis::ValueArraySpread>(op.operation);
       has_length_write |= has_constants && op.life == analysis::ValueLife::kLive &&
           analysis::IsValueOperation<analysis::ValueOwnWrite>(op.operation) &&
           ArrayLengthOperation(op, array_source.constants.operations[i], array_source.names) == ArrayLengthAccess::kWrite;
@@ -349,7 +354,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           {static_cast<std::uint32_t>(i)}, true)) return *failure;
       has_definitions |= (!projected || computed_method) && op.life == analysis::ValueLife::kLive &&
           IsLiteralDefinition(op.operation);
-      has_cells |= op.life == analysis::ValueLife::kLive && NeedsCellEvaluation(op.operation);
       if (op.life == analysis::ValueLife::kLive &&
           (plan.class_projection.owners.empty() || !plan.class_projection.owners[i]) && analysis::IsValueOperation<analysis::ValueFunctionCreation>(op.operation)) {
         Require(next_function < functions.size() && functions[next_function].property == analysis::kNoLiteralProperty &&
@@ -365,7 +369,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     Require(next_function == functions.size(), Error::kOwnership);
-    Require(has_arguments == graph.arguments.has_value(), Error::kOwnership);
+    Require(syntax.arguments == graph.arguments.has_value(), Error::kOwnership);
     if (has_holes) {
       EvaluationInputSite failure;
       auto analyzed = AnalyzeHoleProtocol(graph, &failure, plan.for_of ? &*plan.for_of : nullptr);
@@ -456,7 +460,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           plan.operations[i].kind = EvaluationKind::kCellGuard;
       }
     }
-    Require(plan.operations.capacity() <= graph.ops.size(), Error::kResourceLimit);
     if (flow == EvaluationFlow::kPhased || plan.cells) {
       // IR simplification cannot erase reads whose initialization is proved
       // only by the source cell plan. Preserve exact input correspondence.
@@ -469,7 +472,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     const auto aliases = BuildEvaluationAliases(graph, plan, nullptr, snapshot_aliases,
         phased_dominators.Get());
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
-    const auto alias_cost = std::get<EvaluationAliasCost>(aliases);
     std::optional<ArrayInitializationPlan> arrays;
     std::vector<std::optional<analysis::OpId>> literal_projection;
     const auto member_owners = EvaluationMemberOwners(plan);
@@ -603,7 +605,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
       for (const auto& object : plan.literals->objects) {
         if (object.form == LiteralForm::kStatements) continue;
-        if (flow == EvaluationFlow::kNormal) literal_allocations[object.allocation.value] = 1;
+        if (flow == EvaluationFlow::kNormal) mark_literal(object.allocation.value);
         else pinned[object.allocation.value] = 1;
       }
       for (const auto id : plan.literals->definitions) {
@@ -626,7 +628,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         // Common use/reference and effect-order proofs select its consumer;
         // APPLY is not the only syntax that can consume that expression.
         // Preserve any enclosing literal's existing operand ownership pin.
-        literal_allocations[array.allocation.value] = 1;
+        mark_literal(array.allocation.value);
       }
       for (const auto& item : arrays->steps) {
         plan.operations[item.operation.value] = {item.value ? EvaluationKind::kInitializer : EvaluationKind::kArrayCursor, {}, {}};
@@ -794,7 +796,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // ownership on existing plan rows. Its temporary columns have expired.
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards);
-    const auto allocation_marks = literal_allocations.capacity();
     decltype(literal_allocations){}.swap(literal_allocations);
     const auto register_normal_inline = [&](analysis::OpId producer, analysis::UseId use) {
       if (plan.normal_expressions.empty()) {
@@ -1533,7 +1534,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     for (const auto& op : graph.ops) {
       if (op.life != analysis::ValueLife::kLive) continue;
       const auto shape = DescribeEvaluation(op.operation);
+      // These facts depend only on live operations. Reuse them across
+      // assignment, postfix, literal and exception placement attempts.
       census.writes |= shape && shape->assignment_result.has_value();
+      census.arguments |= shape && shape->NeedsArgumentFrame();
+      census.object_rest |= analysis::IsValueOperation<analysis::ValueObjectRest>(op.operation);
+      census.array_spread |= analysis::IsValueOperation<analysis::ValueArraySpread>(op.operation);
+      if (!census.cells) census.cells = NeedsCellEvaluation(op.operation);
       const auto* call = std::get_if<analysis::ValueInvoke>(&op.operation);
       census.calls_with_arguments |= call && call->arguments != 0;
       // The attempt proves the actual alias-resolved numeric update pairs.
@@ -1560,7 +1567,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
                           std::vector<std::optional<analysis::UseId>>* rejected) {
       return BuildEvaluationAttempt(
           graph, declarations, object_definitions, incoming, functions, modules, flow,
-          prepared_cells, input.checks, demands, initializers, closure_writes, definitions, receiver_guards,
+          prepared_cells, input, demands, initializers, closure_writes, definitions, receiver_guards,
           entry_demands, binding_demands, self_order, prototype_reads, array_source, assignments,
           &assignment_proposal, guarded, for_of, derived, phased_prefixes, selection_placement, staging,
           &can_retry, try_postfix, try_postfix ? &marked : nullptr, skip_postfixes, unplaced_postfixes,
@@ -1635,7 +1642,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
     return result;
   auto fallback = BuildEvaluationAttempt(
       graph, declarations, object_definitions, incoming, functions, modules, flow,
-      prepared_cells, input.checks, demands, initializers, closure_writes, definitions, receiver_guards,
+      prepared_cells, input, demands, initializers, closure_writes, definitions, receiver_guards,
       entry_demands, binding_demands, self_order, prototype_reads, array_source, false, nullptr,
       guarded, for_of, derived, phased_prefixes, selection_placement, staging, &can_retry,
       false, nullptr, {}, nullptr, snapshot_aliases, cell_coverage, receiver_uses, exception_regions, iterator_proof,
@@ -1766,6 +1773,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
     EvaluationPlan::CellCoverage cell_coverage, ReceiverUses receiver_uses,
     const EvaluationClassInput& class_input, std::span<const analysis::OpId> lexical_receiver_checks) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
+  // An enclosing method may already own the use-list proof. Standalone
+  // callers also share it with retries and the independent plan verifier.
+  std::optional<analysis::ScopedValueUseTopology> local_topology;
+  if (!analysis::ScopedValueUseTopology::ActiveFor(graph)) local_topology.emplace(graph);
   return BuildEvaluation(
       graph, declarations, object_definitions, incoming, functions, modules, EvaluationFlow::kNormal,
       demands, initializers, closure_writes, definitions, receiver_guards,
@@ -1788,6 +1799,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     ClassStorageSource class_storage, const DerivedNativeProtocol* derived,
     std::span<const analysis::OpId> lexical_receiver_checks, std::span<const IncomingCell> entry_demands) {
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
+  // An enclosing method may already own the use-list proof. Standalone
+  // callers also share it with retries and the independent plan verifier.
+  std::optional<analysis::ScopedValueUseTopology> local_topology;
+  if (!analysis::ScopedValueUseTopology::ActiveFor(graph)) local_topology.emplace(graph);
   const analysis::PhasedAvailabilityScope availability(graph);
   const ScopedExceptionLayout catch_layout(graph, exception_regions);
   const ScopedForInPlan enumeration(graph);

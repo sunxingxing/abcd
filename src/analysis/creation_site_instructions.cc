@@ -3,7 +3,9 @@
 
 #include "abcd/analysis/creation_site_instructions.h"
 
+#include <cstring>
 #include <new>
+#include "abcd/abc/instruction.h"
 #include <stdexcept>
 #include <utility>
 
@@ -37,7 +39,23 @@ bool CreationSiteInstructions::Matches(const corpus::AbcFile& file,
 std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index) {
+  return CollectIndexed(file, header, index, {}, nullptr);
+}
+
+std::optional<CreationSiteInstructions> CreationSiteInstructions::CollectIndexed(
+    const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    std::string_view saved, std::string* capture) {
   try {
+    // Native words are private to this engine fingerprint. For each coded
+    // method store the instruction count, site count and increasing PCs.
+    const bool replay = !saved.empty();
+    if (capture) capture->clear();
+    const auto pop = [&](std::uint32_t& value) {
+      if (saved.size() < sizeof(value)) return false;
+      std::memcpy(&value, saved.data(), sizeof(value));
+      saved.remove_prefix(sizeof(value));
+      return true;
+    };
     if (header.kind != abc::AbcKind::kDynamic || !std::holds_alternative<abc::DynamicLayout>(header.layout) ||
         file.Size() != header.file_size || file.CheckReadConsistency()) return {};
 
@@ -45,58 +63,71 @@ std::optional<CreationSiteInstructions> CreationSiteInstructions::Collect(
     {
       result.instruction_counts_.resize(index.methods.size());
     }
-    const auto append = [&](auto& rows, const auto& row) {
-      if (rows.size() == rows.capacity()) {
-        // A sparse census owns only creation sites. On growth both buffers
-        // and the decoder scratch are live. Defer to the ordinary index
-        // scan if geometric growth cannot be admitted.
-        constexpr std::size_t kGrowth = 2;
-        const auto old = rows.capacity();
-        if (old > rows.max_size() / kGrowth) return false;
-        const auto capacity = old == 0 ? 1 : old * kGrowth;
-        rows.reserve(capacity);
-      }
-      rows.push_back(row);
-      return true;
-    };
     for (const auto& method : index.methods) {
       if (!method.code) continue;
       std::uint32_t instruction_count = 0;
       const auto frame_size = static_cast<std::uint64_t>(method.code->registers) + method.code->arguments;
-      const auto failure = abc::VisitMethodInstructions(
-          file, header.profile, *method.code,
-          [&](const abc::BodyInstruction& instruction) {
-            ++instruction_count;
-            const bool roles_supported = VisitMethodRoleUses(method.offset, instruction.decoded,
-                [&](MethodRoleUse use) {
-                  if (!append(result.role_uses_, use)) return false;
-                  return true;
-                });
-            if (!roles_supported) return false;
-            const auto lifted_function = LiftFunctionSiteAction(instruction.decoded);
-            const auto* function_action = std::get_if<FunctionSiteAction>(&lifted_function);
-            if (!function_action &&
-                std::get<CreationError>(lifted_function) != CreationError::kUnsupportedOpcode)
-              return false;
-            const auto lifted_class = LiftClassCreation(instruction.decoded);
-            const auto* class_action = std::get_if<ClassCreation>(&lifted_class);
-            if (!class_action &&
-                std::get<CreationError>(lifted_class) != CreationError::kUnsupportedOpcode)
-              return false;
-            if (!function_action && !class_action) return true;
-            if (function_action && !append(result.functions_,
-                FunctionSiteInstruction{method.offset, instruction.offset, *function_action}))
-              return false;
-            if (class_action && !append(result.classes_,
-                ClassSiteInstruction{method.offset, instruction.offset, *class_action, frame_size}))
-              return false;
-            return true;
-          });
-      if (failure) return {};
+      const auto collect = [&](abc::CodeOffset pc, const abc::DecodedInstruction& decoded) {
+        if (!VisitMethodRoleUses(method.offset, decoded, [&](MethodRoleUse use) {
+              result.role_uses_.push_back(use);
+              return true;
+            })) return false;
+        const auto function = LiftFunctionSiteAction(decoded);
+        if (const auto* action = std::get_if<FunctionSiteAction>(&function))
+          result.functions_.push_back({method.offset, pc, *action});
+        else if (std::get<CreationError>(function) != CreationError::kUnsupportedOpcode)
+          return false;
+        const auto klass = LiftClassCreation(decoded);
+        if (const auto* action = std::get_if<ClassCreation>(&klass))
+          result.classes_.push_back({method.offset, pc, *action, frame_size});
+        else if (std::get<CreationError>(klass) != CreationError::kUnsupportedOpcode)
+          return false;
+        return true;
+      };
+      const auto sites = [&] {
+        return result.functions_.size() + result.classes_.size() + result.role_uses_.size();
+      };
+      std::uint32_t count = 0;
+      if (replay) {
+        const auto bytes = file.View(method.code->instruction_offset.value, method.code->instruction_bytes);
+        if (!pop(instruction_count) || !pop(count) || instruction_count == 0 ||
+            instruction_count > bytes.size() || count > instruction_count) return {};
+        std::size_t next = 0;
+        for (std::uint32_t i = 0; i < count; ++i) {
+          std::uint32_t pc;
+          if (!pop(pc) || pc < next || pc >= bytes.size()) return {};
+          const auto decoded = abc::DecodeInstruction(bytes.subspan(pc), header.profile);
+          const auto* instruction = std::get_if<abc::DecodedInstruction>(&decoded);
+          const auto before = sites();
+          if (!instruction || !instruction->size || instruction->size > bytes.size() - pc ||
+              !collect(abc::CodeOffset{pc}, *instruction) || sites() == before) return {};
+          next = pc + instruction->size;
+        }
+      } else {
+        const auto start = capture ? capture->size() : 0;
+        if (capture) capture->append(2 * sizeof(count), 0);
+        const auto failure = abc::VisitMethodInstructions(file, header.profile, *method.code,
+            [&](const abc::BodyInstruction& instruction) {
+              ++instruction_count;
+              const auto before = sites();
+              if (!collect(instruction.offset, instruction.decoded)) return false;
+              if (capture && sites() != before) {
+                const std::uint32_t pc = instruction.offset.value;
+                capture->append(reinterpret_cast<const char*>(&pc), sizeof(pc));
+                ++count;
+              }
+              return true;
+            });
+        if (failure) return {};
+        if (capture) {
+          std::memcpy(capture->data() + start, &instruction_count, sizeof(instruction_count));
+          std::memcpy(capture->data() + start + sizeof(instruction_count), &count, sizeof(count));
+        }
+      }
       if (!result.instruction_counts_.empty())
         result.instruction_counts_[&method - index.methods.data()] = instruction_count;
     }
-    if (file.CheckReadConsistency()) return {};
+    if (!saved.empty() || file.CheckReadConsistency()) return {};
     return result;
   } catch (const std::bad_alloc&) {
     return {};

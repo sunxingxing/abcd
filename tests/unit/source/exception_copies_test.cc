@@ -639,13 +639,13 @@ void EquivalentCatchPhiProof() {
   test::Check(copies.IdentityRoot({4}) == ValueId{3});
   const auto staged = std::get<ExceptionCopies>(BuildExceptionCopies(graph, copies));
   test::Check(staged.slots.size() == 1 && staged.slots.front().destination == ValueId{3});
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(graph, copies)));
+  test::Check(std::holds_alternative<std::monostate>(VerifyPhasedPhiCopies(graph, copies)));
 
   auto forged = copies;
   forged.projection.front() = PhiCopyUse::kIdentity;
   test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(graph, forged)) == PhiCopyError::kInput);
   auto other = graph;
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyPhasedPhiCopies(other, copies)));
+  test::Check(std::holds_alternative<std::monostate>(VerifyPhasedPhiCopies(other, copies)));
   other.values[4].domain = ValueKinds::String();
   test::Check(std::get<PhiCopyError>(VerifyPhasedPhiCopies(other, copies)) == PhiCopyError::kInput);
 
@@ -902,7 +902,7 @@ void Staging(std::uint32_t count) {
   const auto bound = BuildPhasedBindingPlan(graph, evaluation, 1);
   test::Check(std::holds_alternative<BindingPlan>(bound));
   const auto& bindings = std::get<BindingPlan>(bound);
-  test::Check(bindings.work == 0 && bindings.allocated_bytes == 0);
+  test::Check(bindings.values.size() == graph.values.size());
   test::Check(bindings.flow == EvaluationFlow::kPhased && bindings.catch_slots.size() == count);
   const auto caught_symbol = std::get<SymbolId>(bindings.values[2]);
   const auto caught = std::get<CatchParameterBinding>(bindings.symbols[caught_symbol.value]);

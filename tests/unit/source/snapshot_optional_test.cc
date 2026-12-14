@@ -121,7 +121,7 @@ abc::MethodBody Body(unsigned count, Form form, abc::ProfileId profile) {
   }
   return body;
 }
-struct Generated { std::string source; std::uint64_t work; };
+struct Generated { std::string source; std::size_t retained_bytes; };
 Generated Source(unsigned count, Form form, abc::ProfileId profile) {
   const auto body = Body(count, form, profile);
   const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(CallForm(form) ? 3 : 2, 1, {}));
@@ -176,7 +176,7 @@ Generated Source(unsigned count, Form form, abc::ProfileId profile) {
     }) || std::any_of(plan.statement_projections.begin(),plan.statement_projections.end(),[](const auto& projection) {
       return projection && std::holds_alternative<OptionalCallSyntax>(*projection);
     }));
-  return {source.str(), plan.work};
+  return {source.str(), plan.Storage()};
 }
 }
 int main() {
@@ -184,6 +184,6 @@ int main() {
     for (const auto count : {1u, 200u, 201u, 402u}) for (unsigned form = 0; form <= unsigned(Form::kLiveViaResultJoin); ++form) {
       const auto source = Source(count, Form(form), profile);
       std::cout << nlohmann::json{{"profile", unsigned(profile)}, {"count", count}, {"form", form},
-          {"source", source.source}, {"work", source.work}} << '\n';
+          {"source", source.source}, {"retainedBytes", source.retained_bytes}} << '\n';
     }
 }

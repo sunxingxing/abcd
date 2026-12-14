@@ -26,6 +26,9 @@ class ScopedValueUseTopology {
   ~ScopedValueUseTopology() { active_ = previous_; }
   ScopedValueUseTopology(const ScopedValueUseTopology&) = delete;
   ScopedValueUseTopology& operator=(const ScopedValueUseTopology&) = delete;
+  [[nodiscard]] static bool ActiveFor(const ValueProgram& program) {
+    return Match(program) != nullptr;
+  }
   [[nodiscard]] static const ValueUseTopology* Checked(const ValueProgram& program) {
     const auto* scope = Match(program);
     return scope && scope->checked_ ? &*scope->checked_ : nullptr;
