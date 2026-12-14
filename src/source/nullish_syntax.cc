@@ -1529,8 +1529,9 @@ bool ReplayJoinedStores(const NullishSyntax& plan, const StatementResult& state,
   return store(*state.assignment);
 }
 
-bool KeepsJoinedOperand(const FunctionTree& tree, ExprId root, const std::pmr::set<SymbolId>& retired) {
-  std::pmr::vector<ExprId> pending(retired.get_allocator().resource());
+bool KeepsJoinedOperand(const FunctionTree& tree, ExprId root, const std::pmr::set<SymbolId>& retired,
+                        std::pmr::vector<ExprId>& pending) {
+  pending.clear();
   pending.push_back(root);
   while (!pending.empty()) {
     const auto at = pending.back();
@@ -1646,8 +1647,14 @@ std::optional<OptionalMemberSyntax> JoinedOptionalMember(const FunctionTree& tre
   // The moved member retains its original key tree. Retiring an arm's
   // private stores may not leave a key (or reference formation) reading one.
   const auto& read = std::get<MemberExpr>(tree.expressions[member->value].expression);
-  if (const auto* key = std::get_if<ComputedKey>(&read.key); key && !KeepsJoinedOperand(tree, key->expression, discarded)) return {};
-  if (formation && !KeepsJoinedOperand(tree, *formation, discarded)) return {};
+  std::pmr::vector<ExprId> operands(discarded.get_allocator().resource());
+  // The guarded caller checks this member's key against the full union
+  // of retired symbols. Formation is a separate proof in both routes.
+  if (!retired) {
+    const auto* key = std::get_if<ComputedKey>(&read.key);
+    if (key && !KeepsJoinedOperand(tree, key->expression, discarded, operands)) return {};
+  }
+  if (formation && !KeepsJoinedOperand(tree, *formation, discarded, operands)) return {};
   if (const auto* base = std::get_if<SymbolId>(&*meaning.reference);
       base && reads.WritesWithin(*base, *member)) return {};
   if (retired) retired->insert(discarded.begin(), discarded.end());
@@ -1758,13 +1765,14 @@ std::optional<JoinedOptionalInvocation> JoinGuardedInvocation(const FunctionTree
   // original reads. The removed transport must be private to this program.
   retired.insert(callee->symbol);
   retired.insert(receiver->symbol);
-  if (!KeepsJoinedOperand(tree, *base, retired)) return {};
+  std::pmr::vector<ExprId> pending(memory);
+  if (!KeepsJoinedOperand(tree, *base, retired, pending)) return {};
   for (const auto id : members) {
     const auto& member = std::get<MemberExpr>(tree.expressions[id.value].expression);
-    if (const auto* key = std::get_if<ComputedKey>(&member.key); key && !KeepsJoinedOperand(tree, key->expression, retired)) return {};
+    if (const auto* key = std::get_if<ComputedKey>(&member.key); key && !KeepsJoinedOperand(tree, key->expression, retired, pending)) return {};
   }
   for (const auto arg : std::span{tree.arguments}.subspan(call.arguments.first, call.arguments.count))
-    if (!KeepsJoinedOperand(tree, arg, retired)) return {};
+    if (!KeepsJoinedOperand(tree, arg, retired, pending)) return {};
   const std::size_t limit = std::numeric_limits<std::uint32_t>::max();
   RequireTree(members.size() <= limit - plan.joined_optional_members.size(), TreeStructureError::kResourceLimit);
   const auto first = static_cast<std::uint32_t>(plan.joined_optional_members.size());

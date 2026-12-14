@@ -342,11 +342,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     };
     EffectOrder operand_order;
     const auto* predecessors = &order->before;
-    struct ObjectOperand { OpId end, consumer; };
-    std::vector<std::optional<ObjectOperand>> object_operands;
-    std::vector<std::optional<OpId>> operand_entries;
+    // One-based indexes keep lookup constant time. Store the extent once
+    // per nested operand and reset only occupied slots on a new order.
+    struct ObjectOperand { OpId child, end, consumer; };
+    std::vector<ObjectOperand> operands;
+    std::vector<std::uint32_t> object_operands, operand_entries;
     const auto entry = [&](OpId id) {
-      return operand_entries.empty() ? id : operand_entries[id.value].value_or(id);
+      const auto slot = operand_entries.empty() ? 0 : operand_entries[id.value];
+      return slot ? operands[slot - 1].child : id;
     };
     if (receiver == DefinitionReceiver::kObject) {
       // Data properties, spreads and prototype setters can connect member
@@ -420,8 +423,10 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
               operand_entries.resize(graph.ops.size());
             }
             require(!object_operands[child.value], Error::kFlow);
-            object_operands[child.value] = ObjectOperand{*predecessor, current};
-            operand_entries[current.value] = child;
+            operands.push_back({child, *predecessor, current});
+            const auto slot = static_cast<std::uint32_t>(operands.size());
+            object_operands[child.value] = slot;
+            operand_entries[current.value] = slot;
             if (!claimed) {
               record_store(*predecessor, child);
               pending_operands.push_back({*predecessor, child});
@@ -579,8 +584,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           }
           predecessors = &operand_order->before;
           std::fill(private_stores.begin(), private_stores.end(), std::nullopt);
-          std::fill(object_operands.begin(), object_operands.end(), std::nullopt);
-          std::fill(operand_entries.begin(), operand_entries.end(), std::nullopt);
+          for (const auto& operand : operands) {
+            object_operands[operand.child.value] = 0;
+            operand_entries[operand.consumer.value] = 0;
+          }
+          operands.clear();
           fields = 0;
           connect_members();
         }
@@ -642,7 +650,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
     };
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& corridor = corridors[i];
-      const auto nested = object_operands.empty() ? std::nullopt : object_operands[i];
+      const auto slot = object_operands.empty() ? 0 : object_operands[i];
+      const auto* nested = slot ? &operands[slot - 1] : nullptr;
       auto end = corridor.last;
       if (nested) end = nested->end;
       if (!end) continue;

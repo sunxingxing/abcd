@@ -191,7 +191,8 @@ void PartitionLiteralCallStages(const ValueProgram& graph, const EvaluationPlan&
   if (arguments.empty()) return;
   std::ranges::sort(arguments, {}, [](const Argument& a) { return std::pair{a.call, a.input}; });
   struct Stages { OpId prefix; std::size_t first, count; };
-  std::vector<std::optional<Stages>> calls(graph.ops.size());
+  std::vector<Stages> calls;
+  std::vector<std::uint32_t> call_slots;
   std::vector<OpId> tails;
   const auto before = [&](OpId earlier, OpId later) {
     const auto& event = graph.ops[later.value];
@@ -224,15 +225,19 @@ void PartitionLiteralCallStages(const ValueProgram& graph, const EvaluationPlan&
     Require(before(active, call));
     parents[callee->value] = *callee;
     parents[call.value] = active;
-    calls[call.value] = Stages{*callee, start, tails.size() - start};
+    if (call_slots.empty()) call_slots.resize(graph.ops.size());
+    calls.push_back({*callee, start, tails.size() - start});
+    call_slots[call.value] = static_cast<std::uint32_t>(calls.size());
   }
+  if (calls.empty()) return;
   for (std::size_t i = 0; i < parents.size(); ++i) {
-    const auto& stages = calls[parents[i].value];
-    if (!stages) continue;
-    const auto interval = std::span(tails).subspan(stages->first, stages->count);
+    const auto slot = call_slots[parents[i].value];
+    if (!slot) continue;
+    const auto& stages = calls[slot - 1];
+    const auto interval = std::span(tails).subspan(stages.first, stages.count);
     const auto id = OpId{static_cast<std::uint32_t>(i)};
     const auto tail = std::ranges::partition_point(interval, [&](OpId at) { return before(at, id); });
-    parents[i] = tail == interval.begin() ? stages->prefix : *std::prev(tail);
+    parents[i] = tail == interval.begin() ? stages.prefix : *std::prev(tail);
   }
 }
 // Inline ownership alone excludes selected arms/prefixes. Add their verified

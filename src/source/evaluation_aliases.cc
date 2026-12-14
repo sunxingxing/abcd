@@ -288,7 +288,10 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     bool* catch_phi_candidate = nullptr, bool* equivalent_phi_candidate = nullptr) {
   if (graph.phases.empty() || !plan.exceptions || !plan.phis) return {};
   Require(plan.exceptions->staging.size() == plan.phis->copies.size(), Error::kOwnership);
+  const bool selection_copies = domain != SnapshotCopies::kException;
+  const bool catch_copies = domain != SnapshotCopies::kSelection;
   std::vector<std::uint8_t> staged;
+  std::vector<OpId> staged_ops;
   for (std::size_t i = 0; i < plan.phis->copies.size(); ++i) {
     const auto* value = std::get_if<ValueId>(&plan.phis->copies[i].source);
     if (catch_phi_candidate && !*catch_phi_candidate) {
@@ -325,11 +328,16 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
           HasRetainedCatchSnapshotValue(graph, plan, root) &&
           (!dominators || ValueAvailableAt(graph, *dominators, root, target->block, 0));
     }
+    // Only op results participate in storage copies. Keep the phi facts
+    // above even for staged inputs that cannot be copies themselves.
+    const auto* result = std::get_if<OpResult>(&graph.values[value->value].origin);
+    if (!result) continue;
+    Require(result->op.value < graph.ops.size() && graph.ops[result->op.value].result == *value,
+            Error::kOwnership);
     if (staged.empty()) staged.resize(graph.values.size());
+    if (!selection_copies && !staged[value->value]) staged_ops.push_back(result->op);
     staged[value->value] = 1;
   }
-  const bool selection_copies = domain != SnapshotCopies::kException;
-  const bool catch_copies = domain != SnapshotCopies::kSelection;
   if (staged.empty() && !selection_copies) return {};
   enum class SnapshotBinding : std::uint8_t { kNone, kForwarded, kSameJoin };
   std::vector<SnapshotBinding> phi_bindings;
@@ -357,7 +365,11 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
     bool exceptional;
   };
   std::vector<Copy> copies;
-  for (const auto& op : graph.ops) {
+  // Exception-only proofs need just the unique staged producers. The
+  // canonical dominance sort below is independent of discovery order.
+  const auto count = selection_copies ? graph.ops.size() : staged_ops.size();
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto& op = graph.ops[selection_copies ? i : staged_ops[i].value];
     if (!op.result) continue;
     const bool exceptional = !staged.empty() && staged[op.result->value];
     if (exceptional ? !catch_copies : !selection_copies) continue;
