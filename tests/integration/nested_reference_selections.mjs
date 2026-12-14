@@ -851,8 +851,79 @@ function runSuspendedReference(run, completion, stop, fault, delegated, construc
   return {events, results};
 }
 
+async function checkImmediateArgumentPrefixes(directory) {
+  const cases = {
+    trailing: `if (!item) return -1;
+      return receiver.draw(value, item.active ? 6 : 4, 5, (item.other, 0));`,
+    middle: `if (!item) return -1;
+      return receiver.draw(value, item.active ? 6 : 4, (item.other, 0), 5);`,
+    optionalPredicate: `return receiver.draw(value, item?.active ? 6 : 4, 5, (item.other, 0));`,
+    precedingStatement: `if (!item) return -1;
+      const saved = (item.other, 0);
+      return receiver.draw(value, item.active ? 6 : 4, 5, saved);`,
+    followingCall: `const result = receiver.draw(value, item.active ? 6 : 4, 5, (item.other, 0));
+      receiver.draw(item.active ? 1 : 2, item.wide ? 3 : 4);
+      return result;`,
+  };
+  const observe = (run, mode, fault) => {
+    const trace = [], marker = {};
+    const event = (name, ...args) => {
+      trace.push([name, ...args]);
+      if (name === fault) throw marker;
+    };
+    const method = name => function (...args) {
+      event(name, this === receiver, args);
+      return args;
+    };
+    const receiver = {get draw() {
+      event("lookup");
+      return mode === "noncallable" ? 3 : method("call");
+    }};
+    const item = mode === "absent" ? null : {
+      get active() { event("active"); return mode === "true"; },
+      get wide() { event("wide"); return false; },
+      get other() {
+        event("effect");
+        Object.defineProperty(receiver, "draw", {value: method("replacement")});
+        return {};
+      },
+    };
+    try { return {trace, value: run(receiver, item, "tag")}; }
+    catch (error) {
+      if (error !== marker && !(error instanceof TypeError)) throw error;
+      return {trace, error: error === marker ? "marker" : error.name};
+    }
+  };
+  let comparisons = 0;
+  for (const [name, body] of Object.entries(cases)) {
+    const text = `export function run(receiver, item, value) { ${body} }`;
+    const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(text)}`);
+    const input = join(directory, `immediate-argument-${name}.js`);
+    writeFileSync(input, text);
+    for (const opt of [0, 2]) {
+      const output = join(directory, `immediate-argument-${name}-O${opt}`);
+      const abc = output + ".abc";
+      execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=24",
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(decompiler, [abc, output, "--workers", "8", "--debug-artifacts"]);
+      const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
+        .records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, `${name}/O${opt} ${JSON.stringify(record?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+      for (const mode of ["true", "false", "absent", "noncallable"]) {
+        for (const fault of [null, "lookup", "active", "wide", "effect", "call", "replacement"]) {
+          assert.deepEqual(observe(actual, mode, fault), observe(expected, mode, fault), `${name}/O${opt}/${mode}/${fault}`);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const scratch = mkdtempSync(join(tmpdir(), "abcd-nested-reference-"));
 try {
+  console.log(`${await checkImmediateArgumentPrefixes(scratch)} immediate argument behavior comparisons`);
   let suspendedComparisons = 0;
   for (const [name, body, options] of [
     ["named", "receiver.consume(yield source.prepare(value)); return receiver;"],

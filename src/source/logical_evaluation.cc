@@ -1957,8 +1957,12 @@ class Domain {
             if (Inside(*prefix) && (!intervals_[prefix->value].count || !consume(intervals_[prefix->value])))
               return false;
           }
+          // An immediate contributes no event. A discarded effect can still
+          // occupy the unclaimed interval before it, without advancing a
+          // read of a binding or moving the effect across an earlier operand.
           if (argument_prefixes && after_lookup && id == last_owner_ && prefixes.empty() &&
-              after_operand != expected && EagerCallArgument(op, occurrence)) {
+              EagerCallArgument(op, occurrence) && (after_operand != expected ||
+                  !std::holds_alternative<ValueId>(ResolveEvaluationOperand(plan_, occurrence.operand)))) {
             take_prefix_suffix(intervals_[argument_lookup_->value].end, [&](OpId root) {
               return PrefixRoot(root, DiscardedArgumentEffect);
             }, [&](OpId root) {
