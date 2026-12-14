@@ -75,6 +75,7 @@ struct PrintedFunction {
   std::optional<std::u16string> construct_apply_binding;
   HostOperationSet host_operations;
   std::optional<ModuleBinding> module_binding;
+  std::optional<std::string> module_entry_binding;
 };
 // A class-body fragment from an initializer. Native module imports require an
 // exact record destination and are checked before writing. Static fragments

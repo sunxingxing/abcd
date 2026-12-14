@@ -616,6 +616,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     FunctionSyntax syntax{};
     syntax.identity = identity; syntax.method = index.methods[entry.value].offset; syntax.owner = {family ? 0U : 1U};
     syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
+    syntax.module_entry = true;
     if (metadata_names) {
       auto named = ResolveCellNames(file, header, index, index.methods[entry.value].offset,
           graph, constants->names, syntax.locals);
@@ -1414,7 +1415,12 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     }
-    struct PrintPass {std::size_t bytes;bool incomplete,approximate,arkts;HostOperationSet host_operations;};
+    struct PrintPass {
+      std::size_t bytes;
+      bool incomplete, approximate, arkts;
+      HostOperationSet host_operations;
+      std::optional<std::string> module_entry_binding;
+    };
     RecordPositions provenance;
     const auto write = [&](std::ostringstream& output) -> PrintPass {
       const MethodPerformanceScope performance(MethodPhase::kPrint, true);
@@ -1445,6 +1451,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       bool arkts = needs_arkts;
       bool javascript_only = false;
       HostOperationSet host_operations;
+      std::optional<std::string> module_entry_binding;
       const auto collect_positions = [&](std::span<const PrintedFunction> fragments) {
         if (class_scope.close_frames && !incomplete) {
           try {
@@ -1469,6 +1476,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
           arkts |= positions.arkts;
           javascript_only |= positions.javascript_only;
           host_operations = positions.host_operations;
+          module_entry_binding = positions.module_entry_binding;
           collect_positions(std::span(&positions, 1));
           return positions.bytes;
         }
@@ -1476,6 +1484,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
         if (const auto* error = std::get_if<TreePrintFailure>(&emitted)) return *error;
         const auto& positions = std::get<PrintedFamilyDraft>(emitted);
         host_operations = positions.host_operations;
+        module_entry_binding = positions.members[module_family->root.value].module_entry_binding;
         incomplete = record_gap || positions.members[module_family->root.value].incomplete;
         for (const auto& member : positions.members) {
           approximate |= member.approximate;
@@ -1565,7 +1574,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
       }
       if(!output)throw fail(Error::kWrite);
       const auto bytes = output.view().size();
-      return PrintPass{bytes,incomplete,approximate,arkts,host_operations};
+      return PrintPass{bytes,incomplete,approximate,arkts,host_operations,std::move(module_entry_binding)};
     };
     std::ostringstream output;
     auto printed = write(output);
@@ -1585,10 +1594,12 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     // default when transferring it across the common record boundary.
     source.contract = identity.contract;
     source.host_operations = RecordHostRequirements(printed.host_operations, class_scope);
+    source.module_entry_binding = std::move(printed.module_entry_binding);
     source.text = SourceText(std::move(output).str());
     source.spans = std::move(provenance.entry);
     source.method_spans = std::move(provenance.methods);
-    source.incomplete = printed.incomplete || mode == RecordSourceMode::kBindingDraft;
+    source.incomplete = printed.incomplete || source.module_entry_binding.has_value() ||
+        mode == RecordSourceMode::kBindingDraft;
     source.approximate = printed.approximate;
     source.arkts=printed.arkts;
     source.omitted_members = std::move(omitted_members);

@@ -496,6 +496,7 @@ class TreePrinter {
     FinalizeNullishRanges();
     if (fields) EndStaticBody(indent);
     Append("\n");
+    WriteModuleEntryInput();
     Result().bytes = written_;
     return std::move(result_);
   }
@@ -677,6 +678,8 @@ class TreePrinter {
       Result().bytes = written_;
     }
     Append("\n");
+    current_ = family_->root.value;
+    WriteModuleEntryInput();
     for (const auto emitted : printed_) { if (!emitted) throw Error::kUnsupportedContext; }
     draft_.bytes = written_;
     return std::move(draft_);
@@ -997,7 +1000,8 @@ class TreePrinter {
   void CheckProgramBody() {
     const auto* body = std::get_if<BlockStmt>(&Tree().statements[Tree().body.value].statement);
     if (!body || !body->child_count || !Tree().parameters.empty() || !Tree().captures.empty() ||
-        Tree().self || Tree().callable != CallableKind::kFunction || Tree().strictness != Strictness::kStrict)
+        (Tree().self && (script_body_ || Tree().self_form != SelfForm::kModuleEntryInput)) ||
+        Tree().callable != CallableKind::kFunction || Tree().strictness != Strictness::kStrict)
       throw Error::kUnsupportedContext;
     if (script_body_) {
       const auto last = Tree().children[body->first_child + body->child_count - 1];
@@ -1014,6 +1018,13 @@ class TreePrinter {
           std::holds_alternative<YieldExpr>(node.expression) ||
           std::holds_alternative<ArgumentSnapshotExpr>(node.expression)) throw Error::kUnsupportedContext;
     }
+  }
+  void WriteModuleEntryInput() {
+    const auto& name = Result().module_entry_binding;
+    if (!name) return;
+    Append("// INCOMPLETE: the host must bind ");
+    Append(*name);
+    Append(" to the original module initializer function before evaluation.\n");
   }
   void PrepareFamilyStatus() {
     // Follow the actual syntax ownership, not a possibly stale construction
@@ -1169,6 +1180,9 @@ class TreePrinter {
   void Locate(ExprId id) {if(auto* trace=TreePrintTrace::Active())trace->failure.location.expression=id; if(id.value<Tree().expressions.size())Origin(Tree().expressions[id.value].origin);}
   void Locate(StmtId id) {if(auto* trace=TreePrintTrace::Active())trace->failure.location.statement=id; if(id.value<Tree().statements.size())Origin(Tree().statements[id.value].origin);}
   void CheckStructure() {
+    if (Tree().self_form == SelfForm::kModuleEntryInput &&
+        (!ProgramBody() || script_body_ || StaticBody() || !scope_ || !scope_->module_enclosure))
+      throw Error::kUnsupportedContext;
     {
       auto checked = ProgramBody() && !script_body_ && !StaticBody() ?
           VerifyModuleTreeStructure(Tree(), scope_) : VerifyTreeStructure(Tree(), scope_);
@@ -1279,7 +1293,15 @@ class TreePrinter {
         if (failure) ConcurrentRefusal(*failure);
       }
     }
-    Identifier(Names().BindingName(Tree().names[Tree().symbols[stored.value].name.value]));
+    const auto name = Names().BindingName(Tree().names[Tree().symbols[stored.value].name.value]);
+    if (Tree().self_form == SelfForm::kModuleEntryInput && stored == Tree().self &&
+        !Result().module_entry_binding) {
+      // The final name projection may discard an unused frame read.
+      // Publish a dependency only for a reference that reaches the source.
+      Result().module_entry_binding.emplace(name.begin(), name.end());
+      Result().incomplete = true;
+    }
+    Identifier(name);
   }
   template <class T> void Numeric(T value) {
     WriteNumericText(value, [&](std::string_view text) { Append(text); });

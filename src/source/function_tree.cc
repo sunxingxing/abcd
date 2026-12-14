@@ -1076,12 +1076,19 @@ class TreeBuilder {
     }
     std::optional<ScopeId> self_scope;
     if (forest_.bindings.self || syntax_.signature_uses_self) {
-      Require((AllowsNamedSelf(tree_.callable) || IsArrowCallable(tree_.callable)) && tree_.inferred_name &&
-          tree_.inferred_name->value < tree_.names.size(), Error::kBinding);
-      // The name-preserving envelope also avoids shadowing globals used by
-      // signature expressions, which have not been built at this point.
-      if (syntax_.signature_uses_self || !CanNameSelf(*tree_.inferred_name))
-        tree_.self_form = SelfForm::kCreationBinding;
+      if (syntax_.module_entry) {
+        Require(tree_.callable == CallableKind::kFunction && !tree_.inferred_name &&
+            syntax_.parameters.empty() && !syntax_.signature_uses_self, Error::kBinding);
+        // The VM created this callable before executing the entry. Preserve
+        // its identity as an input to the module, without creating a function.
+        tree_.self_form = SelfForm::kModuleEntryInput;
+      } else {
+        Require((AllowsNamedSelf(tree_.callable) || IsArrowCallable(tree_.callable)) && tree_.inferred_name &&
+            tree_.inferred_name->value < tree_.names.size(), Error::kBinding);
+        // This envelope also avoids shadowing globals in signature expressions.
+        if (syntax_.signature_uses_self || !CanNameSelf(*tree_.inferred_name))
+          tree_.self_form = SelfForm::kCreationBinding;
+      }
       tree_.self = forest_.bindings.self;
       self_scope = ScopeId{static_cast<std::uint32_t>(tree_.scopes.size())};
       PushSyntax(tree_.scopes, {ScopeKind::kFunctionSelf, tree_.scopes[kParameterScope.value].parent});
@@ -1120,7 +1127,8 @@ class TreeBuilder {
     const auto add_self = [&](std::size_t i) {
       Require(self_scope && tree_.self == SymbolId{static_cast<std::uint32_t>(i)}, Error::kBinding);
       const bool named = tree_.self_form == SelfForm::kNamedFunction;
-      const auto name = named ? *tree_.inferred_name : SyntheticName(u"self", i);
+      const auto prefix = tree_.self_form == SelfForm::kModuleEntryInput ? u"moduleEntry" : u"self";
+      const auto name = named ? *tree_.inferred_name : SyntheticName(prefix, i);
       tree_.symbols.push_back({*self_scope, name, BindingKind::kFunctionSelf,
           DeclarationKind::kConst, named ? NameEvidence::kMetadata : NameEvidence::kSynthesized, {}});
     };

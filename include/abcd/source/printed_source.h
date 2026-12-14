@@ -167,6 +167,9 @@ struct PrintedSource {
   std::vector<std::shared_ptr<const FailureCauseChain>> omission_causes;
   std::vector<EnvironmentCleanupSite> environment_cleanup;
   std::optional<HostOperationRequirements> host_operations;
+  // Unresolved lexical input, requiring the original VM loader callable.
+  // An artifact that requires this binding is always incomplete.
+  std::optional<std::string> module_entry_binding;
 };
 enum class SourceForm : std::uint8_t { kFunction, kRecord };
 }  // namespace abcd::source

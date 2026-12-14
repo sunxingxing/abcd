@@ -60,6 +60,9 @@ struct FunctionSyntax {
   analysis::ModuleDomain module_domain = analysis::ModuleDomain::kOrdinary;
   std::optional<abc::EntityOffset> script_record;
   bool signature_uses_self = false;
+  // Only the checked module-entry context may expose the loader's callable
+  // as an external input. An unnamed ordinary function has no such premise.
+  bool module_entry = false;
 };
 }  // namespace abcd::source
 #endif

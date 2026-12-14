@@ -233,7 +233,7 @@ class StructureCheck {
     if (tree_.self) {
       const auto& self = tree_.symbols[tree_.self->value];
       self_scope = self.scope;
-      RequireTree(tree_.inferred_name && self.scope != tree_.parameter_scope &&
+      RequireTree(self.scope != tree_.parameter_scope &&
           self.scope != tree_.body_scope && tree_.scopes[self.scope.value].parent == outer &&
           tree_.scopes[self.scope.value].kind == ScopeKind::kFunctionSelf, Error::kScope);
       switch (tree_.self_form) {
@@ -243,7 +243,13 @@ class StructureCheck {
               self.evidence == NameEvidence::kMetadata, Error::kBinding);
           break;
         case SelfForm::kCreationBinding:
-          RequireTree(self.evidence == NameEvidence::kSynthesized, Error::kBinding);
+          RequireTree(tree_.inferred_name && self.evidence == NameEvidence::kSynthesized, Error::kBinding);
+          break;
+        case SelfForm::kModuleEntryInput:
+          RequireTree(tree_.callable == CallableKind::kFunction && !tree_.inferred_name &&
+              tree_.parameters.empty() && !tree_.script_record && !tree_.class_inner &&
+              tree_.captures.empty() && self.evidence == NameEvidence::kSynthesized,
+              Error::kBinding);
           break;
         default: throw Error::kBinding;
       }
