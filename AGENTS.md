@@ -205,6 +205,27 @@ authorized. Linked specialist contracts remain binding.
   byte for byte with the retained eight-worker baseline for the same inputs,
   selection, and output options. Reuse that baseline when it matches.
 
+### Performance review for recovery changes
+- Before adding a fallback, identify the missing proof, the changed premise
+  and a finite progress condition. Skip equivalent attempts on the same input.
+  Reuse an unchanged search result, including a miss. Invalidate it when a
+  dependency changes. Keep the best verified fallback and its failure details.
+- Prefer repairing the affected operation or region. If a fresh plan is
+  required, explain which dependencies invalidate the previous plan and reuse
+  the independent checked inputs. Do not bypass a verifier with builder state.
+- Keep uncommon syntax off the common path. Gate graph-sized scratch space
+  and indexes on real candidates. Avoid clearing a full table for each
+  candidate or traversing the same operand subtree for each consumer.
+- In the change notes, identify affected paths, worst-case growth, and
+  unchanged callers. Test both applicability and rejection, including stale
+  data after edits. For a performance claim, compare matched large inputs,
+  actual rebuilds versus requests, output digests and recovery categories.
+  Use test-side or temporary instrumentation. Do not add production budgets
+  or use a time or memory threshold to change recovery.
+- For cross-machine comparisons, verify the loaded executable and libraries
+  against each build manifest. Report local overlays and any unmeasured paths.
+  A local microbenchmark alone cannot establish an end-to-end improvement.
+
 ## 3. Function Tasks
 - Default asynchronous, parallel, lazy function decompilation: proven bounded
   executor, bounded worker count, cancellation, backpressure. No thread or
