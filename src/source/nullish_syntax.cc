@@ -193,7 +193,92 @@ struct PrivateReads {
     const auto slot=Slot(root);
     return FirstWrite(symbol,end[slot])-FirstWrite(symbol,begin[slot]);
   }
-  const Write* PriorCopy(const FunctionTree& tree, ExprId id) const {
+  // A private copy may reach a join through distinct stores on every arm.
+  // Cache coverage per destination. Each successful if join consumes two
+  // proofs, and transparent block chains are compressed once per tree.
+  struct Copies {
+    std::optional<SymbolId> source;
+    std::map<std::size_t, std::size_t> intervals;
+  };
+  std::map<SymbolId, Copies> copies;
+  std::vector<std::optional<std::size_t>> enclosing;
+  std::vector<std::size_t> declared;
+  void IndexCopies(const FunctionTree& tree, SymbolId target, Copies& result) {
+    if (enclosing.empty()) {
+      enclosing.resize(tree.statements.size());
+      declared.resize(tree.symbols.size());
+      for (std::size_t i = 0; i < tree.statements.size(); ++i) {
+        const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[i].statement);
+        if (declaration && declaration->symbol.value < declared.size() &&
+            parents[expression_count + i] == Slot(tree.body))
+          declared[declaration->symbol.value] = end[expression_count + i];
+      }
+    }
+    if (!declared[target.value]) return;
+    auto it = FirstWrite(target, 0);
+    if (it == writes.end() || it->symbol != target) return;
+    const auto first_copy = it->completion;
+    std::optional<SymbolId> source;
+    std::map<std::size_t, std::size_t> arms;
+    std::vector<std::size_t> path;
+    for (; it != writes.end() && it->symbol == target; ++it) {
+      const auto* store = std::get_if<AssignmentExpr>(&tree.expressions[it->expression.value].expression);
+      const auto* read = store ? std::get_if<SymbolExpr>(&tree.expressions[store->value.value].expression) : nullptr;
+      if (!read || (source && *source != read->symbol)) return;
+      source = read->symbol;
+      const auto owner = parents[it->expression.value];
+      if (!owner || *owner < expression_count ||
+          !std::holds_alternative<ExpressionStmt>(tree.statements[*owner-expression_count].statement)) continue;
+      auto node = *owner;
+      while (parents[node]) {
+        auto arm = node;
+        path.clear();
+        while (parents[arm]) {
+          const auto parent = *parents[arm];
+          const auto* block = std::get_if<BlockStmt>(&tree.statements[parent-expression_count].statement);
+          if (!block || block->label) break;
+          if (const auto cached = enclosing[arm-expression_count]) { arm = *cached; break; }
+          path.push_back(arm);
+          arm = parent;
+        }
+        for (auto child : path) enclosing[child-expression_count] = arm;
+        if (arm != node) result.intervals.emplace(end[node], end[arm]);
+        if (!parents[arm]) break;
+        const auto parent = *parents[arm];
+        const auto* branch = std::get_if<IfStmt>(&tree.statements[parent-expression_count].statement);
+        if (!branch || !branch->alternate) break;
+        const auto [prior, inserted] = arms.emplace(parent, arm);
+        if (inserted || prior->second == arm || prior->second == parent) break;
+        prior->second = parent;
+        node = parent;
+      }
+    }
+    // A later write could reach a read on the next iteration. Restrict
+    // this proof to body locals initialized before the first copy and a
+    // source that stays stable thereafter, including on exceptional exits.
+    if (!source || !declared[source->value] || declared[target.value] >= first_copy ||
+        declared[source->value] >= first_copy) return;
+    const auto change = FirstWrite(*source, first_copy);
+    if (change != writes.end() && change->symbol == *source) return;
+    std::size_t furthest = 0;
+    for (auto& interval : result.intervals) interval.second = furthest = std::max(furthest, interval.second);
+    result.source = source;
+  }
+  bool SameCopyValue(const FunctionTree& tree, ExprId left, ExprId right, std::size_t start, std::size_t limit) {
+    const auto* a = std::get_if<SymbolExpr>(&tree.expressions[left.value].expression);
+    const auto* b = std::get_if<SymbolExpr>(&tree.expressions[right.value].expression);
+    if (!a || !b || !Private(tree, a->symbol) || !Private(tree, b->symbol)) return false;
+    const auto stable = [&](SymbolId target, SymbolId source) {
+      const auto [found, fresh] = copies.try_emplace(target);
+      if (fresh) IndexCopies(tree, target, found->second);
+      const auto& proof = found->second;
+      if (proof.source != source) return false;
+      const auto after = proof.intervals.upper_bound(start);
+      return after != proof.intervals.begin() && std::prev(after)->second >= limit;
+    };
+    return stable(a->symbol, b->symbol) || stable(b->symbol, a->symbol);
+  }
+  const Write* PriorCopy(const FunctionTree& tree, ExprId id) {
     const auto* copy=std::get_if<AssignmentExpr>(&tree.expressions[id.value].expression);
     const auto* target=copy?std::get_if<SymbolTarget>(&copy->target):nullptr;
     const auto* source=copy?std::get_if<SymbolExpr>(&tree.expressions[copy->value.value].expression):nullptr;
@@ -205,11 +290,13 @@ struct PrivateReads {
     const auto* saved=std::get_if<AssignmentExpr>(&tree.expressions[prior.expression.value].expression);
     if(!saved)return nullptr;
     const auto* value=std::get_if<SymbolExpr>(&tree.expressions[saved->value.value].expression);
-    if(!value || value->symbol!=source->symbol || FirstWrite(source->symbol,end[prior.expression.value])!=
+    if (value && value->symbol != source->symbol)
+      return SameCopyValue(tree, saved->value, copy->value, begin[prior.expression.value], end[id.value]) ? &prior : nullptr;
+    if(!value || FirstWrite(source->symbol,end[prior.expression.value])!=
         FirstWrite(source->symbol,begin[id.value]))return nullptr;
     return &prior;
   }
-  bool RedundantCopy(const FunctionTree& tree,ExprId id,StmtId statement) const {
+  bool RedundantCopy(const FunctionTree& tree,ExprId id,StmtId statement) {
     if(parents[id.value]!=Slot(statement))return false;
     const auto* prior=PriorCopy(tree,id);
     if(!prior)return false;
@@ -227,7 +314,7 @@ struct PrivateReads {
         std::holds_alternative<BlockStmt>(tree.statements[*parent-expression_count].statement);
   }
   bool RedundantCopy(const FunctionTree& tree, ExprId id, ExprId formation,
-                     ExprId prefix) const {
+                     ExprId prefix) {
     const auto* prior = PriorCopy(tree, id);
     if (!prior) return false;
     const auto occurs = [&](ExprId root) {
@@ -868,7 +955,7 @@ struct StatementChoice {
   std::optional<ExprId> continuation;
 };
 bool RedundantGuardSaves(const FunctionTree& tree, const NullishSyntax& plan,
-    NullishEffectId root, const PrivateReads& reads) {
+    NullishEffectId root, PrivateReads& reads) {
   auto& memory = *std::pmr::new_delete_resource();
   std::pmr::vector<NullishEffectId> pending(&memory);
   auto at=root;
@@ -1009,7 +1096,7 @@ bool SameTailEffect(const FunctionTree& tree, const std::vector<TextId>& texts,
 
 bool EquivalentTailCopies(const FunctionTree& tree, const std::vector<TextId>& texts,
     std::span<const NullishEffect> nil, std::span<const NullishEffect> absent,
-    std::span<const NullishEffect> other, const PrivateReads& reads,
+    std::span<const NullishEffect> other, PrivateReads& reads, std::optional<StmtId> scope,
     std::pmr::memory_resource& memory) {
   struct Local { std::size_t position; ExprId assignment; std::uint32_t reads = 0; };
   std::pmr::map<SymbolId, Local> locals(&memory);
@@ -1038,7 +1125,9 @@ bool EquivalentTailCopies(const FunctionTree& tree, const std::vector<TextId>& t
     for (std::size_t domain = 1; domain < rows.size(); ++domain) {
       if (definitions[0] || definitions[domain]) {
         if (definitions[0] != definitions[domain]) return false;
-      } else if (!SameResult(tree, texts, inputs[0], inputs[domain])) return false;
+      } else if (!SameResult(tree, texts, inputs[0], inputs[domain]) &&
+                 (!scope || !reads.SameCopyValue(tree, inputs[0], inputs[domain],
+                     reads.begin[reads.Slot(*scope)], reads.end[reads.Slot(*scope)]))) return false;
     }
     if (std::ranges::all_of(targets, [&](SymbolId target) { return target == targets.front(); })) {
       if (locals.contains(targets[0])) return false;
@@ -1256,7 +1345,7 @@ std::optional<StatementTailChoice> ChooseStatementWithTail(const FunctionTree& t
   }
   if (!same) {
     if (!reads) reads.emplace(tree);
-    if (!EquivalentTailCopies(tree, texts, nil, absent, tail, *reads, memory)) return split();
+    if (!EquivalentTailCopies(tree, texts, nil, absent, tail, *reads, effect_scope, memory)) return split();
   }
   const auto guarded = std::span(other).first(other.size() - tail.size());
   const auto access = EffectExpression(guarded.back());
