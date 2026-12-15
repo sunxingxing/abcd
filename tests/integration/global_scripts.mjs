@@ -32,6 +32,48 @@ if(kind==='sloppy'){
   const run=context=>{try{vm.runInContext(expression,context);return null;}catch(e){return [e.name,e.message];}};
   assert.deepEqual(run(now.context),run(old.context));++cases;
  }
+ if(kind==='arguments'){
+  // A setter may replace the binding. Only an explicit subsequent read sees
+  // that replacement. The argument itself must retain the original RHS.
+  function invoke(context, name, input, fail) {
+   const trace=[], failure={}, replacement={get item(){step('item');return 'replacement';}};
+   const step=key=>{trace.push(key); if(key===fail)throw failure;};
+   Object.defineProperty(context,'checkpoint',{
+    configurable:true,
+    set(value){step('write'); assert.equal(value,input);},
+    get(){step('read'); return replacement;}
+   });
+   const target={get take(){
+    step('callee');
+    return function(first,last){
+     step('call'); assert.equal(this,target);
+     return [first,last];
+    };
+   }};
+   const source={
+    get first(){step('first'); return 1;},
+    get next(){step('rhs'); return input;},
+    get last(){step('last'); return 2;}
+   };
+   try {
+    const result=context[name](target,source);
+    if(name==='direct')assert.equal(result[0],input);
+    return {result,trace};
+   } catch(error) {
+    assert.equal(error,failure);
+    return {trace};
+   }
+  }
+  for(const name of ['direct','select']){
+   for(const input of [null,undefined,{item:'original'}]){
+    for(const fail of [null,'callee','rhs','write','item','last','call']){
+     const expected=invoke(old.context,name,input,fail);
+     assert.deepEqual(invoke(now.context,name,input,fail),expected);
+     ++cases;
+    }
+   }
+  }
+ }
  if(kind==='closures'||kind==='lexical_closures'){assert.deepEqual(now.observation,[9,9,true]);++cases;}
  if(kind==='deprecated_records'){
   // Deprecated global-record forms: q is const, p and K stay writable bindings.

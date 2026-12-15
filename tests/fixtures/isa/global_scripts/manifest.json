@@ -280,6 +280,37 @@
         "--output=tests/fixtures/isa/global_scripts/lexicals-O0.abc",
         "tests/fixtures/isa/global_scripts/lexicals.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/global_scripts/arguments.js",
+      "path": "tests/fixtures/isa/global_scripts/arguments-default.abc",
+      "sha256": "72e08119eb08b884f7918e09b5b2cbeb158f60b0d4646ae9efeb82abc8ef9b83",
+      "source_sha256": "5597d576d4b459cf1c5e14ba65086d7eb0dcdf0ff0892d54d929e11f540d643e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=globalScripts",
+        "--source-file=arguments.js",
+        "--output=tests/fixtures/isa/global_scripts/arguments-default.abc",
+        "tests/fixtures/isa/global_scripts/arguments.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/global_scripts/arguments.js",
+      "path": "tests/fixtures/isa/global_scripts/arguments-O0.abc",
+      "sha256": "9f29fbbcc1df5c12f512d998fa59b6adfc75d13d985fb7052048c5a0e62ccca9",
+      "source_sha256": "5597d576d4b459cf1c5e14ba65086d7eb0dcdf0ff0892d54d929e11f540d643e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=globalScripts",
+        "--source-file=arguments.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/global_scripts/arguments-O0.abc",
+        "tests/fixtures/isa/global_scripts/arguments.js"
+      ]
     }
   ]
 }

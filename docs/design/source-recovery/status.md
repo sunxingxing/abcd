@@ -1,5 +1,12 @@
 # 当前状态
 
+## 全局名称赋值参与调用参数
+
+- **共因**　[求值形状](../../../src/source/evaluation_shape.cc)没有给受检查的全局名称写入标记赋值结果。修复前，[自建脚本](../../../tests/fixtures/isa/global_scripts/arguments.js)的直接参数和独立的空值判断变体在默认及 O0 下均无法保留成员调用引用，分别表现为副作用快照和跨区域暂存。
+- **影响范围**　比较、条件和成员基址也可能将赋值右侧错误扩大。[打印规则](../../../src/source/tree_print_tokens.cc)复用赋值优先级。[分组测试](../../../tests/unit/source/grouping_plan_test.cc)同时检查读取和写入。可选调用中多层参数选择即使没有全局赋值也可能触发同一诊断，另行检查。
+- **适用边界**　[赋值测试](../../../tests/unit/source/assignment_values_test.cc)排除变量声明和词法初始化。[Node 对照](../../../tests/integration/global_scripts.mjs)验证两种编译配置各 42 组调用，覆盖 setter 改写、显式重读、空值短路、接收者及异常顺序。直接复验已能输出源码，加载器选择模块的前提仍标记近似恢复。未验证设备运行。
+- **复用**　[赋值分析](../../../src/source/assignment_values.cc)统一检查写入和结果使用，保留作用域、提交、异常和顺序证明。仅扩展参与既有分析的操作，未增加逐变量遍历。macOS arm64 Release 重建检查工具后 10 项定向 CTest 通过（含编译源码对照），未运行暂停的全量扫描和基准。
+
 ## macOS ARM64 流水线（1.0.8 之后）
 
 [发布构建日志](https://github.com/sunxingxing/abcd/actions/runs/49464545423/job/152269646457)显示第二次链接成功后，停止编译缓存服务时连接被拒绝，导致打包未执行。[工作流](../../../.github/workflows/build-abcd.yml)将统计和停止拆到独立步骤，任一命令失败时告警。编译、PGO 训练、签名和解包验证仍要求成功。已检查 YAML、各段 Bash 语法、四种缓存命令成功与失败组合，并核对构建和打包检查保持不变。平台验证以该提交的 GitHub 托管任务为准。
