@@ -181,12 +181,16 @@ void SharedExceptionalCatchEntry(abc::ProfileId profile, bool split) {
   test::Check(child.handler.end == parent.body.end && child.handler.end == parent.handler.begin &&
       parent.handler.begin == parent.handler.end && !layout->scopes[parent.handler.begin.value]);
 }
-void ForwardingTail(abc::ProfileId profile, bool split, bool outer) {
+void ForwardingTail(abc::ProfileId profile, bool split, bool outer, bool interior) {
   constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);
   constexpr unsigned kParentBody = 1, kChildBody = 5, kChildHandler = 15;
-  // The parent still catches the read between the child arm and handler.
+  // Either a selected read or a normal backedge needs the enclosing body.
   // Its raw range cannot be shortened to the beginning of that child.
   std::vector<std::uint8_t> bytes{U, G, 0, 0, 0, G, 0, 0, 0, G, 0, 0, 0, J, 244, G, 0, 0, 0};
+  if (interior) {
+    // Jump to the first read inside the parent after a nonthrowing tail.
+    std::fill(bytes.begin() + kChildBody + 4, bytes.begin() + kChildHandler - 2, U);
+  }
   if (split) bytes.insert(bytes.end(), {S, 0, J, 2});
   const auto backedge = static_cast<unsigned>(bytes.size());
   bytes.insert(bytes.end(), {J, static_cast<std::uint8_t>(kParentBody - backedge)});
@@ -196,7 +200,8 @@ void ForwardingTail(abc::ProfileId profile, bool split, bool outer) {
   bytes.insert(bytes.end(), {T, R});
   auto body = test::Body(bytes);
   Region(body, kChildBody, 4, kChildHandler, parent_handler - kChildHandler);
-  Region(body, kParentBody, kChildHandler - kParentBody, parent_handler, outer_handler - parent_handler);
+  const auto begin = interior ? 0U : kParentBody;
+  Region(body, begin, kChildHandler - begin, parent_handler, outer_handler - parent_handler);
   if (outer) Region(body, 0, outer_handler, outer_handler, 2);
   const auto strict = InferRegions(body, profile);
   test::Check(std::get<CatchRegionFailure>(strict).kind == CatchRegionError::kCrossingScopes);
@@ -501,7 +506,7 @@ int main() {
       for (const unsigned bypasses : {1U, 2U, 3U}) SharedHandlerSuffix(profile, bypasses, split);
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
     for (const bool split : {false, true}) for (const bool outer : {false, true})
-      ForwardingTail(profile, split, outer);
+      for (const bool interior : {false, true}) ForwardingTail(profile, split, outer, interior);
     for (const bool split : {false, true}) for (const bool recorded : {false, true}) {
       ShadowedProtection(profile, split, recorded, false);
       ShadowedProtection(profile, split, recorded, true);
