@@ -692,9 +692,11 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         projected[i] == stack[depth - 1] &&
         std::holds_alternative<analysis::ValueObjectAllocation>(
             graph.ops[stack[depth - 1].value].operation);
-    if ((!projected.empty() && projected[i] && plan.nested[projected[i]->value] &&
-         !projected_array(*projected[i])) ||
-        op.life != analysis::ValueLife::kLive || path.Alias({static_cast<std::uint32_t>(i)}) || path.InitializedGuard({static_cast<std::uint32_t>(i)})) continue;
+    // Projection suppresses separate syntax, not the active owner's
+    // creation effects or the definition that closes its interval.
+    if (!own_member && !projected.empty() && projected[i] && plan.nested[projected[i]->value] &&
+        !projected_array(*projected[i])) continue;
+    if (op.life != analysis::ValueLife::kLive || path.Alias(id) || path.InitializedGuard(id)) continue;
     if (path.ComputedNames() && !path.Phased() && HasOrderedEffect(op)) {
       if (depth) Require(previous_effect && path.MustFollow(*previous_effect, id), Error::kFlow);
       previous_effect = id;
