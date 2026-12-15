@@ -100,7 +100,8 @@ class NamePlan {
         const auto& tree = *view.tree;
         const bool sendable = tree.sendable && !tree.sendable->literal;
         if ((!view.nested_function && !sendable) || !tree.inferred_name || tree.self ||
-            tree.invocation != InvocationForm::kDeclared || !AllowsNamedSelf(tree.callable)) continue;
+            tree.invocation != InvocationForm::kDeclared ||
+            (!AllowsNamedSelf(tree.callable) && !IsArrowCallable(tree.callable))) continue;
         RequireTree(tree.inferred_name->value < tree.names.size(), Error::kName);
         const auto& name = tree.names[tree.inferred_name->value];
         if (!IsSourceIdentifier(name)) continue;
@@ -228,7 +229,8 @@ class NamePlan {
       AssignPrivateNames(result);
     AssignConcurrentImports(result);
     for (std::size_t i = class_count_; i < candidates_.size(); ++i) {
-      if (candidates_[i].named && candidates_[i].depth != 0)
+      if (candidates_[i].named && candidates_[i].depth != 0 &&
+          AllowsNamedSelf(candidates_[i].function->callable))
         Grow(result.named_functions, candidates_[i].function);
     }
     std::ranges::sort(result.named_functions, [&](auto a, auto b) {
@@ -405,7 +407,7 @@ class NamePlan {
         SymbolId symbol;
         ExprId value;
         if (const auto& moved = plan.statements[at]) {
-          if (moved->declaration != DeclarationKind::kLet) continue;
+          if (moved->declaration != DeclarationKind::kLet && moved->declaration != DeclarationKind::kConst) continue;
           symbol = moved->symbol;
           value = std::get<AssignmentExpr>(tree.expressions[moved->assignment.value].expression).value;
         } else {
@@ -419,13 +421,22 @@ class NamePlan {
         const auto& local = tree.symbols[symbol.value];
         auto& binding = symbols_[view.symbols + symbol.value];
         const auto& use = plan.scope_uses[symbol.value];
-        if (local.kind != BindingKind::kLocal || local.evidence != NameEvidence::kSynthesized ||
-            local.scope != tree.body_scope || local.declaration != DeclarationKind::kLet ||
+        const auto candidate = trees_[Find(fn->child)].function_candidate;
+        if (!candidate) continue;
+        // Arrow bindings stay at their lexical initialization point. Only the
+        // destination spelling changes, so NamedEvaluation supplies .name.
+        const bool arrow = IsArrowCallable(candidates_[*candidate].function->callable);
+        const auto declaration = plan.statements[at] ? plan.statements[at]->declaration : local.declaration;
+        const bool temporary = arrow && local.kind == BindingKind::kCompilerTemporary &&
+                               declaration == DeclarationKind::kConst;
+        if ((!temporary && (local.kind != BindingKind::kLocal || local.declaration != DeclarationKind::kLet ||
+                            declaration != DeclarationKind::kLet)) ||
+            local.evidence != NameEvidence::kSynthesized ||
+            local.scope != tree.body_scope ||
             binding.external || binding.origin != &binding || plan.Storage(symbol) != symbol ||
             use.unlocated || use.first != id || use.writes != BindingScopeUse::Writes::kOne ||
             !plan.capture_uses_complete || use.capture_at_or_before_first_use) continue;
-        const auto candidate = trees_[Find(fn->child)].function_candidate;
-        if (!candidate || candidates_[*candidate].function->sendable ||
+        if (candidates_[*candidate].function->sendable ||
             !candidates_[*candidate].named || !candidates_[*candidate].depth) continue;
         binding.declaration = &candidates_[*candidate];
         any = true;
@@ -707,7 +718,8 @@ class NamePlan {
             Grow(result.replacements, std::u16string(candidate->Name()));
           }
           const auto* original = &tree.names[tree.symbols[i].name.value];
-          Grow(result.renames, ClassNames::Rename{original, *candidate->replacement, binding.origin == &binding});
+          Grow(result.renames, ClassNames::Rename{original, *candidate->replacement,
+              binding.origin == &binding && AllowsNamedSelf(candidate->function->callable)});
         }
       }
       std::ranges::sort(result.renames, [&](auto a, auto b) {

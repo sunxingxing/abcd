@@ -21,6 +21,21 @@ export class Panel extends Parent {
   change() { return value => () => { this.flag = value; }; }
   static update() { return value => { this.current = value; }; }
 }
+export class Delivery {
+  run(f) {
+    const launch = () => this;
+    if (f) return f(launch);
+    return launch();
+  }
+  later(f) {
+    const defer = async () => this;
+    return f ? f(defer) : defer();
+  }
+  conflict(f) {
+    const taken = () => this.taken;
+    return f ? f(taken) : taken();
+  }
+}
 export class Dynamic {
   constructor() {
     const receiver = this;
@@ -107,7 +122,20 @@ try {
     assert.match(text, /this\.flag = local\d+;/);
     const constructor = text.split('class Panel extends Parent {')[1].split('change()')[0];
     assert.doesNotMatch(constructor, /return local\d+;|local\d+ = this;/);
+    assert.match(text, /const launch = \(\) =>/);
+    assert.match(text, /const defer = async \(\) =>/);
+    assert.doesNotMatch(text, /const taken =/);
     const recovered = await load(text);
+    for (const mod of [original, recovered]) {
+      const instance = new mod.Delivery();
+      instance.taken = 31;
+      for (const [method, name] of [['run', 'launch'], ['later', 'defer'], ['conflict', 'taken']]) {
+        const callback = instance[method](fn => fn);
+        assert.equal(callback.name, name);
+        assert.equal(await callback.call({}), await instance[method]());
+        assert.throws(() => new callback(), TypeError);
+      }
+    }
     for (const mode of ['absent', 'present', 'throw']) for (const replace of [true, false])
       assert.deepEqual(observe(recovered, mode, replace), observe(original, mode, replace));
   }
