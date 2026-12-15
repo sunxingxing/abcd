@@ -2894,11 +2894,17 @@ class OperandSelections {
   std::optional<OpId> EarlierArgumentRoot(OpId root) {
     const auto argument_root = [&](OpId id) {
       if (SavedArgument(id, true)) return true;
-      if (plan_.exception_stage_domain != ExceptionStageDomain::kUniform) return false;
+      const bool uniform = plan_.exception_stage_domain == ExceptionStageDomain::kUniform;
+      if (!uniform && plan_.phase_prefix_domain != PhasePrefixDomain::kSelection) return false;
       const auto use = SavedEagerInput(id, true);
       if (!use) return false;
       const auto consumer = std::get<OpId>(graph_.uses[use->value].owner);
-      return EnclosingArgument(consumer, roots_[consumer.value]).has_value();
+      const auto execution = roots_[consumer.value];
+      // A nested member call owns its argument even when its result is
+      // inline at a later execution root. Index the same occurrence as
+      // CallPrefix. The prefix walk still checks each stage and catch.
+      return (uniform && EnclosingArgument(consumer, execution)) ||
+          PendingReferenceArgument(consumer, execution);
     };
     if (argument_root(root)) return root;
     if (earlier_links_.empty()) {
