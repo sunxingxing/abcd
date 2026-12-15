@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {copyFileSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-const [structure,probe,fixture,compiler]=process.argv.slice(2);
+const [structure,probe,fixture,compiler,semantic]=process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-concurrent-async-'));
 const run=(exe,args,status=0)=>{const p=spawnSync(exe,args,{encoding:'utf8',timeout:180000,maxBuffer:64*1024*1024});assert.ifError(p.error);assert.equal(p.status,status,p.stdout+'\n'+p.stderr);return p.stdout;};
 const inspect=file=>JSON.parse(run(probe,[file]));
@@ -49,6 +49,54 @@ try {
    const rejected = spawnSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
      '--output=' + invalid + '.abc', invalid], {encoding: 'utf8'});
    assert.match(rejected.stderr + rejected.stdout, /Concurrent function should only use import variable or local variable/);
+ }
+ // Parameter-only imports must not become concurrent body dependencies.
+ for (const [variant, params] of Object.entries({
+   direct: 'x, y = provider', named: 'x, y = provider.key',
+   marker: 'x, a = undefined, y = provider.key', earlier: 'x, a = 1, y = provider.key',
+   body: 'x, a = 1, y',
+ })) for (const level of [0, 2]) {
+   const base = join(dir, variant + level);
+   const body = variant === 'body' ? 'if (y === undefined) y = provider.key;' : '';
+   const program = `import {provider} from "./defaults";
+     import {use} from "./main";
+     export async function choose(${params}) {
+       "use concurrent";
+       ${body}
+       return use(y);
+     }`;
+   const compile = (name, text) => {
+     writeFileSync(name + '.js', text);
+     run(compiler, ['--module', '--merge-abc', '--target-api-version=18', '--record-name=choose',
+       '--opt-level=' + level, '--output=' + name + '.abc', name + '.js']);
+     return inspect(name + '.abc').find(r => r.functions.length).functions[0].requests;
+   };
+   const requests = compile(base, program);
+   run(structure, [base + '.abc', base, '--workers', '8', '--debug-artifacts']);
+   const row = JSON.parse(readFileSync(join(base, 'manifest.json'))).records.find(r => r.source_status !== 2);
+   assert.equal(row.source_status, 0, JSON.stringify(row));
+   const text = readFileSync(join(base, row.source), 'utf8');
+   const {method} = inspect(base + '.abc').find(r => r.functions.length).functions[0];
+   const record = JSON.parse(run(semantic, [base + '.abc', String(method), '--record-source']));
+   assert.equal(record.source_complete, true);
+   assert.equal(record.source, text);
+   assert.deepEqual(compile(base + '-again', text), requests);
+   const evaluate = async source => {
+     const trace = [], marker = {};
+     const provider = {get key() { trace.push('get'); if (fail) throw marker; return 7; }};
+     const use = v => v === provider ? 'object' : v;
+     const choose = new Function('provider', 'use', source.replace(/^\s*import .*;$/gm, '')
+       .replace('export async', 'async').replace(/export \{.*\};/, '') + '\nreturn choose;')(provider, use);
+     const values = [choose.length];
+     let fail = false;
+     for (const v of [undefined, null, 0, undefined]) {
+       try { values.push(await choose(...(params.includes('a =') ? [0, undefined, v] : [0, v]))); }
+       catch (e) { assert.equal(e, marker); values.push('caught'); }
+       fail = true;
+     }
+     return {trace, values};
+   };
+   assert.deepEqual(await evaluate(text), await evaluate(program));
  }
  // O0 retains these register copies in the notification proof. The source
  // tree eliminates them, but still owns the original async evidence.

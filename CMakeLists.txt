@@ -5361,7 +5361,7 @@ if(BUILD_TESTING)
         add_test(NAME concurrent_async_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/concurrent_async.mjs
           $<TARGET_FILE:abc_structure> $<TARGET_FILE:concurrent_roundtrip_probe>
-          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async "${ABCD_CONCURRENT_COMPILER}")
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async "${ABCD_CONCURRENT_COMPILER}" $<TARGET_FILE:abc_semantic>)
         add_test(NAME concurrent_functions_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/concurrent_functions.mjs
           $<TARGET_FILE:abc_structure> $<TARGET_FILE:concurrent_roundtrip_probe>
