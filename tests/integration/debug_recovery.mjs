@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {checkGeneratedPositions} from './source_header.mjs';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
@@ -132,6 +132,50 @@ try {
     write(null);
     assert.equal(read(), null);
     assert.doesNotMatch(text, /\bWorkerRef\d*\b/);
+  }
+  // Debug locals can preserve a separate incoming edge for a negation
+  // even when the enclosing simultaneous test and keep is not fused.
+  for (const [name, tail] of [
+    ['guards', '&& v.x !== "" && v.y !== ""'],
+    ['reversed', '&& "" !== v.y && "" !== v.x'],
+    ['operand', '&& v.x'],
+  ]) {
+    const code = `import {checks, audit} from "./hooks.mjs";
+      export function choose(v) {
+        const keep = !checks.reject(v.x) && !checks.reject(v.y) ${tail};
+        audit.record("[" + (keep ? "yes" : "no") + "]");
+        return keep;
+      }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.ok(row.source, name + JSON.stringify(row.source_failure));
+    const hooks = join(dirname(file), 'hooks.mjs');
+    writeFileSync(hooks, 'export const checks = {}, audit = {};');
+    const bindings = await import(pathToFileURL(hooks));
+    const restored = await import(pathToFileURL(file));
+    const original = join(dirname(file), 'original.mjs');
+    writeFileSync(original, code);
+    const reference = await import(pathToFileURL(original));
+    function run(fn, x, y, stop) {
+      const events = [];
+      function observe(event, result) {
+        events.push(event);
+        if (events.length === stop) throw events;
+        return result;
+      }
+      bindings.checks.reject = value => observe(['check', value], value === null);
+      bindings.audit.record = message => observe(message);
+      try {
+        const result = fn({get x() { return observe('x', x); }, get y() { return observe('y', y); }});
+        return {events, result};
+      } catch (error) {
+        assert.equal(error, events);
+        return {events, threw:true};
+      }
+    }
+    for (const x of [null, "", 0, "a"]) for (const y of [null, "", "b"]) {
+      for (let stop = 0; stop <= 7; ++stop)
+        assert.deepEqual(run(restored.choose, x, y, stop), run(reference.choose, x, y, stop));
+    }
   }
   const spec = '@normalized:N&&&@scope/demo/lib&1.2';
   const {read, row} = compile('requests', 'import {thing} from "' + spec +
