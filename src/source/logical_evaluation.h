@@ -143,6 +143,7 @@ enum class RetainedArmTrial : std::uint8_t { kRefused, kDeferred, kPublished };
 RetainedArmTrial TryRetainedCopyArms(const analysis::ValueProgram&, EvaluationPlan&, analysis::OpId missing_call, const ForOfEvaluationInput*, const analysis::ExceptionRegions*,
     RetainedArmStage = RetainedArmStage::kAny);
 void VerifyPhaseSelectionOperands(const analysis::ValueProgram&, const EvaluationPlan&);
+void RefreshSelectedObjects(const analysis::ValueProgram&, EvaluationPlan&);
 void BuildPhasedObjectOperands(const analysis::ValueProgram&, EvaluationPlan&);
 void BuildInitialStagedOperands(const analysis::ValueProgram&, EvaluationPlan&, const InitialPhaseSelections&);
 void VerifyPhasedObjectOperands(const analysis::ValueProgram&, const EvaluationPlan&);

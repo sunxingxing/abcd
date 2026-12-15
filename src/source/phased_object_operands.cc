@@ -179,7 +179,7 @@ struct ObjectOperands {
   std::vector<StagedPhiArm> phi_arms;
 };
 
-enum class ObjectMode { kDiscover, kIndexEagerInputs, kVerifyPublished };
+enum class ObjectMode { kDiscover, kExtendSelections, kIndexEagerInputs, kVerifyPublished };
 
 // Query the original normal graph only where the common effect index cannot
 // name a single successor. A selected arm can contain a complete child
@@ -336,7 +336,8 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
   for (const auto& object : plan.literals->objects) {
     const auto allocation = object.allocation.value;
     if (RetainedLiteralAllocation(plan, object.allocation) || ArrayOwnsStagedObject(*plan.literals, object) ||
-        (mode != ObjectMode::kDiscover && !plan.logical_objects[allocation])) continue;
+        (mode != ObjectMode::kDiscover && mode != ObjectMode::kExtendSelections &&
+         !plan.logical_objects[allocation])) continue;
     if (object.form == LiteralForm::kExpression) {
       // An independently proved expression already projects onto its own
       // allocation. Only consider reusing a complete, unowned expression.
@@ -502,6 +503,14 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
     const bool child_input = root && child_fields[root->value] == owner &&
         result.operands[root->value] == UseId{static_cast<std::uint32_t>(u)};
     const auto* producer = std::get_if<OpResult>(&graph.values[value->value].origin);
+    // An optimized arm may save a primitive before allocating a nested
+    // argument. Its original statement cannot remain inside a lazy field.
+    // Only the verified field's phi occurrence can request this spelling.
+    if (mode == ObjectMode::kExtendSelections && use.role == OperandRole::kPhiInput &&
+        producer && IsRetainedImmediateCopy(graph, plan, producer->op) && !LiteralFieldPrefix(plan, producer->op)) {
+      candidate_leaves.emplace_back(*allocation, producer->op);
+      continue;
+    }
     // ProveGuardedReads already proved guard success dominates every use of
     // this payload. Its raw domain still includes Hole at the lexical load.
     const bool checked = producer && GuardedInput(plan, producer->op);
@@ -1091,15 +1100,29 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
 
 static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, std::span<const std::pair<OpId, OpId>> required, std::span<const std::uint32_t> member_arguments = {},
     std::pmr::vector<OpId>* immediate_leaves = nullptr,
-    std::span<const StagedArgumentDemand> staged_arguments = {}) {
+    std::span<const StagedArgumentDemand> staged_arguments = {},
+    ObjectMode mode = ObjectMode::kDiscover) {
   std::vector<StagedPhiArm> arms;
   const auto accepted = [&] {
-    auto objects = Objects(graph, plan, ObjectMode::kDiscover, member_arguments, required, immediate_leaves);
+    auto objects = Objects(graph, plan, mode, member_arguments, required, immediate_leaves);
     auto& selected = objects.ends;
     // Objects has dropped its effect, corridor, and dependency checks.
     // Only returned columns belong to this operation.
     for (const auto& [allocation, last] : required) {
       if (selected.empty() || selected[allocation.value] != last) return false;
+    }
+    // Reopening discovery must preserve every committed end and prove a
+    // new interval before changing either placements or immediate spelling.
+    if (mode == ObjectMode::kExtendSelections) {
+      bool extended = false;
+      for (const auto& object : plan.literals->objects) {
+        if (RetainedLiteralAllocation(plan, object.allocation)) continue;
+        const auto id = object.allocation.value;
+        if (!plan.logical_objects.empty() && plan.logical_objects[id]) {
+          if (selected.empty() || selected[id] != plan.logical_objects[id]) return false;
+        } else if (!selected.empty() && selected[id]) extended = true;
+      }
+      if (!extended) return false;
     }
     bool any = false;
     for (const auto& object : selected) { any |= object.has_value(); }
@@ -1150,6 +1173,12 @@ static bool PublishObjects(const ValueProgram& graph, EvaluationPlan& plan, std:
 }
 bool PublishStagedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan, std::span<const std::pair<OpId, OpId>> required, std::pmr::vector<OpId>* immediate_leaves) {
   return PublishObjects(graph, plan, required, {}, immediate_leaves);
+}
+void RefreshSelectedObjects(const ValueProgram& graph, EvaluationPlan& plan) {
+  std::pmr::vector<OpId> repeated(std::pmr::new_delete_resource());
+  if (!PublishObjects(graph, plan, {}, {}, &repeated, {}, ObjectMode::kExtendSelections)) return;
+  for (const auto id : repeated)
+    plan.operations[id.value] = {EvaluationKind::kElidedPure, {}, {}, LogicalObservations::kOrdinary, true};
 }
 void BuildPhasedObjectOperands(const ValueProgram& graph, EvaluationPlan& plan) {
   PublishObjects(graph, plan, {});

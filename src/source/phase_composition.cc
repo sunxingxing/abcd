@@ -1919,11 +1919,19 @@ static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, Evaluatio
   }
   // Preserve the sealed selection rows except for their execution roots.
   // Newly exposed operands still need the original scope and interval proofs.
+  const auto previous_selections = plan.phase_selections.size();
   const bool selected = constructions_proved && RefreshPhaseSelectionExecutions(
       graph, plan, discover_selections, {}, deferred.calls, deferred.earlier);
   decltype(deferred.calls){}.swap(deferred.calls);
   decltype(deferred.earlier){}.swap(deferred.earlier);
   if (selected) {
+    // A newly sealed conditional can supply a field that failed the
+    // allocation-to-definition proof while its arm was still a separate call.
+    if (plan.phase_selections.size() > previous_selections && plan.literals &&
+        std::ranges::any_of(plan.phase_selections, [&](const auto& row) {
+          return row.input && IsStagedLiteral(&*plan.literals, row.Consumer());
+        }))
+      RefreshSelectedObjects(graph, plan);
     if (!immediates.empty()) {
       // Keep the established literal spelling and independent operand replay.
       // A failed construction/selection must leave the original saves intact.
