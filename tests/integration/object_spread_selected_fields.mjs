@@ -8,7 +8,6 @@ import {join} from 'node:path';
 
 const [engine, compiler] = process.argv.slice(2);
 const directory = mkdtempSync(join(process.cwd(), 'abcd-spread-selected-fields-'));
-const literalStagedStorageCheck = 8; // EvaluationInputCheck::kLiteralStagedStorage in the manifest.
 const cases = {
   global: 'return {...input, code: parseInt(input.code || 0, 10), subCode: parseInt(input.subCode || 0, 10)};',
   member: 'return {...input, code: parseInt(input.code || 0, 10), subCode: receiver.parse(input.subCode || 0, 10)};',
@@ -23,6 +22,8 @@ const cases = {
     subCode: flag ? input.subCode : input.code}, input.tail), label: 'result'};`,
   nestedMember: `return {lead: input.tail, ...receiver.expand({code: flag ? input.code : input.subCode,
     subCode: flag ? input.subCode : input.code}, input.code), label: 'result'};`,
+  nestedComputedMember: `return {lead: input.tail, ...receiver[receiver.key]({code: flag ? input.code : input.subCode,
+    subCode: flag ? input.subCode : input.code}, input.code), label: (receiver.trace(), 'result')};`,
   observed: `const args = {code: flag ? input.code : input.subCode, subCode: flag ? input.subCode : input.code};
     return {...next(args, input.tail), copy: args};`,
   caught: `try { return {...input, code: parseInt(input.code || 0, 10), subCode: parseInt(input.subCode || 0, 10)}; }
@@ -79,7 +80,7 @@ async function observe(run, code, subCode, fault, flag) {
       assert.equal(this, receiver);
       return parse(value, radix);
     });
-  }, get expand() {
+  }, get key() { return step('member key', 'expand'); }, get expand() {
     return step('member', function(payload, suffix) {
       assert.equal(this, receiver);
       return next(payload, suffix);
@@ -150,17 +151,13 @@ try {
       execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.planned_source?.endsWith(`/${name}.mjs`));
-      if (name === 'spreadInterveningEffect' && !row?.source_complete) {
-        assert.equal(row?.source_failure?.evaluation?.input_check, literalStagedStorageCheck, `${name}/API${api}/O${level}`);
-        continue;
-      }
       assert.ok(row?.source_complete, `${name}/O${level}: ${JSON.stringify(row?.source_failure)}`);
       const recovered = await load(readFileSync(join(output, row.source), 'utf8'));
       const subCodes = spreadUpdate ? [0, NaN, '07', null, 4n] : [0, NaN, '07', null];
       const faults = spreadUpdate ? [undefined, 'ownKeys', 'descriptor code', 'getter', 'update getter', 'numeric conversion',
         'update setter', 'assignment input', 'independent call', 'method host', 'late lookup', 'late call'] :
         [undefined, 'ownKeys', 'descriptor code', 'getter', 'lookup parseInt', 'read code 2',
-          'read subCode 2', 'parse', 'next', 'next getter', 'member'];
+          'read subCode 2', 'parse', 'next', 'next getter', 'member', 'member key', 'independent call'];
       const branches = name === 'conditional' || name === 'observed' || name === 'spreadConditionalUpdate' || name.startsWith('nested');
       for (const code of [false, true, '8', null, undefined]) for (const subCode of subCodes) {
         for (const fault of faults) {

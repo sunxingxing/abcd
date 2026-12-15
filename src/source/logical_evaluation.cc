@@ -587,11 +587,13 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
       // Publishing a selection can connect two previously separate
       // corridors. Replay a sealed child inside the parent only when the
       // published child actually belongs to that native operand.
-      // A saved member lookup owns its argument interval even when the
-      // call result initializes an outer field. Keep the argument group
-      // separate during both discovery and replay of the call interval.
+      // Keep arguments separate for member-reference discovery. If the
+      // parent requires native construction, the enclosing object domain
+      // must also prove the entire interval, including lookup and arguments.
       if (parent && parent->value < i &&
-          !SavedMemberLookup(graph, plan, *owner) &&
+          (!SavedMemberLookup(graph, plan, *owner) ||
+           (constructions != ConstructionArmDiscovery::kPendingReferences &&
+            plan.literals->objects[*index.objects[parent->value]].requires_native)) &&
           (occurrence.role == OperandRole::kStoredValue || *field != *owner) &&
           (!published_construction(object.allocation) ||
            (published_construction(*parent) && plan.operations[i].consumer == use)) &&
@@ -1766,8 +1768,7 @@ class Domain {
         index_(index), object_(object), array_(array), array_consumer_(array_consumer), field_selections_(effects),
         last_owner_(array_consumer ? array_consumer->call : reference ? *reference : object ? ObjectTail(graph, *object) : array ? ArrayTail(plan, *array) :
             LogicalOwner(graph, plan, selections.consumers[route.back()->branch.value].InlineUse(), route.back()->branch)),
-        linear_(linear_start.has_value()),
-        reference_fields_((linear_ || reference_members != nullptr) && operand_placement != LiteralOperandPlacement::kPublishedOnly),
+        linear_(linear_start.has_value()), reference_fields_(reference.has_value()),
         published_operands_only_(operand_placement == LiteralOperandPlacement::kPublishedOnly), argument_lookup_(argument_lookup) {
     witness_ = EvaluationAt(graph_, plan_, last_owner_, EvaluationObligation::kLogicalJoin);
     const auto owner_block=graph.ops[last_owner_.value].block;
@@ -1882,7 +1883,7 @@ class Domain {
   bool Build(std::vector<std::pair<OpId, UseId>>& selected, std::optional<ValueId> enclosed_keep = {},
       std::vector<ReferenceFieldPrefix>* field_prefixes = nullptr,
       std::vector<ReferenceArgumentPrefix>* argument_prefixes = nullptr) {
-    Require(!field_prefixes || (reference_fields_ && object_));
+    Require(!field_prefixes || object_);
     Require(!argument_prefixes || (argument_lookup_ && !linear_));
     if (!valid_field_selections_ || !OwnsConstructionConsumers() || !OwnsKeepEdges(enclosed_keep)) return false;
     auto& prefix_roots = index_.prefix_roots;
@@ -1999,7 +2000,7 @@ class Domain {
               const auto begin = field_prefixes->size();
               const auto end = expected;
               take_prefix_suffix(lower, [&](OpId root) {
-                return PrefixRoot(root, LinearArgumentEffect);
+                return FieldPrefixRoot(root);
               }, [&](OpId root) {
                 AppendScratch(*field_prefixes, ReferenceFieldPrefix{id, root});
               });
@@ -2010,7 +2011,7 @@ class Domain {
         }
         if (field) { intervals_[selections_.fields[id.value]->value] = intervals_[id.value]; ++definition; }
         if (intervals_[id.value].count &&
-            ((field_prefixes && definition < object_->definitions.size() && PrefixRoot(id, LinearArgumentEffect)) ||
+            ((field_prefixes && definition < object_->definitions.size() && FieldPrefixRoot(id)) ||
              (argument_prefixes && after_lookup && PrefixRoot(id, DiscardedArgumentEffect))))
           AppendScratch(prefix_roots, id);
         after_lookup |= argument_lookup_ == id;
@@ -2081,6 +2082,8 @@ class Domain {
           if (field && occurrence.role == OperandRole::kStoredValue) {
             for (const auto prefix : ReferenceFieldPrefixes(id)) {
               Require(Inside(prefix) && intervals_[prefix.value].count != 0 && !consumed[prefix.value]);
+              if (!reference_fields_)
+                Require(NormalDiscardedExpression(graph_.ops[prefix.value], BeforeLogicalFusion(graph_, plan_, prefix.value)));
               append(intervals_[prefix.value]);
               consumed[prefix.value] = 1;
             }
@@ -2344,12 +2347,17 @@ class Domain {
     // Mark now and prepay nonthrowing cleanup.
     index_.needed[id.value] = 1; index_.needed_ops.push_back(id);
   }
+  bool FieldPrefixRoot(OpId id) const {
+    // Only a member-reference interval proves saved values and writes.
+    // A standalone field cannot consume a still-live lookup as a prefix.
+    return PrefixRoot(id, reference_fields_ ? LinearArgumentEffect : NormalDiscardedExpression);
+  }
   bool PrefixRoot(OpId id, bool (*eligible)(const ValueOp&, const OpEvaluation&)) const {
     return !plan_.argument_prefixes.Owns(id) && !LiteralFieldPrefix(plan_, id) &&
         eligible(graph_.ops[id.value], plan_.operations[id.value]);
   }
   std::span<const OpId> ReferenceFieldPrefixes(OpId field) const {
-    if (!reference_fields_ || field.value >= plan_.literal_fields.fields.size()) return {};
+    if (!object_ || field.value >= plan_.literal_fields.fields.size()) return {};
     const auto range = plan_.literal_fields.fields[field.value];
     Require(range.first <= plan_.literal_fields.prefixes.size() &&
         range.count <= plan_.literal_fields.prefixes.size() - range.first);
@@ -2374,7 +2382,7 @@ class Domain {
     }
     // The verifying pass visits the published prefix roots. Discovery
     // also needs the standalone expression intervals that could fill a gap.
-    const bool discover_prefixes = reference_fields_ && object_ &&
+    const bool discover_prefixes = object_ &&
         (plan_.logical_objects.empty() || !plan_.logical_objects[object_->allocation.value]);
     auto definition = object_ ? object_->definitions.size() : 0;
     bool argument_suffix = argument_lookup_ && Inside(*argument_lookup_);
@@ -2393,7 +2401,7 @@ class Domain {
           Needed(prefix);
         }
         if (argument_lookup_ == id) argument_suffix = false;
-        if ((discover_prefixes && !field && definition < object_->definitions.size() && PrefixRoot(id, LinearArgumentEffect)) ||
+        if ((discover_prefixes && !field && definition < object_->definitions.size() && FieldPrefixRoot(id)) ||
             (argument_suffix && PrefixRoot(id, DiscardedArgumentEffect)))
           Needed(id);
         if (ArrayOwner(id)) if (const auto input = selections_.array_inputs[id.value]) {
@@ -4134,6 +4142,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
   attempted_chains.resize(graph.ops.size());
   selected.reserve(graph.ops.size());
   route.reserve(regions.size());
+  std::vector<ReferenceFieldPrefix> object_prefixes;
   for (const auto r : EvaluationOrder(graph, regions, index)) {
     const auto& region = regions[r];
     if (!index.consumers[region.branch.value].InlineUse() ||
@@ -4160,19 +4169,21 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
     const auto prove_object = [&](ObjectRouteExtent extent) -> std::optional<SelectedObject> {
       route.resize(1);
       selected.clear();
+      object_prefixes.clear();
       auto object = ObjectRoute(graph, plan, regions, index, used, route, domain_index, extent);
       // The route may extend through later fields. Each construction arm
       // needs its own native dependency proof before publication.
       if (!object || !std::all_of(route.begin(), route.end(),
               [&](const auto* candidate) { return construction_ready(*candidate); })) return {};
-      if (Domain(graph, plan, index, route, intervals, domain_index, used, object).Build(selected))
+      if (Domain(graph, plan, index, route, intervals, domain_index, used, object).Build(selected, {}, &object_prefixes))
         return object;
       // A sole consumer may still execute its own effects between the last
       // definition and the actual observation. Replay the same assembly
       // interval at its private boundary without moving it into that use.
       object = object->consumer ? OwnDefinitionRoute(graph, plan, *object) : std::nullopt;
       selected.clear();
-      if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, object).Build(selected))
+      object_prefixes.clear();
+      if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, object).Build(selected, {}, &object_prefixes))
         object.reset();
       return object;
     };
@@ -4219,6 +4230,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
         if (allocation != object->allocation || object->consumer)
           plan.operations[allocation.value] = {ObjectPlacement(graph, index, allocation), index.object_consumers[allocation.value], {}};
       }
+      PublishReferenceFieldPrefixes(graph, plan, index, object_prefixes);
       for (const auto field : object->definitions) { plan.operations[field.value] = {EvaluationKind::kInitializer, {}, {}}; }
     }
     if (plan.logical_values.empty()) plan.logical_values.resize(graph.values.size());
@@ -4734,6 +4746,7 @@ void BuildLinearLiteralDefinitions(const ValueProgram& graph, EvaluationPlan& pl
   const std::vector<SelectionBlock> used;
   std::vector<std::pair<OpId, UseId>> selected;
   std::optional<OpId> previous;
+  std::vector<ReferenceFieldPrefix> prefixes;
   for (const auto* literal : LinearLiteralDefinitions(graph, plan, domain, pending)) {
     const auto object = LinearLiteralDefinition(*plan.literals, *literal);
     const auto first = object.allocation;
@@ -4745,12 +4758,14 @@ void BuildLinearLiteralDefinitions(const ValueProgram& graph, EvaluationPlan& pl
     // operands. A spread may call user code, so delaying all writes until
     // the final definition cannot substitute for this order proof.
     previous = last;
-    if (!Domain(graph, plan, index, intervals, domain, used, object).Build(selected)) continue;
+    prefixes.clear();
+    if (!Domain(graph, plan, index, intervals, domain, used, object).Build(selected, {}, &prefixes)) continue;
     Require(selected.empty());
     if (plan.logical_objects.empty()) plan.logical_objects.resize(graph.ops.size());
     if (plan.logical_values.empty()) plan.logical_values.resize(graph.values.size());
     plan.operations[first.value] = root;
     plan.logical_objects[first.value] = last;
+    PublishReferenceFieldPrefixes(graph, plan, index, prefixes);
     for (const auto field : object.definitions) plan.operations[field.value] = {EvaluationKind::kInitializer};
   }
 }
