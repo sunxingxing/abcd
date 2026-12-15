@@ -392,10 +392,48 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       }
       std::pmr::vector<std::uint8_t> varying(g.blocks.size(), 0, &q.memory);
       std::pmr::vector<std::uint8_t> needs_snapshot(g.blocks.size(), 0, &q.memory);
+      const auto instruction = [&](WorkBlockId block) {
+        const auto input = g.phases[block.value].input;
+        q.Require(input.value < original_nodes.size());
+        return original_nodes[input.value].instruction;
+      };
+      const auto escapes = [&](const auto& value, InstructionRange range) {
+        for (auto at = value.first_use; at; at = g.uses[at->value].next) {
+          const auto& use = g.uses[at->value];
+          if (use.life != ValueLife::kLive) continue;
+          WorkBlockId consumer;
+          if (const auto* op = std::get_if<OpId>(&use.owner)) {
+            consumer = g.ops[op->value].block;
+          } else {
+            const auto join = std::get<ValueId>(use.owner);
+            // A projected join reads its stable source directly. The relay
+            // copy is not consumed when every arm has that same identity.
+            if (SourcePhiAlias(g, ids.canonical, join)) continue;
+            consumer = std::get<PhiDefinition>(g.values[join.value].origin).block;
+          }
+          const auto site = instruction(consumer);
+          if (site < range.begin || site >= range.end) {
+            return true;
+          }
+        }
+        return false;
+      };
       for (std::uint32_t v = 0; v < g.values.size(); ++v) {
         const auto& value = g.values[v];
         if (value.life != ValueLife::kLive) continue;
         const auto root = ids.canonical[v];
+        // A relay may pass a register to its destination without any
+        // join. Its local definition must survive if an ordinary handler
+        // reads it, even when the canonical value predates the relay.
+        if (const auto* result = std::get_if<OpResult>(&value.origin)) {
+          const auto block = g.ops[result->op.value].block;
+          const auto site = instruction(block);
+          q.Require(site.value < plan.layout.scopes.size());
+          const auto scope = plan.layout.scopes[site.value];
+          if (scope && scope->part == CatchPart::kHandler && out.regions[scope->region.value] &&
+              escapes(value, plan.layout.regions[scope->region.value].handler))
+            needs_snapshot[plan.regions[scope->region.value].binding->block.value] = 1;
+        }
         // A common SSA root can still need its own source binding. A Phi
         // rooted in another Catch or join cannot borrow that binding here
         // without the later activation/scope proof. Keep an independent
@@ -413,21 +451,7 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         if (root == ValueId{v}) varying[block] = 1;
         if (!handlers[block] || terminal[block]) continue;
         const auto range = plan.layout.regions[handlers[block]->value].handler;
-        for (auto at = value.first_use; at; at = g.uses[at->value].next) {
-          const auto& use = g.uses[at->value];
-          if (use.life != ValueLife::kLive) continue;
-          WorkBlockId consumer;
-          if (const auto* op = std::get_if<OpId>(&use.owner)) {
-            consumer = g.ops[op->value].block;
-          } else {
-            consumer = std::get<PhiDefinition>(g.values[std::get<ValueId>(use.owner).value].origin).block;
-          }
-          const auto site = original_nodes[g.phases[consumer.value].input.value].instruction;
-          if (site < range.begin || site >= range.end) {
-            terminal[block] = 1;
-            break;
-          }
-        }
+        if (escapes(value, range)) terminal[block] = 1;
       }
       for (std::uint32_t r = 0; r < out.regions.size(); ++r) {
         if (!out.regions[r] || !can_retain(r)) continue;
@@ -446,7 +470,11 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
         if (!route || !route->destination) continue;
         const auto target = route->destination->entry.value;
         const bool flat_close = verified_closes && !verified_closes->completion_ports && close[target];
-        const bool snapshot = varying[target] || (!close[target] && needs_snapshot[target]);
+        // A relay can own a snapshot even when the receiving handler
+        // has no phi. Its commit still needs the original catch scope.
+        const auto source = plan.regions[r].binding->block.value;
+        const bool snapshot = varying[target] ||
+            (!close[target] && (needs_snapshot[target] || needs_snapshot[source]));
         if ((!snapshot && !flat_close) || !can_retain(r)) continue;
         next[r] = incoming[target];
         incoming[target] = TryId{r};

@@ -31,6 +31,26 @@ const cases = variants.map(([name, body, handler, levels]) => ({
     for (const item of seq) { if (api.step(item)) break; }
   }`,
 }));
+// A loop-carried value may need storage at the rethrow itself even
+// when the receiving catch has only one incoming source.
+for (const conditional of [false, true]) for (const observeState of [false, true]) {
+  cases.push({
+    name: `relay-state-${conditional}-${observeState}`,
+    levels: [0, 2], apiVersion: 18,
+    source: `export async function run(api, seq) {
+      let resource = api.open(0);
+      for (const item of seq) resource = api.open(item);
+      try {
+        try { ${conditional ? 'if (api.step(1))' : ''} await api.work(resource); }
+        catch (error) { throw error; }
+      } catch (error) {
+        api.close(${observeState ? 'resource' : 'error'});
+        throw error;
+      }
+      return resource;
+    }`,
+  });
+}
 // A break in finally can carry the enclosing completion directly or
 // through a private close copy. A throwing initializer must still rethrow
 // the original payload after an inner catch handles a different failure.
@@ -69,6 +89,7 @@ async function observe(run, failure, stop) {
       return {id};
     },
     work({id}) {
+      if (failure === 'reject-last' && id === 2) return Promise.reject(error);
       if (failure === 'reject' && id === 0) return Promise.reject(error);
       note(`work:${id}`);
       if (failure === 'cleanup-error' && id === 1) throw error;
@@ -102,10 +123,10 @@ async function observe(run, failure, stop) {
   }
 }
 
-function recover(path, label, level) {
+function recover(path, label, level, apiVersion = 24) {
   const abc = join(directory, `${label}.abc`);
   const output = join(directory, label);
-  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${apiVersion}`,
     `--opt-level=${level}`, `--output=${abc}`, path]);
   execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
   const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
@@ -191,14 +212,14 @@ async function checkDecisions() {
 
 let comparisons = 0;
 try {
-  for (const {name, source, levels} of cases) {
+  for (const {name, source, levels, apiVersion} of cases) {
     const path = join(directory, `${name}.js`);
     writeFileSync(path, source);
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     for (const level of levels) {
       const label = `${name}-O${level}`;
-      const {run: recovered} = await recover(path, label, level);
-      for (const failure of [undefined, 'open:0', 'open:1', 'work:0', 'work:1', 'reject',
+      const {run: recovered} = await recover(path, label, level, apiVersion);
+      for (const failure of [undefined, 'open:0', 'open:1', 'work:0', 'work:1', 'work:2', 'reject', 'reject-last',
         'cleanup-error', 'read return', 'close iterator', 'pending-and-close', 'throw-undefined']) {
         for (const stop of [undefined, 1]) {
           assert.deepEqual(await observe(recovered, failure, stop), await observe(original, failure, stop), label);
