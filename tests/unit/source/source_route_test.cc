@@ -205,7 +205,7 @@ int main() {
     Check(std::holds_alternative<RouteReceiptError>(ParseRouteReceipt(malformed.dump())));
   }
   for (const auto kind : {CallReferenceError::kSharedCallee, CallReferenceError::kJoinedReference,
-                          CallReferenceError::kReceiverIdentity}) {
+                          CallReferenceError::kReceiverIdentity, CallReferenceError::kSavedAcrossEffect}) {
     auto reference = caused;
     reference.failure->call_reference->kind = kind;
     const auto encoded = std::get<std::string>(SerializeRouteReceipt(reference));

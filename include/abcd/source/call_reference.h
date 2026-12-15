@@ -7,7 +7,8 @@
 #include "abcd/source/evaluation_kind.h"
 namespace abcd::source {
 enum class CallReferenceError : std::uint8_t {
-  kNotPropertyResult, kNotInline, kSharedCallee, kJoinedReference, kReceiverIdentity
+  kNotPropertyResult, kNotInline, kSharedCallee, kJoinedReference, kReceiverIdentity,
+  kSavedAcrossEffect
 };
 enum class GuardedCallError : std::uint8_t { kIdentity, kUse, kOrder, kReference, kCatchState, kCorrespondence };
 struct GuardedCallFailure {

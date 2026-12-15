@@ -414,6 +414,7 @@ struct ReceiverProjection {
   bool Retry(const std::optional<CallReferenceEvidence>& reference) const {
     return reference && (approximate_import ||
         reference->kind == CallReferenceError::kReceiverIdentity ||
+        reference->kind == CallReferenceError::kSavedAcrossEffect ||
         reference->kind == CallReferenceError::kSharedCallee ||
         reference->temporary == TemporaryReason::kMultipleUses);
   }
