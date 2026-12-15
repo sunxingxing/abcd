@@ -89,6 +89,7 @@ struct ResumeEncoding {
   NextTransfer next = NextTransfer::kAdjacent;
   ThrowTransport throw_transport = ThrowTransport::kNone;
   AwaitDispatch await_dispatch = AwaitDispatch::kInline;
+  bool cell_from_entry_local = false;
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
@@ -111,7 +112,7 @@ enum class MissingCell { kNone, kRead, kWrite, kHoleWriter, kHoleSetter, kAwaitS
                          kYieldPreludeCall, kYieldPreludeEarlyCall, kYieldPreludeBypassEnvironment,
                          kYieldPreludeState, kYieldPreludeLocal, kYieldPreludeEntry,
                          kYieldPreludeResult, kYieldPreludeMode, kYieldPreludeCallee,
-                         kYieldPreludeCellDepth, kYieldPreludeCellSlot, kYieldPreludeCellLocal, kYieldPreludeCellNoEnv,
+                         kYieldPreludeCellDepth, kYieldPreludeCellSlot, kYieldPreludeCellNoEnv,
                          kYieldReturnBranch, kYieldThrowBranch, kYieldReturnTarget, kYieldThrowTarget,
                          kYieldResumeConstant, kYieldResumeScratch, kYieldResumeStateReuse, kYieldResumeAccumulator, kYieldRethrowIdentity,
                          kYieldReturnReadResult, kYieldReturnWriteResult, kYieldReturnReadMode, kYieldReturnModeBypass,
@@ -526,7 +527,7 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
           missing == MissingCell::kYieldPreludeLocal ? 4 : parameter);
     if (missing == MissingCell::kYieldPreludeCallee) copy(0, parameter);
     if (yield_parameter_cell) code.insert(code.end(), {Op(abc::Opcode::kLDA_V8),
-        static_cast<std::uint8_t>(missing == MissingCell::kYieldPreludeCellLocal ? 3 : parameter),
+        static_cast<std::uint8_t>(resume_encoding.cell_from_entry_local ? 3 : parameter),
         Op(abc::Opcode::kSTLEXVAR_IMM4_IMM4),
         static_cast<std::uint8_t>(missing == MissingCell::kYieldPreludeCellDepth ? 1 :
             missing == MissingCell::kYieldPreludeCellSlot ? 0x10 : 0)});
@@ -2153,7 +2154,7 @@ int main(int argc, char** argv) {
           MissingCell::kYieldPreludeCallee, false, 1, encoding);
     }
     for (const auto missing : {MissingCell::kYieldPreludeCellDepth, MissingCell::kYieldPreludeCellSlot,
-                              MissingCell::kYieldPreludeCellLocal, MissingCell::kYieldPreludeCellNoEnv})
+                              MissingCell::kYieldPreludeCellNoEnv})
       Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kYieldParameterCell, missing);
     return 0;
   }
@@ -2183,6 +2184,7 @@ int main(int argc, char** argv) {
                    std::string_view(argv[1]) == "--yield-closure4" || std::string_view(argv[1]) == "--yield-closure16" ||
                    std::string_view(argv[1]) == "--yield-frame-copy" || std::string_view(argv[1]) == "--yield-frame-copy4" ||
                    std::string_view(argv[1]) == "--yield-frame-copy16" ||
+                   std::string_view(argv[1]) == "--yield-local-cell" ||
                    std::string_view(argv[1]) == "--yield-parameter-cell" ||
                    std::string_view(argv[1]) == "--yield-parameter-frame-cell" ||
                    std::string_view(argv[1]) == "--yield-parameter-frame-cell4" ||
@@ -2194,10 +2196,11 @@ int main(int argc, char** argv) {
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
       for (const auto shape : {ParentShape::kIteration, ParentShape::kCatch, ParentShape::kNormal})
         std::cout << Emit(profile, shape, mode.starts_with("--yield-parameter-frame-cell") ? ChildShape::kYieldParameterFrameCell :
-            mode == "--yield-parameter-cell" ? ChildShape::kYieldParameterCell :
+            (mode == "--yield-parameter-cell" || mode == "--yield-local-cell") ? ChildShape::kYieldParameterCell :
             mode.starts_with("--yield-frame-copy") ? ChildShape::kYieldFrameCopy :
             mode.starts_with("--yield-copy") ? ChildShape::kYieldCopy :
-            mode == "--yield-lexical" ? ChildShape::kYieldLexical : ChildShape::kYieldClosure, MissingCell::kNone, false, 1, encoding) << ",\n";
+            mode == "--yield-lexical" ? ChildShape::kYieldLexical : ChildShape::kYieldClosure, MissingCell::kNone, false, 1, encoding, 1, YieldFinalizer::kPreserve,
+            ResumeEncoding{.cell_from_entry_local = mode == "--yield-local-cell"}) << ",\n";
     std::cout << "];\n"; return 0;
   }
   if (argc == 2 && (std::string_view(argv[1]) == "--yield-many" || std::string_view(argv[1]) == "--yield-catch-many")) {

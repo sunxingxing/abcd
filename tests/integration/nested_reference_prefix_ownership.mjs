@@ -17,6 +17,7 @@ const kind = 'kind: state.matches ? Modes.FORWARD : Modes.BACKWARD';
 const fixtures = {
   outer: `View.appearance(state.show ? {effects:${align}, ${kind}} : undefined);`,
   withoutAlign: `View.appearance(state.show ? {effects:${translate}, ${kind}} : undefined);`,
+  localWithoutAlign: `return layer.apply(state.show ? {effects:${translate}, ${kind}} : undefined);`,
   local: `return layer.apply(state.show ? {effects:${align}, ${kind}} : undefined);`,
 };
 
@@ -95,7 +96,7 @@ async function observe(source, mode, fault) {
 
 try {
   for (const [name, body] of Object.entries(fixtures)) {
-    const imported = name !== 'local';
+    const imported = !name.startsWith('local');
     const modules = imported ? 'import {Transition, bundle, moduleName} from "./deps.mjs";' : '';
     const parameters = imported ? 'layer,state,delta' : 'layer,state,delta,Transition,bundle,moduleName';
     const source = `${modules}\nexport function run(${parameters}) { ${body} }`;
