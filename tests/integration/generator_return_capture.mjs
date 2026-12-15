@@ -16,6 +16,17 @@ const sources = {
   guarded: 'let last; for (const value of iterable) { if (last) yield last; last = value; } probe.save(last);',
   filtered: 'let last; for (const value of iterable) { if (!value) continue; if (last) yield last; last = value; } if (last) yield last;',
   skipped: 'for (const value of iterable) { if (value < 0) yield value; probe.save(value); }',
+  // The two cleanup dispatches can share a distant NEXT loop backedge.
+  shortJoin: 'for (const value of iterable) { if (value === 1) yield value; else yield 0; }',
+  longJoin: `for (const value of iterable) {
+    ${'probe.save(value);'.repeat(20)}
+    if (value === 1) yield value; else yield 0;
+  }`,
+  longCopy: `for (const value of iterable) {
+    const alias = value;
+    ${'probe.save(alias);'.repeat(24)}
+    if (alias === 2) yield 0; else yield alias;
+  }`,
   discarded: 'for (const value of iterable) { yield value; }',
   retained: 'for (const value of iterable) { const next = yield value; probe.save(next); }',
 };
