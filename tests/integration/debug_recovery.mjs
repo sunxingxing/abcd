@@ -223,6 +223,58 @@ try {
     for (const value of [null, 0, 4]) for (let stop = 0; stop <= 6; ++stop)
       assert.deepEqual(invoke(restored.run, value, stop), invoke(reference.run, value, stop));
   }
+  // A saved call and a later conditional both need selections. Discovery
+  // of the first must not displace the second on independent replay.
+  for (const [name, read, condition] of [
+    ['independent', 'o.y', 'q && !ok ? true : false'],
+    ['inverted', 'o.read(o.y)', '!q || ok ? false : true'],
+    ['short', 'o.y', 'q && !ok'],
+  ]) {
+    const code = `export function run(o) {
+      let v;
+      const result = o.send(o.x, !o.test(v = ${read}, null) || o.test(v, void o.t) ? void o.t : o.j);
+      const ok = o.flag;
+      let q = o.active;
+      if (q) q = o.send((v = o.x) !== null && o.test(v, void o.t) ? void o.t : o.y, o.y);
+      if (${condition}) o.work();
+      try { return result.x; } catch (error) { return error; }
+    }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    function evaluate(run, active, flag, y, stop) {
+      const events = [];
+      function note(...args) {
+        events.push(args);
+        if (events.length === stop) throw events;
+      }
+      const target = {
+        active, flag, y, x:flag ? null : 4, j:9,
+        get t() { note('discard'); return 1; },
+        read(x) { note('read', x); return x; },
+        test(x, other) { note('test', x, other); return x !== other; },
+        work() { note('work'); },
+        get send() {
+          note('lookup');
+          return function(x, value) {
+            note('call', this === target, x, value);
+            return {get x() { note('result'); return value; }};
+          };
+        },
+      };
+      try {
+        const value = run(target);
+        return {events, value:value === events ? 'caught' : value};
+      } catch (error) {
+        assert.equal(error, events);
+        return {events, threw:true};
+      }
+    }
+    for (const active of [true, false]) for (const flag of [true, false]) for (const y of [null, undefined, 3])
+      for (let stop = 0; stop <= 16; ++stop)
+        assert.deepEqual(evaluate(restored.run, active, flag, y, stop), evaluate(original.run, active, flag, y, stop));
+  }
   const spec = '@normalized:N&&&@scope/demo/lib&1.2';
   const {read, row} = compile('requests', 'import {thing} from "' + spec +
     '"; import {other} from "./peer.js"; export const result = [thing, other];', true);
