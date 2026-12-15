@@ -598,7 +598,11 @@ MetadataResult BuildMetadataIndex(const corpus::AbcFile& file, const Header& hea
       auto parsed = ReadMethod(&cursor, header, file, regions, offset, annotations);
       if (std::holds_alternative<MetadataError>(parsed))
         return std::get<MetadataError>(parsed);
-      index.methods.push_back(std::move(std::get<MethodInfo>(parsed)));
+      // Both method_count and each code length are uint32_t. Accumulate
+      // while parsing so scheduling never revisits the method table.
+      auto& info = std::get<MethodInfo>(parsed);
+      if (info.code) record.instruction_bytes += info.code->instruction_bytes;
+      index.methods.push_back(std::move(info));
     }
     index.records.push_back(std::move(record));
   }

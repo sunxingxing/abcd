@@ -136,10 +136,15 @@ void CheckNextAvailableWorker(abcd::tools::RecordWriteOrder order) {
 }
 // Exercise both directions without depending on host topology or QoS.
 struct SyntheticPlacement : abcd::tools::CpuPlan {
+  // Let the efficiency role enter placement first, even if its thread
+  // was launched last. Initial priority must not depend on OS start order.
+  mutable std::latch slow_entered{1};
   bool PlaceService() const { return true; }
   static inline thread_local abcd::tools::WorkerClass current;
   bool Apply(abcd::tools::WorkerClass role) const {
     current = role;
+    if (role == abcd::tools::WorkerClass::kEfficiency) slow_entered.count_down();
+    else slow_entered.wait();
     return true;
   }
 };
@@ -156,6 +161,7 @@ void CheckSharedQueue(abcd::tools::WorkerClass blocked, abcd::tools::RecordWrite
   RecordPipelineMetrics metrics;
   std::array<bool, count> seen{};
   Check(ExportRecords(count, 2, [&](std::size_t i) {
+    if (i == 0) Check(SyntheticPlacement::current == WorkerClass::kPerformance);
     if (i < 2) both.arrive_and_wait();
     if (SyntheticPlacement::current == blocked) {
       Check(i < 2 && ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
@@ -176,11 +182,71 @@ void CheckSharedQueue(abcd::tools::WorkerClass blocked, abcd::tools::RecordWrite
   Check(metrics.performance_claims + metrics.efficiency_claims == count);
 }
 
+void CheckBytecodeBuckets() {
+  using namespace abcd::tools;
+  using abcd::abc::RecordInfo;
+  constexpr std::array<std::size_t, 7> selection{4, 1, 6, 2, 3, 0, 5};
+  std::vector<RecordInfo> records(selection.size());
+  constexpr std::uint64_t sizes[]{8191, 4095, 4096, 0, 1, UINT64_MAX, 8192};
+  for (std::size_t i = 0; i < selection.size(); ++i)
+    records[selection[i]].instruction_bytes = sizes[i];
+  const RecordSchedule schedule(records, selection, 0);
+  // Equal bit widths preserve input order within the bucket, not exact size.
+  Check(std::ranges::equal(schedule.Ordinals(), std::array{3u, 4u, 1u, 0u, 2u, 6u, 5u}));
+  const RecordSchedule warm(records, selection, 6);
+  Check(std::ranges::equal(warm.Ordinals(), std::array{0u, 1u, 2u, 3u, 4u, 5u, 6u}));
+  Check(RecordSchedule(records, selection, selection.size()).Ordinals().empty());
+  const auto charge = [](std::size_t) { return RecordCharge{kQueuedSourceBytes + 1, 1}; };
+  SyntheticPlacement cpu;
+  cpu.policy = CpuPolicy::kBalanced;
+  cpu.performance = cpu.efficiency = 1;
+  std::latch started(2);
+  std::array<bool, selection.size()> seen{};
+  auto prepare = [&](std::size_t i) {
+    const bool fast = SyntheticPlacement::current == WorkerClass::kPerformance;
+    if (i == 3 || i == 5) {
+      Check(fast == (i == 5));
+      started.arrive_and_wait();
+    }
+    return i;
+  };
+  auto write = [&](std::size_t ordinal, std::size_t result) {
+    Check(ordinal == result && !seen[ordinal]);
+    seen[ordinal] = true;
+    return 0;
+  };
+  Check(ExportRecords(selection.size(), 2, prepare, charge, write, nullptr,
+                      RecordWriteOrder::kCompletion, cpu, schedule) == 0);
+  for (bool present : seen) Check(present);
+  try {
+    ExportRecords(selection.size(), 2, prepare, charge, write, nullptr,
+                  RecordWriteOrder::kInput, cpu, schedule);
+    Check(false);
+  } catch (const std::invalid_argument&) {}
+  for (std::size_t count : {200, 201, 400, 800, 1600}) {
+    std::vector<RecordInfo> batch(count);
+    std::vector<std::size_t> selected(count);
+    for (std::size_t i = 0; i < count; ++i) {
+      selected[i] = i;
+      batch[i].instruction_bytes = std::uint64_t{1} << (i % 64);
+    }
+    const RecordSchedule plan(batch, selected, 0);
+    std::vector<bool> visited(count);
+    std::uint64_t last = 0;
+    Check(plan.Ordinals().size() == count);
+    for (auto i : plan.Ordinals()) {
+      Check(i < count && !visited[i] && last <= batch[i].instruction_bytes);
+      visited[i] = true;
+      last = batch[i].instruction_bytes;
+    }
+  }
+}
+
 void CheckCpuPlan() {
   using namespace abcd::tools;
   constexpr auto fast = WorkerClass::kPerformance, slow = WorkerClass::kEfficiency;
   static_assert(CanClaim(fast, 1, 1) && !CanClaim(slow, 1, 1));
-  static_assert(CanClaim(slow, 1, 0) && CanClaim(slow, 3, 2) && !CanClaim(slow, 2, 2));
+  static_assert(CanClaim(slow, 1, 0) && !CanClaim(slow, 300, 2) && !CanClaim(slow, 2, 2));
   CpuPlan cpu;
   cpu.policy = CpuPolicy::kBalanced;
   Check(cpu.Automatic(12) == 10 && cpu.Role(0) == WorkerClass::kSystem);
@@ -223,6 +289,7 @@ int main() {
     Check(slots.Owns(later) && !slots.Owns(earlier));
   }
   CheckCpuPlan();
+  CheckBytecodeBuckets();
   CheckManifestRows();
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kInput);
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kCompletion);

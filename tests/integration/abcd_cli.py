@@ -251,6 +251,8 @@ def main():
         assert measured_warm["performance"]["record_cache_enabled"]
         assert measured_warm["performance"]["source_index_builds"] == 0
         assert measured_warm["performance"]["census_wall_ns"] == 0
+        assert measured_warm["performance"]["record_schedule"] == "input_order"
+        assert measured_warm["performance"]["record_schedule_wall_ns"] == 0
         assert measured_warm["performance"]["source_index_wall_ns"] == 0
         assert measured_warm["performance"]["cache_prefetched_bytes"] == measured_warm["performance"]["source_bytes"]
         assert measured_warm["recovery"] == cold["recovery"]
@@ -259,7 +261,7 @@ def main():
         assert artifacts(root / "measured-warm") == artifacts(root / "warm")
         env["ABCD_CACHE_DIR"] = "off"
         measured = json.loads(run("d", unicode_input, "-o", "measured", "-j8", "--performance-summary").stdout)
-        assert measured["performance"]["record_schedule"] == "input_order"
+        assert measured["performance"]["record_schedule"] == "bytecode_buckets"
         assert not measured["performance"]["record_cache_enabled"]
         slow, = measured["performance"]["slow_records"]
         assert slow["source_stem"] == "completion_ports" and slow["methods"] > 0

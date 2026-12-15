@@ -46,6 +46,7 @@ struct RecordInfo {
   std::size_t first_field = 0;
   // Lazy class SOURCE_FILE string, not host path authority or source text.
   std::optional<EntityOffset> source_file;
+  std::uint64_t instruction_bytes = 0;
 };
 
 struct FieldTypeIndex {

@@ -975,9 +975,15 @@ int Export(const std::filesystem::path& input,
   tools::RecordPipelineMetrics pipeline;
   const auto write_order = debug_artifacts && !reorder ? tools::RecordWriteOrder::kInput
                                            : tools::RecordWriteOrder::kCompletion;
+  const auto schedule_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
+  const bool bucket_records = workers > 1 && build_indexes && !bundle_context && !file_failure &&
+                              write_order == tools::RecordWriteOrder::kCompletion;
+  const auto schedule = bucket_records
+      ? tools::RecordSchedule(index->records, selected, prefetched.size()) : tools::RecordSchedule{};
+  const auto schedule_ns = performance_summary && bucket_records ? ElapsedNs(schedule_start) : 0;
   const auto pipeline_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   if (const auto status = tools::ExportRecords(selected.size(), workers,
-          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order, cpu)) return status;
+          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order, cpu, schedule)) return status;
   if (const auto failed = writer.Finish()) return Fail(ExportError::kOutput, *failed);
   const auto pipeline_ns = performance_summary ? ElapsedNs(pipeline_start) : 0;
   if (const auto code = process_failed(0)) return *code;
@@ -1047,7 +1053,8 @@ int Export(const std::filesystem::path& input,
         {"pipeline_wall_ns", pipeline_ns},
         {"record_cache_enabled", source_cache.has_value()},
         {"source_bytes", source_bytes}, {"phases", phases.Report()}, {"slow_records", std::move(timings)},
-        {"record_schedule", "input_order"},
+        {"record_schedule", schedule.Ordinals().empty() ? "input_order" : "bytecode_buckets"},
+        {"record_schedule_wall_ns", schedule_ns},
         {"worker_window_wait_ns", pipeline.worker_window_wait_ns},
         {"worker_output_wait_ns", pipeline.worker_output_wait_ns},
         {"writer_input_wait_ns", pipeline.writer_input_wait_ns}, {"writer_work_ns", pipeline.writer_work_ns},

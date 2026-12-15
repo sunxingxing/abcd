@@ -25,7 +25,8 @@ with TemporaryDirectory() as scratch:
     for i in range(24):
         name = f"parallel_{i:02d}"
         source = root / f"{name}.js"
-        source.write_text(f"export function value(input) {{ return input + {i}; }}\n")
+        body = "input += 1;" * (i % 8)
+        source.write_text(f"export function value(input) {{ {body} return input + {i}; }}\n")
         inputs.append(f"{source};{name};module;{source.name};workers")
     entries = root / "entries"
     entries.write_text("\n".join(inputs) + "\n")
@@ -44,6 +45,8 @@ with TemporaryDirectory() as scratch:
             performance = report["performance"]
             assert performance["io_workers"] == performance["coordinator_threads"] == 1
             assert performance["source_index_builds"] == 1
+            assert performance["record_schedule"] == ("input_order" if count == 1 else "bytecode_buckets")
+            assert performance["record_schedule_wall_ns"] >= 0
             assert performance["workers"] == count and performance["writer_work_ns"] > 0
             assert performance["source_bytes"] > 0 and performance["peak_output_bytes"] > 0
             calls.append({phase: values["calls"] for phase, values in performance["phases"].items()})
@@ -55,7 +58,7 @@ with TemporaryDirectory() as scratch:
                                 check=True, env={**env, "ABCD_CACHE_DIR": "off"}, capture_output=True, text=True)
         report = json.loads(result.stdout)
         cpu = report["performance"]["cpu"]
-        print(policy, report["workers"], cpu)
+        print(policy, report["workers"], cpu, report["performance"]["record_schedule_wall_ns"])
         assert cpu["policy"] == policy and report["recovery"]["complete"] == len(inputs)
         assert report["performance"]["coordinator_threads"] == report["performance"]["io_workers"] == 1
         assert sum(cpu[k + "_claims"] for k in ("performance", "efficiency", "system")) == report["recovery"]["selected"]
@@ -68,6 +71,13 @@ with TemporaryDirectory() as scratch:
                 assert cpu["efficiency_workers"] == 0
             if policy == "efficiency":
                 assert cpu["performance_workers"] == 0
+    # Exercise opposite ends of the queue with the same worker count,
+    # original manifest order and cache settings as the eight-worker run.
+    for policy in ("performance", "efficiency"):
+        out = root / f"debug-{policy}"
+        subprocess.run([tool, abc, out, "-j8", "--cpu-policy", policy, "--debug-artifacts"],
+                       check=True, env=env, capture_output=True)
+        assert files(out) == files(root / "debug-8")
     release = files(root / "source-1")
     assert len(release) == len(inputs) and all(p.suffix == ".mjs" for p in release)
     manifest = json.loads((root / "debug-8/manifest.json").read_bytes())
