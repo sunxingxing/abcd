@@ -17,7 +17,7 @@ namespace abcd::source {
 
 struct RecordModuleTable;
 
-enum class ModuleStorage : std::uint8_t { kUnproved, kShared };
+enum class ModuleStorage : std::uint8_t { kUnproved, kShared, kIsolated };
 
 enum class RecordModuleError {
   kBundleOwnership,
@@ -69,9 +69,9 @@ class RecordModuleContext {
   // still verifies the shared directive and the module's other attributes.
   ModuleStorage Storage(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     const auto* attributes = Attributes(file, owner);
-    return attributes && module_ && attributes->shared == true &&
-        !attributes->common_js.value_or(false) && !attributes->json_content
-        ? ModuleStorage::kShared : ModuleStorage::kUnproved;
+    if (!attributes || !module_ || !attributes->shared.has_value() ||
+        attributes->common_js.value_or(false) || attributes->json_content) return ModuleStorage::kUnproved;
+    return *attributes->shared ? ModuleStorage::kShared : ModuleStorage::kIsolated;
   }
   analysis::ModuleReadPolicy ExternalReadPolicy(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     const auto* attributes = Attributes(file, owner);

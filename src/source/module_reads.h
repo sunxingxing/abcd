@@ -22,6 +22,21 @@ constexpr bool MatchesModuleReadOwner(abc::ProfileId profile, analysis::ModuleDo
       read == analysis::ModuleDomain::kOrdinary && space == analysis::ModuleSpace::kLocal &&
       (storage == ModuleStorage::kShared || abc::CapabilitiesOf(profile).legacy_sendable_local_reads));
 }
+// GetCurrentModule resolves an existing module. A recompiled Sendable
+// local load may additionally instantiate it. Keep this assumption distinct
+// from exact domain compatibility, even for the same exported slot.
+constexpr bool AssumesInitializedModule(abc::ProfileId profile, analysis::ModuleDomain owner,
+    analysis::ModuleSpace space, analysis::ModuleDomain read, ModuleStorage storage) {
+  return storage == ModuleStorage::kIsolated &&
+      (profile == abc::ProfileId::kDynamic1301 || profile == abc::ProfileId::kDynamic2400) &&
+      owner == analysis::ModuleDomain::kSendable && read == analysis::ModuleDomain::kOrdinary &&
+      space == analysis::ModuleSpace::kLocal;
+}
+constexpr bool CanProjectModuleRead(abc::ProfileId profile, analysis::ModuleDomain owner,
+    analysis::ModuleSpace space, analysis::ModuleDomain read, ModuleStorage storage) {
+  return MatchesModuleReadOwner(profile, owner, space, read, storage) ||
+      AssumesInitializedModule(profile, owner, space, read, storage);
+}
 struct ImportedModuleBinding {
   abc::ModuleRequestId request;
   abc::EntityOffset specifier;

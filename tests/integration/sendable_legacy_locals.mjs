@@ -189,13 +189,14 @@ class Item { constructor() { "use sendable"; } }
     const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
     const [record] = records.filter(r => r.source_status !== 2);
     assert.equal(record.source_complete, shared, `${tag}: ${JSON.stringify(record)}`);
-    if (!shared) {
-      assert.ok(record.source_failure, tag);
-      continue;
-    }
-    const published = join(out, record.source);
+    assert.equal(Boolean(record.source_approximate), !shared, tag);
+    assert.equal(record.source_failure, undefined, tag);
+    const published = join(out, shared ? record.source : record.approximate_source);
     const text = readFileSync(published, 'utf8');
-    assert.match(sourceBody(text), /^"use shared";/);
+    assert.equal(/^"use shared";/.test(sourceBody(text)), shared, tag);
+    // Only an already evaluated module is modeled by this Node execution.
+    // The SDK round trip below independently checks the loaded slot and guard.
+    assert.equal([...text.matchAll(/APPROXIMATE/g)].length, shared ? 0 : nativeReads.length, tag);
     const recovered = await load(text);
     for (const value of [-2, 0, 3]) {
       assert.deepEqual(observe(recovered, value), observe(expected, value), `${tag}/${value}`);
