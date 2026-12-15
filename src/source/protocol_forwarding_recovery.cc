@@ -18,6 +18,7 @@ struct RelayTarget {
 };
 struct RelayExits {
   std::optional<RelayTarget> closed;
+  std::optional<FlowPoint> destination;
   bool seen = false;
   void Add(std::optional<RelayTarget> target) {
     if (!seen) closed = target;
@@ -74,7 +75,7 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow& flow,
   }
   for(std::size_t o=0;o<raw.operations.size();++o){Need(raw.operations[o].block.value<f.blocks.size() && f.operations[o]==f.blocks[raw.operations[o].block.value]);}
   std::pmr::vector<std::uint8_t> incoming(raw.exceptional_exits.size(),0,&memory);
-  const auto relay_count = relay_targets.empty() ? 0 : f.regions.size();
+  const auto relay_count = relay_targets.empty() && forwarding_targets.empty() ? 0 : f.regions.size();
   std::pmr::vector<RelayExits> relay_exits(relay_count, {}, &memory);
   for(const auto& edge:raw.edges){const auto a=f.blocks[edge.source.value],b=f.blocks[edge.target.value];if(!a&&!b)continue;
     if(edge.kind==FlowEdgeKind::kException){
@@ -91,7 +92,17 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow& flow,
           }
           // A handler can rethrow from more than one site. The alternate
           // destination must follow from the same premise on every path.
-          relay_exits[a->value].Add(closed);
+          auto& summary = relay_exits[a->value];
+          if (!forwarding_targets.empty() && raw.iterations->view.close_blocks[edge.target.value]) {
+            const auto op = raw.phases[edge.source.value].operation;
+            Need(op && exits[op->value]);
+            const auto target = forwarding_targets[*exits[op->value]];
+            // Every terminal dispatch of this handler must agree, even
+            // when only some edges have already closed the iterator.
+            Need(!summary.seen || summary.destination == target);
+            summary.destination = target;
+          }
+          summary.Add(closed);
         }
         continue; // Original same-payload terminal dispatch to an ordinary catch.
       }
@@ -136,7 +147,11 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow& flow,
         Need(owner.value<raw.iterations->statements.size());const auto statement=raw.iterations->statements[owner.value];
         Need(statement.value<flow.iterations.size() && flow.iterations[statement.value]);const auto& port=*flow.iterations[statement.value];
         Need(port.throw_close<flow.iteration_closes.size());targets[r]=flow.iteration_closes[port.throw_close].entry;ready.push_back(r);
-        if (relay_count && owners[r]) closed_targets[r] = relay_exits[owners[r]->value].closed;
+        if (relay_count && owners[r]) {
+          const auto& summary = relay_exits[owners[r]->value];
+          if (summary.destination) targets[r] = summary.destination;
+          closed_targets[r] = summary.closed;
+        }
       }
       else {Need(ordinary[d->entry.value]);targets[r]=ordinary[d->entry.value];ready.push_back(r);}
     }else {targets[r]=flow.terminal;ready.push_back(r);}}
@@ -151,7 +166,7 @@ void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow& flow,
   for(std::uint32_t b=0;b<raw.blocks.size();++b){if(!f.blocks[b])continue;Need(good[b]);flow.original_phases[b]=FlowForwardedTryPhase{*f.blocks[b],WorkBlockId{b}};if(raw.phases[b].phase==ExceptionPhase::kCatch)flow.original_handlers[b]=FlowOriginalRouteCoverage::kComplete;}
   auto closed_dispatch = f.closed_dispatches.begin();
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){const auto& exit=raw.exceptional_exits[e];
-    const auto stage_target = forwarding_targets.empty() ? std::nullopt : forwarding_targets[e];
+    const auto stage_target = forwarding_targets.empty() || f.operations[exit.op.value] ? std::nullopt : forwarding_targets[e];
     Need(!stage_target || (f.exits[e] && !f.operations[exit.op.value]));
     const bool composed = closed_dispatch != f.closed_dispatches.end() && closed_dispatch->original_exit == e;
     if (composed) {

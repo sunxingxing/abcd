@@ -1146,14 +1146,16 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
   }
   for(std::uint32_t e=0;e<raw.exceptional_exits.size();++e){const auto& exit=raw.exceptional_exits[e];if(!exit.handler)continue;
     if (f.original_exceptions[e] && std::holds_alternative<FlowExcludedYieldReturnTestFailure>(*f.original_exceptions[e])) continue;
-    // A forwarded cleanup rethrow is owned by the protocol forwarding proof.
-    if(!native.view.forwarding.operations.empty() && native.view.forwarding.operations[exit.op.value])continue;
+    // A transparent rethrow still selects a close port on its own edge.
+    // Share that destination with forwarding, which owns the payload proof.
+    const bool rethrow = !native.view.forwarding.operations.empty() && native.view.forwarding.operations[exit.op.value];
+    if (rethrow && (forwarding_targets.empty() || !handlers[exit.handler->entry.value])) continue;
     const auto member=native.operations[exit.op.value];
     const auto block=raw.operations[exit.op.value].block;
     auto owner=handlers[exit.handler->entry.value];
     const bool relay=certificate && !native.view.forwarding.exits.empty() && native.view.forwarding.exits[e];
     const auto* close = member && (owner || relay) ? raw.CloseMemberAt(block) : nullptr;
-    if (member && (owner || (relay && close))) {
+    if (!rethrow && member && (owner || (relay && close))) {
       if(f.original_exceptions[e])continue;
       Need(close);
       const auto source_owner = close->protocol;
@@ -1194,6 +1196,11 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
         }
       }
       const auto thrown = bypass.value_or(close.entry);
+      if (rethrow) {
+        Need(!forwarding_targets[e]);
+        forwarding_targets[e] = thrown;
+        continue;
+      }
       if (!RecoverForwardedExclusion(f, e, thrown)) {
         auto action=f.original_actions[exit.op.value];
         if(FindOriginalActionRegion(raw,exit.op)) {

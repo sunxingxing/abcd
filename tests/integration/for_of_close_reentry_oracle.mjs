@@ -83,6 +83,7 @@ function replay({code, target, handlers}, args, calls) {
       case 'throw.ifnotobject': if (!isObject(read(x))) throw new TypeError(); break;
       case 'throw': throw acc;
       case 'return': return acc;
+      case 'returnundefined': return undefined;
       default: assert.fail('Unexpected fixture operation ' + op);
       }
     } catch (error) {

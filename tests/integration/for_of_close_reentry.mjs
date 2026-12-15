@@ -30,6 +30,70 @@ function methodOf(output, record) {
   return method.entity;
 }
 
+async function checkForwardedClose() {
+  for (const outer of [false, true]) {
+    const name = outer ? 'caught' : 'plain';
+    const source = `export function run(xs, ops) {
+      ${outer ? 'try {' : ''}
+      try {
+        for (const x of xs) if (ops.test(x)) return x;
+      } finally {
+        if (ops.ready) for (const y of ops.items) ops.visit(y);
+      }
+      ${outer ? '} catch (error) { ops.error(error); }' : ''}
+    }`;
+    const input = join(directory, name + '-forward.js');
+    writeFileSync(input, source);
+
+    for (const level of [0, 2]) {
+      const output = input + level;
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, JSON.stringify(row?.source_failure));
+      // A throw during the inlined cleanup can execute the finally again.
+      // Compare with the compiled exception table, including iterator closes.
+      execFileSync(disassembler, ['--verbose', abc, abc + '.pa']);
+      const original = sdkFixtureReplay(readFileSync(abc + '.pa', 'utf8'));
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const stop of [false, true]) for (const fault of ['', 'test', 'items', 'visit']) {
+        const observe = async run => {
+          const events = [];
+          const issue = {};
+          const step = site => {
+            events.push(site);
+            if (site === fault) throw issue;
+          };
+          const xs = { [Symbol.iterator]() {
+            let done = false;
+            return {
+              next() { if (done) return {done}; done = true; return {value: 7}; },
+              return() { step('close'); return {}; },
+            };
+          } };
+          const ops = {
+            test() { step('test'); return stop; },
+            ready: true,
+            get items() { step('items'); return [9]; },
+            visit() { step('visit'); },
+            error(value) { assert.equal(value, issue); step('caught'); },
+          };
+          try {
+            return [await run(xs, ops), events];
+          } catch (error) {
+            assert.equal(error, issue);
+            return ['throw', events];
+          }
+        };
+        assert.deepEqual(await observe(recovered), await observe(original), `${name} O${level} ${stop} ${fault}`);
+      }
+    }
+  }
+}
+
 async function checkProtectedCloseEntry() {
   function observe(run, values, selected, faults) {
     const trace = [];
@@ -988,6 +1052,7 @@ try {
     await checkManyIterators();
     await checkImportsInsideIterators();
   } else {
+    await checkForwardedClose();
     await checkCloseAcrossLoops();
     await checkCloseBeforeLabel();
   }
