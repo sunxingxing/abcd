@@ -28,8 +28,7 @@ entry on each physical rethrow edge.
 `relay_closed_gate.js` supplies the same earlier catch selection to two
 physical rethrows. The O0 and O2 port tests verify the bypass for a proven
 closed incoming arm, preserve the ordinary close root, and reject an added
-unproved arm or a different selector owner. Both builds retain their later
-source census refusal. `post_close_inner_catch.js` keeps an observable handler
+unproved arm or a different selector owner. `post_close_inner_catch.js` keeps an observable handler
 and cannot publish a transparent relay gate.
 
 `nested_relay_closed_gate.js` forwards the same exception through two catches.
@@ -37,6 +36,14 @@ The second catch also receives fresh exceptions directly. O0 and O2 exercise
 the composed closed route through both rethrow exits, retain ordinary close
 roots, and reject a certificate that turns a conditional input into an
 unconditional one.
+
+For each of these four ABCs, run the shared `tests/integration/relay_closed_gate.js`
+script with the previewer oracle below, passing the module record and export
+`run`. The script is compiled as an API 24 script at O0. The manifest stores
+SHA-256 of the compact JSON trace (without a newline). Each recovered module
+runs the same 108 cases under Node. A failing cleanup on the return path
+re-enters cleanup in the compiled ABC, so comparing with uncompiled JS alone
+would give the wrong expected event order.
 
 `caught_body_close.js` catches a close failure from a return inside the inner
 loop body. On success, the same return continues through the outer iterator's
