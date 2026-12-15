@@ -767,6 +767,44 @@ async function checkImportsInsideIterators() {
 try {
   checkTerminalTryCorridors();
   await checkCapturedTerminalTry();
+  // Returning from the inner loop first closes it, then the outer loop.
+  // A catch enclosing only the inner loop remains active for Ark inline close.
+  for (const [name, asyncPrefix, test, handler] of [
+    ['nestedClose', '', 'item.ok', 'report(error);'],
+    ['awaitClose', 'async ', 'await item.ok', 'report(error);'],
+    ['exitCatch', '', 'item.ok', 'return error;'],
+  ]) {
+    const input = join(directory, name + '.js');
+    writeFileSync(input, `export ${asyncPrefix}function run(rows) {
+      for (const row of rows) {
+        try {
+          for (const item of row) {
+            if (${test}) return item;
+          }
+        } catch (error) { ${handler} }
+      }
+      return false;
+    }`);
+    for (const level of [0, 2]) {
+      const output = join(directory, name + '-O' + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', '--opt-level=' + level, '--output=' + abc, input]);
+      execFileSync(structure, [abc, output, '--value-source', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.ok(record.source_complete, name + level);
+      const file = join(output, record.source);
+      const text = readFileSync(file, 'utf8');
+      assert.match(text, /for \([^)]* of .*?try \{.*?for \([^)]* of .*?return .*?catch \(/s);
+      if (name === 'exitCatch') assert.doesNotMatch(text, /report\(/);
+      else {
+        assert.equal(record.source_language, 'arkts');
+        assert.match(text, /catch \(.*?report\(/s);
+      }
+      checkArkSource(file, output);
+    }
+  }
   for (const {name, body, ark = false, outer = false} of cases) {
     const loop = `for (const x of iterable) { ${body} }`;
     const implementation = outer ? `try { ${loop} } catch (error) { report(undefined, error); }` : loop;
