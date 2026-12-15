@@ -602,8 +602,68 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
   return graph.edges.size();
 }
 
+enum class NestedBranch { kCrossing, kStructured, kBarrier };
+
+void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
+  // Each outer decision either skips the inner diamond or enters its test.
+  // A shared suffix also reachable from the inner continuation needs a label.
+  constexpr std::uint32_t width = 4;
+  const auto suffix = 1 + width * count;
+  const auto join = suffix + 3;
+  const auto id = [&](std::uint32_t n) { return reverse ? join - n : n; };
+  std::vector<Targets> targets(join + 1);
+  targets[id(0)] = {id(1), id(suffix)};
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto h = 1 + width * i;
+    targets[id(h)] = {id(h + 1), id(h + 2)};
+    targets[id(h + 1)] = {id(h + 3), {}};
+    targets[id(h + 2)] = {id(h + 3), {}};
+    targets[id(h + 3)] = {id(h + width), {}};
+  }
+  targets[id(suffix - 1)] = {id(suffix + 1), {}};
+  targets[id(suffix)] = {id(suffix + 2), {}};
+  if (kind != NestedBranch::kStructured) {
+    targets[id(suffix - 1)][1] = id(suffix + 2);
+    targets[id(suffix)][1] = id(suffix + 1);
+  }
+  targets[id(suffix + 1)] = {id(join), {}};
+  targets[id(suffix + 2)] = {id(join), {}};
+  auto graph = Graph(targets);
+  graph.values.push_back({analysis::PhiDefinition{{id(join)}}, {}, {}});
+  std::vector<ControlVertex> vertices;
+  std::vector<ControlLink> links;
+  for (const auto& block : graph.blocks)
+    vertices.push_back({{block.first_edge.value}, block.edge_count, BlockTermination(graph, block)});
+  for (const auto& edge : graph.edges)
+    links.push_back({{edge.source.value}, {edge.target.value}, edge.kind, edge.successor});
+  if (kind == NestedBranch::kBarrier) vertices[id(2)].prefix = ControlPrefixPlacement::kRegion;
+  const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, vertices, links});
+  const std::array roots{ControlNodeId{id(0)}};
+  const auto plan = BuildScopedForwardControl(view, roots, {}, std::nullopt, {}, graph.values);
+  VerifyScopedForwardControl(view, roots, {}, plan);
+  const auto regions = LocalForwardValueRegions(*plan.forward_regions);
+  if (kind == NestedBranch::kStructured) {
+    Check(regions.size() == 1 && regions.front().blocks.front().value == id(0));
+    return;
+  }
+  const auto skipped = kind == NestedBranch::kBarrier ? 1U : 0U;
+  Check(regions.size() == count - skipped);
+  for (std::uint32_t i = skipped; i < count; ++i) {
+    const auto h = 1 + width * i;
+    const auto& branch = plan.nodes[id(h)];
+    Check(branch.arms && branch.next && plan.nodes[branch.next->value].block.value == id(h + 3));
+  }
+}
+
 }
 int main() {
+  for (const bool reverse : {false, true}) {
+    NestedValueRegions(1, reverse, NestedBranch::kCrossing);
+    NestedValueRegions(2, reverse, NestedBranch::kStructured);
+    NestedValueRegions(2, reverse, NestedBranch::kBarrier);
+  }
+  for (const auto count : {200U, 201U, 400U, 800U})
+    NestedValueRegions(count, false, NestedBranch::kCrossing);
   DeferredStoreOrdering();
   CaptureScopeOrdering();
   ReadyCorridors();
