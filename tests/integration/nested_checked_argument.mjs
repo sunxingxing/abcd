@@ -567,6 +567,42 @@ try {
         }
     }
   }
+  // Repeated truth tests can leave dead register copies. An observable
+  // read in a selected arm must still occur exactly once and may throw.
+  for (const [name, expression] of Object.entries({
+    truth: 'x ? !!y : false',
+    bothArms: 'x ? !![] : !!0',
+    observed: 'x ? !!y.value : !y.value',
+    retained: 'x ? (y.value ? y.value : false) : y',
+  })) {
+    const source = `export function run(o, x, y, first) {
+      try { return o.put(first(), ${expression}); }
+      catch (e) { return e; }
+    }`;
+    const original = await load(source, 'run');
+    const trace = (run, x, value, fault) => {
+      const log = [];
+      const hit = key => {
+        log.push(key);
+        if (key === fault) throw key;
+      };
+      const y = {get value() { hit('value'); return value; }};
+      const o = {get put() {
+        hit('lookup');
+        return function(a, b) { hit('call'); return [this === o, a, b === y ? 'identity' : b]; };
+      }};
+      const result = run(o, x, y, () => { hit('first'); return 42; });
+      return [result, log];
+    };
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt), 'run');
+      for (const x of [0, 1]) for (const v of [null, 0, 7])
+        for (const fault of [null, 'lookup', 'first', 'value', 'call']) {
+          assert.deepEqual(trace(recovered, x, v, fault), trace(original, x, v, fault));
+          ++comparisons;
+        }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
