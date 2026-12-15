@@ -780,6 +780,46 @@ try {
       }
     }
   }
+  for (const [name, body] of [
+    ['spreadThenEffect', 'return target.emit({...source}, (step(), 3));'],
+    ['spreadLater', 'return target.emit(1, {...source}, (step(), 3));'],
+    ['sharedSpread', 'const copy = {...source}; return target.emit(copy, (step(), copy));'],
+  ]) {
+    const source = `export function run(target, source, step) {
+      try { ${body} } catch (error) { return error; }
+    }`;
+    const original = await load(source, 'run');
+    const exercise = (run, fault) => {
+      const trace = [];
+      const mark = key => {
+        trace.push(key);
+        if (key === fault) throw key;
+      };
+      const target = {get emit() {
+        mark('lookup');
+        return function(...args) {
+          mark('call');
+          return [this === target, args[0] === args[1], args];
+        };
+      }};
+      const input = {get field() {
+        mark('spread');
+        return 5;
+      }};
+      const result = run(target, input, () => {
+        mark('step');
+        delete target.emit;
+      });
+      return [result, trace];
+    };
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt), 'run');
+      for (const fault of ['', 'lookup', 'spread', 'step', 'call']) {
+        assert.deepEqual(exercise(recovered, fault), exercise(original, fault));
+        ++comparisons;
+      }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
