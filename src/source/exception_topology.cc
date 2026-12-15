@@ -516,6 +516,7 @@ ExceptionTopology ProjectExceptionControl(const ValueProgram& graph,
     const ExceptionPlan& regions, TryExitMode mode,
     std::optional<ControlLoopScopeDemand> loop_scope) {
   auto topology = Projection(graph, regions).Build(mode, loop_scope);
+  topology.loops.ordinary_exception_projection = true;
   return topology;
 }
 }  // namespace abcd::source
