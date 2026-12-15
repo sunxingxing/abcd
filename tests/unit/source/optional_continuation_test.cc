@@ -16,6 +16,7 @@ void Check(bool value,const std::source_location at=std::source_location::curren
 enum class Adverse { kNone,kDifferentExit,kExtraEffect,kLaterRead,kSharedEntry };
 enum class CopyTail { kNone, kEquivalent, kSharedNullRoutes, kDifferentValue, kEscapingRead };
 enum class TransferScope { kLoop, kSwitch, kSwitchFallthrough, kFunction };
+enum class ArgumentSetup { kInline, kSaved, kOverwriteCallee };
 enum class Completion { kLoopOrSwitch, kReturn, kThrow, kSavedReturn };
 struct Syntax {
   FunctionTree tree{};StmtId loop,root;ExprId call;
@@ -29,14 +30,16 @@ struct Syntax {
   ExprId Invoke(unsigned symbol){return E(CallExpr{E(SymbolExpr{{symbol}}),{0,0},CallReference::kValue});}
   Syntax(unsigned count,bool nested,bool split,bool reverse,Adverse adverse=Adverse::kNone,
       CopyTail copies=CopyTail::kNone, unsigned copy_count=0, TransferScope flow=TransferScope::kLoop,
-      bool forward_labels=false, Completion completion=Completion::kLoopOrSwitch){
+      bool forward_labels=false, Completion completion=Completion::kLoopOrSwitch,
+      ArgumentSetup setup=ArgumentSetup::kInline){
     tree.owner={0};tree.callable=CallableKind::kFunction;tree.strictness=Strictness::kStrict;
     tree.parameter_scope={0};tree.body_scope={1};tree.scopes={{ScopeKind::kParameters,{}},{ScopeKind::kFunctionBody,ScopeId{0}}};
     tree.origins={OriginalSite{{0},{0}}};tree.names={u"object",u"argument",u"tick",u"callee",u"m"};
     for(unsigned i=0;i<3;++i){tree.symbols.push_back({{0},{i},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}});tree.parameters.push_back({{i},{},false});}
-    tree.symbols.push_back({{1},{3},forward_labels ? BindingKind::kCompilerTemporary : BindingKind::kLocal,
+    const bool private_callee = forward_labels || setup != ArgumentSetup::kInline;
+    tree.symbols.push_back({{1},{3},private_callee ? BindingKind::kCompilerTemporary : BindingKind::kLocal,
         DeclarationKind::kLet,NameEvidence::kSynthesized,
-        forward_labels ? std::optional{TemporaryReason::kCrossRegionValue} : std::nullopt});
+        private_callee ? std::optional{TemporaryReason::kCrossRegionValue} : std::nullopt});
     const bool function = flow == TransferScope::kFunction;
     tree.body=S(BlockStmt{{1},0,0});if (!function) loop=S(LoopStmt{{}});
     const auto declaration=S(DeclarationStmt{{3},{}});
@@ -75,7 +78,15 @@ struct Syntax {
       }
       list.push_back(S(ExpressionStmt{E(AssignmentExpr{SymbolTarget{*state},rhs})}));
     };
-    const auto argument=Invoke(1);tree.arguments.push_back(argument);
+    std::vector<StmtId> suffix;
+    const auto argument = Invoke(1);
+    if (setup == ArgumentSetup::kInline) tree.arguments.push_back(argument);
+    else {
+      const auto slot = setup == ArgumentSetup::kSaved ? binding(u"arg", BindingKind::kCompilerTemporary)
+                                                       : SymbolId{3};
+      suffix.push_back(S(ExpressionStmt{E(AssignmentExpr{SymbolTarget{slot}, argument})}));
+      tree.arguments.push_back(E(SymbolExpr{slot}));
+    }
     call=E(CallExpr{E(SymbolExpr{{3}}),{0,1},CallReference::kGuardedMember});
     const auto save_result = [&](std::vector<StmtId>& arm, ExprId value, bool different) {
       for (unsigned i = 0; i <= copy_count; ++i) {
@@ -86,7 +97,6 @@ struct Syntax {
       if (adverse == Adverse::kExtraEffect) arm.push_back(S(ExpressionStmt{Invoke(2)}));
       return different ? S(ThrowStmt{value}) : S(ReturnStmt{value});
     };
-    std::vector<StmtId> suffix;
     if (completion == Completion::kSavedReturn) {
       const auto exit = save_result(suffix, call, false);
       suffix.push_back(exit);
@@ -245,6 +255,24 @@ int main(int argc,char**) {
             if (value) Check(positions.expression_extents[value->value] == GeneratedExtent::kBoundary);
           }
         }
+  for (const auto setup : {ArgumentSetup::kSaved, ArgumentSetup::kOverwriteCallee}) {
+    for (const bool reverse : {false, true}) {
+      Syntax syntax(1, false, true, reverse, Adverse::kNone, CopyTail::kEquivalent, 2,
+                    TransferScope::kLoop, false, Completion::kLoopOrSwitch, setup);
+      Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(syntax.tree)));
+      const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(syntax.tree));
+      const auto root = syntax.root.value;
+      if (setup == ArgumentSetup::kOverwriteCallee) {
+        Check(!plan.statement_projections[root]);
+        continue;
+      }
+      Check(plan.statement_tail_effects.size() > root && plan.statement_tail_effects[root]);
+      Check(plan.statement_transfers[root].has_value());
+      std::ostringstream text;
+      Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree, text)));
+      if (argc > 1) std::cout << nlohmann::json{{"copyTail", true}, {"source", text.str()}} << '\n';
+    }
+  }
   // Compiler-private moves can use different slots on each route. The
   // shared continuation must preserve its observable store and transfer.
   for (const unsigned count : {1u, 3u, 200u, 201u, 402u}) {

@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-const reports = execFileSync(process.argv[2], [], {encoding: 'utf8'})
-  .trim().split('\n').map(line => JSON.parse(line));
-assert.equal(reports.length, 176);
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createInterface} from 'node:readline';
+
+// Deeply nested fixtures exceed the default synchronous output buffer.
+const child = spawn(process.argv[2], [], {stdio: ['ignore', 'pipe', 'inherit']});
+const closed = once(child, 'close');
+const reports = createInterface({input: child.stdout, crlfDelay: Infinity});
 const marker = {}, failure = {};
 const inputs = [null, undefined, false, 0, -0, NaN, '', 'text', 1n, Symbol('input'), {}, 'function'];
 const outcomes = [undefined, null, false, 0, -0, NaN, '', 1n, marker];
@@ -56,7 +60,10 @@ function observe(source, input, output, failAt) {
   return {events, result};
 }
 let scenarios = 0;
-for (const report of reports) {
+let fixtures = 0;
+for await (const line of reports) {
+  const report = JSON.parse(line);
+  ++fixtures;
   assert.equal(report.source.includes('??'), report.nullish);
   const oracle = report.form === 18 || report.form === 21 ? `function(value, fallback) { return ${reference(report.form, report.count)}; let other; }` :
     `function(value, fallback, other) { return ${reference(report.form, report.count)}; }`;
@@ -66,5 +73,7 @@ for (const report of reports) {
     ++scenarios;
   }
 }
+assert.deepEqual(await closed, [0, null]);
+assert.equal(fixtures, 176);
 assert.equal(scenarios, 76032);
-console.log(JSON.stringify({fixtures: reports.length, scenarios}));
+console.log(JSON.stringify({fixtures, scenarios}));

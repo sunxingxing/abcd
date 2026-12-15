@@ -1913,7 +1913,10 @@ void PlanContinuations(const FunctionTree& tree,const std::vector<Meaning>& expr
     if (!chosen) {
       const auto& branch = std::get<IfStmt>(tree.statements[node.statement->value].statement);
       if (expressions[branch.condition.value].formations[0].expression) {
-        const auto shared = ChooseStatementWithTail(tree, discarded[id.value], texts, paths, plan, reads, {});
+        // Like the unsplit projection above, argument preparation can be a
+        // following sibling of the guard. Check the entire function for writes
+        // to the saved callee before placing these effects inside the call.
+        const auto shared = ChooseStatementWithTail(tree, discarded[id.value], texts, paths, plan, reads, tree.body);
         if (shared && GuardedAccess(tree, shared->choice.syntax)) {
           chosen = shared->choice;
           tail = shared->tail;
