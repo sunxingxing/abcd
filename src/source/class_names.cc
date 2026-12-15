@@ -239,6 +239,12 @@ class NamePlan {
     result.entries.resize(class_count_);
     for (std::size_t i = 0; i < class_count_; ++i)
       result.entries[i] = {candidates_[i].definition, candidates_[i].named};
+    if (ownership_ == Ownership::kPrinted) for (const auto& entry : result.entries) {
+      const auto& cls = *entry.definition;
+      if (!cls.constructor || !cls.instance_fields) continue;
+      const auto& family = cls.constructor->Family();
+      result.instance_definitions.emplace(&family.members[family.root.value].tree, &cls.instance_fields->Tree());
+    }
     std::sort(result.entries.begin(), result.entries.end(), [&](auto a, auto b) {
       return std::less<const ClassTree*>{}(a.definition, b.definition);
     });

@@ -17,6 +17,7 @@
 #include "tail_completion.h"
 #include "discarded_read.h"
 #include "class_names.h"
+#include "constructor_spelling.h"
 #include "class_stack.h"
 #include "../analysis/register_value_rule.h"
 #include "nullish_syntax.h"
@@ -668,6 +669,8 @@ class TreePrinter {
     current_ = family_->root.value; depth_ = indent;
     WriteSendableTypePrelude(module);
     if (!fields && !module && ClassRoot()) PlanCapturedReceivers();
+    if (ClassRoot() && class_root_->Constructor() && !fields && !module)
+      constructor_ = PlanConstructorSpelling(Tree(), Initializers(), Names(), scope_);
     if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
@@ -1351,6 +1354,11 @@ class TreePrinter {
         });
         if (failure) ConcurrentRefusal(*failure);
       }
+    }
+    if (ClassRoot() && !constructor_.names.empty()) {
+      const auto parameter = constructor_.parameters[stored.value].value_or(stored);
+      if (const auto key = constructor_.names[parameter.value]) { Identifier(Tree().names[key->value]); return; }
+      if (parameter != stored) { Identifier(Names().BindingName(Tree().names[Tree().symbols[parameter.value].name.value])); return; }
     }
     const auto name = Names().BindingName(Tree().names[Tree().symbols[stored.value].name.value]);
     if (Tree().self_form == SelfForm::kModuleEntryInput && stored == Tree().self && !CallableEntryBody() &&
@@ -2567,7 +2575,10 @@ class TreePrinter {
     Result().parameters[cursor.index].begin = written_;
     FormalBinding(cursor.index);
     Push(ParameterCursor{cursor.index + 1}); Push(EndParameter{cursor.index});
-    if (parameter.initializer) {
+    if (ClassRoot() && !constructor_.defaults.empty() && constructor_.defaults[cursor.index]) {
+      Append(" = ");
+      Push(ExpressionOperand{*constructor_.defaults[cursor.index], {ExpressionGrammar::kAssignmentValue}});
+    } else if (parameter.initializer) {
       if (!Tree().parameter_expressions &&
           !NativeInitializer(Tree().expressions[parameter.initializer->value].expression))
         throw Error::kUnsupportedContext;
@@ -4233,6 +4244,8 @@ class TreePrinter {
   void Run(ElideStatement at) {
     // The prepared plan owns omission. Traverse all owned source origins once
     // at the current boundary; emission performs no new semantic decisions.
+    if (ClassRoot() && !constructor_.retained.empty() && constructor_.retained[at.id.value])
+      at.retained = constructor_.retained[at.id.value];
     OmitBindingStatement(at.id, at.retained);
     const auto& node = Tree().statements[at.id.value].statement;
     if (const auto* block = std::get_if<BlockStmt>(&node))
@@ -4603,6 +4616,10 @@ class TreePrinter {
       }
     }
     const auto child = Tree().children[block.first_child + at.index];
+    if (ClassRoot() && !constructor_.omitted.empty() && constructor_.omitted[child.value]) {
+      Push(ElideStatement{child});
+      return;
+    }
     if (!receiver_omissions_.empty() && current_ == family_->root.value) {
       const auto symbol = receiver_omissions_[child.value];
       if (symbol && NativeReceiver(*symbol)) { Push(ElideStatement{child}); return; }
@@ -5057,6 +5074,7 @@ class TreePrinter {
   const FunctionTree* tree_ = nullptr;
   const OriginalFlow* original_ = nullptr;
   const ConstructedFamily* family_ = nullptr;
+  ConstructorSpelling constructor_;
   const ClassTreeContext* class_root_ = nullptr;
   const ClassKeyWriter* class_key_ = nullptr;
   std::ostream& output_;
