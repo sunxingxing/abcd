@@ -14,6 +14,11 @@ struct CloseBodyPort {
   analysis::CompletionEdge edge;
   auto operator<=>(const CloseBodyPort&) const = default;
 };
+struct CloseCatchExit {
+  CloseBodyPort entry;
+  analysis::ExceptionNodeId target;
+  auto operator<=>(const CloseCatchExit&) const = default;
+};
 struct CloseBodyMember {
   IteratorProtocolId protocol;
   analysis::ExceptionNodeId node;
@@ -41,6 +46,7 @@ struct CloseBodyIndex {
   std::span<const analysis::ValueId> canonical = {};
   const MixedIteratorAdvance* mixed_advance = nullptr;
   std::span<const ClosedBodyLanding> closed_landings{};
+  std::span<const CloseCatchExit> catch_exits{};
 };
 // No language effect, catch entry, or explicit completion at this phase.
 [[nodiscard]] bool IsInertCloseEvent(const analysis::ExceptionFlow&, analysis::ExceptionNodeId);

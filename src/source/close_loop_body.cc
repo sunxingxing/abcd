@@ -25,6 +25,7 @@ class Body {
       before_=shared->before;commit_=shared->commit;ports_=shared->ports;members_=shared->members;
       completion_ports_=shared->completion_ports;
       closed_landings_=shared->closed_landings;
+      catch_exits_=shared->catch_exits;
     } else {
       owned_before_.resize(flow.instructions.size());owned_commit_.resize(flow.instructions.size());
       for(std::uint32_t n=0;n<flow.nodes.size();++n) {
@@ -62,8 +63,7 @@ class Body {
         const auto& arc=node.successors[e];const CompletionEdge edge{id,e};
         if(completion_ports_)if(const auto port=GlobalPort(edge)) {
           if(arc.kind==ExceptionArcKind::kException)dispatch.push_back(edge);else exits.push_back(edge);
-          const auto& entry=completion_ports_->entries[*port];
-          if(entry.protocol!=c_.protocol && completion_ports_->roots[*port])
+          if(completion_ports_->roots[*port])
             Follow(*completion_ports_->roots[*port],todo,dispatch,exits);
           continue;
         }
@@ -73,7 +73,13 @@ class Body {
           else Missing(CloseOwnershipGap::kBodyDispatch,id,edge);
           continue;
         }
-        if(Port(edge)) {exits.push_back(edge);continue;}
+        if (Port(edge)) {
+          exits.push_back(edge);
+          const CloseBodyPort port{c_.protocol, edge};
+          for (const auto& exit : std::ranges::equal_range(catch_exits_, port, {}, &CloseCatchExit::entry))
+            ResumeCatch(exit.target, todo);
+          continue;
+        }
         if(c_.iteration.loop_header && arc.target==*c_.iteration.loop_header){exits.push_back(edge);continue;}
         if(arc.target==c_.iteration.exit || arc.target==c_.iteration.success || arc.target==value ||
             arc.target==c_.iteration.advance || (node.phase==ExceptionPhase::kCommit && std::holds_alternative<ReturnOperation>(Instruction(id).operation))) {
@@ -206,6 +212,9 @@ class Body {
         [](const auto& a,auto b){return a.original.edge<b;});
     return it!=entries.end() && it->original.edge==edge?std::optional{static_cast<std::uint32_t>(it-entries.begin())}:std::nullopt;
   }
+  void ResumeCatch(ExceptionNodeId target, std::pmr::vector<ExceptionNodeId>& body) {
+    if (Nested(target) && !Member(target) && body_.insert(target).second) body.push_back(target);
+  }
   void Follow(std::uint32_t first,std::pmr::vector<ExceptionNodeId>& body,
       std::pmr::vector<CompletionEdge>& dispatch,std::pmr::vector<CompletionEdge>& exits) {
     std::pmr::vector<std::uint32_t> pending(&memory_);pending.push_back(first);
@@ -216,11 +225,20 @@ class Body {
       if(!qualified_seen_.insert(id).second)continue;
       const auto& route=completion_ports_->qualified[id];
       const auto* entry = std::get_if<CompletionEntryIndex>(&route.position);
-      // Reaching THIS iterator's close leaves its body. Foreign close forests
-      // may instead resume ordinary code or an ordinary user catch inside it.
-      if(entry && completion_ports_->entries[entry->value].protocol==c_.protocol)continue;
+      // A failed close can be the only exceptional predecessor of a
+      // protected user catch. Normal completion still leaves this loop.
+      const bool own = entry && completion_ports_->entries[entry->value].protocol==c_.protocol;
       for(auto i=route.first;i<route.first+route.count;++i) {
         const auto& transition=completion_ports_->transitions[i];
+        if (own) {
+          const auto exit = transition.CloseExit();
+          if (!exit) continue;
+          const auto* edge = std::get_if<CompletionEdge>(&completion_ports_->exits[*exit].original.exit);
+          if (!edge) continue;
+          const auto& arc = Node(edge->source).successors[edge->successor];
+          if (arc.kind == ExceptionArcKind::kException) ResumeCatch(arc.target, body);
+          continue;
+        }
         if(transition.next){pending.push_back(*transition.next);continue;}
         const auto close = transition.CloseExit();
         const auto* edge = close ? std::get_if<CompletionEdge>(&completion_ports_->exits[*close].original.exit)
@@ -300,6 +318,7 @@ class Body {
   std::span<const CloseBodyPort> ports_;
   std::span<const CloseBodyMember> members_;
   std::span<const ClosedBodyLanding> closed_landings_;
+  std::span<const CloseCatchExit> catch_exits_;
   const CompletionPorts* completion_ports_=nullptr;
   std::pmr::set<std::uint32_t> qualified_seen_;
   std::pmr::set<ExceptionNodeId> body_,prefix_,suffix_;

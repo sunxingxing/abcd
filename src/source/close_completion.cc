@@ -93,12 +93,21 @@ class Proof {
       for(std::uint32_t i=0;i<c.entries.size();++i){valid&=Priority(c,i,region).state==CloseProofState::kVerified;}
       for(const auto& member:region.members){valid&=member.role!=CloseMemberRole::kUnproved;}
       if(!valid)continue;
+      // Flat replay has no qualified transition table. Index exceptional
+      // outcomes by the original entering edge, never by handler proximity.
+      if (!ports_) for (const auto& leaving : region.outcomes->leaving) {
+        const auto* edge = std::get_if<CompletionEdge>(&leaving.exit);
+        if (!edge) continue;
+        const auto& arc = Node(edge->source).successors[edge->successor];
+        if (arc.kind == ExceptionArcKind::kException)
+          catch_exits_.push_back({{c.protocol, c.entries[leaving.entry].entry.edge}, arc.target});
+      }
       for(const auto& entry:c.entries){body_ports_.push_back({c.protocol,entry.entry.edge});}
       for(const auto& member:region.members){body_members_.push_back({c.protocol,member.node});}
       if (replay_ == CompletionReplay::kAllProtocols)
         AddLandingExits(c, *region.outcomes, landing_exits);
     }
-    Sort(body_ports_);Sort(body_members_);
+    Sort(body_ports_);Sort(body_members_);Sort(catch_exits_);
     body_ports_.erase(std::unique(body_ports_.begin(),body_ports_.end()),body_ports_.end());
     body_members_.erase(std::unique(body_members_.begin(),body_members_.end()),body_members_.end());
     for(const auto& member:body_members_){body_member_nodes_.push_back(member.node);}
@@ -683,7 +692,7 @@ class Proof {
       }
     }
     const CloseBodyIndex body_index{&in_.flow,before_,commit_,&body_dom_,body_ports_,body_members_,ports_,replay_,body_member_nodes_,
-        forwarding_?&*forwarding_:nullptr,ids_.canonical,MixedAdvance(c.protocol),closed_landings};
+        forwarding_?&*forwarding_:nullptr,ids_.canonical,MixedAdvance(c.protocol),closed_landings,catch_exits_};
     auto proof=ProveCloseBoundary(body_,profile_,in_.flow,in_.frame.registers,plan_,scan_,c,r,verify_,&body_index,
         &*boundary_graph_);
     if(const auto* f=std::get_if<CloseCompletionFailure>(&proof))throw *f;
@@ -744,6 +753,7 @@ class Proof {
   std::pmr::vector<CompletionEdge> preds_;
   std::pmr::vector<std::uint32_t> marks_;
   std::pmr::vector<CloseBodyPort> body_ports_;
+  std::pmr::vector<CloseCatchExit> catch_exits_{&q_.memory};
   std::pmr::vector<CloseBodyMember> body_members_;
   std::pmr::vector<ExceptionNodeId> body_member_nodes_;
   std::uint32_t generation_=0;
