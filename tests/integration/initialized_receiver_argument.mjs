@@ -265,9 +265,13 @@ try {
         const api = {get emit() { lookedUp = true; return () => assert.fail('argument must throw first'); }};
         assert.throws(() => new (original(Base))(api), ReferenceError);
         assert.equal(lookedUp, true);
-        assert.equal(record.source_complete, false, 'the throwing receiver needs its own order proof');
-        assert.ok(record.source_failure?.causes.some(
-          cause => cause.domain === 'abcd::source::CallReferenceError'), output);
+        assert.equal(record.source_status, 5, output);
+        const text = readFileSync(join(output, record.approximate_source), 'utf8');
+        assert.match(text, /APPROXIMATE.*Reflect\.apply/);
+        const {extend} = await load(text);
+        lookedUp = false;
+        assert.throws(() => new (extend(Base))(api), ReferenceError);
+        assert.equal(lookedUp, true);
         continue;
       }
       assert.equal(record.source_complete, true, `${output}: ${JSON.stringify(record.source_failure)}`);

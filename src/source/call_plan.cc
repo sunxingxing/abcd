@@ -294,9 +294,9 @@ bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation
 // Already available values end this walk, including earlier loop phis.
 bool IndependentCallInputs(const ValueProgram& graph, const EvaluationPlan& plan,
                            const DominatorTree& dominators, const ValueOp& lookup,
-                           const ValueOp& invoke, JoinedReferenceInputs& joined) {
+                           const ValueOp& invoke, JoinedReferenceInputs& joined,
+                           std::vector<bool>& visited) {
   std::vector<ValueId> inputs;
-  std::vector<bool> visited(graph.values.size());
   const auto add = [&](UseId use) {
     const auto input = ResolveEvaluationOperand(plan, graph.uses[use.value].operand);
     const auto* value = std::get_if<ValueId>(&input);
@@ -355,7 +355,8 @@ bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
     return false;
   }
   const auto& order = std::get<EffectOrder>(built);
-  if (!IndependentCallInputs(graph, plan, order->Dominators(), lookup, invoke, joined)) return false;
+  std::vector<bool> dependencies(graph.values.size());
+  if (!IndependentCallInputs(graph, plan, order->Dominators(), lookup, invoke, joined, dependencies)) return false;
 
   // Follow original successful execution. Stop at a fresh lookup or the
   // consumer. Each block is visited at most once per observation state.
@@ -396,6 +397,10 @@ bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
           effect |= graph.uses[op.first_use.value + u].role == OperandRole::kStoredValue;
       }
       if (order.Before(graph, OpId{j}, invoke.block, invoke.order)) continue;
+      // A conditional argument can observe or replace the method on just
+      // one path. Only count original input dependencies, never an unrelated
+      // branch. The explicit call still has to replay the saved receiver.
+      effect |= op.result && dependencies[op.result->value];
       effect |= NormalDiscardedExpression(op, plan.operations[j]) || DiscardedCheckedRead(plan, OpId{j});
     }
     if (!stopped) follow(id, effect);

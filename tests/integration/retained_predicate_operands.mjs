@@ -50,7 +50,7 @@ const predicates = [
     declarations: 'let saved;',
     argument: "(saved = 'text:' + value?.detail) === 'text:go' ? saved : fallback()",
     snapshot: 'saved',
-    status: 3,
+    status: 5,
   },
 ];
 const references = [
@@ -176,16 +176,13 @@ try {
       const failure = record.source_failure;
       assert.equal(record.source_status, shape.status, `${name} ${JSON.stringify(failure)}`);
       if (shape.status !== 0) {
-        // A handler that observes the pre/post assignment needs a separate
-        // source stage. The independent snapshot check is still binding.
-        assert.equal(failure.call_reference.route.gate, 4, name);
+        assert.match(readFileSync(join(output, record.approximate_source), 'utf8'), /APPROXIMATE.*Reflect\.apply/);
         assert.deepEqual((await observe(original, 'pass', true, 'coerce detail', false)).trace.at(-1),
           ['catch', true, undefined]);
         assert.deepEqual((await observe(original, 'pass', true, 'invoke emit', false)).trace.at(-1),
           ['catch', true, 'text:go']);
-        continue;
       }
-      const recovered = await load(readFileSync(join(output, record.source)));
+      const recovered = await load(readFileSync(join(output, record.source ?? record.approximate_source)));
       const states = ['null', 'undefined', 'pass', 'fallback', 'numeric', 'missing'];
       const faults = ['', 'read emit', 'first argument', 'left', 'read detail', 'read name',
         'read present', 'read computed', 'coerce detail', 'pass', 'fallback', 'invoke emit',

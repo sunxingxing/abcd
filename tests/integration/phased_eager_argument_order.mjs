@@ -416,13 +416,12 @@ async function checkNestedPredicateArguments(dir) {
       assert.ifError(exported.error);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
-      if ((name === 'outsideEffect' || name === 'innerReference') && record?.source_status === 3) {
-        assert.ok(record.source_failure.causes.some(cause => cause.domain === 'abcd::source::CallReferenceError'), label);
-        continue;
-      }
-      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const savedCall = name === 'outsideEffect' || name === 'innerReference';
+      assert.equal(record.source_status, savedCall ? 5 : 0, label);
+      const path = join(output, record.source ?? record.approximate_source);
+      if (savedCall) assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
       assert.equal(exported.status, 0, label);
-      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      const recovered = await load(readFileSync(path, 'utf8'));
       for (const mode of [0, 1, 2]) for (const replace of [false, true]) {
         const normal = observe(original, mode, replace, 0);
         for (let failAt = 0; failAt <= normal.events.length; ++failAt) {

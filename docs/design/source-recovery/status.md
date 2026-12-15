@@ -1,5 +1,12 @@
 # 当前状态
 
+## 条件实参中的效果与已保存的方法引用
+
+- **共因**　a592e594e 的[调用分析](../../../src/source/call_plan.cc)验证了实参汇合边，随后丢弃依赖集合。仅部分路径执行的取值、构造或调用，其结果被实参使用时无法触发显式接收者规划。自建可选链嵌套构造、条件回退和方法链在 O0、O2 共六次因引用未内联而拒绝。修复后两次完整、四次近似。
+- **范围**　[接收者对照](../../../tests/integration/scoped_predicate_references.mjs)逐事件抛错、在读取实参时替换方法并检查原始接收者。普通方法链仍完整。七组原先包含拒绝路径的套件在基线复验后改为实际执行近似源码，包括[异常快照](../../../tests/integration/retained_predicate_operands.mjs)、[初始化前访问](../../../tests/integration/initialized_receiver_argument.mjs)和[赋值时序](../../../tests/integration/nested_literal_call_reference.mjs)。重建后 85 项定向 CTest 全部通过。
+- **适用**　仅在原生引用恢复失败、保留了方法值、接收者稳定且汇合来源验证成功时，沿成功路径检查未支配调用的有序依赖。该证据只请求独立验证显式调用。单记录无省略成员，Node 语法检查通过，峰值 RSS 153174016 字节。依赖原始 Reflect.apply，保留 APPROXIMATE。未做设备及全量验证。
+- **复用**　IndependentCallInputs 的访问位图保留至 SavedAcrossEffect 结束，每个有序事件增加常数查询，不新增遍历、图或位图。单次检查仍为图及输入边线性复杂度，正常内联路径不变。构造结果及其成员调用再参与逻辑或的两个变体在 O0、O2 均另有 [TreeFlow 序列校验](../../../src/source/tree_flow.cc)拒绝，仍待解决。
+
 ## 延后构造字面量时复核提前保存的操作数
 
 - **共因**　[保留提交](../../../src/source/logical_evaluation.cc)将组合根从私有写入改为提前求值的操作数，[组合复核](../../../src/source/phase_composition.cc)仍要求写入本身提供归属。8f0143355 上嵌套构造 O2 及可选链尾元素 O0 都在 OwnsCheckedTree 丢失同一依据，八种自建变体在两个优化级别下有 8 次拒绝，修复后 16 次完整。
