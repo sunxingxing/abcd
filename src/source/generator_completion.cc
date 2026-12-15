@@ -2267,8 +2267,32 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (std::holds_alternative<analysis::AwaitCatchFailure>(proof)) return proof;
       }
       const auto with_original = [&] {
+        // A sealed branch target need not be an omitted write. The retained
+        // done initializer always runs before suspension. On successful resume
+        // the retained result/mode stores also replace older values. Injected
+        // THROW bypasses them, but its handler starts independent probes for
+        // both slots at every yield, including a re-entry into the same loop.
+        std::vector<std::uint8_t> covered;
+        if (!yields.empty() || !delegates.empty()) covered.resize(code.size());
+        for (const auto& item : yields) {
+          for (auto i : {item.prefix + kSaveYieldDone, item.suspend + kStoreResult, item.suspend + kStoreMode})
+            covered[i] = retained[i];
+        }
+        // A range certificate probes every private slot again at the
+        // continuation and the handler. Only an actual matching write can
+        // end the older probe. SSA-owned delegates have no such range.
+        for (const auto& item : delegates) {
+          const auto* range = std::get_if<analysis::YieldPrivateRegisterRange>(&*item.origin.private_registers);
+          if (!range) continue;
+          for (auto i = item.begin; i < item.end; ++i) {
+            const auto& write = original_flow->instructions[i].effects.normal_registers.write;
+            const auto* slot = write ? std::get_if<abc::RegisterId>(&*write) : nullptr;
+            if (slot && slot->value >= range->first.value && slot->value - range->first.value < range->count)
+              covered[i] = 1;
+          }
+        }
         return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
-            code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits},
+            code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits, covered},
             implicit_exit, await_regions);
       };
       if (original_flow && (body.handlers.size() > 1 || !bare_exits.empty()) && !result.yields.empty())

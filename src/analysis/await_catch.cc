@@ -67,10 +67,10 @@ class CatchRegisterPaths {
         if (std::ranges::any_of(std::span(registers.reads).first(registers.read_count), matches) ||
             (registers.range && probe.slot.value >= registers.range->first.value &&
              probe.slot.value - registers.range->first.value < registers.range->count)) return false;
-      } else if (node.phase == ExceptionPhase::kCommit && graph_.retained[instruction] &&
-                 registers.write && matches(*registers.write) &&
-                 (!graph_.interior[instruction] || CommitsAwait(flow.instructions[instruction].pc, probe.slot))) {
-        continue;
+      } else if (node.phase == ExceptionPhase::kCommit && registers.write && matches(*registers.write)) {
+        if (!graph_.covered_commits.empty() && graph_.covered_commits[instruction]) continue;
+        if (graph_.retained[instruction] &&
+            (!graph_.interior[instruction] || CommitsAwait(flow.instructions[instruction].pc, probe.slot))) continue;
       }
       for (const auto& edge : std::span(node.successors).first(node.successor_count)) add(edge.target);
     }
@@ -543,7 +543,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputsWithOrigin
     abc::ProfileId profile, std::uint64_t frame_size, abc::CodeOffset completion_handler,
     const OriginalYieldCatchGraph& original, abc::CodeOffset settlement) {
   const auto count = body.instructions.size();
-  if (original.flow.instructions.size() != count || original.retained.size() != count ||
+  if ((!original.covered_commits.empty() && original.covered_commits.size() != count) ||
+      original.flow.instructions.size() != count || original.retained.size() != count ||
       original.interior.size() != count) return AwaitCatchFailure{AwaitCatchError::kRegion, {}};
   return ProveCatchInputs(body, regions, profile, frame_size, completion_handler,
       settlement, {}, {}, &original);
@@ -554,7 +555,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOrigin
     const OriginalYieldCatchGraph& original,
     std::optional<abc::CodeOffset> settlement, std::span<const AwaitRegion> awaits) {
   const auto count = body.instructions.size();
-  if (original.flow.instructions.size() != count || original.retained.size() != count ||
+  if ((!original.covered_commits.empty() && original.covered_commits.size() != count) ||
+      original.flow.instructions.size() != count || original.retained.size() != count ||
       original.interior.size() != count) return AwaitCatchFailure{AwaitCatchError::kRegion, {}};
   for (const auto& site : regions) {
     const auto& origin = site.origin;
