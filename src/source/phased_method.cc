@@ -1708,8 +1708,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         if(failure->exception_region){original=failure->exception_region->body_pc;working=failure->exception_region->working_body_pc;}
         PhasedControlFailure stopped{Error::kRegion,*failure,context.Target(),original,working};
         const bool crossing = failure->cause.kind == CatchRegionError::kCrossingScopes;
-        const bool normal_entry = failure->cause.kind == CatchRegionError::kNormalEntry &&
-            awaits.empty() && yields.empty();
+        const bool normal_entry = failure->cause.kind == CatchRegionError::kNormalEntry;
         if (allow_caller_cleanup && !conditional_binding_join && (normal_entry || crossing)) {
           // The original input already verified the actual frame pops and
           // imported every live exception edge. Reuse it to prove caller
@@ -1720,9 +1719,14 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                 inactive_numeric_exceptions.empty() && failure->cause.region.has_value();
             CallerExits exits(imported.graph, receiver_returns ? ForwardingReturns::kReceiverChecks :
                 ForwardingReturns::kIgnore);
-            if (crossing) stopped.caller_cleanup_regions = exits.CallerCleanupRegions(body);
-            if (crossing ? !stopped.caller_cleanup_regions.empty() : exits.AllLocalHandlersForward())
+            // A backedge can enter a forwarding cleanup while a user catch
+            // remains live. Preserve the whole-method proof for plain exits.
+            if (normal_entry && awaits.empty() && yields.empty() && exits.AllLocalHandlersForward()) {
               stopped.retry_caller_cleanup = true;
+            } else {
+              stopped.caller_cleanup_regions = exits.CallerCleanupRegions(body);
+              stopped.retry_caller_cleanup = !stopped.caller_cleanup_regions.empty();
+            }
             if (receiver_returns && stopped.caller_cleanup_regions.empty()) {
               const auto ports = exits.CallerReceiverReturns();
               const auto matches = [&](const CallerReceiverReturn& port) {

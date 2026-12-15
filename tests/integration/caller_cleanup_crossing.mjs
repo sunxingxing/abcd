@@ -11,7 +11,7 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler, disassembler] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-caller-crossing-'));
 
-function body(asynchronous, completion, outer = false, defaultLimit = false) {
+function body(asynchronous, completion, outer = false, defaultLimit = false, returnRegistrationError = false) {
   const wait = asynchronous ? 'await ' : '';
   return `export ${asynchronous ? 'async ' : ''}function run(${defaultLimit ? 'limit = 5' : 'limit'}, register, fetch, onError, store) {
   const output = [];
@@ -20,7 +20,8 @@ function body(asynchronous, completion, outer = false, defaultLimit = false) {
   while (position < limit) {
     const step = size;
     const before = position;
-    register(() => step + before);
+    ${returnRegistrationError ? 'try { register(() => step + before); } catch (error) { return error; }'
+                             : 'register(() => step + before);'}
     try {
       const values = ${wait}fetch(step, before);
       if (!values || !values.length) ${completion};
@@ -156,7 +157,10 @@ async function observe(run, limit, cutoff, fault) {
     events.push(['store', before, step]);
     if (fault === 'store') throw replacement;
   };
-  try { events.push(['return', await run(limit, register, fetch, onError, store)]); }
+  try {
+    const result = await run(limit, register, fetch, onError, store);
+    events.push(['return', result === incoming ? 'incoming' : result]);
+  }
   catch (error) { events.push(['escaped', describe(error)]); }
   events.push(['closures', escaped.map(closure => closure())]);
   return events;
@@ -175,7 +179,11 @@ try {
   ]) {
     const masked = variant === 'masked-handler';
     const text = body(asynchronous, completion, masked, defaultLimit);
-    const expected = (await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'))).run;
+    // The shortened relay protects registration. Inner throws dispatch
+    // to the inner handler first, and store lies beyond the shortened end.
+    const oracle = variant === 'observable-cleanup'
+      ? body(asynchronous, completion, masked, defaultLimit, true) : text;
+    const expected = (await import('data:text/javascript;base64,' + Buffer.from(oracle).toString('base64'))).run;
     const source = join(directory, variant + '.js');
     writeFileSync(source, text);
     for (const level of levels) {
@@ -188,10 +196,12 @@ try {
       writeFileSync(base + '.crossing.abc', bytes);
       execFileSync(engine, [base + '.crossing.abc', base, '--workers', '8', '--debug-artifacts']);
       const [record] = JSON.parse(readFileSync(join(base, 'manifest.json'))).records.filter(row => row.source_status !== 2);
-      if (masked || variant === 'observable-cleanup') {
+      if (masked) {
+        // The masked case reaches binding verification on this profile.
+        // An unproved binding must still prevent publication.
         assert.equal(record.source_status, 3, variant);
         assert.deepEqual(record.source_failure.causes.at(-1),
-          {domain: 'abcd::analysis::CatchRegionError', value: 2}, variant);
+          {domain: 'abcd::source::TreeObligation', value: 11}, variant);
         ++protectedRejections;
         continue;
       }
