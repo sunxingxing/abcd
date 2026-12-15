@@ -174,8 +174,13 @@ bool MemberUpdateWire(const EvaluationPlan& p, UseId id) {
   return p.member_updates && id.value < p.member_updates->wires.size() &&
          p.member_updates->wires[id.value];
 }
-MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
-                                       const EvaluationPlan& p) {
+namespace {
+struct SavedReferenceInput {
+  OpId write;
+  MemberUpdateInput input;
+};
+MemberUpdatePlan DiscoverUpdates(const ValueProgram& g, const EvaluationPlan& p,
+                                 std::vector<SavedReferenceInput>* saved) {
   MemberUpdatePlan out;
   bool needed = !MemberUpdates(p).updates.empty();
   for (std::size_t i = 0; i < g.ops.size() && !needed; ++i) {
@@ -445,6 +450,17 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
     // but folding that mutation into an argument would move Get and Set.
     const auto& read = g.ops[mutation.read.value];
     if (!order.Before(g, mutation.callee, read.block, read.order)) continue;
+    // A shared base or key already saved before the outer lookup remains
+    // a read of that snapshot. Moving its producer into the argument would
+    // reorder it across GetValue. Only moved inputs belong to this interval.
+    const auto& lookup = g.ops[mutation.callee.value];
+    std::erase_if(mutation.inputs, [&](const auto& input) {
+      if (!input.moved || !order.Before(g, input.producer, lookup.block, lookup.order)) return false;
+      const auto& placement = p.operations[input.producer.value];
+      if (placement.kind != EvaluationKind::kRoot || !placement.temporary) return false;
+      if (saved) saved->push_back({mutation.write, input});
+      return true;
+    });
     std::array<OpId, kMemberInputs + kMemberPorts> chain{};
     std::size_t count = 0;
     for (const auto& input : mutation.inputs)
@@ -620,12 +636,25 @@ MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g,
   }
   return out;
 }
+}  // namespace
+MemberUpdatePlan DiscoverMemberUpdates(const ValueProgram& g, const EvaluationPlan& p) {
+  return DiscoverUpdates(g, p, nullptr);
+}
 void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p) {
-  auto discovered = DiscoverMemberUpdates(g, p);
+  std::vector<SavedReferenceInput> saved;
+  auto discovered = DiscoverUpdates(g, p, &saved);
   p.member_updates.reset();
   if (discovered.updates.empty()) return;
   auto owned = std::make_shared<MemberUpdatePlan>(std::move(discovered));
   p.member_updates = std::move(owned);
+  // The exact Get/Set pair now has one visible read. Reclassify only
+  // accepted updates; rejected candidates still have both original uses.
+  for (const auto& [write, input] : saved) {
+    if (MemberUpdates(p).events[write.value] != write) continue;
+    auto& placement = p.operations[input.producer.value];
+    Require(placement.kind == EvaluationKind::kRoot);
+    placement.temporary = RootTemporaryReason(g, p, input.producer, {input.use});
+  }
   auto& prefixes = p.argument_prefixes;
   bool transferred_prefix = false;
   for (const auto& update : MemberUpdates(p).updates) {
