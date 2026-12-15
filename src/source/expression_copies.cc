@@ -167,6 +167,10 @@ class CopyExpressions {
       using T = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<T, analysis::ValueId>) {
         Require(value.value < forest_.bindings.values.size(), Error::kBinding);
+        // Only the original test executes the save. Evaluation replay and
+        // tree operand verification treat later edge copies as phi reads.
+        if (const auto saved = SavedTransport(graph_, evaluation_, value))
+          return Add(SymbolExpr{PhiSymbol(*saved)}, origin);
         const auto& binding = forest_.bindings.values[value.value];
         if (const auto* symbol = std::get_if<SymbolId>(&binding)) return Add(SymbolExpr{*symbol}, origin);
         const auto* producer = std::get_if<analysis::OpResult>(&graph_.values[value.value].origin);

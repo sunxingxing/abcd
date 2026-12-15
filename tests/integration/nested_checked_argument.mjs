@@ -603,6 +603,41 @@ try {
         }
     }
   }
+  // The skip edge reads the result saved at the test. A throwing update
+  // must keep the previous value unless the handler explicitly replaces it.
+  for (const [name, update] of Object.entries({
+    simpleSave: 'result = second();',
+    optionalSave: 'result = second?.() ?? 11;',
+    changedSave: 'result = first(); result = second();',
+  })) {
+    const source = `export function run(first, second) {
+      let result = first() ?? 0;
+      if (!result) {
+        try { ${update} } catch (e) { return [result, e]; }
+      }
+      return result;
+    }`;
+    const original = await load(source, 'run');
+    const observe = (fn, value, mode) => {
+      const calls = [];
+      const first = () => { calls.push('first'); return calls.length === 1 ? value : 91; };
+      const second = mode === 'missing' ? undefined : () => {
+        calls.push('second');
+        if (mode === 'throw') throw 'stop';
+        return mode === 'null' ? null : 12;
+      };
+      const result = fn(first, second);
+      if (Array.isArray(result) && result[1] instanceof TypeError) result[1] = 'TypeError';
+      return [result, calls];
+    };
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt), 'run');
+      for (const value of [false, 0, '', 3, null, undefined]) for (const mode of ['normal', 'throw', 'missing', 'null']) {
+        assert.deepEqual(observe(recovered, value, mode), observe(original, value, mode));
+        ++comparisons;
+      }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
