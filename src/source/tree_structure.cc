@@ -91,8 +91,10 @@ void CheckCallable(const FunctionTree& tree) {
             Error::kUnsupportedSyntax);
         for (const auto& node : tree.expressions) {
           const auto& expression = node.expression;
-          RequireTree(!std::holds_alternative<RealmObjectExpr>(expression) &&
-              !std::holds_alternative<SymbolConstructorExpr>(expression) &&
+          // A realm read is resolved at publication. ClassNames checks its
+          // destination spelling against the native self scope, including
+          // nested closures, before TreePrinter can emit the Sendable name.
+          RequireTree(!std::holds_alternative<SymbolConstructorExpr>(expression) &&
               !HostOperationOf(expression), Error::kUnsupportedSyntax);
         }
       }

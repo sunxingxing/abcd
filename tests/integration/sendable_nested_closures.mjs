@@ -39,6 +39,10 @@ function load(source, label) {
   return import(pathToFileURL(file));
 }
 const cases = [
+  ['realm', 'export function make() { "use sendable"; return globalThis; }',
+    make => make() === globalThis],
+  ['realm-call', 'export function make(key) { "use sendable"; return globalThis[key].abs(-7); }',
+    make => make('Math')],
   ['capture', 'export function make(value) { "use sendable"; return () => value + 1; }',
     make => [make(4)(), make(8)()]],
   ['closed', 'export function make() { "use sendable"; return () => 2; }',
@@ -89,6 +93,22 @@ try {
     const rebuilt = join(dir, label + '-rebuilt.abc');
     compile(output.file, rebuilt, level);
     readSource(decompile(rebuilt, join(dir, label + '-rebuilt-source')));
+  }
+  // A native self name would capture the realm identifier here.
+  const collision = join(dir, 'realm-shadow.ts');
+  writeFileSync(collision, `export function factory() {
+    return {globalThis: function() { "use sendable"; return globalThis; }}.globalThis;
+  }`);
+  for (const level of [0, 2]) {
+    const abc = join(dir, `realm-shadow-O${level}.abc`);
+    compile(collision, abc, level);
+    const result = decompile(abc, join(dir, `realm-shadow-O${level}-source`));
+    if (result.file) {
+      const {factory} = await load(readSource(result), `realm-shadow-O${level}-recovered`);
+      const fn = factory();
+      assert.equal(fn.name, 'globalThis');
+      assert.equal(fn(), globalThis);
+    } else assert.ok(result.record.source_printing, JSON.stringify(result.record));
   }
   // Property-name inference does not introduce a lexical self name. In this
   // case the nested arrow must continue to refer to the global worker.
