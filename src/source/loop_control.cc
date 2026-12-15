@@ -153,15 +153,14 @@ class LoopControlBuilder {
     // verified lexical ports. Native iterators also have an implicit
     // exhaustion path, which must retain its own continuation.
     if (graph_.Kind() == ControlViewKind::kProjection && !forward_exits_.empty()) {
-      // A protected component inherited by a loop can carry cleanup
-      // actions not represented by its ordinary arcs. Until those ports
-      // prove placement, forward only loops with no such nested entry.
+      // Lexical try ports with normal completion use wrapper.next.
+      // Other nested completions still require separate cleanup ownership.
       // IndexLoops checked child-before-parent order.
       std::vector<bool> protected_body;
       if (forest_.ordinary_exception_projection) {
         protected_body.resize(forest_.loops.size());
         for (const auto& root : roots_) {
-          if (!root.scope) continue;
+          if (!root.scope || root.normal_ports_only) continue;
           Require(root.scope->value < protected_body.size(), Error::kInvalidGraph);
           protected_body[root.scope->value] = true;
         }
