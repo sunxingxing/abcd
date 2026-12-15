@@ -23,7 +23,7 @@ const cases = Object.fromEntries(Object.entries(variants).map(([name, expression
   `export ${name === 'awaited' ? 'async ' : ''}function run(o, p, seed, x, y, z) {
     try { return ${expression}; } catch (error) { return error; }
   }`]));
-const refusals = {
+const savedCalls = {
   changingSnapshot: `export function run(o, p, seed, x, y) {
     let state = 0;
     try {
@@ -193,6 +193,8 @@ async function observe(run, mask, options = {}) {
     return step(`get ${name}`, index || (mask & 2));
   }});
   const result = await run(outer, source, 10, Boolean(mask & 1), Boolean(mask & 2), Boolean(mask & 4));
+  // The engine supplies different messages for direct calls and Reflect.apply.
+  if (Array.isArray(result) && result[1] instanceof TypeError) return {trace, result: [result[0], 'TypeError']};
   if (Array.isArray(result) && result[1] === interruption) return {trace, result: [result[0], 'original throw']};
   return {trace, result: result === interruption ? 'original throw' : result instanceof TypeError ? 'TypeError' : result};
 }
@@ -200,7 +202,7 @@ async function observe(run, mask, options = {}) {
 const scratch = mkdtempSync(join(process.cwd(), 'abcd-phased-ancestor-call-'));
 let comparisons = 0;
 try {
-  for (const [name, source] of Object.entries({...cases, ...refusals})) {
+  for (const [name, source] of Object.entries({...cases, ...savedCalls})) {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
     const original = (await asModule(source)).run;
@@ -212,13 +214,10 @@ try {
       execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
-      if (name in refusals) {
-        assert.equal(record.source_status, 3, label);
-        assert.equal(record.source_failure.call_reference.kind, 1, label);
-        continue;
-      }
-      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
-      const recovered = (await asModule(readFileSync(join(out, record.source)))).run;
+      assert.equal(record.source_status, name in savedCalls ? 5 : 0, label);
+      const emitted = readFileSync(join(out, record.source ?? record.approximate_source), 'utf8');
+      if (name in savedCalls) assert.match(emitted, /Reflect\.apply/);
+      const recovered = (await asModule(emitted)).run;
       const settings = {computed: name === 'computed', awaited: name === 'awaited'};
       for (let mask = 0; mask < 8; ++mask) for (const replace of [false, true]) {
         const options = {...settings, replace};
@@ -245,7 +244,7 @@ try {
   const expected = await observe(original, 1, {replace: true});
   assert.notDeepEqual(await observe(detached, 1, {replace: true}), expected);
   assert.notDeepEqual(await observe(delayed, 1, {replace: true}), expected);
-  const snapshot = (await asModule(refusals.changingSnapshot)).run;
+  const snapshot = (await asModule(savedCalls.changingSnapshot)).run;
   assert.deepEqual((await observe(snapshot, 1, {fault: 'get a'})).result, [1, 'original throw']);
   assert.deepEqual((await observe(snapshot, 1, {fault: 'get c'})).result, [2, 'original throw']);
   console.log(`${await compareClassCases(scratch)} phased earlier argument class comparisons`);

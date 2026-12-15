@@ -147,7 +147,7 @@ async function checkForwardedFieldSnapshots() {
   }
 }
 
-async function checkIncompleteClassMembers() {
+async function checkSavedClassMembers() {
   const parameters = 'receiver, entry, left, right, prefix';
   const body = `let before = 0, after = 0, saved;
     if (entry.flag) ++before; else ++after;
@@ -177,7 +177,7 @@ async function checkIncompleteClassMembers() {
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
     const record = records.find(row => row.source_status !== 2);
     assert.ok(record, label);
-    if (opt === 2 && label !== 'complete') {
+    if (label !== 'complete') {
       assert.equal(record.source_status, 5, JSON.stringify(record));
       assert.equal(record.source_approximate, true);
       assert.equal(record.executable, false);
@@ -216,36 +216,22 @@ async function checkIncompleteClassMembers() {
         return [run(receiver, entry, 'a', 'b', '-'), events];
       };
       const recovered = await load(emitted), original = await load(source);
+      if (original.Collector) {
+        const instance = new recovered.Collector();
+        for (const value of [-1, 0, 5]) {
+          assert.equal(instance.earlier(value), value + 1);
+          assert.equal(instance.later(value), value * 2);
+        }
+      }
       for (const flag of [true, false]) for (const fault of ['', 'lookup', 'index1', 'left', 'right', 'index2', 'send']) {
         assert.deepEqual(exercise(recovered, flag, fault), exercise(original, flag, fault), label);
       }
       continue;
     }
-    if (label === 'standalone') {
-      assert.equal(record.source_status, 3, JSON.stringify(record));
-      assert.equal(record.source_failure?.call_reference?.kind, 1);
-      assert.equal(record.source_omitted_members, undefined);
-      continue;
-    }
-    const complete = label === 'complete';
-    assert.equal(record.source_status, complete ? 0 : 4, JSON.stringify(record));
-    assert.equal(record.source_complete, complete);
-    if (complete) {
-      assert.equal(record.source_omitted_members, undefined);
-    } else {
-      assert.equal(record.executable, false);
-      assert.equal(record.source, undefined);
-      assert.equal(record.source_omitted_members.length, 1);
-      const [gap] = record.source_omitted_members;
-      assert.deepEqual(gap.causes, [{domain: 'abcd::source::CallReferenceError', value: 1}]);
-      assert.equal(gap.call_reference.kind, 1);
-      assert.ok(Number.isInteger(gap.pc) && Number.isInteger(gap.working_pc));
-      assert.equal(gap.method === gap.member, label === 'direct');
-      assert.equal(Number.isInteger(gap.creation_pc), label === 'nested');
-      assert.equal(Number.isInteger(gap.creation_method), label === 'nested');
-      assert.equal(gap.later_failure, undefined);
-    }
-    const artifact = record.source ?? record.incomplete_source;
+    assert.equal(record.source_status, 0);
+    assert.equal(record.source_complete, true);
+    assert.equal(record.source_omitted_members, undefined);
+    const artifact = record.source;
     const {Collector: Recovered} = await load(readFileSync(join(output, artifact)));
     const {Collector: Original} = await load(source);
     const recovered = new Recovered(), original = new Original();
@@ -253,7 +239,7 @@ async function checkIncompleteClassMembers() {
       assert.equal(recovered.earlier(value), original.earlier(value));
       assert.equal(recovered.later(value), original.later(value));
     }
-    assert.equal(typeof recovered.run, complete ? 'function' : 'undefined');
+    assert.equal(typeof recovered.run, 'function');
   }
 }
 
@@ -322,13 +308,11 @@ async function checkNestedInvocationSnapshots() {
       execFileSync(engine, [join(work, 'source.abc'), output, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
       const record = records.find(row => row.source_status !== 2);
-      if (name === 'distinct-tail' || name === 'eager-throwing-sibling') {
-        assert.equal(record?.source_status, 3, JSON.stringify(record));
-        assert.equal(record.source_failure?.call_reference?.kind, 1);
-        continue;
-      }
-      assert.equal(record?.source_complete, true, JSON.stringify(record));
-      const recovered = (await load(readFileSync(join(output, record.source)))).run;
+      const explicit = name === 'distinct-tail' || name === 'eager-throwing-sibling';
+      assert.equal(record.source_status, explicit ? 5 : 0, name);
+      const emitted = readFileSync(join(output, record.source ?? record.approximate_source), 'utf8');
+      if (explicit) assert.match(emitted, /Reflect\.apply/);
+      const recovered = (await load(emitted)).run;
       const eager = name.startsWith('eager-');
       const faults = ['', 'outside-lookup', 'earlier', 'inside-lookup', 'condition', 'inside-call', 'later', 'outside-call'];
       if (eager) faults.push('coercion');
@@ -353,7 +337,7 @@ async function checkLiteralArgumentSnapshots() {
     ['preceding-getter', `entry.tail, ${fields}`, 0],
     ['following-getter', `${fields}, entry.tail`, 0],
     ['updated-between-fields', `{ ${first}, middle: (saved = 99, entry.tail), ${second} }`, 5],
-    ['updated-before-later-argument', `${fields}, (saved = 99, entry.tail)`, 3],
+    ['updated-before-later-argument', `${fields}, (saved = 99, entry.tail)`, 5],
   ];
   function observe(run, flag, skipFirst, skipSecond, fault) {
     const events = [];
@@ -404,10 +388,6 @@ async function checkLiteralArgumentSnapshots() {
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
     const record = records.find(row => row.source_status !== 2);
     assert.equal(record?.source_status, status, name);
-    if (status === 3) {
-      assert.equal(record.source_failure?.call_reference?.kind, 1, name);
-      continue;
-    }
     assert.equal(record.source_complete, status === 0);
     if (status === 5) assert.equal(record.source_approximate, true);
     const original = (await load(source)).run;
@@ -491,7 +471,7 @@ async function checkOptionalCallCompletion() {
 try {
   await checkPredicateArguments();
   await checkForwardedFieldSnapshots();
-  await checkIncompleteClassMembers();
+  await checkSavedClassMembers();
   await checkNestedInvocationSnapshots();
   await checkLiteralArgumentSnapshots();
   await checkOptionalCallCompletion();
@@ -512,15 +492,12 @@ try {
       execFileSync(engine, [join(work, 'source.abc'), join(work, 'out'), '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(work, 'out', 'manifest.json')));
       const record = manifest.records.find(row => row.source_status !== 2);
-      if (siblingRead && !record.source_complete) {
-        // Publishing a stale binding for the first argument is invalid. A
-        // future recovery can publish this case if its behavior also matches.
-        assert.equal(record.source_status, 3);
-        continue;
-      }
-      assert.equal(record.source_complete, true, JSON.stringify(record.source_failure));
-      assert.equal(record.host_operations, undefined);
-      const emitted = (await load(readFileSync(join(work, 'out', record.source)))).run;
+      const explicit = siblingRead && !record.source_complete;
+      assert.equal(record.source_status, explicit ? 5 : 0);
+      if (!explicit) assert.equal(record.host_operations, undefined);
+      const text = readFileSync(join(work, 'out', record.source ?? record.approximate_source), 'utf8');
+      if (explicit) assert.match(text, /Reflect\.apply/);
+      const emitted = (await load(text)).run;
       for (const numeric of [2, 2n, -0, NaN]) for (const fault of ['', 'receiver', 'lookup', 'convert', 'call'])
         for (const replace of [false, true])
           assert.deepEqual(observe(emitted, numeric, fault, replace), observe(original, numeric, fault, replace));

@@ -236,7 +236,6 @@ function observeArmSnapshot(run, kind, fault, replace, choose, first, second) {
 }
 
 async function retainedArmSnapshots() {
-  const notInline = 1; // CallReferenceError::kNotInline in the manifest.
   const save = 'currentFirst = savedFirst, currentSecond = savedSecond';
   const read = '(info = options.ability)';
   const computed = `${read}?.[(${save}, "label")]`;
@@ -287,13 +286,10 @@ async function retainedArmSnapshots() {
       const records = manifest.records.filter(record => record.source_status !== 2);
       assert.equal(records.length, 1, label);
       const [record] = records;
-      if (!complete) {
-        assert.equal(record.source_status, 3, label);
-        assert.equal(record.source_failure?.call_reference?.kind, notInline, label);
-        continue;
-      }
-      assert.equal(record.source_status, 0, `${label}: ${JSON.stringify(record.source_failure)}`);
-      const {recover: emitted} = await import(pathToFileURL(join(output, record.source)));
+      assert.equal(record.source_status, complete ? 0 : 5, label);
+      const path = join(output, record.source ?? record.approximate_source);
+      if (!complete) assert.match(readFileSync(path, 'utf8'), /Reflect\.apply/);
+      const {recover: emitted} = await import(pathToFileURL(path));
       for (const kind of ['object', 'null', 'undefined']) {
         for (const fault of ['none', 'callee', 'ability', 'label', 'call', 'later']) {
           for (const replace of [false, true]) {

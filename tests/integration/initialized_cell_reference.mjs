@@ -188,14 +188,9 @@ try {
       execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
-      if (name === 'tdz' && !record?.source_complete) {
-        const route = record?.source_failure?.call_reference;
-        assert.equal(record?.source_status, 3, JSON.stringify(record));
-        assert.ok(Number.isInteger(route?.checked?.guard_pc), JSON.stringify(record));
-        continue;
-      }
-      assert.equal(record?.source_status, 0, `${name} O${opt} ${JSON.stringify(record)}`);
-      const {run} = await import(pathToFileURL(join(out, record.source)));
+      const explicit = name === 'tdz' && !record.source_complete;
+      assert.equal(record.source_status, explicit ? 5 : 0, name);
+      const {run} = await import(pathToFileURL(join(out, record.source ?? record.approximate_source)));
       if (name === 'tdz') {
         const failure = run(null, '', null, null, error => error, true);
         assert.ok(failure instanceof ReferenceError);

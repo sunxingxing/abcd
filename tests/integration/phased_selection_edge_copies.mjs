@@ -146,12 +146,11 @@ async function checkOperandStages() {
       execFileSync(structure, [prefix + '.abc', prefix, '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(prefix, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);
-      if (snapshotChanges && !record?.source_complete) {
-        assert.equal(record?.source_status, 3);
-        continue;
-      }
-      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
-      const recovered = (await load(readFileSync(join(prefix, record.source), 'utf8'))).run;
+      const explicit = snapshotChanges && !record.source_complete;
+      assert.equal(record.source_status, explicit ? 5 : 0, label);
+      const text = readFileSync(join(prefix, record.source ?? record.approximate_source), 'utf8');
+      if (explicit) assert.match(text, /Reflect\.apply/);
+      const recovered = (await load(text)).run;
       for (const branch of [false, true]) for (const replacement of [false, true]) {
         for (const initialize of [false, true]) {
           for (const fault of [null, 'ready', 'initial', 'getter', 'first', 'actual', 'target', 'coerce',

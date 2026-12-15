@@ -314,14 +314,11 @@ async function checkLiteralPredicateArguments(dir) {
       else assert.equal(spawnSync(engine, args).error, undefined);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
-      // An independent read between operands has its own evaluation point.
-      // A later recovery can retain it when it proves the original order.
-      if (!protectedScope && record?.source_status === 3) {
-        assert.ok(record.source_failure.causes.some(cause => cause.domain === 'abcd::source::CallReferenceError'));
-        continue;
-      }
-      assert.ok(record?.source_complete, `${name}/${api}/O${level}: ${JSON.stringify(record?.source_failure)}`);
-      const restored = await load(readFileSync(join(output, record.source), 'utf8'));
+      const explicit = !protectedScope && !record.source_complete;
+      assert.equal(record.source_status, explicit ? 5 : 0, name);
+      const text = readFileSync(join(output, record.source ?? record.approximate_source), 'utf8');
+      if (explicit) assert.match(text, /Reflect\.apply/);
+      const restored = await load(text);
       for (const value of [null, undefined, 0, 'descriptor']) for (const replace of [false, true]) {
         const normal = observe(original, value, replace, 0);
         for (let fault = 0; fault <= normal.events.length; ++fault) {

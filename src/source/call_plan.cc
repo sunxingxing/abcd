@@ -396,11 +396,11 @@ bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
         for (std::uint32_t u = 0; u < op.use_count; ++u)
           effect |= graph.uses[op.first_use.value + u].role == OperandRole::kStoredValue;
       }
-      if (order.Before(graph, OpId{j}, invoke.block, invoke.order)) continue;
-      // A conditional argument can observe or replace the method on just
-      // one path. Only count original input dependencies, never an unrelated
-      // branch. The explicit call still has to replay the saved receiver.
+      // An argument getter may replace the method even when every path
+      // reaching the invocation passes through it. Only input dependencies
+      // justify this retry. Unrelated discarded events still need a branch.
       effect |= op.result && dependencies[op.result->value];
+      if (order.Before(graph, OpId{j}, invoke.block, invoke.order)) continue;
       effect |= NormalDiscardedExpression(op, plan.operations[j]) || DiscardedCheckedRead(plan, OpId{j});
     }
     if (!stopped) follow(id, effect);

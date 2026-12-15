@@ -78,7 +78,7 @@ const cases = {
     await outer.prepare(input); ${body(args.replace('scene.ids.default', 'input.backup'))}
   }`,
 };
-const refusals = {
+const savedCalls = {
   retainedArmChangingState: retainedArm(false, true),
   comparisonSnapshot: `export async function run(outer, input) {
     let item = await outer.prepare(input);
@@ -253,12 +253,12 @@ const inputs = [
 const scratch = mkdtempSync(join(process.cwd(), 'abcd-phased-nested-call-scope-'));
 let comparisons = 0;
 try {
-  for (const [name, bodyText] of Object.entries({...cases, ...refusals})) {
+  for (const [name, bodyText] of Object.entries({...cases, ...savedCalls})) {
     const source = imports + bodyText;
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
     const original = runCase(name, (await load(source)).run);
-    const configs = name in refusals ? [[18, 2]] : [[12, 0], [12, 2], [18, 0], [18, 2]];
+    const configs = name in savedCalls ? [[18, 2]] : [[12, 0], [12, 2], [18, 0], [18, 2]];
     for (const [api, level] of configs) {
       const label = `${name}-api${api}-O${level}`;
       const out = join(scratch, label);
@@ -267,13 +267,10 @@ try {
       execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(row => row.source_status !== 2);
-      if (name in refusals) {
-        assert.equal(record.source_status, 3, label);
-        assert.equal(record.source_failure.call_reference.kind, 1, label);
-        continue;
-      }
-      assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
-      const recovered = runCase(name, (await load(readFileSync(join(out, record.source), 'utf8'))).run);
+      assert.equal(record.source_status, name in savedCalls ? 5 : 0, label);
+      const emitted = readFileSync(join(out, record.source ?? record.approximate_source), 'utf8');
+      if (name in savedCalls) assert.match(emitted, /Reflect\.apply/);
+      const recovered = runCase(name, (await load(emitted)).run);
       for (const values of inputs) for (const replace of [false, true]) {
         const expected = await observe(original, values, undefined, replace);
         for (const fault of [undefined, ...new Set(expected.trace.filter(site => typeof site === 'string'))]) {
@@ -295,14 +292,14 @@ try {
   const failedChain = await observe(chained, inputs[0], 'convert source', true);
   assert.equal(failedChain.output, 'original exception');
   assert(!failedChain.trace.includes('read second'));
-  const comparisonSnapshot = (await load(imports + refusals.comparisonSnapshot)).run;
+  const comparisonSnapshot = (await load(imports + savedCalls.comparisonSnapshot)).run;
   assert.notEqual((await observe(comparisonSnapshot, inputs[0], 'read check')).output[0], null);
   assert.deepEqual((await observe(comparisonSnapshot, inputs[0], 'notificationType')).output,
     [null, 'original exception']);
-  const snapshot = (await load(imports + refusals.snapshot)).run;
+  const snapshot = (await load(imports + savedCalls.snapshot)).run;
   assert.deepEqual((await observe(snapshot, inputs[0], 'notificationType')).output, [1, 'original exception']);
   assert.deepEqual((await observe(snapshot, inputs[0], 'read get')).output, [0, 'original exception']);
-  const outside = (await load(imports + refusals.outside)).run;
+  const outside = (await load(imports + savedCalls.outside)).run;
   assert.equal((await observe(outside, ['a', 'b', 5, null, true, true])).output[2], 5);
   assert.equal((await observe(outside, ['a', 'b', 5, null, true, false])).output[2], 0);
   const retained = (await load(imports + cases.retainedArm)).run;
@@ -316,7 +313,7 @@ try {
   assert(invoked.trace.indexOf('read translate') < invoked.trace.indexOf('notificationType'));
   assert(invoked.trace.indexOf('read expected') < invoked.trace.indexOf('report'));
   assert.deepEqual((await observe(retained, active, 'read code')).output, ['opened prepared', 'original exception']);
-  const changed = (await load(imports + refusals.retainedArmChangingState)).run;
+  const changed = (await load(imports + savedCalls.retainedArmChangingState)).run;
   assert.deepEqual((await observe(changed, active, 'read translate')).output,
     ['opened prepared', 'original exception']);
   assert.deepEqual((await observe(changed, active, 'notificationType')).output,
