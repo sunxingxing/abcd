@@ -1,5 +1,12 @@
 # 当前状态
 
+## 后置更新的异常现场与参数前缀
+
+- **共因**　两项失败各有独立原因。[分阶段求值](../../../src/source/phase_evaluation.cc)在保存结果后才检查捕获变量的后置更新，遗漏转换与算术之间处理器可见值的差异。[成员更新](../../../src/source/member_update.cc)只转交写入，计算属性更新已接管的临时赋值仍留在参数前缀。
+- **范围**　[捕获变量测试](../../../tests/unit/source/phase_reference_test.cc)涵盖不同异常现场、提前和重复使用、三种字节码版本及额外复制。[嵌套成员测试](../../../tests/integration/nested_member_update.mjs)对比 O0/O2 下命名与计算属性、增减、独立保存以及 getter、转换和写入异常。
+- **边界**　原始处理器或可观察值不一致时，拒绝不可拆分的后置表达式。仅转交已由成员更新证明接管的操作和移动输入，保留其他参数效果及顺序。
+- **复用与验证**　调度与重放共用 PhaseCorridors::SameCatch，使用原始异常副本；转交复用成员更新操作表和前缀压缩。无新图或求解，按现有操作和对应异常副本线性检查。macOS arm64 Release 下 cell_postfix_reference_test、nested_member_update_source_test 修复前均失败，修复后包含新增变体的 15 项定向 CTest 全通过。未跑全量回归、设备执行或基准。
+
 ## 成对清理操作的异常归属
 
 - **共因**　[清理路径重放](../../../src/source/completion_tree.cc)原先只索引保留返回路径的操作。成对清理恢复为 finally 后，异常副本已移出原捕获块，表达式范围校验仍要求原位置。自建直接调用、嵌套读取和连续调用均在这一检查失败。
