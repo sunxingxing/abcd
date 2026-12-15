@@ -125,8 +125,10 @@ async function recoverSavedPredicate(input, name, level, complete = true) {
   const record = records.find(row => row.source_status !== 2);
   assert.equal(record?.source_complete, complete, `${name}/O${level}: ${JSON.stringify(record?.source_failure)}`);
   if (!complete) {
-    assert.ok(record.source_failure?.causes.some(cause => cause.domain === 'abcd::source::CallReferenceError'));
-    return;
+    assert.equal(record.source_status, 5, JSON.stringify(record.source_failure));
+    const text = readFileSync(join(output, record.approximate_source), 'utf8');
+    assert.match(text, /Reflect\.apply/);
+    return await load(text);
   }
   return await load(readFileSync(join(output, record.source), 'utf8'));
 }
@@ -335,7 +337,7 @@ async function checkConstructionArmCopies() {
   console.log(`Parallel copies inside construction arms: ${comparisons} behavioral comparisons`);
 }
 
-function observeRetainedObject(run, outerPresent, innerState, fault, replace) {
+function observeRetainedObject(run, outerPresent, innerState, fault, replace, keys) {
   const events = [];
   const token = {};
   const event = (name, result) => {
@@ -352,7 +354,7 @@ function observeRetainedObject(run, outerPresent, innerState, fault, replace) {
   const builder = {get build() {
     return event('build getter', function(prior, later) {
       assert.equal(this, builder);
-      assert.deepEqual(Object.keys(prior), ['first', 'choice', 'done']);
+      assert.deepEqual(Object.keys(prior), keys);
       return event('build call', [prior, later]);
     });
   }};
@@ -399,18 +401,18 @@ async function checkRetainedObjects() {
     const original = await load(source);
     for (const level of [0, 2]) {
       const recovered = await recoverSavedPredicate(input, name, level, complete);
-      if (!complete) continue;
+      const keys = name === 'partial-time' ? ['first', 'choice'] : ['first', 'choice', 'done'];
       for (const outerPresent of [false, true]) {
         for (const innerState of ['absent', 'zero', 'present']) {
           for (const replace of [false, true]) {
-            const {events} = observeRetainedObject(original, outerPresent, innerState, undefined, replace);
+            const {events} = observeRetainedObject(original, outerPresent, innerState, undefined, replace, keys);
             assert.equal(events[0], name === 'inside-call' ? 'send getter' : 'first field');
             assert.equal(events.filter(event => event === 'build getter').length, 1);
             assert.ok(events.includes('build call') && !events.includes('replacement build'));
             if (name !== 'direct') assert.ok(events.includes('send call') && !events.includes('replacement send'));
             for (const fault of [undefined, ...events]) {
-              assert.deepEqual(observeRetainedObject(recovered, outerPresent, innerState, fault, replace),
-                observeRetainedObject(original, outerPresent, innerState, fault, replace), `${name}/O${level}/${innerState}/${fault}`);
+              assert.deepEqual(observeRetainedObject(recovered, outerPresent, innerState, fault, replace, keys),
+                observeRetainedObject(original, outerPresent, innerState, fault, replace, keys), `${name}/O${level}/${innerState}/${fault}`);
               ++comparisons;
             }
           }
