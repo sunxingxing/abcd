@@ -1,5 +1,12 @@
 # 当前状态
 
+## 派生构造器的显式 undefined 与抛错出口
+
+- **共因**　旧版[普通路径](../../../src/analysis/range_constructor_protocol.cc)对两个 undefined 只选一侧，[异常路径](../../../src/source/derived_result_domains.h)忽略两侧。显式 undefined 在 O0、O2 均拒绝。直接抛错另有 O0 死出口缺少 SSA 操作数。
+- **范围**　[自建对照](../../../tests/integration/derived_async_capture.mjs)增加复制值、捕获重抛、直接抛入参及初始化前读取字段。捕获版本还暴露出相同抽象值合流后丢失边证明的问题。未覆盖所有嵌套清理组合。
+- **适用**　[共同分析](../../../src/analysis/defined_return.h)只在严格不等方向为已知 undefined 的对侧建立事实。[分阶段投影](../../../src/source/phased_derived_projection.cc)沿纯复制回到合流并逐边检查。普通出口复用结构支配可达性和[原始位置校验](../../../src/source/unreachable_phase.h)，可达守卫仍需验证。
+- **验证**　沿用原有支配树和索引，每条比较边至多两条事实。共享库构建通过，16 个编译变体完整，56 项定向 CTest 和枚举专项通过，显式结果覆盖 440 次行为对照。补充分阶段合流检查前，两条定向导出与前版去掉首行后逐字节一致，仍为近似恢复。未跑全量回归。
+
 ## 无 super 调用的派生构造器
 
 - **共因**　[普通路径](../../../src/analysis/range_constructor_protocol.cc)和[分阶段路径](../../../src/source/phased_derived_projection.cc)都要求至少一次构造，旧版直接返回参数、调用结果及方法复制值缺少无调用证明。O0 带异常区域还保留了不可达的接收者检查，有条件构造时同样会触发。

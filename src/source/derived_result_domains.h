@@ -67,17 +67,7 @@ class DerivedResultDomains {
           graph.input.sites[site] != produced->op) continue;
       const auto operands = reads(site);
       if (operands.size() != 2) continue;
-      const auto undef = [&](const SsaRead& read) {
-        return states[read.value.value] == DerivedValueState::kUndefined;
-      };
-      if (undef(operands[0]) == undef(operands[1])) continue;
-      // Both original reads must lead through pure register copies to the
-      // SAME definition; a Phi stops the walk. If that definition executes
-      // again, reaching a point dominated by this arm requires passing the
-      // comparison again. A prior iteration's Phi has its own identity.
-      const auto tested = root(operands[undef(operands[0]) ? 1 : 0].value);
-      if (!ValueAvailableAt(graph, *dom_, graph.input.values[tested.value], compare.block, compare.order) ||
-          !ValueAvailableAt(graph, *dom_, boolean, {before[i]->value}, 0)) continue;
+      if (!ValueAvailableAt(graph, *dom_, boolean, {before[i]->value}, 0)) continue;
       const auto defined_taken = DefinedBranchTaken(binary->op, branch->predicate.op);
       if (!defined_taken) continue;
       const auto& node = input.flow.nodes[source];
@@ -89,10 +79,18 @@ class DerivedResultDomains {
         // A critical edge can qualify its own Phi operand even if it does
         // not dominate the target. Block descendants require sole ingress.
         const DominatorEdge original{{source}, e};
-        arms_.push_back({original, tested});
-        if (ingress.entry_edges[edge.target.value] != original) continue;
-        const auto& scope = dom_->nodes[edge.target.value];
-        guards_.push_back({tested, scope.begin, scope.end});
+        // A Phi stops the copy walk. A prior loop iteration's Phi has
+        // its own identity, even when its value also happens to be undefined.
+        VisitDefinedOperands(operands[0].value, operands[1].value,
+            [&](auto id) { return states[id.value] == DerivedValueState::kUndefined; },
+            [&](auto id) {
+              const auto tested = root(id);
+              if (!ValueAvailableAt(graph, *dom_, graph.input.values[tested.value], compare.block, compare.order)) return;
+              arms_.push_back({original, tested});
+              if (ingress.entry_edges[edge.target.value] != original) return;
+              const auto& scope = dom_->nodes[edge.target.value];
+              guards_.push_back({tested, scope.begin, scope.end});
+            });
       }
     }
     std::sort(arms_.begin(), arms_.end(), [&](const Arm& a, const Arm& b) {
@@ -108,10 +106,11 @@ class DerivedResultDomains {
     if (!dom_) return false;
     if (successor) {
       const analysis::DominatorEdge edge{{point.value}, *successor};
-      const auto arm = std::lower_bound(arms_.begin(), arms_.end(), edge, [&](const Arm& a, auto key) {
+      auto arm = std::lower_bound(arms_.begin(), arms_.end(), edge, [&](const Arm& a, auto key) {
         return a.edge < key;
       });
-      if (arm != arms_.end() && arm->edge == edge && arm->value == id) return true;
+      for (; arm != arms_.end() && arm->edge == edge; ++arm)
+        if (arm->value == id) return true;
     }
     return analysis::DefinedReturnAt(guards_, id, dom_->nodes[point.value].begin);
   }

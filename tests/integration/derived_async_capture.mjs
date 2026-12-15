@@ -541,6 +541,11 @@ async function checkExplicitResults() {
   const load = text => import('data:text/javascript,' + encodeURIComponent(text));
   for (const [name, body] of Object.entries({
     direct: 'return input;',
+    literalUndefined: 'return undefined;',
+    copiedUndefined: 'const result = undefined; return result;',
+    caughtUndefined: 'try { return undefined; } catch (error) { throw error; }',
+    abrupt: 'throw input;',
+    uninitialized: 'return this.value;',
     member: 'return input.open();',
     copied: 'const saved = input.open(); return saved;',
     caught: 'try { return input.open(); } catch (error) { throw error; }',
@@ -552,7 +557,7 @@ async function checkExplicitResults() {
     const original = (await load(code)).Derived;
     for (const level of [0, 2]) {
       const {row, output} = compile('result-' + name, level, code, 18);
-      assert.equal(row.source_status, 0, JSON.stringify(row.source_failure));
+      assert.equal(row.source_status, 0, JSON.stringify({name, level, failure: row.source_failure}));
       const restored = (await load(readFileSync(join(output, row.source), 'utf8'))).Derived;
       for (const initialize of [true, false]) {
         for (const value of [{}, () => {}, undefined, null, false, 0, 3n, 'text', Symbol(), new Error()]) {
@@ -570,7 +575,7 @@ async function checkExplicitResults() {
               const result = new Type(name === 'direct' ? value : input);
               return [events, result === value ? 'explicit' : result instanceof Type ? 'receiver' : 'other'];
             } catch (error) {
-              return [events, error === value ? 'original throw' : error.name];
+              return [events, error === input ? 'input' : error === value ? 'original throw' : error.name];
             }
           };
           assert.deepEqual(observe(restored), observe(original), name);

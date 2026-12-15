@@ -24,6 +24,15 @@ inline std::optional<bool> DefinedBranchTaken(BinaryOperator comparison, UnaryOp
   }
 }
 
+// On the unequal edge each operand opposite a proven undefined is
+// defined. Both implications hold even when that edge is infeasible.
+// Keep both SSA identities so operand order never chooses the proof.
+template <class Undefined, class Visit>
+void VisitDefinedOperands(SsaValueId left, SsaValueId right, Undefined undefined, Visit visit) {
+  if (undefined(left)) visit(right);
+  if (left != right && undefined(right)) visit(left);
+}
+
 struct DefinedReturnRange { SsaValueId value; std::uint32_t begin, end; };
 
 inline void IndexDefinedReturns(std::vector<DefinedReturnRange>& ranges) {
