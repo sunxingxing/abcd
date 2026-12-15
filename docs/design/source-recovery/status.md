@@ -1,5 +1,12 @@
 # 当前状态
 
+## 多个条件参数共享一次函数读取
+
+- **共因**　[分阶段参数调度](../../../src/source/phase_selection_operands.cc)的首个参数保留普通函数读取后，后续参数仍可能仅凭较短的求值区间将读取改为内联，导致已发布分支无法独立重放。旧版在[自建模块测试](../../../tests/integration/conditional_argument_module_guard.mjs)的短链 O0 变体复现相同的求值所有权失败。
+- **范围**　覆盖属性链深度变化、模块或常量回退以及直接读取。Node 在参数 getter 中替换导入绑定，验证仍调用之前读取的函数，并检查抛出异常时不会调用或写入。API 24 O0/O2 变体均通过。
+- **适用边界**　普通调用按参数组传递已保留的函数读取决定，后续位置仍独立校验可用性。成员引用、已经嵌入字面量的读取和嵌套调用仍分别验证，不将一个参数的局部证明扩大到前面的参数。
+- **复用与验证**　构造和重放共用同一组内状态，每组增加一个布尔量，无新增图遍历。macOS arm64 Release 定向记录完整导出并通过 Node 语法检查。30 项定向 CTest 在统一工具版本后通过 27 项，余下三项与先前基线一致，涉及 scoped_predicate_references、nested_member_update、conditional_argument_arithmetic。未跑设备、全量回归或基准。
+
 ## 前向控制流中的嵌套值区域
 
 - **共因**　[区域构造](../../../src/source/forward_value_regions.cc)先为带活跃合流值的外层分支标记所有权。外层因交叉跳转无法构造时，内部独立分支仍被排除。[分阶段求值](../../../src/source/evaluation_plan.cc)随之失去表达式区域，成员读取与调用分离。修改前[自建交叉分支](../../../tests/unit/source/forward_layout_test.cc)同样丢失内部区域。
