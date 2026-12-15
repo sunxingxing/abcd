@@ -11,6 +11,12 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-generator-yield-reference-'));
 const cases = {
+  resume_after_catch: `for (let i = 0; i < 3; ++i) {
+    try { probe.save(yield probe.offer(i)); } catch (error) { probe.save(i); }
+  }`,
+  resume_after_continue: `for (let i = 0; i < 3; ++i) {
+    try { if (i) yield probe.offer(i); } catch (error) { continue; }
+  }`,
   delegated_store: 'receiver.value = yield* probe.delegate(receiver.input);',
   delegated_transform: 'if (receiver.enabled) receiver.value = probe.before(yield* probe.delegate(receiver.input));',
   delegated_read: 'probe.save(yield* probe.delegate(receiver.input));',
@@ -111,7 +117,7 @@ const sequences = [['next','next','next','next'], ['next','return','next'], ['ne
   ['next','next','return','next'], ['return','next'], ['throw','next']];
 let comparisons = 0;
 try {
-  // O2 reuses delegate scratch across loop-carried counters. Each resumed
+  // O0 re-enters a private delegate range. O2 recycles scratch. Each resumed
   // write must use the index saved before suspension, even on the next trip.
   const loop = `export function* run(rows, f, g) {
     let out = [], n = 0;
@@ -122,13 +128,6 @@ try {
     }
     return out;
   }`;
-  const file = join(root, 'counters.js'), output = join(root, 'counters');
-  writeFileSync(file, loop);
-  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-    '--opt-level=2', '--output=' + output + '.abc', file]);
-  execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
-  const row = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
-  assert.ok(row.source_complete, JSON.stringify(row.source_failure));
   function counters(run, steps) {
     const log = [];
     const it = run([{active: true, x: 3}, {active: false}, {active: true, x: 5}],
@@ -142,10 +141,19 @@ try {
     }
     return log;
   }
-  const generated = await import(pathToFileURL(join(output, row.source)));
-  const reference = await import('data:text/javascript,' + encodeURIComponent(loop));
-  for (const steps of sequences)
-    assert.deepEqual(counters(generated.run, steps), counters(reference.run, steps));
+  for (const level of [0, 2]) {
+    const file = join(root, 'counters.js'), output = join(root, 'counters-' + level);
+    writeFileSync(file, loop);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      '--opt-level=' + level, '--output=' + output + '.abc', file]);
+    execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
+    const row = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+    assert.ok(row.source_complete, JSON.stringify(row.source_failure));
+    const generated = await import(pathToFileURL(join(output, row.source)));
+    const reference = await import('data:text/javascript,' + encodeURIComponent(loop));
+    for (const steps of sequences)
+      assert.deepEqual(counters(generated.run, steps), counters(reference.run, steps));
+  }
   for (const [name, body] of Object.entries({...cases, ...guardedCases})) {
     const guarded = Object.hasOwn(guardedCases, name);
     const parameters = 'probe, receiver, iterable';

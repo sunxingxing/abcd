@@ -23,6 +23,10 @@ struct OriginalYieldCatchGraph {
   // Entry is allowed only at first. The proved settlement cannot dispatch a
   // language exception to a bytecode handler under the source contract.
   std::span<const CompletedAsyncExit> completed_exits = {};
+  // Indexed by original instruction. A matching raw Commit ends the
+  // incoming probe if every native bypass that can still observe this
+  // slot has an independent probe in the same yield proof.
+  std::span<const std::uint8_t> covered_commits = {};
 };
 
 [[nodiscard]] std::variant<AwaitCatchProof, AwaitCatchFailure>
