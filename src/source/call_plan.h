@@ -28,6 +28,10 @@ namespace abcd::source {
 // native occurrence. Receiver identity remains a call-verification check.
 [[nodiscard]] bool PhasedMemberReferencePlaced(const analysis::ValueProgram&,
     const EvaluationPlan&, analysis::OpId call, analysis::OpId property);
+// Both operands are resolved at the property occurrence. Retained copies
+// require the independent SSA identity proof.
+[[nodiscard]] bool InlineReceiverIdentity(const analysis::ValueProgram&, const EvaluationPlan&,
+    const analysis::ValueOperand& base, const analysis::ValueOperand& receiver);
 struct NoCall {};
 enum class EvalMode : std::uint8_t { kIndirect };
 struct ValueCall { EvalMode eval = EvalMode::kIndirect; std::optional<analysis::OpId> array; };

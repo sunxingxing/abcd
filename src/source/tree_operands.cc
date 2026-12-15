@@ -3,6 +3,7 @@
 
 #include "../analysis/value_operation.h"
 #include "lexical_super.h"
+#include "call_plan.h"
 #include "../analysis/value_edits.h"
 #include "evaluation_liveness.h"
 #include "../analysis/value_phi.h"
@@ -2163,7 +2164,7 @@ class OperandCheck {
     }
   }
   void SameReceiver(analysis::ValueId a, analysis::ValueId b) {
-    if (a == b) return;
+    if (a == b || InlineReceiverIdentity(graph_, evaluation_, a, b)) return;
     if (!receiver_identities_) {
       auto analyzed = analysis::AnalyzeValueIdentities(graph_);
       if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&analyzed)) {
