@@ -247,7 +247,11 @@ void RetainObjectRestOperands(const ValueProgram& graph, const EvaluationPlan& p
     const auto at = std::ranges::upper_bound(unresolved, DeferredCopy{read_key, position, {}}, less);
     if (at == unresolved.end() || at->key != read_key) continue;
     const auto& copy = graph.ops[at->copy.value];
-    if (order.Before(graph, {i}, copy.block, copy.order)) retain({i});
+    // Deferred Gets need the same destination as proven fields even if
+    // their result is unused. Only the surface proof can fold a candidate
+    // into the pattern. Other Gets retain their own evaluation site.
+    if (order.Before(graph, {i}, copy.block, copy.order))
+      rest.placements[i] = ObjectRestPlacement::kTarget;
   }
   std::vector<DeferredCopy>{}.swap(unresolved);
 }
