@@ -2148,15 +2148,6 @@ class TreePrinter {
         failure.method = Tree().method;
         ConcurrentRefusal(failure);
       }
-      if (concurrent_proofs_.size() == concurrent_proofs_.capacity()) {
-        const auto capacity = concurrent_proofs_.capacity(), next = capacity ? capacity * 2 : 1;
-        if (next <= capacity) throw Error::kResourceLimit;
-        concurrent_proofs_.reserve(next);
-      }
-      concurrent_proofs_.push_back(CheckConcurrentUses([&]() {
-        return std::make_unique<ConcurrentReferenceProof>(directive.Method(),
-            ModuleOwnerId{directive.Record().value}, directive.Requests(), directive.Bindings());
-      }));
     }
 
     if (const auto* selection = CloseSelection()) {
@@ -3287,6 +3278,19 @@ class TreePrinter {
     if (node.label) { Label(*node.label); Append(": "); }
     if (!ProgramBody() || at.id != Tree().body) Append("{\n");
     if(at.id==Tree().body && Tree().concurrent) {
+      // OH7 binder Scope::Find records requests when crossing the function
+      // scope. Parameter initializers are outside it and still observe any
+      // enclosing concurrent body. Enter this proof with the directive.
+      const auto& directive = *Tree().concurrent;
+      if (concurrent_proofs_.size() == concurrent_proofs_.capacity()) {
+        const auto capacity = concurrent_proofs_.capacity(), next = capacity ? capacity * 2 : 1;
+        if (next <= capacity) throw Error::kResourceLimit;
+        concurrent_proofs_.reserve(next);
+      }
+      concurrent_proofs_.push_back(CheckConcurrentUses([&]() {
+        return std::make_unique<ConcurrentReferenceProof>(directive.Method(),
+            ModuleOwnerId{directive.Record().value}, directive.Requests(), directive.Bindings());
+      }));
       Run(Indent{at.depth+1});Append("\"use concurrent\";\n");
     }
     if(at.id==Tree().body && Tree().sendable) {
