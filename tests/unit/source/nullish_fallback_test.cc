@@ -134,11 +134,36 @@ int main() {
       Check(std::holds_alternative<NullishSyntax>(planned));
       const auto& plan = std::get<NullishSyntax>(planned);
       const auto& positions = std::get<PrintedFunction>(printed);
+      // A shared literal fallback has one emitted occurrence. The duplicate
+      // keeps a boundary at the start of the folded inner conditional.
+      std::vector<bool> shared(plan.omitted_by.size());
+      const auto is_false = [&](ExprId id) {
+        const auto* literal = std::get_if<TreeLiteral>(&syntax.tree.expressions[id.value].expression);
+        return literal && *literal == TreeLiteral{BooleanLiteral{false}};
+      };
+      for (const auto& expression : syntax.tree.expressions) {
+        const auto* outer = std::get_if<ConditionalExpr>(&expression.expression);
+        if (!outer || plan.omitted_by.empty()) continue;
+        const bool on_true = is_false(outer->consequent);
+        const auto retained = on_true ? outer->consequent : outer->alternate;
+        if (!is_false(retained)) continue;
+        const auto branch = on_true ? outer->alternate : outer->consequent;
+        const auto* inner = std::get_if<ConditionalExpr>(&syntax.tree.expressions[branch.value].expression);
+        if (!inner) continue;
+        const auto other = on_true ? inner->consequent : inner->alternate;
+        if (!is_false(other)) continue;
+        const auto duplicate = other.value;
+        if (positions.expression_extents[duplicate] != GeneratedExtent::kBoundary || plan.omitted_by[duplicate]) continue;
+        const auto start = positions.expressions[branch.value].begin;
+        Check(positions.expressions[duplicate] == GeneratedRange{start, start});
+        Check(positions.expression_extents[retained.value] == GeneratedExtent::kSpan);
+        shared[duplicate] = true;
+      }
       for (std::size_t i = 0; i < plan.omitted_by.size(); ++i) {
         if (plan.omitted_by[i]) {
           const auto root = *plan.omitted_by[i], base = plan.Base(syntax.tree, root);
           Check(positions.expressions[i] == GeneratedRange{positions.expressions[base.value].end, positions.expressions[base.value].end});
-        } else Check(positions.expressions[i].begin < positions.expressions[i].end);
+        } else if (!shared[i]) Check(positions.expressions[i].begin < positions.expressions[i].end);
       }
       if (count == 1) {
         std::ostringstream mapping;

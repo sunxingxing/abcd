@@ -9,7 +9,7 @@ const load=path=>import('data:text/javascript;base64,'+Buffer.from(readFileSync(
 let pairs;
 if(treeMode) {
   const rows=execFileSync(process.argv[3],['--source'],{encoding:'utf8',maxBuffer:8*1024*1024}).trim().split('\n').map(JSON.parse);
-  assert.equal(rows.length,40);
+  assert.equal(rows.length,42);
   const reference=function(object,argument,tick) {
     while(tick()) {const callee=object.m;if(callee!==null && callee!==undefined)Reflect.apply(callee,object,[argument()]);}
   };
