@@ -428,7 +428,10 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       const auto& node = graph.Node(target);
       const auto acquired = node.acquires_iterator ? acquisition_loop(target) : std::nullopt;
       const auto acquisition_parent = acquired ? loops.loops[acquired->value].parent : std::nullopt;
-      if (owner != loop || (exits[l] < 2 && !extend_required_scope && required_body(target) != loop) ||
+      // Exhaustion can be counted at an enclosing crossing. Its retained
+      // destination still distinguishes a private side exit in this loop.
+      if (owner != loop ||
+          (!fixed_exit && exits[l] < 2 && !extend_required_scope && required_body(target) != loop) ||
           (extend_required_scope && node.completion != ControlCompletion::kOrdinary) ||
           !adoptable(loop, loops.owners[target.value]) || requires_continuation(target) ||
           // Keep an acquisition with its wrapper's known enclosing
