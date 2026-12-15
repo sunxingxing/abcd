@@ -38,6 +38,57 @@ function observe(run, numeric, fault, replace) {
   return trace;
 }
 
+async function checkPredicateArguments() {
+  function trace(run, value, fault) {
+    const events = [];
+    const marker = Symbol();
+    const step = name => {
+      events.push(name);
+      if (fault === name) throw marker;
+    };
+    const receiver = {get accept() {
+      step('lookup');
+      return function (arg) {
+        assert.equal(this, receiver);
+        step('call');
+        events.push(arg);
+        return arg === 'number' || arg === true;
+      };
+    }};
+    const input = {left: {out: 3}, right: {out: 7}, get value() {
+      step('argument');
+      Object.defineProperty(receiver, 'accept', {value: null});
+      return value;
+    }};
+    const result = run(receiver, input);
+    return {events, result: result === marker ? 'caught' : result};
+  }
+  for (const [index, argument] of ['typeof input.value', 'typeof input.value === "number"'].entries()) {
+    const source = `export function run(receiver, input) {
+      try {
+        const selected = receiver.accept(${argument}) ? input.left : input.right;
+        return selected.out;
+      }
+      catch (error) { return error; }
+    }`;
+    const original = (await load(source)).run;
+    for (const opt of [0, 2]) {
+      const work = join(directory, `predicate-${index}-O${opt}`);
+      mkdirSync(work);
+      writeFileSync(join(work, 'source.js'), source);
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18', `--opt-level=${opt}`,
+        '--extension=js', '--record-name=source', '--output=source.abc', 'source.js'], {cwd: work});
+      execFileSync(engine, [join(work, 'source.abc'), join(work, 'out'), '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(work, 'out', 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, JSON.stringify(record?.source_failure));
+      const emitted = (await load(readFileSync(join(work, 'out', record.source)))).run;
+      for (const value of [1, null]) for (const fault of ['', 'lookup', 'argument', 'call'])
+        assert.deepEqual(trace(emitted, value, fault), trace(original, value, fault));
+    }
+  }
+}
+
 async function checkForwardedFieldSnapshots() {
   const source = `export function run(receiver, entry, left, right, prefix) {
     let before = 0, after = 0;
@@ -394,6 +445,7 @@ async function checkOptionalCallCompletion() {
 }
 
 try {
+  await checkPredicateArguments();
   await checkForwardedFieldSnapshots();
   await checkIncompleteClassMembers();
   await checkNestedInvocationSnapshots();
