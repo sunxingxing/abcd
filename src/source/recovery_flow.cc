@@ -2776,7 +2776,12 @@ class FlowBuilder {
           semantics.completion=FlowStatementCompletion::kCleanup;
           const auto resume=New();Link(resume,context.next);Link(resume,dispatch_,FlowCompletion::kConservativeCleanup);
           cleanup=Stmt(*node.finalizer,context.Child(resume,at.id,FlowStatementRetention::kRequired));normal=*cleanup;thrown=*cleanup;throw_cleanup=cleanup;
-          Link(dispatch_,*cleanup,FlowCompletion::kConservativeCleanup);Link(dispatch_,context.thrown,FlowCompletion::kConservativeCleanup);
+          // A pending exception resumes at the enclosing handler. Return
+          // and nonlocal jumps can unwind further, but never enter a sibling
+          // cleanup. Only explicit transfer targets need the shared dispatch.
+          Link(resume,context.thrown,FlowCompletion::kConservativeCleanup);
+          if (context.finalizer && *context.finalizer != context.thrown)
+            Link(resume,*context.finalizer,FlowCompletion::kConservativeCleanup);
         }
         if(node.handler) {
           auto caught=context.Child(normal,at.id,FlowStatementRetention::kRequired);caught.thrown=thrown;caught.finalizer=cleanup;caught.throw_cleanup=throw_cleanup;

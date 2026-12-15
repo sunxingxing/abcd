@@ -96,6 +96,56 @@ try {
       }
     }
   }
+  // A completed sibling finally cannot resume after a later postfix write.
+  // Nested finalizers must still run for normal completion and exceptions.
+  for (const [name, op, wait] of [['siblings', '++', ''], ['nested', '--', 'await ']]) {
+    const source = `export async function run(n, f) {
+      let x = 0;
+      try { f("start"); } finally { f("first"); }
+      while (n-- > 0) {
+        f(x${op});
+        try {
+          ${wait ? 'try {' : ''}
+          ${wait}f("body");
+          ${wait ? '} finally { f("inner"); }' : ''}
+        } finally { f("last"); }
+        f(x);
+      }
+      return x;
+    }`;
+    const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
+    const input = join(directory, name + '.js');
+    writeFileSync(input, source);
+    const trace = async (run, size, fault) => {
+      const events = [];
+      const error = {};
+      try {
+        const result = await run(size, value => {
+          events.push(value);
+          if (value === fault) throw error;
+        });
+        return [result, events];
+      } catch (caught) {
+        assert.equal(caught, error);
+        return ['throw', events];
+      }
+    };
+    for (const level of [0, 2]) {
+      const output = join(directory, name + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row?.source_complete, name + JSON.stringify(row?.source_failure));
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const size of [0, 2]) for (const fault of [null, 'start', 'first', 0, 'body', 'inner', 'last']) {
+        assert.deepEqual(await trace(recovered, size, fault), await trace(original, size, fault));
+        comparisons++;
+      }
+    }
+  }
   const spreads = {
     direct: 'const result = fn(...args, 13); return [result, ++index];',
     member: 'const result = owner.call(...args, 13); return [result, index++, index];',
