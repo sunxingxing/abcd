@@ -3658,6 +3658,10 @@ class TreePrinter {
     if (target.kind == ArrayTargetKind::kOpenObject) { Append("{"); return; }
     if (target.property) { Key(Tree().names[target.property->value]); Append(": "); }
     if (target.fallback) Push(ArrayPatternFallback{&*target.fallback});
+    if (target.initializer) {
+      Push(ExpressionOperand{*target.initializer, {ExpressionGrammar::kAssignmentValue}});
+      Push(std::string_view(" = "));
+    }
     if (const auto& carried = target.carried) {
       // The private Reference is prepared before the step. Its setter
       // makes the checked wrapper and publishes it at the original write,
@@ -3673,7 +3677,7 @@ class TreePrinter {
       static_assert(kSourceResourceFailures == ResourceFailureScope::kExcluded);
       Append("({set value("); DiscardedPatternElement(index); Append(") { ");
       const auto& origin = Variables().array_patterns.members[target.statement.value];
-      if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);
+      if (const auto* write = std::get_if<ExprId>(&origin); write && !target.initializer) BeginExpression(*write);
       Name(*target.symbol); Append(" = "); DiscardedPatternElement(index);
       Push(std::string_view("; }}).value"));
       const auto stores = std::span(Variables().array_patterns.stores)
@@ -3685,7 +3689,7 @@ class TreePrinter {
       }
     } else if (target.symbol) {
       const auto& origin = Variables().array_patterns.members[target.statement.value];
-      if (const auto* write = std::get_if<ExprId>(&origin)) BeginExpression(*write);
+      if (const auto* write = std::get_if<ExprId>(&origin); write && !target.initializer) BeginExpression(*write);
       Name(*target.symbol);
     } else if (target.member_assignment) {
       BeginExpression(*target.member_assignment);

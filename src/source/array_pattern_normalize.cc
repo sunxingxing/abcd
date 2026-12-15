@@ -1559,7 +1559,7 @@ class PatternParser {
     std::optional<ElementBinding> element_binding;
     bool retains_registers = false;
     const auto replay = [&](std::size_t boundary, bool another_step,
-                            std::optional<ElementBinding> checked_binding = {}) {
+                            std::optional<ElementBinding> checked_binding = {}, bool retain_default = false) {
       retains_registers = false;
       const bool nested = replay_->bindings.contains(boundary);
       element_binding = std::move(checked_binding);
@@ -1612,7 +1612,7 @@ class PatternParser {
                 if (const auto integer = topology.IntegerValueAt(begin_, slot))
                   return analysis::IntegerLiteral{*integer};
                 return {};
-              }, match.steps.size() == 1});
+              }, match.steps.size() == 1, retain_default});
     };
     auto extension = !next_step && !rest_prelude_ && end < context_end ?
         ExtendedStepContinuation(end, context_end) : std::nullopt;
@@ -1631,6 +1631,25 @@ class PatternParser {
     if (!proof) proof = replay(end, next_step, extension && extension->index == end
         ? std::move(extension->binding) : std::nullopt);
     if (!proof && extension && !prefer_extension && extension->index != end) proof = replay_extension();
+    // A scalar replay can end before the strict undefined test. Retain
+    // the selection through its consumer only if the same step proof also
+    // covers the initializer's register inputs and exceptional exits.
+    if (!next_step && !rest_prelude_ && end < context_end && !element_binding && !retains_registers &&
+        !replay_->bindings.contains(end)) {
+      auto boundary = end;
+      bool guarded = false;
+      while (boundary < context_end && !ProtectedStepAt(body_.instructions[boundary].offset)) {
+        const auto& site = body_.instructions[boundary++];
+        guarded |= abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kBranch;
+      }
+      if (guarded) {
+        if (auto guarded_step = replay(boundary, boundary < context_end, {}, true)) {
+          next_step = boundary < context_end;
+          end = boundary;
+          proof = std::move(guarded_step);
+        } else retains_registers = false;
+      }
+    }
     Require(proof.has_value());
     normal_done_.clear();
     // Member and lexical stores preserve register bindings on success. Carry
@@ -1661,12 +1680,36 @@ class PatternParser {
       }
     }
     for (const auto reg : proof->removed_writes) Use(reg);
+    // Resolve incoming reads before this step kills earlier result versions.
+    if (proof->selection) {
+      for (const auto reg : proof->selection->inputs) {
+        if (!match.normal_writes.contains(reg) || match.normal_bindings.contains(reg)) continue;
+        const auto found = match.live_result_candidates.find(reg);
+        Require(found != match.live_result_candidates.end());
+        KeepResultCopies(match, found->second.last);
+        match.normal_bindings.insert(reg);
+      }
+    }
     NormalWrites(match, proof->normal_writes);
     for (const auto& [slot, literal] : proof->saved_literals) saved_literals_.insert_or_assign(slot, literal);
     // The context catch is shared by every step. It may only rely on
     // a snapshot fact common to all of their original exceptional exits.
     RecordStepExits(*proof,match.steps.size()==1);
     target_done_.clear();
+    if (proof->selection) {
+      const auto& flow = *proof->selection;
+      match.kept.insert(match.kept.end(), flow.sites.begin(), flow.sites.end());
+      for (const auto reg : flow.outputs) {
+        match.normal_bindings.insert(reg);
+        retained_writes_.insert(reg);
+      }
+      binding_sites_.insert(binding_sites_.end(), flow.throwing.begin(), flow.throwing.end());
+      RecordWriteFailure(active_write_failure_, std::move(*proof->active_write_failure));
+      RecordWriteFailure(exhausted_write_failure_, std::move(*proof->exhausted_write_failure));
+      match.regions.push_back(region.index);
+      next_ = end;
+      return;
+    }
     if (proof->active_write_failure) {
       Require((proof->accumulator_value || (element_binding && element_binding->lexical_sites)) &&
           proof->exhausted_write_failure.has_value());

@@ -58,9 +58,10 @@ struct BindingScopeUse {
   // The original declaration and all references to this private storage
   // were removed by the committed binding projection.
   bool retired=false;
-  // A third effective reference rules out an isolated definition/read pair.
+  // A default uses its private step result in both the test and the present arm.
   static constexpr std::uint8_t kDefinitionReadReferences = 2;
-  static constexpr std::uint8_t kReferenceSaturation = kDefinitionReadReferences + 1;
+  static constexpr std::uint8_t kDefaultReferences = kDefinitionReadReferences + 1;
+  static constexpr std::uint8_t kReferenceSaturation = kDefaultReferences + 1;
   std::uint8_t references=0;
   [[nodiscard]] bool IsolatedDefinitionRead() const {
     return private_temporary && !unlocated && references == kDefinitionReadReferences;

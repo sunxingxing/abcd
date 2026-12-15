@@ -22,16 +22,21 @@ const fixtures = {
   rest: 'const [a = "head", ...rest] = input; return consume(a, rest);',
   plain: 'const [a, b] = input; return consume(a, b);',
   effectful: 'const [a, b = fallback()] = input; return consume(a, b);',
+  repeatedCalls: 'const [a = fallback(7), b = fallback(7)] = input; return consume(a, b);',
+  methodCall: 'const [a = fallback.make(3), b] = input; return consume(a, b);',
+  nestedCalls: 'const [a = fallback.make(fallback(4)), b = fallback(9)] = input; return consume(a, b);',
+  dependent: 'const [a, b = fallback(a)] = input; return consume(a, b);',
   computed: 'const [a = 7, b = fallback()] = input; return consume(a, b);',
 };
 
 const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).run;
 function observe(run, values, fault, invoke = (call, {input, consume, fallback}) => call(input, consume, fallback)) {
-  const error = {};
+  const error = {}, closeError = {};
   const trace = [];
   function event(label) {
     trace.push(label);
-    if (label === fault) throw error;
+    if (label === fault || (fault === 'both' && label === 'fallback')) throw error;
+    if (fault === 'both' && label === 'return') throw closeError;
   }
   let index = 0;
   const iterator = {
@@ -59,12 +64,20 @@ function observe(run, values, fault, invoke = (call, {input, consume, fallback})
   };
   const input = {[Symbol.iterator]() { event('iterate'); return iterator; }};
   function consume(...values) { event(['consume', ...values]); return values; }
-  function fallback() { event('fallback'); return 'computed'; }
+  function fallback(value) { event('fallback'); return value ?? 'computed'; }
+  Object.defineProperty(fallback, 'make', {get() {
+    event('lookup');
+    return function(value) {
+      assert.equal(this, fallback);
+      event('invoke');
+      return value;
+    };
+  }});
   try {
     return {trace, result: invoke(run, {input, consume, fallback, event, error})};
   } catch (caught) {
     if (caught?.name === 'AssertionError') throw caught;
-    return {trace, thrown: caught === error ? 'original' : caught?.name};
+    return {trace, thrown: caught === error ? 'original' : caught === closeError ? 'close' : caught?.name};
   }
 }
 
@@ -84,17 +97,12 @@ try {
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_complete || row.source_failure);
       assert.ok(record, JSON.stringify(records));
-      if ((name === 'effectful' || name === 'computed') && !record.source_complete) {
-        assert.ok(record.source_failure.causes.some(cause => cause.domain === 'abcd::source::CloseEntryError'),
-          JSON.stringify(record));
-        continue;
-      }
       assert.ok(record.source_complete, JSON.stringify(record));
       const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
       for (const values of [[], [undefined], [1], [undefined, undefined], [null, false], [0, ''], [1, 2, 3],
         [undefined, 2, undefined, 4], [1, undefined, 3, undefined], [null, 0, false, '']]) {
         for (const fault of ['', 'get next', 'next 1', 'done 1', 'value 0', 'value 1',
-          'value 2', 'done 3', 'value 3', 'get return', 'return', 'primitive step', 'primitive close', 'fallback']) {
+          'value 2', 'done 3', 'value 3', 'get return', 'return', 'primitive step', 'primitive close', 'fallback', 'lookup', 'invoke', 'both']) {
           assert.deepEqual(observe(recovered, values, fault), observe(original, values, fault),
             JSON.stringify({name, api, opt, values, fault}));
           ++comparisons;

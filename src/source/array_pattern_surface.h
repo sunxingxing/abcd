@@ -34,6 +34,7 @@ struct ArrayPatternTarget {
   std::optional<ArrayPatternCarriedTarget> carried = {};
   // Checked stores that must follow this element before another Step or Close.
   std::uint32_t first_store = 0, store_count = 0;
+  std::optional<ExprId> initializer = {};
 };
 // One certified contiguous run `r = Acquire(e); [t_k =] Step(r)...; Close(r)`
 // of acquisition, target preparations, bindings and close in one block
