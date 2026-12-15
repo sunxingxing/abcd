@@ -179,6 +179,33 @@ std::optional<analysis::ValueOperand> RepeatedEvaluationOperand(const analysis::
   return RepeatedLiteralOperand(graph, &*plan.literals, operand);
 }
 
+analysis::ValueOperand SourceOperands::Resolve(analysis::ValueOperand operand) {
+  using namespace analysis;
+  std::vector<ValueId> path;
+  for (;;) {
+    operand = ResolveEvaluationOperand(plan_, operand);
+    if (const auto repeated = RepeatedEvaluationOperand(graph_, plan_, operand)) operand = *repeated;
+    const auto* value = std::get_if<ValueId>(&operand);
+    if (!value || !plan_.for_of) break;
+    const auto* result = std::get_if<OpResult>(&graph_.values[value->value].origin);
+    if (!result || plan_.operations[result->op.value].kind != EvaluationKind::kForOfEvent) break;
+    const auto& op = graph_.ops[result->op.value];
+    if (!std::holds_alternative<ValueCopy>(op.operation) ||
+        plan_.for_of->bindings[value->value] || plan_.for_of->values[value->value]) break;
+    if (const auto found = spills_.find(*value); found != spills_.end()) {
+      operand = found->second;
+      break;
+    }
+    // Stop at the first real storage, even when it holds another copy.
+    RequireTree(CanErasePureOp(op) && op.use_count == 1 && path.size() < graph_.values.size(),
+        TreeStructureError::kOwnership);
+    path.push_back(*value);
+    operand = graph_.uses[op.first_use.value].operand;
+  }
+  for (const auto spill : path) spills_.emplace(spill, operand);
+  return operand;
+}
+
 bool HasForwardableSelectionValue(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, analysis::ValueId value) {
   // The chosen transport occurrence performs the save. Later reads of the

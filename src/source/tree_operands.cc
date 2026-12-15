@@ -2338,8 +2338,7 @@ class OperandCheck {
       inputs_.Record(use.operand, ResolveEvaluationOperand(evaluation_, use.operand), expression, occurrence);
       return;
     }
-    const auto alias = ResolveEvaluationOperand(evaluation_, operand);
-    const auto resolved = RepeatedEvaluationOperand(graph_, evaluation_, alias).value_or(alias);
+    const auto resolved = source_operands_.Resolve(operand);
     if (const auto* value = std::get_if<analysis::ValueId>(&resolved);
         value && evaluation_.for_in && evaluation_.for_in->values[value->value]) {
       const auto member = *evaluation_.for_in->values[value->value];
@@ -2713,6 +2712,7 @@ class OperandCheck {
 
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& evaluation_;
+  SourceOperands source_operands_{graph_, evaluation_};
   const FunctionTree& tree_;
   const TreeFlow& flow_;
   ExpressionConstants constants_;

@@ -161,8 +161,7 @@ class CopyExpressions {
   ExprId Operand(const analysis::ValueOperand& operand, TreeOriginId origin) {
     // Most inputs read existing bindings. A checked sole-use tail expression
     // instead transfers ownership to this assignment without a snapshot.
-    const auto resolved = ResolveEvaluationOperand(evaluation_, operand);
-    const auto repeated = RepeatedEvaluationOperand(graph_, evaluation_, resolved);
+    const auto resolved = source_operands_.Resolve(operand);
     return std::visit([&](const auto& value) -> ExprId {
       using T = std::decay_t<decltype(value)>;
       if constexpr (std::is_same_v<T, analysis::ValueId>) {
@@ -177,13 +176,6 @@ class CopyExpressions {
         if (producer && evaluation_.operations[producer->op.value].kind == EvaluationKind::kPhiInput) {
           Require(forest_.operations[producer->op.value].has_value(), Error::kUnavailableValue);
           return *forest_.operations[producer->op.value];
-        }
-        // A spill move inside a for-of protocol event has no binding of its
-        // own; the copy receives the value that move transports.
-        if (producer && evaluation_.operations[producer->op.value].kind == EvaluationKind::kForOfEvent &&
-            std::holds_alternative<analysis::ValueCopy>(graph_.ops[producer->op.value].operation)) {
-          const auto& use = graph_.uses[graph_.ops[producer->op.value].first_use.value];
-          return Operand(use.operand, origin);
         }
         if (std::holds_alternative<NewTargetEntryBinding>(binding)) return Add(NewTargetExpr{owner_}, origin);
         if (std::holds_alternative<UndefinedLocalBinding>(binding)) return Add(TreeLiteral{UndefinedLiteral{}}, origin);
@@ -215,7 +207,7 @@ class CopyExpressions {
         }
         throw Error::kUnsupportedOperation;
       }
-    }, repeated.value_or(resolved));
+    }, resolved);
   }
   void SharedStage(const StageGroup& group) {
     const auto& original = std::get<ThrowCopies>(evaluation_.exceptions->placements[group.bundle]);
@@ -309,6 +301,7 @@ class CopyExpressions {
   }
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& evaluation_;
+  SourceOperands source_operands_{graph_, evaluation_};
   ExpressionForest& forest_;
   FunctionOwnerId owner_;
   CallableKind callable_;

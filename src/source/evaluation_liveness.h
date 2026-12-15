@@ -5,8 +5,21 @@
 #define ABCD_SOURCE_EVALUATION_LIVENESS_H_
 
 #include "evaluation_plan.h"
+#include <map>
 
 namespace abcd::source {
+// Local to one immutable graph/plan traversal. Source spelling follows
+// erased moves, while availability and exception proofs keep the original use.
+class SourceOperands {
+ public:
+  SourceOperands(const analysis::ValueProgram& graph, const EvaluationPlan& plan)
+      : graph_(graph), plan_(plan) {}
+  analysis::ValueOperand Resolve(analysis::ValueOperand operand);
+ private:
+  const analysis::ValueProgram& graph_;
+  const EvaluationPlan& plan_;
+  std::map<analysis::ValueId, analysis::ValueOperand> spills_;
+};
 // Source demand after phi projection. Native-owned copies can have no source
 // read, while the original use remains available to the exception proof.
 std::optional<analysis::ValueOperand> PhiInputDemand(const analysis::ValueProgram& graph,
