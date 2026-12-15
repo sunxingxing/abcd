@@ -810,17 +810,7 @@ class OperandSelections {
         const bool incoming = BeforeLogicalFusion(graph_, plan_, root.value).kind == EvaluationKind::kPhiInput;
         if (input.region == *index) {
           if (incoming) group.arm.start = start;
-          else if (nested_test) {
-            // A nested test needs the outer interval only for a saved
-            // eager sibling. Independent references own their own prefix.
-            for (auto u = graph_.ops[input.consumer.value].first_use.value; u < input.input.value; ++u) {
-              const auto producer = EvaluationProducer(graph_, plan_, UseId{u});
-              if (producer && SavedEagerInput(*producer, true) == UseId{u}) {
-                group.arm.start = start;
-                break;
-              }
-            }
-          }
+          else if (nested_test && HasSavedSibling(input.consumer, input.input)) group.arm.start = start;
         }
         if (incoming) start = nullptr;
       }
@@ -1473,10 +1463,20 @@ class OperandSelections {
     bool separate_stages;
     bool literal_callee;
   };
+  // Only an earlier saved operand needs another interval. An independent
+  // member Reference has its own lookup and must keep that placement.
+  bool HasSavedSibling(OpId owner, UseId limit) {
+    const auto& op = graph_.ops[owner.value];
+    for (auto u = op.first_use.value; u < limit.value; ++u) {
+      const auto producer = EvaluationProducer(graph_, plan_, UseId{u});
+      if (producer && SavedEagerInput(*producer, true) == UseId{u}) return true;
+    }
+    return false;
+  }
   std::optional<CallPrefixProof> CallPrefix(const SelectionRegion& region, OpId consumer, UseId input,
       std::optional<WorkBlockId> previous, std::optional<UseId> previous_input, OpId execution,
       bool allow_separate_stages, InlineReferences& inline_calls,
-      const PrefixOperand* staged_operand = nullptr) {
+      const PrefixOperand* staged_operand = nullptr, const SelectionRegion* arm_start = nullptr) {
     const auto& invoke = graph_.ops[consumer.value];
     const auto& operation = std::get<ValueInvoke>(invoke.operation);
     // `g(a || b)`: a plain call's callee is a read evaluated before its
@@ -1541,6 +1541,15 @@ class OperandSelections {
     // keeps those snapshots in their original order and catch dispatch.
     operands_.clear();
     std::size_t prefix_count = 0;
+    // The Reference starts after earlier inputs of its enclosing eager
+    // expression. Verify that interval before resuming at the read commit.
+    const auto outer = root_inputs_[consumer.value];
+    if (arm_start && arm_start->arm_entry && outer && HasSavedSibling(roots_[consumer.value], *outer)) {
+      std::size_t earlier_count = 0;
+      if (!Prefix(*arm_start->arm_entry, property.block, consumer, region.branch,
+          earlier_count, true, invoke.first_use, {}, callee, 0, nullptr, &inline_calls,
+          roots_[consumer.value], callee)) return {};
+    }
     if (!Prefix(previous.value_or(*result->commit), region.header, consumer, region.branch,
         prefix_count, previous.has_value(), input, previous_input,
         separate_stages ? std::optional{callee} : std::nullopt, {}, staged_operand, &inline_calls)) return {};
@@ -1593,7 +1602,7 @@ class OperandSelections {
       // earlier interval. Recheck availability at every subsequent use.
       if (retained_callee && !retained) return {};
       if (!retained_callee && (!outer_property || !retained)) {
-        reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
+        reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls, nullptr, arm.start);
         if (!reference && !retained) return {};
         // An existing literal enclosing the exact callee keeps its placement.
         if (reference && !reference->literal_callee) owner = reference->reference;
@@ -3279,7 +3288,7 @@ class OperandSelections {
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
       std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {},
       const PrefixOperand* staged_operand = nullptr, InlineReferences* inline_calls = nullptr,
-      std::optional<OpId> arm_root = {}) {
+      std::optional<OpId> arm_root = {}, std::optional<OpId> entering_reference = {}) {
     const auto dispatch = exception_owner.value_or(call);
     // Use IDs are ordered within an individual consumer. Siblings in the
     // selected operation occupy the enclosing argument's position first.
@@ -3452,6 +3461,8 @@ class OperandSelections {
         // walk, keeping all event and dispatch checks at the physical site.
         const auto owner = InlinePrefixOwner(LaterOperandSite(id));
         const auto root = checked_root(owner) && composed_root(owner) ? owner : roots_[site.value];
+        // No saved sibling may cross a receiver evaluation or computed key.
+        if (entering_reference == root && !Pure(op)) predicate_started = true;
         // This selection's own branch leads to the phase where its prefix
         // ends. A completed child can advance to its join; a later use of
         // this same selection cannot advance this prefix past its boundary.
