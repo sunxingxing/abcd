@@ -477,6 +477,49 @@ try {
         }
     }
   }
+  const combine = 'data:text/javascript,export function join(...args) { return args; }';
+  for (const [name, args, result] of [
+    ['oldOnly', 'n--, x ? x.left : o.right', 'answer'],
+    ['oldAndNew', 'n++, x?.left, n', 'answer'],
+    ['afterCall', 'n++, x?.left', 'n'],
+    ['readBefore', 'n, n--, x ? x.left : o.right', 'answer'],
+  ]) {
+    const source = `import { join } from "fixture";
+      export function run(o, x, n) {
+        const answer = o.send(join(${args}));
+        return ${result};
+      }`;
+    const bind = text => load(text.replace('"fixture"', JSON.stringify(combine)), 'run');
+    const original = await bind(source);
+    const trace = (run, take, number, fault) => {
+      const events = [];
+      const read = (key, value) => {
+        events.push(key);
+        if (key === fault) throw key;
+        return value;
+      };
+      const n = {valueOf() { return read('convert', number); }};
+      const o = {
+        get right() { return read('right', 2); },
+        get send() {
+          return read('get', function(values) {
+            return read('send', [this === o, values.map(v => v === n ? 'original' : v)]);
+          });
+        },
+      };
+      const x = take ? {get left() { return read('left', 1); }} : null;
+      try { return [run(o, x, n), events]; }
+      catch (error) { return [error, events]; }
+    };
+    for (const opt of [0, 2]) {
+      const actual = await bind(published(name, source, opt));
+      for (const take of [false, true]) for (const number of ['4', 6n])
+        for (const fault of [undefined, 'get', 'convert', 'left', 'right', 'send']) {
+          assert.deepEqual(trace(actual, take, number, fault), trace(original, take, number, fault));
+          ++comparisons;
+        }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});

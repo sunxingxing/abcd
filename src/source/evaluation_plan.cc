@@ -758,7 +758,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         }
         const auto source = PostfixSource(graph, plan, inc);
         if (!source || !unset(source->value)) continue;
-        std::size_t others = 0; bool later = true; std::uint32_t consumer = 0, consumer_use = 0;
+        std::size_t others = 0; bool later = true; std::optional<analysis::UseId> consumer;
         for (auto at = readers[graph.ops[source->value].result->value]; at; at = next_reader[at->value]) {
           const auto& use = graph.uses[at->value];
           if (*at == graph.ops[i].first_use) continue;
@@ -766,21 +766,24 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           ++others;
           later &= owner && (numeric_order ? numeric_order->Before(graph, inc,
               graph.ops[owner->value].block, graph.ops[owner->value].order) :
-              graph.ops[owner->value].block == graph.ops[i].block && graph.ops[owner->value].order > graph.ops[i].order);
-          if (owner) { consumer = graph.ops[owner->value].order; consumer_use = at->value; }
+              (graph.ops[owner->value].block != graph.ops[i].block || graph.ops[owner->value].order > graph.ops[i].order));
+          if (owner) consumer = *at;
         }
-        // Reads of the new value follow the old value's consumer, which writes it.
-        // Phased proposals are checked against actual native successful-write
-        // dominance by VerifyNumericUpdateRecovery, including catch saves. Raw
-        // block order cannot stand in for the resulting expression's read order.
-        for (auto at = readers[graph.ops[i].result->value]; at && later && !numeric_order; at = next_reader[at->value]) {
-          const auto& use = graph.uses[at->value];
-          const auto* owner = std::get_if<analysis::OpId>(&use.owner);
-          // The same consumer may read it as a later operand (`o.m(i++, i)`).
-          if (owner && graph.ops[owner->value].block == graph.ops[i].block && (graph.ops[owner->value].order < consumer ||
-              (graph.ops[owner->value].order == consumer && at->value < consumer_use))) later = false;
+        if (!later || others != 1 || !consumer) continue;
+        const auto owner = std::get<analysis::OpId>(graph.uses[consumer->value].owner);
+        const auto& call = graph.ops[owner.value];
+        // Only local proposals have comparable operation ordinals. Across
+        // blocks the operand interval must own the conversion, then recovery
+        // checks dominance of the successful native write over new-value reads.
+        if (!numeric_order && call.block == graph.ops[i].block) {
+          for (auto at = readers[graph.ops[i].result->value]; at && later; at = next_reader[at->value]) {
+            const auto* reader = std::get_if<analysis::OpId>(&graph.uses[at->value].owner);
+            if (!reader || graph.ops[reader->value].block != call.block) continue;
+            const auto order = graph.ops[reader->value].order;
+            later = order > call.order || (order == call.order && at->value > consumer->value);
+          }
         }
-        if (others == 1 && later) {
+        if (later) {
           plan.operations[i] = {EvaluationKind::kPostfixUpdate, {}, {}};
           if (postfix_marked) *postfix_marked = true;
         }
