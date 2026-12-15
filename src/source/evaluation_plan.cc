@@ -156,7 +156,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     plan.phase_prefix_domain = phased_prefixes;
     plan.phase_selection_placement = selection_placement.placement;
     plan.retain_indexed_selections = selection_placement.retain_indexed_selections;
-    plan.eager_reference = selection_placement.eager_reference;
+    plan.eager_references.assign(selection_placement.eager_references.begin(), selection_placement.eager_references.end());
     plan.invocation_end = selection_placement.invocation_end;
     if (const auto* projection = selection_placement.projection; projection) {
       const auto& skeleton = projection->skeleton;
@@ -1885,10 +1885,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       LiteralProjectionRetry* literal_retry = nullptr, std::span<const analysis::OpId> repeats = {},
       std::optional<analysis::OpId> retain_indexed_selections = {},
       const EvaluationSyntaxChoices* preferred_syntax = nullptr,
-      std::optional<analysis::OpId> eager_reference = {}) {
+      std::span<const analysis::OpId> eager_references = {}) {
     auto placement = selection_placement;
     placement.retain_indexed_selections = retain_indexed_selections;
-    placement.eager_reference = eager_reference;
+    placement.eager_references = eager_references;
     return BuildEvaluation(graph, declarations, object_definitions, incoming, functions,
         modules, EvaluationFlow::kPhased, demands, initializers, closure_writes, definitions, receiver_guards,
         entry_demands, self_order, {}, arrays, guarded, for_of, derived, PhasePrefixDomain::kSelection, placement,
@@ -2036,18 +2036,24 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (!current || !current->phis || receiver_uses != ReceiverUses::kMemberReference ||
         current->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
     if (!pending) return selected;
-    // Only PendingReferenceArgument consumes eager_reference. Without an
-    // argument edge this rebuild cannot change the ordinary placement.
-    const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[pending->call.value].operation);
-    if (!invoke || !invoke->arguments) return selected;
-    // Preserve the ordinary composition and saved-operand routes when they
-    // already place the Reference. This one trial changes the argument proof
-    // of the unresolved invocation using the same immutable phased inputs.
+    // A single new schedule must account for every missing Reference.
+    // Collect demands in operation order without rebuilding per call.
+    std::vector<analysis::OpId> requests;
+    try {
+      for (auto next = pending; next; next = first_missing(*current, next->call.value + 1)) {
+        const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[next->call.value].operation);
+        if (invoke && invoke->arguments) requests.push_back(next->call);
+      }
+    } catch (const std::bad_alloc&) { return Error::kResourceLimit;
+    } catch (const std::length_error&) { return Error::kResourceLimit; }
+    if (requests.empty()) return selected;
     auto direct = build_selected(current->exception_stage_domain, {}, nullptr,
-        CatchPhiBindings::kPreserve, nullptr, {}, {}, nullptr, pending->call);
+        CatchPhiBindings::kPreserve, nullptr, {}, {}, nullptr, requests);
     if (const auto* checked = std::get_if<EvaluationPlan>(&direct);
-        checked && MemberProperty(graph, *checked, pending->call) == pending->property &&
-        !first_missing(*checked)) return direct;
+        checked && !first_missing(*checked) &&
+        std::ranges::all_of(requests, [&](analysis::OpId call) {
+          return MemberProperty(graph, *checked, call) == MemberProperty(graph, *current, call);
+        })) return direct;
     return selected;
   }
   auto staged = build_selected(ExceptionStageDomain::kUniform, {});

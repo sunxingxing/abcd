@@ -125,7 +125,7 @@ try {
       assert.equal(record.source_status, 0, `O${level} ${name}: ${JSON.stringify(record.source_failure)}`);
       const recovered = readFileSync(join(output, record.source), 'utf8');
       if (level === 2 && name === 'before-allocation')
-        assert.match(recovered, /if \([^\n]*\.get\([^\n]*\{/, 'retain the earlier statement-backed choice');
+        assert.match(recovered, /if \([^{};]*\.get\([^{};]*\)\s*\{/, 'retain the earlier statement-backed choice');
       comparisons += await compare(source(fixtures[name]), recovered);
     }
     assert.equal(published.size, Object.keys(fixtures).length);

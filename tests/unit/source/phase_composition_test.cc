@@ -1014,7 +1014,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
     test::Check(!MemberReferenceInline(graph, plan, *call, *callee));
     plan.phase_selection_placement = PhaseSelectionPlacement::kExpression;
     plan.phase_prefix_domain = PhasePrefixDomain::kSelection;
-    plan.eager_reference = *call;
+    plan.eager_references = {*call};
     bool guarded = false;
     test::Check(std::holds_alternative<InitialPhaseSelections>(BuildPhaseSelectionOperands(graph, plan, guarded)));
     const bool placed = MemberReferenceInline(graph, plan, *call, *callee);
@@ -1185,7 +1185,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
       if (std::holds_alternative<ValueNamedRead>(graph.ops[i].operation)) comma = OpId{i};
     test::Check(comma.has_value());
     const PhaseCallReference reference{*callee, *call};
-    test::Check(evaluation.eager_reference == call && MemberReferenceInline(graph, evaluation, *call, *callee));
+    test::Check(evaluation.RequestsEagerReference(*call) && MemberReferenceInline(graph, evaluation, *call, *callee));
     test::Check(std::ranges::any_of(evaluation.phase_selections, [&](const auto& selected) {
       return std::ranges::find(selected.prefix, *comma) != selected.prefix.end() &&
           std::ranges::find(selected.ancestors, reference) != selected.ancestors.end();

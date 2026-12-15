@@ -848,7 +848,7 @@ class OperandSelections {
     std::vector<std::size_t> nested;
     nested.resize(regions.size());
     GroupDependencies dependencies(groups.size());
-    std::vector<std::size_t> pending_dispatch;
+    std::vector<std::pair<std::size_t, OpId>> pending_dispatch;
     std::optional<LaterSelections> later(std::in_place, groups, region_index);
     InlineReferences inline_calls{calls, {}};
     const auto depend_on_inline_calls = [&](std::size_t group, std::size_t enclosure) {
@@ -925,10 +925,10 @@ class OperandSelections {
           if (const auto reference = calls[outer.value]; reference && *reference != group_index) {
             dependencies.Add(*reference, group_index);
             prefix_dispatch = outer;
-          } else if (!reference && outer == plan_.eager_reference) {
+          } else if (!reference && plan_.RequestsEagerReference(outer)) {
             // A later eager operand may prove the enclosing Reference only
             // after this argument. Borrow its dispatch provisionally.
-            pending_dispatch.push_back(group_index);
+            pending_dispatch.emplace_back(group_index, outer);
             prefix_dispatch = outer;
           }
         }
@@ -1120,8 +1120,8 @@ class OperandSelections {
     }
     // Require the actual Reference owner, including its scope and prefix
     // dependencies. A missing or self-dependent proof cannot supply dispatch.
-    for (const auto group : pending_dispatch) {
-      const auto owner = calls[plan_.eager_reference->value];
+    for (const auto& [group, outer] : pending_dispatch) {
+      const auto owner = calls[outer.value];
       if (!owner || *owner == group) closed[group] = 0;
       else dependencies.Add(*owner, group);
     }
@@ -1390,7 +1390,7 @@ class OperandSelections {
       // CallPrefix proves the inner lookup and Ancestors checks the outer
       // Reference. Only the requested root's argument can supply this proof.
       const auto outer = root_inputs_[operand.value];
-      if (plan_.eager_reference != execution || *call == execution || !outer ||
+      if (!plan_.RequestsEagerReference(execution) || *call == execution || !outer ||
           graph_.uses[outer->value].role != OperandRole::kArgument ||
           graph_.uses[outer->value].owner != decltype(use.owner){execution} ||
           !ReferenceArguments::PendingProperty(graph_, plan_, execution)) return {};
@@ -1400,7 +1400,7 @@ class OperandSelections {
     // onward, the existing inline owner must cover every original effect
     // and catch, including the remaining arguments, up to the invocation.
     if (*call == execution &&
-        (plan_.eager_reference != *call ||
+        (!plan_.RequestsEagerReference(*call) ||
          !ReferenceInterval(graph_.ops[operand.value].block, graph_.ops[call->value].block,
                             *call, *call, true))) return {};
     // The inner invocation's interval ends before suspension. Leave selection
