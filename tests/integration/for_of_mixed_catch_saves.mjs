@@ -147,6 +147,69 @@ function observeCatchLifetime(run, fault, closing, returning) {
   return {events, completion, captured: saved.map(value => identify(value.item()))};
 }
 
+async function recoverModule(input, name, level) {
+  const output = join(work, `${name}-O${level}`);
+  const abc = output + '.abc';
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+    `--opt-level=${level}`, `--output=${abc}`, input]);
+  execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const record = records.find(row => row.source_status !== 2);
+  assert.ok(record?.source_complete, `${name} O${level}: ${JSON.stringify(record?.source_failure)}`);
+  const {run} = await import(pathToFileURL(join(output, record.source)));
+  return run;
+}
+
+// The catch can flow straight to IteratorClose, with no intervening copy.
+// Distinguish the last committed value from the partially computed result.
+function observeExit(run, failAt, closing) {
+  const events = [];
+  const items = {
+    *[Symbol.iterator]() {
+      try { yield {active: false}; yield {active: true}; }
+      finally {
+        events.push('close');
+        if (closing) throw 'close';
+      }
+    },
+  };
+  const visit = value => {
+    events.push(value);
+    if (events.length === failAt) throw 'visit';
+    return events.length;
+  };
+  try { return [events, 'return', run(items, 7, visit)]; }
+  catch (error) { return [events, 'throw', error]; }
+}
+
+async function compareCatchExits() {
+  for (const result of ['current', 'next']) for (const conditional of [false, true]) {
+    const name = 'exit-' + result + '-' + conditional;
+    const input = join(work, name + '.mjs');
+    const source = `export function run(items, start, visit) {
+      let current = start;
+      for (const item of items) {
+        if (item.active) {
+          let next = null;
+          try {
+            ${conditional ? 'if (current)' : ''} next = visit(current);
+            current = visit(next);
+          } catch { return ${result}; }
+        } else current = visit(item);
+      }
+      return current;
+    }`;
+    writeFileSync(input, source);
+    const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
+    for (const level of [0, 2]) {
+      const run = await recoverModule(input, name, level);
+      for (const fail of [0, 1, 2, 3]) for (const closing of [false, true])
+        assert.deepEqual(observeExit(run, fail, closing), observeExit(original, fail, closing),
+          `${name} O${level} ${fail}/${closing}`);
+    }
+  }
+}
+
 async function compareCatchLifetimes() {
   const wrap = body => `export function run(make, visit, recover) { ${body} }`;
   const load = source => import('data:text/javascript,' + encodeURIComponent(source));
@@ -157,15 +220,7 @@ async function compareCatchLifetimes() {
     writeFileSync(input, source);
     const {run: original} = await load(source);
     for (const level of [0, 2]) {
-      const output = join(work, `${name}-O${level}`);
-      const abc = output + '.abc';
-      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-        `--opt-level=${level}`, `--output=${abc}`, input]);
-      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
-      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
-      const record = records.find(row => row.source_status !== 2);
-      assert.ok(record?.source_complete, `${name} O${level}: ${JSON.stringify(record?.source_failure)}`);
-      const {run} = await import(pathToFileURL(join(output, record.source)));
+      const run = await recoverModule(input, name, level);
       for (const fault of ['none', 'make', 'acquire', 'next', 'first', 'second', 'both', 'recover'])
         for (const closing of ['normal', 'missing', 'getter', 'call', 'primitive'])
           for (const returning of [false, true]) {
@@ -185,6 +240,7 @@ async function compareCatchLifetimes() {
 }
 
 try {
+  await compareCatchExits();
   await compareCatchLifetimes();
   for (const {name, value, nested} of forms) {
     const body = `for (const value of ${nested ? 'group' : 'items'}) {

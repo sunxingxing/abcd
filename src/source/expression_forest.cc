@@ -636,9 +636,14 @@ class ForestBuilder {
         const auto& edge=graph_.edges[close->edge.value];
         if (!HasExplicitForOfPayload(close->pending.kind, edge.kind == analysis::FlowEdgeKind::kException,
             iteration_view_->close_blocks[edge.source.value])) continue;
-        const auto b=edge.source;
-        Require(graph_.phases[b.value].operation.has_value(),Error::kOrigin);
-        const auto origin=graph_.ops[graph_.phases[b.value].operation->value].origin;
+        // A close edge can leave a Catch phase. Its operation belongs
+        // to Before, but both phases share the checked input site.
+        const auto site = graph_.phases[edge.source.value].instruction;
+        Require(site.value < graph_.input.sites.size(), Error::kOrigin);
+        const auto op = graph_.input.sites[site.value];
+        Require(op && op->value < graph_.ops.size(), Error::kOrigin);
+        const auto origin = graph_.ops[op->value].origin;
+        Require(origin.value < graph_.origins.size() && graph_.origins[origin.value].site == site, Error::kOrigin);
         const analysis::ValueOperand payload=std::holds_alternative<ForOfUndefined>(*close->payload)?analysis::ValueOperand{analysis::SpecialValue::kUndefined}:analysis::ValueOperand{std::get<analysis::ValueId>(*close->payload)};
         forest_.for_of_exits[n]=Operand(payload,{origin.value});
       }
