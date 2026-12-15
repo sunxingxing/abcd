@@ -679,8 +679,11 @@ async function checkNestedOperands(root) {
   const arm = '(item.current?.format(0, step) + " next=") + item.current?.format(item.current?.right - step)';
   const argument = selected => `receiver.write("range=" + (${selected}) + "; step=" + item.count)`;
   const choice = `item.current?.left < 10 ? "" : ${arm}`;
+  const longer = choice.replace(' + item.current?.format(item.current?.right',
+    ' + item.current?.format(2, step) + item.current?.format(item.current?.right');
   const variants = [
     ['nested-try', `try { return ${argument(choice)}; } catch (error) { return item.fail(error); }`, 'function', 0],
+    ...[0, 2].map(opt => ['nested-longer', `try { return ${argument(longer)}; } catch (error) { return item.fail(error); }`, 'function', opt]),
     ['nested-shared-immediate', `try { return ${argument(choice)}; } catch (error) { return item.fail(error); }`, 'function', 2],
     ['nested-await', `return await ${argument(choice)};`, 'async function', 0],
     ['nested-distinct', `try { return ${argument(choice.replace('right - step', 'right - 7'))}; } catch (error) { return item.fail(error); }`, 'function', 2],

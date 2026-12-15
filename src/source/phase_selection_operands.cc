@@ -161,12 +161,16 @@ class OperandSelections {
     WorkBlockId join;
     std::optional<OpId> consumer;
   };
+  struct ArmIntervals {
+    const SelectionRegion* start = nullptr;
+    std::optional<WorkBlockId> previous_join;
+  };
   struct Group {
     std::size_t first, end;
     std::optional<std::size_t> parent, child, sibling;
     std::optional<OpId> execution, prefix_dispatch, enclosing_reference, lexical_anchor;
     std::optional<LaterArgumentSlot> later_argument;
-    const SelectionRegion* arm_start = nullptr;
+    ArmIntervals arm;
   };
   struct LaterSelectionStep {
     enum class Kind : std::uint8_t { kReference, kPrefix, kDecision };
@@ -777,23 +781,32 @@ class OperandSelections {
       // siblings precede the first test, even when it consumes the final join.
       // Bind that interval only once per original arm.
       const SelectionRegion* start = nullptr;
+      std::optional<WorkBlockId> preceding;
       for (const auto branch : region.arm_prefixes) {
         const auto index = region_index.Find(branch);
         const auto owner = branches[branch.value];
         if (!index || !owner || regions[*index].prefix_parent != region.branch) {
-          start = nullptr;
+          start = nullptr; preceding.reset();
           continue;
         }
-        if (regions[*index].arm_entry) start = &regions[*index];
+        if (regions[*index].arm_entry) {
+          start = &regions[*index];
+          preceding.reset();
+        }
         if (!start) continue;
         auto& group = groups[*owner];
         const auto& input = operands[group.first];
+        // A saved eager operand between selections belongs to the same
+        // lazy arm. Partition at each join, including intermediate consumers
+        // whose result is itself saved before the final phi input.
+        if (input.region == *index) group.arm.previous_join = preceding;
+        preceding = regions[*index].join;
         // The selected value may feed an eager operand of the incoming
         // expression. Its earlier siblings still execute inside this arm.
         const auto root = roots_[input.consumer.value];
         if (BeforeLogicalFusion(graph_, plan_, root.value).kind != EvaluationKind::kPhiInput)
           continue;
-        if (input.region == *index) group.arm_start = start;
+        if (input.region == *index) group.arm.start = start;
         start = nullptr;
       }
       // Index nested arm predicates under the same execution root.
@@ -949,7 +962,7 @@ class OperandSelections {
         std::optional<OpId> local_dispatch;
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, enclosing_argument,
                            prefix_dispatch, inline_calls, outer_property, enclosing_lookup, group.lexical_anchor,
-                           local_dispatch, previous ? nullptr : group.arm_start, retained_callee);
+                           local_dispatch, previous ? ArmIntervals{} : group.arm, retained_callee);
         if (!entry) { complete = false; break; }
         if (local_dispatch) group.prefix_dispatch = local_dispatch;
         const auto children_dispatch = local_dispatch ? local_dispatch : prefix_dispatch;
@@ -1527,7 +1540,7 @@ class OperandSelections {
       std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
       std::optional<OpId> outer_property, std::optional<OpId> enclosing_lookup,
       std::optional<OpId>& lexical_anchor, std::optional<OpId>& local_dispatch,
-      const SelectionRegion* arm_start, bool& retained_callee) {
+      ArmIntervals arm, bool& retained_callee) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1612,8 +1625,8 @@ class OperandSelections {
       operands_.clear();
       // Check the eager reads up to the first predicate on this path.
       // Publish only the current predicate's own prefix with its operand.
-      const auto& first = arm_start ? *arm_start : region;
-      const auto begin = arm_start ? arm_start->arm_entry : previous;
+      const auto& first = arm.start ? *arm.start : region;
+      const auto begin = arm.start ? arm.start->arm_entry : previous;
       if (!prefix_dispatch && plan_.exception_stage_domain == ExceptionStageDomain::kUniform &&
           IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, execution)) {
         // The field tail executes after its value. A predicate can read
@@ -1642,15 +1655,28 @@ class OperandSelections {
       // Several proved short-circuit tests can enter the same arm. Permit
       // their shared landing, while still checking each later corridor block,
       // edge copy and original operation on the path to the predicate.
-      const bool joined_entry = previous.has_value() || arm_start != nullptr;
-      if (begin && !Inert(*begin, first.header, joined_entry) &&
-          !SiblingPrefix(*begin, first.header, std::span(prefix_).first(*count)) &&
-          !Prefix(*begin, first.header, consumer, first.branch, prefix_count, joined_entry, input,
-                  previous_input, dispatch, *count, nullptr, &inline_calls)) return {};
+      const auto interval = [&](WorkBlockId start, const SelectionRegion& part) {
+        std::size_t matched = 0;
+        return Inert(start, part.header, true) ||
+            SiblingPrefix(start, part.header, std::span(prefix_).first(*count)) ||
+            Prefix(start, part.header, consumer, part.branch, matched, true, input,
+                   previous_input, dispatch, *count, nullptr, &inline_calls);
+      };
+      if (begin && !interval(*begin, first)) return {};
       if (&first != &region) {
         count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls,
                                 enclosing_lookup, lexical_anchor);
         if (!count) return {};
+      }
+      if (arm.previous_join) {
+        // Only saved siblings of this consumer need the additional interval.
+        // Completed independent operands already have their own proof.
+        for (auto u = graph_.ops[consumer.value].first_use.value; u < input.value; ++u) {
+          const auto producer = EvaluationProducer(graph_, plan_, UseId{u});
+          if (!producer || EarlierOperand(*producer, consumer, input, true, dispatch, true) != UseId{u}) continue;
+          if (!interval(*arm.previous_join, region)) return {};
+          break;
+        }
       }
       prefix_count = *count;
     } else prefix_count = reference->count;
@@ -4351,8 +4377,10 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
     // to spell the immediate at its reads. A predicate that selects the argument
     // may have no data-flow owner until selection discovery succeeds. Its use
     // still reads the same effect-free immediate. Another call may observe
-    // that same value without owning its evaluation. Only an observation in
-    // the pending call authorizes this retry; replay checks every original use.
+    // that same value without owning its evaluation. The argument forest
+    // assigns nested calls and their operands to the enclosing Reference.
+    // Only propose repeats in this domain. Replay checks every original use.
+    const auto enclosing = references.ArgumentCall(call);
     for (const auto& use : graph.uses) {
       if (use.life != ValueLife::kLive || IsIdentityPhiInput(plan, use)) continue;
       const auto* consumer = std::get_if<OpId>(&use.owner);
@@ -4362,7 +4390,9 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       if (!result) continue;
       auto& observation = observations[result->op.value];
-      if (observation == Observation::kCandidate && references.ArgumentCall(use) == call)
+      if (observation != Observation::kCandidate) continue;
+      const auto owner = references.ArgumentCall(use);
+      if (owner == call || (enclosing && owner == enclosing))
         observation = Observation::kObserved;
     }
     const auto admitted = [](Observation observation) {

@@ -1928,7 +1928,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   // A returned plan owns its search result. Reuse even a negative result
   // on the unchanged fallback, but never carry it across a replacement.
   const auto retry_arguments = [&](std::variant<EvaluationPlan, EvaluationFailure> selected,
-                                   std::optional<Reference>* pending = nullptr)
+                                   std::optional<Reference>* pending = nullptr,
+                                   std::vector<analysis::OpId>* retained = nullptr)
       -> std::variant<EvaluationPlan, EvaluationFailure> {
     auto* prior = std::get_if<EvaluationPlan>(&selected);
     if (!prior || receiver_uses != ReceiverUses::kMemberReference ||
@@ -1938,7 +1939,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     if (!missing) return selected;
     const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[missing->call.value].operation);
     if (!invoke || !invoke->arguments) return selected;
-    std::vector<analysis::OpId> repeats;
+    std::vector<analysis::OpId> local_repeats;
+    auto& repeats = retained ? *retained : local_repeats;
     try {
       repeats = ProposeRepeatedArgumentImmediates(graph, *prior, missing->call);
     } catch (TreeStructureError error) {
@@ -2030,8 +2032,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   if (!prior->exceptions || std::ranges::none_of(prior->exceptions->staging,
       [](const auto& slot) { return slot.has_value(); })) {
     std::optional<Reference> pending;
+    std::vector<analysis::OpId> repeated;
     auto selected = retry_arguments(
-        FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions), &pending);
+        FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions), &pending, &repeated);
     const auto* current = std::get_if<EvaluationPlan>(&selected);
     if (!current || !current->phis || receiver_uses != ReceiverUses::kMemberReference ||
         current->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
@@ -2047,8 +2050,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     } catch (const std::bad_alloc&) { return Error::kResourceLimit;
     } catch (const std::length_error&) { return Error::kResourceLimit; }
     if (requests.empty()) return selected;
+    // The same immutable observations can expose nested selections even
+    // when only the eager argument trial can place their enclosing lookup.
     auto direct = build_selected(current->exception_stage_domain, {}, nullptr,
-        CatchPhiBindings::kPreserve, nullptr, {}, {}, nullptr, requests);
+        CatchPhiBindings::kPreserve, nullptr, repeated, {}, nullptr, requests);
     if (const auto* checked = std::get_if<EvaluationPlan>(&direct);
         checked && !first_missing(*checked) &&
         std::ranges::all_of(requests, [&](analysis::OpId call) {
