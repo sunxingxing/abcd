@@ -1,5 +1,12 @@
 # 当前状态
 
+## 嵌套迭代器关闭后的分阶段跳转
+
+- **共因**　[树流验证](../../../src/source/tree_flow.cc)直接按最终完成种类检查第一条语句，随后[关闭验证](../../../src/source/for_of_recovery.cc)也要求原始与实际关闭种类相同。内层退出后直接回到外层循环头时，带保护区的普通及条件嵌套在 O2 都因第一步跳出复制作用域而拒绝。
+- **范围**　[自建用例](../../../tests/integration/for_of_close_reentry.mjs)覆盖条件进入、普通进入和退出后仍需执行外层语句的反例。显式带标签的外层 continue 在另组变体更早被 [CloseEntryError::kAdvanceIdentity](../../../src/source/close_entries.h) 拒绝，尚需验证迭代推进方法的身份。
+- **适用与复用**　复用[退出复制计划](../../../src/source/for_of_emission.cc)已验证的循环目标。第一跳必须命中复制作用域，IterationLoop 检查赋值后跳转。EmittedPending 仅对恢复到 continue 的复制路径映射第一跳，沿关闭链保留原完成种类，异常仍检查原始优先级和目标。每个已绑定状态增加一个枚举字段，无新增拓扑。
+- **验证**　共享库构建及 40 项定向 CTest 通过。三个变体在 O0、O2 重新编译，通过[字节码回放](../../../tests/integration/for_of_close_reentry_oracle.mjs)对照正常、耗尽、谓词抛错、关闭抛错及非对象返回，共 30 组。两条定向记录以 8 个请求线程完整导出。目标包含延迟导入，已用 SDK 以 O0、O2 编译通过。未运行设备或全量回归。
+
 ## 已保存方法跨越必经参数读取
 
 - **共因**　[调用规划](../../../src/source/call_plan.cc)先排除支配调用的操作，再检查输入依赖，遗漏了每条路径都会执行的 getter 和转换。[参数前缀](../../../tests/integration/argument_snapshot_prefix.mjs)及[异常状态](../../../tests/integration/invocation_catch_state.mjs)原先拒绝或省略方法，条件执行的参数已有独立依赖证据。

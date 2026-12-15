@@ -159,6 +159,20 @@ class BreakRelays {
   std::pmr::vector<Jump*> path_;
 };
 
+// The first leg of a staged continue leaves the copy scope by break.
+// The emission proof checks the original loop destination and IterationLoop
+// checks the resumed statement. Throws never resume this transfer.
+PendingCompletionKind EmittedPending(const ForOfEmissionView& view, const ForOfEmissionClose& close) {
+  if (!close.transfer || close.pending.kind != PendingCompletionKind::kContinue) return close.pending.kind;
+  const auto index = view.exit_copies.Transfer(*close.transfer);
+  if (!index) return close.pending.kind;
+  Need(*index < view.exit_copies.routes.size());
+  const auto& resume = view.exit_copies.routes[*index].resume;
+  const auto* jump = resume ? std::get_if<ForOfLoopResume>(&*resume) : nullptr;
+  Need(jump && jump->kind == LoopTransferKind::kContinue);
+  return PendingCompletionKind::kBreak;
+}
+
 void BindCloseActions(BreakRelays& relays, const FunctionTree& tree,const OriginalIterations& original,
     const RecoveryFlow& flow,std::span<const std::optional<std::uint32_t>> entries,
     std::pmr::vector<std::optional<std::uint32_t>>& bound,std::pmr::memory_resource& scratch,bool bind_emitted_actions, std::span<const StmtId> frame_returns) {
@@ -198,7 +212,7 @@ void BindCloseActions(BreakRelays& relays, const FunctionTree& tree,const Origin
       entry = relays.Resolve(tree, flow, entries, *entry, loop);
     }
     if (!entry || entry->value >= entries.size() || !entries[entry->value] ||
-        flow.iteration_closes[*entries[entry->value]].pending != close->pending.kind) {
+        flow.iteration_closes[*entries[entry->value]].pending != EmittedPending(original.view, *close)) {
       Need(!required);
       continue;
     }
@@ -837,12 +851,17 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     // A chain starts at an emitted action or the RETURN edge of a yield.
     // Bind subsequent closes to their original qualified entries through
     // each preserving outcome. Shared tails are checked once per state.
-    std::pmr::vector<std::optional<std::uint32_t>> actions(routes.size(), {}, &scratch);
+    struct Action {
+      std::uint32_t close;
+      PendingCompletionKind original;
+      bool operator==(const Action&) const = default;
+    };
+    std::pmr::vector<std::optional<Action>> actions(routes.size(), {}, &scratch);
     ClosedThrowTargets closed_targets(f, *certificate, native.statements, close_entries, scratch);
-    const auto bind = [&](std::uint32_t state, std::uint32_t close) {
+    const auto bind = [&](std::uint32_t state, std::uint32_t close, PendingCompletionKind original) {
       Need(state < actions.size() && close < f.iteration_closes.size());
-      Need(!actions[state] || *actions[state] == close);
-      actions[state] = close;
+      Need(!actions[state] || *actions[state] == Action{close, original});
+      actions[state] = Action{close, original};
     };
     for (std::size_t unit = 0; unit < native.view.closes.size(); ++unit) {
       const auto& local = native.view.closes[unit];
@@ -854,7 +873,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
           entry->protocol == local->protocol && entry->original.pending == local->pending);
       const auto root = certificate->roots[entry - certificate->entries.begin()];
       Need(root);
-      bind(*root, *bound_closes[unit]);
+      Need(f.iteration_closes[*bound_closes[unit]].pending == EmittedPending(native.view, *local));
+      bind(*root, *bound_closes[unit], local->pending.kind);
     }
     for (const auto id : certificate->order) {
       if (!actions[id]) continue;
@@ -862,10 +882,10 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
       const auto* index = std::get_if<CompletionEntryIndex>(&state.position);
       Need(index && index->value < certificate->entries.size() && state.executes);
       const auto& entry = certificate->entries[index->value];
-      const auto close_id = *actions[id];
+      const auto close_id = actions[id]->close;
       const auto& close = f.iteration_closes[close_id];
       Need(entry.protocol.value < native.statements.size() && close.loop == native.statements[entry.protocol.value] &&
-          close.pending == entry.original.pending.kind && close.pending != PendingCompletionKind::kThrow);
+          actions[id]->original == entry.original.pending.kind && close.pending != PendingCompletionKind::kThrow);
       if (close.guard_bypass) ark_claimed[close_id] = 1;
       for (auto e = state.first; e < state.first + state.count; ++e) {
         const auto& transition = certificate->transitions[e];
@@ -873,7 +893,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
         Need(exit && *exit < certificate->exits.size() && certificate->exits[*exit].entry == index->value);
         const auto& original = certificate->exits[*exit].original;
         const auto outcome = std::ranges::find(close.outcomes, original.outcome.kind, &FlowCloseOutcome::outcome);
-        Need(outcome != close.outcomes.end() && outcome->completion == original.pending.kind);
+        const auto expected = original.pending.kind == actions[id]->original ? close.pending : original.pending.kind;
+        Need(outcome != close.outcomes.end() && outcome->completion == expected);
         Need(!ClosePriorityMismatch(entry.original.pending, original, close.guard_bypass
             ? CloseActivationProof::kArkInline : CloseActivationProof::kStandalone));
         Need(!transition.next || *transition.next < routes.size());
@@ -884,7 +905,10 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
           Need(outcome->target.value < close_entries.size());
           const auto next = close_entries[outcome->target.value];
           Need(next.has_value() == transition.next.has_value());
-          if (next) bind(*transition.next, *next);
+          if (next) {
+            Need(f.iteration_closes[*next].pending == close.pending);
+            bind(*transition.next, *next, actions[id]->original);
+          }
         }
       }
     }
@@ -999,7 +1023,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
       Need(bound_closes[port.unit.value]);
       const auto index=*bound_closes[port.unit.value];
       ark=&f.iteration_closes[index];ark_claimed[index]=1;
-      Need(ark->guard_bypass && ark->loop==loop.statement && ark->pending==port.pending.kind);
+      Need(ark->guard_bypass && ark->loop==loop.statement && ark->pending==EmittedPending(native.view, original));
     }
     const auto& out=port.outcome;
     Need(!ClosePriorityMismatch(port.pending,out,ark?CloseActivationProof::kArkInline:CloseActivationProof::kStandalone));

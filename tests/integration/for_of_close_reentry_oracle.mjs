@@ -60,6 +60,9 @@ function replay({code, target, handlers}, args, calls) {
       case 'noteq': acc = !equal(read(y), acc); break;
       case 'stricteq': acc = read(y) === acc; break;
       case 'less': acc = read(y) < acc; break;
+      case 'tonumeric':
+        assert.equal(typeof acc, 'number'); // The fixture increments a numeric counter.
+        break;
       case 'inc': ++acc; break;
       case 'istrue':
       case 'callruntime.istrue': acc = !!acc; break;

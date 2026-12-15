@@ -691,6 +691,14 @@ class FlowCheck {
       }
       Require(statement && statement->value<tree_.statements.size(),Error::kPlacement);
       const auto& syntax=tree_.statements[statement->value].statement;
+      // A staged jump first exits the verified copy scope. IterationLoop
+      // validates its continuation after all edge assignments.
+      if (const auto route = iteration_->exit_copies.Transfer(*close->transfer)) {
+        const auto* jump = std::get_if<BreakStmt>(&syntax);
+        Require(jump && *route < flow_.for_of->break_scopes.size() &&
+            jump->target == flow_.for_of->break_scopes[*route], Error::kPlacement);
+        continue;
+      }
       Require(close->pending.kind==analysis::PendingCompletionKind::kBreak
           ? std::holds_alternative<BreakStmt>(syntax)
           : std::holds_alternative<ContinueStmt>(syntax),Error::kPlacement);

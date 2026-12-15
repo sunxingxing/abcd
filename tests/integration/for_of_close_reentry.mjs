@@ -199,6 +199,71 @@ function observeTryCorridor(run, values, selected, fault) {
   }
 }
 
+function checkStagedLoopExit() {
+  function observe(run, fault) {
+    const events = [];
+    const row = active => ({
+      active,
+      [Symbol.iterator]() {
+        let i = 0;
+        return {
+          next() { events.push('next'); return {value: ++i, done: i > 2}; },
+          return() {
+            events.push('close');
+            if (fault === 'close') throw new Error('close');
+            return fault === 'primitive' ? 0 : {};
+          },
+        };
+      },
+    });
+    try {
+      const result = run([row(true), row(false), row(true)], value => {
+        events.push(value);
+        if (fault === 'test') throw new Error('test');
+        return fault !== 'exhaust';
+      }, error => events.push(error.name));
+      return {events, result};
+    } catch (error) {
+      if (error instanceof assert.AssertionError) throw error;
+      return {events, thrown: error.name};
+    }
+  }
+  for (const [name, guard, tail] of [
+    ['plain', '', ''], ['guarded', 'if (row.active)', ''], ['local', '', 'report(row);'],
+  ]) {
+    const input = join(directory, 'staged-' + name + '.js');
+    writeFileSync(input, `export function run(rows, test, report) {
+      let count = 0;
+      for (const row of rows) {
+        ${guard} for (const item of row) {
+          try { if (test(item)) { count++; break; } }
+          catch (error) { report(error); }
+        }
+        ${tail}
+      }
+      return count;
+    }`);
+    for (const opt of [0, 2]) {
+      const output = input + '-O' + opt;
+      const flags = ['--module', '--merge-abc', '--target-api-version=18', '--opt-level=' + opt];
+      const abc = output + '.abc', roundtrip = output + '-restored.abc';
+      execFileSync(compiler, [...flags, '--extension=js', '--output=' + abc, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const row = records.find(entry => entry.source_status !== 2);
+      assert.ok(row.source_complete, output + JSON.stringify(row.source_failure));
+      execFileSync(compiler, [...flags, '--extension=ts', '--output=' + roundtrip, join(output, row.source)]);
+      if (!disassembler) continue;
+      const [before, after] = [abc, roundtrip].map(binary => {
+        execFileSync(disassembler, ['--verbose', binary, binary + '.pa']);
+        return sdkFixtureReplay(readFileSync(binary + '.pa', 'utf8'));
+      });
+      for (const fault of ['normal', 'exhaust', 'test', 'close', 'primitive'])
+        assert.deepEqual(observe(after, fault), observe(before, fault), output + '/' + fault);
+    }
+  }
+}
+
 function checkTerminalTryCorridors() {
   let comparisons = 0;
   for (const terminal of [true, false]) {
@@ -766,6 +831,7 @@ async function checkImportsInsideIterators() {
 
 try {
   checkTerminalTryCorridors();
+  checkStagedLoopExit();
   await checkCapturedTerminalTry();
   // Returning from the inner loop first closes it, then the outer loop.
   // A catch enclosing only the inner loop remains active for Ark inline close.
