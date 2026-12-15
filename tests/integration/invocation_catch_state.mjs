@@ -177,6 +177,50 @@ async function checkIncompleteClassMembers() {
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
     const record = records.find(row => row.source_status !== 2);
     assert.ok(record, label);
+    if (opt === 2 && label !== 'complete') {
+      assert.equal(record.source_status, 5, JSON.stringify(record));
+      assert.equal(record.source_approximate, true);
+      assert.equal(record.executable, false);
+      assert.equal(record.source_omitted_members, undefined);
+      const emitted = readFileSync(join(output, record.approximate_source), 'utf8');
+      assert.match(emitted, /Reflect\.apply/);
+      const exercise = (mod, flag, fault) => {
+        const instance = mod.Collector && new mod.Collector();
+        const run = label === 'standalone' ? mod.run :
+          label === 'nested' ? instance.run() : instance.run.bind(instance);
+        const events = [];
+        let reads = 0;
+        const step = (key, value) => {
+          events.push(key);
+          if (key === fault) throw key;
+          return value;
+        };
+        const receiver = {
+          get send() {
+            return step('lookup', function(...args) {
+              assert.equal(this, receiver);
+              return step('send', args);
+            });
+          },
+          report(...args) { return ['caught', ...args]; },
+        };
+        const entry = {
+          flag,
+          get index() {
+            delete receiver.send;
+            return step('index' + ++reads, 1);
+          },
+          get left() { return step('left', flag); },
+          get right() { return step('right', !flag); },
+        };
+        return [run(receiver, entry, 'a', 'b', '-'), events];
+      };
+      const recovered = await load(emitted), original = await load(source);
+      for (const flag of [true, false]) for (const fault of ['', 'lookup', 'index1', 'left', 'right', 'index2', 'send']) {
+        assert.deepEqual(exercise(recovered, flag, fault), exercise(original, flag, fault), label);
+      }
+      continue;
+    }
     if (label === 'standalone') {
       assert.equal(record.source_status, 3, JSON.stringify(record));
       assert.equal(record.source_failure?.call_reference?.kind, 1);
@@ -302,14 +346,14 @@ async function checkLiteralArgumentSnapshots() {
   const second = 'second: ((entry.second || (saved = rightState, right)) + prefix) + right';
   const fields = `{ index: entry.index, ${first}, ${second} }`;
   const cases = [
-    ['one-field', `{ ${first} }`, true],
-    ['two-fields', fields, true],
-    ['reordered-fields', `{ ${second}, index: entry.index, ${first} }`, true],
-    ['separate-arguments', `{ ${first} }, { ${second} }`, true],
-    ['preceding-getter', `entry.tail, ${fields}`, true],
-    ['following-getter', `${fields}, entry.tail`, true],
-    ['updated-between-fields', `{ ${first}, middle: (saved = 99, entry.tail), ${second} }`, false],
-    ['updated-before-later-argument', `${fields}, (saved = 99, entry.tail)`, false],
+    ['one-field', `{ ${first} }`, 0],
+    ['two-fields', fields, 0],
+    ['reordered-fields', `{ ${second}, index: entry.index, ${first} }`, 0],
+    ['separate-arguments', `{ ${first} }, { ${second} }`, 0],
+    ['preceding-getter', `entry.tail, ${fields}`, 0],
+    ['following-getter', `${fields}, entry.tail`, 0],
+    ['updated-between-fields', `{ ${first}, middle: (saved = 99, entry.tail), ${second} }`, 5],
+    ['updated-before-later-argument', `${fields}, (saved = 99, entry.tail)`, 3],
   ];
   function observe(run, flag, skipFirst, skipSecond, fault) {
     const events = [];
@@ -342,7 +386,7 @@ async function checkLiteralArgumentSnapshots() {
     });
     return {events, result};
   }
-  for (const [name, args, supported] of cases) {
+  for (const [name, args, status] of cases) {
     const source = `export function run(receiver, entry, left, right, prefix, report) {
       let leftState = 0, rightState = 0;
       if (entry.flag) ++leftState; else ++rightState;
@@ -359,15 +403,15 @@ async function checkLiteralArgumentSnapshots() {
     execFileSync(engine, [join(work, 'source.abc'), output, '--debug-artifacts', '--workers', '8']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
     const record = records.find(row => row.source_status !== 2);
-    if (!supported && !record?.source_complete) {
-      // A subsequent actual write needs its own save and cannot borrow a field's snapshot.
-      assert.equal(record?.source_status, 3, name);
+    assert.equal(record?.source_status, status, name);
+    if (status === 3) {
       assert.equal(record.source_failure?.call_reference?.kind, 1, name);
       continue;
     }
-    assert.equal(record?.source_complete, true, `${name}: ${JSON.stringify(record?.source_failure)}`);
+    assert.equal(record.source_complete, status === 0);
+    if (status === 5) assert.equal(record.source_approximate, true);
     const original = (await load(source)).run;
-    const recovered = (await load(readFileSync(join(output, record.source)))).run;
+    const recovered = (await load(readFileSync(join(output, record.source ?? record.approximate_source)))).run;
     for (const flag of [false, true]) for (const skipFirst of [false, true]) for (const skipSecond of [false, true]) {
       for (const fault of ['', 'lookup', 'index', 'first', 'second', 'tail', 'convert-1', 'convert-2', 'invoke']) {
         assert.deepEqual(observe(recovered, flag, skipFirst, skipSecond, fault),
