@@ -1135,9 +1135,9 @@ async function checkPhasedPostfixReferenceArguments() {
     {name: 'saved-before-reference', prefix: 'const previous = counter++;',
       body: `return log.emit(${select}, values[previous], counter);`, observeCounter: true},
     {name: 'different-catch-values', body: `return log.emit(${select}, values[counter++], input.high);`,
-      observeCounter: true, reject: true},
+      observeCounter: true, savedCall: true},
   ];
-  for (const {name, body, outside, prefix = '', observeCounter, reject} of variants) {
+  for (const {name, body, outside, prefix = '', observeCounter, savedCall} of variants) {
     const guarded = outside ? `try { input.preflight(); } catch (error) { input.handle(error); } ${body}` :
       `try { ${prefix} ${body} } catch (error) { return input.handle(error${observeCounter ? ', counter' : ''}); }`;
     const code = `export function run(log, values, input, counter, gate, fallback) { ${guarded} }`;
@@ -1152,14 +1152,10 @@ async function checkPhasedPostfixReferenceArguments() {
       execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
       const record = records.find(entry => entry.source_status !== 2);
-      if (reject) {
-        assert.ok(!record?.source_complete, output);
-        assert.equal(record?.source_failure?.call_reference?.route?.gate, 4 /* kSplitCatch */,
-          `${output} ${JSON.stringify(record?.source_failure)}`);
-        continue;
-      }
-      assert.ok(record?.source_complete, `${output} ${JSON.stringify(record?.source_failure)}`);
-      const {run} = await import(pathToFileURL(join(output, record.source)));
+      assert.equal(record.source_status, savedCall ? 5 : 0, output);
+      const path = join(output, record.source ?? record.approximate_source);
+      if (savedCall) assert.match(readFileSync(path, 'utf8'), /Reflect\.apply/);
+      const {run} = await import(pathToFileURL(path));
       for (const numeric of [0, NaN, 4n, Symbol('non-numeric')]) for (const gate of [false, true])
         for (const fallback of [false, true]) {
           const {events} = observePhasedPostfix(original, numeric, gate, fallback);

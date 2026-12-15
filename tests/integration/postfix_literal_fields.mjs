@@ -100,13 +100,11 @@ try {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
-      if (form.observeIndex && row?.source_status === 3) {
-        // Different original catch states still need their own staging.
-        assert.equal(row.source_failure.call_reference?.temporary, 4, JSON.stringify(row));
-        continue;
-      }
-      assert.equal(row?.source_complete, true, JSON.stringify({index, opt, row}));
-      const recovered = (await load(readFileSync(join(output, row.source), 'utf8'))).run;
+      const explicit = form.observeIndex && !row.source_complete;
+      assert.equal(row.source_status, explicit ? 5 : 0, JSON.stringify({index, opt, row}));
+      const emitted = readFileSync(join(output, row.source ?? row.approximate_source), 'utf8');
+      if (explicit) assert.match(emitted, /Reflect\.apply/);
+      const recovered = (await load(emitted)).run;
       const faults = [undefined, 'receiver0', 'callee0', 'coerce', 'step0', 'push0',
         'replacement1', 'before'];
       for (let field = 0; field < form.count; ++field)

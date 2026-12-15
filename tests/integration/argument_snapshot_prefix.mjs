@@ -78,15 +78,9 @@ try {
       execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
       const record = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).records
         .find(row => row.source_status !== 2);
-      if (!complete) {
-        // The later constructor also reads the first argument's value. Its
-        // prefix cannot become the assignment that supplies the earlier read.
-        assert.equal(record.source_status, 3, label);
-        assert.equal(record.source_failure?.call_reference?.kind, 1, label);
-        continue;
-      }
-      assert.equal(record.source_status, 0, `${label} ${JSON.stringify(record.source_failure)}`);
-      const text = readFileSync(join(out, record.source), 'utf8');
+      assert.equal(record.source_status, complete ? 0 : 5, label);
+      const text = readFileSync(join(out, record.source ?? record.approximate_source), 'utf8');
+      if (!complete) assert.match(text, /Reflect\.apply/);
       assert.doesNotMatch(text, /arkCallReceiver/, label);
       const recovered = await load(text);
       for (const family of ['valid', 'invalid']) {

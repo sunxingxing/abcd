@@ -1,5 +1,12 @@
 # 当前状态
 
+## 已保存方法跨越必经参数读取
+
+- **共因**　[调用规划](../../../src/source/call_plan.cc)先排除支配调用的操作，再检查输入依赖，遗漏了每条路径都会执行的 getter 和转换。[参数前缀](../../../tests/integration/argument_snapshot_prefix.mjs)及[异常状态](../../../tests/integration/invocation_catch_state.mjs)原先拒绝或省略方法，条件执行的参数已有独立依赖证据。
+- **范围**　[嵌套调用](../../../tests/integration/phased_nested_call_scope.mjs)、[后缀更新](../../../tests/integration/postfix_literal_fields.mjs)、[短路表达式](../../../tests/integration/short_circuit_reference_prefix.mjs)现在对照原始行为，检查替换方法、保存接收者、转换抛错及不同异常状态。[初始化前读取](../../../tests/integration/initialized_cell_reference.mjs)仍抛 ReferenceError。普通可直接表达的调用保留原路径。
+- **适用与复用**　仅在原生引用恢复失败后复用 SavedAcrossEffect 的输入依赖位图、稳定接收者及成功路径分析，每个有序事件一次依赖查询，未增加搜索状态。此证据只触发现有显式接收者验证。依赖原始 Reflect.apply，非函数调用的 TypeError 消息可能不同，保持近似标记。
+- **验证**　共享库构建成功，131 项定向 CTest 中 130 项首次通过，更新短路用例后单项复验通过。两条记录以 8 个请求线程导出，一条完整，一条从省略成员变为近似，两份通过 Node 语法检查。未跑全量回归。
+
 ## 已发布参数分支的单一使用点
 
 - **共因**　[条件区域](../../../src/source/logical_regions.cc)在重建无独立语句块的分支时重新查找外围表达式。后续成员调用改变候选根后，已登记的参数选择在[覆盖验证](../../../src/source/logical_evaluation.cc)中消失。修复前 8 组 O0/O2 变体有 6 组在 O2 拒绝，移除后续调用则全部通过。
