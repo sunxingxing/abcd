@@ -111,8 +111,81 @@ const compile = (input, output, api, level, extension) => execFileSync(compiler,
   `--extension=${extension}`, `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}`, input]);
 const conditional = /^\(frameClosed \? function\(\) \{ "use sendable"; \}\.constructor : local\d+\)$/;
 
+async function nestedTrace(run, mode, failure) {
+  const events = [], bodyError = {}, closeError = {}, cleanupError = {}, cell = {};
+  const single = (name, value) => ({
+    [Symbol.iterator]() {
+      let sent = false;
+      return {
+        next() {
+          if (sent) return {done: true};
+          sent = true;
+          return {done: false, value};
+        },
+        get return() {
+          events.push(name);
+          if (name === 'inner' && failure === 'getter') throw closeError;
+          return () => {
+            events.push(name + ' call');
+            if (name === 'inner' && failure === 'call') throw closeError;
+            return {done: true};
+          };
+        },
+      };
+    },
+  });
+  const act = () => {
+    if (mode === 'body') throw bodyError;
+    return mode !== 'exhaust';
+  };
+  act.end = () => {
+    events.push('end');
+    if (mode === 'cleanup') throw cleanupError;
+  };
+  try {
+    const result = await run(single('outer', single('inner', cell)), act);
+    assert.equal(result, mode === 'exhaust' ? undefined : cell);
+    events.push('returned');
+  } catch (error) {
+    if (error === bodyError) events.push('body');
+    else if (error === closeError) events.push('close');
+    else if (error === cleanupError) events.push('cleanup');
+    else throw error;
+  }
+  return events;
+}
+
+async function checkNested(directory, relay, level) {
+  const loop = 'for (const cell of row) { if (await act(cell)) return cell; }';
+  const inner = relay ? `try { ${loop} } catch (error) { throw error; }` : loop;
+  const source = `export async function run(rows, act) {
+    try { for (const row of rows) { ${inner} } } finally { act.end(); }
+  }`;
+  const output = join(directory, `nested-${relay}-O${level}`);
+  writeFileSync(output + '.js', source);
+  compile(output + '.js', output + '.abc', 18, level, 'js');
+  execFileSync(structure, [output + '.abc', output, '--debug-artifacts', '--workers', '8'],
+    {env: {...process.env, ABCD_DEBUG_ARTIFACTS: '1'}});
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+  const record = records.find(item => item.source_status !== 2);
+  assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
+  const evaluate = code => import('data:text/javascript,' + encodeURIComponent(code));
+  const expected = await evaluate(source);
+  const actual = await evaluate(readFileSync(join(output, record.source), 'utf8'));
+  for (const mode of ['return', 'body', 'cleanup', 'exhaust']) {
+    for (const failure of ['ok', 'getter', 'call']) {
+      const trace = await nestedTrace(expected.run, mode, failure);
+      // API 18 protects the inline cleanup on return. Its throw reaches
+      // the cleanup handler again with both iterator guards already set.
+      if (mode === 'cleanup' && failure === 'ok') trace.splice(-1, 0, 'end');
+      assert.deepEqual(await nestedTrace(actual.run, mode, failure), trace, `${output} ${mode} ${failure}`);
+    }
+  }
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-close-reentry-guard-'));
 try {
+  for (const relay of [false, true]) for (const level of [0, 2]) await checkNested(directory, relay, level);
   writeFileSync(join(directory, 'fixture.mjs'), fixture);
   const {Client: Fixture} = await load(join(directory, 'fixture.mjs'));
   for (const [key, failure, mode] of scenarios)

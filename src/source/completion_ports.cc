@@ -168,11 +168,49 @@ bool ClosedReturn(const CompletionPortEntry& entry) {
       entry.original.pending.kind == PendingCompletionKind::kReturn &&
       std::holds_alternative<CompletionCaller>(entry.original.pending.target);
 }
+// A closed wrapper can rethrow through other catches before reaching
+// the enclosing guard. Follow only the SSA arms selected by that throw.
+// Intern equal facts so parallel throws share the inert relay suffix.
+class GuardSelections {
+ public:
+  using Id = std::size_t;
+  explicit GuardSelections(std::span<const ClosedGateArrival> arrivals) {
+    for (const auto& arm : arrivals) incoming_[arm.edge].push_back(&arm);
+  }
+  Id Enter(CompletionEdge edge, Id previous = {}) {
+    const auto found = incoming_.find(edge);
+    if (found == incoming_.end()) return {};
+    const auto key = std::pair{edge, previous};
+    if (const auto it = transfers_.find(key); it != transfers_.end()) return it->second;
+    std::vector<SsaValueId> selected;
+    for (const auto* arm : found->second) {
+      if (!arm->premise || Has(previous, arm->premise->selector)) selected.push_back(arm->selector);
+    }
+    Id result{};
+    if (!selected.empty()) {
+      const auto [it, inserted] = sets_.try_emplace(std::move(selected), index_.size());
+      if (inserted) index_.push_back(&it->first);
+      result = it->second;
+    }
+    transfers_.emplace(key, result);
+    return result;
+  }
+  bool Has(Id id, SsaValueId value) const {
+    return id && std::ranges::binary_search(*index_[id], value);
+  }
+ private:
+  std::map<CompletionEdge, std::vector<const ClosedGateArrival*>> incoming_;
+  std::map<std::pair<CompletionEdge, Id>, Id> transfers_;
+  std::map<std::vector<SsaValueId>, Id> sets_;
+  std::vector<const std::vector<SsaValueId>*> index_{nullptr};
+};
 void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
     std::span<const ClosedGateSelection> gates, std::span<const ClosedGateArrival> arrivals) {
   using Pair=std::pair<std::uint32_t,std::uint32_t>;
   std::map<Pair, std::uint32_t> additions;
-  using StateKey = std::pair<CompletionPosition, std::uint32_t>;
+  GuardSelections guards(arrivals);
+  std::vector<GuardSelections::Id> selections;
+  using StateKey = std::tuple<CompletionPosition, std::uint32_t, GuardSelections::Id>;
   std::map<StateKey, std::uint32_t> states;
   out.closed.push_back(CompletionClosedNode{});out.closed.push_back(CompletionClosedNode{});
   const auto depth=std::bit_width(protocols);
@@ -192,7 +230,7 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
     const Pair key{root,protocol};if(const auto found=additions.find(key);found!=additions.end())return found->second;
     const auto result=add_node(add_node,root,protocol,static_cast<unsigned>(depth));additions.emplace(key,result);return result;
   };
-  const auto state=[&](CompletionPosition position,std::uint32_t closed) {
+  const auto state=[&](CompletionPosition position,std::uint32_t closed, GuardSelections::Id selected = 0) {
     const CompletionPortEntry* entry = nullptr;
     bool closed_on_entry = false;
     if (const auto* index = std::get_if<CompletionEntryIndex>(&position)) {
@@ -206,16 +244,29 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
       // A retained catch ends the chain before arbitrary code can reacquire.
       closed_on_entry = entry->closed_guard && (entry->disposition == CompletionPortDisposition::kContinuation ||
           entry->disposition == CompletionPortDisposition::kClosedThrow);
+      if (selected) {
+        const auto edge = entry->original.edge;
+        const auto gate = std::ranges::lower_bound(gates, edge, {}, &ClosedGateSelection::dispatch);
+        if (gate != gates.end() && gate->dispatch == edge && guards.Has(selected, gate->selector))
+          closed_on_entry = true;
+      }
       if (closed_on_entry) {
         Need(ClosedReturn(*entry) ||
             (entry->catcher && entry->original.pending.kind == PendingCompletionKind::kThrow), Error::kActivation);
         if (!contains(closed, entry->protocol.value)) closed = add(closed, entry->protocol.value);
       }
     }
-    const StateKey key{position,closed};if(const auto found=states.find(key);found!=states.end())return found->second;
+    if (entry && !arrivals.empty()) {
+      // Only an inert bypass preserves the selected throw. Executing a
+      // close creates independent outcomes with their own handler inputs.
+      selected = entry->catcher && contains(closed, entry->protocol.value)
+          ? guards.Enter(entry->original.edge, selected) : 0;
+    }
+    const StateKey key{position,closed,selected};if(const auto found=states.find(key);found!=states.end())return found->second;
     Need(out.qualified.size()<UINT32_MAX,Error::kResourceLimit);
     const auto id=static_cast<std::uint32_t>(out.qualified.size());
     const bool executes = entry && !closed_on_entry && !contains(closed, entry->protocol.value);
+    if (!arrivals.empty()) selections.push_back(selected);
     out.qualified.push_back(CompletionQualifiedPort{position,closed,executes,0,0});states.emplace(key,id);return id;
   };
   out.roots.resize(out.entries.size());
@@ -236,6 +287,7 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
   const auto expand = [&](std::size_t first) {
     for(std::size_t at=first;at<out.qualified.size();++at) {
       const auto route=out.qualified[at];
+      const auto selected = selections.empty() ? 0 : selections[at];
       const auto append = [&](CompletionQualifiedTransition transition) {
         Need(out.transitions.size()<UINT32_MAX,Error::kResourceLimit);
         out.transitions.push_back(transition); ++out.qualified[at].count;
@@ -247,7 +299,12 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
         if (edges.empty()) append({CompletionCallerExit{node}, {}});
         for (const auto& edge : edges) {
           std::optional<std::uint32_t> next;
-          if (const auto position = relay.Next(edge)) next = state(*position, route.closed);
+          if (const auto position = relay.Next(edge)) {
+            auto carried = selected;
+            if (selected && edge.kind == FlowEdgeKind::kException && std::holds_alternative<WorkBlockId>(*position))
+              carried = guards.Enter({node, edge.successor}, selected);
+            next = state(*position, route.closed, carried);
+          }
           append({CompletionEdge{node, edge.successor}, next});
         }
         continue;
@@ -269,8 +326,11 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
           Need(!exit.next_entry && std::holds_alternative<CompletionCaller>(exit.original.pending.target),
               Error::kActivation);
         std::optional<std::uint32_t> next;
-        if(exit.next_entry)next=state(CompletionEntryIndex{*exit.next_entry},closed);
-        else if (const auto block = relay.Catch(exit)) next = state(*block, closed);
+        if (exit.next_entry) next = state(CompletionEntryIndex{*exit.next_entry}, closed, selected);
+        else if (const auto block = relay.Catch(exit)) {
+          const auto edge = std::get<CompletionEdge>(exit.original.exit);
+          next = state(*block, closed, selected ? guards.Enter(edge, selected) : 0);
+        }
         append({CompletionExitIndex{p}, next});
       }
       Need(out.qualified[at].count!=0,Error::kCoverage);
