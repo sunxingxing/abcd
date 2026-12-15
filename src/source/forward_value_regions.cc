@@ -454,9 +454,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   proof->regions.reserve(prefix.back());
   const bool projected = view.Kind() == ControlViewKind::kProjection;
   const bool enclosing = !phased_joins.empty();
-  for (std::uint32_t i = 0; i < size; ++i) {
-    const auto h = enclosing ? order[i + 2].value : i;
-    if (!end[h] || blocked[h] == Boundary::kOwned) continue;
+  const auto propose = [&](std::uint32_t h, bool allow_enclosing) {
     const auto j = *end[h];
     const auto& first = dom[h];
     const auto& stop = dom[j.value];
@@ -473,43 +471,71 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // Sources, anchors, interior landings and independent join entries still
     // belong to the outer projection.
     const auto entry_landings = blocked[h] == Boundary::kLanding ? 1U : 0U;
-    const bool live_join = enclosing && phased_joins[j.value];
+    const bool live_join = allow_enclosing && phased_joins[j.value];
     if ((nested != 1 && !live_join) || blocks < 2 || (projected &&
-        (outside != entry_landings || blocked[j.value] != Boundary::kNone))) continue;
+        (outside != entry_landings || blocked[j.value] != Boundary::kNone))) return;
     auto& region = proof->regions.emplace_back();
     region.blocks.resize(blocks + 1);
     auto output = std::copy(order.begin() + first.begin, order.begin() + stop.begin, region.blocks.begin());
     std::copy(order.begin() + stop.end, order.begin() + first.end, output);
     region.blocks.back() = j;
-    if (enclosing) for (const auto member : std::span(region.blocks).first(blocks)) {
+    if (allow_enclosing) for (const auto member : std::span(region.blocks).first(blocks)) {
       Require(blocked[member.value] != Boundary::kOwned);
       blocked[member.value] = Boundary::kOwned;
     }
+  };
+  for (std::uint32_t i = 0; i < size; ++i) {
+    const auto h = enclosing ? order[i + 2].value : i;
+    if (end[h] && blocked[h] != Boundary::kOwned) propose(h, enclosing);
   }
   if (proof->regions.empty()) return {};
-  const auto proposed_members = IndexMembers(view, proof->regions);
   const ControlId root{0};
-  std::size_t kept = 0;
-  for (std::size_t i = 0; i < proof->regions.size(); ++i) {
-    auto& region = proof->regions[i];
+  const auto prepare = [&](ForwardValueRegion& region, std::size_t i,
+                           std::span<const std::optional<RegionMember>> proposed_members) {
     const auto membership = groups.At(region.blocks.front());
     // An atom preserves the activation of its constituent statements. Its
     // continuation stays in the enclosing layout with its own membership.
     if (!groups.offsets.empty() && std::ranges::any_of(std::span(region.blocks).first(region.blocks.size() - 1),
-        [&](auto node) { return !std::ranges::equal(groups.At(node), membership); })) continue;
+        [&](auto node) { return !std::ranges::equal(groups.At(node), membership); })) return false;
     try {
       const auto local = LocalProjection(view, region, i, proposed_members);
       region.control = BuildControlSkeleton(local.View(view), {&root, 1});
-      if (region.control.nodes.front().next != ControlId{static_cast<std::uint32_t>(region.blocks.size() - 1)}) continue;
+      if (region.control.nodes.front().next != ControlId{static_cast<std::uint32_t>(region.blocks.size() - 1)}) return false;
     } catch (Error error) {
       if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
-      continue;
-    } catch (const ControlFailure&) { continue; }
-    if (kept != i) proof->regions[kept] = std::move(region);
-    ++kept;
+      return false;
+    } catch (const ControlFailure&) { return false; }
+    return true;
+  };
+  std::vector<ControlNodeId> inner;
+  const auto validate = [&](std::size_t begin, bool retain_children) {
+    const auto proposals = std::span(proof->regions).subspan(begin);
+    const auto proposed_members = IndexMembers(view, proposals);
+    std::size_t kept = begin;
+    for (std::size_t i = 0; i < proposals.size(); ++i) {
+      auto& region = proposals[i];
+      if (prepare(region, i, proposed_members)) {
+        if (kept != begin + i) proof->regions[kept] = std::move(region);
+        ++kept;
+      } else if (retain_children) {
+        // The rejected envelope excluded every interior barrier and landing.
+        // Return its strict interior to the same interval proof. Only disjoint
+        // innermost intervals can be retried, never the failed header itself.
+        for (const auto node : std::span(region.blocks).subspan(1, region.blocks.size() - 2)) {
+          blocked[node.value] = Boundary::kNone;
+          if (end[node.value]) inner.push_back(node);
+        }
+      }
+    }
+    proof->regions.resize(kept);
+  };
+  validate(0, enclosing);
+  if (!inner.empty()) {
+    const auto accepted = proof->regions.size();
+    for (const auto node : inner) propose(node.value, false);
+    if (proof->regions.size() != accepted) validate(accepted, false);
   }
-  proof->regions.resize(kept);
-  if (!kept) return {};
+  if (proof->regions.empty()) return {};
   const auto members = IndexMembers(view, proof->regions);
   auto outer = OuterProjection(view, proof->regions, members, entries, transfers);
   std::vector<analysis::WorkBlockId> captures;
