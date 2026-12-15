@@ -1101,9 +1101,16 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
     const auto allocation = object.allocation;
     const auto commit = fields.commits[allocation.value];
     if (!commit) continue;
-    const bool reference_owned = object.form == LiteralForm::kStatements;
-    Require((!reference_owned || (!plan.logical_objects.empty() && plan.logical_objects[allocation.value] == commit &&
-        plan.operations[allocation.value].kind == EvaluationKind::kInline)) && !NestedLiteralUse(plan, allocation) &&
+    const bool domain_owned = object.form == LiteralForm::kStatements;
+    if (domain_owned) {
+      // Native objects may be constructed at a root or inside a consumer.
+      // Only a replayed logical domain proves the order across selections.
+      const auto placement = plan.operations[allocation.value].kind;
+      Require(!plan.logical_objects.empty() && plan.logical_objects[allocation.value] == commit &&
+          !RetainedLiteralAllocation(plan, allocation) &&
+          (placement == EvaluationKind::kInline || placement == EvaluationKind::kRoot));
+    }
+    Require(!NestedLiteralUse(plan, allocation) &&
         *commit == plan.literals->definitions[object.first + object.count - 1]);
     ++allocations;
     auto previous = allocation;
@@ -1111,7 +1118,7 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
     for (const auto field : std::span(plan.literals->definitions).subspan(object.first, object.count)) {
       const auto range = fields.fields[field.value];
       if (range.count) {
-        Require((reference_owned || sequence.Before(previous, field)) &&
+        Require((domain_owned || sequence.Before(previous, field)) &&
             NormalLiteralPrefixField(graph.ops[field.value]) &&
             range.first <= fields.prefixes.size() && range.count <= fields.prefixes.size() - range.first);
         ++definitions;
@@ -1119,15 +1126,15 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
         for (const auto prefix : std::span(fields.prefixes).subspan(range.first, range.count)) {
           Require(prefix.value < count && !seen[prefix.value]++ && fields.prefix_fields[prefix.value] == field &&
               !fields.commits[prefix.value] && !plan.argument_prefixes.Owns(prefix) &&
-              (reference_owned || (sequence.Before(previous, prefix) && sequence.Before(prefix, field))));
+              (domain_owned || (sequence.Before(previous, prefix) && sequence.Before(prefix, field))));
           const auto& operation = graph.ops[prefix.value];
           const auto placement = BeforeLogicalFusion(graph, plan, prefix.value);
-          Require(reference_owned ? LinearArgumentEffect(operation, placement)
+          Require(domain_owned ? LinearArgumentEffect(operation, placement)
                          : NormalDiscardedExpression(operation, placement));
           // VerifyLogicalValues already replayed the staged object's exact
-          // reference interval, including selected paths between fields. The
+          // construction interval, including selected paths between fields. The
           // ordinary verifier has only the uncontracted linear corridors.
-          if (!reference_owned) {
+          if (!domain_owned) {
             replay.next[tail.value] = prefix;
             replay.previous_field[prefix.value] = lower;
             tail = prefix;
@@ -1138,7 +1145,7 @@ NormalLiteralReplay IndexNormalLiteralPrefixes(const ValueProgram& graph,
       }
       previous = field;
     }
-    Require(reference_owned || replay.next[allocation.value].has_value());
+    Require(domain_owned || replay.next[allocation.value].has_value());
   }
   Require(prefixes == fields.prefixes.size());
   std::size_t recorded_allocations = 0, recorded_definitions = 0;

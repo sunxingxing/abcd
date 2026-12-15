@@ -10,6 +10,15 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler] = process.argv.slice(2);
 const directory = mkdtempSync(join(process.cwd(), 'abcd-literal-spread-'));
 const source = `
+export function spreadPrefix(make) {
+  return {...make.base, first: make.value, last: (make(3, true), 7)};
+}
+export function selectedSpreadPrefix(make) {
+  return {...make.base, first: make?.value, last: (make(3, true), make(4, true), 7)};
+}
+export function conditionalSpreadPrefix(make) {
+  return {...make.base, choice: make.pick ? make(3, true) : 8, last: (make(4, true), 7)};
+}
 export function plain(make) {
   return {first: [...make(1)], second: [0, ...make(2), 9]};
 }
@@ -130,6 +139,7 @@ async function observe(fn, form, failingOperand, fault, length, pick) {
     return Promise.resolve().then(() => { step(id, 'resume'); return iterable(id); });
   }
   Object.defineProperties(make, {
+    base: {value: {get first() { step(1, 'field'); return 10; }}},
     value: {get() { step(2, 'field'); return 200; }},
     tail: {get() { step(3, 'field'); return 300; }},
     pick: {get() { step(2, 'field'); return pick; }},
@@ -167,6 +177,9 @@ try {
     const actual = await import(pathToFileURL(emitted));
     let cases = 0;
     const traces = {
+      spreadPrefix: ['field', 'field', 'field'],
+      selectedSpreadPrefix: ['field', 'field', 'field', 'field'],
+      conditionalSpreadPrefix: ['field', 'field', 'field', 'field'],
       plain: ['spread', 'spread'],
       nested: ['spread', 'spread', 'spread'],
       consecutive: ['spread', 'spread'],
@@ -187,7 +200,7 @@ try {
       });
       for (const length of [0, 1, 3]) {
         for (const [id, fault] of [[0, undefined], ...faults]) {
-          for (const pick of form === 'retainedPrefix' || form === 'branchDerivedSpread' ? [false, true] : [false]) {
+          for (const pick of form === 'conditionalSpreadPrefix' || form === 'retainedPrefix' || form === 'branchDerivedSpread' ? [false, true] : [false]) {
             assert.deepEqual(await observe(actual[form], form, id, fault, length, pick),
               await observe(expected[form], form, id, fault, length, pick),
               `O${level}/${form}/${id}/${fault}/${length}/${pick}`);
