@@ -497,11 +497,23 @@ void Acquisition(const char* path) {
       continue;
     }
     same_join();
+    // A captured target stores the accumulator without overwriting the
+    // register carrying done. Exercise that contract at the decoded boundary.
+    auto captured = body;
+    auto store = captured.instructions.begin() + (at(join) - body.instructions.begin());
+    Check(store != captured.instructions.end());
+    store->decoded = test::Body({static_cast<std::uint8_t>(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0})
+                         .instructions.front().decoded;
+    Check(std::holds_alternative<source::ArrayPatternBody>(source::NormalizeArrayPatterns(captured, {}, frame, names)));
     auto next_read = at(join) + 1;
     Check(next_read->decoded.opcode == abc::Opcode::kLDA_V8);
     next_read->decoded.operands[0].raw_bits = prior;
     Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
   }
+  body = with_replayed_step;
+  // The exhausted route may materialize undefined outside the try.
+  --body.tries[first_step_index].length;
+  same_join();
   body = with_replayed_step;
   const auto& first = body.tries[first_step_index];
   const auto end_first_step = at({first.offset.value + first.length});

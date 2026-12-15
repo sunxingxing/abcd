@@ -1523,13 +1523,19 @@ class PatternParser {
     // reaches the original enclosing handler with the original exception.
     Require(region.index != outer_.index && region.end < region.handler && region.handler < outer_.end);
     IndexStepPrefixCopies(region, match);
-    const auto& bypass = body_.instructions[Site(region.end)];
-    const auto lifted = analysis::LiftSemanticInstruction(bypass, names_.header.profile, frame_.registers, &frame_);
-    const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
-    const auto* jump = instruction ? std::get_if<analysis::JumpOperation>(&instruction->operation) : nullptr;
-    Require(jump && region.handler < jump->target && jump->target <= outer_.end);
-    auto end = Site(jump->target);
-    bool next_step = jump->target != outer_.end && ProtectedStepAt(jump->target).has_value();
+    // A nonthrowing tail can lie outside the protected range. Use the
+    // earliest exit across the handler as a candidate only. Replay still
+    // checks every intervening operation and every route to this boundary.
+    std::optional<abc::CodeOffset> continuation;
+    const auto handler = Site(region.handler);
+    for (auto i = Site(region.end); i < handler; ++i) {
+      const auto target = body_.instructions[i].branch_target;
+      if (target && region.handler < *target && (!continuation || *target < *continuation))
+        continuation = target;
+    }
+    Require(continuation && *continuation <= outer_.end);
+    auto end = Site(*continuation);
+    bool next_step = *continuation != outer_.end && ProtectedStepAt(*continuation).has_value();
     // A normal join can reorder register copies before the element store.
     // Replay the same routes through those copies, including the resulting
     // accumulator and removed writes, before committing to a new boundary.
@@ -1546,8 +1552,10 @@ class PatternParser {
     const auto aliases = ReplayAliases(std::cref(match.normal_writes));
     const auto initialized = match.steps.size() == 1 ? initialized_undefined_ : std::nullopt;
     std::optional<ElementBinding> element_binding;
+    bool retains_registers = false;
     const auto replay = [&](std::size_t boundary, bool another_step,
                             std::optional<ElementBinding> checked_binding = {}) {
+      retains_registers = false;
       const bool nested = replay_->bindings.contains(boundary);
       element_binding = std::move(checked_binding);
       if (!element_binding && !another_step && !nested && boundary < context_end) {
@@ -1569,8 +1577,12 @@ class PatternParser {
       if (!another_step && boundary < context_end) {
         const auto& site = body_.instructions[boundary];
         const auto decoded = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
-        if (const auto* operation = std::get_if<analysis::SemanticInstruction>(&decoded))
+        if (const auto* operation = std::get_if<analysis::SemanticInstruction>(&decoded)) {
           count = MemberWriteInputs(operation->operation, inputs);
+          const auto* lexical = std::get_if<analysis::LexicalStore>(&operation->operation);
+          retains_registers = !nested && !element_binding &&
+              (count || (lexical && std::holds_alternative<analysis::Accumulator>(lexical->value)));
+        }
         if (count || nested) {
           Require(dispatch.Find(site.offset) == Target(outer_));
           for (const auto reg : std::span(inputs).first(count))
@@ -1616,12 +1628,10 @@ class PatternParser {
     if (!proof && extension && !prefer_extension && extension->index != end) proof = replay_extension();
     Require(proof.has_value());
     normal_done_.clear();
-    // A verified member Set preserves register bindings on success. Carry
+    // Member and lexical stores preserve register bindings on success. Carry
     // every common done alias to the next step or close. The throwing path
     // still needs its independent active/exhausted snapshots below.
-    const bool member_store = proof->active_write_failure && !element_binding &&
-        !replay_->bindings.contains(end);
-    const bool preserves_flags = next_step || end == context_end || member_store;
+    const bool preserves_flags = next_step || end == context_end || retains_registers;
     if (!std::ranges::binary_search(proof->normal_done, done_)) {
       Require(preserves_flags || body_.instructions[end].decoded.opcode == Opcode::kSTA_V8);
       if (!preserves_flags)
