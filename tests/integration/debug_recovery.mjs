@@ -223,6 +223,51 @@ try {
     for (const value of [null, 0, 4]) for (let stop = 0; stop <= 6; ++stop)
       assert.deepEqual(invoke(restored.run, value, stop), invoke(reference.run, value, stop));
   }
+  // A saved reference input runs before method lookup. Get, conversion
+  // and Set still run after lookup, and only postfix passes the old number.
+  for (const [name, expr] of [
+    ['savedBase', 'a.take(b.x--)'],
+    ['computedBase', 'a.take(7, b[key]++)'],
+    ['prefixBase', 'a.take(++b.x)'],
+  ]) {
+    const code = `export async function run(a, load, key) {
+      const b = await load();
+      return ${expr};
+    }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    async function observe(run, number, stop) {
+      const events = [];
+      function note(...event) {
+        events.push(event);
+        if (events.length === stop) throw events;
+      }
+      const a = {
+        get take() {
+          note('lookup');
+          return function(...args) { note('call', this === a); return args; };
+        },
+      };
+      const b = {
+        get x() {
+          note('get');
+          return {valueOf() { note('convert'); return number; }};
+        },
+        set x(value) { note('set', value); },
+      };
+      try {
+        const result = await run(a, () => { note('load'); return b; }, 'x');
+        return {events, result};
+      } catch (error) {
+        assert.equal(error, events);
+        return {events, rejected:true};
+      }
+    }
+    for (const number of ['3', 4n]) for (let stop = 0; stop <= 6; ++stop)
+      assert.deepEqual(await observe(restored.run, number, stop), await observe(original.run, number, stop));
+  }
   // An early object must finish before a later getter changes its inputs.
   // At the final index the object may still be emitted with the array.
   for (const [name, entries] of [
