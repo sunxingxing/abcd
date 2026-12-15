@@ -556,6 +556,30 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       return covers(scope, {{static_cast<std::uint32_t>(instruction)},
                             {static_cast<std::uint32_t>(instruction + 1)}});
     };
+    // A shadowed dispatch tail can still belong to the enclosing loop.
+    // Shortening must not turn a live backedge into entry at an interior
+    // instruction. Sweep candidate cuts in body order, retaining targets
+    // until their last incoming source has passed. Each target is pushed
+    // and popped at most once, even for nested candidate ranges.
+    std::vector<InstructionId> last_source, active_targets;
+    std::uint32_t next_target = 0;
+    const auto reenters = [&](InstructionId begin, InstructionId cut) {
+      if (last_source.empty()) {
+        last_source.resize(count);
+        for (const auto& node : flow.nodes) {
+          if (node.phase != ExceptionPhase::kCommit || !reachable[&node - flow.nodes.data()]) continue;
+          for (std::size_t e = 0; e < node.successor_count; ++e) {
+            const auto target = flow.nodes[node.successors[e].target.value].instruction;
+            last_source[target.value] = std::max(last_source[target.value], node.instruction);
+          }
+        }
+      }
+      for (; next_target < cut.value; ++next_target)
+        if (last_source[next_target] >= cut) active_targets.push_back({next_target});
+      while (!active_targets.empty() && last_source[active_targets.back().value] < cut)
+        active_targets.pop_back();
+      return !active_targets.empty() && active_targets.back() > begin;
+    };
     bool separated_protection = false;
     for (const auto id : order) {
       auto& region = result.regions[id.value];
@@ -583,7 +607,8 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         if (open.body.begin < region.body.begin && region.body.begin < open.body.end &&
             open.body.end < region.handler.end && region.handler.end <= open.handler.begin &&
             selected_end[open_id.value] <= region.body.begin &&
-            !(region.body.end <= open.body.end && inert(open.body.end, region.handler.end))) {
+            !(region.body.end <= open.body.end && inert(open.body.end, region.handler.end)) &&
+            !reenters(open.body.begin, region.body.begin)) {
           open.body.end = region.body.begin;
           separated_protection = true;
         }
