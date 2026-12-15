@@ -594,6 +594,14 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
       if (const auto branch = predicate_branch(*consumer)) return PredicateConsumer{*branch, forwarded, consumer};
     return {};
   };
+  // A raw phi use can be a discarded pure copy alongside the real test.
+  // Both arm and condition discovery must see the same checked occurrences.
+  // Keep the edge-specific proof first, then consult the shared alias index.
+  const auto prefix_predicate = [&](ValueId value, PredicateObservations domain) {
+    auto target = predicate_consumer(value, domain);
+    if (!target && expanded_prefix) target = predicate_consumer(value, domain, &source_uses());
+    return target;
+  };
   struct PredicateTransport { PredicateConsumer consumer; ValueId saved; OpId copy; };
   const auto transported_predicate = [&](ValueId value, PredicateObservations domain)
       -> std::optional<PredicateTransport> {
@@ -955,7 +963,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
         // The operand and Reference proofs still own evaluation and the
         // saved value's availability at every original occurrence.
         const bool complete_prefix = inner.complete_phi && expanded_prefix;
-        auto predicate = complete_prefix ? predicate_consumer(inner.merged, PredicateObservations::kArm) : std::nullopt;
+        auto predicate = complete_prefix ? prefix_predicate(inner.merged, PredicateObservations::kArm) : std::nullopt;
         auto observed = inner.merged;
         std::optional<OpId> transport;
         if (complete_prefix && !predicate) {
@@ -1476,8 +1484,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           if (expected_forwarding &&
               !owns_forwarding(inner, expected_forwarding->first, expected_forwarding->second)) return {};
           const auto observations = expanded_prefix ? PredicateObservations::kForwarded : PredicateObservations::kSingle;
-          auto target = predicate_consumer(inner.merged, observations);
-          if (!target && expanded_prefix) target = predicate_consumer(inner.merged, observations, &source_uses());
+          auto target = prefix_predicate(inner.merged, observations);
           const auto carried = !target && expanded_prefix ? transported_predicate(inner.merged, observations) : std::nullopt;
           if (carried) target = carried->consumer;
           const auto observed = carried ? carried->saved : inner.merged;
