@@ -555,7 +555,7 @@ if(ABCD_BUILD_TOOLS)
   add_executable(abc_semantic tools/abc_semantic.cc
     tools/value_source_inspect.cc tools/record_failure_json.cc tools/family_value_inspect.cc tools/tree_position_json.cc)
   target_link_libraries(abc_semantic PRIVATE abcd_structure abcd_json abcd_process)
-  add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/record_pipeline.cc
+  add_executable(abc_structure tools/abc_structure.cc tools/record_failure_json.cc tools/cpu_policy.cc tools/record_pipeline.cc
     tools/record_source_cache.cc)
   set_target_properties(abc_structure PROPERTIES OUTPUT_NAME abcd)
   include(cmake/ReleasePgo.cmake)
@@ -5419,7 +5419,7 @@ if(BUILD_TESTING)
     target_include_directories(export_directory_test PRIVATE tools)
     target_compile_features(export_directory_test PRIVATE cxx_std_20)
     add_test(NAME export_directory_test COMMAND export_directory_test)
-    add_executable(record_pipeline_test tests/unit/tools/record_pipeline_test.cc tools/record_pipeline.cc)
+    add_executable(record_pipeline_test tests/unit/tools/record_pipeline_test.cc tools/cpu_policy.cc tools/record_pipeline.cc)
     target_include_directories(record_pipeline_test PRIVATE tools include)
     target_compile_features(record_pipeline_test PRIVATE cxx_std_20)
     target_link_libraries(record_pipeline_test PRIVATE Threads::Threads)

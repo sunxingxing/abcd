@@ -8,7 +8,10 @@
 #include <pthread.h>
 #endif
 
+#include "cpu_policy.h"
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -25,10 +28,10 @@
 
 namespace abcd::tools {
 
-// Auto follows logical processors. Keep explicit -j8 valid on smaller
+// Keep explicit -j8 valid on smaller
 // hosts for reproducible exports, including when detection returns zero.
 struct RecordWorkerCounts {
-  unsigned automatic;
+  unsigned logical;
   unsigned maximum;
 };
 
@@ -42,6 +45,11 @@ inline RecordWorkerCounts RecordWorkers() {
   return counts;
 }
 
+inline unsigned AutomaticWorkers(const CpuPlan& cpu) {
+  const auto limits = RecordWorkers();
+  return std::min(limits.maximum, cpu.Automatic(limits.logical));
+}
+
 inline constexpr std::size_t kQueuedSourceBytes = 8 * 1024 * 1024;
 
 enum class RecordWriteOrder { kInput, kCompletion };
@@ -51,7 +59,17 @@ struct RecordCharge {
   std::size_t source_capacity;
 };
 
+// Only workers entering the queue lock are ready. A worker preparing a
+// record or waiting for output space must never hold a claim in reserve.
+constexpr bool CanClaim(WorkerClass role, std::size_t remaining, unsigned ready_fast) {
+  return remaining > (role == WorkerClass::kEfficiency ? ready_fast : 0u);
+}
+
 struct RecordPipelineMetrics {
+  bool coordinator_on_efficiency = false;
+  unsigned performance_workers = 0, efficiency_workers = 0;
+  std::size_t performance_claims = 0, efficiency_claims = 0;
+  std::size_t priority_deferrals = 0;
   std::uint64_t worker_window_wait_ns = 0;
   std::uint64_t worker_output_wait_ns = 0;
   std::uint64_t writer_input_wait_ns = 0;
@@ -81,10 +99,10 @@ class RecordThreads {
 // Each worker holds at most one completed record while waiting for admission. Additional read-ahead is
 // bounded by both slots and payload bytes. The next record can always transfer directly to the writer.
 // Only this one record may bypass it, so reorder cannot deadlock.
-template<class Prepare, class Charge, class Write>
+template<class Prepare, class Charge, class Write, class Placement = CpuPlan>
 int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge charge, Write write,
                   RecordPipelineMetrics* metrics = nullptr,
-                  RecordWriteOrder order = RecordWriteOrder::kInput) {
+                  RecordWriteOrder order = RecordWriteOrder::kInput, const Placement& cpu = {}) {
   if (!count) return 0;
   if (!requested || requested > RecordWorkers().maximum) throw std::invalid_argument("record workers");
   const auto workers = static_cast<unsigned>(std::min<std::size_t>(count, requested));
@@ -122,18 +140,49 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     changed.wait(lock, ready);
     if (metrics) metrics->*metric += elapsed(start);
   };
+  std::atomic<unsigned> next_worker{0}, ready_fast{0};
   RecordThreads pool([&] {
     try {
-      std::unique_lock lock(mutex);
+      auto role = cpu.Role(next_worker.fetch_add(1, std::memory_order_relaxed));
+      if (!cpu.Apply(role)) role = WorkerClass::kSystem;
+      const bool fast = role == WorkerClass::kPerformance;
+      const bool slow = role == WorkerClass::kEfficiency;
+      std::unique_lock lock(mutex, std::defer_lock);
+      const auto enter = [&] {
+        const bool announce = fast && cpu.policy != CpuPolicy::kPerformance;
+        if (announce) ++ready_fast;
+        lock.lock();
+        if (announce) {
+          --ready_fast;
+          // Release reservations even if publication will block.
+          if (count - claimed <= workers) changed.notify_all();
+        }
+      };
+      enter();
+      if (metrics) {
+        metrics->performance_workers += fast;
+        metrics->efficiency_workers += slow;
+      }
       // Claim exactly the next selected input under the queue lock. Only
       // publication order depends on the writer, never the worker or size.
       while (!stopping && claimed < count) {
+        if (slow && !CanClaim(role, count - claimed, ready_fast.load())) {
+          if (metrics) ++metrics->priority_deferrals;
+          changed.wait(lock, [&] {
+            return stopping || claimed == count || CanClaim(role, count - claimed, ready_fast.load());
+          });
+          if (stopping || claimed == count) break;
+        }
         const auto ordinal = claimed++;
+        if (metrics) {
+          metrics->performance_claims += fast;
+          metrics->efficiency_claims += slow;
+        }
         lock.unlock();
         auto result = prepare(ordinal);
         const RecordCharge cost = charge(result);
         const auto bytes = cost.admission_bytes;
-        lock.lock();
+        enter();
         if (metrics) {
           prepared_source_capacity += cost.source_capacity;
           metrics->peak_prepared_source_capacity =
@@ -166,6 +215,10 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   });
   try {
     pool.Start(workers);
+    // Linux threads inherit affinity. Narrow the CLI coordinator only after
+    // launching the entire pool so failed placement keeps the original mask.
+    const bool placed = cpu.PlaceService();
+    if (metrics) metrics->coordinator_on_efficiency = placed;
     for (std::size_t ticket = 0; ticket < count; ++ticket) {
       std::unique_lock lock(mutex);
       auto& slot = slots[ticket % slots.size()];

@@ -322,6 +322,7 @@ int Export(const std::filesystem::path& input,
            std::filesystem::path output, SourceMode mode, source::SourceContract contract,
            const tools::ProcessLimit& limit, bool debug_artifacts, Shard shard,
            std::optional<abc::EntityOffset> performance_method, unsigned requested_workers, bool performance_summary,
+           const tools::CpuPlan& cpu,
            abc::BundleDescriptor bundle_descriptor, const source::HostOperationBindings* host,
            ResultFormat format, bool require_complete) {
   const auto started = ExportClock::now();
@@ -710,9 +711,8 @@ int Export(const std::filesystem::path& input,
   const bool reorder = debug_artifacts && emit_source && workers > 1;
   if (reorder && (!rows.Reorder(output, selected.size()) || !requests.Reorder(output, selected.size())))
     return Fail(ExportError::kOutput);
-  // Diagnostic position maps still consume the source synchronously.
-  const unsigned io_workers = emit_source && !debug_artifacts && selected.size() > 1 ? 2 : 0;
-  tools::SourceWriter writer(io_workers);
+  const bool write_sources = emit_source && !selected.empty();
+  tools::SourceWriter writer(cpu, write_sources);
   auto write = [&](std::size_t ordinal, PreparedRecord& prepared) {
     const auto record_index = selected[ordinal];
     const auto& record = index->records[record_index];
@@ -915,14 +915,7 @@ int Export(const std::filesystem::path& input,
           if (debug_artifacts) tools::DescribeRecordFailure(built, record_manifest);
           const auto suffix = conditional_module ? kBundleModuleNote : std::string_view{};
           source_bytes += artifact->text.size() + suffix.size();
-          if (debug_artifacts) {
-            if (!tools::SourceWriter::Write(output / source_path, artifact->text, suffix))
-              return Fail(ExportError::kOutput, record.offset.value);
-            if (conditional_module) record_manifest["bundle_descriptor_required"] = true;
-          } else if (const auto failed = writer.Submit(record.offset.value, output / source_path,
-                                                       std::move(artifact->text), suffix)) {
-            return Fail(ExportError::kOutput, *failed);
-          }
+          if (debug_artifacts && conditional_module) record_manifest["bundle_descriptor_required"] = true;
           const auto status = artifact->incomplete ? SourceStatus::kIncomplete :
               artifact->approximate ? SourceStatus::kApproximate : SourceStatus::kWritten;
           wrote_source = true;
@@ -956,6 +949,10 @@ int Export(const std::filesystem::path& input,
               record_manifest["host_operations"] = std::move(bindings);
             }
           }
+          // Maps borrow the text. Transfer ownership once their last read completes.
+          if (const auto failed = writer.Submit(record.offset.value, output / source_path,
+                                                std::move(artifact->text), suffix))
+            return Fail(ExportError::kOutput, *failed);
         } else {
           record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kProgram);
           tools::DescribeRecordFailure(built, record_manifest);
@@ -980,7 +977,7 @@ int Export(const std::filesystem::path& input,
                                            : tools::RecordWriteOrder::kCompletion;
   const auto pipeline_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   if (const auto status = tools::ExportRecords(selected.size(), workers,
-          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order)) return status;
+          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order, cpu)) return status;
   if (const auto failed = writer.Finish()) return Fail(ExportError::kOutput, *failed);
   const auto pipeline_ns = performance_summary ? ElapsedNs(pipeline_start) : 0;
   if (const auto code = process_failed(0)) return *code;
@@ -1026,7 +1023,22 @@ int Export(const std::filesystem::path& input,
           {"methods", record.methods}, {"recovery_wall_ns", record.recovery_ns}});
     }
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
-        {"workers", workers}, {"io_workers", io_workers}, {"input_mapped", file.IsMapped()},
+        {"cpu", {{"policy", tools::PolicyName(cpu.policy)},
+                 {"mechanism", pipeline.performance_workers || pipeline.efficiency_workers ||
+                                    pipeline.coordinator_on_efficiency || writer.OnEfficiency()
+                                   ? tools::CpuMechanism() : std::string_view{"system"}},
+                 {"coordinator_efficiency_applied", pipeline.coordinator_on_efficiency},
+                 {"writer_efficiency_applied", writer.OnEfficiency()},
+                 {"performance_cores", cpu.performance}, {"efficiency_cores", cpu.efficiency},
+                 {"performance_workers", pipeline.performance_workers},
+                 {"efficiency_workers", pipeline.efficiency_workers},
+                 {"system_workers", workers - pipeline.performance_workers - pipeline.efficiency_workers},
+                 {"performance_claims", pipeline.performance_claims},
+                 {"efficiency_claims", pipeline.efficiency_claims},
+                 {"system_claims", selected.size() - pipeline.performance_claims - pipeline.efficiency_claims},
+                 {"priority_deferrals", pipeline.priority_deferrals}}},
+        {"workers", workers}, {"coordinator_threads", workers ? 1 : 0},
+        {"io_workers", write_sources ? 1 : 0}, {"input_mapped", file.IsMapped()},
         {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
         {"cache_open_wall_ns", cache_open_ns}, {"source_index_wall_ns", source_index_ns},
         {"cache_probe_wall_ns", probe_ns}, {"source_index_builds", build_indexes ? 1 : 0},
@@ -1091,7 +1103,10 @@ void PrintHelp(std::ostream& out, Command command) {
          "Options\n"
          "  -o, --output <dir>   Output directory (default: <filename>_YYYYMMDD_HHMMSS_ffffff beside input)\n"
          "  -j, --workers <n>   Compute workers, 1 to " << tools::RecordWorkers().maximum
-      << " (default: " << tools::RecordWorkers().automatic << ", hardware threads, minimum 1)\n"
+      << " (default: " << tools::AutomaticWorkers(tools::DetectCpuPlan(tools::CpuPolicy::kAuto))
+      << ", reserves a coordinator and a source writer, minimum 1)\n"
+         "      --cpu-policy <mode>  auto (default), performance, efficiency, balanced\n"
+         "                       Auto and balanced favor ready fast workers. Services prefer efficiency cores.\n"
          "      --json          Print a machine-readable result\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
          "      --debug-artifacts   Also write a manifest, structure, and source maps\n"
@@ -1124,7 +1139,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "Record selection and diagnostics\n"
          "  --entities <file>   Select record IDs, one decimal ID per line\n"
          "  --shard <k/n>       Export shard k of n, numbered from 0 (or 0,2/n)\n"
-         "  --performance-summary       Include phase timings and cache use in the JSON result\n"
+         "  --performance-summary       Include timings, cache use and CPU scheduling in JSON\n"
          "  --performance-method <id>   Trace one method and select its record\n\n"
          "Ark host context\n"
          "  --bundle-descriptor <name>   Set a bundle's module descriptor\n"
@@ -1246,6 +1261,7 @@ int Run(std::span<const std::string_view> args) {
   auto mode = legacy && debug_artifacts ? SourceMode::kNone : SourceMode::kValueTree;
   std::optional<std::filesystem::path> input, output;
   std::optional<unsigned> requested_workers;
+  std::optional<tools::CpuPolicy> cpu_policy;
   std::optional<IteratorBindingNames> iterator_binding_names;
   std::optional<abc::EntityOffset> performance_method;
   bool performance_summary = false, paths_only = false, shard_set = false;
@@ -1295,6 +1311,10 @@ int Run(std::span<const std::string_view> args) {
       if (!ParseUnsigned(value(), count) || !count || count > tools::RecordWorkers().maximum)
         return error("--workers requires an integer from 1 to " + std::to_string(tools::RecordWorkers().maximum));
       requested_workers = count;
+    } else if (option == "--cpu-policy") {
+      if (cpu_policy) return error("--cpu-policy was specified twice");
+      cpu_policy = tools::ParseCpuPolicy(value());
+      if (!cpu_policy) return error("--cpu-policy requires auto, performance, efficiency or balanced");
     } else if (takes_no_value && option == "--debug-artifacts") {
       debug_artifacts = true;
       mode = SourceMode::kValueTree;
@@ -1393,11 +1413,13 @@ int Run(std::span<const std::string_view> args) {
     return EXIT_FAILURE;
   }
   if (inspect) return Inspect(*input, format, limit);
-  const auto workers = requested_workers.value_or(tools::RecordWorkers().automatic);
+  const auto policy = cpu_policy.value_or(tools::CpuPolicy::kAuto);
+  const auto cpu = tools::DetectCpuPlan(policy);
+  const auto workers = requested_workers.value_or(tools::AutomaticWorkers(cpu));
   const auto host = iterator_binding_names ? std::optional{iterator_binding_names->Bindings()}
                                            : std::nullopt;
   return Export(*input, *output, mode, source::kSourceContract, limit, debug_artifacts, std::move(shard),
-      performance_method, workers, performance_summary, bundle_descriptor, host ? &*host : nullptr,
+      performance_method, workers, performance_summary, cpu, bundle_descriptor, host ? &*host : nullptr,
       format, require_complete);
 }
 }  // namespace

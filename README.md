@@ -84,15 +84,22 @@
 
 | 选项 | 用途 |
 | --- | --- |
-| `-j, --workers <n>` | 默认使用系统报告的逻辑处理器数，检测不到时使用 1。可手动指定 1 至 max(8, 逻辑处理器数)，实际线程数不超过选中记录数 |
+| `-j, --workers <n>` | 指定计算线程数，范围为 1 至 max(8, 逻辑处理器数)，实际数量不超过选中记录数。调度和源码写入各有一个独立线程 |
+| `--cpu-policy <mode>` | 默认 `auto`。支持 `balanced`、`performance` 和 `efficiency` |
 | `--debug-artifacts` | 同时输出 `manifest.json`、结构信息和源码位置映射 |
 | `--json` | 将结果以 JSON 写到标准输出，诊断写到标准错误 |
 | `--require-complete` | 要求至少一份完整源码，且没有部分恢复、近似恢复或缺失源码的记录 |
-| `--performance-summary` | 输出包含阶段耗时和缓存命中情况的 JSON 汇总 |
+| `--performance-summary` | 输出包含阶段耗时、缓存命中和线程调度情况的 JSON 汇总 |
 
 ```sh
 ./abcd d app.abc -o output -j 8 --performance-summary > timing.json
 ```
+
+识别到两类核心时，`auto` 和 `balanced` 共享待处理记录。性能线程空闲时可直接领取积压任务，剩余任务少时优先让已就绪的性能线程领取。运行中的记录由原线程完成。`performance` 和 `efficiency` 分别让计算线程优先使用性能核和能效核。所有模式都让调度和源码写入优先使用能效核。
+
+未指定 `-j` 时，混合模式使用全部性能核和扣除两个服务线程后的能效核，单类模式使用对应的物理核数，能效核同样扣除两个服务线程。无法区分核心时，使用系统调度和逻辑处理器数减二。始终保留至少一个计算线程。
+
+Linux 使用可用 CPU 的亲和性掩码，Windows 使用 CPU Sets，macOS 使用 QoS 偏好。系统拒绝请求时，相应线程沿用系统调度。`performance.cpu` 中的 `*_applied` 表示系统接受了请求，`*_claims` 统计各类线程领取的记录数，无法据此推断实际驻留在哪个物理核上。
 
 默认会在本机缓存完整恢复的源码。测量完整重算耗时或不希望写入磁盘缓存时，将环境变量 `ABCD_CACHE_DIR` 设为 `off`。更多选项见 `abcd d --help`。
 

@@ -42,12 +42,32 @@ with TemporaryDirectory() as scratch:
             report = json.loads(result.stdout)
             assert report["workers"] == count, report
             performance = report["performance"]
+            assert performance["io_workers"] == performance["coordinator_threads"] == 1
             assert performance["source_index_builds"] == 1
             assert performance["workers"] == count and performance["writer_work_ns"] > 0
             assert performance["source_bytes"] > 0 and performance["peak_output_bytes"] > 0
             calls.append({phase: values["calls"] for phase, values in performance["phases"].items()})
             trees.append(files(out))
         assert trees[0] == trees[1] and calls[0] == calls[1], mode
+    for policy in ("auto", "balanced", "performance", "efficiency"):
+        out = root / policy
+        result = subprocess.run([tool, "d", abc, "-o", out, f"--cpu-policy={policy}", "--performance-summary"],
+                                check=True, env={**env, "ABCD_CACHE_DIR": "off"}, capture_output=True, text=True)
+        report = json.loads(result.stdout)
+        cpu = report["performance"]["cpu"]
+        print(policy, report["workers"], cpu)
+        assert cpu["policy"] == policy and report["recovery"]["complete"] == len(inputs)
+        assert report["performance"]["coordinator_threads"] == report["performance"]["io_workers"] == 1
+        assert sum(cpu[k + "_claims"] for k in ("performance", "efficiency", "system")) == report["recovery"]["selected"]
+        p, e = cpu["performance_cores"], cpu["efficiency_cores"]
+        if p and e:
+            count = {"auto": p + max(0, e - 2), "balanced": p + max(0, e - 2),
+                     "performance": p, "efficiency": max(1, e - 2)}[policy]
+            assert report["workers"] == min(count, report["recovery"]["selected"])
+            if policy == "performance":
+                assert cpu["efficiency_workers"] == 0
+            if policy == "efficiency":
+                assert cpu["performance_workers"] == 0
     release = files(root / "source-1")
     assert len(release) == len(inputs) and all(p.suffix == ".mjs" for p in release)
     manifest = json.loads((root / "debug-8/manifest.json").read_bytes())
