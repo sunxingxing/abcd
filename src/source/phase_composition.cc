@@ -887,6 +887,7 @@ class Composition {
         continue;
       }
       if (reuse_verified && valid_[link.producer->value]) {
+        if (checked_mode_) Require(Placement(*link.producer).consumer == use);
         Require(verified_cuts.empty() || !verified_cuts[link.producer->value]);
         continue;
       }
@@ -2399,7 +2400,11 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
       // verified literal owner, never by a second execution of the subtree.
       const auto covered = [&](OpId id) { return literal && mask[literal->value] && proof.LiteralOwner(id) == literal; };
       checked.ReplayReferences(matches(replay, plan.phase_reference_replays.end(), root));
-      for (const auto node : checked.Verify(root, observations, cut, reference_proof(root))) {
+      // A later Reference can adopt a checked argument already replayed as
+      // a root. Consume its complete span at the published use, keeping
+      // prefix-only proofs ineligible and the original coverage marks unique.
+      for (const auto node : checked.Verify(root, observations, cut, reference_proof(root),
+                                            true, prefix_ends)) {
         const auto enclosing = node.value < plan.literal_fields.members.size() ? plan.literal_fields.members[node.value] : std::nullopt;
         const bool overlap = mask[node.value] != 0;
         Require(!overlap || (mask[node.value] != kComposedCellPostfixMember &&
