@@ -7,10 +7,10 @@ import {execFileSync} from 'node:child_process';
 // Losing the argument copy or attaching the generator's own environment to
 // its parent corrupts payloads, nested reader lifetimes or sibling iterators.
 for (const mode of ['copy', 'copy4', 'copy16', 'copy-many', 'lexical', 'closure', 'closure4', 'closure16',
-  'frame-copy', 'frame-copy4', 'frame-copy16', 'parameter-cell',
+  'frame-copy', 'frame-copy4', 'frame-copy16', 'parameter-cell', 'local-cell',
   'parameter-frame-cell', 'parameter-frame-cell4', 'parameter-frame-cell16', 'padded-parameter-cell', 'late-parameter-cell']) {
   const kind = mode.startsWith('frame-copy') ? 'frame-copy' : mode.startsWith('copy') ? 'copy' :
-    mode.startsWith('closure') || mode.includes('parameter-') ? 'closure' : 'lexical';
+    mode.startsWith('closure') || mode === 'local-cell' || mode.includes('parameter-') ? 'closure' : 'lexical';
   const source = execFileSync(process.argv[2], [`--yield-${mode}`], {encoding: 'utf8', timeout: 60_000});
   assert.ok(!source.includes('INCOMPLETE'));
   const {functions} = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
@@ -28,8 +28,10 @@ for (const mode of ['copy', 'copy4', 'copy16', 'copy-many', 'lexical', 'closure'
       for (const payload of [undefined, null, false, 0, NaN, Symbol('payload'), {},
         {get then() { assert.fail('sync generator assimilated thenable'); }}]) {
         const aThis = {}, bThis = {}, a = get.call(aThis, payload), b = get.call(bThis, 'second');
-        assert.deepEqual(a.next('ignored'), {value: kind === 'lexical' ? outer[cell] : payload, done: false});
-        assert.deepEqual(b.next('ignored'), {value: kind === 'lexical' ? outer[cell] : 'second', done: false});
+        // A fresh frame local starts undefined, independently of the argument.
+        const initialValue = arg => mode === 'local-cell' ? undefined : kind === 'lexical' ? outer[cell] : arg;
+        assert.deepEqual(a.next('ignored'), {value: initialValue(payload), done: false});
+        assert.deepEqual(b.next('ignored'), {value: initialValue('second'), done: false});
         const changed = {}; set(changed);
         const bValue = {}, aValue = {}, br = b.next(bValue), ar = a.next(aValue);
         assert.equal(br.done, true); assert.equal(ar.done, true);

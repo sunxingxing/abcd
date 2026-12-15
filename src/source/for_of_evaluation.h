@@ -41,11 +41,12 @@ inline const ForOfYieldReturn* YieldReturnCommit(const analysis::ValueProgram& g
   return phase.phase == analysis::ExceptionPhase::kCommit && phase.operation ?
       YieldReturnBranch(plan, *phase.operation) : nullptr;
 }
-inline bool NativeYieldReturn(const EvaluationPlan& plan, analysis::OpId yield) {
+inline bool NativeYieldReturn(const EvaluationPlan& plan, analysis::OpId yield,
+    std::optional<IteratorProtocolId> protocol = {}) {
   if (!plan.for_of) return false;
   const auto& routes = plan.for_of->yield_returns;
   const auto at = std::ranges::lower_bound(routes, yield, {}, &ForOfYieldReturn::yield);
-  return at != routes.end() && at->yield == yield;
+  return at != routes.end() && at->yield == yield && (!protocol || at->protocol == *protocol);
 }
 // The iterator's private transport has no source evaluation. Callers still
 // check their normal edges and exceptional staging before spanning it.

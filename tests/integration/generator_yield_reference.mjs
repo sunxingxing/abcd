@@ -15,6 +15,8 @@ const cases = {
   computed: 'for (const x of iterable) { probe.save(receiver[probe.key()](probe.before(x), yield probe.offer(x))); }',
   inner_call: 'for (const x of iterable) { probe.save(receiver.method(receiver.prepare(x), yield probe.offer(x))); }',
   same_call: 'for (const x of iterable) { probe.save(receiver.method(receiver.method(x), yield probe.offer(x))); }',
+  returned: 'for (const x of iterable) { const received = yield probe.offer(x); if (received) return received; }',
+  shared: 'for (const x of iterable) { const received = yield probe.offer(x); probe.save(receiver.method(received, received)); }',
   delayed: 'for (const x of iterable) { const received = yield probe.offer(x); probe.save(receiver.method(received)); }',
 };
 

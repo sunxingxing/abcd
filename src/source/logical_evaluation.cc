@@ -589,9 +589,9 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
       // published child actually belongs to that native operand.
       // A saved member lookup owns its argument interval even when the
       // call result initializes an outer field. Keep the argument group
-      // discoverable by ReferenceRouteIndex until Domain proves the call.
+      // separate during both discovery and replay of the call interval.
       if (parent && parent->value < i &&
-          (constructions != ConstructionArmDiscovery::kPendingReferences || !SavedMemberLookup(graph, plan, *owner)) &&
+          !SavedMemberLookup(graph, plan, *owner) &&
           (occurrence.role == OperandRole::kStoredValue || *field != *owner) &&
           (!published_construction(object.allocation) ||
            (published_construction(*parent) && plan.operations[i].consumer == use)) &&

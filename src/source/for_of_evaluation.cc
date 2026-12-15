@@ -697,7 +697,18 @@ bool IsForOfTransport(const ValueProgram& graph, const EvaluationPlan& plan, OpI
 bool IsForOfProjectedUse(const ValueProgram& graph, const EvaluationPlan& plan, UseId id) {
   if (!plan.for_of) return false;
   const auto& protocol = *plan.for_of;
-  if (protocol.completion_ports && protocol.uses[id.value].protocol) return true;
+  const auto owner_protocol = protocol.uses[id.value].protocol;
+  if (protocol.completion_ports && owner_protocol) return true;
+  // A certified native yield owns the implicit RETURN payload even when
+  // close control has no port graph. NEXT and explicit returns remain uses.
+  const auto& use = graph.uses[id.value];
+  if (owner_protocol && use.role == OperandRole::kReturnValue && !protocol.yield_returns.empty()) {
+    if (const auto* value = std::get_if<ValueId>(&use.operand)) {
+      const auto canonical = protocol.identity.canonical[value->value];
+      const auto* result = std::get_if<OpResult>(&graph.values[canonical.value].origin);
+      if (result && NativeYieldReturn(plan, result->op, owner_protocol)) return true;
+    }
+  }
   const auto* owner = std::get_if<OpId>(&graph.uses[id.value].owner);
   if (!owner || !ForOfOperation(plan, *owner)) return false;
   const auto& op = graph.ops[owner->value];
