@@ -77,8 +77,7 @@ void CheckManifestRows() {
   }
   {
     const auto dir = std::filesystem::path(staging) / "nested";
-    const abcd::tools::CpuPlan cpu;
-    abcd::tools::SourceWriter writer(cpu);
+    abcd::tools::SourceWriter writer;
     for (unsigned i = 0; i < 80; ++i) {
       const auto text = std::to_string(i);
       Check(!writer.Submit(i, dir / text, abcd::source::SourceText(text), " suffix"));
@@ -92,7 +91,7 @@ void CheckManifestRows() {
       input.close();
       Check(std::filesystem::remove(dir / text));
     }
-    abcd::tools::SourceWriter broken_writer(cpu);
+    abcd::tools::SourceWriter broken_writer;
     Check(!broken_writer.Submit(42, dir, {}, {}));
     Check(broken_writer.Finish() == 42);
     Check(std::filesystem::remove(dir));
@@ -139,7 +138,6 @@ struct SyntheticPlacement : abcd::tools::CpuPlan {
   // Let the efficiency role enter placement first, even if its thread
   // was launched last. Initial priority must not depend on OS start order.
   mutable std::latch slow_entered{1};
-  bool PlaceService() const { return true; }
   static inline thread_local abcd::tools::WorkerClass current;
   bool Apply(abcd::tools::WorkerClass role) const {
     current = role;
@@ -176,7 +174,6 @@ void CheckSharedQueue(abcd::tools::WorkerClass blocked, abcd::tools::RecordWrite
     return 0;
   }, &metrics, order, cpu) == 0);
   for (bool present : seen) Check(present);
-  Check(metrics.coordinator_on_efficiency);
   Check(metrics.performance_workers == 1 && metrics.efficiency_workers == 1);
   Check(metrics.performance_claims == (blocked == WorkerClass::kPerformance ? 1 : count - 1));
   Check(metrics.performance_claims + metrics.efficiency_claims == count);
@@ -248,21 +245,41 @@ void CheckCpuPlan() {
   static_assert(CanClaim(fast, 1, 1) && !CanClaim(slow, 1, 1));
   static_assert(CanClaim(slow, 1, 0) && !CanClaim(slow, 300, 2) && !CanClaim(slow, 2, 2));
   CpuPlan cpu;
+  Check(cpu.Automatic(0) == 1);
   cpu.policy = CpuPolicy::kBalanced;
-  Check(cpu.Automatic(12) == 10 && cpu.Role(0) == WorkerClass::kSystem);
-  Check(cpu.Automatic(1) == 1 && cpu.Automatic(2) == 1 && cpu.Automatic(3) == 1);
+  Check(cpu.Automatic(12) == 12 && cpu.Role(0) == WorkerClass::kSystem);
+  Check(cpu.Automatic(1) == 1 && cpu.Automatic(2) == 2 && cpu.Automatic(3) == 3);
   cpu.allowed_threads = 4;
-  Check(cpu.Automatic(24) == 2);
+  Check(cpu.Automatic(24) == 4);
   cpu.allowed_threads = 0;
   cpu.performance = 4;
   cpu.efficiency = 6;
-  Check(cpu.Automatic(14) == 8 && cpu.Role(3) == fast && cpu.Role(4) == slow && cpu.Role(10) == fast);
+  Check(cpu.RequestsPlacement() && cpu.Automatic(14) == 10 && cpu.Role(3) == fast && cpu.Role(4) == slow && cpu.Role(10) == fast);
   cpu.policy = CpuPolicy::kPerformance;
   Check(cpu.Automatic(14) == 4 && cpu.Role(7) == fast);
   cpu.policy = CpuPolicy::kEfficiency;
-  Check(cpu.Automatic(14) == 4 && cpu.Role(0) == slow);
+  Check(cpu.Automatic(14) == 6 && cpu.Role(0) == slow);
   cpu.policy = CpuPolicy::kAuto;
-  Check(cpu.Automatic(14) == 8 && cpu.Role(0) == fast);
+  Check(!cpu.RequestsPlacement() && cpu.Automatic(14) == 14 && cpu.Role(0) == fast && cpu.Role(4) == slow);
+  // In auto the logical roles must survive even when any OS placement
+  // attempt would fail. Also exercise the manual placement fallback.
+  struct RejectedPlacement : CpuPlan {
+    mutable std::atomic<unsigned> attempts{0};
+    bool Apply(WorkerClass) const { ++attempts; return false; }
+  } placement;
+  placement.performance = placement.efficiency = 1;
+  for (auto policy : {CpuPolicy::kAuto, CpuPolicy::kBalanced}) {
+    placement.policy = policy;
+    RecordPipelineMetrics pipeline;
+    Check(ExportRecords(201, 2, [](std::size_t i) { return i; },
+        [](std::size_t) { return RecordCharge{1, 1}; },
+        [](std::size_t i, std::size_t value) { return i == value ? 0 : 1; },
+        &pipeline, RecordWriteOrder::kCompletion, placement) == 0);
+    const bool automatic = policy == CpuPolicy::kAuto;
+    Check(placement.attempts == (automatic ? 0u : 2u));
+    Check(pipeline.performance_workers == automatic && pipeline.efficiency_workers == automatic);
+    Check(pipeline.performance_claims + pipeline.efficiency_claims == (automatic ? 201u : 0u));
+  }
   for (auto order : {RecordWriteOrder::kInput, RecordWriteOrder::kCompletion}) {
     CheckSharedQueue(slow, order);
     CheckSharedQueue(fast, order);

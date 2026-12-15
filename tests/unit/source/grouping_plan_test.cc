@@ -138,14 +138,23 @@ void Scale(std::uint32_t count,bool deep) {
   auto plan=BuildGroupingPlan(tree,uses);
   Check(VerifyGroupingPlan(tree,uses,plan));
   std::vector<std::optional<ExprId>> replacements(tree.expressions.size());
+  Check(BuildEqualityProjections(tree,replacements).empty());
   const auto end=Add(tree,BinaryExpr{analysis::BinaryOperator::kNotEqual,{0},{1}});
   replacements.resize(tree.expressions.size());
   for(std::uint32_t i=0;i<end.value;++i)replacements[i]=ExprId{i+1};
-  const auto targets=BuildReadableEqualityTargets(tree,replacements);
-  for(const auto target:targets)Check(target==end);
-  {Check(BuildReadableEqualityTargets(tree,replacements)==targets);}
+  const auto targets=BuildEqualityProjections(tree,replacements);
+  for(const auto target:targets)Check(target==EqualityProjection::kInequality);
+  {Check(BuildEqualityProjections(tree,replacements)==targets);}
+  replacements[0]=ExprId{2};
+  Check(BuildEqualityProjections(tree,replacements)==targets);
+  replacements[2].reset();
+  Check(BuildEqualityProjections(tree,replacements)[0]==EqualityProjection::kOther);
+  replacements[2]=ExprId{end.value+1};
+  try{(void)BuildEqualityProjections(tree,replacements);Check(false);}
+  catch(TreeStructureError e){Check(e==TreeStructureError::kOwnership);}
+  replacements[2]=ExprId{3};
   replacements.back()=ExprId{0};
-  try{(void)BuildReadableEqualityTargets(tree,replacements);Check(false);}
+  try{(void)BuildEqualityProjections(tree,replacements);Check(false);}
   catch(TreeStructureError e){Check(e==TreeStructureError::kOwnership);}
   tree.expressions.pop_back();
   {Check(BuildGroupingPlan(tree,uses).occurrences==plan.occurrences);}

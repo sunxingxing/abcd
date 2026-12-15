@@ -92,31 +92,34 @@ std::optional<analysis::BinaryOperator> ReadableNegatedEquality(
   if(operation==B::kStrictNotEqual)return B::kStrictEqual;
   return {};
 }
-std::vector<std::optional<ExprId>> BuildReadableEqualityTargets(
-    const FunctionTree& tree,std::span<const std::optional<ExprId>> replacements,
+std::vector<EqualityProjection> BuildEqualityProjections(
+    const FunctionTree& tree, std::span<const std::optional<ExprId>> replacements,
     PrinterPolicy policy) {
-  RequireTree(replacements.size()==tree.expressions.size(),TreeStructureError::kOwnership);
-  std::vector<std::optional<ExprId>> result;
-  std::vector<std::uint8_t> state;
-  std::vector<ExprId> path;
-  result.resize(replacements.size());state.resize(replacements.size());
-  path.resize(replacements.size());
-  // Memoize the final printed operand after the already-proven replacement
-  // projection. Shared tails are visited once; no per-occurrence subtree scan.
-  for(std::uint32_t root=0;root<replacements.size();++root) {
-    if(state[root]==2)continue;
-    std::size_t depth=0;ExprId id{root};std::optional<ExprId> target;
-    for(;;) {
-      RequireTree(id.value<state.size(),TreeStructureError::kOwnership);
-      if(state[id.value]==2){target=result[id.value];break;}
-      RequireTree(state[id.value]==0,TreeStructureError::kOwnership);
-      state[id.value]=1;path[depth++]=id;
-      if(replacements[id.value]){id=*replacements[id.value];continue;}
-      if(const auto* binary=std::get_if<BinaryExpr>(&tree.expressions[id.value].expression);
-          binary && ReadableNegatedEquality(binary->operation,policy))target=id;
-      break;
+  using State = EqualityProjection;
+  RequireTree(replacements.size() == tree.expressions.size(), TreeStructureError::kOwnership);
+  std::vector<State> result;
+  for (std::size_t root = 0; root < replacements.size(); ++root) {
+    if (!replacements[root]) continue;
+    if (result.empty()) result.resize(replacements.size(), State::kUnseen);
+    if (result[root] != State::kUnseen) continue;
+    // Reuse the immutable replacement edges as the path. Each new edge
+    // is visited once for cycle detection and once to publish the proof.
+    auto at = root;
+    while (result[at] == State::kUnseen) {
+      if (!replacements[at]) {
+        const auto* binary = std::get_if<BinaryExpr>(&tree.expressions[at].expression);
+        result[at] = binary && ReadableNegatedEquality(binary->operation, policy)
+            ? State::kInequality : State::kOther;
+        break;
+      }
+      result[at] = State::kVisiting;
+      at = replacements[at]->value;
+      RequireTree(at < result.size(), TreeStructureError::kOwnership);
     }
-    while(depth){const auto at=path[--depth];result[at.value]=target;state[at.value]=2;}
+    const auto terminal = result[at];
+    RequireTree(terminal != State::kVisiting, TreeStructureError::kOwnership);
+    for (at = root; result[at] == State::kVisiting; at = replacements[at]->value)
+      result[at] = terminal;
   }
   return result;
 }

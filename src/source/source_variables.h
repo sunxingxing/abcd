@@ -12,6 +12,7 @@
 #include "nullish_syntax.h"
 namespace abcd::source {
 struct OriginalFlow;
+enum class EqualityProjection : std::uint8_t;
 // One preparation result for one unchanged checked tree. Borrowed tree identity
 // scopes reuse to this preparation lifetime, never a cross-revision cache.
 // Consumers receive const access; changes require a fresh preparation result.
@@ -26,7 +27,7 @@ struct SourceVariables {
   std::vector<std::optional<ExprId>> object_rest_elisions;
   ReadableStatements readable;
   ArrayPatternSurfaces array_patterns;
-  std::vector<std::optional<ExprId>> readable_equalities;
+  std::vector<EqualityProjection> readable_equalities;
   std::uint32_t generator_prefix = 0;
   std::vector<GeneratorFormalProperty> generator_formal_properties;
   // Peak preparation admission and conservative returned storage are distinct.

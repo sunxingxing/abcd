@@ -2770,8 +2770,8 @@ class TreePrinter {
     const auto id = operand.expression.id;
     const auto& expression = Tree().expressions[id.value].expression;
     if(operand.inverted && operand.expression.observation!=ExpressionObservation::kDiscarded &&
-        Variables().readable_equalities[id.value] &&
-        *Variables().readable_equalities[id.value]!=id) {
+        Initializers().replacements[id.value] &&
+        Variables().readable_equalities[id.value] == EqualityProjection::kInequality) {
       // Preserve the snapshot's occurrence/position ownership, but carry NOT
       // polarity to the final printed inequality before emitting any tokens.
       BeginExpression(id);

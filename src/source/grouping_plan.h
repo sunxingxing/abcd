@@ -14,7 +14,10 @@ inline constexpr PrinterPolicy kReadablePrinterPolicy = PrinterPolicy::kReadable
 // Only the two inequality complements authorized by the readable policy.
 [[nodiscard]] std::optional<analysis::BinaryOperator> ReadableNegatedEquality(
     analysis::BinaryOperator, PrinterPolicy);
-[[nodiscard]] std::vector<std::optional<ExprId>> BuildReadableEqualityTargets(
+// The printer follows each binding edge to retain occurrence positions.
+// It only needs to know whether the chain ends in a complementable inequality.
+enum class EqualityProjection : std::uint8_t { kUnseen, kVisiting, kOther, kInequality };
+[[nodiscard]] std::vector<EqualityProjection> BuildEqualityProjections(
     const FunctionTree&, std::span<const std::optional<ExprId>>, PrinterPolicy = kReadablePrinterPolicy);
 enum class GroupingReason : std::uint8_t {
   kNone, kPrecedence, kStatementStart, kDirective, kNoIn,

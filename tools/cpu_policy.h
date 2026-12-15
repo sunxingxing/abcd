@@ -43,7 +43,7 @@ struct CpuPlan {
   unsigned Automatic(unsigned fallback) const;
   WorkerClass Role(unsigned index) const;
   bool Apply(WorkerClass role) const;
-  bool PlaceService() const { return Hybrid() && Apply(WorkerClass::kEfficiency); }
+  bool RequestsPlacement() const { return policy != CpuPolicy::kAuto && Hybrid(); }
 };
 
 CpuPlan DetectCpuPlan(CpuPolicy policy);
