@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "generator_completion.h"
+#include "abcd/abc/branch_encoding.h"
 #include "abcd/abc/method_target.h"
 #include "abcd/abc/profile_capabilities.h"
 
@@ -2456,25 +2457,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       Require(site != code.end() && site->offset == target &&
           (!interior[site - code.begin()] || (owner && owner->has_local_handler && retained[site - code.begin()])));
     }
-    std::uint32_t pc = 0;
-    std::size_t next_yield = 0, next_mode = 0, next_await = 0, next_await_mode = 0, next_capture = 0;
-    for (auto& site : result.body.instructions) {
-      if (next_await < result.awaits.size() && site.offset == result.awaits[next_await].origin.await)
-        result.awaits[next_await++].pc = {pc};
-      if (next_await_mode < result.awaits.size() && site.offset == result.awaits[next_await_mode].origin.mode)
-        result.awaits[next_await_mode++].mode_pc = {pc};
-      if (next_yield < result.yields.size() && site.offset == result.yields[next_yield].origin.create)
-        result.yields[next_yield++].pc = {pc};
-      while (next_mode < result.yields.size() && !result.yields[next_mode].mode_pc) ++next_mode;
-      if (next_mode < result.yields.size() && site.offset == result.yields[next_mode].origin.mode)
-        result.yields[next_mode++].mode_pc = {pc};
-      while (next_capture < result.yields.size() && !result.yields[next_capture].return_test_capture) ++next_capture;
-      if (next_capture < result.yields.size() && site.offset == result.yields[next_capture].return_test_capture)
-        result.yields[next_capture++].return_test_capture = {pc};
-      site.offset = {pc}; pc += site.decoded.size;
-    }
-    Require(next_capture == result.yields.size() && next_await == result.awaits.size() &&
-        next_await_mode == result.awaits.size());
+    bool needs_widths = false;
     std::size_t next_owner = 0;
     const analysis::YieldRegion* owner = nullptr;
     for (std::size_t s = 0; s < result.body.instructions.size(); ++s) {
@@ -2505,17 +2488,73 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
               target == route->payload || is_await_boundary(target))) ||
            (!cleanup_owner(target) && std::ranges::binary_search(await_joins, source)) ||
            !interior[original - code.begin()]));
+      if (!needs_widths && site.decoded.branch_delta != std::int64_t(target.value) - source.value) {
+        auto trial = site.decoded;
+        needs_widths = !abc::SetRelativeBranchOffset(trial, std::int64_t(target.value) - source.value);
+      }
+    }
+    // Redirecting RETURN dispatch to the real NEXT continuation can turn
+    // a short forward edge into a long loop backedge. Deletion alone never
+    // increases distances. As in async completion, bound cascading growth
+    // with one widest layout before assigning projected PCs and handlers.
+    const auto& sites = result.body.instructions;
+    if (needs_widths) {
+      std::vector<std::int64_t> upper;
+      upper.reserve(sites.size());
+      std::int64_t offset = 0;
+      for (const auto& site : sites) {
+        upper.push_back(offset);
+        auto decoded = site.decoded;
+        if (site.branch_target)
+          while (const auto wider = abc::WidenRelativeBranch(decoded, profile)) decoded = *wider;
+        offset += decoded.size;
+      }
+      for (std::size_t i = 0; i < sites.size(); ++i) {
+        auto& site = result.body.instructions[i];
+        if (!site.branch_target) continue;
+        failure.pc = site.offset;
+        const auto target = std::ranges::lower_bound(result.source_pcs, *site.branch_target);
+        Require(target != result.source_pcs.end() && *target == *site.branch_target);
+        const auto distance = upper[target - result.source_pcs.begin()] - upper[i];
+        auto trial = site.decoded;
+        while (!abc::SetRelativeBranchOffset(trial, distance)) {
+          const auto wider = abc::WidenRelativeBranch(site.decoded, profile);
+          if (!wider) break;
+          site.decoded = trial = *wider;
+        }
+      }
+    }
+    std::uint32_t pc = 0;
+    std::size_t next_yield = 0, next_mode = 0, next_await = 0, next_await_mode = 0, next_capture = 0;
+    for (auto& site : result.body.instructions) {
+      if (next_await < result.awaits.size() && site.offset == result.awaits[next_await].origin.await)
+        result.awaits[next_await++].pc = {pc};
+      if (next_await_mode < result.awaits.size() && site.offset == result.awaits[next_await_mode].origin.mode)
+        result.awaits[next_await_mode++].mode_pc = {pc};
+      if (next_yield < result.yields.size() && site.offset == result.yields[next_yield].origin.create)
+        result.yields[next_yield++].pc = {pc};
+      while (next_mode < result.yields.size() && !result.yields[next_mode].mode_pc) ++next_mode;
+      if (next_mode < result.yields.size() && site.offset == result.yields[next_mode].origin.mode)
+        result.yields[next_mode++].mode_pc = {pc};
+      while (next_capture < result.yields.size() && !result.yields[next_capture].return_test_capture) ++next_capture;
+      if (next_capture < result.yields.size() && site.offset == result.yields[next_capture].return_test_capture)
+        result.yields[next_capture++].return_test_capture = {pc};
+      Require(site.decoded.size <= std::numeric_limits<std::uint32_t>::max() - pc);
+      site.offset = {pc}; pc += site.decoded.size;
+    }
+    Require(next_capture == result.yields.size() && next_await == result.awaits.size() &&
+        next_await_mode == result.awaits.size());
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      auto& site = result.body.instructions[i];
+      if (!site.branch_target) continue;
+      failure.pc = result.source_pcs[i];
+      const auto target = *site.branch_target;
       const auto found = std::lower_bound(result.source_pcs.begin(), result.source_pcs.end(), target);
       Require(found != result.source_pcs.end() && *found == target);
       const auto destination = result.body.instructions[found - result.source_pcs.begin()].offset;
       const auto delta = std::int64_t(destination.value) - site.offset.value;
-      Require(site.decoded.operand_count == 1);
-      auto& operand = site.decoded.operands[0];
-      Require(operand.kind == abc::OperandKind::kImmediate && operand.width_bits > 0 && operand.width_bits <= 32);
-      const auto magnitude = std::int64_t{1} << (operand.width_bits - 1);
-      Require(delta >= -magnitude && delta < magnitude);
-      operand.raw_bits = static_cast<std::uint64_t>(delta) & ((std::uint64_t{1} << operand.width_bits) - 1);
-      site.decoded.branch_delta = delta; site.branch_target = destination;
+      Require(abc::SetRelativeBranchOffset(site.decoded, delta));
+      site.branch_target = destination;
     }
     AsyncCompletionEvidence diagnostic;
     if (const auto error = RebaseAsyncHandlers(code, tries, handlers,

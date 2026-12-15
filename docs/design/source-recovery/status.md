@@ -1,5 +1,12 @@
 # 当前状态
 
+## 生成器恢复后的远距离回边
+
+- **共因**　[生成器投影](../../../src/source/generator_completion.cc)将 RETURN 分支的另一条边改为 NEXT 续点。短前跳可能变成长回跳，原位移宽度不足。旧版运行[新增用例](../../../tests/integration/generator_return_capture.mjs)在 API 18 O2 的 longJoin 拒绝，原因是 kProjection。独立改变循环体长度时，四种较长的 O2 输入也失败。
+- **范围与条件**　短循环、双分支 yield、临时副本及两种优化级别均检查正常推进、外部 return、throw 和关闭失败。保留额外读取 RETURN 状态的拒绝反例。未单独构造超过 16 位位移的生成器。
+- **复用**　先证明来源、目标和清理区归属。仅改写边可能溢出时，沿用[异步完成](../../../src/source/async_completion.cc)的最大宽度布局上界和[指令编码器](../../../src/abc/instruction.cc)，在分配工作 PC 及重定位处理器之前选择宽度。最终逐边校验真实位移。额外空间 O(n)，时间 O(n + b log n)，n 为保留指令数，b 为分支数，无重新求解。
+- **验证**　共享库构建通过，36 项定向 CTest 全通过，其中 RETURN 专项 1512 次行为对照。16 个独立编译变体均完整。两条八线程定向导出完整，Node 语法检查通过。未跑全量回归。
+
 ## Sendable 函数写入模块导出变量
 
 - **共因**　[语法解析](../../../src/source/syntax_resolution.cc)在模块绑定之前拒绝所有 ESM 写入，[结构检查](../../../src/source/tree_structure.cc)也只接受只读别名。API 18 直接赋值及赋值后读取在 O0、O2 都在解析阶段失败。
