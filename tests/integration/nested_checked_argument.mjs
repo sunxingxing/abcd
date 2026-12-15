@@ -820,6 +820,42 @@ try {
       }
     }
   }
+  // A later member call can change the constructor's candidate root.
+  // Test a saved optional read, a composed sibling, and an independent reread.
+  const moduleUrl = 'data:text/javascript,' + encodeURIComponent(`
+    export const fallback = 23;
+    export class Pair {
+      constructor(first, second) { this.items = [first, second]; }
+      add(value) { this.items.push(value); }
+    }`);
+  for (const [name, first, second] of [
+    ['savedPair', 'b.key', 'saved ?? fallback'],
+    ['composedPair', '"" + (b?.key ?? "") + "!"', 'saved ?? fallback'],
+    ['freshPair', 'b.key', 'a?.item ?? fallback'],
+  ]) {
+    const source = `import {Pair, fallback} from "${moduleUrl}";
+      export function run(a, b) {
+        const saved = a?.item;
+        if (!b?.key) return;
+        const pair = new Pair(${first}, ${second});
+        pair.add(b?.extra ?? new Date(0));
+        return pair;
+      }`;
+    const original = await load(source, 'run');
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt), 'run');
+      for (const value of [undefined, null, false, 0, 7]) for (const key of [0, 1]) {
+        const observePair = run => {
+          const log = [];
+          const result = run({get item() { log.push('item'); return log.length === 1 ? value : 42; }},
+            {get key() { log.push('key'); return key; }, get extra() { log.push('extra'); return value; }});
+          return [log, result?.items];
+        };
+        assert.deepEqual(observePair(recovered), observePair(original));
+        ++comparisons;
+      }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
