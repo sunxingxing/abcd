@@ -135,6 +135,47 @@ async function exercise(run, flag, width, fails, hostile = false) {
   return { trace, count, result };
 }
 
+async function checkSavedElements(work) {
+  for (const [name, body] of Object.entries({
+    nested: 'return new Item([new Item(3, -11), new Item(8, -11)], flag ? 2 : 3);',
+    optional: 'return new Item([new Item(3, -11), new Item(5, -11), flag?.nest?.x ?? 8], flag ? 2 : 3);',
+    shared: 'const one = new Item(3, -11); return new Item([one, one], flag ? 2 : 3);',
+  })) {
+    const source = `class Item {
+      constructor(x, y) { this.x = x; this.y = y; reportElement(x); }
+    }
+    export function run(flag) { try { flag.go(); ${body} } catch (e) { return e; } }`;
+    const original = await import('data:text/javascript,' + encodeURIComponent(source));
+    const path = join(work, name + '.js');
+    writeFileSync(path, source);
+    for (const level of [0, 2]) {
+      const out = join(work, name + '-saved-' + level);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + level, '--output=' + out + '.abc', path]);
+      execFileSync(engine, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+      const record = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify({name, level, failure: record.source_failure}));
+      const recovered = await import(pathToFileURL(join(out, record.source)));
+      for (const missing of [true, false]) for (let fail = 0; fail <= 5; ++fail) {
+        const observe = run => {
+          const events = [];
+          const event = value => { if (events.push(value) === fail) throw 'caught'; };
+          globalThis.reportElement = value => event(Array.isArray(value) ? 'outer' : value);
+          try {
+            const result = run({go() { event('go'); }, get nest() {
+              event('nest'); return missing ? null : {x: 9};
+            }});
+            return [events, JSON.stringify(result), result.x?.[0] === result.x?.[1]];
+          } finally {
+            delete globalThis.reportElement;
+          }
+        };
+        assert.deepEqual(observe(recovered.run), observe(original.run));
+      }
+    }
+  }
+}
+
 async function checkProtectedBuffer(work) {
   const body = `const good = cfg.good(), bad = cfg.bad();
     const values = ['first', item?.nest?.flag ? good : bad, bad,
@@ -242,6 +283,7 @@ try {
     }
   }
   await checkProtectedBuffer(work);
+  await checkSavedElements(work);
   console.log(JSON.stringify({ cases }));
 } finally {
   rmSync(work, { recursive: true, force: true });

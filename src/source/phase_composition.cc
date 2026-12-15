@@ -1249,10 +1249,22 @@ class Composition {
   bool OwnsCheckedTree(OpId id) const {
     if (!checked_tree_[id.value]) return false;
     if (references_[id.value].repaired || CheckedField(id)) return true;
+    const auto placement = BeforeResultComposition(plan_, id.value);
+    // Retaining a private literal moves the checked root from its write
+    // to the saved operand. Replay only the original unique occurrence.
+    if (placement.kind == EvaluationKind::kRoot && placement.temporary &&
+        !plan_.retained_literal_definitions.empty()) {
+      const auto result = graph_.ops[id.value].result;
+      const auto use = result ? corridors_.UniqueUse(*result) : std::nullopt;
+      if (!use) return false;
+      const auto& operand = graph_.uses[use->value];
+      const auto* definition = std::get_if<OpId>(&operand.owner);
+      return definition && (operand.role == OperandRole::kStoredValue || operand.role == OperandRole::kKey) &&
+          RetainedLiteralOwner(plan_, *definition) && CheckedField(*definition);
+    }
     // The original phi occurrence already owns this arm's RHS. Retain its
     // verified read/guard interval so the enclosing selection can discover
     // the complete argument. The arm still executes only on its own edge.
-    const auto placement = BeforeResultComposition(plan_, id.value);
     if (placement.kind != EvaluationKind::kPhiInput || !placement.consumer) return false;
     const auto& input = graph_.uses[placement.consumer->value];
     return input.role == OperandRole::kPhiInput && std::holds_alternative<ValueId>(input.owner) &&
