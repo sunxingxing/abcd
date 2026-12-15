@@ -495,6 +495,47 @@ try {
     for (const missing of [false, true]) for (let stop = 0; stop <= 5; ++stop)
       assert.deepEqual(await observe(restored.run, missing, stop), await observe(original.run, missing, stop));
   }
+  // Each branch needs its own method lookup before the optional argument.
+  // A later getter can replace that method or throw before the invocation.
+  for (const branches of [2, 3]) for (const opt of [0, 2]) {
+    const third = branches === 3 ?
+      'if (mode === 2) { o.open(o.id)?.put(o.key + o.child?.z, o.now()); return; }' : '';
+    const code = `export async function run(o, mode) {
+      ${third}
+      if (mode) { o.open(o.id)?.put(o.key + o.child?.y, o.now()); return; }
+      if (!o) return;
+      await o.open(o.id)?.put(o.key + "_" + o.child?.x, o.now());
+    }`;
+    const {text, row} = compile(`branch-calls-${branches}-${opt}`, code, false,
+      ['--merge-abc', '--target-api-version=18', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+    const original = await load(code), restored = await load(text);
+    async function observe(run, mode, absent, stop) {
+      const events = [], marker = {};
+      function note(...args) {
+        events.push(args);
+        if (events.length === stop) throw marker;
+      }
+      let method = function(key, stamp) { note('call', this === target, key, stamp); };
+      const target = {get put() { note('lookup'); return method; }};
+      const o = {
+        get id() { note('id'); return 4; },
+        open(id) { note('open', this === o, id); return absent === 'target' ? null : target; },
+        get key() { note('key'); method = () => note('replacement'); return 'k'; },
+        get child() { note('child'); return absent === 'child' ? null : {x: 1, y: 2, z: 3}; },
+        now() { note('now', this === o); return 8; },
+      };
+      try { await run(o, mode); }
+      catch (error) { assert.equal(error, marker); events.push(['throw']); }
+      return events;
+    }
+    for (let mode = 0; mode < branches; ++mode)
+      for (const absent of ['target', 'child', 'neither'])
+        for (let stop = 0; stop <= 7; ++stop)
+          assert.deepEqual(await observe(restored.run, mode, absent, stop),
+            await observe(original.run, mode, absent, stop));
+  }
   // A captured derived receiver has a checked this load. Only Get and
   // Set observe its value. A separate argument must still observe the receiver.
   for (const [name, args] of [
