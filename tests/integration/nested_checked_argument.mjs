@@ -481,6 +481,9 @@ try {
   for (const [name, args, result] of [
     ['oldOnly', 'n--, x ? x.left : o.right', 'answer'],
     ['oldAndNew', 'n++, x?.left, n', 'answer'],
+    ['arrayResult', 'n++, x?.left, n', '[answer, n]'],
+    ['objectResult', 'n--, x ? x.left : o.right', '{n, answer}'],
+    ['earlyAndLate', 'n, n++, x?.left', '[n, answer]'],
     ['afterCall', 'n++, x?.left', 'n'],
     ['readBefore', 'n, n--, x ? x.left : o.right', 'answer'],
   ]) {

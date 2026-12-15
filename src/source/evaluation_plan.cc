@@ -682,12 +682,15 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         next_reader[u] = readers[root.value]; readers[root.value] = analysis::UseId{static_cast<std::uint32_t>(u)};
       }
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        // `o.m(i++)`: the old value has one later consumer in this block; the
-        // new value is the scratch the postfix expression already updated.
         const analysis::OpId inc{static_cast<std::uint32_t>(i)};
         const auto unset = [&](std::size_t id) {
           const auto kind = plan.operations[id].kind;
-          return !pinned[id] && (kind == EvaluationKind::kRoot || kind == EvaluationKind::kRemoved);
+          if (kind != EvaluationKind::kRoot && kind != EvaluationKind::kRemoved) return false;
+          if (!pinned[id]) return true;
+          // A literal pin requires a stored result. A paired postfix already
+          // supplies that storage through its private scratch. Keep the pin
+          // for all other placements, including independent rest obligations.
+          return id == i && PostfixSource(graph, plan, inc) && !IsObjectRestRetained(plan, inc);
         };
         const auto skipped = [&](analysis::OpId id) {
           return std::binary_search(postfix_skip.begin(), postfix_skip.end(), id,
