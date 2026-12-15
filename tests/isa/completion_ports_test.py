@@ -89,11 +89,13 @@ class CompletionPorts(unittest.TestCase):
      self.assertEqual(hashlib.sha256(observed).hexdigest(),fixture['ark_terminal_reentry_trace_sha256'])
      continue
     snapshot=fixture.get('closed_throw_snapshot_sha256')
-    if snapshot:
-     oracle=HARNESS.with_name('closed_throw_snapshots.mjs')
+    relay=fixture.get('relay_closed_gate_sha256')
+    if snapshot or relay:
+     oracle=HARNESS.with_name('relay_closed_gate.mjs' if relay else 'closed_throw_snapshots.mjs')
      observed=subprocess.check_output(['node',oracle,executable]).strip()
-     self.assertEqual(hashlib.sha256(observed).hexdigest(),snapshot,fixture['path'])
-     record_node(abc,out,source,__file__,len(json.loads(observed)),ENGINE,dependencies=[oracle])
+     self.assertEqual(hashlib.sha256(observed).hexdigest(),snapshot or relay,fixture['path'])
+     record_node(abc,out,source,__file__,len(json.loads(observed)),ENGINE,
+                 dependencies=[oracle,oracle.with_suffix('.js')] if relay else [oracle])
      continue
     retained=fixture.get('retained_cleanup')
     if fixture.get('selected_close_guard'):

@@ -79,7 +79,10 @@ class RelayGraph {
       Need(!close[graph.phases[block.value].input.value] && forwarding.blocks[block.value], Error::kCoverage);
       active[block.value] = true; pending.push_back(block);
     };
-    for (const auto& exit : out.exits) { if (const auto start = Catch(exit)) add(*start); }
+    // An ordinary throw can enter an inert prefix before it joins a
+    // close-derived relay. Include that prefix in the shared traversal so
+    // fresh entries identify the original throw, not an internal rethrow.
+    for (const auto& start : catches_) if (start) add(*start);
     for (std::size_t at = 0; at < pending.size(); ++at) {
       const auto block = pending[at];
       for (const auto& edge : Edges(block)) {
@@ -281,9 +284,11 @@ void Qualify(CompletionPorts& out, std::size_t protocols, RelayGraph& relay,
       out.roots[e] = state(CompletionEntryIndex{e}, add(0, entry.protocol.value));
     }
   }
+  // Fresh means no inherited close history. The incoming SSA edge can
+  // still prove a closed guard independently of any preceding selection.
   out.forward_entries.reserve(relay.FreshEntries().size());
   for (const auto& [edge, block] : relay.FreshEntries())
-    out.forward_entries.push_back({edge, state(block, 0)});
+    out.forward_entries.push_back({edge, state(block, 0, guards.Enter(edge))});
   const auto expand = [&](std::size_t first) {
     for(std::size_t at=first;at<out.qualified.size();++at) {
       const auto route=out.qualified[at];

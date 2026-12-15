@@ -675,10 +675,7 @@
     "tests/fixtures/isa/completion_ports/relay_closed_gate.js"
    ],
    "profile": 6,
-   "refusal": {
-    "domain": "abcd::source::TreeObligation",
-    "value": 17
-   }
+   "relay_closed_gate_sha256": "4b212b7c3ede5d718c34db63f3d088691406473a3095c3092c64b6d010ae3bd6"
   },
   {
    "source": "tests/fixtures/isa/completion_ports/relay_closed_gate.js",
@@ -698,10 +695,7 @@
     "tests/fixtures/isa/completion_ports/relay_closed_gate.js"
    ],
    "profile": 6,
-   "refusal": {
-    "domain": "abcd::source::TreeObligation",
-    "value": 17
-   }
+   "relay_closed_gate_sha256": "4b212b7c3ede5d718c34db63f3d088691406473a3095c3092c64b6d010ae3bd6"
   },
   {
    "source": "tests/fixtures/isa/completion_ports/nested_relay_closed_gate.js",
@@ -721,10 +715,7 @@
     "tests/fixtures/isa/completion_ports/nested_relay_closed_gate.js"
    ],
    "profile": 6,
-   "refusal": {
-    "domain": "abcd::source::TreeObligation",
-    "value": 17
-   }
+   "relay_closed_gate_sha256": "a9d3997e19e4ffd02c7bf72992ebf56ccb4a2ee88e2e8853f9e3cd11f8724d48"
   },
   {
    "source": "tests/fixtures/isa/completion_ports/nested_relay_closed_gate.js",
@@ -744,10 +735,7 @@
     "tests/fixtures/isa/completion_ports/nested_relay_closed_gate.js"
    ],
    "profile": 6,
-   "refusal": {
-    "domain": "abcd::source::TreeObligation",
-    "value": 17
-   }
+   "relay_closed_gate_sha256": "a9d3997e19e4ffd02c7bf72992ebf56ccb4a2ee88e2e8853f9e3cd11f8724d48"
   }
  ],
  "note": "Synchronous nested completion ports; async bodies retain synchronous iteration."
