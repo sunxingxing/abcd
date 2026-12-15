@@ -130,6 +130,24 @@ void NonProperty() {
       failure.reference->kind == CallReferenceError::kNotPropertyResult &&
       failure.reference->call == call && !failure.reference->property && !failure.reference->placement);
 }
+void RejectReplayedReceiver() {
+  Fixture fixture;
+  const auto factory = fixture.Add(ValueInvoke{InvokeReceiver::kUndefined, 0}, true,
+      {{OperandRole::kCallee, ValueId{0}}});
+  const auto receiver = *fixture.graph.ops[factory.value].result;
+  const auto lookup = fixture.Add(ValueNamedRead{{0}}, true, {{OperandRole::kBase, receiver}});
+  const auto call = fixture.Add(ValueInvoke{InvokeReceiver::kExplicit, 0}, true,
+      {{OperandRole::kCallee, *fixture.graph.ops[lookup.value].result}, {OperandRole::kReceiver, receiver}});
+  const auto evaluation = fixture.Evaluation();
+  Check(evaluation.operations[factory.value].kind == EvaluationKind::kInline);
+  HostOperationSet host;
+  host.Add(HostOperation::kCallReceiver);
+  auto plan = std::get<CallPlan>(BuildCallPlan(fixture.graph, evaluation, nullptr, host));
+  Check(std::holds_alternative<MemberCall>(plan.operations[call.value]));
+  plan.operations[call.value] = HostedReceiverCall{};
+  Check(std::get<CallPlanFailure>(VerifyCallPlan(fixture.graph, evaluation, plan, nullptr, host)) ==
+      CallPlanError::kBinding);
+}
 void HostedReceiver(bool read_property, bool matching_receiver, bool reuse_callee) {
   Fixture fixture;
   ValueId callee{0};
@@ -247,6 +265,7 @@ int main() {
   JoinedReference(false, 0);
   JoinedReference(false, 201);
   JoinedReference(true, 0);
+  RejectReplayedReceiver();
   HostedReceiver(false, false, false);
   HostedReceiver(true, false, false);
   HostedReceiver(true, true, true);
