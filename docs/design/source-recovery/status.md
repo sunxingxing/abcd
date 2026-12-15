@@ -1,5 +1,12 @@
 # 当前状态
 
+## 词法 super 验证中的异常快照
+
+- **共因**　bec387be6 的[词法接收者分析](../../../src/source/lexical_super.cc)使用恒等投影重建控制流时未传递异常快照的私有属性。捕获检查虽已证明存储封闭，异常阶段验证仍因可观察标志拒绝，最终映射为接收者错误。无快照的相似闭包未触发。[协议验证](../../../src/source/for_in_recovery.cc)原已正确传递该事实。
+- **范围**　独立探针切换同步和异步方法、条件覆盖及嵌套处理器，API 18 O0、O2 共十六次由拒绝变为完整。撤回传递改动及完整回退生产代码均复现[新增回归](../../../tests/integration/derived_super_property.mjs)的失败。Node 对照检查赋值前后及回调抛错、覆盖父类方法、替换调用接收者。
+- **适用**　只依据原始阶段赋值查找定义，检查符号范围、编译器临时变量及异常快照用途。捕获逃逸、支配、实际写入及接收者身份仍由各自分析证明。修改绑定的投影继续使用自身的存储分析。
+- **复用**　两处恒等投影共用 [PrivateExceptionSnapshots](../../../src/source/exception_stage_recovery.cc)。有阶段时按符号数分配字节表，每条阶段记录查一次原定义，不增加图构建或求解。共享库构建成功，单记录九个方法完整导出，Node 语法通过，峰值 367804416 字节。110 项定向测试通过 108 项，invocation_catch_state_source_test 与 snapshot_syntax_source_test 在原版本亦失败，分别涉及近似输出预期和空源码范围。未做全量回归。
+
 ## 对象展开作为带后续副作用的实参
 
 - **共因**　a411abe43 上的 [spreadThenEffect](../../../tests/integration/nested_checked_argument.mjs) 在 O0 拒绝方法引用。展开的初始化目标被[实参通道](../../../src/source/phase_corridor.cc)额外计作观察，完整对象区间虽紧邻后续实参仍无法融合，连带阻断先前的方法读取。无后续独立求值时其他组合路径可能掩盖漏判。
