@@ -19,6 +19,18 @@ export function selectedSpreadPrefix(make) {
 export function conditionalSpreadPrefix(make) {
   return {...make.base, choice: make.pick ? make(3, true) : 8, last: (make(4, true), 7)};
 }
+export function savedChoice(make) {
+  const prior = make.pick ? make(3, true) : null;
+  return {...make.base, ...(prior ? {item: prior} : null)};
+}
+export function copiedChoice(make) {
+  const prior = make.pick ? make(3, true) : null;
+  const copy = prior;
+  return {...make.base, middle: make(4, true), ...(copy ? {item: copy} : null)};
+}
+export function lateChoice(make) {
+  return {...make.base, ...(make.pick ? {item: make(3, true)} : null)};
+}
 export function plain(make) {
   return {first: [...make(1)], second: [0, ...make(2), 9]};
 }
@@ -180,6 +192,9 @@ try {
       spreadPrefix: ['field', 'field', 'field'],
       selectedSpreadPrefix: ['field', 'field', 'field', 'field'],
       conditionalSpreadPrefix: ['field', 'field', 'field', 'field'],
+      savedChoice: ['field', 'field', 'field'],
+      copiedChoice: ['field', 'field', 'field', 'field'],
+      lateChoice: ['field', 'field', 'field'],
       plain: ['spread', 'spread'],
       nested: ['spread', 'spread', 'spread'],
       consecutive: ['spread', 'spread'],
@@ -200,7 +215,7 @@ try {
       });
       for (const length of [0, 1, 3]) {
         for (const [id, fault] of [[0, undefined], ...faults]) {
-          for (const pick of form === 'conditionalSpreadPrefix' || form === 'retainedPrefix' || form === 'branchDerivedSpread' ? [false, true] : [false]) {
+          for (const pick of form.endsWith('Choice') || form === 'conditionalSpreadPrefix' || form === 'retainedPrefix' || form === 'branchDerivedSpread' ? [false, true] : [false]) {
             assert.deepEqual(await observe(actual[form], form, id, fault, length, pick),
               await observe(expected[form], form, id, fault, length, pick),
               `O${level}/${form}/${id}/${fault}/${length}/${pick}`);
