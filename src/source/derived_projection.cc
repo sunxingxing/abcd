@@ -340,12 +340,12 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         Require(site < states.site_order.size(), Error::kOrigin);
         return states.site_order[site];
       };
-      // A non-native explicit constructor has one successful binding per
-      // reachable path. Later writes of its proven super result preserve that
-      // identity. Other writes may only install the initial marker before
-      // any successful construction.
+      // Both checked routes allow only one successful binding per path.
+      // Native reads can throw before initialization and a failed rebind
+      // never reaches its store. ProveReceiverPublications still checks
+      // each call-to-cell transfer before a closure can track the binding.
       std::optional<InstructionRank> first_construction;
-      bool can_have_carrier = !result.native && result.form == DerivedConstructorForm::kExplicit;
+      bool can_have_carrier = result.form == DerivedConstructorForm::kExplicit;
       if (can_have_carrier) for (const auto call : calls) {
         const auto at = rank(graph.ops[call.value]);
         if (!at) { can_have_carrier = false; break; }

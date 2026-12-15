@@ -595,33 +595,50 @@ async function checkBareReceiverReturns() {
 
 try {
   for (const [name, body] of [['read', 'this'], ['invoke', 'this.action()']]) {
-    const code = `class Parent { constructor(target) { return target; } }
+    for (const route of ['plain', 'caught', 'argument', 'rebind']) {
+      const argument = route === 'argument';
+      const steps = `
+        const result = publish(${argument ? 'undefined' : 'read'});
+        if (result !== undefined) return result;
+        super(target, ${argument ? '{read: () => ' + body + '}' : 'undefined'});
+        ${route === 'rebind' ? 'super({});' : ''}
+      `;
+      const code = `class Parent {
+        constructor(target, callbacks) {
+          if (callbacks) target.publish(callbacks.read);
+          return target;
+        }
+      }
       export class Derived extends Parent {
         constructor(publish, target) {
-          const read = () => ${body};
-          try {
-            const result = publish(read);
-            if (result !== undefined) return result;
-            super(target);
-          } catch (error) { throw error; }
+          ${argument ? '' : 'const read = () => ' + body + ';'}
+          ${route === 'caught' ? 'try {' + steps + '} catch (error) { throw error; }' : steps}
         }
       }`;
-    for (const level of [0, 2]) {
-      const {row, output} = compile('early-' + name, level, code, 18);
-      assert.ok(row.source_complete, JSON.stringify(row.source_failure));
-      const {Derived} = await import(pathToFileURL(join(output, row.source)));
-      for (const early of [false, true]) {
-        let captured;
-        const target = {action() { return this; }};
-        const replacement = {};
-        const instance = new Derived(read => {
-          captured = read;
-          assert.throws(read, ReferenceError);
-          return early ? replacement : undefined;
-        }, target);
-        assert.equal(instance, early ? replacement : target);
-        if (early) assert.throws(captured, ReferenceError);
-        else assert.equal(captured(), target);
+      for (const level of [0, 2]) {
+        const {row, output} = compile('early-' + route + '-' + name, level, code, 18);
+        assert.ok(row.source_complete, JSON.stringify(row.source_failure));
+        const {Derived} = await import(pathToFileURL(join(output, row.source)));
+        for (const early of [false, true]) {
+          let captured;
+          const target = {
+            action() { return this; },
+            publish(read) {
+              captured = read;
+              assert.throws(read, ReferenceError);
+            },
+          };
+          const replacement = {};
+          const construct = () => new Derived(read => {
+            if (!argument) target.publish(read);
+            return early ? replacement : undefined;
+          }, target);
+          if (route === 'rebind' && !early) assert.throws(construct, ReferenceError);
+          else assert.equal(construct(), early ? replacement : target);
+          if (early && argument) assert.equal(captured, undefined);
+          else if (early) assert.throws(captured, ReferenceError);
+          else assert.equal(captured(), target);
+        }
       }
     }
   }
