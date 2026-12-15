@@ -32,7 +32,60 @@ const recover = (label, level, program, api) => {
   return {record, output, abc};
 };
 
+// A rethrow crosses two independently captured loop scopes. Compare
+// ordinary lexical behavior without claiming a physical pop certificate.
+async function observeNested(Fixture, mode) {
+  const saved = [], events = [];
+  const marker = {};
+  function* sequence(label, items) {
+    try { yield* items; } finally { events.push(label); }
+  }
+  const rows = [sequence('left', [[1], [2]]), sequence('right', [[3]])];
+  const visit = value => {
+    if (typeof value !== 'function') return events.push(value);
+    saved.push(value);
+    if (value()[0] !== 2) return false;
+    if (mode === 'reject') return Promise.reject(marker);
+    return mode === 'return';
+  };
+  let result;
+  try { result = await new Fixture().run(sequence('outer', rows), visit); }
+  catch (error) { assert.equal(error, marker); result = 'rejected'; }
+  return {result, events, saved: saved.map(read => {
+    const value = read();
+    return rows.includes(value) ? rows.indexOf(value) : value;
+  })};
+}
+
 try {
+  for (const level of [0, 2]) for (const variant of ['pair', 'tail', 'capture']) {
+    const body = `for (const row of rows) {
+      visit(() => row);
+      for (const item of row) {
+        let current = item;
+        const get = () => current;
+        if (await visit(get)) return get();
+        ${variant === 'tail' ? 'for (const value of item) visit(value);' : ''}
+      }
+    }`;
+    const program = `export class Fixture { async run(rows, visit) {
+      ${variant === 'capture' ? `try { ${body} } catch (error) { visit(() => error); throw error; }` : body}
+    }}`;
+    const label = `rethrow-${variant}-O${level}`;
+    const {record, output} = recover(label, level, program, 18);
+    if (variant === 'capture') {
+      assert.equal(record.source_status, 4, label);
+      assert.deepEqual(record.source_omitted_members[0].causes, cause, label);
+      continue;
+    }
+    assert.equal(record.source_status, 5, label);
+    assert.equal(record.source_omitted_members, undefined);
+    const text = readFileSync(join(output, record.approximate_source), 'utf8');
+    assert.match(text, /APPROXIMATE/);
+    const original = await load(program), emitted = await load(text);
+    for (const mode of ['exhaust', 'return', 'reject'])
+      assert.deepEqual(await observeNested(emitted.Fixture, mode), await observeNested(original.Fixture, mode), label);
+  }
   for (const level of [0, 2]) for (const outerFinally of [true, false]) {
     const statements = `const read = () => i;
       consume(read);

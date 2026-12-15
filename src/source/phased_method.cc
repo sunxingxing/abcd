@@ -720,7 +720,8 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
     result.reads.push_back({site.phase, original,
           {{CapturedDepth{static_cast<std::uint32_t>(shifted)}, cell->address.slot}, {}}});
   }
-  if (result.reads.empty()) return {};
+  // No differing reads is a successful observation census. The physical
+  // pop sequence still needs its own proof before claiming exact recovery.
   result.alternatives.assign(alternatives.begin(), alternatives.end());
   return result;
 }
@@ -1272,7 +1273,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           if (error != Error::kResourceLimit && error != Error::kWorkLimit) throw;
                         }
                       }
-                      if (!candidate && (partial || partial_closure) && renewal_arrivals.empty()) {
+                      const bool local_partition = !renewal_arrivals.empty();
+                      if (!candidate && (partial || partial_closure) && !local_partition) {
                         // A rethrow can join handlers whose inputs have
                         // different physical frame tails. Members and
                         // closures both need a checked declaration view;
@@ -1296,7 +1298,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         };
                         const auto admissible = [&](const std::optional<FrameReadArrivals>& choices,
                             const std::optional<PhasedCaptureGap>& gap) {
-                          return choices || (lexical_bindings == LexicalBindingMode::kPartialMember &&
+                          return (choices && (!choices->reads.empty() || module_class_gap)) || (lexical_bindings == LexicalBindingMode::kPartialMember &&
                               gap && gap->kind == PhasedCaptureGapKind::kFrameSelection);
                         };
                         const auto recover_partition = [&] {
@@ -1304,6 +1306,19 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           // view. Replay physical frame choices separately
                           // and retain the original scalar graph for source checks.
                           auto retried = ProveEnvironmentRenewal(flow, ssa, renewal_resources, {}, renewal_arrivals);
+                          // A handler-local partition can leave a second depth
+                          // conflict on rethrow. Reuse the method-wide frame
+                          // constraints once, only for a distinct partition.
+                          const auto* conflict = std::get_if<EnvironmentRenewalFailure>(&retried);
+                          if (local_partition && conflict && conflict->kind == EnvironmentRenewalError::kException &&
+                              renewal_resources == EnvironmentRenewalResources::kExcluded) {
+                            auto proposed = ProposeEnvironmentFrameArrivals(flow);
+                            auto* global = std::get_if<RepresentativeFrameArrivals>(&proposed);
+                            if (global && !global->alternatives.empty() && global->alternatives != renewal_arrivals) {
+                              renewal_arrivals = std::move(global->alternatives);
+                              retried = ProveEnvironmentRenewal(flow, ssa, renewal_resources, {}, renewal_arrivals);
+                            }
+                          }
                           if (const auto* refused = std::get_if<EnvironmentRenewalFailure>(&retried)) {
                             // A partition with no renewal events can still
                             // give a stable declaration view. Check it on the
