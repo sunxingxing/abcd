@@ -2922,7 +2922,13 @@ class OperandSelections {
     if (!input) return {};
     const auto& use = graph_.uses[input->value];
     const auto* owner = std::get_if<OpId>(&use.owner);
-    if (!owner || std::holds_alternative<ValueInvoke>(graph_.ops[owner->value].operation)) return {};
+    if (!owner) return {};
+    // A plain callee is evaluated before its arguments. Follow its sole
+    // eager use to the completed argument. Member calls still require the
+    // separate Reference proof that pairs the lookup with its receiver.
+    if (const auto* call = std::get_if<ValueInvoke>(&graph_.ops[owner->value].operation)) {
+      if (use.role != OperandRole::kCallee || call->receiver != InvokeReceiver::kUndefined) return {};
+    }
     const auto& consumer = graph_.ops[owner->value];
     const auto shape = DescribeEvaluation(consumer.operation);
     if (!shape || shape->inputs != InputEvaluation::kEager || shape->NeedsSnapshot(plan_, *owner, use.role) ||
