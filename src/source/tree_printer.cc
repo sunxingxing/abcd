@@ -9,6 +9,7 @@
 #include "concurrent_tree.h"
 #include "tree_print_trace.h"
 #include "script_scope.h"
+#include "module_reads.h"
 #include "source_variables.h"
 #include "generator_invocation_syntax.h"
 #include "regexp_literal.h"
@@ -1419,13 +1420,26 @@ class TreePrinter {
   void Expression(const TreeLiteral& node) {
     std::visit([&](auto value) { Literal(value); }, node);
   }
+  void MarkModuleRead(const SymbolExpr& read) {
+    if (read.approximate_import) MarkApproximateImport();
+    // VerifyModuleDestination rejects cross-domain imports and checks the
+    // record-backed local alias before the printer reaches this occurrence.
+    if (Tree().module_domain != analysis::ModuleDomain::kSendable ||
+        Tree().symbols[read.symbol.value].kind != BindingKind::kModule ||
+        !scope_ || !scope_->module_enclosure ||
+        !AssumesInitializedModule(Tree().identity.profile, Tree().module_domain,
+            analysis::ModuleSpace::kLocal, read.domain, scope_->module_enclosure->Storage())) return;
+    Append("/* 近似恢复 (APPROXIMATE): this Sendable read assumes the module is already loaded "
+           "and evaluated in the current runtime. */ ");
+    Result().approximate = true;
+  }
   void MarkApproximateImport() {
     Append("/* 近似恢复 (APPROXIMATE): the ABC load does not check initialization. "
            "JavaScript throws ReferenceError here if the import is uninitialized. */ ");
     Result().approximate = true;
   }
   void Expression(SymbolExpr node) {
-    if (node.approximate_import) MarkApproximateImport();
+    MarkModuleRead(node);
     if (NativeStaticReceiver(Initializers().Storage(node.symbol))) Append("this");
     else ReadName(node.symbol);
   }
@@ -3107,7 +3121,7 @@ class TreePrinter {
       const bool protect = StatementIdentifierGrouping(Names().BindingName(Tree().names[Tree().symbols[storage.value].name.value]),
           {operand.context, operand.statement_start});
       if (protect) Append("(");
-      if (read->approximate_import) MarkApproximateImport();
+      MarkModuleRead(*read);
       ReadName(binding);
       if (protect) Append(")");
       return;

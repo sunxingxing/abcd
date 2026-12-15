@@ -38,10 +38,24 @@ that object. Neither operation evaluates a module through a Sendable wrapper
 in this case. Shared source can use the target SDK's local opcode while
 preserving the slot, the TDZ check and the exception edges. The record
 context supplies storage identity to both input routes. Publication
-independently verifies the shared enclosure and local alias. Modern
-isolate-heap modules still require the encoded owner domain.
+independently verifies the shared enclosure and local alias. Exact recovery of modern
+isolate-heap modules still requires the encoded owner domain.
 [Shared module construction](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/js_shared_module.cpp#L26) ·
 [Runtime accessors](../../../references/openharmony/arkcompiler/ets_runtime/ecmascript/module/module_value_accessor.cpp#L107)
+
+### Ordinary local loads in isolated Sendable code
+
+For dynamic 13.0.1.0 and 24.0.0.0, an explicitly non-shared ESM may
+contain an ordinary local load in a Sendable method. The ordinary runtime
+accessor uses the existing module. The SDK can recompile the recovered
+binding to a Sendable load, which can also trigger module evaluation.
+Recovery assumes the same module is already loaded and evaluated in the
+current runtime. The printer marks that assumption as `APPROXIMATE`.
+The encoded domain, slot, guard and exception edges remain unchanged.
+Unknown storage, cross-domain external reads and reversed ownership cannot
+use this approximation. The [SDK round trip](../../../tests/integration/sendable_legacy_locals.mjs)
+checks the local target, emitted load domain and named guards. Its Node
+comparison only runs after module evaluation.
 
 ## Round 74 increment I
 

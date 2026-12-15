@@ -34,6 +34,19 @@ static_assert(!MatchesModuleReadOwner(kModernProfile, ModuleDomain::kOrdinary,
 static_assert(!MatchesModuleReadOwner(kLegacyProfile, ModuleDomain::kOrdinary,
     ModuleSpace::kLocal, ModuleDomain::kSendable));
 
+static_assert(!MatchesModuleReadOwner(kModernProfile, ModuleDomain::kSendable,
+    ModuleSpace::kLocal, ModuleDomain::kOrdinary, ModuleStorage::kIsolated));
+static_assert(AssumesInitializedModule(kModernProfile, ModuleDomain::kSendable,
+    ModuleSpace::kLocal, ModuleDomain::kOrdinary, ModuleStorage::kIsolated));
+static_assert(!AssumesInitializedModule(kLegacyProfile, ModuleDomain::kSendable,
+    ModuleSpace::kLocal, ModuleDomain::kOrdinary, ModuleStorage::kIsolated));
+static_assert(!CanProjectModuleRead(kModernProfile, ModuleDomain::kSendable,
+    ModuleSpace::kLocal, ModuleDomain::kOrdinary, ModuleStorage::kUnproved));
+static_assert(!CanProjectModuleRead(kModernProfile, ModuleDomain::kSendable,
+    ModuleSpace::kExternal, ModuleDomain::kOrdinary, ModuleStorage::kIsolated));
+static_assert(!CanProjectModuleRead(kModernProfile, ModuleDomain::kOrdinary,
+    ModuleSpace::kLocal, ModuleDomain::kSendable, ModuleStorage::kIsolated));
+
 abc::MethodBody Body(std::uint32_t count, bool wide, bool caught) {
   std::vector<std::uint8_t> bytes;
   const auto emit = [&](abc::Opcode opcode) {

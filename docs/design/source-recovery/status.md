@@ -1,5 +1,12 @@
 # 当前状态
 
+## Sendable 方法中的普通模块本地读取
+
+- **共因**　[普通输入](../../../src/source/function_input.cc)、[分阶段输入](../../../src/source/phased_method.cc)和[发布](../../../src/source/module_enclosure.cc)缺少表达有条件等价的路径。原版自建 API 18、24 的 O0、O2 四种混合编码均在模块归属处拒绝，共享对照四种均完整。
+- **范围**　构造器、同步成员和带捕获异常的成员都能遇到该组合。[运行时差异](sendable-shared.md#ordinary-local-loads-in-isolated-sendable-code)涉及跨运行时加载及初始化，未做设备验证。
+- **边界**　只允许有明确非共享模块证据、已验证本地别名和相应编码域的读取。[类型测试](../../../tests/unit/source/sendable_module_reads_test.cc)排除未知存储、外部读取和反向域。共享模块、旧版普通读取及原生 Sendable 读取仍按原有精确规则验证。
+- **复用**　[读取规则](../../../src/source/module_reads.h)和[记录上下文](../../../include/abcd/source/record_module_context.h)统一提供依据，沿用别名索引和原始槽位，不新增遍历。[打印器](../../../src/source/tree_printer.cc)标明模块已在当前运行时加载并求值的假设。6 项定向 CTest 通过，[自建 SDK 回编译和 Node 对照](../../../tests/integration/sendable_legacy_locals.mjs)复核域、槽位、初始化检查和异常结果。目标记录从拒绝转为近似，原样回编译 O0、O2 通过。另四条定向复验仍拒绝，下一个缺口在 for-of 恢复。暂停的全量回归与基准未运行。
+
 ## 可选调用的嵌套参数
 
 - **共因**　[实参归属](../../../src/source/phase_selection_operands.cc)只查询最近调用的成员引用。参数内部经普通函数转换时，内层函数不持有外层成员引用，选择前的属性读取无法归属。修复前独立的属性读取、闭包捕获及异步变体均在调用前缀检查失败，和全局写入缺失的原因不同。

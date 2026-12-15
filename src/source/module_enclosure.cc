@@ -47,10 +47,11 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
     Require(module != nullptr, Error::kMissingModule);
     Require(!file.CheckReadConsistency(), Error::kFileChanged);
     ModuleEnclosure result(context, identity, owner, module->imports);
+    result.storage_ = context.Storage(file, context.record());
     if(const auto* flags=context.Attributes(file,context.record());flags&&flags->shared.value_or(false)) {
       const auto proof=SharedModuleProof::Build(context,file,context.record(),identity.contract);
       Require(std::holds_alternative<SharedModuleProof>(proof),Error::kModuleKind);
-      result.shared_=true;
+      Require(result.Shared(), Error::kModuleKind);
     }
     const auto count = module->imports.size() + module->namespace_imports.size();
     result.names_.reserve(count); result.sorted_.reserve(count);
@@ -60,7 +61,7 @@ std::variant<ModuleEnclosure, ModuleEnclosureError> ModuleEnclosure::Build(
       Require(request.value<module->requests.size(),Error::kBinding);
       const bool lazy=!module->request_phases.empty()&&module->request_phases[request.value]==abc::ModuleRequestPhase::kLazy;
       Require(!lazy||IsSourceContract(identity.contract),Error::kContract);
-      Require(!lazy || result.shared_ || context.OrdinarySynchronous(file, context.record()), Error::kModuleKind);
+      Require(!lazy || result.Shared() || context.OrdinarySynchronous(file, context.record()), Error::kModuleKind);
       result.has_lazy_ |= lazy;
       return lazy?analysis::ModuleLoading::kLazy:analysis::ModuleLoading::kOrdinary;
     };
@@ -109,7 +110,7 @@ ModuleImportResult ModuleEnclosure::WriteImports(const corpus::AbcFile& file,
   if (!module || !Matches(identity_, header) || file.CheckReadConsistency())
     return ModuleImportFailure{ModuleImportError::kString, context_.record(), {}};
   std::size_t prefix=0;
-  if(shared_) {
+  if(Shared()) {
     const auto proof=SharedModuleProof::Build(context_,file,context_.record(),identity_.contract);
     if(!std::holds_alternative<SharedModuleProof>(proof))return ModuleImportFailure{ModuleImportError::kModuleKind,context_.record(),{}};
     constexpr std::string_view directive="\"use shared\";\n";
@@ -142,9 +143,9 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
         scope->module_local_evidence.size() == scope->module_local_names.size(), Error::kBinding);
     std::vector<analysis::ModuleLoading> loadings;
     std::vector<std::uint8_t> compatible_locals;
-    const auto module_storage = enclosure.Shared() ? ModuleStorage::kShared : ModuleStorage::kUnproved;
+    const auto module_storage = enclosure.Storage();
     const bool accepts_ordinary_local = tree.module_domain == analysis::ModuleDomain::kSendable &&
-        MatchesModuleReadOwner(tree.identity.profile, tree.module_domain, analysis::ModuleSpace::kLocal,
+        CanProjectModuleRead(tree.identity.profile, tree.module_domain, analysis::ModuleSpace::kLocal,
             analysis::ModuleDomain::kOrdinary, module_storage);
     if(enclosure.HasLazy()) {loadings.reserve(tree.symbols.size());loadings.resize(tree.symbols.size(),analysis::ModuleLoading::kOrdinary);}
     for (const auto& alias : tree.modules) {
@@ -197,7 +198,7 @@ std::variant<ModuleDestination, ModuleEnclosureError> VerifyModuleDestination(
         if (read->domain != owner) {
           const auto space = module && !compatible_locals.empty() && compatible_locals[read->symbol.value] ?
               analysis::ModuleSpace::kLocal : analysis::ModuleSpace::kExternal;
-          Require(MatchesModuleReadOwner(tree.identity.profile, owner, space, read->domain, module_storage),
+          Require(CanProjectModuleRead(tree.identity.profile, owner, space, read->domain, module_storage),
               Error::kBinding);
         }
         Require(enclosure.HasLazy() ? read->symbol.value<loadings.size()&&read->loading==loadings[read->symbol.value] : read->loading==analysis::ModuleLoading::kOrdinary,Error::kBinding);

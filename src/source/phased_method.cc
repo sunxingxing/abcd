@@ -1082,7 +1082,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         if (SendableOutput(context.Identity().contract) != SendableOutputPolicy::kArkDirectiveV1)
           return PhasedFlowFailure{Error::kInput, SemanticFailure{SemanticError::kUnsupportedInstruction, instruction.pc},
               context.Target(), source_pcs.empty() ? instruction.pc : source_pcs[i], instruction.pc};
-        if (!MatchesModuleReadOwner(context.Identity().profile, context.ModuleDomain(),
+        if (!CanProjectModuleRead(context.Identity().profile, context.ModuleDomain(),
             load->space, load->domain, module_storage))
           return Error::kModules;
       }
