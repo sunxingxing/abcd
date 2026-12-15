@@ -12,6 +12,21 @@ const [engine, compiler] = process.argv.slice(2);
 const directory = mkdtempSync(join(tmpdir(), 'abcd-composed-earlier-'));
 const args = "'tag', '' + (item.id ?? -fallback) + '', item.extra ?? ('' + item + ''), {limit: 8}";
 const source = `
+export function captured(logger, item, action, report, fallback) {
+  return function () {
+    for (const row of [item]) {
+      logger.info(row.first ?? fallback, action(String(row.id ?? row.extra)), row.tail ?? fallback);
+    }
+  };
+}
+export function capturedKey(logger, item, action, report, fallback) {
+  return function () {
+    for (const row of [item]) {
+      const read = () => row.first;
+      logger.info(read() ?? fallback, action(String(row.id ?? row.extra)), row.tail ?? fallback);
+    }
+  };
+}
 export function prior(logger, item, action, report, fallback) {
   try { action(); } catch (error) { report(error); }
   return logger.info(${args});
@@ -134,7 +149,8 @@ async function observe(run, form, present, failure, actionFails) {
     },
     [Symbol.toPrimitive](hint) { return event('item convert ' + hint, 'item'); },
   };
-  function action() {
+  function action(input) {
+    if (form.startsWith('captured')) { assert.equal(this, undefined); event('argument ' + input); }
     if (actionFails) { events.push('action'); throw marker; }
     return event('action', 'direct result');
   }
@@ -147,6 +163,7 @@ async function observe(run, form, present, failure, actionFails) {
     return event('key', { [Symbol.toPrimitive](hint) { return event('key convert ' + hint, 'info'); } });
   }
   try {
+    if (form.startsWith('captured')) return {value: run(logger, item, action, report, fallback)(), events};
     return {value: await run(logger, item, action, report, fallback, key), events};
   } catch (error) {
     assert.equal(error, marker);
