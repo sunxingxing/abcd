@@ -123,5 +123,52 @@ try {
    ++traces;
   }
  }
+ // Data-only buffers cannot capture a frame selected on an exceptional
+ // arrival. A method template can, even when the other fields match.
+ for (const [name, expression] of [
+  ['data', '{tag:1, value:self}'],
+  ['nestedData', '{tag:1, pair:{active:true,value:self}}'],
+  ['method', '{tag:1, read(){return self}}'],
+ ]) for (const numeric of [false, true]) {
+  const outer = numeric ? 'let x=0; x<2; ++x' : 'const x of a';
+  const inner = numeric ? 'a' : 'x';
+  const exit = numeric ? 'break;' : 'if(h(y)) return y;';
+  const program = `export class Fixture {
+   run(a,h) {
+    let self=this; h(()=>self);
+    try {
+     for (${outer}) {
+      h(()=>x);
+      for (const y of ${inner}) { h(()=>y); ${exit} }
+      ${numeric ? '' : 'break;'}
+     }
+    } catch(e) { h(e); }
+    return h(${expression});
+   }
+  }`;
+  const label = name + numeric;
+  const js = join(root,label+'.js'), abc = join(root,label+'.abc'), out = join(root,label);
+  writeFileSync(js,program);
+  execFileSync(compiler,['--module','--merge-abc','--extension=js','--target-api-version=24',
+    '--record-name=frame-fixture','--output='+abc,js]);
+  execFileSync(engine,[abc,out,'--workers','8','--debug-artifacts']);
+  const record = JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status!==2);
+  if (name==='method') {
+   assert.equal(record.source_status,4,label);
+   assert.ok(record.source_omitted_members.length,label);
+   continue;
+  }
+  assert.equal(record.source_status,numeric ? 0 : 5,label);
+  assert.equal(record.source_omitted_members,undefined);
+  const text = readFileSync(join(out,record.source ?? record.approximate_source),'utf8');
+  const {Fixture} = await load(text);
+  for (const nonempty of [true,false]) {
+   const instance = new Fixture();
+   const input = nonempty ? (numeric ? [1] : [[1]]) : [];
+   const result = instance.run(input, value => typeof value === 'object' ? value : false);
+   assert.equal(result.tag,1);
+   assert.equal((result.pair ?? result).value,instance);
+  }
+ }
  console.log(`${traces} exact traces and ${approximateTraces} ordinary-path traces from approximate output passed`);
 } finally {rmSync(root,{recursive:true,force:true});}
