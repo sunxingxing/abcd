@@ -319,8 +319,15 @@ jobs:
           xcrun llvm-profdata merge -o build/abcd.profdata build/profiles/*.profraw
           cmake -S . -B build -DABCD_PGO=USE
           cmake --build build --target abc_structure --parallel 3
-          sccache --show-stats
-          sccache --stop-server
+      # A finished link does not require a live cache daemon. Keep both
+      # maintenance commands independent of the build and package gates.
+      - name: Report and stop the Apple Silicon compiler cache
+        env:
+          SCCACHE_DIR: ${{ github.workspace }}/.ci-cache/objects
+          SCCACHE_CACHE_SIZE: 2G
+        run: |
+          sccache --show-stats || echo "::warning::Unable to read sccache statistics"
+          sccache --stop-server || echo "::warning::Unable to stop sccache server"
       - name: Verify and package macOS arm64 binary
         run: |
           cmake --install build --prefix stage --strip
