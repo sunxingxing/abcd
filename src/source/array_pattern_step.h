@@ -39,6 +39,7 @@ struct ArrayStepInput {
   // step and still available at this entry.
   std::function<std::optional<analysis::PatternDefault>(abc::RegisterId)> saved_literal = {};
   bool initially_active = false;
+  bool retain_default = false;
 };
 
 struct ArrayStepResultCopy {
@@ -50,7 +51,12 @@ struct ArrayStepResultCopy {
   // register may differ, so it cannot discharge exit liveness itself.
   bool temporary = false;
 };
+struct ArrayDefaultFlow {
+  std::vector<std::size_t> sites, throwing;
+  std::vector<abc::RegisterId> inputs, outputs;
+};
 struct ArrayStepProof {
+  std::optional<ArrayDefaultFlow> selection;
   std::vector<abc::RegisterId> normal_done;
   // One existing StoreAccumulator site, when the step itself binds the value.
   std::optional<std::size_t> binding;

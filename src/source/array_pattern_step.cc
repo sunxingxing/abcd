@@ -9,6 +9,7 @@
 #include <map>
 #include <set>
 
+#include "abcd/abc/control_transfer.h"
 #include "abcd/abc/string_entity.h"
 #include "method_timing.h"
 
@@ -21,7 +22,7 @@ void Require(bool condition) { if (!condition) throw Unproved{}; }
 enum class Kind : std::uint8_t {
   kExternal, kUnknown, kIterator, kNext, kResult, kUndefined, kFalse, kTrue,
   kFalsyDone, kTruthyDone, kElement, kException, kCollector, kIndex, kNextIndex, kOne, kOtherInteger,
-  kLiteral
+  kLiteral, kComputed
 };
 struct Value {
   Kind kind;
@@ -89,8 +90,9 @@ class StepReplay {
   ArrayStepProof ProveSteps() {
     // Partition a yielded value only when the route observes whether it is
     // undefined. An exhausted iteration has the same value, but no value read.
+    auto& proof = proof_;
+    if (input_.retain_default) proof.selection.emplace();
     Replay({false, false, {}});
-    ArrayStepProof proof;
     // Allocation may reuse the incoming done register for the element.
     // Intersect exact completion flags across all reachable normal outcomes.
     for (const auto& [reg, state] : slots_) {
@@ -111,6 +113,7 @@ class StepReplay {
       if (observed == Kind::kExternal && input_.saved_literal && undefined_partition_) {
         if (const auto value = input_.saved_literal(observed.origin)) observed = {Kind::kLiteral, {}, *value};
       }
+      if (proof_.selection) return observed == Kind::kComputed;
       if (observed != Kind::kUndefined && (rest_ || !undefined_partition_ || !DefaultValue(observed)))
         return false;
       if (previous) return *previous == observed;
@@ -183,8 +186,23 @@ class StepReplay {
         proof.fallback = fallback;
       }
     };
-    if (accumulator_value) merge_default(*absent_acc);
-    for (const auto& [reg, sites] : bindings) merge_default(*sites.absent);
+    if (proof_.selection) {
+      // The original arm remains in the value graph. Computed means
+      // "defined by that arm", never a constant shared between outcomes.
+      Require(guard_ && undefined_partition_ && !bindings.empty() && !proof.selection->throwing.empty());
+      for (const auto& [reg, sites] : bindings) proof.selection->outputs.push_back(reg);
+      for (const auto& saved : proof.saved_literals) {
+        const auto found = prefix_.find(saved.slot);
+        if (found != prefix_.end() && found->second.literal == saved.value)
+          proof.selection->outputs.push_back(saved.slot);
+      }
+      auto& sites = proof.selection->sites;
+      for (auto i = *guard_; i < input_.end; ++i) sites.push_back(i);
+      Require(proof.active_write_failure && proof.exhausted_write_failure);
+    } else {
+      if (accumulator_value) merge_default(*absent_acc);
+      for (const auto& [reg, sites] : bindings) merge_default(*sites.absent);
+    }
     if (proof.fallback) {
       accumulator_value = accumulator_value && DefaultValue(*absent_acc) == proof.fallback;
       std::erase_if(bindings, [&](const auto& binding) {
@@ -260,7 +278,7 @@ class StepReplay {
     proof.removed_writes.assign(writes_.begin(), writes_.end());
     proof.exhausted_on_throw.assign(exhausted_.begin(), exhausted_.end());
     proof.abrupt_aliases.assign(abrupt_aliases.begin(), abrupt_aliases.end());
-    return proof;
+    return std::move(proof_);
   }
 
   void RecordWriteFailure(std::optional<ArrayWriteFailure>& facts, bool exhausted) {
@@ -392,7 +410,99 @@ class StepReplay {
     const auto fact=Read(value);
     return fact==Kind::kOne || (fact==Kind::kExternal && rest_->is_unit && rest_->is_unit(fact.origin));
   }
+  // A computed initializer stays in the original conditional CFG. Prove
+  // the retained reads see the same frame on every incoming Step outcome.
+  void RetainDefault(std::size_t i, const SemanticInstruction& instruction, Scenario scenario) {
+    const bool missing = scenario.finishes || scenario.undefined_element;
+    const auto& effects = instruction.effects;
+    const auto& registers = effects.normal_registers;
+    if (!guard_) {
+      const auto* assignment = std::get_if<ScalarAssignment>(&instruction.operation);
+      if (assignment && std::holds_alternative<BinaryExpression>(assignment->expression)) guard_ = i;
+      else {
+        Require(!missing);
+        if (std::holds_alternative<JumpOperation>(instruction.operation)) return;
+        Require(assignment && effects.normal == LanguageEffect::kNone &&
+                effects.exceptional == ExceptionalCompletion::kImpossible);
+        const auto* source = std::get_if<ScalarValue>(&assignment->expression);
+        Require(source);
+        const auto value = Read(*source, true);
+        // Copies of the iterator state are proved by close replay, not
+        // inputs to the projected expression. Track only actual data.
+        if (value == Kind::kTruthyDone || value == Kind::kFalsyDone) return;
+        if (const auto* reg = std::get_if<abc::RegisterId>(source)) {
+          const auto found = prefix_.find(*reg);
+          Require(found != prefix_.end() && found->second == value);
+        }
+        if (std::holds_alternative<Accumulator>(*source)) Require(prefix_acc_ == value);
+        Require(value == Kind::kElement || value == Kind::kUndefined || DefaultValue(value));
+        auto& sites = proof_.selection->sites;
+        Require(sites.empty() || sites.back() < i);
+        sites.push_back(i);
+        if (const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination)) {
+          Require(reg->value < frame_.locals);
+          prefix_.insert_or_assign(*reg, value);
+        } else prefix_acc_ = value;
+        return;
+      }
+    }
+    if (!in_selection_) {
+      if (i != *guard_) return;
+      const auto& sites = proof_.selection->sites;
+      Require(sites.empty() || sites.back() < i);
+      in_selection_ = true;
+    }
+    // Range operands still need a compact reaching-definition proof.
+    Require(i >= *guard_ && !registers.range);
+    for (std::size_t j = 0; j < registers.read_count; ++j) {
+      const auto slot = registers.reads[j];
+      auto expected = prefix_acc_;
+      if (const auto* reg = std::get_if<abc::RegisterId>(&slot)) {
+        if (written_.contains(*reg)) continue;
+        const auto found = prefix_.find(*reg);
+        if (found == prefix_.end()) {
+          Require(Read(*reg) == Incoming(*reg));
+          proof_.selection->inputs.push_back(*reg);
+          continue;
+        }
+        expected = found->second;
+      } else if (acc_written_) continue;
+      if (missing && expected == Kind::kElement) expected = Value{Kind::kUndefined};
+      Require(Read(slot) == expected);
+    }
+    if (effects.exceptional != ExceptionalCompletion::kImpossible) {
+      Require(missing && dispatch_.Find(instruction.pc) == input_.context_handler);
+      if (!throw_seen_) {
+        RecordWriteFailure(scenario.finishes ? proof_.exhausted_write_failure :
+            proof_.active_write_failure, scenario.finishes);
+        throw_seen_ = true;
+      }
+      if (scenario.undefined_element) proof_.selection->throwing.push_back(i);
+    }
+    if (registers.write) {
+      if (const auto* reg = std::get_if<abc::RegisterId>(&*registers.write)) {
+        Require(reg->value < frame_.locals);
+        Require(*reg != input_.iterator && *reg != input_.closed);
+        written_.insert(*reg);
+      } else acc_written_ = true;
+    }
+  }
+  // The same throw snapshot covers later operations only for slots
+  // preserved by the entire arm. Intersect once per route, not per call.
+  void FinishDefault(Scenario scenario) {
+    Require(in_selection_);
+    if (!throw_seen_) return;
+    auto& facts = scenario.finishes ? *proof_.exhausted_write_failure : *proof_.active_write_failure;
+    const auto changed = [&](auto reg) { return written_.contains(reg); };
+    std::erase_if(facts.done_slots, changed);
+    std::erase_if(facts.iterator_slots, changed);
+    std::erase_if(facts.aliases, [&](auto alias) { return changed(alias.slot) || changed(alias.origin); });
+  }
   void Replay(Scenario scenario) {
+    if (proof_.selection) {
+      in_selection_ = acc_written_ = throw_seen_ = false;
+      written_.clear();
+    }
     slots_.clear(); seen_.clear(); acc_ = {Kind::kUnknown};
     parameter_write_.reset();
     lexical_result_.reset();
@@ -429,6 +539,7 @@ class StepReplay {
         Require(!rest_ || (scenario.finishes && Read(rest_->array) == Kind::kCollector));
         Require(!scenario.fails && *event == expected && Read(input_.iterator) == Kind::kIterator &&
             Read(input_.closed) == Kind::kFalse && (!rest_ || Truth(Read(input_.done)) == scenario.finishes));
+        if (proof_.selection) FinishDefault(scenario);
         Require(!input_.needs_next || scenario.finishes || Read(input_.next) == Kind::kNext);
         RecordWrites();
         return;
@@ -441,7 +552,16 @@ class StepReplay {
       const auto& op = value->operation;
       std::size_t next = i + 1;
       const bool after_step = !rest_ && !raised && !scenario.fails && *event == expected;
-      if (const auto* branch = std::get_if<BranchOperation>(&op)) {
+      if (proof_.selection && after_step) RetainDefault(i, *value, scenario);
+      if (proof_.selection && in_selection_ && i != *guard_ &&
+          (scenario.finishes || scenario.undefined_element) &&
+          abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kFallthrough) {
+        if (const auto& output = value->effects.normal_registers.write) {
+          if (const auto* reg = std::get_if<abc::RegisterId>(&*output))
+            slots_.insert_or_assign(*reg, Slot{{Kind::kComputed}, i, true});
+          else acc_ = {Kind::kComputed};
+        }
+      } else if (const auto* branch = std::get_if<BranchOperation>(&op)) {
         if (Unary(branch->predicate) == Kind::kTrue) next = Site(branch->target);
       } else if (const auto* jump = std::get_if<JumpOperation>(&op)) {
         next = Site(jump->target);
@@ -558,6 +678,12 @@ class StepReplay {
   std::optional<std::size_t> store_in_step_;
   std::optional<ArrayRestBinding> result_binding_, lexical_result_;
   bool undefined_partition_ = false;
+  ArrayStepProof proof_;
+  std::optional<std::size_t> guard_;
+  std::map<abc::RegisterId, Value> prefix_;
+  Value prefix_acc_{Kind::kElement};
+  bool in_selection_ = false, acc_written_ = false, throw_seen_ = false;
+  std::set<abc::RegisterId> written_;
   std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
   std::pmr::map<abc::RegisterId, Slot> slots_;
   std::pmr::set<std::size_t> seen_;
