@@ -744,7 +744,7 @@ try {
       return [a, b];
     }`;
     const {run: baseline} = await load(original);
-    for (const api of [12, 24]) {
+    for (const api of [12, 18, 24]) {
       const {run: recovered} = await recover(`protected-pair-${name}-${api}`, original, 2, [`--target-api-version=${api}`]);
       for (const kinds of [['nil receiver'], ['method', 'method'], ['missing', 'method'], ['method', 'missing'],
         ['noncallable', 'method'], ['method', 'noncallable']]) {
