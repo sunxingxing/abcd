@@ -495,6 +495,53 @@ try {
     for (const missing of [false, true]) for (let stop = 0; stop <= 5; ++stop)
       assert.deepEqual(await observe(restored.run, missing, stop), await observe(original.run, missing, stop));
   }
+  // The earlier selection belongs to the argument of the inner call.
+  // Looking up the outer method must wait for that call to finish.
+  for (const [name, expression] of [
+    ['pair', '"=" + (a.x ?? "") + (a.y ?? "")'],
+    ['nested', '"=" + h.g(h.v) + (a.x ?? "") + "/" + (a.y ?? "") + ":" + (a.z ?? "") + "."'],
+  ]) for (const opt of [0, 2]) {
+    const code = `export function run(o, a, h) {
+      try { return o.f(${expression}).finish(); } catch (error) { return error; }
+    }`;
+    const {text, row} = compile(`argument-${name}-${opt}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+    const original = await load(code), recovered = await load(text);
+    function observe(run, x, failAt, replace) {
+      const events = [], marker = {};
+      function event(...args) {
+        events.push(args);
+        if (events.length === failAt) throw marker;
+      }
+      const output = {get finish() {
+        event('lookup finish');
+        return function() { event('finish', this === output); return 42; };
+      }};
+      const o = {get f() {
+        event('lookup f');
+        return function(value) { event('call', this === o, value); return output; };
+      }};
+      const h = {get v() { event('v'); return 3; }, g(v) { event('g', this === h, v); return v; }};
+      const a = {
+        get x() {
+          event('x');
+          if (replace) Object.defineProperty(o, 'f', {value: null});
+          return x;
+        },
+        get y() { event('y'); return {[Symbol.toPrimitive]() { event('convert'); return 7; }}; },
+        get z() { event('z'); return undefined; },
+      };
+      const result = run(o, a, h);
+      return [events, result === marker ? 'caught' : result];
+    }
+    for (const x of [null, undefined, 0, false, 'ok']) for (const replace of [false, true]) {
+      const [trace] = observe(original.run, x, 0, replace);
+      for (let i = 0; i <= trace.length; ++i)
+        assert.deepEqual(observe(recovered.run, x, i, replace), observe(original.run, x, i, replace));
+    }
+  }
   // A saved call and a later conditional both need selections. Discovery
   // of the first must not displace the second on independent replay.
   for (const [name, read, condition] of [
