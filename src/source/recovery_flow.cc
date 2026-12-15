@@ -1666,14 +1666,19 @@ class FlowBuilder {
     }
     return next;
   }
-  Point CloseFailureTarget(StmtId loop,const Context& context) const {
+  Point AfterImplicitClose(StmtId loop, Point handler) const {
+    RequireTree(loop.value<result_.iterations.size() && result_.iterations[loop.value],Error::kOwnership);
+    const auto& ports=*result_.iterations[loop.value];
+    RequireTree(ports.throw_close<result_.iteration_closes.size(),Error::kOwnership);
+    return handler==result_.iteration_closes[ports.throw_close].entry ? ports.thrown : handler;
+  }
+  Point CloseFailureTarget(StmtId loop,Point handler) const {
     const auto& ports=*result_.iterations[loop.value];
     const auto& syntax=std::get<ForOfStmt>(tree_.statements[loop.value].statement);
     if(syntax.lowering==ForOfLowering::kLanguage)return ports.thrown;
     // An inline close marks the iterator closed even if its getter throws.
     // Its own implicit catch would only carry the same failure out.
-    const auto implicit=result_.iteration_closes[ports.throw_close].entry;
-    return context.thrown==implicit ? ports.thrown : context.thrown;
+    return AfterImplicitClose(loop,handler);
   }
   FlowIteratorAwait IteratorAwait(Point resumed, Point rejected) {
     const auto before = New({FlowEventKind::kSuspend});
@@ -1744,24 +1749,29 @@ class FlowBuilder {
       }
       const auto pending=transfer.value_or(analysis::PendingCompletionKind::kReturn);
       const auto close_completion = yield_close ? FlowCompletion::kReturn : completion;
-      std::pmr::vector<StmtId> path;
+      std::pmr::vector<NativeCloseRouteKey> path;
+      auto handler=context.thrown;
       auto loop=context.iteration;auto continuation=target;
       while(loop && loop!=stop) {
         RequireTree(loop->value<iteration_scopes_.size() &&
             iteration_scopes_[loop->value] && path.size()<iteration_scopes_.size(),Error::kOwnership);
-        const NativeCloseRouteKey key{*loop,stop,pending,target,close_completion,CloseFailureTarget(*loop,context)};
+        // On the preserving edge this iterator has already closed. Remove
+        // only its implicit throw action, keeping any intervening user catch.
+        // The remaining handler also distinguishes cached outer suffixes.
+        handler=AfterImplicitClose(*loop,handler);
+        const NativeCloseRouteKey key{*loop,stop,pending,target,close_completion,handler};
         if(const auto found=close_routes_.find(key);found!=close_routes_.end()) {
           continuation=found->second;break;
         }
-        path.push_back(*loop);loop=iteration_scopes_[loop->value]->loop;
+        path.push_back(key);loop=iteration_scopes_[loop->value]->loop;
       }
       for(auto i=path.size();i!=0;--i) {
-        const auto id=path[i-1];
-        RequireTree(id.value<result_.iterations.size() && result_.iterations[id.value],Error::kOwnership);
-        const auto thrown=CloseFailureTarget(id,context);
+        const auto& key=path[i-1];
+        const auto id=key.loop;
+        const auto thrown=CloseFailureTarget(id,key.thrown);
         const auto c=Close(id,pending,continuation,thrown,close_completion);
         continuation=result_.iteration_closes[c].entry;
-        close_routes_.emplace(NativeCloseRouteKey{id,stop,pending,target,close_completion,thrown},continuation);
+        close_routes_.emplace(key,continuation);
       }
       Link(point,continuation,completion);return;
     }
@@ -1789,7 +1799,7 @@ class FlowBuilder {
             Error::kUnsupportedSyntax);
         const auto pending=transfer.value_or(analysis::PendingCompletionKind::kReturn);
         const auto close_completion = yield_close ? FlowCompletion::kReturn : completion;
-        const auto close=Close(loop,pending,target,CloseFailureTarget(loop,context),close_completion);
+        const auto close=Close(loop,pending,target,CloseFailureTarget(loop,context.thrown),close_completion);
         Link(point,result_.iteration_closes[close].entry,completion);return;
       }
     }
@@ -2714,7 +2724,7 @@ class FlowBuilder {
             RequireTree(result_.original->iterations->statements[native.protocol.value] == context.iteration &&
                 !retained_handlers_[index] && native.pending.kind == analysis::PendingCompletionKind::kBreak,
                 Error::kOwnership);
-            const auto handler = CloseFailureTarget(*context.iteration, context);
+            const auto handler = CloseFailureTarget(*context.iteration, context.thrown);
             retained_handlers_[index] = handler;
             semantics.abrupt = returned;
             const auto close = Close(*context.iteration, native.pending.kind, result_.statements[route.guard.value],
