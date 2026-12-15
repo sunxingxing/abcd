@@ -3416,7 +3416,11 @@ class OperandSelections {
           }
         }
         const auto site = InlineEvaluationSite(id);
-        const auto root = roots_[site.value];
+        // A completed lookup owns its checked receiver and the guard's
+        // original throw site. Follow the same operand identity as the suffix
+        // walk, keeping all event and dispatch checks at the physical site.
+        const auto owner = InlinePrefixOwner(LaterOperandSite(id));
+        const auto root = checked_root(owner) && composed_root(owner) ? owner : roots_[site.value];
         // This selection's own branch leads to the phase where its prefix
         // ends. A completed child can advance to its join; a later use of
         // this same selection cannot advance this prefix past its boundary.
