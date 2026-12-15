@@ -223,6 +223,44 @@ try {
     for (const value of [null, 0, 4]) for (let stop = 0; stop <= 6; ++stop)
       assert.deepEqual(invoke(restored.run, value, stop), invoke(reference.run, value, stop));
   }
+  // A throwing cleanup replaces the pending exception. The original
+  // handler must never catch the same cleanup twice.
+  for (const [name, nested, exceptional, normal] of [
+    ['cleanupCall', false, 'a.done()', 'a.done()'],
+    ['cleanupNested', true, 'a.inner.done(a.key)', 'a.inner.done(a.key)'],
+    ['cleanupDifferent', true, 'a.inner.done(a.key)', 'a.done()'],
+  ]) {
+    const body = `try { a.run(); } catch (e) { ${exceptional}; throw e; }
+      ${normal}; return v ? a.y() : a.n();`;
+    const code = `export function run(a, v) {
+      ${nested ? 'try {' + body + '} catch (e) { return a.fail(e); }' : body}
+    }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    function observe(run, value, pending, failure) {
+      const events = [];
+      function note(event) {
+        events.push(event);
+        if (failure === event) throw event;
+      }
+      const a = {
+        run() { note('run'); if (pending) throw 'pending'; },
+        get inner() { note('inner'); return this; },
+        get key() { note('key'); return 9; },
+        done(arg) { events.push([this === a, arg]); note('done'); },
+        y() { return true; }, n() { return false; },
+        fail(e) { events.push('caught'); return e; },
+      };
+      try { return {result:run(a, value), events}; }
+      catch (error) { return {error, events}; }
+    }
+    for (const value of [false, true]) for (const pending of [false, true])
+      for (const failure of [null, 'inner', 'key', 'done'])
+        assert.deepEqual(observe(restored.run, value, pending, failure),
+          observe(original.run, value, pending, failure));
+  }
   // The unrelated final selection also activates expression scope replay.
   // Only the initialized capture can cross the try entry, never a getter.
   for (const [name, base, call] of [
