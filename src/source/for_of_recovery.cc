@@ -582,6 +582,40 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
   }
   const auto target_less = [&](const auto& a, const auto& b) { return a < b; };
   std::sort(break_targets.begin(), break_targets.end(), target_less);
+  // A forward label can enter a close instead of following one. Two jumps
+  // can carry the same original edge, only one of which leaves the iterator.
+  // Index these uncommon exits once, by the actual abrupt arc and its
+  // verified lexical continuation, without granting other breaks that target.
+  bool indexed_entries = false;
+  const auto enters_close = [&](std::uint32_t index) {
+    if (indexed_entries) return enclosing_jumps[index] != 0;
+    indexed_entries = true;
+    enclosing_jumps.resize(f.iteration_closes.size());
+    for (std::size_t i = 0; i < tree.statements.size(); ++i) {
+      const auto& statement = tree.statements[i];
+      const auto* jump = std::get_if<BreakStmt>(&statement.statement);
+      if (!jump || jump->target.value >= tree.statements.size()) continue;
+      const auto& block = tree.statements[jump->target.value];
+      if (!std::holds_alternative<BlockStmt>(block.statement)) continue;
+      Need(statement.origin.value < tree.origins.size() && block.origin.value < tree.origins.size());
+      const auto* region = std::get_if<RegionOrigin>(&tree.origins[block.origin.value]);
+      if (!region || !region->target || region->target->value >= native.view.closes.size()) continue;
+      const auto* unit = native.view.closes[region->target->value];
+      const auto* source = std::get_if<EdgeOrigin>(&tree.origins[statement.origin.value]);
+      if (!unit || !source || source->edge != unit->edge || unit->pending.kind != PendingCompletionKind::kBreak ||
+          unit->requires_finalizer || unit->transfer) continue;
+      Need(unit->protocol.value < native.statements.size() && i < f.statement_semantics.size());
+      const auto& action = f.statement_semantics[i];
+      if (!action || !action->abrupt) continue;
+      const auto entry = UniqueArcTarget(f, *action->abrupt, FlowCompletion::kJump);
+      if (!entry || entry->value >= close_entries.size() || !close_entries[entry->value]) continue;
+      const auto selected = *close_entries[entry->value];
+      const auto& actual = f.iteration_closes[selected];
+      if (actual.loop == native.statements[unit->protocol.value] && actual.target == scope_exit(jump->target) &&
+          actual.pending == unit->pending.kind) enclosing_jumps[selected] = 1;
+    }
+    return enclosing_jumps[index] != 0;
+  };
   for(std::uint32_t index=0; index<f.iteration_closes.size(); ++index){
     const auto& close=f.iteration_closes[index];
     Need(close.loop.value<f.iterations.size()&&f.iterations[close.loop.value]&&claimed[close.loop.value]);const auto& ports=*f.iterations[close.loop.value];
@@ -598,7 +632,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
       case PendingCompletionKind::kBreak:
         Need((!enclosing_jumps.empty() && enclosing_jumps[index]) ||
             (!retained_returns.empty() && retained_returns[index]) || std::binary_search(break_targets.begin(), break_targets.end(),
-            std::pair{close.loop, close.target}, target_less));
+            std::pair{close.loop, close.target}, target_less) || enters_close(index));
         break;
       case PendingCompletionKind::kContinue:
         Need((!enclosing_jumps.empty() && enclosing_jumps[index]) ||
