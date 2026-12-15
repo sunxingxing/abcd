@@ -223,6 +223,53 @@ async function compareConstructorPostfix(scratch) {
   return comparisons;
 }
 
+async function checkShortCircuitUpdates(scratch) {
+  const forms = {
+    either: 'a[k++].read() || a[k++].read()',
+    both: 'a[k++].read() && a[k++].read()',
+    nested: 'a.length < 2 || (a[k++].read() & 7) != 1 || (a[k++].read() & 7) != 2',
+    // Falsy values can bypass the right operand and still reach return k.
+    coalesce: 'a[k++].read() ?? a[k++].read()',
+  };
+  async function observe(run, first, second, fault) {
+    const trace = [], marker = {};
+    function note(site) {
+      trace.push(site);
+      if (site === fault) throw marker;
+    }
+    const input = {[Symbol.toPrimitive]() { note('convert'); return 0; }};
+    const a = [first, second].map((value, index) => ({
+      read() { note(index); return value; },
+    }));
+    try { return {trace, result: await run(a, input, note)}; }
+    catch (error) { assert.equal(error, marker); return {trace, threw: true}; }
+  }
+  for (const [name, test] of Object.entries(forms)) {
+    const source = `export async function run(a, k, note) {
+      await note("start");
+      if (${test}) return -1;
+      return k;
+    }`;
+    const original = await asModule(source);
+    const input = join(scratch, name + '.js');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(scratch, name + opt);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${output}.abc`, input]);
+      execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record.source_status, 0, JSON.stringify(record.source_causes ?? record.source_failure));
+      const actual = await asModule(readFileSync(join(output, record.source)));
+      for (const first of [0, 1, null, undefined]) for (const second of [0, 2])
+        for (const fault of [null, 'convert', 0, 1])
+          assert.deepEqual(await observe(actual.run, first, second, fault),
+            await observe(original.run, first, second, fault), name + opt);
+    }
+  }
+}
+
 const scratch = mkdtempSync(join(process.cwd(), 'abcd-postfix-assignment-retry-'));
 let compared = 0;
 try {
@@ -262,6 +309,7 @@ try {
     const mutated = (await asModule(`export function run(o, i, n) { ${wrong} ${write} ${finish} }`)).run;
     assert.notDeepEqual(observe(mutated, 'coercible', {replace: true}), observe(original, 'coercible', {replace: true}));
   }
+  await checkShortCircuitUpdates(scratch);
   console.log(`${compared} postfix and assignment rollback comparisons`);
   console.log(`${await compareConditionalPostfix(scratch)} conditional postfix comparisons`);
 } finally {
