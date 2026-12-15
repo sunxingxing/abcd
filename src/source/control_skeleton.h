@@ -32,6 +32,9 @@ struct ControlLoopLayout {
   // Keep the discovery tree only when this projection preserves its nodes,
   // roots and ordinary arcs. A summary or rerouted port can change dominance.
   analysis::DominatorTree dominance;
+  // Only ordinary exception projection accounts for every exit by CFG
+  // edges and scoped try entries. Protocol projections need native ports.
+  bool ordinary_exception_projection = false;
 };
 enum class ControlFallback : std::uint8_t { kNone, kForward };
 // A nested exit orders its continuation at the enclosing statement. The

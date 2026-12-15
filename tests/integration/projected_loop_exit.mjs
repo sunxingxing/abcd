@@ -4,7 +4,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
@@ -13,7 +12,18 @@ const check = 'if (work.stop() || work.secondary()) { work.exit(); break; }';
 const loop = `if (work.enter()) { do { ${check} await work.step(); } while (work.more()); }
   return work.finish();`;
 const caught = body => `try { ${body} } catch (error) { return error; }`;
+// Bypass and exhaustion share a landing. A successful search skips it.
+const search = `found: {
+  if (work.enter()) while (work.more()) {
+    if (work.stop()) { work.exit(); break found; }
+    work.step();
+  }
+  work.other();
+}`;
 const variants = {
+  sharedExit: ['function', caught(`${search} return work.finish();`)],
+  laterHandler: ['function', `${search} ${caught('return work.finish();')}`],
+  plainExit: ['function', `${search} return work.finish();`],
   synchronous: ['function', caught(loop.replace('await work.step()', 'work.step()'))],
   suspending: ['async function', loop],
   protectedLoop: ['async function', caught(loop)],
@@ -69,7 +79,7 @@ async function observe(run, route, failure) {
   }
 }
 
-const scratch = mkdtempSync(join(tmpdir(), 'abcd-projected-loop-exit-'));
+const scratch = mkdtempSync(join(process.cwd(), 'abcd-projected-loop-exit-'));
 let compared = 0;
 try {
   const source = Object.entries(variants).map(([name, [form, body]]) =>
@@ -81,7 +91,7 @@ try {
     const out = join(scratch, `O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${out}.abc`, input]);
-    execFileSync(engine, [`${out}.abc`, out, '--value-source']);
+    execFileSync(engine, [`${out}.abc`, out, '--value-source', '--workers', '8']);
     const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
     const [record] = manifest.records.filter(row => row.source_status !== 2);
     assert.equal(record.source_complete, true, `O${level}: ${JSON.stringify(record.source_failure)}`);

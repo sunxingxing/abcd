@@ -132,10 +132,9 @@ class LoopControlBuilder {
   void ResolveLoopExits(std::span<const std::optional<LoopId>> backedges, bool forward = false) {
     try { ResolveExitOwners(backedges); }
     catch (Error error) {
-      // Projected multi-exit recovery requires a verified native exhaustion
-      // edge. Other projected completions need their own cleanup placement.
       if (error != Error::kLoopExits || !forward ||
-          (graph_.Kind() != ControlViewKind::kNormal && constraints_.empty())) throw;
+          (graph_.Kind() != ControlViewKind::kNormal && !forest_.ordinary_exception_projection &&
+           constraints_.empty())) throw;
       // A loop can have more than one reachable landing in an enclosing
       // component. Reuse the existing label projector for those crossings.
       // A single known successor still uses the ordinary loop wrapper.
@@ -150,8 +149,28 @@ class LoopControlBuilder {
     }
     forest_.dominance = {};
     RetainNativeExhaustion(forward);
-    if (graph_.Kind() == ControlViewKind::kProjection) {
+    // Ordinary projected loops can forward every explicit exit through
+    // verified lexical ports. Native iterators also have an implicit
+    // exhaustion path, which must retain its own continuation.
+    if (graph_.Kind() == ControlViewKind::kProjection && !forward_exits_.empty()) {
+      // A protected component inherited by a loop can carry cleanup
+      // actions not represented by its ordinary arcs. Until those ports
+      // prove placement, forward only loops with no such nested entry.
+      // IndexLoops checked child-before-parent order.
+      std::vector<bool> protected_body;
+      if (forest_.ordinary_exception_projection) {
+        protected_body.resize(forest_.loops.size());
+        for (const auto& root : roots_) {
+          if (!root.scope) continue;
+          Require(root.scope->value < protected_body.size(), Error::kInvalidGraph);
+          protected_body[root.scope->value] = true;
+        }
+      }
       for (std::size_t i = 0; i < forward_exits_.size(); ++i) {
+        if (!protected_body.empty()) {
+          if (!protected_body[i]) continue;
+          if (const auto parent = forest_.loops[i].parent) protected_body[parent->value] = true;
+        }
         Require(!forward_exits_[i] || (!retained_exhaustions_.empty() && retained_exhaustions_[i]),
             Error::kLoopExits);
       }
