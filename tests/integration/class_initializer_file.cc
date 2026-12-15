@@ -181,7 +181,7 @@ int main(int argc, char** argv) {
     Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(derived, context)) == DerivedProjectionError::kOperand);
     guard_input.operand = saved;
     Check(std::holds_alternative<DerivedProjection>(ProjectDerivedConstructor(derived, context)));
-    auto& current_call = std::get<analysis::ValueSuperCall>(derived.values.graph.ops[protocol.call.value].operation);
+    auto& current_call = std::get<analysis::ValueSuperCall>(derived.values.graph.ops[protocol.calls.at(0).value].operation);
     ++current_call.arguments;
     Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(derived, context)) == DerivedProjectionError::kOrigin);
     --current_call.arguments;
@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
     Check(!VerifyDerivedProjection(derived, context, current_protocol));
     auto missing_guard = current_protocol; missing_guard.guards.pop_back();
     Check(VerifyDerivedProjection(derived, context, missing_guard) == DerivedProjectionError::kCoverage);
-    auto wrong_call = current_protocol; wrong_call.call = wrong_call.guards.front();
+    auto wrong_call = current_protocol; wrong_call.calls.at(0) = wrong_call.guards.front();
     Check(VerifyDerivedProjection(derived, context, wrong_call) == DerivedProjectionError::kCoverage);
 
     Check(std::holds_alternative<EvaluationPlan>(BuildEvaluationPlan(derived.values.graph)));

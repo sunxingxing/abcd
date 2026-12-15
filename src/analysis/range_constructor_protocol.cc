@@ -133,7 +133,8 @@ class Protocol {
       sites_[i * kSitesPerInstruction].effect = effect;
       sites_[i * kSitesPerInstruction + 1].pc = {i * kSitesPerInstruction + 1};
     }
-    Require(calls != 0, Error::kInstruction);
+    // A derived constructor can finish without binding this. SolvePaths
+    // starts uninitialized and every such return still needs Defined().
     proof_.sites.reserve(calls);
     proof_.coverage.reserve(checks);
     proof_.returns.reserve(returns);

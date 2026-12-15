@@ -536,6 +536,52 @@ async function checkCapturedFieldInitialization() {
   return comparisons;
 }
 
+async function checkExplicitResults() {
+  let comparisons = 0;
+  const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+  for (const [name, body] of Object.entries({
+    direct: 'return input;',
+    member: 'return input.open();',
+    copied: 'const saved = input.open(); return saved;',
+    caught: 'try { return input.open(); } catch (error) { throw error; }',
+    guarded: 'try { if (input.initialize) super(); return input.open(); } catch (error) { throw error; }',
+    conditional: 'if (input.initialize) super(); return input.open();',
+  })) {
+    const code = `export class Base {}
+      export class Derived extends Base { constructor(input) { ${body} } }`;
+    const original = (await load(code)).Derived;
+    for (const level of [0, 2]) {
+      const {row, output} = compile('result-' + name, level, code, 18);
+      assert.equal(row.source_status, 0, JSON.stringify(row.source_failure));
+      const restored = (await load(readFileSync(join(output, row.source), 'utf8'))).Derived;
+      for (const initialize of [true, false]) {
+        for (const value of [{}, () => {}, undefined, null, false, 0, 3n, 'text', Symbol(), new Error()]) {
+          const observe = Type => {
+            const events = [];
+            const input = {
+              initialize,
+              open() {
+                events.push(this === input);
+                if (value instanceof Error) throw value;
+                return value;
+              },
+            };
+            try {
+              const result = new Type(name === 'direct' ? value : input);
+              return [events, result === value ? 'explicit' : result instanceof Type ? 'receiver' : 'other'];
+            } catch (error) {
+              return [events, error === value ? 'original throw' : error.name];
+            }
+          };
+          assert.deepEqual(observe(restored), observe(original), name);
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 async function checkBareReceiverReturns() {
   const layouts = {
     captured: ['const read = () => this.value; this.read = read; return;'],
@@ -643,6 +689,7 @@ try {
     }
   }
 
+  console.log(`Explicit constructor results: ${await checkExplicitResults()} behavior comparisons passed`);
   console.log(`Derived bare returns: ${await checkBareReceiverReturns()} behavior comparisons passed`);
   console.log(`Captured field initialization: ${await checkCapturedFieldInitialization()} behavior comparisons passed`);
   console.log(`Selected literal receiver: ${await checkReceiverInSelectedLiteral()} behavior comparisons passed`);

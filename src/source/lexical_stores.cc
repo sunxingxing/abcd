@@ -6,6 +6,7 @@
 #include "abcd/analysis/environment_renewal.h"
 #include "carried_declarations.h"
 #include "carried_slot.h"
+#include "unreachable_phase.h"
 
 #include <algorithm>
 #include <bit>
@@ -230,17 +231,8 @@ class StoreCheck {
     // has no SSA operands or generated syntax, so there is no write to certify.
     Require(operation && operation->value < graph_.ops.size() && !captured_[site] &&
         (signature_.empty() || !signature_[site]), Error::kStore);
-    const auto& op = graph_.ops[operation->value];
-    Require(op.block.value < graph_.phases.size() && op.origin.value < graph_.origins.size() &&
-        op.life == analysis::ValueLife::kRemoved && std::holds_alternative<analysis::ValueNop>(op.operation),
-        Error::kStore);
-    const auto& phase = graph_.phases[op.block.value];
-    const auto& origin = graph_.origins[op.origin.value];
     const auto& flow = target_.flow;
-    Require(phase.input == *before_[site] && phase.phase == analysis::ExceptionPhase::kBefore &&
-        phase.reachability == analysis::PhaseReachability::kUnreachable && phase.operation == operation &&
-        origin.site.value == site && origin.pc == *pc_ && origin.original == instructions_[site].origin &&
-        origin.disposition == analysis::OriginDisposition::kRetained &&
+    Require(MatchesUnreachablePhase(graph_, site, *before_[site], instructions_[site]) &&
         (!cells_ || !cells_->operations[operation->value]) &&
         operation->value < flow.expressions.size() && !flow.expressions[operation->value] &&
         operation->value < flow.statements.size() && !flow.statements[operation->value], Error::kStore);

@@ -452,7 +452,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     const auto write = preserved.sites.front().writes.front();
     Check(write.depth.value == 0 && write.slot.value == 1);
   }
-  const auto classified = BuildDerivedValueStates(function, protocol.call, preserved.sites);
+  const auto classified = BuildDerivedValueStates(function, protocol.calls, preserved.sites);
   Check(std::holds_alternative<DerivedValueStates>(classified));
   const auto work = std::get<DerivedValueStates>(classified).values.size();
   if (copies == 1) for (const std::size_t unused : {200U, 201U, 400U, 800U}) {
@@ -513,7 +513,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   Check(std::get<DerivedProjectionError>(ProjectDerivedConstructor(function, context, &wrong_input)) == DerivedProjectionError::kOwner);
 
   auto missing = protocol;
-  if (missing.guards.empty()) missing.guards.push_back(protocol.call);
+  if (missing.guards.empty()) missing.guards.push_back(protocol.calls.at(0));
   else missing.guards.pop_back();
   Check(VerifyDerivedProjection(function, context, missing, &captures) == DerivedProjectionError::kCoverage);
   auto wrong_receiver = protocol; wrong_receiver.receiver_cells.clear(); wrong_receiver.receiver_initializations.clear();
