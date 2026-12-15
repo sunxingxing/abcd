@@ -177,6 +177,52 @@ try {
         assert.deepEqual(run(restored.choose, x, y, stop), run(reference.choose, x, y, stop));
     }
   }
+  // Reading the second method precedes evaluation of its object argument.
+  // Replacing it from a getter must not change which function runs.
+  for (const [name, body] of [
+    ['chain', 'return {result: a.open(v.z ? 1 : 2).take({b:v.x ? 1 : 2})};'],
+    ['fallback', 'return v.ready ?? {result: a.open(v.z ?? 2).take({b:(v.x ?? 1) + 2})};'],
+    ['saved', 'const arg = {b:v.x ? 1 : 2}; return {result: a.open(v.z ? 1 : 2).take(arg)};'],
+  ]) {
+    const code = `export function run(a, v) { ${body} }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const reference = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    function invoke(fn, value, stop) {
+      const events = [];
+      function note(event, result) {
+        events.push(event);
+        if (events.length === stop) throw events;
+        return result;
+      }
+      const target = {
+        get take() {
+          return note('lookup', function(arg) {
+            assert.equal(this, target);
+            return note('original', arg);
+          });
+        },
+      };
+      const a = {open(key) { assert.equal(this, a); return note(['open', key], target); }};
+      const v = {
+        get ready() { return note('ready', value === 0 ? 0 : null); },
+        get z() { return note('z', value); },
+        get x() {
+          Object.defineProperty(target, 'take', {value(arg) { return note('replacement', arg); }});
+          return note('x', value);
+        },
+      };
+      try {
+        return {result:fn(a, v), events};
+      } catch (error) {
+        assert.equal(error, events);
+        return {threw:true, events};
+      }
+    }
+    for (const value of [null, 0, 4]) for (let stop = 0; stop <= 6; ++stop)
+      assert.deepEqual(invoke(restored.run, value, stop), invoke(reference.run, value, stop));
+  }
   const spec = '@normalized:N&&&@scope/demo/lib&1.2';
   const {read, row} = compile('requests', 'import {thing} from "' + spec +
     '"; import {other} from "./peer.js"; export const result = [thing, other];', true);

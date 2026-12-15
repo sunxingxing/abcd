@@ -502,6 +502,15 @@ void IndexLogicalObjectConsumers(const ValueProgram& graph, const EvaluationPlan
   }
 }
 
+bool SavedMemberLookup(const ValueProgram& graph, const EvaluationPlan& plan, OpId call, bool linear = false) {
+  const auto property = MemberProperty(graph, plan, call);
+  if (!property) return false;
+  const auto original = BeforeLogicalFusion(graph, plan, property->value);
+  return original.kind == EvaluationKind::kRoot &&
+      (original.temporary == TemporaryReason::kCrossRegionValue ||
+       (linear && original.temporary == TemporaryReason::kEffectSnapshot));
+}
+
 void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, const SelectionCorridors& corridors,
     SelectionIndex& index, ConstructionArmDiscovery constructions) {
@@ -569,7 +578,11 @@ void IndexObjectGroups(const ValueProgram& graph, const EvaluationPlan& plan,
       // Publishing a selection can connect two previously separate
       // corridors. Replay a sealed child inside the parent only when the
       // published child actually belongs to that native operand.
+      // A saved member lookup owns its argument interval even when the
+      // call result initializes an outer field. Keep the argument group
+      // discoverable by ReferenceRouteIndex until Domain proves the call.
       if (parent && parent->value < i &&
+          (constructions != ConstructionArmDiscovery::kPendingReferences || !SavedMemberLookup(graph, plan, *owner)) &&
           (occurrence.role == OperandRole::kStoredValue || *field != *owner) &&
           (!published_construction(object.allocation) ||
            (published_construction(*parent) && plan.operations[i].consumer == use)) &&
@@ -2664,13 +2677,7 @@ struct ReferenceRouteIndex {
     };
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const OpId id{static_cast<std::uint32_t>(i)};
-      if (const auto property = MemberProperty(graph, plan, id)) {
-        const auto original = BeforeLogicalFusion(graph, plan, property->value);
-        if (original.kind == EvaluationKind::kRoot &&
-            (original.temporary == TemporaryReason::kCrossRegionValue ||
-             (linear && original.temporary == TemporaryReason::kEffectSnapshot)))
-          roots[i] = id;
-      }
+      if (SavedMemberLookup(graph, plan, id, linear)) roots[i] = id;
       const auto original = BeforeLogicalFusion(graph, plan, i);
       const auto& placement = plan.operations[i];
       const bool snapshot = placement.kind == EvaluationKind::kPredicateSnapshot;
@@ -3604,7 +3611,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   auto regions = FindSelectionExpressions(graph, control, plan, nullptr,
       proposals, true, ConstructionArmDiscovery::kPendingReferences, &effects);
   DomainIndex domain_index(graph);
-  const auto index=IndexSelections(graph,plan,regions,domain_index,proposals);
+  const auto index=IndexSelections(graph, plan, regions, domain_index, proposals, ConstructionArmDiscovery::kPendingReferences);
   const ReferenceRouteIndex plain_references(graph, plan, regions, index, ReferenceSelections::kCandidates, false, false, CompletedReferences::kEnclosingOperand);
   const ReferenceRouteIndex literal_references(graph, plan, regions, index, ReferenceSelections::kCandidates, true, false, CompletedReferences::kEnclosingOperand);
   const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references);
