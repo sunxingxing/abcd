@@ -223,6 +223,40 @@ try {
     for (const value of [null, 0, 4]) for (let stop = 0; stop <= 6; ++stop)
       assert.deepEqual(invoke(restored.run, value, stop), invoke(reference.run, value, stop));
   }
+  // An early object must finish before a later getter changes its inputs.
+  // At the final index the object may still be emitted with the array.
+  for (const [name, entries] of [
+    ['earlyObject', '{x:(a.x || 0) + (a.y || 0)}, {x:a.x ? 1 : 2}, a.z'],
+    ['nestedObject', '{x:f((a.x || 0) - (a.y || 0))}, {x:a?.x, k:{z:[]}}, a.z'],
+    ['lastObject', '{x:(a.x || 0) + (a.y || 0)}, a.z, {x:a.x ? 1 : 2}'],
+  ]) {
+    const code = `export function run(a, f) { return [${entries}]; }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    function observe(run, value, stop) {
+      const events = [];
+      function note(key, result) {
+        events.push(key);
+        if (events.length === stop) throw events;
+        return result;
+      }
+      const input = {
+        get x() { return note('x', value); },
+        get y() { return note('y', 3); },
+        get z() { value = !value; return note('z', 7); },
+      };
+      try {
+        return {result:run(input, n => note('f', n)), events};
+      } catch (error) {
+        assert.equal(error, events);
+        return {threw:true, events};
+      }
+    }
+    for (const value of [0, 4]) for (let stop = 0; stop <= 5; ++stop)
+      assert.deepEqual(observe(restored.run, value, stop), observe(original.run, value, stop));
+  }
   // Earlier comparisons must keep the outer receiver and rejection path
   // even when only a later argument proves the member reference.
   for (const [name, body] of [

@@ -390,6 +390,15 @@ bool StagedNativeObject(const ValueProgram& graph, const ObjectInit& object) {
       std::holds_alternative<ValueObjectAllocation>(graph.ops[object.allocation.value].operation);
 }
 
+// A retained array emits all entries at its final write. Earlier values
+// need their own evaluation site unless the full construction owns them.
+bool BeforeIndexedCommit(const LiteralPlan& literals, const SelectionIndex& index, OpId definition) {
+  const auto allocation = index.fields[definition.value];
+  if (!allocation) return false;
+  const auto& object = literals.objects[*index.objects[allocation->value]];
+  return object.indexed_first && definition != literals.definitions[object.first + object.count - 1];
+}
+
 bool PrivateObjectUse(const ValueProgram& graph, const SelectionIndex& index,
     std::span<const std::optional<OpId>> member_owners, OpId allocation, UseId id, OpId owner) {
   return (index.fields[owner.value] == allocation && id == graph.ops[owner.value].first_use) ||
@@ -1056,9 +1065,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     // whole construction owns that direct operand. Otherwise the original
     // phi stores its value before the later elements are evaluated.
     if (owner != *field || graph.uses[use->value].role != OperandRole::kStoredValue) continue;
-    const auto allocation = *index.fields[field->value];
-    const auto& literal = plan.literals->objects[*index.objects[allocation.value]];
-    if (literal.indexed_first && owner != plan.literals->definitions[literal.first + literal.count - 1]) {
+    if (BeforeIndexedCommit(*plan.literals, index, owner)) {
       if (index.construction_consumers.empty())
         index.construction_consumers.resize(graph.ops.size());
       index.construction_consumers[region.branch.value] = 1;
@@ -1420,6 +1427,10 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   const auto& occurrence=graph.uses[external->value];
   std::variant<OpId,EdgeId> exit;
   if(const auto* owner=std::get_if<OpId>(&occurrence.owner)) {
+    // End a separately proved child at its own definitions. Moving it
+    // into an earlier array write would lose that evaluation site.
+    if (occurrence.role == OperandRole::kStoredValue && BeforeIndexedCommit(*plan.literals, index, *owner))
+      return at_definitions();
     if(!CorridorAfter(domain_index,route.back()->join,graph.ops[owner->value].block) ||
         *owner<=definitions.back())return at_definitions();
     exit=*owner;
