@@ -523,6 +523,50 @@ try {
         }
     }
   }
+  // Both selected operands feed a later truth test. A getter can replace
+  // the outer method after lookup or throw before the inner call.
+  for (const imported of [false, true]) {
+    const source = (imported ? 'import {left, right} from "fixture";' : '') + `
+      export function run(out, x${imported ? '' : ', left, right'}) {
+        return out.push(x.enabled ? left.fold(x.a?.n, right.read(x.b?.n)) || "empty" : 0);
+      }`;
+    const module = 'data:text/javascript,export const left = {}, right = {}';
+    const {left, right} = await import(module);
+    const bind = text => load(text.replaceAll('"fixture"', JSON.stringify(module)), 'run');
+    const original = await bind(source);
+    const trace = (run, enabled, a, b, fault) => {
+      const events = [];
+      const hit = key => {
+        events.push(key);
+        if (fault === key) throw key;
+      };
+      const out = {push(value) { hit('push'); return [this === out, value]; }};
+      Object.defineProperty(left, 'fold', {configurable: true, get() {
+        hit('lookup');
+        return function(u, v) { hit('fold'); return this === left && u + v; };
+      }});
+      Object.defineProperty(right, 'read', {configurable: true, get() {
+        hit('lookup2');
+        return function(v) { hit('read'); return this === right ? v : 99; };
+      }});
+      const x = {enabled, get a() {
+        hit('a');
+        Object.defineProperty(left, 'fold', {configurable: true, value: () => 88});
+        return a;
+      }, get b() { hit('b'); return b; }};
+      try { return [run(out, x, left, right), events]; }
+      catch (error) { return [error, events]; }
+    };
+    for (const opt of [0, 2]) {
+      const actual = await bind(published(imported ? 'checkedSiblings' : 'siblings', source, opt));
+      for (const enabled of [false, true]) for (const a of [null, {n: 2}])
+        for (const b of [undefined, {n: 3}]) for (const fault of [null, 'lookup', 'a', 'lookup2', 'b', 'read', 'fold']) {
+          const args = [enabled, a, b, fault];
+          assert.deepEqual(trace(actual, ...args), trace(original, ...args));
+          ++comparisons;
+        }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
