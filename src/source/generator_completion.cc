@@ -597,7 +597,7 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
     const analysis::ExceptionSsa& ssa, std::span<const GeneratorDelegate> delegates,
     abc::RegisterId state, std::optional<analysis::SsaValueId> state_definition,
     std::span<std::uint8_t> visited, std::uint8_t erased,
-    GeneratorCompletionFailure& failure) {
+    GeneratorCompletionFailure& failure, std::span<const GeneratorOrigin> origins = {}) {
   using namespace analysis;
   const auto values = ssa.Values();
   const auto node = [&](std::size_t site, ExceptionPhase phase) {
@@ -636,7 +636,8 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
       failure = {Error::kKind, Check::kStateDefinition, body.instructions[i].offset};
       for (const auto& use : ssa.Reads(node(i, ExceptionPhase::kBefore))) {
         const auto* slot = std::get_if<abc::RegisterId>(&values[use.value.value].slot);
-        if (slot && *slot == state && use.value != state_definition) {
+        if (slot && *slot == state && use.value != state_definition &&
+            (origins.empty() || origins[use.value.value].kind != GeneratorOriginKind::kGenerator)) {
           // Only private reaching definitions may reuse the slot. The
           // delegate proof checks the state object at each coroutine use.
           Require(project && delegate.origin.execution == YieldExecution::kSynchronous);
@@ -839,7 +840,8 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     std::span<std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::size_t& source_entry, GeneratorCompletionFailure& failure,
     const analysis::ExceptionSsa* shared,
-    const analysis::NormalFlow* original_normal, std::span<const analysis::CompletionEdge> replaced_exceptions) {
+    const analysis::NormalFlow* original_normal, std::span<const analysis::CompletionEdge> replaced_exceptions,
+    std::vector<std::uint8_t>& private_transports) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
   const auto* flow = &original;
@@ -964,8 +966,33 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       for (const auto& incoming : ssa->Inputs(id)) queue(incoming.value, kCleanupRead);
     }
   }
+  // A catch can restore the generator through a saved register even when
+  // every slot has other uses. Verify the original identity at the join,
+  // and let retained-use validation reject any observable copy.
+  std::vector<GeneratorOrigin> origins;
+  for (const auto& delegate : delegates) {
+    if (!std::holds_alternative<DelegateErasedDefinitions>(*delegate.origin.private_registers)) continue;
+    const auto at = std::ranges::lower_bound(body.instructions, delegate.origin.suspend, {},
+        &abc::BodyInstruction::offset);
+    Require(at != body.instructions.end() && at->offset == delegate.origin.suspend);
+    const auto actual = read(at - body.instructions.begin(), state);
+    if (!actual || actual == state_definition) continue;
+    failure = {Error::kKind, Check::kStateDefinition, delegate.origin.suspend};
+    origins = ProveGeneratorOrigins(body, frame, original, *ssa, entry.prefix);
+    Require(origins.size() == values.size());
+    private_transports.resize(body.instructions.size());
+    for (std::size_t i = state_store + 1; i < retained.size(); ++i) {
+      if (!retained[i] || protocol[i] != ProtocolPart::kSource) continue;
+      const auto id = ssa->Write(node(i, ExceptionPhase::kCommit));
+      if (!id || origins[id->value].kind != GeneratorOriginKind::kGenerator) continue;
+      Require(IsScalarTransport(original, i));
+      private_transports[i] = kPendingCopy;
+      visited[id->value] |= kErased;
+    }
+    break;
+  }
   MarkDelegateDefinitions(body, original, *ssa, delegates, state, state_definition,
-      visited, kErased | kErasedCopyCandidate, failure);
+      visited, kErased | kErasedCopyCandidate, failure, origins);
   std::optional<std::vector<std::uint8_t>> redundant_copies;
   // A delegate can also carry an ordinary assignment base through its
   // protocol. Replay a demanded register copy on successful NEXT only if
@@ -1025,7 +1052,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   };
   VerifyRetainedRegisterUses(original, *ssa, visited, pending, kRetainedUse,
       [&](std::size_t instruction, const SsaRead& use) {
-        return retained[instruction] &&
+        return retained[instruction] && (private_transports.empty() || !private_transports[instruction]) &&
             !(protocol[instruction] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(values[use.value.value].slot));
       }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, preserve, replaced_exceptions);
@@ -1033,7 +1060,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   // Compare projected register versions with the original SSA before each
   // demanded copy. A later scratch reuse need not invalidate a saved value.
   // A join inside the fold needs an independent path-equivalence proof.
-  dominance.reset();
+  std::map<SsaValueId, const GeneratorDelegate*> escaping;
   for (const auto& item : delegates) {
     std::map<std::uint32_t, SsaValueId> latest;
     bool escapes = false, replay = false;
@@ -1061,14 +1088,41 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       const auto output = *ssa->Write(node(i, ExceptionPhase::kCommit));
       latest.insert_or_assign(std::get<abc::RegisterId>(values[output.value].slot).value, output);
     }
-    Require(!replay || !escapes);
+    if (replay && escapes) {
+      for (auto i = item.begin + 1; i < item.end; ++i)
+        if (retained[i]) escaping.emplace(*ssa->Write(node(i, ExceptionPhase::kCommit)), &item);
+    }
+  }
+  if (escaping.empty()) return;
+  // Copies replay after native delegation. Every external observation must
+  // pass through its successful completion, including demanded phi edges.
+  const auto observe = [&](SsaValueId value, std::uint32_t at) {
+    const auto found = escaping.find(value);
+    if (found == escaping.end()) return;
+    const auto& item = *found->second;
+    const auto site = original.nodes[at].instruction.value;
+    // Internal reads were checked against the ordered replay above.
+    if (site >= item.begin && site < item.end) return;
+    Require(dominance->Dominates({node(item.end - 1, ExceptionPhase::kCommit).value}, {at}));
+  };
+  for (const auto& use : ssa->AllReads())
+    if (retained[original.nodes[use.instruction.value].instruction.value])
+      observe(use.value, use.instruction.value);
+  for (auto id : pending) for (const auto& input : ssa->Inputs(id)) {
+    const auto found = escaping.find(input.value);
+    if (found == escaping.end()) continue;
+    const auto* edge = std::get_if<SsaEdge>(&input.edge);
+    Require(edge);
+    const auto& item = *found->second;
+    Require(dominance->Dominates({node(item.end - 1, ExceptionPhase::kCommit).value}, edge->source));
   }
 }
 std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size_t begin,
     ResumeRegion& resume, const abc::FrameLayout& frame,
     std::span<const ProtocolPart> protocol,
     const analysis::ExceptionFlow* original, GeneratorCompletionFailure& failure,
-    std::span<const std::uint8_t> async_transport = {}) {
+    std::span<const std::uint8_t> async_transport = {},
+    std::span<const GeneratorDelegate> nested = {}) {
   const bool asynchronous = !async_transport.empty();
   const auto state = resume.origin.state, result = resume.origin.result, mode = resume.origin.resume_mode;
   std::vector<std::uint8_t> retained;
@@ -1111,6 +1165,8 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
     std::size_t entry = 0;
     for (std::size_t i = begin + resume.return_body; i < begin + resume.return_body + cleanup; ++i) {
       const auto& site = body.instructions[i];
+      while (!nested.empty() && nested.front().end <= i) nested = nested.subspan(1);
+      const bool in_delegate = !nested.empty() && nested.front().begin <= i;
       const auto control = abc::GetControlTransfer(site.decoded.opcode);
       // Fast path for block-local acc. Cross-block reads need the owned CFG's
       // must-availability check, not rejection or a dispatch-derived input.
@@ -1134,10 +1190,11 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
           failure.pc = site.offset;
           throw Error::kKind;
         }
-        // Nested resume sequences still own independent mode slots. Only a
-        // source cleanup may reuse the outer discriminator's register.
+        // Ordinary nested resumes still own independent mode slots.
         if (!asynchronous) {
-          Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource);
+          // The delegate's symbolic execution proves each mode input.
+          // Its scratch writes may reuse the consumed outer discriminator.
+          Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource || in_delegate);
           resume.reads_cleanup_mode |= protocol[i] == ProtocolPart::kSource &&
               window.access != abc::OperandAccess::kWrite && covers(mode);
         }
@@ -1929,9 +1986,17 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     };
     if (!cleanup_owners.empty()) {
       bool has_local_handlers = false;
-      for (const auto& caught : body.handlers) {
+      for (std::size_t h = 0; h < body.handlers.size(); ++h) {
+        const auto& caught = body.handlers[h];
         auto* owner = cleanup_owner(caught.offset);
         if (!owner) continue;
+        // The delegate owns its close handler. Include the original edges
+        // for reachability without projecting an additional source catch.
+        if (!delegate_handlers.catches.empty() && delegate_handlers.catches[h]) {
+          owner->has_local_handler = true;
+          has_local_handlers = true;
+          continue;
+        }
         failure = {Error::kKind, Check::kReturnCleanup, caught.offset};
         const auto target = std::lower_bound(code.begin(), code.end(), caught.offset,
             [](const auto& site, auto pc) { return site.offset < pc; });
@@ -2002,14 +2067,22 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     for (auto& parsed : yields) {
       const auto i = parsed.prefix, suspend = parsed.suspend;
       auto& resume = parsed.resume;
+      failure = {Error::kKind, Check::kDelegateOwnership, resume.origin.suspend};
+      const auto cleanup_begin = suspend + resume.return_body;
+      const auto cleanup_end = cleanup_begin + resume.cleanup;
+      std::span<const GeneratorDelegate> nested;
       if (resume.cleanup) {
-        const auto nested = std::lower_bound(delegates.begin(), delegates.end(), parsed.prefix,
-            [](const auto& delegate, auto index) { return delegate.begin < index; });
-        Require(nested == delegates.end() || nested->begin >= suspend + resume.return_body + resume.cleanup);
+        auto first_delegate = std::ranges::lower_bound(delegates, cleanup_begin, {}, &GeneratorDelegate::begin);
+        auto after = first_delegate;
+        while (after != delegates.end() && after->begin < cleanup_end) {
+          Require(after->end <= cleanup_end);
+          ++after;
+        }
+        nested = {first_delegate, after};
       }
       failure = {Error::kKind, Check::kReturnCleanup, resume.origin.suspend};
       const auto cleanup = ValidateCleanup(body, suspend, resume, frame, protocol,
-          resume.has_local_handler ? &*original_flow : nullptr, failure);
+          resume.has_local_handler ? &*original_flow : nullptr, failure, {}, nested);
       const bool reachable = retained[i];
       const auto protocol_end = suspend + resume.protocol_size;
       // Leave the ordinary continuation to its enclosing region. In nested
@@ -2034,6 +2107,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           retained[suspend + step] = 1;
         }
       }
+      // Reachability is over the original body. Keep only the certified
+      // delegate boundary until retained-use verification selects copies.
+      for (const auto& item : nested)
+        std::fill(retained.begin() + item.begin + 1, retained.begin() + item.end, 0);
       if (resume.continuation_reload) retained[*resume.continuation_reload] = 1;
       if (resume.next_transfer) {
         retained[*resume.next_transfer] = 1;
@@ -2111,7 +2188,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       try {
         VerifyResumeRegisters(body, frame, graph, enter + 1,
             {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol,
-            source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr, replaced_exceptions);
+            source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr,
+            replaced_exceptions, pending_transport);
       } catch (Error error) {
         // Reuse the failed check's original SSA. Only a proved private state
         // transfer changes the premise for a single fresh layout verification.

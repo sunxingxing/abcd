@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {createHash} from 'node:crypto';
+import {runInNewContext} from 'node:vm';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -10,6 +12,12 @@ import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-generator-yield-reference-'));
+// Ark previewer 26.0.0.105, API 18 O0/O2. Normalize only the additional
+// completed-result wrapper on RETURN. All cleanup re-entry events stay.
+const cleanupTraces = new Map([
+  ['delegated_finally', 'e3bc494b861147ae70996390f0db78c22a00987b2af48cc3e656bf19a6c4cd69'],
+  ['delegated_finally_call', '074be782e8f1efca29d24c93f9b2f01e93eca7349f328675d34b215f13b942aa'],
+]);
 const cases = {
   resume_after_catch: `for (let i = 0; i < 3; ++i) {
     try { probe.save(yield probe.offer(i)); } catch (error) { probe.save(i); }
@@ -17,6 +25,9 @@ const cases = {
   resume_after_continue: `for (let i = 0; i < 3; ++i) {
     try { if (i) yield probe.offer(i); } catch (error) { continue; }
   }`,
+  delegated_finally: 'try { yield 1; } finally { yield* iterable; }',
+  delegated_finally_call: 'try { yield probe.offer(1); } finally { probe.save(yield* probe.delegate(2)); }',
+  delegated_sibling: 'try { yield 2; } finally { probe.save(3); } yield* probe.delegate(1);',
   delegated_loop: 'for (const x of iterable) { yield x; yield* probe.delegate(x); }',
   delegated_store: 'receiver.value = yield* probe.delegate(receiver.input);',
   delegated_transform: 'if (receiver.enabled) receiver.value = probe.before(yield* probe.delegate(receiver.input));',
@@ -173,6 +184,19 @@ try {
       execFileSync(engine, [abc,out,'--workers','8','--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(out,'manifest.json')));
       const record = records.find(item => item.source_status !== 2);
+      if (cleanupTraces.has(name)) {
+        assert.equal(record.source_approximate, true, JSON.stringify(record.source_failure));
+        const file = join(out, record.approximate_source);
+        assert.match(readFileSync(file, 'utf8'), /APPROXIMATE.*delegated iterator/);
+        const {run} = await import(pathToFileURL(file));
+        const context = {abcdOracleConstructor: run};
+        runInNewContext(readFileSync(new URL('./generator_finally_trace.js', import.meta.url), 'utf8'), context);
+        const rows = JSON.parse(context.abcdOracleTrace);
+        assert.equal(rows.length, 54);
+        assert.equal(createHash('sha256').update(context.abcdOracleTrace).digest('hex'), cleanupTraces.get(name));
+        comparisons += rows.length;
+        continue;
+      }
       assert.ok(record?.source_complete, `${name} O${level}: ${JSON.stringify(record?.source_failure)}`);
       const recovered = await import(pathToFileURL(join(out, record.source)));
       for (const capture of guarded ? ['initialized', 'uninitialized'] : ['none']) {
