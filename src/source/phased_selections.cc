@@ -685,7 +685,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   };
   std::vector<OpId> eager_roots;
   std::vector<std::optional<UseId>> observations;
-  struct ArrayArmOwner {
+  struct UniqueArmOwner {
     std::optional<OpId> allocation;
     bool shared = false;
     void Observe(OpId array) {
@@ -694,7 +694,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     std::optional<OpId> Unique() const { return shared ? std::nullopt : allocation; }
   };
-  std::vector<ArrayArmOwner> array_phi_roots, array_transports;
+  std::vector<UniqueArmOwner> array_phi_roots, array_transports;
   if (expanded_prefix && HasArraySelections(evaluation) && !evaluation.literal_arm_inputs.empty()) {
     const auto& arrays = *ArrayInitializations(evaluation);
     for (const auto& array : arrays.arrays) {
@@ -750,10 +750,43 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return read && std::holds_alternative<ValueModuleRead>(graph.ops[read->value].operation)
         ? read : std::nullopt;
   };
+  // Group internal literal writes and checked reads with the producing
+  // expression before counting external consumers. Discovery only proposes
+  // ownership. Operand replay still proves ordering, coverage and exceptions.
+  const auto prefix_root = [&](OpId id) {
+    const auto root = roots[id.value];
+    if (literal_events) {
+      const auto& event = literal_events->events[root.value];
+      if (event) return roots[event->allocation.value];
+    }
+    return root;
+  };
+  std::vector<UniqueArmOwner> prefix_consumers;
+  const auto prefix_consumer = [&](OpId id) -> std::optional<OpId> {
+    if (prefix_consumers.empty()) {
+      prefix_consumers.resize(graph.ops.size());
+      const auto& visible = source_uses();
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        const auto& op = graph.ops[i];
+        if (!op.result || roots[i].value != i || BeforeLogicalFusion(graph, evaluation, i).kind != EvaluationKind::kRoot) continue;
+        const auto value = ResolveEvaluationValue(evaluation, *op.result);
+        if (value != *op.result) continue;
+        for (auto at = visible.heads[value.value]; at; at = visible.next[at->value]) {
+          const auto* owner = std::get_if<OpId>(&graph.uses[at->value].owner);
+          if (!owner) { prefix_consumers[i].shared = true; break; }
+          if (prefix_root(*owner).value == i ||
+              BeforeLogicalFusion(graph, evaluation, owner->value).kind == EvaluationKind::kModuleGuard) continue;
+          prefix_consumers[i].Observe(eager_roots[owner->value]);
+        }
+      }
+    }
+    return prefix_consumers[prefix_root(id).value].Unique();
+  };
   const auto belongs_to_operand = [&](OpId id, OpId producer, std::optional<OpId> callee) {
     if ((!eager_roots.empty() && eager_roots[id.value] == producer) ||
         (staged_phi_arm(producer) && roots[id.value] == producer) || roots[id.value] == callee ||
         (!array_transports.empty() && array_transports[id.value].Unique() == producer)) return true;
+    if (!eager_roots.empty() && expanded_prefix && prefix_consumer(id) == producer) return true;
     if (array_phi_roots.empty() || !evaluation.literal_arm_inputs[producer.value]) return false;
     const auto& event = literal_events->events[id.value];
     return event && event->allocation == producer;

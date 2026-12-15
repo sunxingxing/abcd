@@ -428,6 +428,55 @@ try {
         }
     }
   }
+  // The binding check and own field writes precede a selected argument.
+  // A shared input must retain identity even when the selection throws.
+  const dependency = 'data:text/javascript,' + encodeURIComponent(
+    'export class Packet { constructor(...items) { this.items = items; } }');
+  for (const [name, args] of [
+    ['checkedCtor', 'o.head, flag ? o.left : o.right'],
+    ['fieldCtor', '{queue: []}, flag ? o.left : o.right, {tail: []}'],
+    ['sharedCtor', 'shared, flag ? o.left : o.right, shared'],
+    ['bothCtor', 'flag ? {queue: []} : {tail: []}, {tag: []}'],
+  ]) {
+    const source = `import { Packet } from "fixture";
+      export async function run(o, take, flag) {
+        const shared = { log: [] };
+        return o.emit(take ? new Packet(${args}) : null);
+      }`;
+    const bind = text => load(text.replace('"fixture"', JSON.stringify(dependency)), 'run');
+    const original = await bind(source);
+    const trace = async (run, take, flag, fault) => {
+      const log = [];
+      const read = key => {
+        log.push(key);
+        if (fault === key) throw key;
+        return key;
+      };
+      const o = {
+        get head() { return read('head'); },
+        get left() { return read('left'); },
+        get right() { return read('right'); },
+        get emit() {
+          read('lookup');
+          return function(packet) {
+            read('call');
+            const items = packet?.items;
+            return [this === o, items, items && items[0] === items[2]];
+          };
+        },
+      };
+      try { return [await run(o, take, flag), log]; }
+      catch (error) { return [error, log]; }
+    };
+    for (const opt of [0, 2]) {
+      const actual = await bind(published(name, source, opt));
+      for (const take of [false, true]) for (const flag of [false, true])
+        for (const fault of [undefined, 'lookup', 'head', 'left', 'right', 'call']) {
+          assert.deepEqual(await trace(actual, take, flag, fault), await trace(original, take, flag, fault));
+          ++comparisons;
+        }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
