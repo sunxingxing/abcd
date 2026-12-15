@@ -113,7 +113,14 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
     } else if constexpr (std::is_same_v<T, analysis::SendableStore>) {
       return EvaluationShape{kCellStore, false};
     }
-    else if constexpr (std::is_same_v<T, analysis::ValueModuleWrite> || std::is_same_v<T, analysis::ValueGlobalWrite>) return EvaluationShape{kCellStore, false};
+    else if constexpr (std::is_same_v<T, analysis::ValueModuleWrite>) return EvaluationShape{kCellStore, false};
+    else if constexpr (std::is_same_v<T, analysis::ValueGlobalWrite>) {
+      // A checked name assignment yields its RHS even when a setter changes
+      // the binding. Script instantiation and lexical initialization stay roots.
+      EvaluationShape shape{kCellStore, false};
+      if (op.operation == analysis::GlobalOp::kWriteName) shape.assignment_result = Role::kStoredValue;
+      return shape;
+    }
     else if constexpr (std::is_same_v<T, analysis::ValueLexicalStore>) {
       EvaluationShape shape{kCellStore, false}; shape.assignment_result = Role::kStoredValue; return shape;
     }

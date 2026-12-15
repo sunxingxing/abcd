@@ -78,9 +78,11 @@ bool TreeOperandGrouping(const TreeExpression& child, const TreeOperatorContext&
     if (binary && binary->operation == analysis::BinaryOperator::kIn) return true;
   }
   if (std::holds_alternative<std::monostate>(context.parent)) return false;
-  // YieldExpression has assignment precedence and is printed without its own
-  // parentheses. Use the same grammar for direct and delegated suspension.
-  if (std::holds_alternative<YieldExpr>(child)) return ReadableOperandGrouping(child, context);
+  // Both suspension and a global write print without their own parentheses.
+  // Use the shared precedence rules so a surrounding test cannot enter the RHS.
+  const auto* global = std::get_if<GlobalNameExpr>(&child);
+  if (std::holds_alternative<YieldExpr>(child) || (global && global->value))
+    return ReadableOperandGrouping(child, context);
   const auto child_precedence = Precedence(child);
   return std::visit([&](const auto& parent) -> bool {
     using T = std::decay_t<decltype(parent)>;

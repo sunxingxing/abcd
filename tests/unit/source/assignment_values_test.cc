@@ -8,6 +8,7 @@
 #include <sstream>
 #include "../../../src/source/call_plan.h"
 #include "../../../src/source/assignment_values.h"
+#include "../../../src/source/evaluation_plan.h"
 #include "../../../src/source/phase_corridor.h"
 
 #include "../../../src/analysis/phased_value_import.h"
@@ -557,6 +558,13 @@ std::uint64_t CellAssignments(std::uint32_t count, bool declaration, bool observ
 }
 
 int main(int argc,char** argv) {
+  for (const auto operation : {GlobalOp::kWriteName, GlobalOp::kWriteVar,
+                               GlobalOp::kInitConst, GlobalOp::kInitMutable}) {
+    const auto shape = DescribeEvaluation(ValueGlobalWrite{operation, {0}});
+    Check(shape && !shape->expression);
+    if (operation == GlobalOp::kWriteName) Check(shape->assignment_result == OperandRole::kStoredValue);
+    else Check(!shape->assignment_result);
+  }
   if(argc==2&&std::string_view(argv[1])=="--phi-sources"){PhiAssignments(true);return 0;}
   if (argc == 2 && std::string_view(argv[1]) == "--ordered-argument-source") {
     MultipleArguments(true, true);

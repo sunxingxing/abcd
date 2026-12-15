@@ -66,6 +66,12 @@ void Operators() {
   Check(ReadableGrouping(AwaitExpr{a},{{PostfixContext::kMemberBase}}).Parenthesized());
   Check(ReadableGrouping(AwaitExpr{a},{{B::kExponent,OperandSide::kLeft}}).Parenthesized());
   Check(ReadableGrouping(AwaitExpr{a},{}).Parenthesized());
+  const GlobalNameExpr write{{0},a,analysis::GlobalOp::kWriteName};
+  Check(TreeOperandGrouping(write,{B::kStrictEqual,OperandSide::kLeft}));
+  Check(TreeOperandGrouping(write,{PostfixContext::kMemberBase}));
+  Check(TreeOperandGrouping(write,{ExpressionGrammar::kConditionalTest}));
+  Check(!TreeOperandGrouping(write,{ExpressionGrammar::kAssignmentValue}));
+  Check(!TreeOperandGrouping(GlobalNameExpr{{0}},{B::kStrictEqual,OperandSide::kLeft}));
   for (const auto form : {YieldForm::kDirect, YieldForm::kDelegate}) {
     const YieldExpr yield{a,form};
     Check(TreeOperandGrouping(yield,{TreeUnary::kNot}));
