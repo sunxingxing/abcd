@@ -11,6 +11,33 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-generator-default-captures-'));
 const sources = {
+  receiver: `export function open() {
+    return function* run() {
+      const read = () => this;
+      yield read();
+      return read();
+    };
+  }`,
+  receiverRestRead: `export function open() {
+    return function* run(...items) {
+      const read = () => this;
+      yield items[0];
+      return read();
+    };
+  }`,
+  restOnly: `export function open() {
+    return function* run(...items) {
+      yield items[0];
+      return items.length;
+    };
+  }`,
+  receiverRest: `export function open() {
+    return function* run(...items) {
+      const read = () => this;
+      yield* items;
+      return read();
+    };
+  }`,
   snapshot: `export function open() {
     return function* run(tag, fallback = {}) {
       const read = () => tag;
@@ -101,6 +128,16 @@ async function observe(open, shape, omitted, mutate, inject) {
     run = open(values.first)();
   } else {
     run = open(values.first);
+  }
+  if (['receiver', 'receiverRest', 'receiverRestRead', 'restOnly'].includes(shape)) {
+    assert.equal(run.length, 0);
+    const a = run.call(values.first, argument);
+    const b = run.call(mutate ? null : values.second, values.tag);
+    await step(a);
+    await step(b);
+    await step(b);
+    await step(a);
+    return events;
   }
   if (shape === 'snapshot' || shape === 'delegatedSnapshot') {
     assert.equal(run.length, 1);

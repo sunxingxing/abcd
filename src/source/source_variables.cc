@@ -38,7 +38,7 @@ void PrepareGuardedCallCompletions(NullishSyntax& syntax, const BindingInitializ
     if (completion) completion->needs_activation = retained[completion->skipped.value] || retained[completion->taken.value];
   }
 }
-// A fresh invocation frame with only private formal snapshots cannot be
+// A fresh invocation frame with only private argument and receiver snapshots cannot be
 // observed until the first NEXT. Default expressions still execute in the
 // native signature. Other effects need the ordinary invocation partition.
 bool PrivateGeneratorSetup(const FunctionTree& tree, const OriginalFlow& original) {
@@ -57,7 +57,7 @@ bool PrivateGeneratorSetup(const FunctionTree& tree, const OriginalFlow& origina
     if (op.life != analysis::ValueLife::kLive) continue;
     const auto& origin = original.origins[op.origin.value];
     if (origin.original.value_or(origin.pc) >= *tree.generator_invocation_end) continue;
-    if (local[i]) continue;
+    if (local[i] || GeneratorFormalBinding(op)) continue;
     if (op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&
         op.exceptional == analysis::ExceptionalCompletion::kImpossible) continue;
     const auto& ref = original.cells->references[i];
@@ -66,7 +66,12 @@ bool PrivateGeneratorSetup(const FunctionTree& tree, const OriginalFlow& origina
     if (!cell.activation || !local[cell.activation->operation.value]) return false;
     const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[ref->expression.value].expression);
     if (!assignment) return false;
-    const auto* read = std::get_if<SymbolExpr>(&tree.expressions[assignment->value.value].expression);
+    const auto& value = tree.expressions[assignment->value.value].expression;
+    // A strict generator's own receiver is initialized at invocation and
+    // cannot change between creation and the first resume.
+    if (const auto* receiver = std::get_if<ThisExpr>(&value); receiver && receiver->owner == tree.owner)
+      continue;
+    const auto* read = std::get_if<SymbolExpr>(&value);
     if (!read || tree.symbols[read->symbol.value].kind != BindingKind::kParameter) return false;
   }
   return true;
