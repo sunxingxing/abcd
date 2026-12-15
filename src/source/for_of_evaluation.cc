@@ -134,40 +134,43 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     auto close = return_arm;
     const auto& yield = graph.ops[site->yield.value];
     const auto& origin = std::get<ValueYield>(yield.operation).origin.Get();
-    std::optional<OpId> preparation;
-    std::optional<EdgeId> preparation_commit, close_entry;
+    std::vector<ForOfYieldReturn::Preparation> preparations;
     std::optional<WorkBlockId> return_block;
-    if (const auto* first = std::get_if<PhaseControlUnit>(&control.units[return_arm.value])) {
+    // A verified arm has exclusive children up to its join. Follow its
+    // linear phases once, retaining each edge for copy verification.
+    while (close.value < control.units.size()) {
+      const auto* first = std::get_if<PhaseControlUnit>(&control.units[close.value]);
+      if (!first) break;
       // The return corridor may compute a private value before closing.
       // Generator normalization owns any incoming mode capture. Here prove
       // erasure is effect-free. Index separately rejects ordinary result uses.
       const auto& capture = graph.phases[first->block.value];
-      const auto& first_node = control.skeleton.nodes[return_arm.value];
-      if (capture.phase != ExceptionPhase::kBefore || !capture.operation || !first_node.next || first_node.arms) continue;
+      const auto& first_node = control.skeleton.nodes[close.value];
+      if (capture.phase != ExceptionPhase::kBefore || !capture.operation || !first_node.next || first_node.arms) break;
       const auto& operation = graph.ops[capture.operation->value];
-      if (!operation.result || !CanErasePureOp(operation)) continue;
+      if (!operation.result || !CanErasePureOp(operation)) break;
       const auto commit_id = *first_node.next;
+      if (commit_id.value >= control.units.size()) break;
       const auto* commit_unit = std::get_if<PhaseControlUnit>(&control.units[commit_id.value]);
       const auto& commit_node = control.skeleton.nodes[commit_id.value];
-      if (!commit_unit || !commit_node.next || commit_node.arms) continue;
+      if (!commit_unit || !commit_node.next || commit_node.arms) break;
       const auto& commit = graph.phases[commit_unit->block.value];
-      if (commit.phase != ExceptionPhase::kCommit || commit.operation != capture.operation) continue;
+      if (commit.phase != ExceptionPhase::kCommit || commit.operation != capture.operation) break;
       const auto& before = graph.blocks[first->block.value];
       const auto& after = graph.blocks[commit_unit->block.value];
       if (before.edge_count != 1 || after.edge_count != 1 ||
-          graph.edges[before.first_edge.value].target != commit_unit->block) continue;
+          graph.edges[before.first_edge.value].target != commit_unit->block) break;
       close = *commit_node.next;
-      preparation = capture.operation;
-      preparation_commit = before.first_edge;
-      close_entry = after.first_edge;
-      return_block = first->block;
+      preparations.push_back({*capture.operation, before.first_edge, after.first_edge});
+      if (!return_block) return_block = first->block;
     }
+    if (close.value >= control.units.size()) continue;
     const auto* action = std::get_if<ProtocolCloseUnit>(&control.units[close.value]);
     if (!action || action->pending.kind != PendingCompletionKind::kReturn ||
         action->continuation != CloseContinuationPlacement::kOrdinary || control.skeleton.nodes[close.value].next ||
         !std::holds_alternative<CompletionCaller>(action->pending.target)) continue;
-    if (close_entry) {
-      const auto& original = graph.edges[close_entry->value];
+    if (!preparations.empty()) {
+      const auto& original = graph.edges[preparations.back().successor.value];
       if (action->entry != CompletionEdge{graph.phases[original.source.value].input, original.successor}) continue;
     }
     const auto continuation = layout.arms->taken ? layout.arms->taken : layout.next;
@@ -230,7 +233,7 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     }
     quota.Require(plan.yield_returns.size() < plan.yield_returns.capacity());
     plan.yield_returns.push_back({site->yield, definition->op, branch, action->protocol,
-        close, continuation, *next, *returned, preparation, preparation_commit, close_entry});
+        close, continuation, *next, *returned, std::move(preparations)});
   }
   std::ranges::sort(plan.yield_returns, [&](auto a, auto b) { return a < b; },
       &ForOfYieldReturn::branch);
@@ -247,10 +250,10 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     q.Require(!p.operations[op.value]);
     p.operations[op.value] = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
   }
-  for (const auto& route : p.yield_returns) if (route.preparation) {
+  for (const auto& route : p.yield_returns) for (const auto& step : route.preparations) {
     // A private copy of iterator state already belongs to this protocol.
     // Preserve its transport identity and reject conflicting ownership.
-    auto& owner = p.operations[route.preparation->value];
+    auto& owner = p.operations[step.operation.value];
     if (owner) q.Require(*owner == ForOfMember{route.protocol, ForOfRole::kTransport});
     else owner = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
   }
@@ -445,8 +448,8 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
       const auto& op=g.ops[def->op.value];if(!p.operations[def->op.value]){q.Require(CanErasePureOp(op));p.operations[def->op.value]=ForOfMember{protocol,ForOfRole::kTransport};inputs(def->op,protocol);}
     }else if(std::holds_alternative<PhiDefinition>(origin)){for(auto u=first[v.value];u;u=next[u->value]){if(const auto* value=std::get_if<ValueId>(&g.uses[u->value].operand))claim(*value,protocol,v);}}
   }
-  for (const auto& route : p.yield_returns) if (route.preparation) {
-    const auto result = g.ops[route.preparation->value].result;
+  for (const auto& route : p.yield_returns) for (const auto& step : route.preparations) {
+    const auto result = g.ops[step.operation.value].result;
     q.Require(result && !ordinary[result->value]);
   }
   for(std::uint32_t u=0;u<g.uses.size();++u){const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;const auto* v=std::get_if<ValueId>(&use.operand);
