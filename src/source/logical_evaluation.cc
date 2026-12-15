@@ -1310,8 +1310,8 @@ struct DomainIndex;
 bool CorridorAfter(const DomainIndex&,WorkBlockId,WorkBlockId);
 WorkBlockId CorridorTail(const DomainIndex&,WorkBlockId);
 // Follow adjacent complete selections and intervening ordinary definitions in
-// original field order. Only the first-selection candidate visits the object's
-// fields/use chain; no per-field whole-object or whole-CFG search is needed.
+// original field order. Only the first indexed candidate and the unique
+// decision in the allocation corridor can start a group traversal.
 std::optional<SelectedObject> OwnDefinitionRoute(const ValueProgram& graph, const EvaluationPlan& plan,
     SelectedObject object) {
   // A private object may finish at its last definition even when moving it
@@ -1358,12 +1358,12 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   if (definitions.empty()) return {};
   const auto first_selection = index.first_selections[allocation.value];
   if (first_selection != route.front()->branch) {
-    // A far key or value can be a candidate for this construction without
-    // fitting its interval. If it stayed materialized, the first decision in
-    // the allocation's own corridor can still carry the native definitions.
+    // Backward field propagation also reaches an earlier saved predicate.
+    // Whether that producer requires construction says nothing about the
+    // availability of its saved result at the allocation's own decision.
     // That corridor has at most one branching header. Domain will replay the
     // original definitions and their reads from the unmodified snapshots.
-    if (!first_selection || !index.RequiresConstruction(*first_selection) ||
+    if (!first_selection ||
         (!plan.logical_objects.empty() && plan.logical_objects[allocation.value]) ||
         !CorridorAfter(domain_index, graph.ops[allocation.value].block, route.front()->header)) return {};
   }
