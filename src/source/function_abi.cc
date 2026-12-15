@@ -81,7 +81,8 @@ class AbiBuilder {
     }
     if (tree_.self)
       Require((AllowsNamedSelf(tree_.callable) ||
-          (IsArrowCallable(tree_.callable) && tree_.self_form == SelfForm::kCreationBinding)) &&
+          ((IsArrowCallable(tree_.callable) || tree_.callable == CallableKind::kDerivedConstructor) &&
+           tree_.self_form == SelfForm::kCreationBinding)) &&
           tree_.self->value < tree_.symbols.size() &&
           tree_.symbols[tree_.self->value].kind == BindingKind::kFunctionSelf, Error::kSyntax);
     result_.parameters.resize(tree_.parameters.size());

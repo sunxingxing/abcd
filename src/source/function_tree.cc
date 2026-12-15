@@ -1113,6 +1113,10 @@ class TreeBuilder {
         // The VM created this callable before executing the entry. Preserve
         // its identity as an input to the module, without creating a function.
         tree_.self_form = SelfForm::kModuleEntryInput;
+      } else if (tree_.callable == CallableKind::kDerivedConstructor && !syntax_.signature_uses_self) {
+        // A derived class binds its constructor at creation. Keep the VM
+        // identity until the enclosing class proves a printable inner name.
+        tree_.self_form = SelfForm::kCreationBinding;
       } else {
         Require((AllowsNamedSelf(tree_.callable) || IsArrowCallable(tree_.callable)) && tree_.inferred_name &&
             tree_.inferred_name->value < tree_.names.size(), Error::kBinding);

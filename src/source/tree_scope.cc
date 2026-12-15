@@ -56,7 +56,8 @@ TreeScopeCheck::TreeScopeCheck(const FunctionTree& tree, std::span<const SourceB
   modules_.resize(count);
   if (tree.self) {
     RequireTree(tree.self->value < count &&
-        (AllowsNamedSelf(tree.callable) || IsArrowCallable(tree.callable)) &&
+        (AllowsNamedSelf(tree.callable) || IsArrowCallable(tree.callable) ||
+         tree.callable == CallableKind::kDerivedConstructor) &&
         tree.symbols[tree.self->value].kind == BindingKind::kFunctionSelf, Error::kBinding);
     declared_[tree.self->value] = 1;
   }
