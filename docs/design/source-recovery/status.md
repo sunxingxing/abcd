@@ -1,5 +1,12 @@
 # 当前状态
 
+## 条件表达式中捕获读取的初始化检查
+
+- **共因**　e78c469c4 上的 [checkedTest](../../../tests/integration/nested_checked_argument.mjs) 在 O0 复现顺序拒绝。组合验证把捕获读取归入条件，却没有把配对的初始化检查归入同一条件，导致 [SelectionSpan](../../../src/source/phase_composition.cc) 回溯时在检查处中断。之前的实参区间复用要求区间已经完整，无法解决这个更早的缺口。
+- **范围**　独立探针改变接收者来源、实参数量及异常保护。两个优化级别下受保护的八次均因缺少区间失败，未保护的八次成功。修复后十六次均完整。两条记录共 105 个方法定向导出完整，Node 语法通过，申请八个工作线程，实际两个，进程峰值 126943232 字节。
+- **适用**　[运行对照](../../../tests/integration/nested_checked_argument.mjs)检查空值与零、重复属性读取、方法身份和异常中断。只共享已配对读取的归属，事件在原位置分别接受顺序和异常检查。未配对的操作沿用原路径。
+- **复用**　[组合索引](../../../src/source/phase_composition.cc)复用 [GuardedPeer](../../../src/source/evaluation_plan.h) 和读取的表达式根，普通条件和字面量归属使用同一结果。每个事件增加常数查询，无额外索引或求解。共享库构建和 115 项定向 CTest 通过。未做全量回归，标签模板的调用引用另待验证。
+
 ## 已验证实参被外层调用接收
 
 - **共因**　6a3726faf 上的[自建用例](../../../tests/integration/nested_checked_argument.mjs)在 O0 的 paired 复现求值顺序拒绝。模块绑定的成员调用位于空值合并两侧时，先前已完整验证的实参又被外层调用接收。[组合验证器](../../../src/source/phase_composition.cc)重复展开该节点时拒绝已有结果。

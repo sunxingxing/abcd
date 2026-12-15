@@ -690,13 +690,18 @@ try {
       }
     }
   }
-  for (const [name, extra] of [['paired', ''], ['widePair', 'item.pad, item.pad, ']]) {
+  for (const [name, first, extra] of [
+    ['paired', 'service.prepare(item.id), item.limit ?? 9', ''],
+    ['widePair', 'service.prepare(item.id), item.limit ?? 9', 'item.pad, item.pad, '],
+    ['checkedTest', 'service.limit ?? item.pad, item.id', ''],
+    ['wideCheckedTest', 'service.limit ?? item.pad, item.id', 'item.pad, service.prepare(item.id), '],
+  ]) {
     const source = `
       const service = {};
       export function run(item, hooks) {
         Object.setPrototypeOf(service, hooks);
         try {
-          return service.send(service.prepare(item.id), item.limit ?? 9, ${extra}service.finish(item));
+          return service.send(${first}, ${extra}service.finish(item));
         } catch (error) { return error; }
       }`;
     const original = await load(source, 'run');
@@ -705,6 +710,7 @@ try {
       let target;
       const hooks = new Proxy({}, {get(_, key, receiver) {
         target ??= receiver;
+        if (key === 'limit') return item.limit;
         events.push('get ' + key);
         return function(...args) {
           assert.equal(this, target);
