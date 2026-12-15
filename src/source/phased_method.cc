@@ -469,10 +469,15 @@ std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedVal
 // CloneObjectLiteral binds an environment to buffered methods. Only the
 // checked data-only format excludes captures. Keep allocation effects and
 // exception edges intact in both physical and projected frame replay.
-bool FrameIndependentObject(const analysis::FramedValueInput& framed,
+bool PreservesFrameSelection(const analysis::FramedValueInput& framed,
     const analysis::EnvironmentFrameObservation& site, const MethodConstants& constants) {
   const auto* observer = std::get_if<analysis::EnvironmentFrameObserver>(&site.operation);
-  if (!observer || *observer != analysis::EnvironmentFrameObserver::kCreateObject) return false;
+  if (!observer) return false;
+  // Normalized suspension carries the selected frame across resume edges.
+  // Both replays still check all subsequent reads, writes and captures.
+  if (*observer == analysis::EnvironmentFrameObserver::kAwait ||
+      *observer == analysis::EnvironmentFrameObserver::kYield) return true;
+  if (*observer != analysis::EnvironmentFrameObserver::kCreateObject) return false;
   const auto& instruction = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
   const auto* object = std::get_if<analysis::BufferedObjectCreation>(&instruction.operation);
   if (!object) return false;
@@ -542,11 +547,7 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodCons
       return false;
     if (!site.after) continue;
     const auto* observer = std::get_if<EnvironmentFrameObserver>(&observations[i].operation);
-    // Owner-normalized suspension carries the selected frame across both
-    // exits. The route replay follows them and still checks each later use.
-    if (observer && (*observer == EnvironmentFrameObserver::kAwait || *observer == EnvironmentFrameObserver::kYield))
-      continue;
-    if (FrameIndependentObject(framed, observations[i], constants)) continue;
+    if (PreservesFrameSelection(framed, observations[i], constants)) continue;
     // A deferred GetValue has an exact source projection. Other observations
     // still leave the representative binding view available for a later,
     // independently proved slot-range approximation.
@@ -691,7 +692,7 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
   for (std::size_t i = 0; i < paths->sites.size(); ++i) {
     const auto& site = paths->sites[i];
     if (!site.after_transition.Witness()) continue;
-    if (FrameIndependentObject(framed, observations[i], constants)) continue;
+    if (PreservesFrameSelection(framed, observations[i], constants)) continue;
     const auto* before = site.before_transition.Fixed();
     const auto* after = site.after_transition.Fixed();
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);

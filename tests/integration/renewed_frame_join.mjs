@@ -36,21 +36,28 @@ const recover = (label, level, program, api) => {
 // ordinary lexical behavior without claiming a physical pop certificate.
 async function observeNested(Fixture, mode) {
   const saved = [], events = [];
-  const marker = {};
+  const marker = {}, resumed = {};
   function* sequence(label, items) {
     try { yield* items; } finally { events.push(label); }
   }
   const rows = [sequence('left', [[1], [2]]), sequence('right', [[3]])];
   const visit = value => {
+    if (value === marker) {
+      events.push('caught');
+      return mode === 'resume-failure' ? Promise.reject(resumed) : Promise.resolve();
+    }
     if (typeof value !== 'function') return events.push(value);
     saved.push(value);
     if (value()[0] !== 2) return false;
-    if (mode === 'reject') return Promise.reject(marker);
+    if (mode === 'reject' || mode === 'resume-failure') return Promise.reject(marker);
     return mode === 'return';
   };
   let result;
   try { result = await new Fixture().run(sequence('outer', rows), visit); }
-  catch (error) { assert.equal(error, marker); result = 'rejected'; }
+  catch (error) {
+    assert.ok(error === marker || error === resumed);
+    result = error === marker ? 'rejected' : 'resume-failure';
+  }
   return {result, events, saved: saved.map(read => {
     const value = read();
     return rows.includes(value) ? rows.indexOf(value) : value;
@@ -98,7 +105,7 @@ try {
     for (const fail of [false, true])
       assert.deepEqual(await observe(actual.Fixture, fail), await observe(expected.Fixture, fail), label);
   }
-  for (const level of [0, 2]) for (const variant of ['pair', 'tail', 'capture']) {
+  for (const level of [0, 2]) for (const variant of ['pair', 'tail', 'capture', 'await-read', 'await-throw', 'await-capture']) {
     const body = `for (const row of rows) {
       visit(() => row);
       for (const item of row) {
@@ -108,12 +115,19 @@ try {
         ${variant === 'tail' ? 'for (const value of item) visit(value);' : ''}
       }
     }`;
-    const program = `export class Fixture { async run(rows, visit) {
-      ${variant === 'capture' ? `try { ${body} } catch (error) { visit(() => error); throw error; }` : body}
+    const handler = {
+      capture: 'visit(() => error); throw error;',
+      'await-capture': 'await visit(error); visit(() => error); throw error;',
+      'await-read': 'await visit(error); return root;',
+      'await-throw': 'await visit(error); throw error;',
+    }[variant];
+    const program = `${variant === "await-read" ? "let root = 3;" : ""}
+    export class Fixture { async run(rows, visit) {
+      ${handler ? `try { ${body} } catch (error) { ${handler} }` : body}
     }}`;
     const label = `rethrow-${variant}-O${level}`;
     const {record, output} = recover(label, level, program, 18);
-    if (variant === 'capture') {
+    if (variant === 'capture' || variant === 'await-capture') {
       assert.equal(record.source_status, 4, label);
       assert.deepEqual(record.source_omitted_members[0].causes, cause, label);
       continue;
@@ -123,7 +137,7 @@ try {
     const text = readFileSync(join(output, record.approximate_source), 'utf8');
     assert.match(text, /APPROXIMATE/);
     const original = await load(program), emitted = await load(text);
-    for (const mode of ['exhaust', 'return', 'reject'])
+    for (const mode of ['exhaust', 'return', 'reject', 'resume-failure'])
       assert.deepEqual(await observeNested(emitted.Fixture, mode), await observeNested(original.Fixture, mode), label);
   }
   for (const level of [0, 2]) for (const outerFinally of [true, false]) {
