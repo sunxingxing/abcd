@@ -110,12 +110,20 @@ int main() {
         const auto base = plan.Base(syntax.tree, *plan.omitted_by[i]);
         Check(positions.expressions[i] == GeneratedRange{positions.expressions[base.value].end, positions.expressions[base.value].end});
       } else {
-        // `saved` is reassigned before any read, so its pure initializer
-        // (`let saved = seed`) is a dead store printed as `let saved;`. Only
-        // that initializer may have an empty range.
+        // Reassigning the snapshot prevents optional chaining, but the two
+        // equal undefined fallbacks still share one printed branch.
         const auto& declaration = std::get<DeclarationStmt>(syntax.tree.statements[1].statement);
-        Check(positions.expressions[i].begin < positions.expressions[i].end ||
-              (declaration.initializer && declaration.initializer->value == i));
+        const auto range = positions.expressions[i];
+        if (range.begin == range.end) {
+          Check(positions.expression_extents[i] == GeneratedExtent::kBoundary);
+          if (declaration.initializer && declaration.initializer->value == i) continue;
+          Check(Form(form) == Form::kRewrite);
+          const auto& outer = std::get<ConditionalExpr>(syntax.tree.expressions[syntax.root.value].expression);
+          const auto& inner = std::get<ConditionalExpr>(syntax.tree.expressions[outer.consequent.value].expression);
+          Check(inner.alternate.value == i);
+          const auto retained = positions.expressions[outer.alternate.value];
+          Check(retained.begin < retained.end);
+        } else Check(range.begin < range.end);
       }
       std::ostringstream mapping; tools::WriteTreePositions(mapping, syntax.tree, positions); Check(bool(mapping));
       const auto json = nlohmann::json::parse(mapping.str());
