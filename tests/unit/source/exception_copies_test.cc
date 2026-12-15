@@ -354,7 +354,7 @@ void PrivateIteratorAliasThroughPhi() {
   constexpr ValueId first{0}, second{1}, carried{2}, joined{3}, snapshot{4};
   constexpr auto language = ValueKinds::Language();
   constexpr auto none = LanguageEffect::kNone;
-  for (const auto changes_value : {false, true}) {
+  for (const bool transported : {false, true}) for (const auto changes_value : {false, true}) {
     ValueProgram graph;
     graph.blocks.resize(commit.value + 1);
     graph.phases.resize(graph.blocks.size());
@@ -380,11 +380,11 @@ void PrivateIteratorAliasThroughPhi() {
     link(header, join, 0, std::pair{joined, carried});
     link(join, before, 0);
     link(before, commit, 0);
-    link(commit, header, 0, std::pair{carried, joined});
+    link(commit, header, 0, std::pair{carried, transported ? snapshot : joined});
     link(commit, join, 1, std::pair{joined, changes_value ? second : joined});
     const auto order = IndexFixtureEdges(graph);
     const auto raw = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
-    test::Check(raw.canonical[joined.value] == joined && raw.canonical[snapshot.value] == joined);
+    test::Check(raw.canonical[joined.value] == joined && raw.canonical[snapshot.value] == (transported ? snapshot : joined));
     const auto projection = std::get<ValueIdentities>(AnalyzeValueIdentities(graph,
         ValueIdentityMode::kTrivialEquations));
     auto iteration = std::make_shared<ForOfEvaluationPlan>();
@@ -394,6 +394,33 @@ void PrivateIteratorAliasThroughPhi() {
     iteration->uses.resize(graph.uses.size());
     for (std::size_t i = 0; i < graph.uses.size(); ++i)
       iteration->uses[i].implicit_close = graph.uses[i].owner == decltype(OperandUse::owner){joined};
+    if (transported) {
+      // The private join reaches a retained edge via an erased iterator move.
+      // Only a unanimous value in the same activation may reuse the header.
+      iteration->values[snapshot.value].reset();
+      iteration->values[joined.value] = ForOfMember{{0}, ForOfRole::kClose};
+      iteration->identity.canonical = projection.canonical;
+      iteration->bindings.resize(graph.values.size());
+      for (auto& use : iteration->uses)
+        if (use.implicit_close) use.protocol = IteratorProtocolId{0};
+      const auto anchor = [&] {
+        bool has_roots = false;
+        const auto roots = IndexPhasedPhiAliases(graph, projection.canonical, order, has_roots, iteration->uses);
+        return roots.empty() ? std::optional<ValueId>{} : roots[joined.value];
+      };
+      test::Check(!anchor());
+      const auto indexed = IndexForOfCopySources(graph, *iteration);
+      if (changes_value) {
+        test::Check(std::holds_alternative<ForOfIterationFailure>(indexed));
+      } else {
+        test::Check(std::holds_alternative<std::uint64_t>(indexed));
+        test::Check(anchor() == carried);
+        iteration->bindings[snapshot.value] = IteratorProtocolId{0};
+        test::Check(std::holds_alternative<std::uint64_t>(IndexForOfCopySources(graph, *iteration)));
+        test::Check(!anchor());
+      }
+      continue;
+    }
     EvaluationPlan plan;
     plan.for_of = iteration;
     plan.operations.resize(graph.ops.size());
