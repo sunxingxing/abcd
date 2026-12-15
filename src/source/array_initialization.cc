@@ -696,7 +696,9 @@ class Construction {
     // The first Phi copy reads mutable source storage. Its precise SSA use
     // stays in the forest, but its register move need not order sibling
     // effects if the stored Phi version cannot change through the interval.
-    // The corridor excludes alternate entries and intervening Phi writes.
+    // Ownership proves allocation dominates the copy. Earlier elements
+    // can branch before this read. Only the copy-to-use interval must
+    // exclude alternate entries and writes to the invocation-local slot.
     const auto& copy = g_.ops[id.value];
     const auto use = plan.nested[id.value];
     if (!use || plan.guards[id.value] || !std::holds_alternative<ValueCopy>(copy.operation) ||
@@ -708,7 +710,7 @@ class Construction {
     const auto allocation = *operand_arrays_[id.value];
     return std::holds_alternative<PhiDefinition>(g_.values[value.value].origin) &&
         RetainedEvaluationLifetime(g_, *evaluation_, value) == EvaluationStorageLifetime::kInvocation &&
-        Early(ValueOperand{value}, allocation) && corridors.BeforeInSequence(allocation, id) &&
+        Early(ValueOperand{value}, allocation) &&
         corridors.BeforeInSequence(id, *consumer);
   }
   struct InitializationOrder {
