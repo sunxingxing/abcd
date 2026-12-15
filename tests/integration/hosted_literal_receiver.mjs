@@ -88,9 +88,9 @@ function observe(run, source, fail) {
 
 // The Boolean result is discarded, but a conditional getter can replace
 // the saved method or throw. Neither outcome permits a second lookup.
-async function checkDiscardedPredicate(level, operator) {
-  const label = 'predicate-' + level + (operator === '||' ? '-or' : '-and');
-  const code = `export function run(receiver, input) {
+async function checkDiscardedPredicate(level, operator, entry, prefix) {
+  const label = entry + '-predicate-' + level + (operator === '||' ? '-or' : '-and');
+  const code = prefix + `export function run(receiver, input) {
     return receiver.send((!!(input.first ${operator} input.next), 1));
   }`;
   const file = join(directory, label + '.js');
@@ -105,6 +105,14 @@ async function checkDiscardedPredicate(level, operator) {
   assert.equal(row.source_status, 5, JSON.stringify(row.source_failure));
   const recovered = await load(readFileSync(join(output, row.approximate_source), 'utf8'));
   const original = await load(code);
+  // An explicit host must keep its own binding, including in phased entries.
+  const hosted = output + '-hosted';
+  execFileSync(engine, [abc, hosted, '--workers', '8', '--debug-artifacts', ...host]);
+  const exact = JSON.parse(readFileSync(join(hosted, 'manifest.json'))).records
+    .find(item => item.source_status !== 2);
+  assert.equal(exact.source_complete, true, JSON.stringify(exact.source_failure));
+  assert.equal(exact.host_operations.call_receiver, 'fixtureCall');
+  assert.doesNotMatch(readFileSync(join(hosted, exact.source), 'utf8'), /Reflect\.apply/);
   function observeCall(run, first, fault) {
     const events = [];
     const issue = {};
@@ -181,7 +189,14 @@ async function checkMixed(level, alias) {
 }
 
 try {
-  for (const level of [0, 2]) for (const operator of ['||', '&&']) await checkDiscardedPredicate(level, operator);
+  for (const [entry, prefix] of Object.entries({
+    normal: '',
+    caught: 'try { globalThis.Math.abs(-1); } catch (e) { throw new Error(); }',
+    enumeration: 'for (const key in {x: 1}) { String(key); }',
+  })) {
+    for (const level of [0, 2]) for (const operator of ['||', '&&'])
+      await checkDiscardedPredicate(level, operator, entry, prefix);
+  }
   for (const level of [0, 2]) for (const alias of [false, true]) await checkMixed(level, alias);
   let comparisons = 0;
   for (const [name, body] of Object.entries(cases)) {

@@ -607,9 +607,11 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     // A saved function can outlive its property Reference. Only retry a
     // verified language export without an explicit host. The native attempt
     // must first establish a missing receiver proof, independently of imports.
-    receiver.eligible = mode == RecordSourceMode::kVerified && !host && function &&
+    receiver.eligible = mode == RecordSourceMode::kVerified && !host && (function || entry_context) &&
         identity.contract == SourceContract::kLanguageSourceV10;
-    receiver.approximate_import = receiver.eligible &&
+    // Phased entries share the family host scope but have no normal
+    // FileFunction. Require independent call evidence for their retry.
+    receiver.approximate_import = receiver.eligible && function &&
         std::ranges::any_of(function->values.modules.pairs, &ModuleReadSite::approximate);
     const bool reflect = project_receiver && receiver.eligible;
     if (reflect) class_scope.receiver_call_binding = &kProjectedReceiver;
