@@ -814,16 +814,12 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     std::span<const YieldProtocol> yields, std::span<const GeneratorDelegate> delegates,
     std::span<std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::size_t& source_entry, GeneratorCompletionFailure& failure,
-    const analysis::ExceptionSsa* shared = nullptr,
-    const analysis::NormalFlow* original_normal = nullptr) {
+    const analysis::ExceptionSsa* shared,
+    const analysis::NormalFlow* original_normal) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
   const auto* flow = &original;
-  std::optional<ExceptionSsa> renamed;
-  if (!shared) {
-    renamed.emplace(ReadOriginalRegisters(*flow, frame));
-  }
-  const auto* ssa = shared ? shared : &*renamed;
+  const auto* ssa = shared;
   const auto values = ssa->Values();
   std::vector<std::uint8_t> visited(values.size());
   std::vector<SsaValueId> pending;
@@ -1222,7 +1218,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     abc::ProfileId profile, ResourceFailureScope resources, const GeneratorNames* names,
     GeneratorExecution execution, GeneratorEntry entry,
     analysis::ExternalExceptionPolicy exceptions,
-    std::span<const abc::CodeOffset> redundant = {}) {
+    std::span<const abc::CodeOffset> redundant = {},
+    std::optional<AsyncStateCopies>* state_copies = nullptr) {
   GeneratorCompletionFailure failure;
   try {
     Require(resources == ResourceFailureScope::kExcluded &&
@@ -2084,9 +2081,18 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     const auto verify_resume_registers = [&] {
       failure = {Error::kKind, Check::kOriginalRegisters, entry_resume->origin.suspend};
       const auto& graph = original();
-      VerifyResumeRegisters(body, frame, graph, enter + 1,
-          {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol, source_entry, failure, delegate_registers ? &*delegate_registers : nullptr,
-          original_normal ? &*original_normal : nullptr);
+      if (!delegate_registers) delegate_registers.emplace(ReadOriginalRegisters(graph, frame));
+      try {
+        VerifyResumeRegisters(body, frame, graph, enter + 1,
+            {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol,
+            source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr);
+      } catch (Error error) {
+        // Reuse the failed check's original SSA. Only a proved private state
+        // transfer changes the premise for a single fresh layout verification.
+        if (state_copies && error == Error::kKind && failure.cause == Check::kStateDefinition)
+          *state_copies = ProveAsyncStateCopies(body, frame, enter, state, graph, *delegate_registers);
+        throw;
+      }
       verified_resume_registers = true;
     };
     std::optional<GeneratorCompletionFailure> resume_failure;
@@ -2400,29 +2406,36 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
     ResourceFailureScope resources, const GeneratorNames* names,
     GeneratorExecution execution, GeneratorEntry entry, analysis::ExternalExceptionPolicy exceptions) {
-  auto first = NormalizeGeneratorLayout(body, frame, profile, resources, names, execution, entry, exceptions);
+  std::optional<AsyncStateCopies> state_copies;
+  auto first = NormalizeGeneratorLayout(body, frame, profile, resources, names, execution, entry, exceptions,
+      {}, execution == GeneratorExecution::kSynchronous ? &state_copies : nullptr);
   const auto* failed = std::get_if<GeneratorCompletionFailure>(&first);
-  if (execution != GeneratorExecution::kAsynchronous || !failed || failed->kind != Error::kKind)
+  if (!failed || failed->kind != Error::kKind)
     return first;
   const auto needs_await_branches = [](Check check) {
     return check == Check::kAwaitLayout || check == Check::kDelegateCleanup;
   };
+  const bool synchronous = execution == GeneratorExecution::kSynchronous;
+  if (synchronous && (failed->cause != Check::kStateDefinition || !state_copies ||
+      !std::ranges::any_of(state_copies->removed, [](auto removed) { return removed != 0; }))) return first;
   const bool await_layout = needs_await_branches(failed->cause);
-  if (!await_layout && failed->cause != Check::kResumePrefix && failed->cause != Check::kCompletionCatch)
+  if (!synchronous && !await_layout && failed->cause != Check::kResumePrefix && failed->cause != Check::kCompletionCatch)
     return first;
   const auto& code = body.instructions;
-  const auto create = std::ranges::find_if(code, [](const auto& site) {
-    return Op(site, Opcode::kCREATEASYNCGENERATOROBJ_V8);
-  });
-  if (create == code.end() || create + 1 == code.end() || !Op(*(create + 1), Opcode::kSTA_V8))
-    return first;
-  const auto enter = static_cast<std::size_t>(create - code.begin());
-  GeneratorCompletionFailure proof_failure{Error::kKind, Check::kOriginalRegisters, create->offset};
+  GeneratorCompletionFailure proof_failure{Error::kKind, Check::kOriginalRegisters, failed->pc};
   try {
-    const auto state = Reg(*(create + 1));
     std::vector<abc::CodeOffset> redundant;
     auto compacted = await_layout ? NormalizeAwaitBranches(body, profile, frame.registers)
                                   : [&]() -> std::optional<CoroutineLayout> {
+      if (synchronous) return RewriteStateCopies(body, profile, *state_copies);
+      const auto create = std::ranges::find_if(code, [](const auto& site) {
+        return Op(site, Opcode::kCREATEASYNCGENERATOROBJ_V8);
+      });
+      if (create == code.end() || create + 1 == code.end() || !Op(*(create + 1), Opcode::kSTA_V8))
+        return {};
+      const auto enter = static_cast<std::size_t>(create - code.begin());
+      const auto state = Reg(*(create + 1));
+      proof_failure.pc = create->offset;
       // Only an original pure state transport triggers the raw-SSA proof.
       if (!std::ranges::any_of(std::span(code).subspan(enter + 2), [&](const auto& site) {
           const auto lifted = analysis::LiftScalarInstruction(site.decoded, frame.registers);
@@ -2482,6 +2495,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
       return copies ? RewriteStateCopies(body, profile, *copies) : std::nullopt;
     }();
     if (!compacted) return first;
+    state_copies.reset();
     const auto verify = [&](const CoroutineLayout& layout) {
       std::vector<abc::CodeOffset> moves;
       if (!redundant.empty()) {
@@ -2497,7 +2511,7 @@ std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataError> Norm
     };
     auto result = verify(*compacted);
     if (const auto* failure = std::get_if<GeneratorCompletionFailure>(&result);
-        !await_layout && failure && failure->kind == Error::kKind && needs_await_branches(failure->cause)) {
+        !synchronous && !await_layout && failure && failure->kind == Error::kKind && needs_await_branches(failure->cause)) {
       // State copies can separate a proved await's rejection and normal paths.
       // After removing the copies, apply the same edge proof as async functions.
       if (auto branches = NormalizeAwaitBranches(compacted->body, profile, frame.registers)) {
