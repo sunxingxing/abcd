@@ -28,7 +28,7 @@ HARNESS = ROOT / 'tests/integration/environment_renewal.mjs'
 CARRY_HARNESS = ROOT / 'tests/integration/environment_renewal_carry.mjs'
 LATE_HARNESS = ROOT / 'tests/integration/environment_renewal_late.mjs'
 
-def shorten_cleanup(abc, assembly):
+def shorten_cleanup(abc, assembly, region=0):
  block = next(part for part in assembly.split('.function ') if re.match(r'[^\n]*#\*#run\(', part))
  position = int(re.search(r'code offset: 0x([a-f0-9]+)', block)[1], 16)
  data = bytearray(abc.read_bytes())
@@ -46,11 +46,21 @@ def shorten_cleanup(abc, assembly):
  size, position = read(position)
  tries, position = read(position)
  assert tries
- begin, length_at = read(position + size)
+ assert region < tries
+ cursor = position + size
+ for _ in range(region):
+  _, cursor = read(cursor)
+  _, cursor = read(cursor)
+  handlers, cursor = read(cursor)
+  for _ in range(handlers):
+   # CatchBlock contains type index, handler PC and code size.
+   for _ in range(3):
+    _, cursor = read(cursor)
+ begin, length_at = read(cursor)
  length, length_end = read(length_at)
  pc = lambda line: int(re.search(r'offset: 0x([a-f0-9]+)', line)[1], 16) - position
- assert begin == pc(re.search(r'^try_begin_label_0:\n([^\n]+)', block, re.M)[1])
- assert begin + length == pc(re.search(r'^try_end_label_0:\n([^\n]+)', block, re.M)[1])
+ assert begin == pc(re.search(rf'^try_begin_label_{region}:\n([^\n]+)', block, re.M)[1])
+ assert begin + length == pc(re.search(rf'^try_end_label_{region}:\n([^\n]+)', block, re.M)[1])
  first_return = next(pc(line) for line in block.splitlines() if re.match(r'\s+return\s+#', line))
  # Model a compiler range ending at the early return. The still-throwing
  # loop body and its backedge stay in the original bytecode at the same PCs.
@@ -160,6 +170,64 @@ class EnvironmentRenewal(unittest.TestCase):
        self.assertEqual(record['source_status'], 0, record)
        subprocess.run(['node', '--input-type=module', '-e', behavior, source, out / record['source']], check=True)
 
+
+ @unittest.skipUnless(COMPILER.is_file() and DISASM.is_file(), 'DevEco tools required')
+ def test_async_cleanup_backedge(self):
+  behavior = '''
+    import assert from 'node:assert/strict';
+    import {pathToFileURL} from 'node:url';
+    const [original, emitted] = await Promise.all(process.argv.slice(1).map(p => import(pathToFileURL(p))));
+    async function trace(run, limit, fail) {
+      const log = [];
+      let index = 0;
+      try {
+        const value = await run(async () => {
+          log.push(++index);
+          if (index <= limit) throw {again: index !== 3};
+          return index;
+        }, (done, value) => {
+          log.push(['save', value]);
+          if (fail) throw 'failure';
+          done();
+        });
+        return [log, value];
+      } catch (e) { return [log, e]; }
+    }
+    for (const limit of [0, 1, 2, 3])
+      for (const fail of [false, true])
+        assert.deepEqual(await trace(emitted.run, limit, fail), await trace(original.run, limit, fail));
+  '''
+  with tempfile.TemporaryDirectory() as tmp:
+   directory = Path(tmp)
+   source = directory / 'loop.mjs'
+   for level in (0, 2):
+    with self.subTest(level=level):
+     source.write_text('''
+       export async function run(call, save, n = 4) {
+         for (let j = 0; j < n; j++) {
+           try { return await call(); }
+           catch (e) {
+             if (e.again) {
+               if (j + 1 < n) {
+                 const next = j + 1;
+                 await new Promise(done => save(done, next));
+               }
+             } else { break; }
+           }
+         }
+       }
+     ''')
+     abc = directory / f'loop-{level}.abc'
+     assembly = abc.with_suffix('.pa')
+     subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+                     f'--opt-level={level}', f'--output={abc}', source], check=True, capture_output=True)
+     subprocess.run([DISASM, '--verbose', abc, assembly], check=True, capture_output=True)
+     shorten_cleanup(abc, assembly.read_text(), region=1)
+     out = directory / f'out-{level}'
+     subprocess.run([STRUCTURE, abc, out, '--debug-artifacts', '--workers', '8'], check=True, capture_output=True)
+     record = next(r for r in json.loads((out / 'manifest.json').read_text())['records'] if r['source_status'] != 2)
+     self.assertEqual(record['source_status'], 0, record)
+     subprocess.run(['node', '--input-type=module', '-e', behavior, source, out / record['source']], check=True)
 
  @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
  def test_conditional_declaration(self):
