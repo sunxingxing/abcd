@@ -248,7 +248,7 @@ void RetainIteratorAcquisitionWithItsWrapper() {
   }
 }
 
-void KeepNativeReturnInsideItsIterator() {
+void NestedIteratorExitOwnership(bool local_break) {
   using Kind = analysis::FlowEdgeKind;
   constexpr ControlNodeId outer{0}, parent{1}, select{2}, inner{3}, item{4},
       parent_latch{5}, outer_latch{6}, outer_exit{7}, first_tail{8};
@@ -278,12 +278,17 @@ void KeepNativeReturnInsideItsIterator() {
         if (site == outer) { add(parent); add(outer_exit); }
         else if (site == parent) { add(select); add(outer_latch); }
         else if (site == select) { add(inner); add(parent_latch); }
-        else if (site == inner) { add(item); inner_done = add(first_tail); }
-        else if (site == item) add(inner);
+        else if (site == inner) { add(item); inner_done = add(local_break ? outer_exit : first_tail); }
+        else if (site == item) {
+          add(inner);
+          if (local_break) add(first_tail);
+        }
         else if (site == parent_latch) add(parent);
         else if (site == outer_latch) {
           add(outer);
           if (outside_entry) add(first_tail);
+        } else if (site == close && local_break) {
+          add(outer_exit);
         } else if (site == outer_exit || site == close) {
           node.termination = ControlTermination::kAbrupt;
         } else add({n + 1});
@@ -295,6 +300,15 @@ void KeepNativeReturnInsideItsIterator() {
       const ControlGraphView graph{ControlProjection{{}, {}, nodes, arcs}};
       std::vector<std::optional<EnclosingLoopExit>> crossing(arcs.size());
       crossing[inner_done.value] = EnclosingLoopExit{inner_loop, outer_loop};
+      if (local_break) {
+        // Exhaustion crosses every enclosing loop. A private break prefix
+        // still belongs to the inner activation up to the shared exit.
+        ExtendLoopExitCorridors(graph, {&outer, 1}, layout, constraints, crossing);
+        for (auto n = first_tail.value; n <= close.value; ++n)
+          test::Check((layout.owners[n] == inner_loop) != outside_entry);
+        test::Check(!layout.owners[outer_exit.value]);
+        continue;
+      }
       auto baseline = layout;
       ExtendLoopExitCorridors(graph, {&outer, 1}, baseline, constraints, crossing);
       test::Check(baseline.owners[close.value] != parent_loop);
@@ -1289,7 +1303,8 @@ int main(int argc, char** argv) {
   ForwardNestedIteratorExhaustion();
   ExhaustionContinuesEnclosingLoop();
   RetainIteratorAcquisitionWithItsWrapper();
-  KeepNativeReturnInsideItsIterator();
+  NestedIteratorExitOwnership(false);
+  NestedIteratorExitOwnership(true);
   TerminalBoundaries();
   RequiredLoopActivation();
   SiblingLoopContinuation();
