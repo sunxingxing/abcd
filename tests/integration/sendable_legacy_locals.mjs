@@ -131,6 +131,48 @@ class Item { constructor() { "use sendable"; } }
     assert.equal(early, 'ReferenceError', tag);
     assert.equal(new Lookup().read(), 'Item', tag);
   }
+  // The entry and a nested method both read the same class slots. Reading
+  // before declaration must retain TDZ even though every slot has a writer.
+  for (const form of ['direct', 'repeated', 'early']) {
+    const file = join(dir, `entry-${form}.ts`);
+    const text = `
+      ${form === 'early' ? 'export const before = First;' : ''}
+      class First { constructor() { "use sendable"; } }
+      class Second { constructor() { "use sendable"; } }
+      export class Catalog {
+        constructor() { "use sendable"; }
+        read() { return [First, Second]; }
+      }
+      export const registered = ${form === 'direct' ? 'First' : '[Second, First, Second]'};
+    `;
+    writeFileSync(file, text);
+    for (const api of [18, 24]) for (const opt of [0, 2]) {
+      const tag = `entry-${form}-${api}-O${opt}`;
+      const abc = join(dir, `${tag}.abc`);
+      const assembly = compile(file, abc, api, opt);
+      assert.match(assembly, /\bldsendablevar\b/);
+      const out = join(dir, tag);
+      run(structure, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(r => r.source_language === 'arkts');
+      assert.equal(record?.source_complete, true, tag);
+      const emitted = readFileSync(join(out, record.source), 'utf8');
+      const published = join(dir, `${tag}.ts`);
+      writeFileSync(published, emitted);
+      assert.match(compile(published, `${published}.abc`, api, opt), /\bldsendablevar\b/);
+      for (const code of [text, emitted]) {
+        if (form === 'early') {
+          await assert.rejects(load(code), ReferenceError, tag);
+          continue;
+        }
+        const {Catalog, registered} = await load(code);
+        const [first, second] = new Catalog().read();
+        assert.deepEqual([first.name, second.name], ['First', 'Second']);
+        if (form === 'direct') assert.equal(registered, first);
+        else assert.deepEqual(registered, [second, first, second]);
+      }
+    }
+  }
   const original = join(dir, 'original.ts');
   writeFileSync(original, input);
   const expected = await load(input);

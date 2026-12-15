@@ -168,8 +168,18 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
     std::span<const ClassInitializerCall> initializers) {
   using namespace analysis;
   const auto& flow = topology.flow;
-  if (flow.allocations.size() != 1 || stores.empty() || flow.bindings.size() != stores.size()) return {};
+  if (flow.allocations.size() != 1 || stores.empty()) return {};
   const auto& allocation = flow.allocations.front();
+  // Reads preserve the single class writer only when they use this exact
+  // module environment. FindSendableClassStores checked the binding indices.
+  std::size_t writes = 0;
+  for (const auto& site : flow.bindings) {
+    const auto& op = graph.ops[site.instruction];
+    if (std::holds_alternative<SendableStore>(op.operation)) ++writes;
+    else if (!std::holds_alternative<SendableLoad>(op.operation) ||
+             site.binding.environment != decltype(site.binding.environment){allocation.environment}) return {};
+  }
+  if (writes != stores.size()) return {};
   const auto* storage = flow.environments.Find(allocation.environment);
   const OpId push{allocation.instruction};
   if (!storage || storage->allocation.slots != stores.size() ||

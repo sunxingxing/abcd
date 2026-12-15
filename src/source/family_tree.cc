@@ -310,7 +310,7 @@ class FamilyTrees {
       }
       if (phase && globals && !globals->sendable_module_bindings.empty() && family.sendable_slots &&
           phase->Record() == family.sendable_slots->record) {
-        if (!context.IsModuleEntry())
+        if (!context.IsModuleEntry() || family.sendable_slots->class_storage)
           BindSendableModuleReads(*phase, graph, globals->sendable_module_bindings, syntax, context);
         else if (const auto& storage = family.sendable_slots->readers->functions)
           BindSendableModuleFunctions(graph, storage, globals->sendable_module_bindings, syntax);
