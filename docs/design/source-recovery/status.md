@@ -1,5 +1,12 @@
 # 当前状态
 
+## 成员更新前的外层操作数
+
+- **共因**　[求值计划](../../../src/source/evaluation_plan.cc)先计算快照时，外层二元运算的左操作数可能依赖右侧调用实参的临时保存。成员更新接管该实参后，左侧保留了失效的快照归属。[参数顺序测试](../../../tests/integration/member_update_argument_prefixes.mjs)的 scaled 在旧版 O0 触发覆盖校验，直接调用及去掉更新的变体正常。
+- **范围**　乘法与加法、递增与递减、先将旧值保存再调用的反例，在 O0 和 O2 下新增 2,700 组行为对照。验证接收者、方法替换、转换、写回及异常顺序，未做设备验证。
+- **边界**　普通控制流先确定原生成员更新，后续快照分析基于已确定的写入归属。继续独立验证原有效果区间及消费者。分阶段执行的顺序未变。
+- **复用与验证**　复用 BuildMemberUpdates 和 BuildPredicateSnapshots，没有新增遍历或索引。macOS arm64 Release 17 项更新相关测试通过 15 项，另跑的 25 项快照测试全通过（两组有交集）。cell_postfix_reference_test 和 nested_member_update_source_test 的 keyed O0 在修复前后均失败，仍待处理。定向记录完整导出并通过 Node 语法检查。未跑全量回归或基准。
+
 ## 并发函数默认参数的模块请求
 
 - **共因**　OH7 的 binder/scope.cpp 中 Scope::Find 在跨越函数作用域时收集请求。[打印器](../../../src/source/tree_printer.cc)原先从函数头开始收集，导致只在默认参数读取的导入被错误计入。直接导入和属性读取都复现；前置常量默认值还会使[签名投影](../../../src/source/family_tree.cc)止于常量前缀。
