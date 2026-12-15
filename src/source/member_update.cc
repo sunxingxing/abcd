@@ -246,7 +246,8 @@ MemberUpdatePlan DiscoverUpdates(const ValueProgram& g, const EvaluationPlan& p,
     // The result can be the base of that same native Reference. Keep other
     // uses, including a mismatched receiver or a live TDZ check.
     if (use.role == OperandRole::kReceiver && IsMemberReceiver(g, p, use)) continue;
-    if (op && (p.operations[op->value].kind == EvaluationKind::kAlias ||
+    if (op && (IsProvedReceiverGuard(p.receiver_guards, *op) ||
+               p.operations[op->value].kind == EvaluationKind::kAlias ||
                p.operations[op->value].kind == EvaluationKind::kElidedPure ||
                p.operations[op->value].kind == EvaluationKind::kModuleGuard ||
                (p.cells && IsInitializedCellGuard(g, *p.cells, *op))))
@@ -426,7 +427,7 @@ MemberUpdatePlan DiscoverUpdates(const ValueProgram& g, const EvaluationPlan& p,
     }
   }
   auto order_result = BuildEffectOrder(g,
-                                      normal ? execution : roots, anchors);
+                                      normal ? execution : roots, anchors, p.receiver_guards);
   if (const auto* e = std::get_if<ValueAvailabilityError>(&order_result)) {
     if (*e == ValueAvailabilityError::kResourceLimit)
       throw TreeStructureError::kResourceLimit;

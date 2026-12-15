@@ -6,7 +6,15 @@
 
 #include "evaluation_plan.h"
 
+#include <algorithm>
+
 namespace abcd::source {
+// Only sites discharged by the sorted receiver proof are invisible to
+// both the reference census and the final placement verifier.
+inline bool IsProvedReceiverGuard(std::span<const analysis::OpId> guards, analysis::OpId owner) {
+  return !guards.empty() && std::binary_search(guards.begin(), guards.end(), owner);
+}
+
 struct ModuleEvaluationIndex {
   // Symmetric read<->guard lookup; empty for all other operations.
   std::vector<std::optional<analysis::OpId>> peers;
