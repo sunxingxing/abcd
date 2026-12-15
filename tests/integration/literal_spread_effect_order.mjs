@@ -10,6 +10,15 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler] = process.argv.slice(2);
 const directory = mkdtempSync(join(process.cwd(), 'abcd-literal-spread-'));
 const source = `
+export function updateSpread(make) {
+  return make.send(1, {x: make.value, count: ++make.count, ...make.extra});
+}
+export function updateBetweenSpreads(make) {
+  return make.send(1, {...make.valueSource, count: ++make.count, ...make.extra});
+}
+export function readSpread(make) {
+  return make.send(1, {x: make.value, count: make.count, ...make.extra});
+}
 export function spreadPrefix(make) {
   return {...make.base, first: make.value, last: (make(3, true), 7)};
 }
@@ -150,7 +159,21 @@ async function observe(fn, form, failingOperand, fault, length, pick) {
     if (form !== 'awaited') return iterable(id);
     return Promise.resolve().then(() => { step(id, 'resume'); return iterable(id); });
   }
+  let count = 0;
   Object.defineProperties(make, {
+    send: {get() {
+      step(1, 'field');
+      return function (key, object) {
+        step(6, 'field');
+        return [this === make, key, object, count];
+      };
+    }},
+    count: {
+      get() { step(3, 'field'); return count; },
+      set(value) { step(4, 'field'); count = value; },
+    },
+    valueSource: {value: {get first() { step(2, 'field'); return 10; }}},
+    extra: {value: {get x() { step(5, 'field'); return count; }}},
     base: {value: {get first() { step(1, 'field'); return 10; }}},
     value: {get() { step(2, 'field'); return 200; }},
     tail: {get() { step(3, 'field'); return 300; }},
@@ -189,6 +212,9 @@ try {
     const actual = await import(pathToFileURL(emitted));
     let cases = 0;
     const traces = {
+      updateSpread: Array(6).fill('field'),
+      updateBetweenSpreads: Array(6).fill('field'),
+      readSpread: Array(6).fill('field'),
       spreadPrefix: ['field', 'field', 'field'],
       selectedSpreadPrefix: ['field', 'field', 'field', 'field'],
       conditionalSpreadPrefix: ['field', 'field', 'field', 'field'],

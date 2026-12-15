@@ -239,14 +239,9 @@ async function checkLoopArmTransports(directory) {
       execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
-      if (name === 'independentEffect' && level === 2) {
-        // This arm's call still needs its own effect owner.
-        assert.equal(record?.source_status, 3, label);
-        assert.ok(record.source_failure?.call_reference, label);
-        continue;
-      }
-      assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
-      const actual = await load(readFileSync(join(output, record.source), 'utf8'));
+      if (name === 'independentEffect' && level === 2) assert.equal(record.source_approximate, true, label);
+      else assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
+      const actual = await load(readFileSync(join(output, record.source ?? record.approximate_source), 'utf8'));
       for (const state of ['keep', 'button', 'fallback', 'missing']) {
         const {trace} = await observe(original, name, state, 0);
         for (let fault = 0; fault <= trace.length; ++fault) {

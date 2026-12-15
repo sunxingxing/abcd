@@ -1140,7 +1140,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
              (analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation) &&
               std::ranges::binary_search(lexical_receiver_checks, analysis::OpId{index}) &&
               ReceiverArgumentLoad(graph, plan, {index})));
-        if ((field_commits.empty() || !field_commits[index]) && (discarded || argument_effect)) {
+        // Staged definitions still belong to their construction. A later
+        // native literal projection can consume them at the field site, so
+        // they cannot also supply a discarded prefix to a call or field.
+        if ((field_commits.empty() || !field_commits[index]) && (discarded || argument_effect) &&
+            !IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {index})) {
           // A gap in the event clock, including a guard or environment
           // boundary, ends the discarded suffix even when no syntax is built.
           // A pure syntax parent can still own throwing operands.

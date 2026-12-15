@@ -126,15 +126,9 @@ async function checkAssignedChoices() {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
-      if (discarded && opt === 0 && !row?.source_complete) {
-        // This lowering keeps a separate reload before the store. It may
-        // recover once that transport has its own assignment proof.
-        assert.equal(row?.source_status, 3, label);
-        assert.ok(row?.source_failure?.call_reference, label);
-        continue;
-      }
-      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
-      const {run: actual} = await import(pathToFileURL(join(output, row.source)));
+      if (discarded && opt === 0 && !row.source_complete) assert.equal(row.source_approximate, true, label);
+      else assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
+      const {run: actual} = await import(pathToFileURL(join(output, row.source ?? row.approximate_source)));
       for (const shape of ['null', 'undefined', 'null-field', 'missing-field', 'child']) {
         const successful = observeAssignedChoice(original, shape, 0);
         for (let fault = 0; fault <= successful.events.length; ++fault) {

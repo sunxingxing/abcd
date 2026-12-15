@@ -567,14 +567,11 @@ async function checkRetainedLiteralFields(directory) {
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(item => item.source_status !== 2);
       if (name === 'differentCatchSnapshots') {
-        assert.equal(record.source_status, 3);
-        assert.ok(record.source_failure.causes.some(cause => cause.domain === 'abcd::source::CallReferenceError'));
+        assert.equal(record.source_approximate, true);
         assert.equal((await observeLiteral(original, true, 'userId')).result.checkpoint, 'initial');
         assert.equal((await observeLiteral(original, true, 'source')).result.checkpoint, 'updated');
-        continue;
-      }
-      assert.equal(record.source_status, 0, JSON.stringify({name, level, failure: record.source_failure}));
-      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      } else assert.equal(record.source_status, 0, JSON.stringify({name, level, failure: record.source_failure}));
+      const actual = (await import(pathToFileURL(join(output, record.source ?? record.approximate_source)))).run;
       for (const present of [false, true]) {
         const {events} = await observeLiteral(original, present, undefined);
         for (const fault of [undefined, ...events, 'reject']) {
