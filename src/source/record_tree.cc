@@ -1256,9 +1256,16 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       {
         const auto& root = module_family->members[module_family->root.value].tree;
         const auto locals = names.size() - external;
-        enum class Declaration : std::uint8_t { kAbsent, kBinding, kDeclared };
+        enum class Declaration : std::uint8_t { kAbsent, kClass, kBinding, kDeclared };
         std::vector<Declaration> declarations(class_scope.module_local_names.size());
         std::vector<std::optional<std::size_t>> symbol_slots(root.symbols.size());
+        for (const auto& binding : class_slots) {
+          if (!binding.target || binding.kind != SendableModuleBinding::Kind::kClass) continue;
+          const auto slot = binding.target->symbol.value;
+          if (binding.target->owner != owner || slot < names.size() || slot - external >= declarations.size())
+            return fail_with(Error::kModule, RecordModuleProofError::kSymbolRange);
+          declarations[slot - external] = Declaration::kClass;
+        }
         for (const auto& alias : root.modules) {
           const auto slot = alias.target.symbol.value;
           if (alias.target.owner != owner || slot >= external + declarations.size() ||
@@ -1267,12 +1274,18 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
           if (slot < external) continue;
           const auto& symbol = root.symbols[alias.symbol.value];
           const auto local = slot - external;
-          if (!alias.local || alias.access != ModuleAccess::kMutable || symbol.kind != BindingKind::kLocal ||
-              symbol.evidence != class_scope.module_local_evidence[local] || declarations[local] != Declaration::kAbsent ||
+          const bool class_read = declarations[local] == Declaration::kClass;
+          if (alias.local == class_read ||
+              alias.access != (class_read ? ModuleAccess::kReadOnly : ModuleAccess::kMutable) ||
+              symbol.kind != (class_read ? BindingKind::kModule : BindingKind::kLocal) ||
+              symbol.evidence != class_scope.module_local_evidence[local] ||
+              (!class_read && declarations[local] != Declaration::kAbsent) ||
               symbol_slots[alias.symbol.value] ||
               symbol.name.value >= root.names.size() || root.names[symbol.name.value] != class_scope.module_local_names[local])
             return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
-          declarations[local] = Declaration::kBinding;
+          // BindSendableModuleDeclarations already verified the exact class
+          // creation, name and top-level declaration owning this read-only alias.
+          declarations[local] = class_read ? Declaration::kDeclared : Declaration::kBinding;
           symbol_slots[alias.symbol.value] = local;
         }
         for (const auto& statement : root.statements) {

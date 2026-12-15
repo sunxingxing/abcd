@@ -805,6 +805,12 @@ class FamilyReader {
     const auto methods = std::span(index_.methods).subspan(record->first_method, record->method_count);
     SendableModuleSlots::Census readers;
     readers.slots.resize(count);
+    if (class_allocation) for (const auto& pair : entry.GuardedReads().reads) {
+      const auto& op = root.function.Graph().ops[pair.read.value];
+      if (const auto* load = std::get_if<analysis::SendableLoad>(&op.operation);
+          load && !load->address.depth.value && load->address.slot.value < count)
+        readers.slots[load->address.slot.value] = 1;
+    }
     for (std::size_t ordinal = 0; ordinal < methods.size(); ++ordinal) {
       const auto& candidate = methods[ordinal];
       bool reads_slot = false;

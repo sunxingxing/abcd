@@ -1536,8 +1536,14 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         break;
     }
     bool lexical_reads = false;
+    std::optional<std::uint16_t> module_slots;
+    bool multiple_heads = false;
     for (const auto& instruction : flow.instructions) {
       lexical_reads |= std::holds_alternative<LexicalLoad>(instruction.operation);
+      if (const auto* allocation = std::get_if<PushSendableEnvironment>(&instruction.operation)) {
+        multiple_heads |= module_slots.has_value();
+        module_slots = allocation->slots;
+      }
       // An entry premise cannot cover a receiver-changing super protocol.
       // Async await here is owner-normalized and restores this same frame;
       // raw suspend/resume is not admitted by the common semantic importer.
@@ -1546,6 +1552,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       if ((std::holds_alternative<SuperForward>(instruction.operation) || std::holds_alternative<SuperRange>(instruction.operation) ||
           std::holds_alternative<SuperSpread>(instruction.operation))) receiver = FrameReceiver::kUnknown;
     }
+    // The module creates its own head. A unique capacity admits only guarded
+    // load facts here. Publication still requires the exact environment,
+    // class-store census and guard correspondence in the working graph.
+    if (context.IsModuleEntry() && !multiple_heads) sendable_slots.class_slots = module_slots;
     sendable_slots.initialized_receiver = context.InitializerSite() ? context.InitializerSite()->sendable_receiver : std::nullopt;
     if (sendable_slots.initialized_receiver && receiver != FrameReceiver::kInitialized) return Error::kValues;
     auto modules = PhaseResult<ExceptionModules>(ProveExceptionModules(flow, ssa, initialized, module_reads, sendable_slots), Error::kValues);
