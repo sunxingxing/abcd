@@ -17,6 +17,21 @@ const finish = 'return [head, tail];';
 const moduleSource = body => `export function run(${parameters}) { ${body} }`;
 const fixtures = {
   straight: moduleSource(unpack + finish),
+  'back-edge': moduleSource(`let head, tail, n = bound.count;
+    while (n-- > 0) [head, tail] = input;
+    ${finish}`),
+  'conditional-back-edge': moduleSource(`let head, tail, n = bound.count;
+    while (n-- > 0) {
+      if (report(n, n === 0)) [head, tail] = input;
+      else report(tail, head);
+    }
+    ${finish}`),
+  'observable-tail': moduleSource(`let head, tail, n = bound.count;
+    while (n-- > 0) {
+      [head, tail] = input;
+      report(tail, head);
+    }
+    ${finish}`),
   for: moduleSource(unpack + loop + finish),
   while: moduleSource(unpack + `let i = start();
     while (${condition}) { tail = report(head, tail, i); i = advance(i); }` + finish),
