@@ -367,7 +367,15 @@ bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
         break;
       }
       const auto& op = graph.ops[j];
-      if (!HasOrderedEffect(op) || order.Before(graph, OpId{j}, invoke.block, invoke.order)) continue;
+      if (!HasOrderedEffect(op)) continue;
+      // A standalone write must commit after lookup and before the call,
+      // even when it dominates the call. A setter can replace the method
+      // or throw. Inline assignments already belong to their consumer.
+      if (plan.operations[j].kind == EvaluationKind::kRoot) {
+        for (std::uint32_t u = 0; u < op.use_count; ++u)
+          effect |= graph.uses[op.first_use.value + u].role == OperandRole::kStoredValue;
+      }
+      if (order.Before(graph, OpId{j}, invoke.block, invoke.order)) continue;
       effect |= NormalDiscardedExpression(op, plan.operations[j]) || DiscardedCheckedRead(plan, OpId{j});
     }
     if (!stopped) follow(id, effect);
