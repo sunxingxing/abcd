@@ -14,6 +14,6 @@ RecordSourceResult BuildCommonJsTree(
     const abc::RecordInfo&, const RecordModuleContext&, abc::MethodPosition,
     RouteInputIdentity, const abc::MethodLookup&,
     const analysis::MethodRoleIndex&, const analysis::FunctionCreationSites*,
-    const analysis::ClassMethodSites*, const HostOperationBindings*);
+    const analysis::ClassMethodSites*, const HostOperationBindings*, RecordSourceMode);
 }  // namespace abcd::source
 #endif

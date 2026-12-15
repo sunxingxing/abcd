@@ -73,7 +73,7 @@ RecordSourceResult BuildRecordSource(
     MethodTimingSession timing(slow_method);
     if (common_js)
       return BuildCommonJsTree(file, header, index, record, context, *position,
-                               identity, lookup, roles, functions, classes, host);
+                               identity, lookup, roles, functions, classes, host, mode);
     if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,lookup,roles,functions,classes,host);
     auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
                            lookup, roles, functions, classes, host, mode, positions);
