@@ -882,14 +882,11 @@ class FamilyTrees {
         if (role != analysis::OperandRole::kBase && role != analysis::OperandRole::kReceiver) return attempted;
         // A hosted call keeps both receiver wires. The native member proof
         // can consume a late receiver once inside the array's operand. Only
-        // the verified native plan can publish this method. A neighbor that
-        // needs raw iteration keeps its host binding.
+        // the verified native plan can publish this method. CallPlan checks
+        // each independent hosted call for retained receiver storage.
         receiver_uses = required_receivers;
         auto native = build_evaluation();
-        if (!std::holds_alternative<EvaluationFailure>(native)) {
-          host_operations.Remove(HostOperation::kCallReceiver);
-          return native;
-        }
+        if (!std::holds_alternative<EvaluationFailure>(native)) return native;
         if (const auto& failed = std::get<EvaluationFailure>(native);
             failed.kind == EvaluationError::kWorkLimit || failed.kind == EvaluationError::kResourceLimit)
           return native;

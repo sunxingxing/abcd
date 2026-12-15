@@ -86,7 +86,57 @@ function observe(run, source, fail) {
   }
 }
 
+// A spread receiver is evaluated once by its native member reference.
+// Another call in the same method can still reuse a retained parameter.
+async function checkMixed(level, alias) {
+  const label = 'mixed-' + level + '-' + alias;
+  const code = `export function run(make, source, tail, report) {
+    try {
+      ${alias ? 'const sink = report;' : ''}
+      ${alias ? 'sink' : 'report'}.send(source, source.ok === true || source === 7 && tail.foo !== 0);
+      return [...make().collect(source || {}), ...tail];
+    } catch (e) { return report(e); }
+  }`;
+  const file = join(directory, label + '.js');
+  const abc = file + '.abc';
+  const output = join(directory, label);
+  writeFileSync(file, code);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
+    '--opt-level=' + level, '--output=' + abc, file]);
+  execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts', ...host]);
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+  const row = records.find(item => item.source_status !== 2);
+  assert.equal(row.source_complete, true, JSON.stringify(row.source_failure));
+  assert.equal(row.host_operations.call_receiver, 'fixtureCall');
+  const recovered = await load('const fixtureCall = Reflect.apply;\n' + readFileSync(join(output, row.source), 'utf8'));
+  const original = await load(code);
+  function trace(run, value, fail) {
+    const events = [];
+    const report = err => events.push(['caught', err]);
+    Object.defineProperty(report, 'send', {configurable: true, get() {
+      events.push('lookup');
+      return function (input, flag) { events.push(['send', this === report, input === value, flag]); };
+    }});
+    const tail = [3];
+    Object.defineProperty(tail, 'foo', {get() {
+      events.push('argument');
+      delete report.send;
+      if (fail) throw 'fault';
+      return 2;
+    }});
+    const make = () => {
+      events.push('make');
+      const owner = {collect(x) { events.push(['collect', this === owner]); return [x]; }};
+      return owner;
+    };
+    return [run(make, value, tail, report), events];
+  }
+  for (const input of [7, {ok: true}, {ok: false}]) for (const fail of [false, true])
+    assert.deepEqual(trace(recovered, input, fail), trace(original, input, fail));
+}
+
 try {
+  for (const level of [0, 2]) for (const alias of [false, true]) await checkMixed(level, alias);
   let comparisons = 0;
   for (const [name, body] of Object.entries(cases)) {
     const source = `export function run(make,source,tail,report) { ${body} }`;

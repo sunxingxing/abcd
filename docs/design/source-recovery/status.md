@@ -1,5 +1,12 @@
 # 当前状态
 
+## 数组内原生调用和独立的已保存接收者
+
+- **共因**　[函数族重试](../../../src/source/family_tree.cc)为避免重复求值，在数组操作数恢复后禁用了整个方法的显式接收者绑定。这会同时拒绝其他具有独立存储的调用。旧版自建组合在 O0、O2 均以 SavedAcrossEffect 拒绝。
+- **范围**　[混合调用](../../../tests/integration/hosted_literal_receiver.mjs)检查参数及别名、短路、方法被删除、实参抛错和展开时工厂调用次数。原生展开仍与普通输出一致。[反例](../../../tests/unit/source/call_plan_test.cc)强行将内联工厂的调用计划改成显式接收者，独立验证拒绝。
+- **复用**　[调用计划](../../../src/source/call_plan.cc)的创建及校验共用 CanHost。原生求值模式下只允许已有存储或常量接收者，复用求值存活性，不重复原生产生式。每调用一次操作数解析和存储查询，无新增重试或求解。工厂结果尚未保存且还需要显式调用的组合仍缺少存储规划。
+- **验证**　共享库构建、39 项定向 CTest 和新增计划反例通过。八线程导出两条近似记录，均无遗漏且通过 Node 语法检查。目标依赖原始 Reflect.apply，对照仍有普通词法绑定假设。未运行全量回归。
+
 ## 生成器恢复后的远距离回边
 
 - **共因**　[生成器投影](../../../src/source/generator_completion.cc)将 RETURN 分支的另一条边改为 NEXT 续点。短前跳可能变成长回跳，原位移宽度不足。旧版运行[新增用例](../../../tests/integration/generator_return_capture.mjs)在 API 18 O2 的 longJoin 拒绝，原因是 kProjection。独立改变循环体长度时，四种较长的 O2 输入也失败。
