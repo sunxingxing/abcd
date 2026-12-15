@@ -403,7 +403,7 @@ int main(int argc, char** argv) {
       "return !!a.value;", "return !a.value;", "return !!(a.value || b.value);",
       "return !!(a.value < b.value);", "return ~!!a.value;",
       "return !!((a.value || b.value) && c.value);", "return !(a.value ?? b.value);",
-      "return a.value ? !!b.value : !!c.value;", "(a.value ? b.value : c.value)"};
+      "return a.value ? !!b.value : !!c.value;", "return !!(a.value\n    ? b.value\n    : c.value);"};
   for (unsigned i = 0; i < boolean_contexts.size(); ++i)
     test::Check(BooleanContext(i).find(boolean_contexts[i]) != std::string::npos);
   for (const unsigned observation : {0U, 1U}) {

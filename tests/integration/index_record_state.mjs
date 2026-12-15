@@ -406,7 +406,7 @@ export async function verifyIndexRecord(source, routes, reference, referenceRout
   // Representation is checked separately from execution. Accept the mutable
   // class binding, receiver snapshots, equivalent if polarity and callable-name
   // envelopes; require native source constructs instead of a register machine.
-  assert.match(source, /class extends \(ViewPU\)/);
+  assert.match(source, /class extends ViewPU\b/);
   assert.match(source, /constructor\(parent, params, __localStorage, elmtId = \(-1\), paramsLambda = void 0, extraInfo\)/);
   assert.match(source, /super\(parent, __localStorage, elmtId, extraInfo\)/);
   assert.match(source, /this\.__navPageInfos = new ObservedPropertyObjectPU\(new NavPathStack\(\), this, "navPageInfos"\)/);

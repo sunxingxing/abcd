@@ -149,7 +149,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     const ClassTree&, std::ostream&,
     const GlobalScope*, std::size_t, ClassPrintForm, const ClassCaptureDestination* = nullptr,
     const ClassNames* = nullptr, TreePrinter* = nullptr, ConcurrentReferenceProof* = nullptr, HostOperationSet* = nullptr);
-struct DerivedClassBody { std::shared_ptr<const ClassTree> definition; ExprId expression; ClassPrintForm form; };
+struct DerivedClassBody { std::shared_ptr<const ClassTree> definition; ExprId expression; ClassPrintForm form; bool grouped; };
 struct EndExpression { ExprId id; };
 struct ProjectedExpression { ExprId id; std::size_t begin, end; GeneratedExtent extent = GeneratedExtent::kSpan; std::optional<ExprId> retained; };
 struct ProjectElidedOperands { ExprId expression, retained; };
@@ -667,6 +667,7 @@ class TreePrinter {
     PrepareNativeNames();
     current_ = family_->root.value; depth_ = indent;
     WriteSendableTypePrelude(module);
+    if (!fields && !module && ClassRoot()) PlanCapturedReceivers();
     if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
@@ -1304,15 +1305,15 @@ class TreePrinter {
     if (scope && scope != static_scope_) throw Error::kUnsupportedContext;
     scope = static_scope_;
   }
-  bool NativeStaticReceiver(SymbolId stored) const {
-    if (static_receivers_.empty()) return false;
-    if (StaticBody()) return StaticReceiverReady(stored);
-    if (static_receiver_links_.empty()) return false;
-    const auto& links = static_receiver_links_[current_];
-    return !links.empty() && links[stored.value] && StaticReceiverReady(*links[stored.value]);
+  bool NativeReceiver(SymbolId stored) const {
+    if (receiver_aliases_.empty()) return false;
+    if (StaticBody() || (family_ && current_ == family_->root.value)) return ReceiverReady(stored);
+    if (receiver_links_.empty()) return false;
+    const auto& links = receiver_links_[current_];
+    return !links.empty() && links[stored.value] && ReceiverReady(*links[stored.value]);
   }
-  bool StaticReceiverReady(SymbolId symbol) const {
-    const auto& receiver = static_receivers_[symbol.value];
+  bool ReceiverReady(SymbolId symbol) const {
+    const auto& receiver = receiver_aliases_[symbol.value];
     return receiver && receiver->ready;
   }
   const ModuleStorePlan* Stores() const {
@@ -1340,7 +1341,7 @@ class TreePrinter {
   }
   void Name(SymbolId id) {
     const auto stored=Initializers().Storage(id);
-    if (NativeStaticReceiver(stored)) throw Error::kUnsupportedContext;
+    if (NativeReceiver(stored)) throw Error::kUnsupportedContext;
     if (StaticBody()) CheckStaticBinding(stored);
     if (auto* proof = ActiveConcurrentProof(); proof && !Tree().modules.empty()) {
       const auto& modules = ConcurrentModules();
@@ -1382,6 +1383,14 @@ class TreePrinter {
       }
     }
     const auto& context = operand.context;
+    if (const auto* grammar = std::get_if<ExpressionGrammar>(&context.parent);
+        grammar && *grammar == ExpressionGrammar::kAssignmentValue) {
+      if (const auto* integer = std::get_if<IntegerLiteral>(&node)) { Numeric(integer->value); return; }
+      if (const auto* number = std::get_if<NumberLiteral>(&node)) {
+        const auto value = std::bit_cast<double>(number->bits);
+        if (std::isfinite(value)) { Numeric(value); return; }
+      }
+    }
     // The spelling `void 0` is a UnaryExpression, not a primary literal.
     // The parent grammar controls whether its unary precedence is sufficient.
     if(!ReadableLiteralEnvelope(node,context).Parenthesized()) {
@@ -1440,7 +1449,7 @@ class TreePrinter {
   }
   void Expression(SymbolExpr node) {
     MarkModuleRead(node);
-    if (NativeStaticReceiver(Initializers().Storage(node.symbol))) Append("this");
+    if (NativeReceiver(Initializers().Storage(node.symbol))) Append("this");
     else ReadName(node.symbol);
   }
   void Expression(GlobalNameExpr node, InOperatorGrammar in = InOperatorGrammar::kAllowed) {
@@ -1701,6 +1710,60 @@ class TreePrinter {
       if (unary->operation != TreeUnary::kNot) break;
       inverted = !inverted; condition = unary->operand;
     }
+    // A repeated primitive fallback can be selected once. Comparing literal
+    // payloads (including Number bits) preserves signed zero and excludes
+    // getters, allocations and every other observable arm.
+    const auto yes = inverted ? node.alternate : node.consequent;
+    const auto no = inverted ? node.consequent : node.alternate;
+    const auto plain = [&](ExprId id) {
+      return !Initializers().replacements[id.value] && !Initializers().transports[id.value];
+    };
+    const auto& test = Tree().expressions[condition.value].expression;
+    const bool nested_else = std::holds_alternative<ConditionalExpr>(Tree().expressions[no.value].expression);
+    const auto branch = nested_else ? no : yes;
+    const auto common = nested_else ? yes : no;
+    const auto* inner = std::get_if<ConditionalExpr>(&Tree().expressions[branch.value].expression);
+    const auto sameFallback = [&](ExprId id) {
+      if (!plain(id) || !plain(common)) return false;
+      const auto* a = std::get_if<TreeLiteral>(&Tree().expressions[id.value].expression);
+      const auto* b = std::get_if<TreeLiteral>(&Tree().expressions[common.value].expression);
+      return a && b && *a == *b;
+    };
+    const auto conjunction = [&](ExprId left, bool negate_left, ExprId right, bool negate_right,
+                                 ExprId selected, ExprId fallback) {
+      Push(ExpressionOperand{fallback, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}, {}, observation});
+      Push(std::string_view(" : "));
+      Push(ExpressionOperand{selected, {ExpressionGrammar::kAssignmentValue}, {}, observation});
+      Push(std::string_view(" ? "));
+      Push(BooleanOperand{{right, {TreeLogical::kAnd, OperandSide::kRight, in}, {},
+                           ExpressionObservation::kTruthiness}, negate_right});
+      Push(TreeLogicalToken(TreeLogical::kAnd));
+      Push(BooleanOperand{{left, {TreeLogical::kAnd, OperandSide::kLeft, in}, {},
+                           ExpressionObservation::kTruthiness, false, statement_start}, negate_left});
+    };
+    const bool swap = inner && sameFallback(inner->consequent);
+    if (inner && plain(branch) && (swap || sameFallback(inner->alternate))) {
+      const auto duplicate = swap ? inner->consequent : inner->alternate;
+      BeginExpression(branch);
+      Push(ProjectedExpression{duplicate, written_, written_, GeneratedExtent::kBoundary, {}});
+      conjunction(node.condition, inverted != nested_else, inner->condition, swap,
+                  swap ? inner->alternate : inner->consequent, common);
+      return;
+    }
+    // De Morgan in a condition only: preserve short circuiting and exchange
+    // branch positions without changing either operand's evaluation count.
+    if (const auto* either = std::get_if<LogicalExpr>(&test);
+        either && plain(condition) && either->operation == TreeLogical::kOr) {
+      const auto negated = [&](ExprId id) {
+        const auto* unary = std::get_if<UnaryExpr>(&Tree().expressions[id.value].expression);
+        return plain(id) && unary && unary->operation == TreeUnary::kNot;
+      };
+      if (negated(either->left) && negated(either->right) && condition == node.condition) {
+        BeginExpression(condition);
+        conjunction(either->left, true, either->right, true, no, yes);
+        return;
+      }
+    }
     // Preserve the conditional and its short-circuit arms. Each scheduled
     // operand retains its own indentation, including the loop test on reentry.
     const auto nested = [&](ExprId id) {
@@ -1748,10 +1811,10 @@ class TreePrinter {
     const auto* read = std::get_if<SymbolExpr>(&expression);
     bool available = receiver && receiver->owner == Tree().owner;
     if (read && !Initializers().ReadLiteral(projected, read->symbol))
-      available = NativeStaticReceiver(Initializers().Storage(Initializers().ReadBinding(projected, read->symbol)));
-    if (!available && !static_receivers_.empty()) {
-      if (const auto target = StaticReceiverAssignment(projected)) {
-        auto& native = static_receivers_[target->value];
+      available = NativeReceiver(Initializers().Storage(Initializers().ReadBinding(projected, read->symbol)));
+    if (!available && !receiver_aliases_.empty()) {
+      if (const auto target = ReceiverAssignment(projected)) {
+        auto& native = receiver_aliases_[target->value];
         if (native && native->assignment == projected) available = native->ready = true;
       }
     }
@@ -2008,17 +2071,25 @@ class TreePrinter {
         throw Error::kUnsupportedContext;
       if (form == ClassPrintForm::kNamedExpression || form == ClassPrintForm::kBareNamedExpression || form == ClassPrintForm::kDeclaration) {
         Append(form == ClassPrintForm::kNamedExpression ? "(class " : "class ");
-        Identifier(node.definition->name); Append(" extends (");
+        Identifier(node.definition->name); Append(" extends ");
       }
       else {
         if (form == ClassPrintForm::kExpression) { Append("({["); Quoted(node.definition->name); Append("]: "); }
-        Append("class extends (");
+        Append("class extends ");
       }
-      Push(DerivedClassBody{node.definition, expression, form}); Push(*node.heritage);
+      const auto& base = Tree().expressions[node.heritage->value].expression;
+      const auto* global = std::get_if<GlobalNameExpr>(&base);
+      const auto* symbol = std::get_if<SymbolExpr>(&base);
+      const bool grouped = Initializers().replacements[node.heritage->value] ||
+          Initializers().transports[node.heritage->value] ||
+          !((symbol && !Initializers().ReadLiteral(*node.heritage, symbol->symbol)) ||
+            (global && !global->value));
+      if (grouped) Append("(");
+      Push(DerivedClassBody{node.definition, expression, form, grouped}); Push(*node.heritage);
     } else ClassPart(*node.definition, form, expression);
   }
   void Run(const DerivedClassBody& body) {
-    Append(")");
+    if (body.grouped) Append(")");
     ClassPart(*body.definition, ClassPrintForm::kDerivedBody, body.expression);
     if (body.form == ClassPrintForm::kNamedExpression) Append(")");
     else if (body.form == ClassPrintForm::kExpression) { Append("})["); Quoted(body.definition->name); Append("]"); }
@@ -2118,7 +2189,7 @@ class TreePrinter {
       for (std::uint32_t i = 0; i < captures.count; ++i) {
         const auto original = Tree().closure_captures[captures.first + i];
         const auto stored = Initializers().Storage(original);
-        if (original != stored || static_receivers_.empty() || !StaticReceiverReady(stored)) CheckStaticBinding(stored);
+        if (original != stored || receiver_aliases_.empty() || !ReceiverReady(stored)) CheckStaticBinding(stored);
       }
       current_ = child;
     }
@@ -3108,7 +3179,7 @@ class TreePrinter {
     if(const auto* read=std::get_if<SymbolExpr>(&expression)) {
       const auto binding = Initializers().ReadBinding(operand.id,read->symbol);
       const auto storage = Initializers().Storage(binding);
-      if (NativeStaticReceiver(storage)) { Append("this"); return; }
+      if (NativeReceiver(storage)) { Append("this"); return; }
       const bool protect = StatementIdentifierGrouping(Names().BindingName(Tree().names[Tree().symbols[storage.value].name.value]),
           {operand.context, operand.statement_start});
       if (protect) Append("(");
@@ -3735,8 +3806,8 @@ class TreePrinter {
       if (FunctionDeclaration(initializer->symbol, assignment.value)) return;
       Append(initializer->declaration == DeclarationKind::kConst ? "const " : "let ");
       Name(initializer->symbol); Append(" = ");
-      if (StaticBody() && !static_receivers_.empty() && static_groups_[at.id.value]) {
-        auto& receiver = static_receivers_[initializer->symbol.value];
+      if (StaticBody() && !receiver_aliases_.empty() && static_groups_[at.id.value]) {
+        auto& receiver = receiver_aliases_[initializer->symbol.value];
         if (receiver && receiver->assignment == initializer->assignment) receiver->ready = true;
       }
       Push(std::string_view(";"));
@@ -4518,7 +4589,7 @@ class TreePrinter {
     Push(BlockCursor{at.id, at.index + 1, at.depth, at.form, at.predicate_cases});
     if (relocated) return;
     if (!(script_body_ && ProgramBody()) && at.id == Tree().body && at.index + 1 == block.child_count) {
-      if (const auto completion = ImplicitTailCompletion(Tree())) {
+      if (const auto completion = PrintedTail()) {
         // Keep the actual tail event at this byte boundary. Modules end here;
         // native callables still emit their closing block/function syntax.
         // Retain the original return and literal/receiver operand identities.
@@ -4532,6 +4603,10 @@ class TreePrinter {
       }
     }
     const auto child = Tree().children[block.first_child + at.index];
+    if (!receiver_omissions_.empty() && current_ == family_->root.value) {
+      const auto symbol = receiver_omissions_[child.value];
+      if (symbol && NativeReceiver(*symbol)) { Push(ElideStatement{child}); return; }
+    }
     // A continuation program can own later siblings as well as descendants.
     // Its retained expression/transfer ranges must not be erased a second time.
     if (script_body_ && ProgramBody() && at.id == Tree().body) {
@@ -4576,10 +4651,10 @@ class TreePrinter {
     }
     if (StaticBody() && !static_declarations_.empty() && static_declarations_[child.value]) return;
     if (elements) {
-      if (instance_fields_ && !static_receivers_.empty()) {
+      if (instance_fields_ && !receiver_aliases_.empty()) {
         const auto& initializer = Initializers().statements[child.value];
         if (initializer) {
-          auto& receiver = static_receivers_[initializer->symbol.value];
+          auto& receiver = receiver_aliases_[initializer->symbol.value];
           if (receiver && receiver->assignment == initializer->assignment) {
             // The original one-time initialized receiver is provided by the
             // native instance field. Its arrow children borrow that same this.
@@ -4589,7 +4664,7 @@ class TreePrinter {
         } else if (const auto* declaration = std::get_if<DeclarationStmt>(&Tree().statements[child.value].statement);
             declaration && !declaration->initializer && !Initializers().undefined_stores[child.value] &&
             !Initializers().declaration_completions[child.value] && !Initializers().declaration_values[child.value] &&
-            static_receivers_[declaration->symbol.value]) {
+            receiver_aliases_[declaration->symbol.value]) {
           Push(ElideStatement{child}); return;
         }
       }
@@ -4657,8 +4732,94 @@ class TreePrinter {
     }
     if (!static_sequences_.empty()) static_block_ = false;
   }
+  // Only unconditional stores in the function body can establish a receiver
+  // for the rest of the body. An earlier observation or escaping closure can
+  // see the empty cell. Nested families must also pass VerifyReceiverCaptures.
+  void PlanCapturedReceivers() {
+    const auto& tree = Tree();
+    const auto* original = Original();
+    if (tree.closure_captures.empty() || family_->members.size() < 2 ||
+        family_->order.size() != family_->members.size() || !original || !original->cells ||
+        !tree.recovery_issues.empty() || tree.conditional_binding_join) return;
+    const auto* block = std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
+    if (!block) return;
+    if (std::ranges::none_of(tree.expressions, [&](const auto& node) {
+          const auto* receiver = std::get_if<ThisExpr>(&node.expression);
+          return receiver && receiver->owner == tree.owner;
+        })) return;
+    std::vector<std::optional<StmtId>> empty(tree.symbols.size());
+    std::vector<bool> observed(tree.symbols.size());
+    std::vector<ExprId> pending;
+    bool initialized = tree.callable != CallableKind::kDerivedConstructor;
+    for (std::uint32_t i = 0; i < block->child_count; ++i) {
+      const auto id = tree.children[block->first_child + i];
+      if (Initializers().omitted[id.value]) continue;
+      const auto& statement = tree.statements[id.value].statement;
+      if (const auto* expr = std::get_if<ExpressionStmt>(&statement)) {
+        const auto& init = Initializers().statements[id.value];
+        if (init && init->assignment == expr->expression) {
+          const auto& assignment = std::get<AssignmentExpr>(tree.expressions[expr->expression.value].expression);
+          const auto* value = std::get_if<TreeLiteral>(&tree.expressions[assignment.value.value].expression);
+          if (value && std::holds_alternative<UndefinedLiteral>(*value))
+            empty[init->symbol.value] = id;
+        }
+        // Never remove a potentially throwing uninitialized this read.
+        if (std::holds_alternative<SuperCallExpr>(tree.expressions[expr->expression.value].expression))
+          initialized = true;
+        const auto symbol = ReceiverAssignment(expr->expression);
+        if (initialized && symbol && !observed[symbol->value] &&
+            (empty[symbol->value] || (init && init->symbol == *symbol && init->assignment == expr->expression))) {
+          if (receiver_aliases_.empty()) {
+            receiver_aliases_.resize(tree.symbols.size());
+            receiver_omissions_.resize(tree.statements.size());
+          }
+          auto& receiver = receiver_aliases_[symbol->value];
+          receiver = ReceiverAlias{expr->expression};
+          receiver_omissions_[id.value] = *symbol;
+          if (const auto earlier = empty[symbol->value]) {
+            receiver->initialization = Initializers().statements[earlier->value]->assignment;
+            receiver_omissions_[earlier->value] = *symbol;
+          }
+        }
+      }
+      VisitStatementExpressions(statement, [&](ExprId e) { pending.push_back(e); });
+      bool barrier = false;
+      StatementChildren(tree, id, [&](StmtId) { barrier = true; });
+      while (!pending.empty()) {
+        const auto e = pending.back();
+        pending.pop_back();
+        const auto& node = tree.expressions[e.value].expression;
+        if (const auto* read = std::get_if<SymbolExpr>(&node)) observed[read->symbol.value] = true;
+        if (std::holds_alternative<FunctionExpr>(node) || std::holds_alternative<ClassExpr>(node)) barrier = true;
+        VisitExpressionChildren(tree, node, [&](ExprId child) { pending.push_back(child); });
+      }
+      if (barrier) break;
+    }
+    if (receiver_aliases_.empty()) return;
+    // Coalesced mutable storage can represent other bindings outside the
+    // receiver's lifetime. Keep the name for the entire group in that case.
+    for (std::uint32_t i = 0; i < tree.symbols.size(); ++i) {
+      const auto storage = Initializers().Storage(SymbolId{i});
+      if (storage.value != i) receiver_aliases_[storage.value].reset();
+    }
+    VerifyReceiverCaptures();
+    for (auto& receiver : receiver_aliases_) if (receiver) receiver->ready = true;
+  }
+  std::optional<TailCompletion> PrintedTail() const {
+    if (!receiver_omissions_.empty() && current_ == family_->root.value &&
+        (Tree().callable == CallableKind::kDerivedConstructor || Tree().callable == CallableKind::kBaseConstructor)) {
+      const auto tail = TailReturn(Tree());
+      if (tail && tail->value) {
+        const auto* read = std::get_if<SymbolExpr>(&Tree().expressions[tail->value->value].expression);
+        if (read && NativeReceiver(read->symbol) && !Initializers().ReadLiteral(*tail->value, read->symbol) &&
+            Initializers().ReadBinding(*tail->value, read->symbol) == read->symbol &&
+            !Initializers().replacements[tail->value->value] &&
+            !Initializers().transports[tail->value->value]) return tail;
+      }
+    }
+    return ImplicitTailCompletion(Tree());
+  }
   void PlanStaticReceivers() {
-    const auto root = family_->root.value;
     const auto& owner = Tree();
     const auto* original = Original();
     if (owner.closure_captures.empty() || family_->members.size() < 2 ||
@@ -4677,45 +4838,52 @@ class TreePrinter {
         if (const auto* field = std::get_if<FieldDefinitionExpr>(&owner.expressions[stmt->expression.value].expression))
           assigned = field->receiver;
       if (!assigned) continue;
-      const auto symbol = StaticReceiverAssignment(*assigned);
+      const auto symbol = ReceiverAssignment(*assigned);
       if (!symbol) continue;
-      if (static_receivers_.empty()) static_receivers_.resize(owner.symbols.size());
-      static_receivers_[symbol->value] = StaticReceiver{*assigned};
+      if (receiver_aliases_.empty()) receiver_aliases_.resize(owner.symbols.size());
+      receiver_aliases_[symbol->value] = ReceiverAlias{*assigned};
     }
-    if (static_receivers_.empty()) return;
+    VerifyReceiverCaptures();
+  }
+  void VerifyReceiverCaptures() {
+    if (receiver_aliases_.empty()) return;
+    const auto root = family_->root.value;
+    const auto& owner = Tree();
+    const auto* original = Original();
     for (const auto& reference : original->cells->references) {
       if (!reference || reference->kind != CellAccessKind::kStore) continue;
       const auto id = original->cells->bindings[reference->cell.value].binding;
-      auto& receiver = static_receivers_[id.value];
+      auto& receiver = receiver_aliases_[id.value];
       if (!receiver) continue;
+      if (receiver->initialization == reference->expression) continue;
       if (receiver->assignment != reference->expression || receiver->stored) receiver.reset();
       else receiver->stored = true;
     }
-    for (auto& receiver : static_receivers_) {
+    for (auto& receiver : receiver_aliases_) {
       if (receiver && !receiver->stored) receiver.reset();
     }
     for (const auto& expression : owner.expressions) {
       if (const auto* klass = std::get_if<ClassExpr>(&expression.expression))
-        BlockStaticReceiverClassCaptures(*klass->definition, {});
+        BlockReceiverClassCaptures(*klass->definition, {});
     }
-    static_receiver_links_.resize(family_->members.size());
+    receiver_links_.resize(family_->members.size());
     for (const auto child : family_->order) {
       if (child.value == root) continue;
       current_ = child.value;
       const auto parent = family_->parents[current_]->function.value;
       const auto& outer = family_->members[parent].tree;
-      auto& links = static_receiver_links_[current_];
+      auto& links = receiver_links_[current_];
       for (const auto& capture : Tree().captures) {
         if (capture.target.owner != outer.owner) continue;
         const auto parent_symbol = capture.target.symbol;
-        const auto& parent_links = static_receiver_links_[parent];
+        const auto& parent_links = receiver_links_[parent];
         const auto source = parent == root
-            ? (static_receivers_[parent_symbol.value] ? std::optional{parent_symbol} : std::nullopt)
+            ? (receiver_aliases_[parent_symbol.value] ? std::optional{parent_symbol} : std::nullopt)
             : (parent_links.empty() ? std::nullopt : parent_links[parent_symbol.value]);
-        if (!source || !static_receivers_[source->value]) continue;
+        if (!source || !receiver_aliases_[source->value]) continue;
         if (!IsArrowCallable(Tree().callable) || Tree().invocation != InvocationForm::kDeclared ||
             Initializers().Storage(capture.symbol) != capture.symbol) {
-          static_receivers_[source->value].reset();
+          receiver_aliases_[source->value].reset();
           continue;
         }
         if (links.empty()) links.resize(Tree().symbols.size());
@@ -4725,23 +4893,23 @@ class TreePrinter {
       const auto* input = Original();
       if (!input || !input->cells) {
         for (const auto& source : links) {
-          if (source) static_receivers_[source->value].reset();
+          if (source) receiver_aliases_[source->value].reset();
         }
         continue;
       }
       for (const auto& reference : input->cells->references) {
         if (!reference || reference->kind != CellAccessKind::kStore) continue;
         const auto id = input->cells->bindings[reference->cell.value].binding;
-        if (const auto source = links[id.value]) static_receivers_[source->value].reset();
+        if (const auto source = links[id.value]) receiver_aliases_[source->value].reset();
       }
       for (const auto& expression : Tree().expressions) {
         if (const auto* klass = std::get_if<ClassExpr>(&expression.expression))
-          BlockStaticReceiverClassCaptures(*klass->definition, links);
+          BlockReceiverClassCaptures(*klass->definition, links);
       }
     }
     current_ = root;
   }
-  std::optional<SymbolId> StaticReceiverAssignment(ExprId expression) const {
+  std::optional<SymbolId> ReceiverAssignment(ExprId expression) const {
     const auto* assignment = std::get_if<AssignmentExpr>(&Tree().expressions[expression.value].expression);
     if (!assignment || Initializers().replacements[expression.value] ||
         Initializers().transports[expression.value] || Initializers().replacements[assignment->value.value] ||
@@ -4751,7 +4919,7 @@ class TreePrinter {
     return target && receiver && receiver->owner == Tree().owner && Initializers().Storage(target->symbol) == target->symbol
         ? std::optional{target->symbol} : std::nullopt;
   }
-  void BlockStaticReceiverClassCaptures(const ClassTree& definition,
+  void BlockReceiverClassCaptures(const ClassTree& definition,
                                        std::span<const std::optional<SymbolId>> links) {
     // Nested classes publish under a different receiver and syntax owner.
     // Reject only the actual outer aliases that cross that boundary.
@@ -4759,7 +4927,7 @@ class TreePrinter {
       if (capture.owner != Tree().owner) return;
       if (capture.symbol.value >= Tree().symbols.size()) throw Error::kUnsupportedContext;
       const auto source = links.empty() ? std::optional{capture.symbol} : links[capture.symbol.value];
-      if (source) static_receivers_[source->value].reset();
+      if (source) receiver_aliases_[source->value].reset();
     };
     const auto captures = [&](const FunctionTree& tree) {
       for (const auto& capture : tree.captures) target(capture.target);
@@ -4933,9 +5101,14 @@ class TreePrinter {
   bool static_block_ = false;
   std::vector<std::uint8_t> static_sequences_;
   std::vector<std::optional<StmtId>> static_groups_,static_bindings_;
-  struct StaticReceiver { ExprId assignment; bool stored = false, ready = false; };
-  std::vector<std::optional<StaticReceiver>> static_receivers_;
-  std::vector<std::vector<std::optional<SymbolId>>> static_receiver_links_;
+  struct ReceiverAlias {
+    ExprId assignment;
+    std::optional<ExprId> initialization = {};
+    bool stored = false, ready = false;
+  };
+  std::vector<std::optional<SymbolId>> receiver_omissions_;
+  std::vector<std::optional<ReceiverAlias>> receiver_aliases_;
+  std::vector<std::vector<std::optional<SymbolId>>> receiver_links_;
   std::optional<StmtId> static_scope_;
   std::vector<std::optional<StmtId>> static_field_preludes_;
   std::optional<ExprId> static_prelude_field_;

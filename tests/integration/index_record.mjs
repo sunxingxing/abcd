@@ -18,7 +18,7 @@ const report = JSON.parse(execFileSync(tool, [abc, '10009', '--record-source', '
 assert.equal(report.source_complete, true);
 assert.equal(report.route, 'value_tree');
 assert.equal(report.legacy_writer_used, undefined);
-assert.match(report.source, /class extends \(ViewPU\)/);
+assert.match(report.source, /class extends ViewPU\b/);
 assert.equal(report.record, 9572);
 const routes = JSON.parse(execFileSync(tool, [abc, '8889', '--record-source', '--value-source'], {encoding: 'utf8'}));
 assert.equal(routes.source_complete, true); assert.equal(routes.record, 8755);

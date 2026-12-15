@@ -315,7 +315,7 @@ int main(int argc, char** argv) {
         creation_plan, wrong_heritage, {creation_constants, 1})));
     std::ostringstream class_source;
     Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(creation_tree, class_source, &constructor_globals)));
-    Check(class_source.str().find("extends (Parent)") != std::string::npos);
+    Check(class_source.str().find("extends Parent") != std::string::npos);
     if (argc == 3 && std::string_view(argv[2]) == "--extends") {
       std::cout << class_source.str(); return 0;
     }
