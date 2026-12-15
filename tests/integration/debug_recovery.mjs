@@ -495,6 +495,59 @@ try {
     for (const missing of [false, true]) for (let stop = 0; stop <= 5; ++stop)
       assert.deepEqual(await observe(restored.run, missing, stop), await observe(original.run, missing, stop));
   }
+  // The constructor lookup precedes both argument selections. A getter
+  // may replace that constructor before the second read or abort the call.
+  for (const [name, code] of [
+    ['caught', 'export function run(o) { try { o.go(); } catch (e) { o.f(new ProbeBox(e?.x, "err" + e?.x + "!")); } }'],
+    ['async', 'export async function run(o, e) { o.f(new o.Type(e?.x, "err" + e?.x + "!")); }'],
+  ]) for (const opt of [0, 2]) {
+    const {text, row} = compile(`construct-${name}-${opt}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+    const original = await load(code), recovered = await load(text);
+    async function observe(run, absent, failAt) {
+      const events = [], marker = {};
+      function note(...event) {
+        events.push(event);
+        if (events.length === failAt) throw marker;
+      }
+      class Box {
+        constructor(first, second) { note('construct', new.target === Box, first, second); }
+      }
+      let type = Box, reads = 0;
+      const e = absent ? null : {get x() {
+        note('argument');
+        type = null;
+        return ++reads;
+      }};
+      const o = {
+        go() { throw e; },
+        get f() {
+          note('lookup');
+          return function(value) { note('call', this === o, value instanceof Box); };
+        },
+        get Type() { note('constructor'); return type; },
+      };
+      const previous = Object.getOwnPropertyDescriptor(globalThis, 'ProbeBox');
+      Object.defineProperty(globalThis, 'ProbeBox', {configurable: true, get() { return o.Type; }});
+      try {
+        await run(o, e);
+      } catch (error) {
+        assert.equal(error, marker);
+        events.push(['aborted']);
+      } finally {
+        if (previous) Object.defineProperty(globalThis, 'ProbeBox', previous);
+        else delete globalThis.ProbeBox;
+      }
+      return events;
+    }
+    for (const absent of [false, true]) {
+      const events = await observe(original.run, absent, 0);
+      for (let fail = 0; fail <= events.length; ++fail)
+        assert.deepEqual(await observe(recovered.run, absent, fail), await observe(original.run, absent, fail));
+    }
+  }
   // The earlier selection belongs to the argument of the inner call.
   // Looking up the outer method must wait for that call to finish.
   for (const [name, expression] of [

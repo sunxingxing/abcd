@@ -1324,10 +1324,17 @@ class Composition {
     if (transitive_ && input) {
       const auto& occurrence = graph_.uses[input->value];
       const auto* consumer = std::get_if<OpId>(&occurrence.owner);
-      // An eager consumer such as a constructor can own a selection's
-      // trailing arguments. Recheck their order at their sealed occurrence.
-      if (consumer && occurrence.role == OperandRole::kArgument &&
-          !std::holds_alternative<ValueInvoke>(graph_.ops[consumer->value].operation)) return false;
+      // A selection can seal both the constructor value and its arguments.
+      // Replay each at its exact use, including the lookup before arguments.
+      // An invocation's implicit constructor and member Reference retain
+      // their independent identity obligations.
+      if (consumer && !std::holds_alternative<ValueInvoke>(graph_.ops[consumer->value].operation)) {
+        if (occurrence.role == OperandRole::kArgument) return false;
+        if (occurrence.role == OperandRole::kConstructor) {
+          const auto shape = DescribeEvaluation(graph_.ops[consumer->value].operation);
+          if (shape && shape->inputs == InputEvaluation::kEager && !shape->invocation_constructor) return false;
+        }
+      }
     }
     // An argument selection may seal a literal after the composition has
     // proved its private interval. Replaying the atomic literal at that
