@@ -181,7 +181,58 @@ async function checkNestedLiteralPredicate() {
   return checked;
 }
 
+async function checkAssignedArguments() {
+  const source = `
+    export function selected(o, t, k, x) { o.m(t[k] = {a: x ? x.a : 0}); }
+    export function optional(o, t, k, x) { o.m(t[k] = {a: x?.a ?? false, b: x ? x.b : 0}); }
+    export function direct(o, t, k, x) { o.m(t[k] = {a: x}); }
+    export function plain(o, t, k, x) { o.m({a: x ? x.a : 0}); }
+  `;
+  const file = join(root, 'writes.js');
+  writeFileSync(file, source);
+  const original = await import('data:text/javascript,' + encodeURIComponent(source));
+  function observeWrite(run, value, fail) {
+    const events = [];
+    let stored;
+    const host = {
+      get m() {
+        events.push('lookup');
+        return function(arg) { events.push(['invoke', this === host, arg === stored, arg]); };
+      },
+    };
+    const target = {
+      set item(arg) {
+        events.push('write');
+        stored = arg;
+        Object.defineProperty(host, 'm', {value() { events.push('replacement'); }});
+        if (fail) throw target;
+      },
+    };
+    try { run(host, target, 'item', value); }
+    catch (error) { assert.equal(error, target); events.push('caught'); }
+    return events;
+  }
+  for (const level of [0, 2]) {
+    const output = join(root, 'writes' + level), abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, file]);
+    execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8', '--value-source']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'))
+      .records.find(row => row.source_status !== 2);
+    assert.equal(record.source_approximate, true);
+    const path = join(output, record.approximate_source);
+    assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
+    const recovered = await import(pathToFileURL(path));
+    for (const name of Object.keys(original)) for (const value of [null, {a: 3, b: 5}]) {
+      for (const fail of [false, true]) {
+        assert.deepEqual(observeWrite(recovered[name], value, fail), observeWrite(original[name], value, fail));
+      }
+    }
+  }
+}
+
 try {
+  await checkAssignedArguments();
   const nestedLiteralComparisons = await checkNestedLiteralPredicate();
   console.log(JSON.stringify({nestedLiteralComparisons}));
   for (const fixture of cases) {
