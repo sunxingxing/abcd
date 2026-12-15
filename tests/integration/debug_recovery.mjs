@@ -630,6 +630,52 @@ try {
       for (const stop of ['', 'lookup', 'mode', 'read', 'saved', 'send'])
         assert.deepEqual(observe(restored, mode, value, stop), observe(original, mode, value, stop));
   }
+  // A getter on the left of an enclosing arithmetic operation runs only
+  // in the chosen arm, before the inner test and before numeric coercion.
+  for (const opt of [0, 2]) for (const reverse of [false, true]) {
+    const arm = reverse ? 'cfg.y - cfg.x * (gate.high() ? a : b) * 2' :
+      'cfg.y - (gate.high() ? a : b) * 2 - c * 2';
+    const code = `import {gate} from "./gate.mjs";
+      export function make(cfg) {
+        return function run(o, alt) {
+          try {
+            const a = o.a ?? 0, b = o.b ?? 0, c = o.c ?? 0;
+            o.log(a, b, c);
+            const z = o.send(gate.open() ? ${reverse ? 'alt : ' + arm : arm + ' : alt'});
+            return z;
+          } catch (e) { throw e; }
+        };
+      }`;
+    const {file, row} = compile(`arm-order-${opt}-${reverse}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const port = join(dirname(file), 'gate.mjs'), original = join(dirname(file), 'original.mjs');
+    writeFileSync(port, 'export const gate = {};');
+    writeFileSync(original, code);
+    const {gate} = await import(pathToFileURL(port));
+    const reference = await import(pathToFileURL(original)), restored = await import(pathToFileURL(file));
+    function observe(make, open, high, stop) {
+      const log = [], marker = {};
+      function note(...args) {
+        log.push(args);
+        if (args[0] === stop) throw marker;
+      }
+      const o = {a: 3, b: 4, c: 1, log(...args) { note('log', ...args); },
+        send(v) { note('send', this === o, v); return v; }};
+      gate.open = () => { note('open'); o.send = () => note('replaced'); return open; };
+      gate.high = () => { note('high'); return high; };
+      const run = make({
+        get y() { note('y'); return {valueOf() { note('convert'); return 31; }}; },
+        get x() { note('x'); return 3; }
+      });
+      try { note('result', run(o, 9)); }
+      catch (error) { assert.equal(error, marker); log.push('caught'); }
+      return log;
+    }
+    for (const open of [false, true]) for (const high of [false, true])
+      for (const stop of ['', 'open', 'y', 'x', 'high', 'convert', 'send'])
+        assert.deepEqual(observe(restored.make, open, high, stop), observe(reference.make, open, high, stop));
+  }
   // A super result can be stored in a captured binding before a callback.
   // A later construction can return that binding without calling super again.
   for (const opt of [0, 2]) for (const spread of [false, true]) for (const separate of [false, true]) {

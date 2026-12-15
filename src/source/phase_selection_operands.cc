@@ -1676,7 +1676,8 @@ class OperandSelections {
         return Inert(start, part.header, true) ||
             SiblingPrefix(start, part.header, std::span(prefix_).first(*count)) ||
             Prefix(start, part.header, consumer, part.branch, matched, true, input,
-                   previous_input, dispatch, *count, nullptr, &inline_calls);
+                   previous_input, dispatch, *count, nullptr, &inline_calls,
+                   arm.start ? std::optional{roots_[consumer.value]} : std::nullopt);
       };
       if (begin && !interval(*begin, first)) return {};
       if (&first != &region) {
@@ -3246,7 +3247,8 @@ class OperandSelections {
   bool Prefix(WorkBlockId at, WorkBlockId end, OpId call, OpId branch, std::size_t& count, bool join_entry = false,
       std::optional<UseId> limit = {}, std::optional<UseId> previous_input = {},
       std::optional<OpId> exception_owner = {}, std::optional<std::size_t> sibling_predicates = {},
-      const PrefixOperand* staged_operand = nullptr, InlineReferences* inline_calls = nullptr) {
+      const PrefixOperand* staged_operand = nullptr, InlineReferences* inline_calls = nullptr,
+      std::optional<OpId> arm_root = {}) {
     const auto dispatch = exception_owner.value_or(call);
     // Use IDs are ordered within an individual consumer. Siblings in the
     // selected operation occupy the enclosing argument's position first.
@@ -3257,7 +3259,7 @@ class OperandSelections {
         Require(limit.has_value());
         return {*limit, kInnermost - *depth, input};
       }
-      if (staged_operand && graph_.uses[input.value].owner == decltype(OperandUse::owner){staged_operand->consumer}) {
+      if (arm_root || (staged_operand && graph_.uses[input.value].owner == decltype(OperandUse::owner){staged_operand->consumer})) {
         Require(limit.has_value());
         return {*limit, kInnermost, input};
       }
@@ -3312,29 +3314,29 @@ class OperandSelections {
       if (outer || !staged_operand) return outer;
       return EarlierOperand(id, staged_operand->consumer, staged_operand->input, checked, dispatch, true);
     };
-    // A checked argument can contain an eager operand several levels above
-    // the selected input. Its earlier siblings execute before the selected
-    // predicate, from the outermost consumer inward. Reuse the admitted
-    // inline occurrences, stopping at the exact argument of this call.
+    // Earlier siblings execute from the outermost eager consumer inward.
+    // Stop at the exact call argument or at the owning phi input of this
+    // arm. Never extend an eager interval across the enclosing decision.
     struct EagerBoundary { UseId input; std::size_t depth; };
     std::optional<std::map<OpId, EagerBoundary>> eager_boundaries;
-    const auto earlier_in_argument = [&](OpId producer) -> std::optional<EagerBoundary> {
-      if (!staged_operand || !limit || predicate_started || count || earlier_argument || earlier_result)
+    const auto earlier_sibling = [&](OpId producer) -> std::optional<EagerBoundary> {
+      if ((!staged_operand && !arm_root) || !limit || predicate_started || count || earlier_argument || earlier_result)
         return {};
       const auto input = SavedEagerInput(producer, false);
       if (!input) return {};
       const auto consumer = std::get<OpId>(graph_.uses[input->value].owner);
       if (!eager_boundaries) {
         auto& boundaries = eager_boundaries.emplace();
-        auto current = staged_operand->consumer;
+        auto current = arm_root ? call : staged_operand->consumer;
+        const auto boundary_root = arm_root.value_or(call);
         bool complete = false;
-        for (std::size_t depth = 1; current != call; ++depth) {
+        for (std::size_t depth = 1; current != boundary_root; ++depth) {
           const auto placement = BeforeLogicalFusion(graph_, plan_, current.value);
           if (placement.kind != EvaluationKind::kInline || !placement.consumer) break;
           const auto& use = graph_.uses[placement.consumer->value];
           const auto* owner = std::get_if<OpId>(&use.owner);
           if (!owner) break;
-          if (*owner == call) {
+          if (!arm_root && *owner == call) {
             complete = placement.consumer == limit;
             break;
           }
@@ -3345,6 +3347,7 @@ class OperandSelections {
               !boundaries.emplace(*owner, EagerBoundary{*placement.consumer, depth}).second) break;
           current = *owner;
         }
+        if (arm_root) complete = current == boundary_root;
         if (!complete) boundaries.clear();
       }
       const auto boundary = eager_boundaries->find(consumer);
@@ -3714,7 +3717,7 @@ class OperandSelections {
           continue;
         }
         if (kind == EvaluationKind::kRoot && !guarded && !prefix_guard) {
-          if (const auto sibling = earlier_in_argument(id)) {
+          if (const auto sibling = earlier_sibling(id)) {
             record(id, sibling->input, true, false, {}, sibling->depth);
             continue;
           }
