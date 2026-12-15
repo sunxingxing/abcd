@@ -235,7 +235,13 @@ void Names() {
           const bool named = !native && !sequence && AllowsNamedSelf(kind) &&
               (place == NamingPlace::kDeclaration || place == NamingPlace::kAssignment ||
                place == NamingPlace::kProperty) && IsSourceIdentifier(std::string_view(wanted));
-          Check((child.find("{[") == std::string::npos) == (native || named));
+          const bool inferred_arrow = !native && !sequence && IsArrowCallable(kind) &&
+              place == NamingPlace::kDeclaration && IsSourceIdentifier(std::string_view(wanted));
+          Check((child.find("{[") == std::string::npos) == (native || named || inferred_arrow));
+          if (inferred_arrow) {
+            Check(output.str().find(std::string("let ") + wanted + " = ") != std::string::npos);
+            Check(output.str().find(std::string("return ") + wanted + ";") != std::string::npos);
+          }
           if (named) Check(child.find(std::string(" ") + wanted + "(") != std::string::npos);
           if (named && place == NamingPlace::kDeclaration) {
             Check(output.str().find("let chosen") == std::string::npos);
