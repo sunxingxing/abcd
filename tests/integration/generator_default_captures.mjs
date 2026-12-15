@@ -11,6 +11,20 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-generator-default-captures-'));
 const sources = {
+  snapshot: `export function open() {
+    return function* run(tag, fallback = {}) {
+      const read = () => tag;
+      yield fallback;
+      return read();
+    };
+  }`,
+  delegatedSnapshot: `export function open() {
+    return function* run(tag, fallback = {}) {
+      const read = () => tag;
+      yield* [fallback];
+      return read();
+    };
+  }`,
   mutable: `export function open(value) {
     let stored = value;
     return [
@@ -87,6 +101,17 @@ async function observe(open, shape, omitted, mutate, inject) {
     run = open(values.first)();
   } else {
     run = open(values.first);
+  }
+  if (shape === 'snapshot' || shape === 'delegatedSnapshot') {
+    assert.equal(run.length, 1);
+    const a = run(values.first, argument);
+    const b = run(values.second, argument);
+    const first = a.next(), second = b.next();
+    assert.equal(first.value === second.value, !omitted);
+    events.push(key(first.value), key(second.value));
+    await step(b);
+    await step(a);
+    return events;
   }
   assert.equal(run.length, shape === 'multiple' ? 1 : 0);
   const make = () => shape === 'multiple'

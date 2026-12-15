@@ -38,6 +38,39 @@ void PrepareGuardedCallCompletions(NullishSyntax& syntax, const BindingInitializ
     if (completion) completion->needs_activation = retained[completion->skipped.value] || retained[completion->taken.value];
   }
 }
+// A fresh invocation frame with only private formal snapshots cannot be
+// observed until the first NEXT. Default expressions still execute in the
+// native signature. Other effects need the ordinary invocation partition.
+bool PrivateGeneratorSetup(const FunctionTree& tree, const OriginalFlow& original) {
+  if (tree.strictness != Strictness::kStrict || !original.cells || original.cells->bindings.empty())
+    return false;
+  std::vector<bool> local(original.operations.size());
+  for (const auto& cell : original.cells->bindings) {
+    if (!cell.activation) continue;
+    const auto& allocation = original.operations[cell.activation->operation.value];
+    const auto& origin = original.origins[allocation.origin.value];
+    if (origin.original.value_or(origin.pc) < *tree.generator_invocation_end)
+      local[cell.activation->operation.value] = true;
+  }
+  for (std::size_t i = 0; i < original.operations.size(); ++i) {
+    const auto& op = original.operations[i];
+    if (op.life != analysis::ValueLife::kLive) continue;
+    const auto& origin = original.origins[op.origin.value];
+    if (origin.original.value_or(origin.pc) >= *tree.generator_invocation_end) continue;
+    if (local[i]) continue;
+    if (op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&
+        op.exceptional == analysis::ExceptionalCompletion::kImpossible) continue;
+    const auto& ref = original.cells->references[i];
+    if (!ref || ref->kind != CellAccessKind::kStore) return false;
+    const auto& cell = original.cells->bindings[ref->cell.value];
+    if (!cell.activation || !local[cell.activation->operation.value]) return false;
+    const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[ref->expression.value].expression);
+    if (!assignment) return false;
+    const auto* read = std::get_if<SymbolExpr>(&tree.expressions[assignment->value.value].expression);
+    if (!read || tree.symbols[read->symbol.value].kind != BindingKind::kParameter) return false;
+  }
+  return true;
+}
 // Partition by complete source-root ownership of the retained effects. The
 // original flow proof and lookup tables are borrowed. No new execution graph
 // or copied edge collection is needed for the syntax boundary.
@@ -51,7 +84,7 @@ GeneratorInvocationSyntax AnalyzeGeneratorInvocation(const FunctionTree& tree,
       eager |= invocation && effect;
       formal_reads += native && invocation && effect;
     });
-    if (!eager) return syntax;
+    if (!eager || (native && PrivateGeneratorSetup(tree, original))) return syntax;
     syntax.formal_reads.resize(formal_reads);
     const auto& root = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
     if (root.label) throw TreeStructureError::kOwnership;
