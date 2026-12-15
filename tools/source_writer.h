@@ -11,7 +11,6 @@
 #include <mutex>
 #include <optional>
 #include <thread>
-#include <vector>
 
 #include "abcd/source/source_text.h"
 #include "record_pipeline.h"
@@ -22,14 +21,15 @@ namespace abcd::tools {
 // active writes, so a slow filesystem cannot retain unbounded source text.
 class SourceWriter {
  public:
-  explicit SourceWriter(unsigned count) {
-    try {
-      for (unsigned i = 0; i < count; ++i) threads_.emplace_back([this] { Run(); });
-    } catch (...) {
-      Finish();
-      throw;
-    }
+  explicit SourceWriter(const CpuPlan& cpu, bool enabled = true) {
+    if (enabled) thread_ = std::thread([this, &cpu] {
+      efficiency_ = cpu.PlaceService();
+      Run();
+    });
   }
+  SourceWriter(const CpuPlan&&, bool = true) = delete;
+  // Read only after Finish joins the writer.
+  bool OnEfficiency() const { return efficiency_; }
   ~SourceWriter() { Finish(); }
 
   static bool Write(const std::filesystem::path& path, const source::SourceText& text,
@@ -56,10 +56,7 @@ class SourceWriter {
   std::optional<std::uint32_t> Submit(std::uint32_t entity, std::filesystem::path path,
                                        source::SourceText text, std::string_view suffix) {
     if (closing_) return entity;
-    if (threads_.empty()) {
-      if (!Write(path, text, suffix)) return entity;
-      return {};
-    }
+    if (!thread_.joinable()) return entity;
     const auto bytes = text.AllocatedBytes();
     std::unique_lock lock(mutex_);
     changed_.wait(lock, [&] {
@@ -80,7 +77,7 @@ class SourceWriter {
       closing_ = true;
     }
     changed_.notify_all();
-    for (auto& thread : threads_) if (thread.joinable()) thread.join();
+    if (thread_.joinable()) thread_.join();
     return failure_;
   }
 
@@ -118,7 +115,8 @@ class SourceWriter {
   std::mutex mutex_;
   std::condition_variable changed_;
   std::deque<Job> queue_;
-  std::vector<std::thread> threads_;
+  std::thread thread_;
+  bool efficiency_ = false;
   std::optional<std::uint32_t> failure_;
   std::size_t pending_ = 0, retained_ = 0;
   bool closing_ = false;

@@ -39,10 +39,10 @@ def main():
         assert run().stdout == top_help
         decompile_help = run("decompile", "--help").stdout
         assert "--output" in decompile_help and "--require-complete" in decompile_help
-        limits = re.search(r"--workers <n> +Compute workers, 1 to (\d+) \(default: (\d+), hardware threads", decompile_help)
+        limits = re.search(r"--workers <n> +Compute workers, 1 to (\d+) \(default: (\d+), reserves a coordinator", decompile_help)
         assert limits, decompile_help
         maximum, automatic = map(int, limits.groups())
-        assert automatic >= 1 and maximum == max(8, automatic)
+        assert 1 <= automatic <= maximum and maximum >= 8
         assert decompile_help == run("d", "--help").stdout == run("help", "d").stdout
         assert decompile_help == run("help", "decompile").stdout
         inspect_help = run("inspect", "-h").stdout
@@ -129,6 +129,20 @@ def main():
             message = run("decompile", sample.name, "-j", invalid, status=2).stderr
             assert "--workers" in message
             assert run("d", sample.name, "-j", invalid, status=2).stderr == message
+        assert "--cpu-policy" in decompile_help and "--cpu-policy" in top_help
+        for policy_args in [("--cpu-policy=invalid",), ("--cpu-policy", "auto", "--cpu-policy=balanced")]:
+            assert "--cpu-policy" in run("d", sample.name, *policy_args, status=2).stderr
+        for mode in ("auto", "balanced", "performance", "efficiency"):
+            result_cpu = json.loads(run("d", sample.name, "-o", mode, "-j8", "--cpu-policy", mode,
+                                        "--performance-summary").stdout)
+            cpu = result_cpu["performance"]["cpu"]
+            assert cpu["policy"] == mode
+            selected = result_cpu["recovery"]["selected"]
+            assert sum(cpu[k + "_workers"] for k in ("performance", "efficiency", "system")) == min(8, selected)
+            assert sum(cpu[k + "_claims"] for k in ("performance", "efficiency", "system")) == selected
+            if not (cpu["performance_cores"] and cpu["efficiency_cores"]):
+                assert cpu["mechanism"] == "system" and cpu["system_claims"] == selected
+            assert artifacts(root / mode) == artifacts(default)
         auto = json.loads(run("d", sample.name, "-o", "automatic", "--json").stdout)
         assert auto["workers"] == min(automatic, auto["recovery"]["selected"])
         single = json.loads(run("d", sample.name, "-o", "single", "-j1", "--json").stdout)
@@ -203,7 +217,7 @@ def main():
         env["ABCD_CACHE_DIR"] = str(cache)
         cold = json.loads(run("d", unicode_input, "-o", "cold", "-j8", "--performance-summary").stdout)
         assert cold["performance"]["source_index_builds"] == 1
-        assert cold["performance"]["io_workers"] == 2
+        assert cold["performance"]["io_workers"] == cold["performance"]["coordinator_threads"] == 1
         assert "duplicate shard" in run("d", unicode_input, "--shard=1,1/2", status=2).stderr
         combined = json.loads(run("d", unicode_input, "-o", "combined", "--shard=1,0/2",
                                   "--performance-summary").stdout)

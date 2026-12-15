@@ -77,7 +77,8 @@ void CheckManifestRows() {
   }
   {
     const auto dir = std::filesystem::path(staging) / "nested";
-    abcd::tools::SourceWriter writer(2);
+    const abcd::tools::CpuPlan cpu;
+    abcd::tools::SourceWriter writer(cpu);
     for (unsigned i = 0; i < 80; ++i) {
       const auto text = std::to_string(i);
       Check(!writer.Submit(i, dir / text, abcd::source::SourceText(text), " suffix"));
@@ -91,7 +92,7 @@ void CheckManifestRows() {
       input.close();
       Check(std::filesystem::remove(dir / text));
     }
-    abcd::tools::SourceWriter broken_writer(2);
+    abcd::tools::SourceWriter broken_writer(cpu);
     Check(!broken_writer.Submit(42, dir, {}, {}));
     Check(broken_writer.Finish() == 42);
     Check(std::filesystem::remove(dir));
@@ -133,6 +134,74 @@ void CheckNextAvailableWorker(abcd::tools::RecordWriteOrder order) {
   Check(next == count);
   for (bool present : written) Check(present);
 }
+// Exercise both directions without depending on host topology or QoS.
+struct SyntheticPlacement : abcd::tools::CpuPlan {
+  bool PlaceService() const { return true; }
+  static inline thread_local abcd::tools::WorkerClass current;
+  bool Apply(abcd::tools::WorkerClass role) const {
+    current = role;
+    return true;
+  }
+};
+
+void CheckSharedQueue(abcd::tools::WorkerClass blocked, abcd::tools::RecordWriteOrder order) {
+  using namespace abcd::tools;
+  SyntheticPlacement cpu;
+  cpu.policy = CpuPolicy::kBalanced;
+  cpu.performance = cpu.efficiency = 1;
+  std::promise<void> release;
+  auto ready = release.get_future();
+  std::latch both(2);
+  constexpr std::size_t count = 7;
+  RecordPipelineMetrics metrics;
+  std::array<bool, count> seen{};
+  Check(ExportRecords(count, 2, [&](std::size_t i) {
+    if (i < 2) both.arrive_and_wait();
+    if (SyntheticPlacement::current == blocked) {
+      Check(i < 2 && ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    } else if (i + 1 == count) {
+      release.set_value();
+    }
+    return i;
+  }, [](std::size_t) { return RecordCharge{1, 1}; },
+  [&](std::size_t i, std::size_t result) {
+    Check(i == result && !seen[i]);
+    seen[i] = true;
+    return 0;
+  }, &metrics, order, cpu) == 0);
+  for (bool present : seen) Check(present);
+  Check(metrics.coordinator_on_efficiency);
+  Check(metrics.performance_workers == 1 && metrics.efficiency_workers == 1);
+  Check(metrics.performance_claims == (blocked == WorkerClass::kPerformance ? 1 : count - 1));
+  Check(metrics.performance_claims + metrics.efficiency_claims == count);
+}
+
+void CheckCpuPlan() {
+  using namespace abcd::tools;
+  constexpr auto fast = WorkerClass::kPerformance, slow = WorkerClass::kEfficiency;
+  static_assert(CanClaim(fast, 1, 1) && !CanClaim(slow, 1, 1));
+  static_assert(CanClaim(slow, 1, 0) && CanClaim(slow, 3, 2) && !CanClaim(slow, 2, 2));
+  CpuPlan cpu;
+  cpu.policy = CpuPolicy::kBalanced;
+  Check(cpu.Automatic(12) == 10 && cpu.Role(0) == WorkerClass::kSystem);
+  Check(cpu.Automatic(1) == 1 && cpu.Automatic(2) == 1 && cpu.Automatic(3) == 1);
+  cpu.allowed_threads = 4;
+  Check(cpu.Automatic(24) == 2);
+  cpu.allowed_threads = 0;
+  cpu.performance = 4;
+  cpu.efficiency = 6;
+  Check(cpu.Automatic(14) == 8 && cpu.Role(3) == fast && cpu.Role(4) == slow && cpu.Role(10) == fast);
+  cpu.policy = CpuPolicy::kPerformance;
+  Check(cpu.Automatic(14) == 4 && cpu.Role(7) == fast);
+  cpu.policy = CpuPolicy::kEfficiency;
+  Check(cpu.Automatic(14) == 4 && cpu.Role(0) == slow);
+  cpu.policy = CpuPolicy::kAuto;
+  Check(cpu.Automatic(14) == 8 && cpu.Role(0) == fast);
+  for (auto order : {RecordWriteOrder::kInput, RecordWriteOrder::kCompletion}) {
+    CheckSharedQueue(slow, order);
+    CheckSharedQueue(fast, order);
+  }
+}
 }  // namespace
 
 int main() {
@@ -153,14 +222,15 @@ int main() {
     slots.Consider(later, records);
     Check(slots.Owns(later) && !slots.Owns(earlier));
   }
+  CheckCpuPlan();
   CheckManifestRows();
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kInput);
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kCompletion);
   using namespace abcd::tools;
-  static_assert(RecordWorkersFor(0).automatic == 1 && RecordWorkersFor(1).automatic == 1);
-  static_assert(RecordWorkersFor(4).automatic == 4 && RecordWorkersFor(4).maximum == 8);
-  static_assert(RecordWorkersFor(8).automatic == 8);
-  static_assert(RecordWorkersFor(32).automatic == 32 && RecordWorkersFor(32).maximum == 32);
+  static_assert(RecordWorkersFor(0).logical == 1 && RecordWorkersFor(1).logical == 1);
+  static_assert(RecordWorkersFor(4).logical == 4 && RecordWorkersFor(4).maximum == 8);
+  static_assert(RecordWorkersFor(8).logical == 8);
+  static_assert(RecordWorkersFor(32).logical == 32 && RecordWorkersFor(32).maximum == 32);
   constexpr unsigned workers = 8;
   constexpr std::size_t records = 201;
   std::array<std::atomic<unsigned>, records> visits{};
