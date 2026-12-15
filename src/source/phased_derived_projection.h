@@ -17,6 +17,11 @@ struct ReceiverCapture {
   CellId cell;
   auto operator<=>(const ReceiverCapture&) const = default;
 };
+enum class ReceiverTiming { kTracksCommit, kInitialized };
+struct ReceiverPublication {
+  ReceiverCapture capture;
+  ReceiverTiming timing;
+};
 // The immutable file owner supplies the original phase CFG and register SSA.
 // A successful Commit initializes the native receiver. Reads, returns and
 // nonthrowing guard anchors also require the original and working operands to
@@ -37,21 +42,22 @@ class PhasedDerivedProjection {
   // These original property-base occurrences read this invocation's receiver.
   // The working operand and phase SSA value were checked at the same site.
   std::span<const analysis::UseId> PropertyReceivers() const { return property_receivers_; }
-  // A capture observes this allocation's initialized receiver, at this
-  // creation. Neither a CellId alone nor generic Language grants that fact.
-  bool CapturesReceiver(ReceiverCapture capture) const {
-    return std::ranges::binary_search(captures_, capture);
+  // Only a proven live binding can track initialization across creation.
+  std::optional<ReceiverTiming> CaptureTiming(ReceiverCapture capture) const {
+    const auto it = std::ranges::lower_bound(captures_, capture, {}, &ReceiverPublication::capture);
+    if (it == captures_.end() || it->capture != capture) return {};
+    return it->timing;
   }
   std::size_t AllocatedBytes() const {
     return sizeof(*this) + (calls_.capacity() + guards_.capacity()) * sizeof(analysis::OpId) +
-        captures_.capacity() * sizeof(ReceiverCapture) +
+        captures_.capacity() * sizeof(ReceiverPublication) +
         (native_ ? native_->AllocatedBytes() : 0) +
         property_receivers_.capacity() * sizeof(analysis::UseId);
   }
 
  private:
   PhasedDerivedProjection(const FilePhasedFunction& owner, DerivedProjection projection,
-                         std::vector<ReceiverCapture> captures,
+                         std::vector<ReceiverPublication> captures,
                          std::vector<analysis::UseId> property_receivers)
       : owner_(&owner), revision_(projection.revision), cfg_(projection.cfg_revision),
         form_(projection.form),
@@ -65,7 +71,7 @@ class PhasedDerivedProjection {
   DerivedConstructorForm form_;
   std::vector<analysis::OpId> calls_, guards_;
   std::optional<DerivedNativeProtocol> native_;
-  std::vector<ReceiverCapture> captures_;
+  std::vector<ReceiverPublication> captures_;
   std::vector<analysis::UseId> property_receivers_;
 };
 }  // namespace abcd::source

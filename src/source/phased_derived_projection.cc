@@ -328,14 +328,14 @@ class ReceiverProof {
     }
     SolveDerivedValueStates(states_, equations);
     if (!locals) return;
-    const auto receiver_cell = IndexLexicalReceiver(*locals);
+    receiver_cell_ = IndexLexicalReceiver(*locals);
     if (locals->captures.empty()) return;
     Reserve(captures_, locals->captures.size());
     for (const auto& read : locals->captures) {
       // The binding protocol proves this cell agrees with the native receiver.
-      // ProvePaths tracks the successful edges of guards and still requires
-      // the receiver to be initialized at creation with no later replacement.
-      if (receiver_cell && receiver_cell->value == read.cell.value) {
+      // ProvePaths distinguishes live bindings from initialized snapshots
+      // and excludes replacement after initialization.
+      if (receiver_cell_ && receiver_cell_->value == read.cell.value) {
         captures_.push_back(read);
         continue;
       }
@@ -357,7 +357,7 @@ class ReceiverProof {
     }
   }
 
-  DerivedProjection Check(const FunctionContext& owner, std::vector<ReceiverCapture>& receiver_captures,
+  DerivedProjection Check(const FunctionContext& owner, std::vector<ReceiverPublication>& receiver_captures,
                           std::vector<UseId>& property_receivers,
                           std::span<const ConstructorReturnPort> return_ports) {
     const auto& flow = input_.flow;
@@ -590,7 +590,7 @@ class ReceiverProof {
         if (reads.size() == 1 && states_[reads[0].value.value] != State::kUndefined) needed = true;
       }
     }
-    if (!needed || !calls) return {};
+    if ((!needed && locals.captures.empty()) || !calls) return {};
 
     const auto values = input_.ssa.Values();
     const auto loaded_cell = [&](ExceptionNodeId commit) -> std::optional<abc::RegisterId> {
@@ -618,8 +618,19 @@ class ReceiverProof {
       Require(reads.size() == 1, Error::kOperand);
       const auto def = value_node(reads.front().value);
       const auto cell = def ? loaded_cell(*def) : std::nullopt;
+      if (!needed && (!cell || (carrier && carrier != cell))) return {};
       Require(cell && (!carrier || carrier == cell), Error::kOperand);
       carrier = cell;
+    }
+    // A statically undefined guard normally needs no lexical protocol.
+    // A closure can still retain that very cell across the binding commit.
+    if (!needed) {
+      if (!carrier || std::ranges::none_of(locals.captures, [&](const auto& read) {
+            if (read.cell.value != carrier->value) return false;
+            const auto at = locals.ssa.Reads(read.site);
+            return at.size() == 1 && states_[values.size() + at.front().value.value] != State::kSuper;
+          })) return {};
+      single_binding_ = true;
     }
     Require(carrier.has_value(), Error::kOperand);
     const auto is_carrier = [&](const RegisterValue& value) {
@@ -668,8 +679,9 @@ class ReceiverProof {
     };
     // Construction and binding are separate ports of native super. The
     // original must reach both in order, with no observation, bypass or
-    // divergence between them. This route supports propagation to the same
-    // caller. Handlers with stage-sensitive snapshots need a separate proof.
+    // divergence between them. With a proven single binding the check cannot
+    // throw. A caught construction failure therefore retains the old cell.
+    // Repeated bindings still require propagation to the caller.
     Reserve(lexical_bindings_, calls);
     std::vector<std::optional<ExceptionNodeId>> visited;
     visited.resize(flow.nodes.size());
@@ -682,7 +694,7 @@ class ReceiverProof {
       if (!ConstructsReceiver(flow.instructions[site].operation)) continue;
       Require(before_[site] && commits_[site] && graph_.input.sites[site], Error::kOrigin);
       const auto& construction = flow.nodes[before_[site]->value].exception;
-      Require(construction && !construction->target, Error::kOperand);
+      Require(construction && (!needed || !construction->target), Error::kOperand);
       const auto call = *commits_[site];
       auto at = next(call);
       for (;;) {
@@ -693,7 +705,7 @@ class ReceiverProof {
       }
       const auto guard_site = flow.nodes[at.value].instruction.value;
       const auto& binding = flow.nodes[at.value].exception;
-      Require(binding && !binding->target && graph_.input.sites[guard_site] &&
+      Require(binding && (!needed || !binding->target) && graph_.input.sites[guard_site] &&
               receiver_events_[at.value] == ReceiverEvent::kNone, Error::kOperand);
       const auto read = Reads(guard_site);
       const auto load = value_node(read.front().value);
@@ -763,7 +775,7 @@ class ReceiverProof {
     return input_.ssa.Reads(*before_[site]);
   }
 
-  void ProvePaths(DerivedProjection& result, std::vector<ReceiverCapture>& receiver_captures,
+  void ProvePaths(DerivedProjection& result, std::vector<ReceiverPublication>& receiver_captures,
                   std::size_t returns, const std::vector<bool>& frame_changes,
                   std::span<const ValueId> canonical, std::span<const OpId> implicit_guards) const {
     constexpr auto before = static_cast<std::uint8_t>(ReceiverState::kUninitialized);
@@ -817,7 +829,7 @@ class ReceiverProof {
       if (receiver_event(id) == ReceiverEvent::kEntry || receiver_event(id) == ReceiverEvent::kBindingStore)
         Require(state.receiver == before, Error::kOperand);
       if (node.phase != ExceptionPhase::kCatch && ConstructsReceiver(operation)) {
-        Require(!lexical_bindings_.empty() || state.receiver == before, Error::kForwardingRepeated);
+        Require((!single_binding_ && !lexical_bindings_.empty()) || state.receiver == before, Error::kForwardingRepeated);
         Require(state.new_target == kOriginal, Error::kForwardingNewTarget);
         if (std::holds_alternative<SuperForward>(operation))
           Require(!state.frame_changed, Error::kForwardingFrameChanged);
@@ -1003,20 +1015,22 @@ class ReceiverProof {
     std::vector<std::uint8_t> changed;
     changed.resize(capture_cell_count_);
     // Captured cells stay live. A reaching receiver at creation is insufficient
-    // if the parent can overwrite it later. Every certified creation follows
-    // a successful super; no non-receiver store may commit in that state.
+    // if the parent can overwrite it later. Only the checked binding may
+    // precede super. Neither case permits replacement after successful super.
     // Child writes were independently excluded by the original capture proof.
     for (const auto& write : other_writes_) {
       if (incoming[write.commit.value].receiver & after) changed[write.cell.value] = 1;
     }
     Reserve(receiver_captures, captures_.size());
     for (const auto& read : captures_) {
-      if (incoming[read.before.value].receiver == after && !changed[read.cell.value])
-        receiver_captures.push_back(read.capture);
+      if (changed[read.cell.value]) continue;
+      const auto state = incoming[read.before.value].receiver;
+      if (state == after)
+        receiver_captures.push_back({read.capture, ReceiverTiming::kInitialized});
+      else if (state && receiver_cell_ && receiver_cell_->value == read.cell.value)
+        receiver_captures.push_back({read.capture, ReceiverTiming::kTracksCommit});
     }
-    std::sort(receiver_captures.begin(), receiver_captures.end(), [&](auto a, auto b) {
-      return a < b;
-    });
+    std::ranges::sort(receiver_captures, {}, &ReceiverPublication::capture);
   }
 
   mutable std::vector<std::optional<SsaValueId>> copy_roots_;
@@ -1033,6 +1047,8 @@ class ReceiverProof {
     LocalCellId cell;
   };
   std::size_t capture_cell_count_ = 0;
+  bool single_binding_ = false;
+  std::optional<LocalCellId> receiver_cell_;
   std::vector<CaptureRead> captures_;
   std::vector<OtherWrite> other_writes_;
 };
@@ -1074,7 +1090,7 @@ std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProje
     }
     ReceiverProof proof(graph, input);
     proof.Index(preserved.sites, cells, children);
-    std::vector<ReceiverCapture> receivers;
+    std::vector<ReceiverPublication> receivers;
     std::vector<UseId> property_receivers;
     auto result = proof.Check(owner, receivers, property_receivers, function.Phases().ConstructorReturns());
     return PhasedDerivedProjection(function, std::move(result), std::move(receivers), std::move(property_receivers));

@@ -594,6 +594,38 @@ async function checkBareReceiverReturns() {
 }
 
 try {
+  for (const [name, body] of [['read', 'this'], ['invoke', 'this.action()']]) {
+    const code = `class Parent { constructor(target) { return target; } }
+      export class Derived extends Parent {
+        constructor(publish, target) {
+          const read = () => ${body};
+          try {
+            const result = publish(read);
+            if (result !== undefined) return result;
+            super(target);
+          } catch (error) { throw error; }
+        }
+      }`;
+    for (const level of [0, 2]) {
+      const {row, output} = compile('early-' + name, level, code, 18);
+      assert.ok(row.source_complete, JSON.stringify(row.source_failure));
+      const {Derived} = await import(pathToFileURL(join(output, row.source)));
+      for (const early of [false, true]) {
+        let captured;
+        const target = {action() { return this; }};
+        const replacement = {};
+        const instance = new Derived(read => {
+          captured = read;
+          assert.throws(read, ReferenceError);
+          return early ? replacement : undefined;
+        }, target);
+        assert.equal(instance, early ? replacement : target);
+        if (early) assert.throws(captured, ReferenceError);
+        else assert.equal(captured(), target);
+      }
+    }
+  }
+
   console.log(`Derived bare returns: ${await checkBareReceiverReturns()} behavior comparisons passed`);
   console.log(`Captured field initialization: ${await checkCapturedFieldInitialization()} behavior comparisons passed`);
   console.log(`Selected literal receiver: ${await checkReceiverInSelectedLiteral()} behavior comparisons passed`);
