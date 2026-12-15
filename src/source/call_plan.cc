@@ -159,6 +159,18 @@ std::optional<ValueOperand> ReferenceInput(const ValueProgram& graph, const Eval
 struct JoinedReferenceInputs {
   bool scanned = false;
   std::optional<PhiEquationInputs> indexed;
+  const PhiEquationInputs& Index(const ValueProgram& graph) {
+    if (!indexed) {
+      auto result = IndexPhiEquationInputs(graph);
+      if (const auto* error = std::get_if<ValueSimplifyError>(&result)) {
+        if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
+        if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
+        throw Error::kBinding;
+      }
+      indexed = std::get<PhiEquationInputs>(std::move(result));
+    }
+    return *indexed;
+  }
 };
 std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const EvaluationPlan& evaluation,
     const ValueOp& call, JoinedReferenceInputs& inputs) {
@@ -204,17 +216,8 @@ std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const Eva
   // One queried join can reuse the edge-ordered bundles directly. Multiple
   // joins in one method need the existing phi-ordered use index to keep the
   // total bounded by original uses, without rebuilding predecessors.
-  if (inputs.scanned) {
-    if (!inputs.indexed) {
-      auto result = IndexPhiEquationInputs(graph);
-      if (const auto* error = std::get_if<ValueSimplifyError>(&result)) {
-        if (*error == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
-        if (*error == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
-        throw Error::kBinding;
-      }
-      inputs.indexed = std::get<PhiEquationInputs>(std::move(result));
-    }
-    const auto& index = *inputs.indexed;
+  if (inputs.scanned || inputs.indexed) {
+    const auto& index = inputs.Index(graph);
     const auto range = [&](ValueId id) {
       const auto& span = index.ranges[id.value];
       return std::span{index.inputs}.subspan(span.first, span.count);
@@ -287,29 +290,46 @@ bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation
   }
   return callees == 1;
 }
-// Preserve the selection proof for arguments that depend on a new join.
+// Walk new joins through the original edge equations, never through a guessed arm.
 // Already available values end this walk, including earlier loop phis.
 bool IndependentCallInputs(const ValueProgram& graph, const EvaluationPlan& plan,
                            const DominatorTree& dominators, const ValueOp& lookup,
-                           const ValueOp& invoke) {
+                           const ValueOp& invoke, JoinedReferenceInputs& joined) {
   std::vector<ValueId> inputs;
   std::vector<bool> visited(graph.values.size());
+  const auto add = [&](UseId use) {
+    const auto input = ResolveEvaluationOperand(plan, graph.uses[use.value].operand);
+    const auto* value = std::get_if<ValueId>(&input);
+    if (!value || visited[value->value]) return;
+    visited[value->value] = true;
+    inputs.push_back(*value);
+  };
   const auto enqueue = [&](const ValueOp& op) {
-    for (std::uint32_t i = 0; i < op.use_count; ++i) {
-      const auto input = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value + i].operand);
-      const auto* value = std::get_if<ValueId>(&input);
-      if (!value || visited[value->value]) continue;
-      visited[value->value] = true;
-      inputs.push_back(*value);
-    }
+    for (std::uint32_t i = 0; i < op.use_count; ++i) add({op.first_use.value + i});
   };
   enqueue(invoke);
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     const auto id = inputs[i];
     if (ValueAvailableAt(graph, dominators, id, lookup.block, lookup.order)) continue;
     const auto* producer = std::get_if<OpResult>(&graph.values[id.value].origin);
-    if (!producer) return false;
-    enqueue(graph.ops[producer->op.value]);
+    if (producer) {
+      enqueue(graph.ops[producer->op.value]);
+      continue;
+    }
+    // A fresh argument join belongs to the saved lookup only when every
+    // incoming value was selected after that lookup on normal execution.
+    const auto* phi = std::get_if<PhiDefinition>(&graph.values[id.value].origin);
+    if (!phi || !lookup.result || !ValueAvailableAt(graph, dominators, *lookup.result, phi->block, 0)) return false;
+    const auto& index = joined.Index(graph);
+    const auto range = index.ranges[id.value];
+    if (!range.count) return false;
+    for (const auto& input : std::span{index.inputs}.subspan(range.first, range.count)) {
+      if (!input.edge) return false;
+      const auto& edge = graph.edges[input.edge->value];
+      if (edge.kind == FlowEdgeKind::kException ||
+          ValueAvailableAt(graph, dominators, id, edge.source, graph.blocks[edge.source.value].op_count)) return false;
+      add(input.use);
+    }
   }
   return true;
 }
@@ -319,7 +339,7 @@ bool IndependentCallInputs(const ValueProgram& graph, const EvaluationPlan& plan
 // This witness requests independent explicit-operand planning only. It
 // never authorizes reordering, suppressing a throw or changing the receiver.
 bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
-                       OpId property, OpId call) {
+                       OpId property, OpId call, JoinedReferenceInputs& joined) {
   const auto& lookup = graph.ops[property.value];
   const auto& invoke = graph.ops[call.value];
   if (!lookup.result || !HasRetainedEvaluationValue(graph, plan, *lookup.result) ||
@@ -335,7 +355,7 @@ bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
     return false;
   }
   const auto& order = std::get<EffectOrder>(built);
-  if (!IndependentCallInputs(graph, plan, order->Dominators(), lookup, invoke)) return false;
+  if (!IndependentCallInputs(graph, plan, order->Dominators(), lookup, invoke, joined)) return false;
 
   // Follow original successful execution. Stop at a fresh lookup or the
   // consumer. Each block is visited at most once per observation state.
@@ -368,10 +388,10 @@ bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
       }
       const auto& op = graph.ops[j];
       if (!HasOrderedEffect(op)) continue;
-      // A standalone write must commit after lookup and before the call,
-      // even when it dominates the call. A setter can replace the method
-      // or throw. Inline assignments already belong to their consumer.
-      if (plan.operations[j].kind == EvaluationKind::kRoot) {
+      // A setter can replace the saved method or throw even when nested
+      // in an earlier argument. Count the original event for retry only.
+      // Its expression placement remains owned by the explicit plan.
+      if (plan.operations[j].kind == EvaluationKind::kRoot || plan.operations[j].kind == EvaluationKind::kInline) {
         for (std::uint32_t u = 0; u < op.use_count; ++u)
           effect |= graph.uses[op.first_use.value + u].role == OperandRole::kStoredValue;
       }
@@ -675,7 +695,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
           ReferenceFailure(graph, evaluation, call, member->property,
               SharedCallee(graph, evaluation, call, *property.result) ?
                   CallReferenceError::kSharedCallee :
-                  SavedAcrossEffect(graph, evaluation, member->property, call) ?
+                  SavedAcrossEffect(graph, evaluation, member->property, call, joined_inputs) ?
                       CallReferenceError::kSavedAcrossEffect : CallReferenceError::kNotInline);
         }
       } else {
