@@ -10,6 +10,23 @@ import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
 const variants = {
+  // Close failures can resume the indexed loop. Successful closes must
+  // return immediately, even when the handler has a path to the latch.
+  indexedReturn: `export function select(groups, make) {
+    for (let k = 0; k < groups.length; ++k) {
+      try {
+        for (const item of groups[k]) if (item) return;
+      } catch (error) { make(error); }
+    }
+  }`,
+  indexedValue: `export function select(groups, make) {
+    for (let k = 0; k < groups.length; ++k) {
+      try {
+        for (const item of groups[k]) if (item) return make(item);
+        make(k);
+      } catch (error) {}
+    }
+  }`,
   two: `export function select(groups, make) {
     for (const group of groups) for (const item of group) if (item) return make(item);
   }`,
@@ -116,7 +133,8 @@ function trace(select, scenario, name) {
   const groups = [wrap('earlier', [false, false], 'call'),
     wrap('inner', scenario.noMatch ? [false] : [false, scenario.item ?? 'match', 'unused'], scenario.inner)];
   const literal = name.startsWith('literal');
-  const input = literal ? groups[1] :
+  const input = name.startsWith('indexed') ? [...groups, wrap('later', [false], 'success')] :
+    literal ? groups[1] :
     wrap('outer', name === 'three' ? [wrap('middle', groups, scenario.middle)] : groups, scenario.outer);
   let completion;
   try {
@@ -161,7 +179,7 @@ try {
       const modes = ['success', 'missing', 'getter', 'call', 'primitive'];
       const middleModes = name === 'three' ? ['success', 'call'] : ['missing'];
       const literal = name.startsWith('literal');
-      for (const inner of modes) for (const outer of literal ? ['missing'] : modes) {
+      for (const inner of modes) for (const outer of literal || name.startsWith('indexed') ? ['missing'] : modes) {
         for (const middle of middleModes) for (const makeThrows of [false, true]) {
           const scenario = {inner, outer, middle, makeThrows};
           assert.deepEqual(trace(actual.select, scenario, name), trace(expected.select, scenario, name),
