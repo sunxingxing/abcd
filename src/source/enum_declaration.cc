@@ -28,7 +28,9 @@ struct Creation {
 
 std::vector<EnumCandidate> ModuleEnumCandidates(const ConstructedFamily& family) {
   const auto& root = family.members[family.root.value].tree;
-  if (root.modules.empty()) return {};
+  // Standalone module drafts can lack the family creation index. Without
+  // complete parent links we cannot prove which binding owns an initializer.
+  if (root.modules.empty() || family.parents.size() != family.members.size()) return {};
   std::map<std::u16string_view, SymbolId> locals;
   for (const auto& alias : root.modules) if (alias.local)
     locals.emplace(root.names[root.symbols[alias.symbol.value].name.value], alias.symbol);

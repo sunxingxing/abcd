@@ -35,7 +35,8 @@ bool SameDefault(const PhasedDefaultValue& a, const PhasedDefaultValue& b) {
               x.address.slot.value == y.address.slot.value &&
               x.storage.depth == y.storage.depth &&
               x.storage.slot.value == y.storage.slot.value;
-        else if constexpr (std::is_same_v<T, SpecialValue> ||
+        else if constexpr (std::is_same_v<T, PhasedMemberRead> ||
+                      std::is_same_v<T, SpecialValue> ||
                       std::is_same_v<T, PhasedEmptyObject> ||
                       std::is_same_v<T, PhasedEmptyArray>)
           return x == y;
@@ -91,6 +92,10 @@ bool SamePreludeOperation(const SemanticOperation& a,
           return SameScalar(x.destination, y.destination) &&
                  SameExpression(x.expression, y.expression) &&
                  x.completion == y.completion;
+        else if constexpr (std::is_same_v<T, NamedRead>)
+          return x.lookup == y.lookup && x.receiver == y.receiver && x.name == y.name;
+        else if constexpr (std::is_same_v<T, ThisProperty>)
+          return x.kind == y.kind && x.name == y.name && x.key == y.key;
         else if constexpr (std::is_same_v<T, BranchOperation>)
           return x.predicate.op == y.predicate.op &&
                  SameScalar(x.predicate.input, y.predicate.input) &&
@@ -122,6 +127,7 @@ bool SamePreludeOperation(const SemanticOperation& a,
 enum class AtomKind : std::uint8_t {
   kUnknown,
   kFormal,
+  kReceiver,
   kInitialized,
   kInitializer,
   kTest,
@@ -330,6 +336,7 @@ class Proof {
           cells_[cell] = old;
         }
         capture_.reset();
+        member_.reset();
         Arm(missing, join, true, d, saved);
         Need(!d.initializer_ops.empty(), Error::kInitializer);
         std::optional<PhasedDefaultValue> fallback;
@@ -411,6 +418,7 @@ class Proof {
               prefix_[capture_->guard->value], Error::kInitializer);
           Need(!Generator() || phases_.invocation_end.has_value(), Error::kInitializer);
         }
+        if (member_) Need(SameDefault(*fallback, *member_), Error::kInitializer);
         d.fallback = *fallback;
         if (const auto* number = std::get_if<Float64Bits>(&d.fallback))
           Need(std::isfinite(std::bit_cast<double>(number->value)),
@@ -444,6 +452,7 @@ class Proof {
           }
           Need(found, Error::kInitializer);
         }
+        if (member_) d.initializer = member_->read;
         if (capture_) d.initializer = capture_->read;
         Need(g_.ops[d.initializer.value].result.has_value(),
              Error::kInitializer);
@@ -571,6 +580,8 @@ class Proof {
     if (const auto* entry = std::get_if<EntryDefinition>(&v.origin)) {
       if (const auto* p = std::get_if<ParameterEntry>(entry))
         result = {AtomKind::kFormal, p->index};
+      else if (std::holds_alternative<ReceiverEntry>(*entry))
+        result = {AtomKind::kReceiver};
     } else if (const auto* op = std::get_if<OpResult>(&v.origin)) {
       const auto& o = g_.ops[op->op.value];
       if (std::holds_alternative<ValueCopy>(o.operation) && o.use_count == 1)
@@ -633,6 +644,12 @@ class Proof {
     return found != reads.end() && found->read == read && !found->handler
         ? &*found : nullptr;
   }
+  bool AvailableBase(const Atom& base, std::uint32_t ordinal) const {
+    if (base.kind == AtomKind::kReceiver) return !IsArrowCallable(phases_.callable);
+    return base.value < ordinal &&
+        (base.kind == AtomKind::kInitialized ||
+         (base.kind == AtomKind::kFormal && !defaulted_[base.value]));
+  }
   bool Execute(OpId op, bool initializer, PhasedParameterDefault* d,
                std::pmr::map<std::uint32_t, Atom>* undo = nullptr) {
     const auto& o = g_.ops[op.value];
@@ -651,8 +668,25 @@ class Proof {
                             ((object && !object->literal) ||
                              (array && !array->literal)) &&
                             o.use_count == 0;
-    if (!(pure || push || load || store || allocation || paired_guard)) return false;
-    if (push) {
+    // A getter must run exactly once on the missing path. Retain its
+    // operation identity through copies and demand it at the default join.
+    if (initializer && Generator() && phases_.invocation_end && d && o.result) {
+      if (const auto* named = std::get_if<ValueNamedRead>(&o.operation)) {
+        if (member_ || named->lookup != PropertyLookup::kObject || o.use_count != 1) return false;
+        const auto base = Resolve(g_.uses[o.first_use.value].operand);
+        if (!AvailableBase(base, d->ordinal)) return false;
+        member_ = PhasedMemberRead{op, named->name, std::nullopt};
+        if (base.kind != AtomKind::kReceiver) member_->parameter = base.value;
+      } else if (const auto* self = std::get_if<ValueThisProperty>(&o.operation)) {
+        if (member_ || self->kind != ThisPropertyKind::kReadName || !self->name ||
+            IsArrowCallable(phases_.callable)) return false;
+        member_ = PhasedMemberRead{op, *self->name, std::nullopt};
+      }
+    }
+    if (member_ && member_->read == op) {
+      Set(op, {AtomKind::kInitializer, op.value, *member_});
+    } else if (!(pure || push || load || store || allocation || paired_guard)) return false;
+    else if (push) {
       if (initializer) return false;
       Set(op, {});
     } else if ((load || store) &&
@@ -722,7 +756,8 @@ class Proof {
                std::holds_alternative<ValueString>(o.operation)) {
       if (o.result) {
         const auto a = Resolve(ValueOperand{*o.result});
-        if (initializer && a.kind != AtomKind::kInitializer) return false;
+        if (initializer && a.kind != AtomKind::kInitializer &&
+            !(Generator() && d && AvailableBase(a, d->ordinal))) return false;
       }
     } else if (!paired_guard && !std::holds_alternative<ValueNop>(o.operation) &&
                !std::holds_alternative<ValueJump>(o.operation))
@@ -781,6 +816,7 @@ class Proof {
   PhasedParameterCertificate c_;
   std::optional<GuardedReads> guarded_;
   std::optional<SignatureCapture> capture_;
+  std::optional<PhasedMemberRead> member_;
   std::vector<Atom> atoms_, cells_;
   std::vector<std::optional<OpId>> cell_stores_;
   std::vector<std::uint8_t> known_, visited_, prefix_, defaulted_;
@@ -875,6 +911,8 @@ PhasedParameterDefaults::Seal(OriginalInput original, std::optional<abc::MethodB
     for (const auto& d : owner->evidence_.defaults)
       if (const auto* pool = std::get_if<abc::PoolIndex>(&d.fallback))
         owner->strings_.push_back({d.initializer, *pool});
+      else if (const auto* member = std::get_if<PhasedMemberRead>(&d.fallback))
+        owner->strings_.push_back({member->read, member->name, SignatureConstantKind::kName});
     // The raw body, phases, frame and certificate stay immutable together.
     // Check the certificate before publishing that owner. Residual creation
     // and signature recovery each verify their own correspondence to it.
