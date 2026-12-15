@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <ranges>
@@ -4839,7 +4840,7 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, c
       }
     }
   }
-  if (operands.size() < plan.phase_selections.size()) return false;
+  std::size_t matched = 0;
   auto sealed = plan.phase_selections.begin();
   auto saved_count = plan.saved_selections.size();
   bool uses_saved_root = false;
@@ -4886,7 +4887,9 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, c
     return true;
   };
   for (const auto& row : operands) {
-    if (sealed != plan.phase_selections.end() && sealed->branch <= row.branch) {
+    while (sealed != plan.phase_selections.end() && sealed->branch < row.branch) ++sealed;
+    if (sealed != plan.phase_selections.end() && sealed->branch == row.branch) {
+      ++matched;
       if (!retains_selection(*sealed, row)) return false;
       // A published prefix or operand can extend its interval through a
       // verified first save while keeping the same operation and owner.
@@ -4897,7 +4900,19 @@ bool TryResultSavedSelections(const ValueProgram& graph, EvaluationPlan& plan, c
     saved_count += row.saved;
     uses_saved_root |= borrows(row);
   }
-  if (!uses_saved_root || sealed != plan.phase_selections.end()) return false;
+  if (!uses_saved_root) return false;
+  if (matched != plan.phase_selections.size()) {
+    if (mode != SavedSelectionReplay::kDiscover) return false;
+    // Discovery groups all candidates, so an unrelated tentative owner
+    // can hide an existing selection. Preserve omitted rows for the trial.
+    // Only independent replay of the combined plan can commit them.
+    std::vector<PhaseSelectionOperand> combined;
+    combined.reserve(operands.size() + (plan.phase_selections.size() - matched));
+    std::set_union(std::make_move_iterator(operands.begin()), std::make_move_iterator(operands.end()),
+        plan.phase_selections.begin(), plan.phase_selections.end(), std::back_inserter(combined),
+        [](const auto& a, const auto& b) { return a.branch < b.branch; });
+    operands = std::move(combined);
+  }
   SelectionPublication publication(plan, saved_count);
   if (!plan.phase_prefixes.empty()) for (const auto& operand : plan.result_saved->composition.operands) {
     publication.Assign(plan.phase_prefixes[operand.producer.value], std::optional<OpId>{});
