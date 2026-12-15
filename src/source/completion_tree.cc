@@ -918,21 +918,6 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
     if (!recovered.retained_returns.empty()) restore_retained(recovered);
   }
   EditSequences(lists, retained_edits);
-  std::size_t retained_effects = 0;
-  for (const auto& route : retained_) {
-    Require(route.plan != nullptr);
-    retained_effects += route.plan->cleanup.size();
-  }
-  retained_effects_.reserve(retained_effects);
-  for (const auto& route : retained_) {
-    const auto cleanup_scope = block(route.cleanup).scope;
-    for (const auto operation : route.plan->cleanup) {
-      retained_effects_.push_back({operation, cleanup_scope, route.plan->protection});
-    }
-  }
-  std::sort(retained_effects_.begin(), retained_effects_.end(), [&](const auto& a, const auto& b) {
-    return a.operation < b.operation;
-  });
   std::vector<SequenceEdit> shared_edits;
   std::vector<std::optional<Position>> shared_positions;
   for (const bool shared_pass : {false, true}) {
@@ -1116,6 +1101,31 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
         lists[id.value].clear();
     }
   }
+  std::size_t retained_effects = 0;
+  for (const auto& route : retained_) {
+    Require(route.plan != nullptr);
+    retained_effects += route.plan->cleanup.size();
+  }
+  for (const auto& corridor : corridors_) retained_effects += corridor.plan->cleanup.size();
+  retained_effects_.reserve(retained_effects);
+  for (const auto& route : retained_) {
+    const auto cleanup_scope = block(route.cleanup).scope;
+    for (const auto operation : route.plan->cleanup) {
+      retained_effects_.push_back({operation, cleanup_scope, route.plan->protection});
+    }
+  }
+  // Pair already checked the original throw destinations and effects.
+  // Only the exceptional copy leaves its handler for the selected finally
+  // arm. Finish independently checks the exact roots of both copies.
+  for (const auto& corridor : corridors_) {
+    const auto scope = block(corridor.exceptional).scope;
+    const analysis::CatchScope handler{corridor.plan->region, analysis::CatchPart::kHandler};
+    for (const auto& pair : corridor.plan->cleanup)
+      retained_effects_.push_back({pair.exceptional, scope, handler});
+  }
+  std::sort(retained_effects_.begin(), retained_effects_.end(), [&](const auto& a, const auto& b) {
+    return a.operation < b.operation;
+  });
   EditSequences(lists, shared_edits);
   // Reverse only the checked syntax routing around native yield. The original
   // RETURN guard/terminal remain owned nodes; restore their cleanup prefix for
