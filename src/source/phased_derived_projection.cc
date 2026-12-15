@@ -17,6 +17,7 @@
 #include "evaluation_plan.h"
 #include "phased_function_file.h"
 #include "tree_checks.h"
+#include "unreachable_phase.h"
 
 namespace abcd::source {
 namespace {
@@ -370,7 +371,8 @@ class ReceiverProof {
       returns += std::holds_alternative<ReturnOperation>(instruction.operation);
       properties += IsDerivedSuperProperty(instruction.operation);
     }
-    Require(calls != 0, Error::kForwardingMissing);
+    // With no construction, ProvePaths still checks every receiver read
+    // and every explicit result in the uninitialized state.
     std::vector<bool> frame_changes;
     if (forwards) {
       auto inspected = InspectInvocationFrame(flow, input_.ssa, before_, graph_, owner);
@@ -425,6 +427,10 @@ class ReceiverProof {
     };
     for (std::size_t site = 0; site < flow.instructions.size(); ++site) {
       const auto& op = flow.instructions[site].operation;
+      if (before_[site] && !input_.environments.Reachable(before_[site]->value)) {
+        Require(MatchesUnreachablePhase(graph_, site, *before_[site], flow.instructions[site]), Error::kOrigin);
+        continue;
+      }
       if (const auto* range = std::get_if<SuperRange>(&op)) {
         const auto id = actual(site);
         const auto& work = graph_.ops[id.value];
@@ -527,7 +533,6 @@ class ReceiverProof {
     std::sort(result.calls.begin(), result.calls.end(), [&](auto a, auto b) { return a < b; });
     std::sort(result.guards.begin(), result.guards.end(), [&](auto a, auto b) { return a < b; });
     std::sort(property_receivers.begin(), property_receivers.end(), [&](auto a, auto b) { return a < b; });
-    result.call = result.calls.front();
     return result;
   }
 
@@ -1074,6 +1079,7 @@ std::variant<PhasedDerivedProjection, DerivedProjectionError> PhasedDerivedProje
     const auto& graph = function.Phases().Graph();
     const auto input = function.Phases().TreeInput(function.Body()).input;
     Require(!input.flow.nodes.empty() && input.flow.nodes.size() <= UINT32_MAX &&
+        input.environments.before.size() == input.flow.nodes.size() &&
         graph.input.sites.size() == input.flow.instructions.size() &&
         graph.input.values.size() == input.ssa.Values().size() && input.frame == owner.Frame() &&
         input.frame.this_value && input.frame.function && input.frame.new_target, Error::kOrigin);

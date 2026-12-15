@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
   Check(VerifyDerivedProjection(function, context, missing) == DerivedProjectionError::kCoverage);
 
   auto& graph = function.values.graph;
-  auto& call = graph.ops[protocol.call.value];
+  auto& call = graph.ops[protocol.calls.at(0).value];
   auto& constructor = graph.uses[call.first_use.value];
   auto& array = graph.uses[call.first_use.value + 1];
   const auto saved = constructor.operand;

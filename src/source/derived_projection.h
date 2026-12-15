@@ -54,7 +54,8 @@ class DerivedPropertyReceivers {
 struct DerivedProjection {
   analysis::IrRevision revision;
   analysis::CfgRevision cfg_revision;
-  analysis::OpId call;  // Legacy spread/forwarding entry.
+  // Empty when all paths return an explicit result or complete abruptly
+  // without constructing the receiver.
   std::vector<analysis::OpId> calls;
   std::optional<DerivedNativeProtocol> native;
   DerivedConstructorForm form = DerivedConstructorForm::kExplicit;

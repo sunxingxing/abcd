@@ -68,8 +68,8 @@ std::variant<ReceiverPublications, Error> ProveReceiverPublications(
     Require(graph.revision == projection.revision && graph.cfg_revision == projection.cfg_revision &&
         function.values.cells, Error::kRevision);
     const auto& cells = *function.values.cells;
-    const auto calls = projection.calls.empty() ? std::span{&projection.call, 1} :
-        std::span<const OpId>{projection.calls};
+    const auto& calls = projection.calls;
+    if (calls.empty()) return ReceiverPublications{};
     struct Candidate {
       std::size_t covered = 0;
       std::optional<OpId> last_call;
@@ -189,8 +189,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     // dominance proof while it establishes one invocation and every return.
     // The common explicit protocol proves guards and returns per path when
     // a back edge can reach the same spread call again.
-    std::optional<RangeDerivedConstructor> range_proof;
-    const auto proof = [&]() -> std::variant<abc::CodeOffset, DerivedConstructorError> {
+    const auto proof = [&]() -> std::variant<abc::CodeOffset, RangeDerivedConstructor, DerivedConstructorError> {
       if (implicit || explicit_forward) {
         const auto& graph = function.values.graph;
         const auto call = implicit ? implicit->first_call : explicit_forward->calls.front();
@@ -206,14 +205,12 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         if (error != DerivedConstructorError::kReturn &&
             error != DerivedConstructorError::kControlFlow) return error;
       }
-      auto checked = spread ? ProveExplicitConstructorProtocol(function.body, function.frame,
+      auto checked = (spread || !explicit_calls) ? ProveExplicitConstructorProtocol(function.body, function.frame,
           input, local) : ProveRangeDerivedConstructor(
               function.body, function.frame,
               function.input.Identity().profile, preserved.sites, local ? &input : nullptr, local);
       if (const auto* error = std::get_if<DerivedConstructorError>(&checked)) return *error;
-      range_proof.emplace(
-          std::get<RangeDerivedConstructor>(std::move(checked)));
-      return range_proof->sites.front().pc;
+      return std::get<RangeDerivedConstructor>(std::move(checked));
     }();
     if (const auto* error = std::get_if<DerivedConstructorError>(&proof)) {
       if (*error == DerivedConstructorError::kResourceLimit) throw Error::kResourceLimit;
@@ -226,15 +223,17 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
     result.form = implicit ? DerivedConstructorForm::kImplicit : explicit_forward ?
         DerivedConstructorForm::kInvocationRest : DerivedConstructorForm::kExplicit;
     if (explicit_forward) result.forwarding_calls = std::move(explicit_forward->calls);
-    bool found = false;
-    for (std::size_t i = 0; i < input.instructions.size(); ++i) {
-      const auto& original = input.instructions[i];
-      if (original.pc != std::get<abc::CodeOffset>(proof)) continue;
-      Require(graph.input.sites[i].has_value(), Error::kOrigin);
-      result.call = *graph.input.sites[i]; found = true; break;
-    }
-    Require(found && result.call.value < graph.ops.size(), Error::kOrigin);
-    if (range_proof) {
+    const auto* range_proof = std::get_if<RangeDerivedConstructor>(&proof);
+    if (const auto* pc = std::get_if<abc::CodeOffset>(&proof)) {
+      for (std::size_t i = 0; i < input.instructions.size(); ++i) {
+        if (input.instructions[i].pc != *pc) continue;
+        Require(graph.input.sites[i] && graph.input.sites[i]->value < graph.ops.size(), Error::kOrigin);
+        result.calls.push_back(*graph.input.sites[i]);
+        break;
+      }
+      Require(!result.calls.empty(), Error::kOrigin);
+    } else {
+      Require(range_proof != nullptr, Error::kOrigin);
       result.calls.reserve(range_proof->sites.size());
       for (const auto& site : range_proof->sites) {
         Require(site.instruction.value < graph.input.sites.size() &&
@@ -243,7 +242,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         result.calls.push_back(*graph.input.sites[site.instruction.value]);
       }
       std::sort(result.calls.begin(), result.calls.end());
-      const bool native =
+      const bool native = result.calls.empty() ||
           std::any_of(range_proof->coverage.begin(),
                       range_proof->coverage.end(), [](const auto& check) {
                         return check.action != DerivedCheckAction::kNoop;
@@ -301,8 +300,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
                   });
       }
     }
-    const auto calls = range_proof ? std::span<const OpId>(result.calls) :
-                                    std::span<const OpId>(&result.call, 1);
+    const auto& calls = result.calls;
     auto classified = BuildDerivedValueStates(function, calls, preserved.sites, &locals);
     if (const auto* error = std::get_if<Error>(&classified)) throw *error;
     const auto& states = std::get<DerivedValueStates>(classified);
@@ -345,7 +343,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       // never reaches its store. ProveReceiverPublications still checks
       // each call-to-cell transfer before a closure can track the binding.
       std::optional<InstructionRank> first_construction;
-      bool can_have_carrier = result.form == DerivedConstructorForm::kExplicit;
+      bool can_have_carrier = !calls.empty() && result.form == DerivedConstructorForm::kExplicit;
       if (can_have_carrier) for (const auto call : calls) {
         const auto at = rank(graph.ops[call.value]);
         if (!at) { can_have_carrier = false; break; }
@@ -516,9 +514,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
       } else if (call) {
         const auto* current = std::get_if<ValueSuperCall>(&op.operation);
         Require(call->callee == SuperCalleeSource::kInvocationFunction &&
-                    (range_proof ? std::binary_search(result.calls.begin(),
-                                                      result.calls.end(), id)
-                                 : id == result.call) &&
+                    std::binary_search(result.calls.begin(), result.calls.end(), id) &&
                     current &&
                     current->callee == SuperCalleeSource::kInvocationFunction &&
                     current->source == SuperArgumentSource::kExplicit &&
@@ -528,7 +524,7 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
                 Error::kOrigin);
       } else if (spread_call) {
         const auto* current = std::get_if<ValueSuperSpread>(&op.operation);
-        Require((range_proof ? std::binary_search(result.calls.begin(), result.calls.end(), id) : id == result.call) &&
+        Require(std::binary_search(result.calls.begin(), result.calls.end(), id) &&
             current && current->cache_slot == spread_call->cache_slot &&
             op.result && op.use_count == 2 && op.first_use.value <= graph.uses.size() &&
             graph.uses.size() - op.first_use.value >= 2, Error::kOrigin);
@@ -599,7 +595,7 @@ std::optional<DerivedProjectionError> VerifyDerivedProjection(
     return Error::kCoverage;
   if (expected.form != projection.form ||
       expected.forwarding_calls != projection.forwarding_calls ||
-      expected.call != projection.call || expected.calls != projection.calls ||
+      expected.calls != projection.calls ||
       expected.native != projection.native ||
       expected.guards != projection.guards ||
       expected.receiver_cells != projection.receiver_cells ||

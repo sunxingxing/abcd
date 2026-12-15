@@ -256,7 +256,9 @@ try {
     for (const [label, offset, replacement, refusal] of [
       ['other-value', 3, fixture.alternate_register, 3],
       ['opposite-arm', 4, 0x51, 3], // JNEZ_IMM8 in place of JEQZ_IMM8
-      ['unconditional', 4, 0x4d, 2], // JMP_IMM8 directly to the candidate
+      // JMP_IMM8 makes the receiver guard unreachable. The live return
+      // still lacks a defined-value proof and must fail operand checking.
+      ['unconditional', 4, 0x4d, 3],
     ]) {
       const mutant = path.join(temporary, path.basename(input) + '-' + label + '.abc');
       fs.writeFileSync(mutant, rewriteInstruction(bytes, at + offset, [site[offset]], [replacement]));
