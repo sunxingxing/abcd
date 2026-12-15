@@ -490,6 +490,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       const auto placement = BeforeLogicalFusion(graph, evaluation, at.value);
       if (!op.result || (placement.kind != EvaluationKind::kInline &&
           !(placement.kind == EvaluationKind::kRoot && placement.temporary == TemporaryReason::kCrossRegionValue))) break;
+      // A checked receiver can feed both the property and the call. Its
+      // verified inline occurrence identifies the actual expression parent.
+      if (placement.kind == EvaluationKind::kInline && placement.consumer) {
+        if (const auto* consumer = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner)) {
+          at = *consumer;
+          continue;
+        }
+      }
       const auto value = ResolveEvaluationValue(evaluation, *op.result);
       const auto& uses = value_uses[value.value];
       if (!uses.use || uses.multiple) break;
@@ -884,12 +892,14 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     return reaches_argument;
   };
-  const auto argument_literal_member = [&](OpId id, std::optional<ValueId> enclosing_value) {
-    // A checked import guard belongs to the same literal operand as its read.
-    // Use the verified pair to recognize that occurrence in a conditional
-    // argument; the literal and enclosing interval still own its evaluation.
-    const auto member = evaluation.operations[id.value].kind == EvaluationKind::kModuleGuard &&
+  // Module guards execute at the checked read's occurrence in both a
+  // literal operand and an eager argument. Never count a second expression.
+  const auto expression_event = [&](OpId id) {
+    return evaluation.operations[id.value].kind == EvaluationKind::kModuleGuard &&
         !modules.peers.empty() ? modules.peers[id.value] : std::optional{id};
+  };
+  const auto argument_literal_member = [&](OpId id, std::optional<ValueId> enclosing_value) {
+    const auto member = expression_event(id);
     return member && LocalLiteralMember(graph, evaluation, *member) && enclosing_value && nested_argument(*enclosing_value);
   };
   const auto ordered_event = [&](OpId id) {
@@ -1016,11 +1026,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
           bool suffix_checked = false;
           std::optional<OpId> sibling_suffix;
           const auto shared_eager_suffix = [&]() -> std::optional<OpId> {
-            if (!HasArraySelections(evaluation) && !staged_fields) return {};
             if (suffix_checked) return sibling_suffix;
             suffix_checked = true;
             const auto root = operand_root(current->merged);
             if (!root || root != operand_root(later.merged)) return {};
+            // Siblings can feed the same later test before its kept value
+            // reaches the arm result. Domain still checks the whole interval,
+            // including callee reads and argument order, before publication.
+            if (analysis::IsValueOperation<ValueBranch>(graph.ops[root->value].operation)) {
+              sibling_suffix = root;
+              return sibling_suffix;
+            }
             const auto merged = output_value(*root);
             if (!merged) return {};
             const auto& observation = value_uses[merged->value];
@@ -1045,7 +1061,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
               // An earlier eager operand can finish in the later header.
               // Retain it only for their identical original arm result.
               const auto suffix = shared_eager_suffix();
-              if (!suffix || eager_suffix_root(id) != suffix) return {};
+              const auto owner = expression_event(id);
+              if (!suffix || !owner || eager_suffix_root(*owner) != suffix) return {};
             }
           }
           const auto use=value_uses[current->merged.value];
