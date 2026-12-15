@@ -906,6 +906,7 @@ class OperandSelections {
         enclosing_argument = PendingReferenceArgument(final.consumer, *execution);
       const auto base = selected.size();
       auto last_selected = base;
+      bool retained_callee = false;
       std::optional<WorkBlockId> previous;
       bool complete = execution.has_value();
       auto prefix_dispatch = group.parent ? groups[*group.parent].prefix_dispatch : std::nullopt;
@@ -941,7 +942,7 @@ class OperandSelections {
         std::optional<OpId> local_dispatch;
         auto entry = Check(region, operands[i], previous, *execution, previous_input, argument, enclosing_argument,
                            prefix_dispatch, inline_calls, outer_property, enclosing_lookup, group.lexical_anchor,
-                           local_dispatch, previous ? nullptr : group.arm_start);
+                           local_dispatch, previous ? nullptr : group.arm_start, retained_callee);
         if (!entry) { complete = false; break; }
         if (local_dispatch) group.prefix_dispatch = local_dispatch;
         const auto children_dispatch = local_dispatch ? local_dispatch : prefix_dispatch;
@@ -1512,7 +1513,7 @@ class OperandSelections {
       std::optional<OpId> prefix_dispatch, InlineReferences& inline_calls,
       std::optional<OpId> outer_property, std::optional<OpId> enclosing_lookup,
       std::optional<OpId>& lexical_anchor, std::optional<OpId>& local_dispatch,
-      const SelectionRegion* arm_start) {
+      const SelectionRegion* arm_start, bool& retained_callee) {
     const auto consumer = selected_operand.consumer;
     const auto input = selected_operand.input;
     const auto transport = selected_operand.transport;
@@ -1529,12 +1530,17 @@ class OperandSelections {
     std::optional<CallPrefixProof> reference;
     if (invoke) {
       const bool retained = RetainedPlainCallee(consumer, region.header, outer_property);
-      if (!outer_property || !retained) {
+      // A later argument only proves the interval since the preceding join.
+      // It cannot move a callee retained by the first argument across that
+      // earlier interval. Recheck availability at every subsequent use.
+      if (retained_callee && !retained) return {};
+      if (!retained_callee && (!outer_property || !retained)) {
         reference = CallPrefix(region, consumer, input, previous, previous_input, execution, true, inline_calls);
         if (!reference && !retained) return {};
         // An existing literal enclosing the exact callee keeps its placement.
         if (reference && !reference->literal_callee) owner = reference->reference;
       }
+      retained_callee = !reference;
     } else if (assignment && !region.copy_arms) {
       reference = CallPrefix(region, execution, *assignment, previous, previous_input, execution, false, inline_calls);
     } else {

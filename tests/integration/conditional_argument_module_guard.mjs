@@ -259,7 +259,61 @@ async function checkRealmArgumentPrefixes() {
   console.log(`${comparisons} realm argument prefix comparisons`);
 }
 
+// Reading a live import again after evaluating an argument would call the replacement.
+async function checkRetainedCallee() {
+  async function trace(source, missing, fault) {
+    const events = [];
+    const context = vm.createContext({events});
+    const main = new vm.SourceTextModule(source, {context});
+    const dep = new vm.SourceTextModule(`
+      export let pick = (...args) => { events.push('original', ...args); return 7; };
+      export function replace() { pick = () => { events.push('replacement'); return 9; }; }
+      export const fallback = 2, tail = 3;`, {context});
+    await main.link(() => dep);
+    await main.evaluate();
+    const target = {set result(value) { events.push('write', value); }};
+    const input = {get next() {
+      events.push('read');
+      dep.namespace.replace();
+      if (fault) throw 'failure';
+      return missing ? null : {item: 1, inner: {item: 1}};
+    }};
+    events.push(main.namespace.run(target, input, missing ? null : 0));
+    return events;
+  }
+  for (const [name, first, second] of [
+    ['short', 'input?.next?.item', 'fallback'],
+    ['deep', 'input?.next?.inner?.item', '4'],
+    ['direct', 'input.next', 'fallback'],
+  ]) {
+    const source = `import {pick, fallback, tail} from './dep.mjs';
+      export function run(target, input, value) {
+        try { target.result = pick(${first} ?? -1, value ?? ${second}, tail); }
+        catch (error) { return error; }
+      }`;
+    const input = join(directory, name + '.mjs');
+    writeFileSync(input, source);
+    for (const opt of [0, 2]) {
+      const output = join(directory, name + opt);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
+        `--opt-level=${opt}`, `--output=${abc}`, input]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record?.source_complete, name + opt + JSON.stringify(record?.source_failure));
+      const emitted = readFileSync(join(output, record.source), 'utf8');
+      for (const missing of [false, true]) for (const fault of [false, true]) {
+        const expected = await trace(source, missing, fault);
+        assert.ok(expected.includes(fault ? 'failure' : 'original'));
+        assert.deepEqual(await trace(emitted, missing, fault), expected, name + opt);
+      }
+    }
+  }
+}
+
 try {
+  await checkRetainedCallee();
   for (const [name, body] of Object.entries(fixtures)) {
     const source = `${moduleImport}\n${body}`;
     const input = join(directory, `${name}.mjs`);
