@@ -638,6 +638,58 @@ try {
       }
     }
   }
+  // A nested call can finish its Reference only after its selected
+  // argument is published. Both lookups must survive later mutations.
+  for (const [name, fields] of [
+    ['singleField', 'count: input.count ?? 2'],
+    ['numericFields', 'count: input.count ?? 2, label: input.label ?? 3'],
+    ['moreFields', 'count: input.count ?? 2, label: input.label ?? "none"'],
+    ['effectfulFallback', 'count: input.count ?? input.next()'],
+  ]) {
+    const source = `export function run(api, input) {
+      try {
+        return api.store({item: input.enabled ? api.build({${fields}}) : undefined, tail: input.tail});
+      } catch (error) { return error; }
+    }`;
+    const original = await load(source, 'run');
+    const exercise = (fn, enabled, count, fault) => {
+      const events = [];
+      const event = (name, value) => {
+        events.push(name);
+        if (name === fault) throw name;
+        return value;
+      };
+      const api = {};
+      for (const key of ['store', 'build']) {
+        Object.defineProperty(api, key, {configurable: true, get() {
+          return event(key, function(value) {
+            return event('call ' + key, [this === api, value]);
+          });
+        }});
+      }
+      const input = {
+        get enabled() { return event('test', enabled); },
+        get count() {
+          delete api.store;
+          delete api.build;
+          return event('count', count);
+        },
+        get label() { return event('label', null); },
+        next() { return event('next', 7); },
+        get tail() { return event('tail', 1); },
+      };
+      return [fn(api, input), events];
+    };
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt), 'run');
+      for (const enabled of [true, false]) for (const count of [0, null, undefined, 4]) {
+        for (const fault of ['', 'store', 'test', 'build', 'count', 'label', 'next', 'call build', 'tail', 'call store']) {
+          assert.deepEqual(exercise(recovered, enabled, count, fault), exercise(original, enabled, count, fault));
+          ++comparisons;
+        }
+      }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
