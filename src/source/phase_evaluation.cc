@@ -52,8 +52,9 @@ bool Inputs(const ValueOp& op, const OpEvaluation& placement) {
       (PhaseCorridors::Expression(op.operation) ||
        (eager_owner && PhaseCorridors::ConsumesOperands(op.operation)));
 }
+template<class Stop>
 std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
-    const ClassKeyOperands& class_keys) {
+    const ClassKeyOperands& class_keys, Stop stop) {
   std::vector<OpId> roots;
   roots.resize(graph.ops.size());
   // Every legal edge points to a later operation. Backward substitution gives
@@ -71,7 +72,7 @@ std::vector<OpId> Roots(const ValueProgram& graph, const EvaluationPlan& plan,
     const auto* owner = key && key->key == *consumer ? &key->creation :
         std::get_if<OpId>(&graph.uses[consumer->value].owner);
     require_owner(owner && owner->value > i && owner->value < roots.size());
-    roots[i] = roots[owner->value];
+    if (!stop(roots[i])) roots[i] = roots[owner->value];
   }
   return roots;
 }
@@ -163,6 +164,7 @@ class ExpressionCatches {
 struct RetryPartition {
   std::span<const OpId> roots;
   std::span<const std::uint8_t> rejected;
+  std::span<const OpId> dispatch;
 };
 // Schedule rewrites only a root, once, into an inline producer. Keep every
 // other original field, including an engaged consumer's full raw ID.
@@ -308,7 +310,7 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
       // the store itself may have no throw edge. The final forest still
       // verifies dispatch for every throwing occurrence.
       if (retry && child.count && catches.MayThrow(*producer) &&
-          !catches.SameCatch(*producer, assignment_owner ? *assignment_owner : id)) return;
+          !catches.SameCatch(*producer, assignment_owner ? *assignment_owner : retry->dispatch[i])) return;
       Require(child.count <= expected, Error::kInvalidGraph);
       expected -= child.count; intervals[i].count += child.count;
       if (undo) SaveRoot(*undo, *producer, plan.operations[producer->value], graph.ops.size());
@@ -429,7 +431,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
     intervals.resize(graph.ops.size());
     Schedule(graph, plan, corridors, catches, intervals, effect_extent, nullptr, &undo,
         lexical_receiver_checks, class_keys);
-    const auto roots = Roots(graph, plan, class_keys);
+    const auto roots = Roots(graph, plan, class_keys, [](OpId) { return false; });
     std::vector<std::uint8_t> rejected;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const OpId id{static_cast<std::uint32_t>(i)};
@@ -448,6 +450,14 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
       // Restore only rejected trees, then partition them in one constrained pass.
       // Accepted trees remain untouched. No fixed-point retry or ancestor walks;
       // final independent verification still checks every resulting subtree.
+      // A pure wrapper has no dispatch of its own. Before undoing the
+      // proposal, find the first enclosing event for every rejected operand.
+      // Never look through another event or use this hint as final proof:
+      // CheckPhaseExpressionForest checks the actual rebuilt owners.
+      const auto dispatch = Roots(graph, plan, class_keys, [&](OpId id) {
+        if (!rejected[roots[id.value].value]) return true;
+        return catches.MayThrow(id) || corridors.IsEvent(id);
+      });
       for (const auto& changed : undo) {
         const auto op = changed.operation.value;
         if (rejected[roots[op].value]) plan.operations[op] = changed.Original();
@@ -457,7 +467,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> BuildPhaseExpressions(
       for (std::size_t i = 0; i < prefixes; ++i) {
         if (rejected[roots[i].value]) plan.argument_prefixes.owners[i].reset();
       }
-      const RetryPartition retry{roots, rejected};
+      const RetryPartition retry{roots, rejected, dispatch};
       Schedule(graph, plan, corridors, catches, intervals, effect_extent, &retry, nullptr,
           lexical_receiver_checks, class_keys);
     }
@@ -532,7 +542,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     const auto& class_keys = checked_keys ? *checked_keys : *local_keys;
     PhaseCorridors corridors(graph, plan);
     const ExpressionCatches catches(graph, plan, corridors);
-    const auto roots = Roots(graph, plan, class_keys);
+    const auto roots = Roots(graph, plan, class_keys, [](OpId) { return false; });
     std::vector<EffectInterval> intervals;
     std::vector<std::uint8_t> consumed;
     intervals.resize(graph.ops.size()); consumed.resize(graph.ops.size());
