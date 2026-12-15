@@ -65,6 +65,14 @@ class RecordModuleContext {
   bool OrdinarySynchronous(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     return &file == file_ && owner == record_ && module_ && ordinary_synchronous_;
   }
+  // A Sendable head can belong to either synchronous module domain.
+  // This only qualifies the owner. Individual stores still need dominance,
+  // single initialization and record-wide reader/writer checks.
+  bool SupportsSendableSlots(const corpus::AbcFile& file, abc::EntityOffset owner) const {
+    if (OrdinarySynchronous(file, owner)) return true;
+    return Storage(file, owner) == ModuleStorage::kShared &&
+        !attributes_.top_level_await.value_or(false);
+  }
   // Runtime storage of the existing same-owner ESM. Source publication
   // still verifies the shared directive and the module's other attributes.
   ModuleStorage Storage(const corpus::AbcFile& file, abc::EntityOffset owner) const {
