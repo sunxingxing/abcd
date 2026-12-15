@@ -690,6 +690,48 @@ try {
       }
     }
   }
+  for (const [name, extra] of [['paired', ''], ['widePair', 'item.pad, item.pad, ']]) {
+    const source = `
+      const service = {};
+      export function run(item, hooks) {
+        Object.setPrototypeOf(service, hooks);
+        try {
+          return service.send(service.prepare(item.id), item.limit ?? 9, ${extra}service.finish(item));
+        } catch (error) { return error; }
+      }`;
+    const original = await load(source, 'run');
+    const exercise = (run, limit, fault) => {
+      const events = [];
+      let target;
+      const hooks = new Proxy({}, {get(_, key, receiver) {
+        target ??= receiver;
+        events.push('get ' + key);
+        return function(...args) {
+          assert.equal(this, target);
+          events.push(key);
+          if (fault === key) throw key;
+          return key === 'send' ? args : key;
+        };
+      }});
+      const item = {
+        id: 1,
+        get limit() {
+          events.push('limit');
+          if (fault === 'limit') throw fault;
+          return limit;
+        },
+        get pad() { events.push('pad'); return 2; },
+      };
+      return [run(item, hooks), events];
+    };
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt), 'run');
+      for (const limit of [0, null, undefined]) for (const fault of ['', 'prepare', 'limit', 'finish', 'send']) {
+        assert.deepEqual(exercise(recovered, limit, fault), exercise(original, limit, fault));
+        ++comparisons;
+      }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
