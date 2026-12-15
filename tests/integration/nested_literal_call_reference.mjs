@@ -1123,6 +1123,12 @@ async function compareNestedReferencePrefixes() {
 async function compareCompletedLiteralArguments() {
   const later = '{scale: style.scale, group: style.group, shade: style.shade, item: inner.apply({summary: value?.nested?.name})}';
   const cases = [
+    ['saved-call', 'const previous = {item: inner.apply({summary: value ? value.nested.name : 0})};',
+      'previous', false],
+    ['saved-siblings', 'const previous = {mark: style.mark, item: inner.apply({summary: value ? value.nested.name : 0}), tail: style.shade};',
+      'style.group, previous', false],
+    ['shared-call', 'const previous = {item: inner.apply({summary: value ? value.nested.name : 0})};',
+      'previous, previous', false],
     ['completed', 'const previous = {origin: value?.first};', `${later}, previous`, false],
     ['completed-nested', 'const previous = {origin: {item: value?.first}, mark: style.mark};', `${later}, previous`, false],
     ['completed-siblings', 'const previous = {origin: value?.first}; const other = {item: value?.nested?.name};',
@@ -1141,6 +1147,7 @@ async function compareCompletedLiteralArguments() {
     const outer = {get open() {
       return at('outer lookup', function (...values) {
         assert.equal(this, outer);
+        if (values.length === 2) events.push(values[0] === values[1] ? 'same object' : 'distinct values');
         return at('outer invoke', values);
       });
     }};

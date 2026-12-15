@@ -1273,7 +1273,6 @@ struct SelectedObject {
   std::span<const OpId> allocations, definitions;
   std::optional<UseId> consumer;
   std::variant<OpId,EdgeId> exit;
-  bool computed_fields = false;
 };
 OpId ObjectTail(const ValueProgram& graph,const SelectedObject& object) {
   if(const auto* op=std::get_if<OpId>(&object.exit))return *op;
@@ -1292,13 +1291,11 @@ WorkBlockId CorridorTail(const DomainIndex&,WorkBlockId);
 // original field order. Only the first-selection candidate visits the object's
 // fields/use chain; no per-field whole-object or whole-CFG search is needed.
 std::optional<SelectedObject> OwnDefinitionRoute(const ValueProgram& graph, const EvaluationPlan& plan,
-    const SelectionIndex& index, SelectedObject object) {
-  // These definitions require native syntax. If their private construction
-  // closes before a later observation, replay that smaller effect interval.
-  // Named fields that already have a statement representation keep it.
-  const auto& root = plan.literals->objects[*index.objects[object.allocation.value]];
-  if ((!object.computed_fields && !root.indexed_first) ||
-      BeforeLogicalFusion(graph, plan, object.allocation.value).kind != EvaluationKind::kRoot) return {};
+    SelectedObject object) {
+  // A private object may finish at its last definition even when moving it
+  // to its use would cross another effect. Domain still checks every field
+  // and nested Reference in order. Keep the original storage for later reads.
+  if (BeforeLogicalFusion(graph, plan, object.allocation.value).kind != EvaluationKind::kRoot) return {};
   object.consumer.reset();
   object.exit = object.definitions.back();
   return object;
@@ -1359,7 +1356,6 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   auto block = route.front()->header;
   bool selected = false;
   bool native_only = false;
-  bool computed_fields = false;
   for (const auto definition : definitions) {
     const auto& field = graph.ops[definition.value];
     const auto owner = index.fields[definition.value];
@@ -1372,7 +1368,6 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     if (field.use_count != (computed ? 3U : 2U) ||
         (!analysis::IsValueOperation<ValueOwnWrite>(field.operation) && !indexed && !spread && !computed)) return {};
     native_only |= spread;
-    computed_fields |= computed;
     // Domain includes the proven linear prefix before the first conditional.
     // Its original definitions participate in the same effect interval.
     if (!selected && field.block != block && CorridorAfter(domain_index, field.block, block)) continue;
@@ -1405,8 +1400,8 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     return SelectedObject{allocation, allocations, definitions, {}, definitions.back()};
   }
   const auto at_definitions = [&] {
-    return OwnDefinitionRoute(graph, plan, index,
-        {allocation, allocations, definitions, {}, definitions.back(), computed_fields});
+    return OwnDefinitionRoute(graph, plan,
+        {allocation, allocations, definitions, {}, definitions.back()});
   };
   if (!external) return at_definitions();
   const auto& occurrence=graph.uses[external->value];
@@ -1428,7 +1423,7 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
         (transfer.kind!=FlowEdgeKind::kTaken && transfer.kind!=FlowEdgeKind::kFallthrough))return at_definitions();
     exit=*edge;
   }
-  return SelectedObject{allocation, allocations, definitions, external, exit, computed_fields};
+  return SelectedObject{allocation, allocations, definitions, external, exit};
 }
 // A construction returned by a selection arm exits at its original use,
 // even when its result's allocation precedes the arm's remaining effects.
@@ -4144,7 +4139,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
       // A sole consumer may still execute its own effects between the last
       // definition and the actual observation. Replay the same assembly
       // interval at its private boundary without moving it into that use.
-      object = object->consumer ? OwnDefinitionRoute(graph, plan, index, *object) : std::nullopt;
+      object = object->consumer ? OwnDefinitionRoute(graph, plan, *object) : std::nullopt;
       selected.clear();
       if (object && !Domain(graph, plan, index, route, intervals, domain_index, used, object).Build(selected))
         object.reset();
@@ -5158,7 +5153,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     auto object = array ? std::nullopt : ObjectRoute(graph, plan, regions, index, used, route, domain_index);
     if (object && (plan.logical_objects.empty() || !plan.logical_objects[object->allocation.value])) object.reset();
     if (object && object->consumer && plan.operations[object->allocation.value].kind == EvaluationKind::kRoot)
-      object = OwnDefinitionRoute(graph, plan, index, *object);
+      object = OwnDefinitionRoute(graph, plan, *object);
     if (!object && !array) {
       route.resize(1);
       while (const auto next = index.continuations[route.back()->branch.value]) {
