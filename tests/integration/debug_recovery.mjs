@@ -495,6 +495,50 @@ try {
     for (const missing of [false, true]) for (let stop = 0; stop <= 5; ++stop)
       assert.deepEqual(await observe(restored.run, missing, stop), await observe(original.run, missing, stop));
   }
+  // Reading the argument can replace the binding after the callee was saved.
+  for (const callee of ['scale', 'f']) for (const opt of [0, 2]) {
+    const code = `export function run(o, f, a) {
+      try {
+        Output.send({x: Flags.mode === "y" ? ${callee}((Store.read("x") || 0) / 2) : 0, y: 0});
+      } catch (e) { return e; }
+    }`;
+    const {text, row} = compile(`arm-lookup-${callee}-${opt}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(`
+      let Output, Flags, Store, scale;
+      export function setup(output, flags, store, fn) {
+        Output = output; Flags = flags; Store = store; scale = fn;
+      }
+    ` + source));
+    const original = await load(code), restored = await load(text);
+    function observe(mod, mode, value, stop) {
+      const log = [], marker = {};
+      function step(name) {
+        log.push(name);
+        if (name === stop) throw marker;
+      }
+      const output = {get send() {
+        step('lookup');
+        return function (obj) { step('send'); log.push(this === output, obj); };
+      }};
+      const flags = {get mode() { step('mode'); return mode; }};
+      const store = {read(key) {
+        step('read');
+        log.push(this === store, key);
+        mod.setup(output, flags, store, () => step('replacement'));
+        return value;
+      }};
+      function saved(n) { step('saved'); log.push(this === undefined); return n + 1; }
+      mod.setup(output, flags, store, saved);
+      const result = mod.run(null, saved);
+      assert.ok(result === undefined || result === marker);
+      return [log, result === marker];
+    }
+    for (const mode of ['n', 'y']) for (const value of [null, 8])
+      for (const stop of ['', 'lookup', 'mode', 'read', 'saved', 'send'])
+        assert.deepEqual(observe(restored, mode, value, stop), observe(original, mode, value, stop));
+  }
   // Each branch needs its own method lookup before the optional argument.
   // A later getter can replace that method or throw before the invocation.
   for (const branches of [2, 3]) for (const opt of [0, 2]) {

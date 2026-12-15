@@ -1390,6 +1390,16 @@ class OperandSelections {
         !std::holds_alternative<ValueInvoke>(graph_.ops[execution.value].operation)) return {};
     return input;
   }
+  bool PendingPlainLookup(OpId call) const {
+    const auto& op = graph_.ops[call.value];
+    const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
+    if (!invoke || invoke->receiver != InvokeReceiver::kUndefined) return false;
+    const auto operand = ResolveEvaluationOperand(plan_, graph_.uses[op.first_use.value].operand);
+    const auto* value = std::get_if<ValueId>(&operand);
+    const auto* result = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
+    return result && result->commit && BindingRead(graph_.ops[result->op.value].operation) &&
+        BeforeLogicalFusion(graph_, plan_, result->op.value).kind == EvaluationKind::kRoot;
+  }
   std::optional<UseId> PendingReferenceArgument(OpId operand, OpId execution) {
     if (plan_.phase_prefix_domain != PhasePrefixDomain::kSelection || operand == execution) return {};
     const auto input = argument_inputs_[operand.value];
@@ -1397,7 +1407,11 @@ class OperandSelections {
     const auto& use = graph_.uses[input->value];
     const auto* call = std::get_if<OpId>(&use.owner);
     if (use.role != OperandRole::kArgument || !call || roots_[call->value] != execution) return {};
-    if (!ReferenceArguments::PendingProperty(graph_, plan_, *call)) {
+    // A plain call supplying a phi input owns its branch-local lookup.
+    // CallPrefix must prove it before evaluating the selected argument.
+    const bool arm_call = *call == execution && PendingPlainLookup(*call) &&
+        BeforeLogicalFusion(graph_, plan_, execution.value).kind == EvaluationKind::kPhiInput;
+    if (!arm_call && !ReferenceArguments::PendingProperty(graph_, plan_, *call)) {
       // A plain nested invocation can separate the selected operand from
       // the pending member call. Keep its nearest argument occurrence so
       // CallPrefix proves the inner lookup and Ancestors checks the outer
@@ -1413,7 +1427,7 @@ class OperandSelections {
     // onward, the existing inline owner must cover every original effect
     // and catch, including the remaining arguments, up to the invocation.
     if (*call == execution &&
-        (!plan_.RequestsEagerReference(*call) ||
+        ((!arm_call && !plan_.RequestsEagerReference(*call)) ||
          !ReferenceInterval(graph_.ops[operand.value].block, graph_.ops[call->value].block,
                             *call, *call, true))) return {};
     // The inner invocation's interval ends before suspension. Leave selection
