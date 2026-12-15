@@ -579,7 +579,7 @@ function runSavedArgument(run, first, second, accept, mode, fault, computeShared
     see(value) { assert.equal(value, shared); return touch("observe shared value"); },
     failed(error, stage) {
       const kind = touchAfterFailure(error);
-      return stage === undefined ? kind : [kind, stage];
+      return stage === undefined ? kind : [kind, stage === item ? "item" : stage];
     },
   };
   function touchAfterFailure(error) {
@@ -1170,14 +1170,11 @@ try {
     execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
     const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
       .records.find(row => row.source_status !== 2);
-    if (!canSave) {
-      assert.equal(record?.source_failure?.class, "unproved", name);
-      assert.ok(record?.source_failure?.call_reference, name);
-      continue;
-    }
-    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
+    assert.equal(record.source_status, canSave ? 0 : 5, name);
+    const file = join(output, record.source ?? record.approximate_source);
+    if (!canSave) assert.match(readFileSync(file, "utf8"), /APPROXIMATE.*Reflect\.apply/);
     const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-    const {run: actual} = await import(pathToFileURL(join(output, record.source)));
+    const {run: actual} = await import(pathToFileURL(file));
     for (const [first, second] of [[true, false], [false, true], [false, false]]) {
       for (const accept of [false, true]) for (const mode of ["normal", "replace", "noncallable"]) {
         const success = runSavedArgument(expected, first, second, accept, mode, 0, computeShared);

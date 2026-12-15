@@ -300,6 +300,8 @@ async function checkSavedUpdate() {
 
 async function checkConditionalReceiver() {
   const variants = [
+    ['constructorChoice', 'new TestClock(input.item?.flag) || 0', false],
+    ['methodChoice', 'new TestClock(input.item?.flag).read() || 0', false],
     ['constructed', 'new TestClock(input.item?.flag).read()', true],
     ['fallback', 'obj.make(input.item?.flag) || 0', true],
     ['native', 'obj.make(input.item?.flag).read()', false],
@@ -328,10 +330,15 @@ async function checkConditionalReceiver() {
       if (first) { first = false; return branch ? {flag: true} : null; }
       return {get flag() { visit('value'); return 7; }};
     }};
-    globalThis.TestClock = class {
+    class Clock {
       constructor(value) { visit('construct'); this.value = value; }
       read() { visit('read'); return this.value; }
-    };
+    }
+    // The lookup itself is observable and must stay in the selected arm.
+    Object.defineProperty(globalThis, 'TestClock', {
+      configurable: true,
+      get() { visit('constructor lookup'); return Clock; },
+    });
     const obj = {
       read() { visit('first'); return 9; },
       get() { visit('receiver'); return receiver; },
