@@ -244,12 +244,17 @@ class Composition {
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const OpId id{static_cast<std::uint32_t>(i)};
       if (!Event(id)) continue;
-      auto owner = selection_owner(roots[i]);
+      // The load owns the value and its paired guard owns abrupt completion.
+      // Replay both events at their original positions in the same predicate,
+      // including when the read belongs to a nested literal.
+      const auto peer = GuardedPeer(plan, id);
+      const auto read = peer && !GuardedInput(plan, id) ? *peer : id;
+      auto owner = selection_owner(roots[read.value]);
       if (!owner) {
         // Literal definitions and nested operands execute at their checked
         // allocation occurrence. Their original events share its selection
         // owner, while SelectionSpan still replays order and catch state.
-        if (const auto literal = LiteralOwner(id)) owner = selection_owner(roots[literal->value]);
+        if (const auto literal = LiteralOwner(read)) owner = selection_owner(roots[literal->value]);
       }
       if (!owner) continue;
       owner_[i] = owner; ++owned_count_[owner->value];
