@@ -63,9 +63,7 @@ std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& gr
       if (!class_projection.empty() && class_projection[owner->value] &&
           !(use.role == OperandRole::kKey && IsProjectedComputedObjectMethod(graph, class_projection, owner->value))) continue;
       if (initialized_cells && IsInitializedCellGuard(graph,*initialized_cells,*owner)) continue;
-      if (!receiver_guards.empty()) {
-        if (std::binary_search(receiver_guards.begin(),receiver_guards.end(),*owner)) continue;
-      }
+      if (IsProvedReceiverGuard(receiver_guards, *owner)) continue;
       // The verified native literal owns its definition base. A staged write
       // or a key/RHS that reads the same value is an actual observation.
       if (use.role == OperandRole::kBase && !literal_allocations.empty() && literal_allocations[id.value] &&

@@ -495,6 +495,46 @@ try {
     for (const missing of [false, true]) for (let stop = 0; stop <= 5; ++stop)
       assert.deepEqual(await observe(restored.run, missing, stop), await observe(original.run, missing, stop));
   }
+  // A captured derived receiver has a checked this load. Only Get and
+  // Set observe its value. A separate argument must still observe the receiver.
+  for (const [name, args] of [
+    ['prefix', 'o.x, ++this.n'], ['postfix', 'o.x, this.n++'],
+    ['extra', 'this, this.n++'],
+  ]) for (const opt of [0, 2]) {
+    const code = `export class Run extends Object {
+      constructor(o) { super(); const go = () => { o.f(${args}); }; go(); }
+    }`;
+    const {text, row} = compile(`receiver-${name}-${opt}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+    const original = await load(code), restored = await load(text);
+    function observe(Run, failAt) {
+      const events = [], marker = {};
+      function note(...args) {
+        events.push(args);
+        if (events.length === failAt) throw marker;
+      }
+      let value = 3, receiver;
+      Object.defineProperty(Run.prototype, 'n', {
+        configurable: true,
+        get() { receiver = this; note('get'); return value; },
+        set(next) { note('set', this === receiver, next); value = next; },
+      });
+      const arg = {
+        get x() { note('argument'); return 5; },
+        get f() {
+          note('lookup');
+          return function(a, b) { note('call', this === arg, a === receiver ? 'receiver' : a, b); };
+        },
+      };
+      try { note('done', new Run(arg) === receiver); }
+      catch (error) { assert.equal(error, marker); events.push(['throw']); }
+      return {events, value};
+    }
+    for (let stop = 0; stop <= 5; ++stop)
+      assert.deepEqual(observe(restored.Run, stop), observe(original.Run, stop), name);
+  }
   // The constructor lookup precedes both argument selections. A getter
   // may replace that constructor before the second read or abort the call.
   for (const [name, code] of [
