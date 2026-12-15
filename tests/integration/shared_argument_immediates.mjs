@@ -101,6 +101,8 @@ function observeLaterUse(run, hasValue, scale, failAt) {
   }};
   const value = hasValue ? {get key() { return visit('key', 'key'); }} : null;
   const flags = {
+    get 3() { return visit('three', scale); },
+    get 4() { return visit('four', hasValue); },
     get scale() {
       Object.defineProperty(target, 'send', {
         value() { assert.fail('the member was read again after evaluating an argument'); },
@@ -118,18 +120,24 @@ function observeLaterUse(run, hasValue, scale, failAt) {
 }
 
 async function checkLaterUses() {
+  const nested = (immediate, operator, later) =>
+    `return outer.note(target.send(value?.key, (fallback = ${immediate}, flags.scale ${operator} fallback)), ${later});`;
   const cases = [
-    ['later-call', '1', '||', 'outer.read(fallback)', true],
-    ['later-value', '1', '||', 'fallback', true],
-    ['later-nullish', '1', '??', 'outer.read(fallback)', true],
-    ['effectful-fallback', 'flags.fallback', '||', 'outer.read(fallback)', false],
+    ['independent', `target.send(outer.read(3), flags[outer.read(3)] || "first");
+      return target.send(outer.read(4), flags[outer.read(4)] || "last");`],
+    ['distinct', `target.send(outer.read(3), flags[outer.read(3)] || "first");
+      return target.send(outer.read(5), flags[outer.read(4)] || "last");`],
+    ['later-call', nested('1', '||', 'outer.read(fallback)')],
+    ['later-value', nested('1', '||', 'fallback')],
+    ['later-nullish', nested('1', '??', 'outer.read(fallback)')],
+    ['effectful-fallback', nested('flags.fallback', '||', 'outer.read(fallback)'), false],
   ];
   let comparisons = 0;
-  for (const [name, immediate, operator, later, required] of cases) {
+  for (const [name, body, required = true] of cases) {
     const source = `export function run(outer, target, value, flags, failure) {
       let fallback;
       try {
-        return outer.note(target.send(value?.key, (fallback = ${immediate}, flags.scale ${operator} fallback)), ${later});
+        ${body}
       } catch (error) { return failure(error); }
     }`;
     const input = join(directory, `${name}.js`);
