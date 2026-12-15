@@ -4,11 +4,26 @@
 #ifndef ABCD_SOURCE_RECORD_HOST_H_
 #define ABCD_SOURCE_RECORD_HOST_H_
 
+#include "abcd/source/call_reference.h"
 #include "abcd/source/global_reference.h"
 #include "abcd/source/printed_source.h"
 #include "abcd/source/tree_print_failure.h"
 
 namespace abcd::source {
+// Keep the saved-callee admission and the language fallback identical for
+// loader wrappers and modules. Explicit hosts supply their own binding.
+inline constexpr HostReceiverCallBinding kProjectedReceiver{u"invokeWithReceiver"};
+inline constexpr std::string_view kReceiverDeclaration =
+    "// APPROXIMATE: saved receiver calls require the original Reflect.apply.\n"
+    "function invokeWithReceiver(fn, receiver, args) { return Reflect.apply(fn, receiver, args); }\n";
+
+inline bool NeedsSavedReceiver(const CallReferenceEvidence& reference) {
+  return reference.kind == CallReferenceError::kReceiverIdentity ||
+      reference.kind == CallReferenceError::kSavedAcrossEffect ||
+      reference.kind == CallReferenceError::kSharedCallee ||
+      reference.temporary == TemporaryReason::kMultipleUses;
+}
+
 inline GlobalScope RecordHostScope(const HostOperationBindings* host) {
   GlobalScope scope{};
   if (host) {

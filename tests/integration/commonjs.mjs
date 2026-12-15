@@ -9,7 +9,40 @@ import { dirname, join } from "node:path";
 
 const [decompiler, compiler, buildDirectory] = process.argv.slice(2);
 const require = createRequire(import.meta.url);
+const savedCalls = {
+  assigned: 'module.exports = function(o, t, key, x) { o.send(t[key] = {n: x ? x.n : 0}); };',
+  repeated: 'module.exports = function(o, t, key, x) { let item; o.send(t[key] = item = {n: x ? x.n : 0}, item); };',
+};
+
+function callTrace(run, value, fail) {
+  const events = [];
+  const receiver = {};
+  const target = {};
+  let stored;
+  Object.defineProperty(receiver, 'send', {
+    configurable: true,
+    get() {
+      events.push('lookup');
+      return function(item, copy) {
+        events.push(['invoke', this === receiver, item === stored, item.n, copy === item]);
+      };
+    },
+  });
+  Object.defineProperty(target, 'out', {
+    set(item) {
+      events.push('write');
+      stored = item;
+      Object.defineProperty(receiver, 'send', {value() { events.push('replacement'); }});
+      if (fail) throw target;
+    },
+  });
+  try { run(receiver, target, 'out', value); }
+  catch (error) { assert.equal(error, target); events.push('caught'); }
+  return events;
+}
+
 const fixtures = {
+  ...savedCalls,
   reexport: 'module.exports = require("./dependency");',
   bindings: `
     const original = exports;
@@ -388,6 +421,16 @@ try {
       execFileSync(decompiler, [abc, output, "--debug-artifacts", "--workers", "8"]);
       const { records } = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"));
       const record = records.find(row => row.source_language === "javascript-commonjs");
+      if (Object.hasOwn(savedCalls, kind)) {
+        assert.equal(record.source_approximate, true, JSON.stringify(record.source_failure));
+        const file = join(output, record.approximate_source);
+        assert.match(readFileSync(file, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
+        const emitted = require(file);
+        const original = new Function("module", body + "\nreturn module.exports;")({});
+        for (const value of [null, {n: 9}]) for (const fail of [false, true])
+          assert.deepEqual(callTrace(emitted, value, fail), callTrace(original, value, fail));
+        continue;
+      }
       assert.equal(record?.source_complete, true, JSON.stringify(records));
       assert.match(record.source, /\.cjs$/);
       const emitted = join(output, record.source);

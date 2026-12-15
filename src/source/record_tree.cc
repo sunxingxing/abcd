@@ -412,11 +412,7 @@ struct ReceiverProjection {
   // A region boundary alone does not justify changing the call destination.
   // The new plan still proves every explicit operand and its effect order.
   bool Retry(const std::optional<CallReferenceEvidence>& reference) const {
-    return reference && (approximate_import ||
-        reference->kind == CallReferenceError::kReceiverIdentity ||
-        reference->kind == CallReferenceError::kSavedAcrossEffect ||
-        reference->kind == CallReferenceError::kSharedCallee ||
-        reference->temporary == TemporaryReason::kMultipleUses);
+    return reference && (approximate_import || NeedsSavedReceiver(*reference));
   }
 };
 
@@ -611,13 +607,12 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     // A saved function can outlive its property Reference. Only retry a
     // verified language export without an explicit host. The native attempt
     // must first establish a missing receiver proof, independently of imports.
-    const HostReceiverCallBinding projected_call{u"invokeWithReceiver"};
     receiver.eligible = mode == RecordSourceMode::kVerified && !host && function &&
         identity.contract == SourceContract::kLanguageSourceV10;
     receiver.approximate_import = receiver.eligible &&
         std::ranges::any_of(function->values.modules.pairs, &ModuleReadSite::approximate);
     const bool reflect = project_receiver && receiver.eligible;
-    if (reflect) class_scope.receiver_call_binding = &projected_call;
+    if (reflect) class_scope.receiver_call_binding = &kProjectedReceiver;
     std::string gap_notice, capture_notice;
     std::vector<EnvironmentCleanupSite> cleanup_sites;
     std::vector<std::u16string> names;
@@ -1711,8 +1706,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       }
       if (reflect && host_operations.Contains(HostOperation::kCallReceiver)) {
         if (std::ranges::find(names, u"Reflect") != names.end()) throw fail(Error::kValue);
-        append("// APPROXIMATE: saved receiver calls require the original Reflect.apply.\n");
-        append("function invokeWithReceiver(fn, receiver, args) { return Reflect.apply(fn, receiver, args); }\n");
+        append(kReceiverDeclaration);
         host_operations.Remove(HostOperation::kCallReceiver);
         approximate = true;
       }

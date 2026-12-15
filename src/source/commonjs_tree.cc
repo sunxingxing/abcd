@@ -67,7 +67,7 @@ RecordSourceResult BuildCommonJsTree(
     RouteInputIdentity identity,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::FunctionCreationSites* functions,
-    const analysis::ClassMethodSites* classes, const HostOperationBindings* host) {
+    const analysis::ClassMethodSites* classes, const HostOperationBindings* host, RecordSourceMode mode) {
   using Error = RecordProgramError;
   const auto& method = index.methods[entry.value];
   const auto fail = [&](Error error) {
@@ -94,24 +94,39 @@ RecordSourceResult BuildCommonJsTree(
     auto globals = RecordHostScope(host);
     globals.enclosing_bindings = kHostBindings;
     globals.record_context = &context;
-    auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions,
-        entry, identity, &context, &root, owner,
-        FamilyClassMode::kRetainDescendants, nullptr, {}, nullptr, classes, nullptr,
-        ClassRootBinding::kBind, FamilySourceDestination::kUnspecified, SelectIteratorSurface(&globals));
-    if (const auto* error = std::get_if<FamilyFileFailure>(&read))
-      return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
-    auto family = std::get<FileFamily>(std::move(read));
-    auto& function = family.members.front().function;
-    {
-      MethodTiming timing(method.offset, function.Elapsed());
-      if (ObservesLoaderFrame(function.Graph())) return fail(Error::kFrame);
-      timing.Finish();
+    const auto build = [&] {
+      auto read = ReadFunctionFamily(file, header, index, lookup, roles, *functions,
+          entry, identity, &context, &root, owner,
+          FamilyClassMode::kRetainDescendants, nullptr, {}, nullptr, classes, nullptr,
+          ClassRootBinding::kBind, FamilySourceDestination::kUnspecified, SelectIteratorSurface(&globals));
+      if (const auto* error = std::get_if<FamilyFileFailure>(&read))
+        throw RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
+      auto family = std::get<FileFamily>(std::move(read));
+      auto& function = family.members.front().function;
+      {
+        MethodTiming timing(method.offset, function.Elapsed());
+        if (ObservesLoaderFrame(function.Graph())) throw fail(Error::kFrame);
+        timing.Finish();
+      }
+      return BuildFileFamilyTrees(file, header, index, std::move(family),
+          root, &context, owner, &lookup,
+          RecoveryMode::kCompleteOnly, nullptr, &globals);
+    };
+    auto built = build();
+    bool reflect = false;
+    if (const auto* error = std::get_if<FamilyTreeFailure>(&built)) {
+      auto refusal = RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
+      const auto& reason = refusal.failure;
+      if (host || mode != RecordSourceMode::kVerified || identity.contract != SourceContract::kLanguageSourceV10 ||
+          reason.method_timeout || !reason.call_reference || !NeedsSavedReceiver(*reason.call_reference))
+        return refusal;
+      // Building consumes the family. The explicit receiver changes the
+      // evaluation plan, so rebuild once against the same loader context.
+      globals.receiver_call_binding = &kProjectedReceiver;
+      built = build();
+      if (std::holds_alternative<FamilyTreeFailure>(built)) return refusal;
+      reflect = true;
     }
-    auto built = BuildFileFamilyTrees(file, header, index, std::move(family),
-        root, &context, owner, &lookup,
-        RecoveryMode::kCompleteOnly, nullptr, &globals);
-    if (const auto* error = std::get_if<FamilyTreeFailure>(&built))
-      return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto& tree = std::get<ConstructedFamily>(built);
     auto destination = VerifyFamilyDestination(tree, &globals);
     if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
@@ -132,6 +147,7 @@ RecordSourceResult BuildCommonJsTree(
     for (const auto& member : printed.members) {
       if (member.arkts) throw TreePrintFailure{TreePrintError::kUnsupportedContext};
       source.incomplete |= member.incomplete;
+      source.approximate |= member.approximate;
     }
     output << ")(";
     for (std::size_t i = 0; i < kHostArguments.size(); ++i) {
@@ -140,11 +156,20 @@ RecordSourceResult BuildCommonJsTree(
     }
     output << ");\n";
     if (!output || output.view().size() != printed.bytes + kEnvelopeBytes) return fail(Error::kWrite);
+    auto operations = printed.host_operations;
+    if (reflect && operations.Contains(HostOperation::kCallReceiver)) {
+      output << kReceiverDeclaration;
+      if (!output) return fail(Error::kWrite);
+      operations.Remove(HostOperation::kCallReceiver);
+      source.approximate = true;
+    }
     if (file.CheckUnchanged()) return fail(Error::kFileChanged);
     source.contract = identity.contract;
-    source.host_operations = RecordHostRequirements(printed.host_operations, globals);
+    source.host_operations = RecordHostRequirements(operations, globals);
     source.text = SourceText(std::move(output).str());
     return source;
+  } catch (const RouteRefusal& refusal) {
+    return refusal;
   } catch (const RecordProgramFailure& failure) {
     return failure;
   } catch (const TreePrintFailure& error) {
