@@ -90,6 +90,7 @@ struct ResumeEncoding {
   ThrowTransport throw_transport = ThrowTransport::kNone;
   AwaitDispatch await_dispatch = AwaitDispatch::kInline;
   bool cell_from_entry_local = false;
+  bool transport_state = false;
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
@@ -476,7 +477,8 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
     const auto throw_transport = resume_encoding.throw_transport;
     const std::uint8_t locals = yield_delegate ? test::kDelegateLocals : suspended_return ? 11 :
         yield_frame_copy || throw_transport != ThrowTransport::kNone ? 9 :
-        shared_body_yield ? 8 : yield_finally ? 6 : resume_encoding.transported_modes ? 7 : 5;
+        shared_body_yield ? 8 : yield_finally ? 6 : resume_encoding.transport_state ? 8 :
+        resume_encoding.transported_modes ? 7 : 5;
     const std::uint8_t state = yield_frame_copy ? 4 : 0, mode = yield_frame_copy ? 5 : 1,
         result = yield_frame_copy ? 6 : 2, value = yield_frame_copy ? 7 : 3, done = yield_frame_copy ? 8 : 4;
     const std::uint8_t function = yield_frame_copy ? 0 : locals, parameter = locals + kImplicitArguments;
@@ -783,6 +785,11 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         code.insert(code.end(), {Op(abc::Opcode::kLDA_V8), result});
     };
     resume(false);
+    if (resume_encoding.transport_state) {
+      const auto saved = static_cast<std::uint8_t>(locals - 1);
+      copy(saved, state);
+      copy(state, saved);
+    }
     if (yield_delegate) {
       const bool caught = child_shape == ChildShape::kYieldDelegateCatch;
       std::vector<test::DelegateFixture> delegates;
@@ -2114,10 +2121,18 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--yield-transported-modes") {
     std::cout << "export const functions = [\n";
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
-      for (const bool reuse : {false, true})
-        std::cout << Emit(profile, ParentShape::kNormal, ChildShape::kYieldResult, MissingCell::kNone, false, 1,
-            CopyEncoding::kV8, 1, YieldFinalizer::kPreserve,
-            {BranchEncoding::k16, BranchEncoding::k32, true, reuse}) << ",\n";
+      for (const bool reuse : {false, true}) {
+        ResumeEncoding modes{BranchEncoding::k16, BranchEncoding::k32, true, reuse};
+        const auto emit = [&](CopyEncoding encoding) {
+          return Emit(profile, ParentShape::kNormal, ChildShape::kYieldResult, MissingCell::kNone, false, 1,
+              encoding, 1, YieldFinalizer::kPreserve, modes);
+        };
+        const auto reference = emit(CopyEncoding::kV8);
+        modes.transport_state = true;
+        for (const auto encoding : {CopyEncoding::kV4, CopyEncoding::kV8, CopyEncoding::kV16})
+          test::Check(emit(encoding) == reference);
+        std::cout << reference << ",\n";
+      }
     std::cout << "];\n"; return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-transported-negative") {
