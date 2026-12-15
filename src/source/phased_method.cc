@@ -487,9 +487,11 @@ bool FrameIndependentObject(const analysis::FramedValueInput& framed,
 // Replay the physical exception arcs against an independently checked
 // ordinary binding view. Identify local alternatives by their original
 // allocations so a later source proof can check their actual lifetimes.
+enum class FrameReplayGap { kSlotRange, kClosureSelection };
 bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodConstants& constants,
     const analysis::ExceptionBindingView& view, std::span<const analysis::EnvironmentFrameEdge> alternatives,
-    FrameReadArrivals& selection, std::optional<PhasedCaptureGap>* capture_gap) {
+    FrameReadArrivals& selection, std::optional<PhasedCaptureGap>* capture_gap,
+    FrameReplayGap mode = FrameReplayGap::kSlotRange) {
   using namespace analysis;
   const auto observations = framed.frames->Observations();
   std::vector<ExceptionNodeId> phases;
@@ -528,9 +530,12 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodCons
   });
   reads.reserve(reached);
   bool exact_reads = true;
+  bool deferred_capture = false;
+  std::optional<PhasedCaptureGap> differing_read;
   // A frame allocated by this invocation has a known slot capacity even
   // when the method's inherited frame chain reaches the module.
-  const bool check_slot_range = capture_gap != nullptr;
+  const bool check_slot_range = capture_gap && mode == FrameReplayGap::kSlotRange;
+  const bool check_closure = capture_gap && mode == FrameReplayGap::kClosureSelection;
   for (std::size_t i = 0; i < routes->sites.size(); ++i) {
     const auto& site = routes->sites[i];
     if (site.phase != observations[i].phase || !site.before || view.Before()[site.phase.value] != site.before)
@@ -547,6 +552,10 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodCons
     // independently proved slot-range approximation.
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
     if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) {
+      if (observer && *observer == EnvironmentFrameObserver::kCreateFunction && check_closure) {
+        deferred_capture = true;
+        continue;
+      }
       exact_reads = false;
       if (!check_slot_range) return false;
       continue;
@@ -583,7 +592,21 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodCons
       exact_reads = false;
       if (!check_slot_range) return false;
     }
+    if (check_closure && ordinary && alternate && !differing_read &&
+        ordinary->storage.environment != alternate->storage.environment) {
+      const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+      differing_read = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
+          PhasedCaptureGapKind::kFrameSelection};
+      differing_read->approximate_from_join = true;
+    }
     if (exact_reads) reads.push_back({site.phase, *ordinary, *alternate});
+  }
+  // A read selector cannot redirect the environment captured by a new
+  // function. Only a complete replay with a concrete binding difference
+  // can anchor the ordinary-frame approximation at the original join.
+  if (deferred_capture) {
+    if (exact_reads && differing_read) *capture_gap = differing_read;
+    return false;
   }
   if (!exact_reads || reads.empty()) return false;
   return true;
@@ -1290,7 +1313,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           auto condition = std::make_shared<ConditionalFrameBinding>(ConditionalFrameBinding{
                               context.Target(), *failure.pc, value.bindings.size(), false, {}, std::move(choices)});
                           if (gap) {
-                            condition->ordinary_frame_approximation = gap->pc;
+                            condition->approximation_at_join = gap->approximate_from_join;
+                            condition->ordinary_frame_approximation = gap->approximate_from_join ? condition->join : gap->pc;
+                            condition->frame_reads.reset();
                             failure.capture_gap = std::move(gap);
                           }
                           conditional_binding_join = std::move(condition);
@@ -1331,7 +1356,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                   renewal_arrivals, {}, entry_frames, gap);
                               if (!choices && !gap) {
                                 FrameReadArrivals reads;
-                                if (ReplayFrameReads(framed, constants, *ordinary, renewal_arrivals, reads, nullptr)) {
+                                if (ReplayFrameReads(framed, constants, *ordinary, renewal_arrivals, reads, &gap,
+                                                     FrameReplayGap::kClosureSelection)) {
                                   reads.alternatives = std::move(renewal_arrivals);
                                   choices = std::move(reads);
                                 }

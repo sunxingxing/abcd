@@ -58,6 +58,46 @@ async function observeNested(Fixture, mode) {
 }
 
 try {
+  // A deferred closure cannot use a selector designed for immediate reads.
+  // Exercise ordinary source behavior separately from the physical frame claim.
+  for (const level of [0, 2]) for (const variant of ['outer', 'module', 'plain']) {
+    const label = 'deferred-' + variant + level;
+    const program = `let extra = 3;
+      export class Fixture {
+        async run(rows, visit) {
+          let root = rows;
+          visit(() => root);
+          try {
+            for (const row of rows) {
+              ${variant === 'plain' ? '' : 'visit(() => row);'}
+              for (const item of row) if (await visit(item)) return item;
+            }
+          } catch (error) {
+            ${variant === 'module' ? 'visit(extra);' : ''}
+            visit(() => root);
+            return root;
+          }
+        }
+      }`;
+    const {record, output} = recover(label, level, program, 18);
+    assert.equal(record.source_status, variant === 'plain' ? 0 : 5, label);
+    const text = readFileSync(join(output, record.approximate_source ?? record.source), 'utf8');
+    if (variant !== 'plain') assert.match(text, /APPROXIMATE.*unresolved frame join/);
+    const observe = async (Fixture, fail) => {
+      const rows = [[1], [2]], saved = [], events = [];
+      const result = await new Fixture().run(rows, value => {
+        if (typeof value === 'function') { saved.push(value); return; }
+        events.push(value);
+        if (fail && value === 2) throw new Error('stop');
+        return false;
+      });
+      return {events, returned: result === rows,
+        reads: saved.map(read => { const value = read(); return value === rows ? 'root' : rows.indexOf(value); })};
+    };
+    const expected = await load(program), actual = await load(text);
+    for (const fail of [false, true])
+      assert.deepEqual(await observe(actual.Fixture, fail), await observe(expected.Fixture, fail), label);
+  }
   for (const level of [0, 2]) for (const variant of ['pair', 'tail', 'capture']) {
     const body = `for (const row of rows) {
       visit(() => row);
