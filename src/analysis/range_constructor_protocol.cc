@@ -256,9 +256,11 @@ class Protocol {
                   (locals_ ? locals_->values.AllInputs().size() : 0);
     pair_queue_.reserve(expected_pairs);
     proof_.bindings.reserve(expected_pairs);
-    // Verify every guard operand against the same shadow binding. A failed
-    // comparison never licenses an elision, including in unreachable blocks.
+    // Reuse structural edge dominance for SSA reachability. An impossible
+    // receiver state alone does not excuse an unmatched guard operand.
+    BuildRefinements();
     for (std::uint32_t i = 0; i < n; ++i) {
+      if (!dominators_.nodes[blocks_[i].value].begin) continue;
       if (original && ExplicitSuper(instructions_[i].operation)) {
         const auto reads = Reads({i * kSitesPerInstruction + 1});
         Require(entry_new_target_ && reads.size() == 2 && reads[1].ordinal == 1, Error::kValue);
@@ -287,8 +289,8 @@ class Protocol {
     }
     SolvePaths();
     CheckPendingCycles();
-    BuildRefinements();
     for (std::uint32_t i = 0; i < n; ++i) {
+      if (!dominators_.nodes[blocks_[i].value].begin) continue;
       const auto& op = instructions_[i].operation;
       if (ExplicitSuper(op))
         proof_.sites.push_back({{i}, body_.instructions[i].offset});
@@ -590,20 +592,17 @@ class Protocol {
         continue;
       const auto operands = Reads(site);
       if (operands.size() != 2) continue;
-      std::optional<SsaValueId> compared;
-      if (Undefined(operands[0].value))
-        compared = Root(operands[1].value);
-      else if (Undefined(operands[1].value))
-        compared = Root(operands[0].value);
-      if (!compared) continue;
       const auto taken = DefinedBranchTaken(comparison->op, branch->predicate.op);
       if (!taken) continue;
       for (std::uint8_t e = 0; e < block.successor_count; ++e) {
         if ((block.successors[e].kind == FlowEdgeKind::kTaken) != *taken) continue;
         const auto& interval =
             dominators_.nodes[edge_blocks_[b * kMaxNormalSuccessors + e].value];
-        if (interval.begin)
-          refinements_.push_back({*compared, interval.begin, interval.end});
+        if (!interval.begin) continue;
+        VisitDefinedOperands(operands[0].value, operands[1].value,
+            [&](auto value) { return Undefined(value); }, [&](auto value) {
+              refinements_.push_back({Root(value), interval.begin, interval.end});
+            });
       }
     }
     IndexDefinedReturns(refinements_);

@@ -897,7 +897,11 @@ class ReceiverProof {
           if (domains->Defined(RegisterRoot(id), point, edge)) return;
         }
       }
-      Require(states_[id.value] == State::kOther, Error::kOperand);
+      // Equal abstract values can still carry distinct edge proofs. Follow
+      // transports to the join. A bare undefined leaf still fails below.
+      Require(states_[id.value] == State::kOther ||
+          (kind == DemandKind::kExplicitResult && states_[id.value] == State::kUndefined &&
+           std::holds_alternative<PhiValue>(values[RegisterRoot(id).value].origin)), Error::kOperand);
       // A mixed Phi can serve the successful arm of a check. If a later
       // Commit can reach this use, the Phi's pre-Commit value may be stale.
       Require(!(receiver & after) || !newer_commit, Error::kOperand);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "derived_projection.h"
+#include "unreachable_phase.h"
 
 #include <algorithm>
 #include <bit>
@@ -494,6 +495,11 @@ std::variant<DerivedProjection, Error> ProjectDerivedConstructor(
         continue;
       }
       if (!check && !call && !spread_call && !frame_call) continue;
+      const auto& environments = function.input.Proof().environments;
+      if (i < environments.before.size() && !environments.Reachable(i)) {
+        Require(MatchesUnreachableOperation(graph, i, original), Error::kOrigin);
+        continue;
+      }
       Require(graph.input.sites[i].has_value(), Error::kOrigin);
       const auto id = *graph.input.sites[i]; Require(id.value < graph.ops.size(), Error::kOrigin);
       const auto& op = graph.ops[id.value];
