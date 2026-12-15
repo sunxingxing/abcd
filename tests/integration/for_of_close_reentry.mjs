@@ -13,6 +13,9 @@ const [structure, compiler, disassembler, completionProbe] = process.argv.slice(
 const directory = mkdtempSync(join(tmpdir(), 'abcd-close-reentry-'));
 const cases = [
   {name: 'inner-return', ark: true, body: 'try { if (choose(x)) return saved; } catch (error) { report(x, error); }'},
+  // The close itself is the only throwing operation inside the try.
+  {name: 'close-only', ark: true, body: 'const selected = choose(x); try { if (selected) return saved; } catch (error) { report(x, error); }'},
+  {name: 'close-only-copy', ark: true, body: 'const selected = choose(x); const keep = saved; try { if (selected) return keep; } catch (error) { report(x, error); continue; }'},
   {name: 'inner-break', ark: true, body: 'try { if (choose(x)) break; } catch (error) { report(x, error); }'},
   {name: 'inner-continue', ark: true, body: 'try { if (choose(x)) return saved; } catch (error) { report(x, error); continue; }'},
   {name: 'nested-handlers', ark: true, body: 'try { try { if (choose(x)) return saved; } catch (e) { report(x, e); } } catch (e) { report(x, e); }'},
