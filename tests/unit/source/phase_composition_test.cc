@@ -1271,7 +1271,7 @@ std::uint64_t Run(abc::ProfileId profile, Variant variant, std::uint32_t chain =
   if (!composed) {
     const auto failure = std::get<CallPlanFailure>(BuildPhasedCallPlan(graph, evaluation));
     test::Check(failure == CallPlanError::kReference &&
-        std::get<CallReferenceError>(failure.cause) == CallReferenceError::kNotInline);
+        std::get<CallReferenceError>(failure.cause) == CallReferenceError::kSavedAcrossEffect);
     // The builder's refusal is not a verifier gap: claiming the composition fails.
     auto forged = evaluation;
     forged.operations[callee->value] = {EvaluationKind::kInline, graph.ops[call->value].first_use, {}};
