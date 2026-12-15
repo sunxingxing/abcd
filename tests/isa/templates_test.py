@@ -64,6 +64,58 @@ class Templates(unittest.TestCase):
    for count in [200,201,400,800]:
     source=root/f's{count}.js';source.write_text('export function f(tag,x){'+''.join('tag`a${x}b`;' for _ in range(count))+'return tag`'+'a'*count+'${x}q`;}\n');abc=root/f's{count}.abc';compile_source(source,abc);out=root/str(count);r=recover(abc,out);self.assertEqual(r['source_status'],0,r);emitted=out/r['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
     code="import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);const run=m=>{const trace=[];const tag=(s,...v)=>{const q=[[...s],[...s.raw],v];trace.push(q);return q;};return [m.f(tag,9),trace];};assert.deepEqual(run(a),run(b));";subprocess.run(['node','--input-type=module','-e',code,'data:text/javascript;base64,'+__import__('base64').b64encode(source.read_bytes()).decode(),emitted.as_uri()],check=True,capture_output=True)
+ @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
+ def test_async_transports(self):
+  behavior = """
+    import assert from 'node:assert/strict';
+    import {pathToFileURL} from 'node:url';
+    const [original, emitted] = await Promise.all(process.argv.slice(1).map(p => import(pathToFileURL(p))));
+    async function trace(run, fault) {
+      const events = [];
+      const step = name => {
+        events.push(name);
+        if (fault === name) throw name;
+      };
+      const receiver = {
+        get accept() {
+          step('get');
+          return function(value) {
+            step('call');
+            return [this === receiver, value];
+          };
+        }
+      };
+      function tag(parts, value) {
+        step('tag');
+        events.push([...parts], [...parts.raw], value);
+        Object.defineProperty(receiver, 'accept', {value() { throw 'second lookup'; }});
+        return value;
+      }
+      try { return [events, await run(receiver, tag, 7)]; }
+      catch (error) { return [events, error]; }
+    }
+    for (const name of ['direct', 'nested', 'sync'])
+      for (const fault of ['none', 'get', 'tag', 'call'])
+        assert.deepEqual(await trace(emitted[name], fault), await trace(original[name], fault));
+  """
+  with tempfile.TemporaryDirectory() as tmp:
+   root = Path(tmp)
+   source = root / 'tags.mjs'
+   source.write_text(r"""
+     export async function direct(o, tag, x) { return tag`a\n${x}b`; }
+     export async function nested(o, tag, x) { return o.accept('v' + tag`a${x}`); }
+     export function sync(o, tag, x) { return o.accept(tag`a${x}b`); }
+   """)
+   for level in (0, 2):
+    with self.subTest(level=level):
+     abc = root / f'tags-{level}.abc'
+     subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+                     f'--opt-level={level}', f'--output={abc}', source], check=True, capture_output=True)
+     out = root / str(level)
+     record = recover(abc, out)
+     self.assertEqual(record['source_status'], 0, record)
+     subprocess.run(['node', '--input-type=module', '-e', behavior, source, out / record['source']], check=True)
+
  def test_refusals(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)

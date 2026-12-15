@@ -135,9 +135,13 @@ bool PhaseCorridors::ConsumesOperands(const ValueOperation& operation) {
 bool PhaseCorridors::Event(const ValueOp& op, const OpEvaluation& placement) {
   // Proven guards retain their raw origin/anchor, with neither a source
   // observation nor a language effect in the native expression corridor.
+  // Private template arrays have no observable writes or escaping identities.
+  // VerifyTemplateConstructions checks their raw events and exception ports.
+  // Keep the intrinsic, substitutions and invocation in the language order.
   return op.life == ValueLife::kLive && placement.kind != EvaluationKind::kAlias &&
       placement.kind != EvaluationKind::kElidedPure && placement.kind != EvaluationKind::kCellGuard &&
-      placement.kind != EvaluationKind::kReceiverGuard && OrderedEvaluation(op);
+      placement.kind != EvaluationKind::kReceiverGuard &&
+      placement.kind != EvaluationKind::kTemplateConstruction && OrderedEvaluation(op);
 }
 PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& plan,
     PhaseLiteralIntervals literals, CheckedReadFusion checked)

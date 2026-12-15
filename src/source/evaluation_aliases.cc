@@ -998,6 +998,17 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
         Require(root == (source ? plan.aliases[source->value] : value), Error::kOwnership);
         continue;
       }
+      // Template construction takes over private array transports after
+      // alias compression. Check the copy equation independently of the
+      // template proof, which verifies privacy and event ownership later.
+      if (result && plan.operations[result->op.value].kind == EvaluationKind::kTemplateConstruction &&
+          std::holds_alternative<ValueCopy>(graph.ops[result->op.value].operation)) {
+        const auto& copy = graph.ops[result->op.value];
+        const auto source = AliasInput(graph, copy);
+        Require(copy.result == ValueId{static_cast<std::uint32_t>(i)} && source &&
+                root.value != i && plan.aliases[source->value] == root, Error::kOwnership);
+        continue;
+      }
       if (root.value == i) {
         Require(!result || plan.operations[result->op.value].kind != EvaluationKind::kAlias, Error::kOwnership);
         continue;
