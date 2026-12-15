@@ -1894,7 +1894,17 @@ class FlowBuilder {
       const auto branch=New({logical->operation==TreeLogical::kNullish?FlowEventKind::kNullishBranch:FlowEventKind::kTruthBranch,{},{},logical->left});
       Link(start,Expr(logical->left,context.Operand(branch)));
       const auto right=logical->operation==TreeLogical::kOr?FlowCompletion::kNotTaken:FlowCompletion::kTaken;
-      Link(branch,context.next,right==FlowCompletion::kTaken?FlowCompletion::kNotTaken:FlowCompletion::kTaken);
+      const auto keep = right == FlowCompletion::kTaken ? FlowCompletion::kNotTaken : FlowCompletion::kTaken;
+      auto destination = context.next;
+      const auto& test = events_[destination.value];
+      // Short-circuiting returns the tested operand unchanged. An immediate
+      // test of that same result cannot choose the opposite arm.
+      if (!test.carried_intrinsic && test.expression == at.id && test.kind == events_[branch.value].kind) {
+        for (auto edge = test.outgoing; edge; edge = edges_[*edge].outgoing) {
+          if (edges_[*edge].completion == keep) destination = edges_[*edge].to;
+        }
+      }
+      Link(branch, destination, keep);
       Link(branch,Expr(logical->right,context),right);return;
     }
     if(const auto* array=std::get_if<ArrayExpr>(&node)) {

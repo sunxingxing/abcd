@@ -4,6 +4,7 @@
 #include "../../../src/source/tree_structure.h"
 #include "../../../src/source/family_print.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -81,13 +82,29 @@ void Conditionals() {
     Fixture f;
     auto value = f.Add(TreeLiteral{NullLiteral{}});
     for (unsigned i = 0; i < count; ++i)
-      value = f.Add(ConditionalExpr{f.Add(TreeLiteral{BooleanLiteral{true}}), value,
+      value = f.Add(ConditionalExpr{f.Invoke(u"test"), value,
           f.Add(TreeLiteral{UndefinedLiteral{}})});
     f.Return(value);
     const auto source = Print(f.tree);
-    std::size_t found = 0, offset = 0;
-    while ((offset = source.find(" ? ", offset)) != std::string::npos) { ++found; offset += 3; }
-    Check(found == count);
+    // Each shared fallback folds a pair of conditions into one short-circuit test.
+    const auto occurrences = [&](std::string_view token) {
+      unsigned total = 0;
+      for (auto pos = source.find(token); pos != std::string::npos;
+           pos = source.find(token, pos + token.size())) ++total;
+      return total;
+    };
+    Check(occurrences("test()") == count);
+    Check(occurrences("&&") == count / 2);
+    Check(occurrences("?") == count - count / 2);
+    Check(occurrences(":") == occurrences("?"));
+    if (count > 1) {
+      auto distinct = f.tree;
+      const auto last = std::get<ConditionalExpr>(distinct.expressions.back().expression).alternate;
+      distinct.expressions[last.value].expression = TreeLiteral{BooleanLiteral{false}};
+      const auto printed = Print(distinct);
+      Check(printed.find("false") != std::string::npos);
+      Check(std::count(printed.begin(), printed.end(), '?') == 1 + count / 2);
+    }
     for (unsigned child = 0; child < 3; ++child) {
       auto invalid = f.tree;
       auto& node = std::get<ConditionalExpr>(invalid.expressions.back().expression);
