@@ -801,13 +801,28 @@ class OperandSelections {
         // whose result is itself saved before the final phi input.
         if (input.region == *index) group.arm.previous_join = preceding;
         preceding = regions[*index].join;
-        // The selected value may feed an eager operand of the incoming
-        // expression. Its earlier siblings still execute inside this arm.
+        // Eager siblings begin inside the same lazy arm even if their
+        // consumer feeds another predicate before reaching the arm's phi.
         const auto root = roots_[input.consumer.value];
-        if (BeforeLogicalFusion(graph_, plan_, root.value).kind != EvaluationKind::kPhiInput)
-          continue;
-        if (input.region == *index) group.arm.start = start;
-        start = nullptr;
+        const auto predicate = predicates_.Owner(root).value_or(root);
+        const auto test = region_index.Find(predicate);
+        const bool nested_test = test && regions[*test].parent == region.branch;
+        const bool incoming = BeforeLogicalFusion(graph_, plan_, root.value).kind == EvaluationKind::kPhiInput;
+        if (input.region == *index) {
+          if (incoming) group.arm.start = start;
+          else if (nested_test) {
+            // A nested test needs the outer interval only for a saved
+            // eager sibling. Independent references own their own prefix.
+            for (auto u = graph_.ops[input.consumer.value].first_use.value; u < input.input.value; ++u) {
+              const auto producer = EvaluationProducer(graph_, plan_, UseId{u});
+              if (producer && SavedEagerInput(*producer, true) == UseId{u}) {
+                group.arm.start = start;
+                break;
+              }
+            }
+          }
+        }
+        if (incoming) start = nullptr;
       }
       // Index nested arm predicates under the same execution root.
       if (!region.parent || !branches[region.parent->value]) continue;
@@ -2221,6 +2236,16 @@ class OperandSelections {
       return ValueAvailableAt(graph_, predicates_.order->Dominators(), value, use.block, use.order);
     };
     if (!original || !available(*original, test)) return false;
+    // Replay sees a previously saved sibling inline at its unique use.
+    // The joint operand proof checks that exact occurrence independently.
+    if (source.value < plan_.phase_references.size()) {
+      const auto use = plan_.phase_references[source.value];
+      if (use && use->value < graph_.uses.size() && SavedUse(source, true) == use) {
+        const auto* owner = std::get_if<OpId>(&graph_.uses[use->value].owner);
+        if (owner && PredicateOwns(test, *owner) && ArgumentOccurrence(use, *owner) &&
+            (!boundary || available(*original, *boundary))) return true;
+      }
+    }
     const auto result = RetainedPrefixCompletion(source);
     return result && (*original == *result || available(*result, test)) &&
         (!boundary || available(*result, *boundary));

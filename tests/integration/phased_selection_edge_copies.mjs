@@ -357,9 +357,10 @@ async function checkForwardedParallelPhis() {
     // saved value. It may be published only if that assignment is preserved.
     assert.deepEqual(observe(original, true, 'object', 'height').result,
       ['left', equivalent ? 'left' : 'prior']);
-    if (!equivalent && record?.source_status === 3) continue;
-    assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
-    const recovered = (await load(readFileSync(join(out, record.source), 'utf8'))).run;
+    assert.equal(record.source_status, equivalent ? 0 : 5, name);
+    const text = readFileSync(join(out, record.source ?? record.approximate_source), 'utf8');
+    if (!equivalent) assert.match(text, /APPROXIMATE.*Reflect\.apply/);
+    const recovered = (await load(text)).run;
     for (const branch of [false, true]) for (const model of ['null', 'undefined', 'object']) {
       for (const fault of [null, 'callee', 'prefix', 'width', 'width-coercion', 'height', 'height-coercion', 'invoke']) {
         const args = [branch, model, fault];
