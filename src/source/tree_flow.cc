@@ -1998,15 +1998,11 @@ class FlowCheck {
           op.normal == analysis::LanguageEffect::kAllocation &&
           op.before_throw == analysis::LanguageEffect::kNone &&
           op.exceptional == analysis::ExceptionalCompletion::kImpossible) return;
-      const auto& placement = evaluation_.operations[operation.value];
-      if (placement.kind == EvaluationKind::kPhiInput && placement.consumer &&
-          analysis::IsValueOperation<analysis::ValueLexicalLoad>(op.operation)) {
-        const auto* phi = std::get_if<analysis::ValueId>(&graph_.uses[placement.consumer->value].owner);
-        // The selected arm still owns this read and its order. A proved
-        // initialized read has no exception to route through a handler.
-        if (phi && phi->value < evaluation_.logical_values.size() && evaluation_.logical_values[phi->value] &&
-            CanElideEvaluation(graph_, evaluation_, operation)) return;
-      }
+      // The evaluation verifier owns occurrence and order. A proved
+      // initialized lexical read has no exception to route, whether
+      // used directly or by a selected arm. Guarded reads stay protected.
+      if (analysis::IsValueOperation<analysis::ValueLexicalLoad>(op.operation) &&
+          CanElideEvaluation(graph_, evaluation_, operation)) return;
       LocationScope witness(*this, At(operation));
       Require(false, Error::kPlacement);
     };

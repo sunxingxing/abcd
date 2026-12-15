@@ -223,6 +223,45 @@ try {
     for (const value of [null, 0, 4]) for (let stop = 0; stop <= 6; ++stop)
       assert.deepEqual(invoke(restored.run, value, stop), invoke(reference.run, value, stop));
   }
+  // The unrelated final selection also activates expression scope replay.
+  // Only the initialized capture can cross the try entry, never a getter.
+  for (const [name, base, call] of [
+    ['captureEntry', 'obj', 't.f(a)'],
+    ['captureChain', 'obj', 't.log.f(a)'],
+    ['getterEntry', 'obj.log', 't.f(a)'],
+  ]) {
+    const code = `export function make(obj, g) {
+      return function(a) {
+        const t = ${base};
+        try { ${call}; } catch (e) { g(e); }
+        return a ? g(a) : g(1);
+      };
+    }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    function observe(make, value, failure) {
+      const events = [];
+      function note(event) {
+        events.push(event);
+        if (event === failure) throw event;
+      }
+      const obj = {
+        get log() { note('get'); return this; },
+        f(arg) { assert.equal(this, obj); note('call'); events.push(arg); },
+      };
+      const run = make(obj, arg => { events.push(arg); return arg; });
+      try {
+        return {events, result:run(value)};
+      } catch (error) {
+        assert.equal(error, failure);
+        return {events, thrown:error};
+      }
+    }
+    for (const value of [0, 7]) for (const failure of [null, 'get', 'call'])
+      assert.deepEqual(observe(restored.make, value, failure), observe(original.make, value, failure));
+  }
   // A saved reference input runs before method lookup. Get, conversion
   // and Set still run after lookup, and only postfix passes the old number.
   for (const [name, expr] of [
