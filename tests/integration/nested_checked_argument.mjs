@@ -738,6 +738,48 @@ try {
       }
     }
   }
+  for (const [name, expression] of [
+    ['tagChoice', 'x.value ?? x.fallback()'],
+    ['tagMethod', 'x.read() ?? x.fallback()'],
+    ['tagDirect', 'x.value'],
+  ]) {
+    const source = 'export function run(obj,x){return obj.tag`left${' + expression + '}right`;}';
+    const original = await load(source, 'run');
+    const observeTag = (run, value, fault) => {
+      const events = [];
+      const obj = {get tag() {
+        events.push('lookup');
+        if (fault === 'lookup') throw fault;
+        return function(strings, result) {
+          events.push('call');
+          return [this === obj, [...strings], [...strings.raw], result];
+        };
+      }};
+      const x = {
+        get value() {
+          events.push('value');
+          delete obj.tag;
+          if (fault === 'value') throw fault;
+          return value;
+        },
+        read() { events.push('read'); return this.value; },
+        fallback() {
+          events.push('fallback');
+          if (fault === 'fallback') throw fault;
+          return 7;
+        },
+      };
+      try { return [run(obj, x), events]; }
+      catch (error) { return [error, events]; }
+    };
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt), 'run');
+      for (const value of [null, undefined, 0]) for (const fault of ['', 'lookup', 'value', 'fallback']) {
+        assert.deepEqual(observeTag(recovered, value, fault), observeTag(original, value, fault));
+        ++comparisons;
+      }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});

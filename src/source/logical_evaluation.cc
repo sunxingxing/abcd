@@ -2496,6 +2496,9 @@ class Domain {
     // Its owned children/definitions have already been ordered by LiteralPlan;
     // counting them again would split that expression. Staged outer fields
     // remain distinct events, including after conversion to kInitializer.
+    // TemplateConstructions proves private array writes form one ordered
+    // template object. Only its site advances this outer argument clock.
+    if (TemplateOwned(plan_, id)) return 0;
     if (LocalLiteralMember(graph_, plan_, id)) return 0;
     return Events(graph_.ops[id.value], plan_.operations[id.value]);
   }
