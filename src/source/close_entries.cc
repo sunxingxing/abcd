@@ -1225,7 +1225,10 @@ class Derivation {
       // A labelled break can skip the inner iterator's exhaustion code. Cut
       // at the exact join with an independent enclosing-loop exit; the
       // ordinary control verifier still owns which lexical loop is exited.
-      if(loop && EnclosingBreakTarget(*loop,n,incoming))
+      // A local handler can rejoin an outer loop on a close failure. Its
+      // normal close exits still share the guard, so their join cannot
+      // witness a transfer independent of this close.
+      if(loop && !Dominates(start.first,n) && EnclosingBreakTarget(*loop,n,incoming))
         return {{PendingCompletionKind::kBreak,{},n},incoming.source,incoming,continuation};
       if(node.phase==ExceptionPhase::kBefore) {
         if(const auto* ret=std::get_if<ReturnOperation>(&instruction.operation)) {
