@@ -6,6 +6,7 @@
 #include "recovery_flow.h"
 namespace abcd::source {
 class FlowDominanceCache;
+[[nodiscard]] bool PreservesYieldThrowRelay(const LegacyFlowProjection&, const OriginalYieldThrowRelay&);
 [[nodiscard]] bool IsPatternExceptionSave(const FunctionTree&, const OriginalFlow&, const OriginalSourceDefinition&);
 [[nodiscard]] std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow&, const FunctionTree* = nullptr, const LegacyFlowProjection* = nullptr, FlowDominanceCache* = nullptr,
     std::span<const FlowCloseFailureArrival> = {}, std::span<const FlowOptionalId<ExprId>> projected_reads = {});

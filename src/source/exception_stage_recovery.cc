@@ -7,6 +7,8 @@
 #include <bit>
 #include <limits>
 
+#include "binding_initializer.h"
+#include "binding_projection.h"
 #include "flow_dominance.h"
 #include "flow_motion.h"
 #include "flow_definitions.h"
@@ -76,6 +78,34 @@ bool ResultStageCountsMatch(const RecoveryFlow& flow, std::vector<ResultStageBou
   return true;
 }
 }  // namespace
+bool PreservesYieldThrowRelay(const LegacyFlowProjection& projection, const OriginalYieldThrowRelay& relay) {
+  // Only the verified synthetic catch may forward the exception. The
+  // private flag write, payload read and guard must survive this proposal.
+  const auto changed = [](auto values, auto id) {
+    if (values.empty()) return false;
+    RequireTree(id.value < values.size(), TreeStructureError::kOwnership);
+    return bool(values[id.value]);
+  };
+  for (const auto statement : relay.statements) {
+    if (changed(projection.omitted, statement) || changed(projection.initializers, statement) ||
+        changed(projection.forwarded_values, statement) || changed(projection.statement_values, statement) ||
+        changed(projection.undefined_stores, statement) || changed(projection.declaration_values, statement) ||
+        changed(projection.declaration_completions, statement) || changed(projection.loop_declarations, statement)) return false;
+  }
+  for (const auto expression : relay.expressions) {
+    if (changed(projection.replacements, expression) || changed(projection.transports, expression) ||
+        changed(projection.read_literals, expression) ||
+        changed(projection.read_sources, expression)) return false;
+  }
+  // Read substitutions address canonical storage slots. The expression
+  // edits above are occurrence-specific and use a separate ID space.
+  const BindingProjection bindings{projection.aliases, projection.storage, projection.read_bindings};
+  for (const auto binding : {relay.flag, relay.caught}) {
+    if (bindings.Storage(binding) != binding || bindings.Read(binding) != binding ||
+        changed(projection.literals, binding)) return false;
+  }
+  return true;
+}
 bool IsPatternExceptionSave(const FunctionTree& tree, const OriginalFlow& flow,
                             const OriginalSourceDefinition& definition) {
   if (tree.symbols[definition.binding.value].temporary != TemporaryReason::kExceptionSnapshot) return false;

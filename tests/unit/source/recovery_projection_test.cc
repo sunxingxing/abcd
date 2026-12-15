@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/flow_units.h"
+#include "../../../src/source/exception_stage_recovery.h"
 #include "../../../src/source/binding_normalization.h"
 #include "../../../src/source/expression_observation.h"
 #include "../../../src/source/recovery_projection.h"
@@ -27,6 +28,31 @@ using namespace abcd::source;
 namespace {
 void Check(bool value,std::source_location at=std::source_location::current()) {
   if(!value){std::cerr<<"projection check "<<at.line()<<'\n';std::abort();}
+}
+void YieldRelayProjection() {
+  OriginalYieldThrowRelay relay{};
+  relay.flag = SymbolId{0};
+  relay.caught = SymbolId{1};
+  std::array<std::optional<SymbolId>, 3> bindings{};
+  LegacyFlowProjection projection{};
+  projection.read_bindings = bindings;
+  // An unrelated symbol can share a numeric index with a relay expression.
+  for (const auto index : {2U, 200U, 201U, 400U}) {
+    relay.expressions.fill(ExprId{index});
+    bindings[2] = relay.caught;
+    std::vector<std::optional<SymbolId>> occurrences(index + 1);
+    projection.read_sources = occurrences;
+    Check(PreservesYieldThrowRelay(projection, relay));
+    occurrences[index] = relay.flag;
+    Check(!PreservesYieldThrowRelay(projection, relay));
+    occurrences[index].reset();
+    bindings[2].reset();
+    for (const auto symbol : {relay.flag, relay.caught}) {
+      bindings[symbol.value] = SymbolId{2};
+      Check(!PreservesYieldThrowRelay(projection, relay));
+      bindings[symbol.value].reset();
+    }
+  }
 }
 void PackedLiveness() {
   constexpr std::uint32_t bindings = 201;
@@ -3030,6 +3056,7 @@ int main(int argc,char** argv) {
     return 0;
   }
   if (argc == 1) InitializedCaptureReference();
+  YieldRelayProjection();
   RetainedRecoverySubtrees();
   if (argc == 2 && std::string_view(argv[1]) == "--stage-retention") return 0;
   CanonicalBoundaries();
