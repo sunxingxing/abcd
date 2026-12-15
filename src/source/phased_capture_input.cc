@@ -56,8 +56,8 @@ InputBindingResult BindPhasedFunctionInputs(
   if (const auto* error = std::get_if<InputBindingError>(&checked)) return *error;
   const auto site = std::get<CheckedSite>(checked);
   const auto input = parent.TreeInput(body);
-  const ScopeFacts scopes(ExceptionScopeFacts{input.input.flow, input.input.environments, locals, site.before,
-      true});
+  const auto scopes = ScopeFacts(ExceptionScopeFacts{input.input.flow, input.input.environments, locals, site.before,
+      true}).ForCreation(parent.Graph(), creation.instruction);
   auto built = BuildCapturePlan(scopes, creation.instruction, creation.binding, child.Captures());
   if (const auto* error = std::get_if<CaptureFailure>(&built)) return *error;
   auto result = std::get<CapturePlan>(std::move(built));
@@ -73,8 +73,8 @@ std::variant<std::uint64_t, CaptureFailure, InputBindingError> VerifyPhasedFunct
   if (const auto* error = std::get_if<InputBindingError>(&checked)) return *error;
   const auto site = std::get<CheckedSite>(checked);
   const auto input = parent.TreeInput(body);
-  const ScopeFacts scopes(ExceptionScopeFacts{input.input.flow, input.input.environments, locals, site.before,
-      true});
+  const auto scopes = ScopeFacts(ExceptionScopeFacts{input.input.flow, input.input.environments, locals, site.before,
+      true}).ForCreation(parent.Graph(), creation.instruction);
   const auto verified = VerifyCapturePlan(scopes, creation.instruction, creation.binding, child.Captures(), plan);
   if (const auto* error = std::get_if<CaptureFailure>(&verified)) return *error;
   return std::uint64_t{};

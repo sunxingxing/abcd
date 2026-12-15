@@ -7,7 +7,17 @@
 #include "abcd/analysis/semantic_validation.h"
 #include "abcd/analysis/exception_locals.h"
 
+namespace abcd::analysis { struct ValueProgram; }
 namespace abcd::source {
+class ClosurePublication {
+ public:
+  [[nodiscard]] bool Initializes(const analysis::LocalAccessPlan&, analysis::InstructionId,
+                                 analysis::LocalCellId) const;
+ private:
+  friend class ScopeFacts;
+  analysis::InstructionId creation_{};
+  std::optional<analysis::InstructionId> store_;
+};
 class FunctionContext;
 // Borrowed genuine constructor/buffer-member context at DEFINECLASSWITHBUFFER.
 // Defined members retain their real FunctionCreation binding instead. This is
@@ -70,7 +80,8 @@ class NormalScopeFacts {
   [[nodiscard]] std::variant<CaptureCell, ScopeError> Rebase(
       analysis::InstructionId creation, analysis::CapturedSlot capture,
       analysis::CaptureDomain requirement,
-      std::optional<analysis::InstructionId>* deferred = nullptr) const;
+      std::optional<analysis::InstructionId>* deferred = nullptr,
+      const ClosurePublication* publication = nullptr) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site,
       const analysis::CreationBinding& creation) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const ClassCaptureSite& creation) const;
@@ -102,7 +113,7 @@ struct ExceptionScopeFacts {
   [[nodiscard]] std::variant<CaptureCell, ScopeError> Rebase(
       analysis::InstructionId site, analysis::CapturedSlot capture, analysis::CaptureDomain domain,
       std::optional<analysis::InstructionId>* deferred = nullptr,
-      CaptureStorageForm* storage = nullptr) const;
+      CaptureStorageForm* storage = nullptr, const ClosurePublication* publication = nullptr) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const analysis::CreationBinding& creation) const;
   [[nodiscard]] bool Matches(analysis::InstructionId site, const ClassCaptureSite& creation) const;
   analysis::ClosureWrites Writes() const { return locals.writes; }
@@ -116,6 +127,7 @@ class ScopeFacts {
   ScopeFacts(const analysis::SemanticMethod& method, const analysis::EnvironmentFlow& environments,
       const analysis::LocalAccessPlan& locals, const analysis::DefinedCaptures& defined,
       analysis::ClosureWrites writes) : input_(NormalScopeFacts(method, environments, locals, defined, writes)) {}
+  [[nodiscard]] ScopeFacts ForCreation(const analysis::ValueProgram&, analysis::InstructionId) const;
   explicit ScopeFacts(ExceptionScopeFacts input) : input_(input) {}
   [[nodiscard]] std::variant<CaptureCell, ScopeError> Rebase(
       analysis::InstructionId site, analysis::CapturedSlot capture, analysis::CaptureDomain domain,
@@ -125,6 +137,7 @@ class ScopeFacts {
   [[nodiscard]] analysis::ClosureWrites Writes() const;
  private:
   std::variant<NormalScopeFacts, ExceptionScopeFacts> input_;
+  ClosurePublication publication_;
 };
 }  // namespace abcd::source
 #endif

@@ -37,7 +37,8 @@ bool ExceptionScopeFacts::Matches(analysis::InstructionId site, const ClassCaptu
 }
 std::variant<CaptureCell, ScopeError> ExceptionScopeFacts::Rebase(
     analysis::InstructionId site, analysis::CapturedSlot capture, analysis::CaptureDomain domain,
-    std::optional<analysis::InstructionId>* deferred, CaptureStorageForm* storage) const {
+    std::optional<analysis::InstructionId>* deferred, CaptureStorageForm* storage,
+    const ClosurePublication* publication) const {
   if (deferred) deferred->reset();
   if (storage) *storage = CaptureStorageForm::kNative;
   using Error = ScopeError;
@@ -89,6 +90,8 @@ std::variant<CaptureCell, ScopeError> ExceptionScopeFacts::Rebase(
       const auto& prefix = *prefixes[id];
       return prefix.allocation == *plan.allocations[environment.value] && prefix.store == found->store;
     };
+    if (domain != analysis::CaptureDomain::kDefined && locals.writes == analysis::ClosureWrites::kLanguage &&
+        publication && publication->Initializes(plan, site, {id})) return CaptureCell{cell};
     if (unobserved(plan.module_prefix_initializations)) return CaptureCell{cell};
     // Preserve the existing native declaration when the read can reproduce
     // TDZ. The private prefix fills the remaining Language obligations.
