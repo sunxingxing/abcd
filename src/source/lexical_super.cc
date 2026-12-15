@@ -8,6 +8,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "exception_stage_recovery.h"
 #include "class_tree.h"
 #include "tree_checks.h"
 #include "flow_liveness.h"
@@ -291,6 +292,9 @@ class Check {
       for (auto& effect : effects) { effect = ExpressionEvaluation::kRequired; }
       LegacyFlowProjection projection{aliases, literals, replacements, omitted, effects, normal};
       projection.original = t.original;
+      const auto snapshots = t.original ? PrivateExceptionSnapshots(tree, *t.original) :
+          std::vector<std::uint8_t>{};
+      projection.private_bindings = snapshots;
       auto built = BuildRecoveryFlow(tree, projection);
       if (const auto* error = std::get_if<TreeStructureError>(&built)) throw *error;
       const auto& flow = std::get<RecoveryFlow>(built);

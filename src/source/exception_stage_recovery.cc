@@ -20,6 +20,33 @@
 #include "tree_print_trace.h"
 
 namespace abcd::source {
+std::vector<std::uint8_t> PrivateExceptionSnapshots(const FunctionTree& tree, const OriginalFlow& original) {
+  const auto need = [](bool ok) { RequireTree(ok, TreeStructureError::kOwnership); };
+  std::vector<std::uint8_t> private_snapshots;
+  if (!original.exception_stages.empty() || !original.close_exception_stages.empty() ||
+      !original.forwarded_exception_stages.empty() ||
+      !original.enumeration_steps.assignments.empty() ||
+      (original.iterations && !original.iterations->step_assignments.empty())) {
+    private_snapshots.resize(tree.symbols.size());
+    const auto private_stage = [&](ExprId assignment) {
+      need(assignment.value < original.definitions.size());
+      const auto* definition = original.definitions.Find(assignment);
+      need(definition && definition->binding.value < tree.symbols.size());
+      const auto& symbol = tree.symbols[definition->binding.value];
+      need(symbol.kind == BindingKind::kCompilerTemporary &&
+          symbol.temporary == TemporaryReason::kExceptionSnapshot);
+      private_snapshots[definition->binding.value] = 1;
+    };
+    for (const auto& stage : original.exception_stages) private_stage(stage.assignment);
+    for (const auto& stage : original.close_exception_stages) private_stage(stage.assignment);
+    for (const auto& stage : original.forwarded_exception_stages) private_stage(stage.assignment);
+    for (const auto assignment : original.enumeration_steps.assignments) private_stage(assignment);
+    if (original.iterations) for (const auto assignment : original.iterations->step_assignments)
+      private_stage(assignment);
+  }
+  return private_snapshots;
+}
+
 namespace {
 using ResultStageBoundary = FlowResultStageBoundary;
 // Result completion and its write may be the SAME flow point: queries see

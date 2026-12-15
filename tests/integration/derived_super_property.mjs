@@ -201,6 +201,58 @@ async function receiverPrefixCases(directory) {
   }
 }
 
+async function captureSnapshots(directory) {
+  for (const asyncMethod of [false, true]) {
+    const name = asyncMethod ? 'asyncSnapshot' : 'snapshot';
+    const code = `
+      class Parent { read() { return this.token; } }
+      export class Child extends Parent {
+        read() { return -1; }
+        ${asyncMethod ? 'async ' : ''}run(input) {
+          return (ok, fail) => {
+            let value;
+            try {
+              value = input.first();
+              ok(() => super.read(), [value, input.next()]);
+            } catch (error) { fail(value, error); }
+          };
+        }
+      }`;
+    const observe = async text => {
+      const {Child} = await import('data:text/javascript,' + encodeURIComponent(text));
+      const instance = new Child();
+      instance.token = 31;
+      const results = [];
+      for (const fault of ['', 'first', 'next', 'read']) {
+        const step = key => {
+          if (fault === key) throw key;
+          return key;
+        };
+        const invoke = await instance.run({first: () => step('first'), next: () => step('next')});
+        invoke((read, args) => {
+          results.push([read.call({token: 99}), args]);
+          step('read');
+        }, (value, error) => results.push([value, error]));
+      }
+      return results;
+    };
+    const expected = await observe(code);
+    const input = join(directory, name + '.js');
+    writeFileSync(input, code);
+    for (const level of [0, 2]) {
+      const output = join(directory, name + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + level, '--output=' + abc, input]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(row => row.source_status !== 2);
+      assert.ok(record.source_complete, JSON.stringify(record.source_failure));
+      assert.deepEqual(await observe(readFileSync(join(output, record.source), 'utf8')), expected);
+    }
+  }
+}
+
 const temp = mkdtempSync(join(tmpdir(), 'abcd-derived-super-'));
 try {
   for (const {name, args = 'mode', className = 'Child', body, refused = false, ark} of cases) {
@@ -250,6 +302,7 @@ try {
     }
   }
   await receiverPrefixCases(temp);
+  await captureSnapshots(temp);
 } finally {
   rmSync(temp, {recursive: true, force: true});
 }

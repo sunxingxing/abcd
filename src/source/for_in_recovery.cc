@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "exception_stage_recovery.h"
 #include "recovery_flow.h"
 #include "forwarded_exclusion.h"
 #include "flow_dominance.h"
@@ -357,31 +358,8 @@ static std::variant<TreeStorage,TreeStructureError> VerifyInitialProtocolRecover
     for(std::uint32_t i=0;i<aliases.size();++i){aliases[i]=SymbolId{i};}
     for(auto& effect:effects){effect=ExpressionEvaluation::kRequired;}
     LegacyFlowProjection projection{aliases,literals,replacements,omitted,effects,normal};projection.original=&original;
-    std::vector<std::uint8_t> private_snapshots;
-    if (!original.exception_stages.empty() || !original.close_exception_stages.empty() ||
-        !original.forwarded_exception_stages.empty() ||
-        !original.enumeration_steps.assignments.empty() ||
-        (original.iterations && !original.iterations->step_assignments.empty())) {
-      private_snapshots.resize(tree.symbols.size());
-      const auto private_stage = [&](ExprId assignment) {
-        Need(assignment.value < original.definitions.size());
-        const auto* definition = original.definitions.Find(assignment);
-        Need(definition && definition->binding.value < tree.symbols.size());
-        const auto& symbol = tree.symbols[definition->binding.value];
-        Need(symbol.kind == BindingKind::kCompilerTemporary &&
-            symbol.temporary == TemporaryReason::kExceptionSnapshot);
-        private_snapshots[definition->binding.value] = 1;
-      };
-      for (const auto& stage : original.exception_stages) private_stage(stage.assignment);
-      for (const auto& stage : original.close_exception_stages) private_stage(stage.assignment);
-      for (const auto& stage : original.forwarded_exception_stages) private_stage(stage.assignment);
-      for (const auto assignment : original.enumeration_steps.assignments) private_stage(assignment);
-      if (original.iterations) for (const auto assignment : original.iterations->step_assignments)
-        private_stage(assignment);
-      // TreeEdgeFlow already bound these slots to their original catch phis.
-      // The shared cell analysis still checks that they cannot escape.
-      projection.private_bindings = private_snapshots;
-    }
+    const auto snapshots = PrivateExceptionSnapshots(tree, original);
+    projection.private_bindings = snapshots;
     auto result=BuildRecoveryFlow(tree,projection);
     if(const auto* error=std::get_if<TreeStructureError>(&result))return *error;
     const auto& checked=std::get<RecoveryFlow>(result);
