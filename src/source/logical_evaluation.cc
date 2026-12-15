@@ -4220,6 +4220,12 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
     const auto branch = *plan.logical_values[value.value];
     return index.consumers[branch.value].keep == joint_proposals[*joint_values[value.value]].keep;
   };
+  std::vector<std::optional<UseId>> deferred_forwarding;
+  const auto publish_child = [&](const SelectionRegion& region) {
+    if (plan.logical_values.empty()) plan.logical_values.resize(graph.values.size());
+    plan.logical_values[region.merged.value] = region.branch;
+    plan.operations[region.branch.value] = {EvaluationKind::kLogicalValue, region.forwarded, {}};
+  };
   bool pending_forwarding = false;
   for (const auto& region : regions) {
     if (!region.forwarded) continue;
@@ -4229,12 +4235,13 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
     // keep occurrence is sealed. Reference completion publishes any children
     // it later proves, using the same original incoming occurrence.
     if (!joint_values.empty() && joint_values[parent.value] &&
-        (!locally_sealed(parent) || plan.logical_values[parent.value] != region.parent))
+        (!locally_sealed(parent) || plan.logical_values[parent.value] != region.parent)) {
+      if (deferred_forwarding.empty()) deferred_forwarding.resize(graph.ops.size());
+      deferred_forwarding[region.branch.value] = region.forwarded;
       continue;
+    }
     if (!pending_forwarding) pending_forwarding = !prefixes.PrefixesReady(*region.parent);
-    if (plan.logical_values.empty()) plan.logical_values.resize(graph.values.size());
-    plan.logical_values[region.merged.value] = region.branch;
-    plan.operations[region.branch.value] = {EvaluationKind::kLogicalValue, region.forwarded, {}};
+    publish_child(region);
   }
   // A member call may seal a prefix and its forwarded child together.
   // Keep proposals available to that proof, then restore ordinary edge
@@ -4252,6 +4259,21 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
       if (placement.consumer != region.forwarded) continue;
       placement = BeforeLogicalFusion(graph, plan, region.branch.value);
       plan.logical_values[region.merged.value].reset();
+    }
+  };
+  const auto publish_ordinary_children = [&] {
+    if (deferred_forwarding.empty()) return;
+    // Dropping a joint observation can leave an ordinary conditional with
+    // the same incoming edge. Recheck against committed owners only. Never
+    // transfer a speculative edge or replace a later reference placement.
+    const auto committed = FindSelectionExpressions(graph, *control, plan, nullptr, {}, true,
+        ConstructionArmDiscovery::kPublished);
+    for (const auto& region : committed) {
+      if (!region.forwarded || deferred_forwarding[region.branch.value] != region.forwarded ||
+          !region.parent || !region.complete_phi || !prefixes.PrefixesReady(*region.parent) ||
+          plan.operations[region.branch.value].kind != EvaluationKind::kRoot ||
+          (!plan.logical_values.empty() && plan.logical_values[region.merged.value])) continue;
+      publish_child(region);
     }
   };
   const auto retain_initial_joints = [&](std::span<const std::uint8_t> reference_owned) {
@@ -4284,6 +4306,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
     publish_nested_constructions();
     retain_initial_joints({});
     PublishJointOwners(plan, local_joint_values);
+    publish_ordinary_children();
     RetainProjectedSnapshotInputs(graph, plan, class_keys, regions);
     return effects;
   }
@@ -4405,6 +4428,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
     return a.call < b.call;
   });
   PublishJointOwners(plan, local_joint_values);
+  publish_ordinary_children();
   // The last discovery can publish decisions absent from the earlier view.
   // Reuse its rows so the projected first-read check visits those decisions
   // with their actual owning reference and conditional children.
