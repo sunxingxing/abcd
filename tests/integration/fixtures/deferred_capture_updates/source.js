@@ -37,3 +37,25 @@ export function collectUntil(rows, visit) {
   }
   return output;
 }
+
+export function recursiveReader(box) {
+  const token = box.token;
+  function read(depth) {
+    try { return depth ? read(depth - 1) : token; }
+    catch (error) { return null; }
+  }
+  return read;
+}
+
+export function guardedReader(box, enabled) {
+  const token = box.token;
+  try {
+    if (enabled) {
+      function read(depth) {
+        try { return depth ? read(depth - 1) : token; }
+        catch (error) { return null; }
+      }
+      return read;
+    }
+  } catch (error) { return null; }
+}

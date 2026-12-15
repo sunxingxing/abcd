@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "scope_facts.h"
+#include "../analysis/copy_observations.h"
 #include "function_context.h"
 
 #include <algorithm>
@@ -10,6 +11,54 @@
 #include <tuple>
 
 namespace abcd::source {
+bool ClosurePublication::Initializes(const analysis::LocalAccessPlan& locals,
+    analysis::InstructionId site, analysis::LocalCellId cell) const {
+  if (!store_ || site != creation_) return false;
+  const auto key = std::pair{cell.value, store_->value};
+  const auto found = std::lower_bound(locals.stores.begin(), locals.stores.end(), key,
+      [](const auto& row, auto target) { return std::pair{row.cell.value, row.instruction.value} < target; });
+  return found != locals.stores.end() && found->cell.value == cell.value && found->instruction == *store_;
+}
+
+ScopeFacts ScopeFacts::ForCreation(const analysis::ValueProgram& graph, analysis::InstructionId site) const {
+  using namespace analysis;
+  auto result = *this;
+  result.publication_ = {};
+  if (Writes() != ClosureWrites::kLanguage || site.value >= graph.input.sites.size()) return result;
+  const auto id = graph.input.sites[site.value];
+  if (!id || id->value >= graph.ops.size()) return result;
+  const auto& op = graph.ops[id->value];
+  const auto* creation = std::get_if<ValueFunctionCreation>(&op.operation);
+  if (!creation || creation->kind != CreationKind::kFunction || op.life != ValueLife::kLive || !op.result)
+    return result;
+  // The new closure cannot run until its first publication. If every copy
+  // ends at the same lexical store, that Commit initializes the captured
+  // binding before any invocation. A phi, call or foreign escape invalidates
+  // this proof. SSA availability prevents a renewed allocation between the
+  // dominating creation and its store to that same local environment.
+  std::optional<InstructionId> store;
+  bool private_value = true;
+  auto checked = VisitCopyObservations(graph, *op.result, [&](UseId, const OperandUse& use) {
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (!owner || use.role != OperandRole::kStoredValue ||
+        !std::holds_alternative<ValueLexicalStore>(graph.ops[owner->value].operation)) {
+      private_value = false;
+      return;
+    }
+    const auto& origin = graph.origins[graph.ops[owner->value].origin.value];
+    if (origin.disposition != OriginDisposition::kRetained || origin.site.value >= graph.input.sites.size() ||
+        graph.input.sites[origin.site.value] != *owner || (store && store->value != origin.site.value))
+      private_value = false;
+    store = InstructionId{origin.site.value};
+  });
+  if (std::holds_alternative<ValueSimplifyError>(checked)) throw std::bad_alloc{};
+  if (private_value && store) {
+    result.publication_.creation_ = site;
+    result.publication_.store_ = store;
+  }
+  return result;
+}
+
 bool NormalScopeFacts::Matches(analysis::InstructionId site,
     const analysis::CreationBinding& creation) const {
   const auto* ordinary = std::get_if<analysis::OrdinaryCapture>(&creation.capture);
@@ -30,7 +79,8 @@ bool NormalScopeFacts::Matches(analysis::InstructionId site, const ClassCaptureS
 }
 std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
     analysis::InstructionId creation, analysis::CapturedSlot capture,
-    analysis::CaptureDomain requirement, std::optional<analysis::InstructionId>* deferred) const {
+    analysis::CaptureDomain requirement, std::optional<analysis::InstructionId>* deferred,
+    const ClosurePublication* publication) const {
   using Error = ScopeError;
   if (deferred) deferred->reset();
   switch (requirement) {
@@ -94,6 +144,8 @@ std::variant<CaptureCell, ScopeError> NormalScopeFacts::Rebase(
          prefix.allocation.value>=block->first_instruction &&
          prefix.allocation.value<instruction && instruction<prefix.store.value);
   }
+  if (!initialized && language && writes_ == analysis::ClosureWrites::kLanguage &&
+      publication && publication->Initializes(locals_, creation, {id})) initialized = true;
   // Deferral: a Guarded read, or a source access under the approved premise.
   // Language obligations (handler-covered accesses) stay strict.
   const bool deferrable = requirement == analysis::CaptureDomain::kGuarded ||
@@ -216,7 +268,7 @@ std::variant<CaptureCell, ScopeError> ScopeFacts::Rebase(analysis::InstructionId
     std::optional<analysis::InstructionId>* deferred, CaptureStorageForm* storage) const {
   if (storage) *storage = CaptureStorageForm::kNative;
   if (const auto* normal = std::get_if<NormalScopeFacts>(&input_))
-    return normal->Rebase(site, capture, domain, deferred);
-  return std::get<ExceptionScopeFacts>(input_).Rebase(site, capture, domain, deferred, storage);
+    return normal->Rebase(site, capture, domain, deferred, &publication_);
+  return std::get<ExceptionScopeFacts>(input_).Rebase(site, capture, domain, deferred, storage, &publication_);
 }
 }  // namespace abcd::source

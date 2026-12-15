@@ -81,6 +81,15 @@ try {
     const [record] = records.filter(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record));
     const actual = await import(pathToFileURL(join(output, record.source)));
+    for (const name of ['recursiveReader', 'guardedReader']) {
+      const token = {};
+      const first = actual[name]({token}, true);
+      const second = actual[name]({token: first}, true);
+      assert.equal(first(4), token);
+      assert.equal(second(2), first);
+      assert.equal(first(0), token);
+    }
+    assert.equal(actual.guardedReader({}, false), undefined);
     for (const stop of [-1, 0, 1]) for (const fail of [-1, 0, 1]) {
       assert.deepEqual(observeDecision(actual.collectUntil, stop, fail),
         observeDecision(expected.collectUntil, stop, fail), `O${level}/decision/${stop}/${fail}`);

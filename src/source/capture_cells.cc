@@ -163,12 +163,12 @@ auto Prefixes(CaptureFunction function) {
   return function.module_prefix ? function.module_prefix->For(function.input) :
       std::span<const std::optional<analysis::LocalAccessPlan::UnexposedInitialization>>{};
 }
-CaptureParent Parent(CaptureFunction function) {
+CaptureParent Parent(CaptureFunction function, analysis::InstructionId site) {
   return {function.input.Identity(), function.input.Method(), function.values.graph,
       function.values.environments ? &*function.values.environments : nullptr,
       CaptureChild(function).Cells(), function.input.Input().instructions,
       function.input.Proof().locals.allocations, ScopeFacts(function.input.Input(), function.input.Proof(),
-          Prefixes(function), true),
+          Prefixes(function), true).ForCreation(function.values.graph, site),
       function.values.initializers.instances, function.defaults};
 }
 void Owner(const CaptureParent& parent) {
@@ -615,7 +615,7 @@ std::variant<std::uint64_t, CaptureCellFailure> VerifyCaptureCells(
     const CaptureCells& plan) {
   try {
     Owners(index, parent, child, creation);
-    const auto checked = VerifyCaptureTargets(Parent(parent), child, site, creation, plan);
+    const auto checked = VerifyCaptureTargets(Parent(parent, site), child, site, creation, plan);
     if (const auto* error = std::get_if<CaptureCellFailure>(&checked)) return *error;
     return std::uint64_t{};
   } catch (Error error) { return error; }
@@ -625,12 +625,12 @@ std::variant<CaptureCells, CaptureCellFailure> BindCaptureCells(
     analysis::InstructionId site, const CaptureSite& creation) {
   try {
     Owners(index, parent, child, creation);
-    auto bound = BuildCapturePlan(ScopeFacts(parent.input.Input(), parent.input.Proof(),
-        Prefixes(parent), true),
+    auto owner = Parent(parent, site);
+    auto bound = BuildCapturePlan(owner.scopes,
         site, creation, child.Input().Captures());
     if (const auto* error = std::get_if<CaptureFailure>(&bound)) return InputError(*error);
     auto input = std::get<CapturePlan>(std::move(bound));
-    auto built = BindCaptureTargets(Parent(parent), child, site, creation, std::move(input));
+    auto built = BindCaptureTargets(owner, child, site, creation, std::move(input));
     if (const auto* error = std::get_if<CaptureCellFailure>(&built)) return *error;
     auto result = std::get<CaptureCells>(std::move(built)); return result;
   } catch (Error error) { return error;
