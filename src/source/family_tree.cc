@@ -2309,7 +2309,18 @@ class FamilyTrees {
         attempt(DefaultBody::BuildCaptured(values.graph,
             *values.environments, *values.cells, parameters, direct, length));
       } else if (!direct.values.empty()) {
-        attempt(DefaultBody::Build(values.graph, parameters, direct, length));
+        // A literal prefix can leave an imported default in the body,
+        // changing the concurrent request set. Prefer a longer proven
+        // signature before projecting the prefix and losing its input graph.
+        const auto& context = i == 0 ? *root : *member.context;
+        if (context.Concurrent() && direct.values.back().parameter + 1 < frame.parameters) {
+          auto expressions = Take<DefaultCandidates, DefaultCandidateError>(
+              FindParameterExpressionCandidates(values.graph, parameters, length));
+          if (expressions.values.size() > direct.values.size())
+            attempt(DefaultBody::BuildExpressions(values.graph, parameters, expressions,
+                length, ParameterObjectPlacement::kKeepInBody));
+        }
+        if (!projected) attempt(DefaultBody::Build(values.graph, parameters, direct, length));
       } else {
         auto expressions = Take<DefaultCandidates, DefaultCandidateError>(
             FindParameterExpressionCandidates(values.graph, parameters, length));

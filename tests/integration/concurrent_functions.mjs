@@ -126,6 +126,36 @@ function erasedRequestCases() {
     assert.equal(failure.method, method);
     assert.equal(failure.request, request);
   };
+  // The binder crosses the concurrent scope only for body references.
+  // Recompile to catch an initializer accidentally moved into the body.
+  writeFileSync(join(dir, 'param.mjs'), 'export const settings = {limit: 7};');
+  writeFileSync(join(dir, 'body.mjs'), 'export const read = x => x;');
+  for (const [name, params, result] of [
+    ['single', 'x = settings.limit', 'read(x)'],
+    ['prefix', 'offset = 1, x = settings.limit', 'read(offset + x)'],
+    ['shared', 'x = settings.limit', 'read(x + settings.limit)'],
+  ]) for (const api of [18, 24]) {
+    const out = join(dir, name + '-scope-' + api);
+    const compile = (file, abc) => run(compiler, ['--module', '--merge-abc', '--debug-info',
+      '--extension=js', '--target-api-version=' + api, '--record-name=' + name, '--output=' + abc, file]);
+    const input = out + '.mjs';
+    writeFileSync(input, `import {settings} from "./param.mjs"; import {read} from "./body.mjs";
+      export function f(${params}) { "use concurrent"; return ${result}; }`);
+    compile(input, out + '.abc');
+    const before = metadata(out + '.abc').functions[0];
+    assert.deepEqual([...before.requests].sort(), name === 'shared' ? ['./body.mjs', './param.mjs'] : ['./body.mjs']);
+    const row = print(out + '.abc', out);
+    assert.equal(row.source_status, 0, JSON.stringify(row));
+    const emitted = out + '-emitted.mjs';
+    copyFileSync(join(out, row.source), emitted);
+    compile(emitted, out + '-emitted.abc');
+    const after = metadata(out + '-emitted.abc').functions[0];
+    assert.deepEqual(after.requests, before.requests);
+    assert.equal(after.kind, before.kind);
+    const execute = file => run(process.execPath, ['--input-type=module', '-e',
+      'const {f}=await import(process.argv[1]); console.log(f.length, f(), f(2), f(2,3));', file]);
+    assert.equal(execute(emitted), execute(input));
+  }
   for (const variant of cases) for (const api of [18, 24]) for (const level of [0, 2]) {
     const out = join(dir, `erased-${variant.name}-${api}-${level}`);
     const extension = variant.lazy ? 'ts' : 'js';
