@@ -16,6 +16,7 @@
 #include "evaluation_aliases.h"
 #include "class_inner_scope.h"
 #include "parameter_expression_tree.h"
+#include "parameter_syntax.h"
 #include "tree_checks.h"
 #include "expression_children.h"
 
@@ -102,18 +103,7 @@ class AbiBuilder {
       if (parameter.initializer) {
         Require(parameter.initializer->value < tree_.expressions.size(), Error::kParameter);
         const auto& initializer = tree_.expressions[parameter.initializer->value].expression;
-        const auto* captured = std::get_if<SymbolExpr>(&initializer);
-        Require(
-            tree_.parameter_expressions ||
-                std::holds_alternative<TreeLiteral>(initializer) ||
-                std::holds_alternative<FunctionExpr>(initializer) ||
-                ((tree_.phased_defaults || !tree_.signature.empty()) &&
-                 (std::holds_alternative<EmptyObjectExpr>(initializer) ||
-                  std::holds_alternative<EmptyArrayExpr>(initializer))) ||
-                (captured && captured->symbol.value < tree_.symbols.size() &&
-                 tree_.symbols[captured->symbol.value].kind ==
-                     BindingKind::kCapture),
-            Error::kParameter);
+        Require(SupportedParameterInitializer(tree_, initializer), Error::kParameter);
         if (!has_defaults) source_length = static_cast<std::uint32_t>(i);
         has_defaults = true;
       }
@@ -190,10 +180,13 @@ class AbiBuilder {
       }
     }
     // Non-literal parameter initializers were moved out of this body graph;
-    // VerifyParameterExpressionTree checks their own formal reads. This body
+    // Each signature proof checks its own formal and receiver reads. The body
     // census therefore counts only body syntax.
     std::vector<std::uint8_t> signature;
-    if (tree_.parameter_expressions) {
+    if (tree_.parameter_expressions || (tree_.phased_defaults &&
+        std::ranges::any_of(tree_.phased_defaults->Evidence().defaults, [](const auto& item) {
+          return std::holds_alternative<PhasedMemberRead>(item.fallback);
+        }))) {
       signature.resize(tree_.expressions.size());
       std::vector<ExprId> pending;
       for (const auto& parameter : tree_.parameters) {

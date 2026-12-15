@@ -6,11 +6,22 @@ import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-generator-default-captures-'));
 const sources = {
+  discardedRead: `export function open() {
+    return function* run(input, value = (input.first, input.second)) { yield value; };
+  }`,
+  asyncMember: `export function open() {
+    return async function* run(input, tag, value = input.size) { yield value; return tag; };
+  }`,
+  member: `export function open() {
+    return function* run(input, tag, value = input.size) { yield value; return tag; };
+  }`,
+  selfMember: `export function open() {
+    return function* run(input, tag, value = this.size) { yield value; return tag; };
+  }`,
   receiver: `export function open() {
     return function* run() {
       const read = () => this;
@@ -102,6 +113,31 @@ async function observe(open, shape, omitted, mutate, inject) {
     const {value, done} = await iterator[method](values.thrown);
     events.push([method, key(value), done]);
   }
+  if (['member', 'asyncMember', 'selfMember'].includes(shape)) {
+    const run = open();
+    assert.equal(run.length, 2);
+    let current = values.first;
+    const source = {
+      get size() {
+        assert.equal(this, source);
+        events.push('get');
+        if (mutate) throw values.thrown;
+        return current;
+      },
+    };
+    const make = () => run.call(shape === 'selfMember' ? source : null,
+      shape === 'selfMember' ? null : source, values.tag, argument);
+    if (omitted && mutate) {
+      assert.throws(make, error => error === values.thrown);
+    } else {
+      const cursor = make();
+      assert.equal(events.length, omitted ? 1 : 0);
+      current = values.second;
+      await step(cursor);
+      await step(cursor);
+    }
+    return events;
+  }
   let run;
   let update;
   if (shape === 'deferred') {
@@ -179,10 +215,17 @@ try {
       execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
       const record = records.find(item => item.source_status !== 2);
+      if (shape === 'discardedRead') {
+        // A single member default cannot account for both observable reads.
+        assert.equal(record?.source_status, 3, label);
+        assert.ok(record.source_failure.causes.some(({domain, value}) =>
+          domain === 'abcd::source::PhasedParameterError' && value === 3), label);
+        continue;
+      }
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure ?? record?.source_printing)}`);
       const emitted = join(out, record.source);
       execFileSync(compiler, [...options, `--output=${out}-roundtrip.abc`, emitted]);
-      const {open} = await import(pathToFileURL(emitted));
+      const {open} = await import("data:text/javascript;base64," + readFileSync(emitted).toString("base64"));
       for (const omitted of [true, false]) for (const mutate of [true, false]) {
         for (const inject of shape === 'deferred' ? [true, false] : [false]) {
           assert.deepEqual(await observe(open, shape, omitted, mutate, inject),

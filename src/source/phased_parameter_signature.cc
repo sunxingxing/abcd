@@ -28,7 +28,7 @@ TreeLiteral Literal(const PhasedDefaultValue& v,
         } else {
           if constexpr (std::is_same_v<T, PhasedEmptyObject> ||
                         std::is_same_v<T, PhasedEmptyArray> ||
-                        std::is_same_v<T, SignatureCapture>) {
+                        std::is_same_v<T, SignatureCapture> || std::is_same_v<T, PhasedMemberRead>) {
             Need(false);  // not a TreeLiteral; see Initializer()
             return UndefinedLiteral{};
           } else
@@ -92,6 +92,21 @@ void BuildPhasedDefaultSignature(
          d.initializer.value < graph.ops.size());
     const ExprId expression{
         static_cast<std::uint32_t>(tree.expressions.size())};
+    if (const auto* member = std::get_if<PhasedMemberRead>(&d.fallback)) {
+      Need(member->read == d.initializer && member->read.value < constants.operations.size());
+      const auto* name = std::get_if<NameId>(&constants.operations[member->read.value]);
+      Need(name && name->value < tree.names.size());
+      const auto origin = graph.ops[member->read.value].origin;
+      TreeExpression base = ThisExpr{tree.owner};
+      if (member->parameter) {
+        Need(*member->parameter < d.ordinal);
+        base = SymbolExpr{tree.parameters[*member->parameter].symbol};
+      }
+      tree.expressions.push_back({base, {origin.value}});
+      tree.parameters[d.ordinal].initializer = ExprId{static_cast<std::uint32_t>(tree.expressions.size())};
+      tree.expressions.push_back({MemberExpr{expression, *name}, {origin.value}});
+      continue;
+    }
     const auto* capture = std::get_if<SignatureCapture>(&d.fallback);
     const auto initializer = capture
         ? TreeExpression{SymbolExpr{CaptureSymbol(*capture, cells, bindings)}}
@@ -142,6 +157,22 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree) {
     const auto* origin =
         std::get_if<OriginalSite>(&tree.origins[expression.origin.value]);
     Need(origin && origin->site.value == d.initializer.value);
+    if (const auto* member = std::get_if<PhasedMemberRead>(&d.fallback)) {
+      const auto* access = std::get_if<MemberExpr>(&expression.expression);
+      Need(access && access->lookup == analysis::PropertyLookup::kObject &&
+           access->base.value < tree.expressions.size());
+      const auto* name = std::get_if<NameId>(&access->key);
+      Need(name && name->value < tree.names.size());
+      const auto& base = tree.expressions[access->base.value].expression;
+      if (member->parameter) {
+        const auto* ref = std::get_if<SymbolExpr>(&base);
+        Need(ref && *member->parameter < i && ref->symbol == tree.parameters[*member->parameter].symbol);
+      } else {
+        const auto* self = std::get_if<ThisExpr>(&base);
+        Need(self && self->owner == tree.owner && !IsArrowCallable(tree.callable));
+      }
+      continue;
+    }
     if (std::holds_alternative<SignatureCapture>(d.fallback)) {
       const auto* read = std::get_if<SymbolExpr>(&expression.expression);
       Need(read && read->symbol.value < tree.symbols.size() &&
@@ -174,7 +205,7 @@ void VerifyPhasedDefaultSignature(const FunctionTree& tree) {
             Need(x && x->value < tree.texts.size());
           } else if constexpr (std::is_same_v<T, PhasedEmptyObject> ||
                                std::is_same_v<T, PhasedEmptyArray> ||
-                               std::is_same_v<T, SignatureCapture>) {
+                               std::is_same_v<T, SignatureCapture> || std::is_same_v<T, PhasedMemberRead>) {
             Need(false);
           } else
             switch (v) {
@@ -257,7 +288,7 @@ void VerifyPhasedDefaultInput(const analysis::ValueProgram& graph,
          op.exception_cause == raw.exception_cause);
     if (!decisions[i]) Need(op.operation == raw.operation);
   }
-  // An initializer moved into the signature (a fresh allocation) keeps its
+  // An initializer moved into the signature keeps its
   // own exit only in the original; every other exit corresponds in order.
   std::vector<std::uint8_t> moved;
   moved.resize(graph.ops.size());
@@ -324,7 +355,7 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
         }
         Need(count == expected.size());
       };
-  const auto check = [&](std::uint32_t ordinal, bool allocation, bool captured,
+  const auto check = [&](std::uint32_t ordinal, bool allocation, bool captured, bool member,
                          const FlowParameterDefault& ports) {
     Need(ports.parameter.value == ordinal &&
          tree.parameters[ordinal].initializer == ports.initializer);
@@ -362,30 +393,51 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
          !action.exceptions.finalizer &&
          action.before.value < flow.events.size());
     const auto& event = flow.events[action.before.value];
-    // Resource failure and the captured binding's TDZ both escape to the
-    // original caller. The native read may later be proved initialized.
+    // Allocation failures, TDZ checks and getters escape to the caller
+    // before the generator body can install a handler.
     Need(event.expression == ports.initializer && event.entry_evaluation &&
          event.effects &&
          (event.effects->exceptional ==
               analysis::ExceptionalCompletion::kImpossible ||
-          allocation || captured));
+          allocation || captured || member));
     if (captured) {
       const auto& ref = std::get<SymbolExpr>(tree.expressions[ports.initializer.value].expression);
       Need(event.kind == FlowEventKind::kRead && event.read == ref.symbol);
     }
+    const auto step = [&](FlowPoint from, FlowPoint to, bool can_throw) {
+      Need(from.value < flow.events.size());
+      std::size_t outgoing = 0;
+      for (auto at = flow.events[from.value].outgoing; at; at = flow.edges[*at].outgoing)
+        Need(*at < flow.edges.size() && ++outgoing <= 2);
+      if (can_throw && outgoing == 2)
+        edges(from, {{to, FlowCompletion::kNormal}, {flow.terminal, FlowCompletion::kThrow}});
+      else
+        edges(from, {{to, FlowCompletion::kNormal}});
+    };
     const auto start = flow.expressions[ports.initializer.value];
-    if (start != action.before)
-      edges(start, {{action.before, FlowCompletion::kNormal}});
-    std::size_t outgoing = 0;
-    for (auto at = flow.events[action.before.value].outgoing; at;
-         at = flow.edges[*at].outgoing) {
-      Need(*at < flow.edges.size() && ++outgoing <= 2);
+    if (member) {
+      const auto& access = std::get<MemberExpr>(tree.expressions[ports.initializer.value].expression);
+      Need(access.base.value < flow.expressions.size() && access.base.value < flow.actions.size() &&
+           flow.actions[access.base.value]);
+      const auto& base = *flow.actions[access.base.value];
+      edges(start, {{flow.expressions[access.base.value], FlowCompletion::kNormal}});
+      Need(event.property && event.property->phase == FlowPropertyPhase::kReceiver &&
+           event.property->reference.value < flow.properties.size());
+      const auto& reference = flow.properties[event.property->reference.value];
+      Need(reference.kind == FlowReferenceKind::kRead && reference.site == ports.initializer &&
+           reference.base == access.base && base.normal == reference.acquisition &&
+           reference.receiver == action.before && reference.normal == ports.missing &&
+           reference.exceptions.thrown == flow.terminal && !reference.exceptions.finalizer);
+      edges(reference.acquisition, {{reference.receiver, FlowCompletion::kNormal}});
+      step(reference.receiver, reference.key_conversion, true);
+      step(reference.key_conversion, reference.access, true);
+      // An unknown getter can throw even when its receiver is valid.
+      edges(reference.access, {{ports.missing, FlowCompletion::kNormal},
+                               {flow.terminal, FlowCompletion::kThrow}});
+    } else {
+      if (start != action.before) edges(start, {{action.before, FlowCompletion::kNormal}});
+      step(action.before, ports.missing, allocation || captured);
     }
-    if ((allocation || captured) && outgoing == 2)
-      edges(action.before, {{ports.missing, FlowCompletion::kNormal},
-                            {flow.terminal, FlowCompletion::kThrow}});
-    else
-      edges(action.before, {{ports.missing, FlowCompletion::kNormal}});
     Need(ports.caller_exception == flow.terminal);
     const auto definition = flow.events[ports.initialized.value].definition;
     Need(definition && definition->value < flow.definitions.size() &&
@@ -400,9 +452,9 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
           std::holds_alternative<PhasedEmptyObject>(literal) ||
               std::holds_alternative<PhasedEmptyArray>(literal),
           std::holds_alternative<SignatureCapture>(literal),
-          flow.parameter_defaults[i]);
+          std::holds_alternative<PhasedMemberRead>(literal), flow.parameter_defaults[i]);
   }
   if (c.length_marker)
-    check(*c.length_marker, false, false, flow.parameter_defaults[0]);
+    check(*c.length_marker, false, false, false, flow.parameter_defaults[0]);
 }
 }  // namespace abcd::source

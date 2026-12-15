@@ -25,6 +25,7 @@
 #include "class_tree.h"
 #include "parameter_expression_tree.h"
 #include "sendable_class.h"
+#include "parameter_syntax.h"
 #include "tree_checks.h"
 #include "tree_globals.h"
 #include "switch_syntax.h"
@@ -292,21 +293,7 @@ class StructureCheck {
       const auto id = *parameter.initializer;
       RequireTree(id.value < tree_.expressions.size(), Error::kRange);
       const auto& expression = tree_.expressions[id.value].expression;
-      const auto* captured = std::get_if<SymbolExpr>(&expression);
-      RequireTree(
-          tree_.parameter_expressions ||
-              std::holds_alternative<TreeLiteral>(expression) ||
-              // Creation captures are references, not eager reads. The normal
-              // closure scope/ownership walk below still checks every edge.
-              std::holds_alternative<FunctionExpr>(expression) ||
-              // Fresh empty literals with an original signature occurrence.
-              ((tree_.phased_defaults || !tree_.signature.empty()) &&
-               (std::holds_alternative<EmptyObjectExpr>(expression) ||
-                std::holds_alternative<EmptyArrayExpr>(expression))) ||
-              (captured && captured->symbol.value < tree_.symbols.size() &&
-               tree_.symbols[captured->symbol.value].kind ==
-                   BindingKind::kCapture),
-          Error::kUnsupportedSyntax);
+      RequireTree(SupportedParameterInitializer(tree_, expression), Error::kUnsupportedSyntax);
       std::size_t depth = 1;
       stack_[0] = {id, tree_.parameter_scope, 0, false};
       while (depth) {

@@ -27,10 +27,18 @@ enum class PhasedParameterError : std::uint8_t {
 // allocation, not a shared constant. Each one is a distinct atom.
 struct PhasedEmptyObject { bool operator==(const PhasedEmptyObject&) const = default; };
 struct PhasedEmptyArray { bool operator==(const PhasedEmptyArray&) const = default; };
+// An invocation-time read, including its observable getter and exception.
+// An absent parameter denotes the generator's own receiver.
+struct PhasedMemberRead {
+  analysis::OpId read;
+  abc::PoolIndex name;
+  std::optional<std::uint32_t> parameter;
+  bool operator==(const PhasedMemberRead&) const = default;
+};
 using PhasedDefaultValue =
     std::variant<analysis::SpecialValue, analysis::IntegerLiteral,
                  analysis::Float64Bits, abc::PoolIndex, PhasedEmptyObject,
-                 PhasedEmptyArray, SignatureCapture>;
+                 PhasedEmptyArray, SignatureCapture, PhasedMemberRead>;
 struct PhasedParameterCommit {
   analysis::OpId store;
   analysis::OpId initial_store;
