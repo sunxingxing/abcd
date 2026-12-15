@@ -13,6 +13,7 @@
 #include "abcd/analysis/exception_binding_view.h"
 #include "abcd/analysis/environment_frames.h"
 #include "abcd/analysis/exception_captures.h"
+#include "object_buffer.h"
 #include "abcd/analysis/exception_locals.h"
 #include "abcd/analysis/exception_modules.h"
 #include "caller_exit.h"
@@ -465,10 +466,28 @@ std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedVal
   return {};
 }
 
+// CloneObjectLiteral binds an environment to buffered methods. Only the
+// checked data-only format excludes captures. Keep allocation effects and
+// exception edges intact in both physical and projected frame replay.
+bool FrameIndependentObject(const analysis::FramedValueInput& framed,
+    const analysis::EnvironmentFrameObservation& site, const MethodConstants& constants) {
+  const auto* observer = std::get_if<analysis::EnvironmentFrameObserver>(&site.operation);
+  if (!observer || *observer != analysis::EnvironmentFrameObserver::kCreateObject) return false;
+  const auto& instruction = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+  const auto* object = std::get_if<analysis::BufferedObjectCreation>(&instruction.operation);
+  if (!object) return false;
+  const auto decoded = ReadObjectBuffer(*object, instruction.origin.value_or(instruction.pc), constants);
+  if (std::holds_alternative<ObjectBuffer>(decoded)) return true;
+  const auto error = std::get<BodyEmitFailure>(decoded).kind;
+  if (error == BodyEmitError::kResourceLimit) throw Error::kResourceLimit;
+  if (error == BodyEmitError::kWorkLimit) throw Error::kWorkLimit;
+  return false;
+}
+
 // Replay the physical exception arcs against an independently checked
 // ordinary binding view. Identify local alternatives by their original
 // allocations so a later source proof can check their actual lifetimes.
-bool ReplayFrameReads(const analysis::FramedValueInput& framed, abc::EntityOffset method,
+bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodConstants& constants,
     const analysis::ExceptionBindingView& view, std::span<const analysis::EnvironmentFrameEdge> alternatives,
     FrameReadArrivals& selection, std::optional<PhasedCaptureGap>* capture_gap) {
   using namespace analysis;
@@ -522,6 +541,7 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, abc::EntityOffse
     // exits. The route replay follows them and still checks each later use.
     if (observer && (*observer == EnvironmentFrameObserver::kAwait || *observer == EnvironmentFrameObserver::kYield))
       continue;
+    if (FrameIndependentObject(framed, observations[i], constants)) continue;
     // A deferred GetValue has an exact source projection. Other observations
     // still leave the representative binding view available for a later,
     // independently proved slot-range approximation.
@@ -546,7 +566,7 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, abc::EntityOffse
           const auto& node = framed.flow.nodes[allocations[local->value]->value];
           const auto& install = framed.flow.instructions[node.instruction.value];
           if (definition && cell->address.slot.value >= definition->allocation.slots)
-            gap.slot_range = FrameSlotRangeEvidence{gap.pc, method, install.origin.value_or(install.pc),
+            gap.slot_range = FrameSlotRangeEvidence{gap.pc, constants.method, install.origin.value_or(install.pc),
                 cell->address.slot, definition->allocation.slots};
         }
         gap.approximate_from_join = !exact_reads || !reads.empty();
@@ -570,7 +590,7 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, abc::EntityOffse
 }
 
 std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::FramedValueInput& framed,
-    abc::EntityOffset method, analysis::ExceptionNodeId join, FrameReadArrivals& selection,
+    const MethodConstants& constants, analysis::ExceptionNodeId join, FrameReadArrivals& selection,
     std::optional<FrameBindingRefusal>& refusal, std::optional<PhasedCaptureGap>* capture_gap,
     analysis::EntryFrameCount entry_frames, std::vector<analysis::EnvironmentFrameEdge>* renewal_arrivals) {
   using namespace analysis;
@@ -611,7 +631,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
 
     }
   }
-  if (!view || !ReplayFrameReads(framed, method, *view, alternatives, selection, capture_gap)) return {};
+  if (!view || !ReplayFrameReads(framed, constants, *view, alternatives, selection, capture_gap)) return {};
   if (!capture_gap || !*capture_gap || !(*capture_gap)->slot_range)
     selection.alternatives = std::move(alternatives);
   return view;
@@ -622,6 +642,7 @@ std::optional<analysis::ExceptionBindingView> SelectFrameReads(const analysis::F
 // Exact alternate reads need a fixed entry-relative cell. Captures and
 // writes still need their own placement proofs.
 std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueInput& framed,
+    const MethodConstants& constants,
     const analysis::EnvironmentTopologyView& topology, std::span<const analysis::EnvironmentFrameEdge> alternatives,
     std::span<const analysis::EnvironmentFrameEdge> inactive, analysis::EntryFrameCount entry_frames,
     std::optional<PhasedCaptureGap>& gap) {
@@ -647,6 +668,7 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
   for (std::size_t i = 0; i < paths->sites.size(); ++i) {
     const auto& site = paths->sites[i];
     if (!site.after_transition.Witness()) continue;
+    if (FrameIndependentObject(framed, observations[i], constants)) continue;
     const auto* before = site.before_transition.Fixed();
     const auto* after = site.after_transition.Fixed();
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
@@ -704,6 +726,7 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
 }
 
 std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::FramedValueInput& framed,
+    const MethodConstants& constants,
     const analysis::EnvironmentRenewalEvidence& owner, analysis::EntryFrameCount entry_frames,
     std::optional<PhasedCaptureGap>& gap) {
   using namespace analysis;
@@ -721,7 +744,7 @@ std::optional<FrameReadArrivals> ProjectRenewedFrameReads(const analysis::Framed
   }
   alternatives.reserve(owner.proof.alternative_arrivals.size());
   std::ranges::set_difference(owner.proof.alternative_arrivals, inactive, std::back_inserter(alternatives));
-  return ProjectFrameReads(framed, *topology, alternatives, inactive, entry_frames, gap);
+  return ProjectFrameReads(framed, constants, *topology, alternatives, inactive, entry_frames, gap);
 }
 
 std::vector<CloseCaptureDemand> CloseCaptureDemands(const analysis::ExceptionFlow& flow,
@@ -1183,8 +1206,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       auto* capture_gap = partial_closure || module_class_gap ? &failure.capture_gap : nullptr;
                       std::vector<EnvironmentFrameEdge> renewal_arrivals;
                       auto* renewal_input = module_class_gap ? &renewal_arrivals : nullptr;
+                      const MethodConstants constants(binding->file, binding->header, binding->index, context.Target());
                       auto candidate = failure.frame_close_arrivals.empty()
-                          ? SelectFrameReads(framed, context.Target(), join->phase, reads.emplace(),
+                          ? SelectFrameReads(framed, constants, join->phase, reads.emplace(),
                               failure.frame_binding_refusal, capture_gap, entry_frames, renewal_input)
                           : BindCloseArrivals(framed, failure.frame_close_arrivals,
                                               failure.frame_binding_refusal);
@@ -1207,7 +1231,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         // iterator completion and ordinary abrupt evaluation.
                         // Keep the complete arrival partition for source validation.
                         std::optional<FrameBindingRefusal> alternate_refusal;
-                        candidate = SelectFrameReads(framed, context.Target(), join->phase, reads.emplace(),
+                        candidate = SelectFrameReads(framed, constants, join->phase, reads.emplace(),
                             alternate_refusal, module_class_gap ? capture_gap : nullptr, entry_frames, renewal_input);
                         if (candidate) {
                           failure.frame_binding_refusal.reset();
@@ -1288,11 +1312,11 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                               auto ordinary = RepresentativeBindings(framed, renewal_arrivals, failure.frame_binding_refusal);
                               if (!ordinary) return;
                               std::optional<PhasedCaptureGap> gap;
-                              auto choices = ProjectFrameReads(framed, EnvironmentTopologyView{ordinary->bindings_},
+                              auto choices = ProjectFrameReads(framed, constants, EnvironmentTopologyView{ordinary->bindings_},
                                   renewal_arrivals, {}, entry_frames, gap);
                               if (!choices && !gap) {
                                 FrameReadArrivals reads;
-                                if (ReplayFrameReads(framed, context.Target(), *ordinary, renewal_arrivals, reads, nullptr)) {
+                                if (ReplayFrameReads(framed, constants, *ordinary, renewal_arrivals, reads, nullptr)) {
                                   reads.alternatives = std::move(renewal_arrivals);
                                   choices = std::move(reads);
                                 }
@@ -1311,7 +1335,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           auto* checked = std::get_if<EnvironmentRenewalEvidence>(&prepared);
                           if (!checked) return;
                           std::optional<PhasedCaptureGap> gap;
-                          auto choices = ProjectRenewedFrameReads(framed, *checked, entry_frames, gap);
+                          auto choices = ProjectRenewedFrameReads(framed, constants, *checked, entry_frames, gap);
                           if (!admissible(choices, gap)) return;
                           auto projected = checked->CopyTopology();
                           auto* value = std::get_if<EnvironmentFlow>(&projected);
