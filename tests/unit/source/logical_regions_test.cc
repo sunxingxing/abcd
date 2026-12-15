@@ -1625,7 +1625,15 @@ int main(int argc, char** argv) {
   }
   const auto shared_object = BufferedOptionalAccess(true, true, BufferedBarrier::kNone, true);
   const auto shared_plan = std::get<EvaluationPlan>(BuildEvaluationPlan(shared_object));
-  Check(shared_plan.logical_objects.empty());
+  // Both arguments read one retained allocation. Its field may be
+  // composed locally, but neither argument can own the allocation.
+  Check(shared_plan.literals && shared_plan.literals->objects.size() == 1);
+  const auto& shared_literal = shared_plan.literals->objects.front();
+  const auto shared_id = shared_literal.allocation.value;
+  Check(shared_plan.operations[shared_id].kind == EvaluationKind::kRoot);
+  Check(!shared_plan.operations[shared_id].consumer);
+  Check(shared_literal.count == 1 && shared_id < shared_plan.logical_objects.size());
+  Check(shared_plan.logical_objects[shared_id] == shared_plan.literals->definitions[shared_literal.first]);
   Check(std::get<CallPlanFailure>(BuildCallPlan(shared_object, shared_plan)) == CallPlanError::kReference);
   Check(!buffered_evaluation.logical_objects.empty());
   for (std::size_t i = 0; i < buffered_evaluation.logical_objects.size(); ++i) {
