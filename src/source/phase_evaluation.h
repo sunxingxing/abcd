@@ -45,6 +45,11 @@ class CheckedPhaseProjection {
 [[nodiscard]] bool IsMemberReceiver(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const analysis::OperandUse& use,
     bool follow_copies = false);
+// Borrow canonical SSA identities from the same verified graph. This only
+// projects the explicit receiver. The call still owes its reference proof.
+[[nodiscard]] bool IsMemberReceiver(const analysis::ValueProgram& graph,
+    const EvaluationPlan& plan, const analysis::OperandUse& use,
+    std::span<const analysis::ValueId> identities);
 // Only after fresh evaluation verification; lookup, not a certificate. Includes
 // the same owned cross-phase references in freshly checked literal nesting,
 // and normal-flow closed pure values with independently checked single uses.

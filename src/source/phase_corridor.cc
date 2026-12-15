@@ -323,8 +323,8 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
     uses_[value->value].Observe(UseId{static_cast<std::uint32_t>(i)});
   }
 }
-bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, const OperandUse& use,
-                      bool follow_copies) {
+static bool MemberReceiverMatches(const ValueProgram& graph, const EvaluationPlan& plan,
+    const OperandUse& use, bool follow_copies, std::span<const ValueId> identities) {
   // A native member call consumes its base once; the explicit VM receiver
   // supplies that same reference, not a second source evaluation. Mismatches
   // and other uses remain visible; CallPlan and TreeOperands check the syntax.
@@ -346,9 +346,21 @@ bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan, con
   if (SameOperand(base, receiver)) return true;
   const auto* base_value = std::get_if<ValueId>(&base);
   const auto* receiver_value = std::get_if<ValueId>(&receiver);
-  if (!follow_copies || !base_value || !receiver_value) return false;
+  if (!base_value || !receiver_value) return false;
+  if (!identities.empty())
+    return identities.size() == graph.values.size() &&
+        identities[base_value->value] == identities[receiver_value->value];
+  if (!follow_copies) return false;
   const auto root = CopyRoot(graph, *base_value);
   return root == CopyRoot(graph, *receiver_value);
+}
+bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan,
+    const OperandUse& use, bool follow_copies) {
+  return MemberReceiverMatches(graph, plan, use, follow_copies, {});
+}
+bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan,
+    const OperandUse& use, std::span<const ValueId> identities) {
+  return MemberReceiverMatches(graph, plan, use, false, identities);
 }
 std::size_t PhaseCorridors::EffectsBefore(OpId op) const {
   const auto& position = positions_[graph_.ops[op.value].block.value];
