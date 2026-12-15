@@ -12,6 +12,7 @@
 #include <optional>
 #include <vector>
 #include <limits>
+#include <map>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
@@ -946,6 +947,37 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   MarkDelegateDefinitions(body, original, *ssa, delegates, state, state_definition,
       visited, kErased | kErasedCopyCandidate, failure);
   std::optional<std::vector<std::uint8_t>> redundant_copies;
+  // A delegate can also carry an ordinary assignment base through its
+  // protocol. Replay a demanded register copy on successful NEXT only if
+  // its Commit dominates completion and the replay below proves its input
+  // identity. An escaping catch could observe a different snapshot.
+  std::optional<DominatorTree> dominance;
+  bool carried = false;
+  const auto carry = [&](SsaValueId value, std::size_t site) {
+    const auto* target = std::get_if<abc::RegisterId>(&values[value.value].slot);
+    const auto reads = ssa->Reads(node(site, ExceptionPhase::kBefore));
+    if (!target || reads.size() != 1) return false;
+    const auto* source = std::get_if<abc::RegisterId>(&values[reads.front().value.value].slot);
+    if (!source || *target == state || *source == state) return false;
+    const auto next = std::ranges::upper_bound(delegates, site, {}, &GeneratorDelegate::begin);
+    if (next == delegates.begin()) return false;
+    const auto& item = *std::prev(next);
+    if (site >= item.end) return false;
+    if (!dominance) {
+      auto built = BuildExceptionDominators(original);
+      if (const auto* error = std::get_if<DominatorError>(&built)) {
+        if (*error == DominatorError::kResourceLimit || *error == DominatorError::kWorkLimit)
+          throw Error::kResourceLimit;
+        throw Error::kKind;
+      }
+      dominance.emplace(std::get<DominatorTree>(std::move(built)));
+    }
+    if (!dominance->Dominates({node(site, ExceptionPhase::kCommit).value},
+                              {node(item.end - 1, ExceptionPhase::kBefore).value})) return false;
+    carried = true;
+    retained[site] = 1;
+    return true;
+  };
   const auto preserve = [&](SsaValueId value, std::size_t site) {
     if (in_entry_setup(site)) {
       // A throw into a suspended-start generator leaves before the body.
@@ -963,13 +995,13 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     if (!(visited[value.value] & kErasedCopyCandidate) || !original_normal || !IsScalarTransport(original, site))
       return false;
     if (!redundant_copies) {
-const bool throw_transports = entry.resume.throw_copies ||
+      const bool throw_transports = entry.resume.throw_copies ||
           std::ranges::any_of(yields, [](const auto& item) { return item.resume.throw_copies != 0; });
       const auto visible = throw_transports ? std::span<const std::uint8_t>(retained) : std::span<const std::uint8_t>{};
       redundant_copies.emplace(ProveGeneratorTransports(*original_normal, original, frame.registers, delegates,
           visible, protocol, {}, throw_transports ? &entry : nullptr, yields));
     }
-    return site < redundant_copies->size() && (*redundant_copies)[site] != 0;
+    return (site < redundant_copies->size() && (*redundant_copies)[site] != 0) || carry(value, site);
   };
   VerifyRetainedRegisterUses(original, *ssa, visited, pending, kRetainedUse,
       [&](std::size_t instruction, const SsaRead& use) {
@@ -977,6 +1009,40 @@ const bool throw_transports = entry.resume.throw_copies ||
             !(protocol[instruction] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(values[use.value.value].slot));
       }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, preserve);
+  if (!carried) return;
+  // Compare projected register versions with the original SSA before each
+  // demanded copy. A later scratch reuse need not invalidate a saved value.
+  // A join inside the fold needs an independent path-equivalence proof.
+  dominance.reset();
+  for (const auto& item : delegates) {
+    std::map<std::uint32_t, SsaValueId> latest;
+    bool escapes = false, replay = false;
+    const auto internal = [&](std::size_t i) { return i >= item.begin && i < item.end; };
+    for (auto i = item.begin; i < item.end; ++i) {
+      const auto& edge = original.nodes[node(i, ExceptionPhase::kBefore).value].exception;
+      if (edge && edge->target) {
+        const auto pc = edge->target->handler_pc;
+        escapes |= pc != body.handlers.back().offset && (pc < item.origin.create || pc >= item.origin.continuation);
+      }
+      if (i == item.begin || !retained[i]) continue;
+      replay = true;
+      failure = {Error::kKind, Check::kErasedDefinition, body.instructions[i].offset};
+      const auto input = ssa->Reads(node(i, ExceptionPhase::kBefore)).front().value;
+      const auto& origin = values[input.value].origin;
+      const auto source = std::get<abc::RegisterId>(values[input.value].slot);
+      const auto previous = latest.find(source.value);
+      if (const auto* phi = std::get_if<PhiValue>(&origin))
+        Require(!internal(original.nodes[phi->block.value].instruction.value));
+      const auto* def = std::get_if<InstructionValue>(&origin);
+      if (def && internal(original.nodes[def->instruction.value].instruction.value))
+        Require(previous != latest.end() && previous->second == input);
+      else
+        Require(previous == latest.end());
+      const auto output = *ssa->Write(node(i, ExceptionPhase::kCommit));
+      latest.insert_or_assign(std::get<abc::RegisterId>(values[output.value].slot).value, output);
+    }
+    Require(!replay || !escapes);
+  }
 }
 std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size_t begin,
     ResumeRegion& resume, const abc::FrameLayout& frame,
@@ -2024,10 +2090,13 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       verified_resume_registers = true;
     };
     std::optional<GeneratorCompletionFailure> resume_failure;
-    // Transported initial discriminators may carry source definitions.
+    // Initial discriminators and delegated yields can carry source definitions.
     // Select them before emission, but keep projection failures first: an
     // unclaimed VM instruction cannot be diagnosed as ordinary source.
-    if (entry_resume && (entry_resume->return_test || entry_resume->throw_test)) {
+    if (entry_resume && (entry_resume->return_test || entry_resume->throw_test ||
+        std::ranges::any_of(delegates, [](const auto& item) {
+          return std::holds_alternative<analysis::DelegateErasedDefinitions>(*item.origin.private_registers);
+        }))) {
       try { verify_resume_registers(); }
       catch (Error error) {
         if (error != Error::kKind) throw;
@@ -2119,10 +2188,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // Selected catch must be identical at the native yield and VM THROW site;
     // result/mode writes lost on native THROW must be dead at handler entry.
     const auto catch_inputs = [&] {
-      if (entry_resume && !verified_resume_registers && (needs_original ||
-          std::ranges::any_of(delegates, [](const auto& item) {
-            return std::holds_alternative<analysis::DelegateErasedDefinitions>(*item.origin.private_registers);
-          })))
+      if (entry_resume && !verified_resume_registers && needs_original)
         verify_resume_registers();
       delegate_registers.reset();
       if (asynchronous && (!async_mode_tests.empty() || !bare_exits.empty() || !async_cleanups.empty() ||

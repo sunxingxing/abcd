@@ -11,6 +11,9 @@ import {pathToFileURL} from 'node:url';
 const [engine, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-generator-yield-reference-'));
 const cases = {
+  delegated_store: 'receiver.value = yield* probe.delegate(receiver.input);',
+  delegated_transform: 'if (receiver.enabled) receiver.value = probe.before(yield* probe.delegate(receiver.input));',
+  delegated_read: 'probe.save(yield* probe.delegate(receiver.input));',
   named: 'for (const x of iterable) { probe.save(receiver.method(probe.before(x), yield probe.offer(x), probe.after())); }',
   computed: 'for (const x of iterable) { probe.save(receiver[probe.key()](probe.before(x), yield probe.offer(x))); }',
   inner_call: 'for (const x of iterable) { probe.save(receiver.method(receiver.prepare(x), yield probe.offer(x))); }',
@@ -58,10 +61,13 @@ function observe(run, steps, failure, close) {
     return event('original:' + args.join(','), args.length);
   };
   const receiver = {
+    enabled: true, input: 9,
+    set value(value) { assert.equal(this, receiver); event('write:' + value); },
     get method() { return event('get method', callee); },
     prepare(value) { assert.equal(this, receiver); return event('prepare', value); },
   };
   const probe = {
+    *delegate(value) { yield event('offer', value); return value + 1; },
     key() { return event('key', 'method'); },
     before(value) { return event('before', value + 10); },
     method(value) { assert.equal(this, probe); return event('before', value + 10); },
@@ -105,6 +111,41 @@ const sequences = [['next','next','next','next'], ['next','return','next'], ['ne
   ['next','next','return','next'], ['return','next'], ['throw','next']];
 let comparisons = 0;
 try {
+  // O2 reuses delegate scratch across loop-carried counters. Each resumed
+  // write must use the index saved before suspension, even on the next trip.
+  const loop = `export function* run(rows, f, g) {
+    let out = [], n = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.active) g(out, n++, {value: yield* f(row.x)});
+      g(i, n);
+    }
+    return out;
+  }`;
+  const file = join(root, 'counters.js'), output = join(root, 'counters');
+  writeFileSync(file, loop);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+    '--opt-level=2', '--output=' + output + '.abc', file]);
+  execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
+  const row = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+  assert.ok(row.source_complete, JSON.stringify(row.source_failure));
+  function counters(run, steps) {
+    const log = [];
+    const it = run([{active: true, x: 3}, {active: false}, {active: true, x: 5}],
+      function* (x) { yield x; return x + 1; }, (out, index, item) => {
+        if (item) out[index] = item.value;
+        else log.push([out, index]);
+      });
+    for (const step of steps) {
+      try { log.push(it[step](42)); }
+      catch (e) { assert.equal(e, 42); log.push('throw'); }
+    }
+    return log;
+  }
+  const generated = await import(pathToFileURL(join(output, row.source)));
+  const reference = await import('data:text/javascript,' + encodeURIComponent(loop));
+  for (const steps of sequences)
+    assert.deepEqual(counters(generated.run, steps), counters(reference.run, steps));
   for (const [name, body] of Object.entries({...cases, ...guardedCases})) {
     const guarded = Object.hasOwn(guardedCases, name);
     const parameters = 'probe, receiver, iterable';
