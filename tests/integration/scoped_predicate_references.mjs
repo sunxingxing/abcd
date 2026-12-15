@@ -231,7 +231,75 @@ async function checkAssignedArguments() {
   }
 }
 
+async function checkSavedUpdate() {
+  const code = ['this', 'rows'].map((base, index) => `
+    export class Writer${index} {
+      run(items, rows, offset) {
+        const output = [];
+        try {
+          for (let i = 0; i < items.length; ++i) {
+            const row = rows[i];
+            const result = this.sink.send(items[i], "n" + ${base}.count++ + "!", offset + i, row?.a, row?.b);
+            output.push(result);
+          }
+        } catch (error) {
+          output.forEach(item => item.close());
+          throw error;
+        }
+        return output;
+      }
+    }
+  `).join('\n');
+  function observe(Writer, fault) {
+    const trace = [];
+    const sentinel = {};
+    const note = entry => {
+      trace.push(entry);
+      if (fault === trace.length) throw sentinel;
+    };
+    let version = 0;
+    const sink = { get send() {
+      note('lookup');
+      const saved = version;
+      return function (...args) {
+        note([saved, this === sink, ...args]);
+        return { close() { note('cleanup'); } };
+      };
+    }};
+    const writer = new Writer();
+    writer.sink = sink;
+    const rows = [null, {get a() { note('a'); return 2; }, get b() { note('b'); return 3; }}];
+    for (const base of [writer, rows]) Object.defineProperty(base, 'count', {
+      get() { note('read'); return version; },
+      set(value) { note('write'); version = value; },
+    });
+    try { note(writer.run([1, 2], rows, 4).length); }
+    catch (error) { assert.equal(error, sentinel); trace.push('caught'); }
+    return trace;
+  }
+  const file = join(root, 'update.js');
+  writeFileSync(file, code);
+  const original = await import('data:text/javascript,' + encodeURIComponent(code));
+  for (const level of [0, 2]) {
+    const output = join(root, 'update' + level), abc = output + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${abc}`, file]);
+    execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+    const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'))
+      .records.find(row => row.source_status !== 2);
+    assert.equal(record.source_approximate, true);
+    assert.equal(record.source_omitted_members, undefined);
+    const recovered = await import(pathToFileURL(join(output, record.approximate_source)));
+    for (const name of Object.keys(original)) {
+      const steps = observe(original[name], 0).length;
+      for (let fault = 0; fault <= steps; ++fault)
+        assert.deepEqual(observe(recovered[name], fault), observe(original[name], fault));
+    }
+  }
+}
+
 try {
+  await checkSavedUpdate();
   await checkAssignedArguments();
   const nestedLiteralComparisons = await checkNestedLiteralPredicate();
   console.log(JSON.stringify({nestedLiteralComparisons}));

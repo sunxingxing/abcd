@@ -97,7 +97,7 @@ async function observe(module, name, value, fault, branch) {
   try {
     if (selected) {
       const choose = () => { event('choose'); return branch; };
-      const arm = ordinal => { event('arm', ordinal); return ordinal; };
+      const arm = (...args) => args.length === 2 ? caught(...args) : (event('arm', args[0]), args[0]);
       return {events, outcome: module.run(receiver, choose, arm, alternate)};
     }
     if (name === 'capturedBase') {
@@ -325,20 +325,13 @@ try {
         assert(record.source_failure?.evaluation, label);
         continue;
       }
-      if (name === 'catchResult' && !record.source_complete) {
-        // The additional assignment has its own result and abrupt exits.
-        assert(record.source_failure?.call_reference, label);
-        continue;
-      }
-      if (name === 'selectedUpdateCatch') {
-        // The original handler observes a different state from the callee
-        // getter and from the selected property update.
-        assert.equal(record.source_status, 3, label);
-        assert(record.source_failure?.call_reference, label);
-        continue;
-      }
-      assert.equal(record.source_complete, true, label);
-      const file = join(output, record.source);
+      // The explicit receiver must preserve the handler's state before
+      // lookup, after the argument write and on both selected paths.
+      const saved = name === 'selectedUpdateCatch' || name === 'catchResult';
+      if (saved) assert.equal(record.source_approximate, true, label);
+      else assert.equal(record.source_complete, true, label);
+      const file = join(output, saved ? record.approximate_source : record.source);
+      if (saved) assert.match(readFileSync(file, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
       execFileSync(process.execPath, ['--check', file]);
       const recovered = await import(pathToFileURL(file));
       for (const value of inputs) {
