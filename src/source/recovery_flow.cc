@@ -518,7 +518,12 @@ class FlowBuilder {
       if (result.original && result.original->iterations) {
         if (const auto& ports = result.original->iterations->view.completion_ports) {
           relay_targets.resize(ports->relay_gates.size());
-          if (!ports->forward_entries.empty()) forwarding_targets.resize(result.original->exceptional_exits.size());
+          if (!ports->forward_entries.empty() ||
+              (!result.original->iterations->view.forwarding.regions.empty() &&
+               std::ranges::any_of(ports->entries, [](const auto& entry) {
+                 return entry.disposition == CompletionPortDisposition::kClosedThrow;
+               })))
+            forwarding_targets.resize(result.original->exceptional_exits.size());
         }
         if (!result.original->enumeration_exits.empty() && !result.original->iterations->enclosing_transfers.empty())
           enumeration_continuations.resize(tree_.statements.size());
