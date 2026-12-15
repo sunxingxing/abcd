@@ -65,8 +65,12 @@ struct ForOfYieldReturn {
   ControlId close;
   std::optional<ControlId> continuation;  // Empty at the end of a structured arm.
   analysis::EdgeId next, returned;
-  std::optional<analysis::OpId> preparation;
-  std::optional<analysis::EdgeId> preparation_commit, close_entry;
+  struct Preparation {
+    analysis::OpId operation;
+    analysis::EdgeId commit, successor;
+    bool operator==(const Preparation&) const = default;
+  };
+  std::vector<Preparation> preparations;
   bool operator==(const ForOfYieldReturn&) const = default;
 };
 struct ForOfDelegateReturn {

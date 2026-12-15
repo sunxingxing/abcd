@@ -11,6 +11,8 @@ import {pathToFileURL} from 'node:url';
 const [structure, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-generator-return-capture-'));
 const sources = {
+  pair: 'for (const [first, second] of iterable) { yield second; }',
+  projected: 'for (const [first, second] of iterable) { yield [second, first]; }',
   guarded: 'let last; for (const value of iterable) { if (last) yield last; last = value; } probe.save(last);',
   filtered: 'let last; for (const value of iterable) { if (!value) continue; if (last) yield last; last = value; } if (last) yield last;',
   skipped: 'for (const value of iterable) { if (value < 0) yield value; probe.save(value); }',
@@ -18,15 +20,28 @@ const sources = {
   retained: 'for (const value of iterable) { const next = yield value; probe.save(next); }',
 };
 
-function observe(run, steps, close) {
+function observe(run, steps, close, pairs) {
   const events = [];
   const failure = new Error('close failure');
   const thrown = new Error('injected failure');
   const returned = {caller: 'payload'};
   const probe = {save(value) { events.push(['save', value]); }};
+  function* row(index) {
+    try {
+      events.push(['row', index]);
+      yield index;
+      yield index + 10;
+      events.push('unexpected row advance');
+    } finally {
+      events.push(['row close', index]);
+    }
+  }
   let item = 0;
   const iterator = {
-    next() { return {value: ++item, done: item > 2}; },
+    next() {
+      ++item;
+      return {value: pairs ? row(item) : item, done: item > 2};
+    },
     get return() {
       events.push('get close');
       if (close === 'getter throws') throw failure;
@@ -110,9 +125,9 @@ function exportVariant(bytes, modified) {
   execFileSync(structure, [`${modified}.abc`, modified, '--workers', '8', '--debug-artifacts']);
 }
 
-function compare(run, original, out) {
+function compare(run, original, out, pairs = false) {
   for (const steps of traces) for (const close of ['valid', 'absent', 'non-callable', 'primitive', 'getter throws', 'call throws']) {
-    assert.deepEqual(observe(run, steps, close), observe(original, steps, close), `${out}/${steps}/${close}`);
+    assert.deepEqual(observe(run, steps, close, pairs), observe(original, steps, close, pairs), `${out}/${steps}/${close}`);
     ++comparisons;
   }
 }
@@ -134,7 +149,7 @@ try {
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${out} ${JSON.stringify(record?.source_failure ?? record?.source_printing)}`);
       const {run} = await import(pathToFileURL(join(out, record.source)));
-      compare(run, original, out);
+      compare(run, original, out, name === 'pair' || name === 'projected');
       if (name === 'discarded' && api === 18 && level === 0) await checkReturnEntry(abc, out, original);
     }
   }

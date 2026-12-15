@@ -534,8 +534,14 @@ class FlowCheck {
         if(iteration_ && predicate) {
           if (const auto* route = YieldReturnBranch(evaluation_, *predicate)) {
             std::uint32_t empty = 0;
-            for (const auto edge : {std::optional{route->returned}, route->preparation_commit, route->close_entry})
-              if (edge && !iteration_->exit_copies.Suppresses(*edge)) edges_->Consume(*edge, BlockStmt{}, empty);
+            const auto consume = [&](analysis::EdgeId edge) {
+              if (!iteration_->exit_copies.Suppresses(edge)) edges_->Consume(edge, BlockStmt{}, empty);
+            };
+            consume(route->returned);
+            for (const auto& step : route->preparations) {
+              consume(step.commit);
+              consume(step.successor);
+            }
             edges_->Consume(route->next, block, child);
             cursor = route->continuation; continue;
           }
