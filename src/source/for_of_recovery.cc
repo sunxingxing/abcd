@@ -94,7 +94,72 @@ std::optional<std::size_t> FrameReturn(const ForOfEmissionClose& close, std::opt
   return found - returns.begin();
 }
 
-void BindCloseActions(const FunctionTree& tree,const OriginalIterations& original,
+// A forward label may end inside the iterator and resume at another
+// break. Only effect-free jumps can relay the pending completion. Share
+// checked suffixes across incoming labels, never across flow revisions.
+class BreakRelays {
+ public:
+  explicit BreakRelays(std::pmr::memory_resource& scratch) : jumps_(&scratch), path_(&scratch) {}
+
+  FlowPoint Resolve(const FunctionTree& tree, const RecoveryFlow& flow,
+      std::span<const std::optional<std::uint32_t>> entries, FlowPoint start, StmtId loop) {
+    if (jumps_.empty()) {
+      for (std::size_t i = 0; i < tree.statements.size(); ++i) {
+        const auto* jump = std::get_if<BreakStmt>(&tree.statements[i].statement);
+        if (!jump || !flow.statement_semantics[i]) continue;
+        const auto& action = *flow.statement_semantics[i];
+        if (action.abrupt != flow.statements[i] || action.entry_value) continue;
+        Need(jumps_.try_emplace(flow.statements[i], Jump{jump->target, {}}).second);
+      }
+    }
+    path_.clear();
+    auto point = start;
+    while (point.value < entries.size() && !entries[point.value]) {
+      const auto found = jumps_.find(point);
+      Need(found != jumps_.end());
+      auto& jump = found->second;
+      if (jump.resolved) {
+        point = *jump.resolved;
+        break;
+      }
+      Need(path_.size() < jumps_.size());
+      path_.push_back(&jump);
+      const auto& event = flow.events[point.value];
+      Need(event.kind == FlowEventKind::kControl && event.effect == ExpressionEvaluation::kInert &&
+          !event.effects && !event.expression && !event.definition && event.outgoing);
+      const auto& edge = flow.edges[*event.outgoing];
+      Need(edge.present && !edge.outgoing && edge.from == point && edge.completion == FlowCompletion::kJump);
+      point = edge.to;
+      Need(point.value < entries.size());
+      if (entries[point.value]) {
+        Need(jump.target == loop);
+      } else {
+        Need(jump.target.value < tree.statements.size() &&
+            std::holds_alternative<BlockStmt>(tree.statements[jump.target.value].statement) &&
+            flow.statement_semantics[jump.target.value] &&
+            flow.statement_semantics[jump.target.value]->normal_exit == point);
+      }
+    }
+    Need(point.value < entries.size() && entries[point.value]);
+    const auto& close = flow.iteration_closes[*entries[point.value]];
+    Need(close.loop == loop && close.pending == PendingCompletionKind::kBreak &&
+        close.target == flow.iterations[loop.value]->exit);
+    for (auto* step : path_) step->resolved = point;
+    return point;
+  }
+
+  bool Relays(FlowPoint point, FlowPoint close) const {
+    const auto found = jumps_.find(point);
+    return found != jumps_.end() && found->second.resolved == close;
+  }
+
+ private:
+  struct Jump { StmtId target; std::optional<FlowPoint> resolved; };
+  std::pmr::map<FlowPoint, Jump> jumps_;
+  std::pmr::vector<Jump*> path_;
+};
+
+void BindCloseActions(BreakRelays& relays, const FunctionTree& tree,const OriginalIterations& original,
     const RecoveryFlow& flow,std::span<const std::optional<std::uint32_t>> entries,
     std::pmr::vector<std::optional<std::uint32_t>>& bound,std::pmr::memory_resource& scratch,bool bind_emitted_actions, std::span<const StmtId> frame_returns) {
   const auto size=flow.iteration_closes.size();
@@ -122,7 +187,16 @@ void BindCloseActions(const FunctionTree& tree,const OriginalIterations& origina
     }
     const auto completion=close->pending.kind==PendingCompletionKind::kReturn
         ? FlowCompletion::kReturn : FlowCompletion::kJump;
-    const auto entry = UniqueArcTarget(flow, *flow.statement_semantics[statement->value]->abrupt, completion);
+    auto entry = UniqueArcTarget(flow, *flow.statement_semantics[statement->value]->abrupt, completion);
+    if (outward && close->label_resume && close->label_resume->iterator_exit &&
+        close->pending.kind == PendingCompletionKind::kBreak && entry &&
+        entry->value < entries.size() && !entries[entry->value]) {
+      const auto* jump = std::get_if<BreakStmt>(&tree.statements[statement->value].statement);
+      Need(jump && jump->target.value < flow.statement_semantics.size() &&
+          flow.statement_semantics[jump->target.value] &&
+          flow.statement_semantics[jump->target.value]->normal_exit == entry);
+      entry = relays.Resolve(tree, flow, entries, *entry, loop);
+    }
     if (!entry || entry->value >= entries.size() || !entries[entry->value] ||
         flow.iteration_closes[*entries[entry->value]].pending != close->pending.kind) {
       Need(!required);
@@ -448,11 +522,12 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
   const auto frame_returns = tree.close_frame_selection ? std::span{tree.close_frame_selection->returns}
       : std::span<const StmtId>{};
   std::pmr::vector<std::optional<std::uint32_t>> bound_closes(&scratch);
+  BreakRelays relays(scratch);
   if (has_ark_close || !native.enclosing_transfers.empty() || !native.yield_returns.empty() ||
       !native.retained_returns.empty() || !frame_returns.empty()) {
     bound_closes.resize(native.view.closes.size());
     if (has_ark_close || !native.enclosing_transfers.empty() || !frame_returns.empty())
-      BindCloseActions(tree,native,f,close_entries,bound_closes,scratch,certificate && has_ark_close,frame_returns);
+      BindCloseActions(relays,tree,native,f,close_entries,bound_closes,scratch,certificate && has_ark_close,frame_returns);
   }
   if (!frame_returns.empty()) {
     std::pmr::vector<std::uint8_t> matched(frame_returns.size(), 0, &scratch);
@@ -526,6 +601,8 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     const auto& node=tree.statements[original.action.value];
     Need(node.origin==original.origin &&
         f.statement_semantics[original.action.value] && f.statement_semantics[original.action.value]->abrupt);
+    Need(bound_closes[original.close.value]);
+    const auto bound = *bound_closes[original.close.value];
     FlowPoint target_point;
     if (continues) {
       const auto* jump = std::get_if<ContinueStmt>(&node.statement);
@@ -535,9 +612,14 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
       const auto* jump = std::get_if<BreakStmt>(&node.statement);
       Need(jump && jump->target == original.target);
       target_point = enclosing_break_exit(original.target);
+      if (label && close.label_resume && close.label_resume->iterator_exit &&
+          relays.Relays(target_point, f.iteration_closes[bound].entry)) {
+        const auto abrupt = *f.statement_semantics[original.action.value]->abrupt;
+        Need(ArcTarget(f, abrupt, FlowCompletion::kJump) == target_point);
+        target_point = f.iterations[native.statements[close.protocol.value].value]->exit;
+      }
     }
-    Need(bound_closes[original.close.value]);
-    const auto& tail=tails[*bound_closes[original.close.value]];
+    const auto& tail=tails[bound];
     Need(tail && tail->target == target_point && f.iteration_closes[tail->close].pending == pending);
     enclosing_jumps[tail->close] = 1;
     if (continues && original.target.value < f.enumerations.size() && f.enumerations[original.target.value]) {
