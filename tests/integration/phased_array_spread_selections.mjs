@@ -240,6 +240,14 @@ async function decompile(source, name, level, api = 12, dependency) {
   const [record] = records.filter(record => record.source_status !== 2);
   assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
   const emitted = join(output, record.source);
+  // Ark construct-spread output needs the pinned frontend. Run its JS
+  // subset under Node as a separate observation of ordinary constructors.
+  if (emitted.endsWith(".ets")) {
+    const rebuilt = join(output, "rebuilt.abc");
+    execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", `--target-api-version=${api}`,
+      `--opt-level=${level}`, `--output=${rebuilt}`, emitted]);
+    return (await import("data:text/javascript;base64," + readFileSync(emitted).toString("base64"))).run;
+  }
   if (dependency) copyFileSync(join(directory, dependency), join(dirname(emitted), dependency));
   return (await import(pathToFileURL(emitted))).run;
 }
@@ -987,7 +995,59 @@ async function checkForwardedArrayCatch() {
   }
 }
 
+async function checkLoopConstructSpread() {
+  function observe(run, fault) {
+    const trace = [];
+    const marker = {};
+    const note = event => {
+      trace.push(event);
+      if (trace.length === fault) throw marker;
+    };
+    let version = 0;
+    const hooks = {
+      get ctor() {
+        note('get');
+        const saved = version;
+        return function (...args) {
+          note('new');
+          assert.ok(new.target);
+          return [saved, ...args];
+        };
+      },
+      read(index) {
+        note('read');
+        ++version;
+        if (!index) return null;
+        return { *[Symbol.iterator]() { note('iterate'); yield index; } };
+      },
+      keep(array) { note('keep'); array.push(42); },
+    };
+    try { return [trace, run(hooks, [0, 1, 2])]; }
+    catch (error) { assert.equal(error, marker); return [trace, 'throw']; }
+  }
+  for (const [name, body] of Object.entries({
+    direct: 'out[i] = new hooks.ctor(...(hooks.read(k) ?? []));',
+    guarded: 'if (k !== 1) { const j = k; out[i] = new hooks.ctor(...(hooks.read(j) ?? [])); }',
+    retained: 'const args = [...(hooks.read(k) ?? [])]; hooks.keep(args); out[i] = new hooks.ctor(...args);',
+  })) {
+    const source = join(directory, name + 'Loop.mjs');
+    writeFileSync(source, `export function run(hooks, keys) {
+      const out = [];
+      for (let i = 0; i < keys.length; ++i) { const k = keys[i]; ${body} }
+      return out;
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    const steps = observe(original, 0)[0].length;
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name + 'Loop', level, 18);
+      for (let fault = 0; fault <= steps; ++fault)
+        assert.deepEqual(observe(emitted, fault), observe(original, fault), `${name}/${level}/${fault}`);
+    }
+  }
+}
+
 try {
+  await checkLoopConstructSpread();
   console.log(`spread construction arm behavior comparisons ${JSON.stringify(await checkSpreadConstructionArms())}`);
   const firstSelection = '(v = p.scan(p.key(), null)) === null || (p.observe, v === undefined) ? p.read(p.slot, null) : v';
   const testSaved = 'w !== null && (p.observe, w !== undefined)';
