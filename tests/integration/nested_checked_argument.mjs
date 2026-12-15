@@ -856,6 +856,39 @@ try {
       }
     }
   }
+  // Reading the method can change the optional input before either field.
+  // Only the original comparison may supply both fields of the saved case.
+  for (const [name, expression] of [
+    ['savedFlag', 'const flag = input?.enabled === true; return port.emit({a: flag ? 1 : 2, b: flag});'],
+    ['nestedFlag', 'const flag = input?.enabled === true; return port.emit({a: flag ? 1 : 2, b: input?.count ?? (flag ? 3 : 4)});'],
+    ['lateFlag', 'return port.emit({a: input?.enabled === true ? 1 : 2, b: input?.enabled === true});'],
+  ]) {
+    const source = `export function run(input, port) { ${expression} }`;
+    const original = await load(source, 'run');
+    for (const opt of [0, 2]) {
+      const recovered = await load(published(name, source, opt), 'run');
+      for (const initial of [true, false, null]) for (const fault of ['', 'read', 'lookup', 'call']) {
+        const exercise = run => {
+          const events = [], marker = {};
+          const event = key => {
+            events.push(key);
+            if (key === fault) throw marker;
+          };
+          let enabled = initial;
+          const input = initial === null ? null : {get enabled() { event('read'); return enabled; }};
+          const port = {get emit() {
+            event('lookup');
+            enabled = !enabled;
+            return function (value) { assert.equal(this, port); event('call'); return value; };
+          }};
+          try { return [events, run(input, port)]; }
+          catch (error) { assert.equal(error, marker); return [events, 'thrown']; }
+        };
+        assert.deepEqual(exercise(recovered), exercise(original), name);
+        ++comparisons;
+      }
+    }
+  }
   console.log(`${comparisons} checked argument comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});
