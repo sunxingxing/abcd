@@ -1,5 +1,12 @@
 # 当前状态
 
+## 保存函数值与显式接收者
+
+- **共因**　[调用规划](../../../src/source/call_plan.cc)无法用成员调用同时表达一次属性读取、函数值再次使用和独立接收者。旧版只有近似模块导入才考虑显式调用。类成员缺失还会导致外围绑定校验先拒绝发布。[记录构造](../../../src/source/record_tree.cc)在打印前保留成员拒绝信息，接收者身份失败也保留属性和调用位置。
+- **范围**　[合成 ABC](../../../tests/unit/source/record_function_test.cc)覆盖调用后返回原函数、用另一个接收者调用和普通函数。[Node 对照](../../../tests/integration/record_function.mjs)验证 getter 只执行一次、返回值身份、严格模式 this、异常传播和禁止额外读取 call。原有显式宿主继续优先。
+- **边界**　仅在原生发布失败且有保存值或接收者证据时扩展重试。单纯跨区域仍需独立证明。沿用显式操作数、捕获、作用域和求值验证。依赖 Reflect.apply 未被替换，标记 APPROXIMATE。未验证设备运行。
+- **复用与验证**　[调用计划测试](../../../tests/unit/source/call_plan_test.cc)与[回执测试](../../../tests/unit/source/source_route_test.cc)覆盖类型交接。沿用一次有界重建，调用目标变化影响整个函数族的布局。每次记录尝试增加常数状态，成功的原生路径不重建。macOS arm64 Release 两条定向记录近似导出并通过 Node 语法检查。33 项定向 CTest 通过 30 项，改动前后均失败的三项为 scoped_predicate_references、nested_member_update、conditional_argument_arithmetic，分别待查逻辑输入、求值顺序和树流验证。未跑全量回归或基准。
+
 ## 前向标签进入迭代器关闭路径
 
 - **共因**　[关闭恢复校验](../../../src/source/for_of_recovery.cc)只登记通常的循环出口和关闭后的外跳，缺少从前向标签进入关闭单元的情况。同一原始边可对应多个标签跳转，只有实际离开迭代器的跳转进入关闭流程。修复前自建 API 17、24 下的直接和反向条件在 O2 均拒绝。

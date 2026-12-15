@@ -72,6 +72,8 @@ int main(int argc, char** argv) {
   constexpr std::uint32_t kInitialArgumentCode = 700;
   constexpr std::uint32_t kAcquireCode = 740;
   constexpr std::uint32_t kReceiverCode = 760;
+  constexpr std::uint32_t kSavedMemberCode = 640;
+  constexpr std::uint32_t kDifferentReceiverCode = 670;
   constexpr std::uint32_t kLocalJoinCode = 780;
   constexpr std::uint32_t kName = 500;
   constexpr std::size_t kFixtureBytes = 1024;
@@ -144,6 +146,22 @@ int main(int argc, char** argv) {
       kLoadRegister, kLocalCount + kEntryArguments, kJumpIfFalse, kBranchSize + kStoreSize,
       kStoreRegister, kEmpty, kLoadRegister, kEmpty, kReturn};
   std::copy(local_join.begin(), local_join.end(), bytes.begin() + kLocalJoinCode);
+  // Load arg[this] once. Either return the same function after invoking it
+  // or invoke it with a different receiver and return the result.
+  constexpr auto kReadMember = static_cast<std::uint8_t>(abc::Opcode::kLDOBJBYVALUE_IMM8_V8);
+  constexpr std::uint8_t kArgument = kLocalCount + kEntryArguments;
+  constexpr std::uint8_t kReceiver = kLocalCount + kThis;
+  constexpr std::uint8_t kSavedBytes = 13, kDifferentBytes = 9;
+  constexpr std::array<std::uint8_t, kCodeHeaderBytes + kSavedBytes> saved_member{
+      kLocalCount, kTargetArguments, kSavedBytes, kEmpty,
+      kLoadRegister, kReceiver, kReadMember, kEmpty, kArgument, kStoreRegister, kEmpty,
+      kReceiverCall, kEmpty, kArgument, kLoadRegister, kEmpty, kReturn};
+  constexpr std::array<std::uint8_t, kCodeHeaderBytes + kDifferentBytes> different_receiver{
+      kLocalCount, kTargetArguments, kDifferentBytes, kEmpty,
+      kLoadRegister, kReceiver, kReadMember, kEmpty, kArgument,
+      kReceiverCall, kEmpty, kReceiver, kReturn};
+  std::copy(saved_member.begin(), saved_member.end(), bytes.begin() + kSavedMemberCode);
+  std::copy(different_receiver.begin(), different_receiver.end(), bytes.begin() + kDifferentReceiverCode);
   constexpr std::string_view kNameText = "identity";
   bytes[kName] = (kNameText.size() << kStringLengthShift) | kAsciiFlag;
   std::copy(kNameText.begin(), kNameText.end(), bytes.begin() + kName + 1);
@@ -257,7 +275,29 @@ int main(int argc, char** argv) {
   Check(!std::holds_alternative<source::PrintedSource>(build(header, hosted_index, &collision)));
   hosted_index.methods[1].code = abc::CodeInfo{{kReceiverCode}, {kReceiverCode + kCodeHeaderBytes},
       0, kTargetArguments, kReceiverBytes, 0};
+  const auto check_receiver = [&](const auto& input) {
+    const auto recovered = build(header, input);
+    const auto text = printed(recovered);
+    const auto& artifact = std::get<source::PrintedSource>(recovered);
+    Check(artifact.approximate && !artifact.host_operations);
+    Check(text.find("APPROXIMATE") != std::string::npos &&
+          text.find("return Reflect.apply(fn, receiver, args)") != std::string::npos &&
+          text.find("(0, invokeWithReceiver)(") != std::string::npos);
+    return text;
+  };
   Check(!std::holds_alternative<source::PrintedSource>(build(header, hosted_index)));
+  auto member_index = index;
+  member_index.methods[1].code = abc::CodeInfo{{kSavedMemberCode}, {kSavedMemberCode + kCodeHeaderBytes},
+      kLocalCount, kTargetArguments, kSavedBytes, 0};
+  const auto saved_text = check_receiver(member_index);
+  Check(saved_text.find("[this]") != std::string::npos &&
+        saved_text.find("[this]") == saved_text.rfind("[this]"));
+  member_index.methods[1].code = abc::CodeInfo{{kDifferentReceiverCode}, {kDifferentReceiverCode + kCodeHeaderBytes},
+      kLocalCount, kTargetArguments, kDifferentBytes, 0};
+  const auto different_text = check_receiver(member_index);
+  Check(different_text.find(", this, []") != std::string::npos);
+  Check(!std::get<source::PrintedSource>(unused).approximate &&
+        source_text.find("Reflect.apply") == std::string::npos);
   const auto invoked = build(header, hosted_index, &host);
   Check(printed(invoked).find("(0, fixtureCall)(") != std::string::npos);
   const auto& invocations = std::get<source::PrintedSource>(invoked).host_operations;
@@ -297,5 +337,9 @@ int main(int argc, char** argv) {
     std::cout << constructed_text;
   if (argc == 2 && std::string_view(argv[1]) == "--emit-initial-local")
     std::cout << local_join_text;
+  if (argc == 2 && std::string_view(argv[1]) == "--emit-saved")
+    std::cout << saved_text;
+  if (argc == 2 && std::string_view(argv[1]) == "--emit-different")
+    std::cout << different_text;
   Check(unlink(path) == 0);
 }
