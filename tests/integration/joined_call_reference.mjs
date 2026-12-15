@@ -47,7 +47,64 @@ function exportRecord(abc, name) {
   return {record, output};
 }
 
+function traceReceivers(run, fault) {
+  const events = [];
+  const make = name => ({reset: true, get note() {
+    events.push(['get', name]);
+    if (fault === name) throw fault;
+    const owner = this;
+    return function (value) {
+      assert.equal(this, owner);
+      events.push(['call', name, Array.isArray(value) ? value.length : value]);
+    };
+  }});
+  const first = make('first'), second = make('second');
+  const rows = [[first], [second, {skip: true}], [], [first, second], [first]];
+  try {
+    assert.equal(run(rows, make('initial')), first);
+  } catch (error) {
+    assert.equal(error, fault);
+    events.push(['throw', fault]);
+  }
+  return events;
+}
+
 try {
+  // Early exit and normal exhaustion join different receiver versions.
+  // A saved receiver must keep its earlier activation across reassignment.
+  for (const [variant, call] of Object.entries({
+    direct: 'target.note(row);',
+    argument: 'target.note(row.length);',
+    saved: 'before.note(row.length);',
+  })) {
+    const source = `export function run(rows, initial) {
+      let target = initial;
+      for (const row of rows) {
+        const before = target;
+        let ready = true;
+        for (const option of row) {
+          if (option.skip) { ready = false; break; }
+          if (option.reset) target = option;
+        }
+        if (ready) ${call}
+      }
+      return target;
+    }`;
+    const file = join(directory, variant + '.js');
+    writeFileSync(file, source);
+    const original = await load(source);
+    for (const opt of [0, 2]) {
+      const name = variant + '-O' + opt;
+      const abc = join(directory, name + '.abc');
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, file]);
+      const {record, output} = exportRecord(abc, name);
+      assert.equal(record.source_status, 0, name);
+      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const fault of [null, 'first', 'second'])
+        assert.deepEqual(traceReceivers(recovered, fault), traceReceivers(original, fault), name);
+    }
+  }
   for (const shape of shapes) {
     const source = `export ${shape.async ? 'async ' : ''}function run(base, input, arg) {
       try { ${shape.prefix ?? ''} return ${shape.expression}; }

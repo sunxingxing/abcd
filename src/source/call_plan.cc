@@ -129,6 +129,25 @@ bool StableReceiver(const ValueProgram& graph, const EvaluationPlan& evaluation,
 bool Property(const ValueOperation& operation) {
   return analysis::IsValueOperation<ValueNamedRead>(operation) || analysis::IsValueOperation<ValuePropertyRead>(operation);
 }
+enum class ReferenceCopyPlacement { kPrivate, kInline };
+// Follow private copies through checked phi aliases. A native base must
+// still read the current activation, so stop at any saved snapshot.
+std::optional<ValueOperand> ReferenceInput(const ValueProgram& graph, const EvaluationPlan& evaluation,
+    ValueOperand operand, ReferenceCopyPlacement placement) {
+  while (const auto* id = std::get_if<ValueId>(&operand)) {
+    const auto& value = graph.values[id->value];
+    const auto* result = std::get_if<OpResult>(&value.origin);
+    if (!result) break;
+    if (placement == ReferenceCopyPlacement::kInline && evaluation.operations[result->op.value].kind != EvaluationKind::kInline) break;
+    const auto& producer = graph.ops[result->op.value];
+    if (producer.life != ValueLife::kLive || !analysis::IsValueOperation<ValueCopy>(producer.operation) ||
+        producer.use_count != 1 || !CanErasePureOp(producer)) break;
+    if (const auto immediate = ImmediateCopyOperand(graph, result->op)) return immediate;
+    if (!value.first_use || graph.uses[value.first_use->value].next) break;
+    operand = ResolveEvaluationOperand(evaluation, graph.uses[producer.first_use.value].operand);
+  }
+  return operand;
+}
 // Identify the value component of a Reference on each original incoming edge.
 // This proof retains the two operands in the tree. Nullish syntax still has to
 // prove its guard, discarded copies and evaluation order independently.
@@ -142,20 +161,8 @@ std::optional<OpId> JoinedReferenceProperty(const ValueProgram& graph, const Eva
     const ValueOp& call, JoinedReferenceInputs& inputs) {
   if (!evaluation.phis || call.use_count < 2) return {};
   const auto& phis = *evaluation.phis;
-  const auto copy_input = [&](ValueOperand operand) -> std::optional<ValueOperand> {
-    operand = ResolveEvaluationOperand(evaluation, operand);
-    while (const auto* id = std::get_if<ValueId>(&operand)) {
-      const auto& value = graph.values[id->value];
-      const auto* result = std::get_if<OpResult>(&value.origin);
-      if (!result) break;
-      const auto& producer = graph.ops[result->op.value];
-      if (producer.life != ValueLife::kLive || !analysis::IsValueOperation<ValueCopy>(producer.operation) ||
-          producer.use_count != 1 || !CanErasePureOp(producer)) break;
-      if (const auto immediate = ImmediateCopyOperand(graph, result->op)) return immediate;
-      if (!value.first_use || graph.uses[value.first_use->value].next) break;
-      operand = ResolveEvaluationOperand(evaluation, graph.uses[producer.first_use.value].operand);
-    }
-    return operand;
+  const auto copy_input = [&](ValueOperand operand) {
+    return ReferenceInput(graph, evaluation, ResolveEvaluationOperand(evaluation, operand), ReferenceCopyPlacement::kPrivate);
   };
   const auto call_phi = [&](UseId use) -> std::optional<ValueId> {
     const auto operand = copy_input(graph.uses[use.value].operand);
@@ -577,7 +584,9 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
         const auto base = ResolveEvaluationOperand(evaluation, graph.uses[property.first_use.value].operand);
         // Native Reference identity may pass through retained or inline copies.
         // Actual source availability remains a final flow obligation.
-        if (same_identity(base, receiver) && StableReceiver(graph, evaluation, receiver, property.first_use)) continue;
+        if (StableReceiver(graph, evaluation, receiver, property.first_use)) {
+          if (InlineReceiverIdentity(graph, evaluation, base, receiver) || same_identity(base, receiver)) continue;
+        }
         if (!may_host || alternatives.empty())
           ReferenceFailure(graph, evaluation, OpId{static_cast<std::uint32_t>(i)}, member->property,
                            CallReferenceError::kReceiverIdentity);
@@ -594,6 +603,13 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
   } catch (const std::length_error&) { return Error::kResourceLimit; }
 }
 }  // namespace
+bool InlineReceiverIdentity(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    const analysis::ValueOperand& base, const analysis::ValueOperand& receiver) {
+  if (SameValue(base, receiver)) return true;
+  if (!std::holds_alternative<analysis::ValueId>(receiver)) return false;
+  const auto input = ReferenceInput(graph, evaluation, base, ReferenceCopyPlacement::kInline);
+  return input && SameValue(*input, receiver);
+}
 bool CanRecompileConstructSpread(const EvaluationPlan& evaluation, const analysis::ValueOp& call, analysis::OpId array) {
   const auto& placement = evaluation.operations[array.value];
   if ((placement.kind != EvaluationKind::kInline && placement.kind != EvaluationKind::kNestedLiteral) ||
