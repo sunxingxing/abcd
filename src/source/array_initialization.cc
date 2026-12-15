@@ -477,7 +477,9 @@ class Construction {
   }
   bool Elided(OpId id) const { return evaluation_ && !g_.phases.empty() && evaluation_->operations[id.value].kind == EvaluationKind::kElidedPure; }
   bool Receiver(UseId use) const {
-    return evaluation_ && IsMemberReceiver(g_, *evaluation_, g_.uses[use.value]);
+    // A selected base and its VM receiver can be distinct copies of the
+    // same phi. Replay the selection once, at the property lookup.
+    return evaluation_ && IsMemberReceiver(g_, *evaluation_, g_.uses[use.value], identity_.canonical);
   }
   std::optional<ValueId> SelectedInput(UseId use, OpId array) {
     if (!evaluation_) return {};

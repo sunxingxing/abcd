@@ -1215,6 +1215,56 @@ try {
       }
     }
   }
+  for (const [name, expression] of [
+    ['selectedReceiver', '(input.items ?? []).map(input.project)'],
+    ['selectedKey', '(input.items ?? [])[input.key](input.project)'],
+    ['separateReceiver', 'input.other.map(input.items ?? [])'],
+  ]) {
+    const source = join(directory, `${name}.mjs`);
+    writeFileSync(source, `export function run(out, input) {
+      try { return out.consume(3, ...${expression}); } catch (error) { return error; }
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    const observe = (run, missing, fault) => {
+      const events = [];
+      const event = key => {
+        events.push(key);
+        if (key === fault) throw key;
+      };
+      const items = {
+        get map() {
+          event('lookup');
+          return function(project) {
+            assert.equal(this, items);
+            event('map');
+            return [project(4)];
+          };
+        },
+      };
+      const other = {map(value) { assert.equal(this, other); return [value === items]; }};
+      const input = {
+        other,
+        get items() { event('items'); return missing ? null : items; },
+        get key() { event('key'); return 'map'; },
+        get project() {
+          event('project');
+          Object.defineProperty(items, 'map', {value() { event('replacement'); }});
+          return n => n + 1;
+        },
+      };
+      const out = {get consume() {
+        event('outer');
+        return function(...args) { assert.equal(this, out); event('consume'); return args; };
+      }};
+      return [run(out, input), events];
+    };
+    for (const level of [0, 2]) {
+      const emitted = await decompile(source, name, level, 18);
+      for (const missing of [true, false])
+        for (const fault of [null, 'outer', 'items', 'lookup', 'key', 'project', 'map', 'consume'])
+          assert.deepEqual(observe(emitted, missing, fault), observe(original, missing, fault), name);
+    }
+  }
   const callSuffixes = [
     ['protectedCallSuffix', '', `try {
       return [...out.send(out.first, absent ? input.left() : input.right(), state.other(input), out.last)];

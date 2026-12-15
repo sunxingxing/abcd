@@ -3773,12 +3773,12 @@ class OperandSelections {
     if (roots_[id.value] == roots_[consumer.value] && IsLaterArgument(argument_inputs_[id.value], consumer, last))
       return argument_inputs_[id.value];
     if (roots_[id.value] != roots_[consumer.value]) {
-      // An array's operand forest can already own a later argument and its
-      // callee. Follow the proved uses to this consumer without proposing a
-      // second placement for those effects.
+      // InlineInput proves the exact occurrence in this consumer. Later
+      // eager operands include computed keys as well as call arguments.
+      // The literal already owns their evaluation and exception order.
       if (NestedLiteralUse(plan_, roots_[id.value])) {
         const auto input = InlineInput(id, consumer, occurrences);
-        if (IsLaterArgument(input, consumer, last)) return input;
+        if (input && *input > last) return input;
       }
       // Definitions and nested operands belong to the verified literal
       // allocation. Follow that allocation's existing inline argument edge.
