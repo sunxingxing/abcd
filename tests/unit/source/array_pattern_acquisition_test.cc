@@ -315,6 +315,34 @@ void Acquisition(const char* path) {
   const auto number = static_cast<std::uint8_t>(abc::Opcode::kLDAI_IMM32);
   const auto save = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
   const auto copy = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
+  // Place two normal exit bridges before acquisition. Their local copies
+  // must agree at the shared return precisely when the destination is live.
+  for (const auto from : {kFirst, kSecond}) for (const auto observed : {kUnused, kFirst}) {
+    constexpr auto jump = static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM8);
+    const auto prefix = test::Body({jump, 15, copy, kUnused, kFirst, jump, 7,
+        copy, kUnused, from, jump, 2, static_cast<std::uint8_t>(abc::Opcode::kLDA_V8),
+        observed, static_cast<std::uint8_t>(abc::Opcode::kRETURN),
+        static_cast<std::uint8_t>(abc::Opcode::kNOP)});
+    InsertStepJoin(body, {0}, prefix, false);
+    const auto shifted = end.value + prefix.instructions.back().offset.value + prefix.instructions.back().decoded.size;
+    bool first = true;
+    for (auto& site : body.instructions) {
+      if (!site.branch_target || site.branch_target->value != shifted) continue;
+      site.branch_target = prefix.instructions[first ? 1 : 3].offset;
+      site.decoded.branch_delta = std::int64_t{site.branch_target->value} - site.offset.value;
+      first = false;
+    }
+    const auto result = fold();
+    Check(!first && std::holds_alternative<source::ArrayPatternBody>(result) ==
+        (from == kFirst || observed != kUnused));
+    if (const auto* normalized = std::get_if<source::ArrayPatternBody>(&result)) {
+      const auto& sites = normalized->body.instructions;
+      const auto folded_close = std::ranges::find(sites, normalized->sites.back().pc, &abc::BodyInstruction::offset);
+      Check(folded_close != sites.end() && std::next(folded_close) != sites.end());
+      Check(std::next(folded_close)->branch_target == prefix.instructions[1].offset);
+    }
+    body = unmodified;
+  }
   for (const auto split : {false, true}) {
     for (const auto indirect : {false, true}) {
       if (split) SplitCloseContinuation(body, end, kSecond, kFirst);

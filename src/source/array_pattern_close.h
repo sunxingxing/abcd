@@ -23,7 +23,7 @@ struct ArrayWriteFailureView {
 };
 
 struct ArrayCloseInput {
-  std::size_t begin, abrupt;
+  std::size_t acquisition, begin, abrupt;
   abc::RegisterId iterator, done, closed;
   // Sorted register identities proven true on every suppressed-step throw.
   std::span<const abc::RegisterId> exhausted_on_throw;
@@ -76,6 +76,8 @@ struct ArrayCloseProof {
   // equality is checked against the original predecessors before folding.
   std::vector<ArrayCloseRestore> restores;
   ArrayCloseNumbers numbers;
+  // A loop may use different edge copies for equivalent close outcomes.
+  std::optional<std::size_t> retained_target;
 };
 
 // Replay IteratorClose outcomes and the enclosing array-pattern handler.

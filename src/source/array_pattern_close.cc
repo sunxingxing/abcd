@@ -133,9 +133,11 @@ class CloseReplay {
     // The first normal continuation is a live CFG destination. It can be
     // physically beyond another arm. Only the instructions on the replayed
     // close routes need to belong to this fold. Preserve a real jump when
-    // every surviving normal route reaches precisely that destination.
-    const bool detached = shared_exit_ && continuation_jump_ && last_ + 1 < *end_;
+    // every normal route reaches that destination with the same live state.
+    const bool detached = Backward() || (shared_exit_ && continuation_jump_ && last_ + 1 < *end_);
+    if (Backward()) Require(continuation_jump_ && numbers_.empty());
     const auto fold_end = detached ? last_ + 1 : *end_;
+    Require(fold_end < body_.instructions.size());
     if (enclosing_) {
       const auto handler = Site(enclosing_->handler_pc);
       Require(handler < input_.begin || handler >= fold_end);
@@ -145,6 +147,7 @@ class CloseReplay {
       Require(same_numbers_ && (!detached || numeric_sites_.back() < *continuation_jump_));
     }
     ArrayCloseProof proof{fold_end, detached ? continuation_jump_ : std::nullopt};
+    if (Backward()) proof.retained_target = end_;
     proof.regions.assign(regions_.begin(), regions_.end());
     proof.normal_writes.assign(normal_writes_.begin(), normal_writes_.end());
     proof.abrupt_writes.assign(abrupt_writes_.begin(), abrupt_writes_.end());
@@ -259,8 +262,9 @@ class CloseReplay {
     Require(it != body_.instructions.end() && it->offset == pc);
     return static_cast<std::size_t>(it - body_.instructions.begin());
   }
+  bool Backward() const { return end_ && *end_ < input_.begin; }
   bool Inside(std::size_t site) const {
-    return site >= input_.begin && (!end_ || site < *end_);
+    return site >= input_.begin && (!end_ || Backward() || site < *end_);
   }
   Kind CompletionError() const { return write_failure_ ? Kind::kStepError : ExpectedError(route_); }
   Event CompletionEvent() const {
@@ -324,7 +328,34 @@ class CloseReplay {
     if (!name) throw std::get<abc::MetadataError>(text);
     Require(*name == u"return");
   }
+  // Follow only local copy transport outside the close. Leave all
+  // observable operations at the original common continuation.
+  std::size_t CopyExit(std::size_t i) {
+    std::pmr::set<std::size_t> seen(&memory_);
+    while (i < input_.acquisition) {
+      Require(seen.insert(i).second);
+      const auto lifted = LiftSemanticInstruction(body_.instructions[i], names_.header.profile, frame_.registers, &frame_);
+      const auto* instruction = std::get_if<SemanticInstruction>(&lifted);
+      if (!instruction || instruction->effects.normal != LanguageEffect::kNone ||
+          instruction->effects.exceptional != ExceptionalCompletion::kImpossible) break;
+      const auto& operation = instruction->operation;
+      if (const auto* jump = std::get_if<JumpOperation>(&operation)) {
+        i = Site(jump->target);
+        continue;
+      }
+      if (const auto* assignment = std::get_if<ScalarAssignment>(&operation)) {
+        const auto* source = std::get_if<ScalarValue>(&assignment->expression);
+        const auto* reg = std::get_if<abc::RegisterId>(&assignment->destination);
+        if (!source || !reg || reg->value >= frame_.locals || !std::holds_alternative<abc::RegisterId>(*source)) break;
+        slots_.insert_or_assign(*reg, Read(*source));
+      } else if (!std::holds_alternative<NoOperation>(operation)) break;
+      ++i;
+    }
+    Require(i < input_.acquisition);
+    return i;
+  }
   void VerifyRetainedContinuation(std::size_t arrival) {
+    if (Backward()) arrival = CopyExit(arrival);
     // Run the retained prefix on the state left by the native pattern. The
     // original close route may have overwritten temporary inputs to this
     // prefix, so its live versions must be compared at its actual exit.
@@ -336,7 +367,8 @@ class CloseReplay {
     slots_.insert(numbers_.begin(), numbers_.end());
     const auto accumulator = acc_;
     acc_ = {Kind::kUnknown};
-    for (auto i = *end_; i != arrival;) {
+    if (Backward()) Require(CopyExit(*end_) == arrival);
+    else for (auto i = *end_; i != arrival;) {
       Require(i >= *end_ && i < arrival && visited_.insert(i).second);
       const auto lifted = LiftSemanticInstruction(body_.instructions[i], names_.header.profile, frame_.registers, &frame_);
       const auto* instruction = std::get_if<SemanticInstruction>(&lifted);
@@ -379,9 +411,9 @@ class CloseReplay {
     acc_ = {abrupt ? Kind::kStepError : Kind::kUnknown};
     for (auto i = abrupt ? input_.abrupt : input_.begin;;) {
       Require(i < body_.instructions.size());
-      if (!end_ && i > input_.abrupt) end_ = i;
-      if (end_ && i >= *end_) {
-        Require(!raised_ && CompletionError() == Kind::kUnknown && event_ == CompletionEvent());
+      if (!end_ && (i > input_.abrupt || i < input_.begin)) end_ = i;
+      if (end_ && (Backward() ? i < input_.acquisition : i >= *end_)) {
+        Require(!abrupt && !raised_ && CompletionError() == Kind::kUnknown && event_ == CompletionEvent());
         if (i != *end_) {
           shared_exit_ = false;
           VerifyRetainedContinuation(i);
@@ -400,7 +432,8 @@ class CloseReplay {
         if (Truth(Unary(branch->predicate))) next = Site(branch->target);
       } else if (const auto* jump = std::get_if<JumpOperation>(&operation)) {
         next = Site(jump->target);
-        if (!abrupt && *next > input_.abrupt && (!end_ || *next == *end_)) continuation_jump_ = i;
+        if (!abrupt && (*next < input_.acquisition ||
+            (*next > input_.abrupt && (!end_ || *next == *end_)))) continuation_jump_ = i;
       } else if (const auto* assignment = std::get_if<ScalarAssignment>(&operation)) {
         const auto* scalar = std::get_if<ScalarValue>(&assignment->expression);
         const auto* unary = std::get_if<UnaryExpression>(&assignment->expression);

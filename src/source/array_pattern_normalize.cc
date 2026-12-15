@@ -115,6 +115,7 @@ struct PatternMatch {
   ArrayCloseNumbers close_numbers;
   std::size_t close = 0;
   std::optional<std::size_t> continuation;
+  std::optional<std::size_t> redirect;
   std::pmr::vector<ScalarSeed> scalar_seeds;
   std::optional<std::size_t> rest;
   std::optional<std::size_t> rest_store_in_step;
@@ -915,7 +916,7 @@ class PatternParser {
     // and cannot invalidate the external version saved before that failure.
     std::erase_if(abrupt_aliases_, [&](const auto& alias) { return normal.Invalidated(alias.origin); });
     const auto& dispatch = Dispatch();
-    ArrayCloseInput input{next_, Site(outer_.handler), iterator(), done_, closed_, exhausted_, normal, abrupt, abrupt_aliases_};
+    ArrayCloseInput input{begin_, next_, Site(outer_.handler), iterator(), done_, closed_, exhausted_, normal, abrupt, abrupt_aliases_};
     const auto write_view = [&](std::optional<ArrayWriteFailure>& facts) -> std::optional<ArrayWriteFailureView> {
       if (!facts) return {};
       std::erase_if(facts->aliases, [&](const auto& alias) { return normal.Invalidated(alias.origin); });
@@ -970,7 +971,11 @@ class PatternParser {
       Require(jump < proof->end && exit.branch_target &&
           abc::GetControlTransfer(exit.decoded.opcode) == abc::ControlTransfer::kJump);
       match.continuation = Site(*exit.branch_target);
-      Require(*match.continuation > proof->end);
+      if (proof->retained_target) {
+        Require(*proof->retained_target < match.begin);
+        if (match.continuation != proof->retained_target) match.redirect = jump;
+        match.continuation = proof->retained_target;
+      } else Require(*match.continuation > proof->end);
       match.kept.push_back(jump);
     }
     next_ = proof->end;
@@ -2232,7 +2237,9 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
     if (matches.empty()) return NoArrayPatternFold{};
     result.folds.reserve(matches.size());
     std::vector<bool> drop(body.instructions.size()), consumed(body.tries.size());
+    std::map<std::size_t, abc::CodeOffset> redirects;
     for (const auto& match : std::views::reverse(matches)) {
+      if (match.redirect) redirects.emplace(*match.redirect, body.instructions[*match.continuation].offset);
       if (replay.bindings.contains(match.begin)) {
         result.folds.push_back({body.instructions[match.begin].offset,
                                body.instructions[match.end].offset});
@@ -2278,7 +2285,8 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
       auto site = body.instructions[k];
       site.offset = {rebased[k]};
       if (site.branch_target) {
-        site.branch_target = map(*site.branch_target);
+        const auto redirect = redirects.find(k);
+        site.branch_target = map(redirect == redirects.end() ? *site.branch_target : redirect->second);
         site.decoded.branch_delta = static_cast<std::int64_t>(site.branch_target->value) - site.offset.value;
       }
       result.body.instructions.push_back(site);
