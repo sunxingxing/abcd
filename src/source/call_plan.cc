@@ -397,11 +397,14 @@ bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
           effect |= graph.uses[op.first_use.value + u].role == OperandRole::kStoredValue;
       }
       // An argument getter may replace the method even when every path
-      // reaching the invocation passes through it. Only input dependencies
-      // justify this retry. Unrelated discarded events still need a branch.
+      // reaching the invocation passes through it. An independent effect
+      // still needs a branch and an expression owner: a discarded predicate
+      // can consume a getter without contributing to the argument value.
+      // A retained standalone result alone supplies no such witness.
       effect |= op.result && dependencies[op.result->value];
       if (order.Before(graph, OpId{j}, invoke.block, invoke.order)) continue;
-      effect |= NormalDiscardedExpression(op, plan.operations[j]) || DiscardedCheckedRead(plan, OpId{j});
+      effect |= plan.operations[j].consumer.has_value() ||
+          NormalDiscardedExpression(op, plan.operations[j]) || DiscardedCheckedRead(plan, OpId{j});
     }
     if (!stopped) follow(id, effect);
   }

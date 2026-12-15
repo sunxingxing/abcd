@@ -86,6 +86,51 @@ function observe(run, source, fail) {
   }
 }
 
+// The Boolean result is discarded, but a conditional getter can replace
+// the saved method or throw. Neither outcome permits a second lookup.
+async function checkDiscardedPredicate(level, operator) {
+  const label = 'predicate-' + level + (operator === '||' ? '-or' : '-and');
+  const code = `export function run(receiver, input) {
+    return receiver.send((!!(input.first ${operator} input.next), 1));
+  }`;
+  const file = join(directory, label + '.js');
+  const abc = file + '.abc';
+  const output = join(directory, label);
+  writeFileSync(file, code);
+  execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+    '--opt-level=' + level, '--output=' + abc, file]);
+  execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+  const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+  const row = records.find(item => item.source_status !== 2);
+  assert.equal(row.source_status, 5, JSON.stringify(row.source_failure));
+  const recovered = await load(readFileSync(join(output, row.approximate_source), 'utf8'));
+  const original = await load(code);
+  function observeCall(run, first, fault) {
+    const events = [];
+    const issue = {};
+    const touch = name => {
+      events.push(name);
+      if (name === fault) throw issue;
+    };
+    const receiver = {get send() {
+      touch('lookup');
+      return function (value) { touch('call'); return [this === receiver, value]; };
+    }};
+    const input = {
+      get first() { touch('first'); return first; },
+      get next() {
+        touch('next');
+        Object.defineProperty(receiver, 'send', {value: () => 'changed'});
+        return false;
+      },
+    };
+    try { return [run(receiver, input), events]; }
+    catch (error) { assert.equal(error, issue); return ['throw', events]; }
+  }
+  for (const first of [true, false]) for (const fault of ['', 'lookup', 'first', 'next', 'call'])
+    assert.deepEqual(observeCall(recovered, first, fault), observeCall(original, first, fault), label);
+}
+
 // A spread receiver is evaluated once by its native member reference.
 // Another call in the same method can still reuse a retained parameter.
 async function checkMixed(level, alias) {
@@ -136,6 +181,7 @@ async function checkMixed(level, alias) {
 }
 
 try {
+  for (const level of [0, 2]) for (const operator of ['||', '&&']) await checkDiscardedPredicate(level, operator);
   for (const level of [0, 2]) for (const alias of [false, true]) await checkMixed(level, alias);
   let comparisons = 0;
   for (const [name, body] of Object.entries(cases)) {
