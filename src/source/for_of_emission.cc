@@ -279,6 +279,22 @@ std::size_t IndexQualifiedCloseStages(const ValueProgram& graph,
     if (id >= ports.ordinary_qualified_count) continue;
     const auto& state = ports.qualified[id];
     if (!hidden(state.position)) continue;
+    // A retained handler ends the preceding source route. Its rethrow
+    // starts a fresh action, but the VM can reach the same entry with
+    // earlier iterators already closed. Require identical guard behavior
+    // and every certified outcome and successor before reusing that root.
+    if (!placed[id]) {
+      if (const auto* entry = std::get_if<CompletionEntryIndex>(&state.position)) {
+        const auto root = ports.roots[entry->value];
+        if (root && placed[*root]) {
+          const auto& action = ports.qualified[*root];
+          const auto arcs = std::span{ports.transitions};
+          if (state.executes == action.executes && state.position == action.position &&
+              std::ranges::equal(arcs.subspan(state.first, state.count),
+                                 arcs.subspan(action.first, action.count))) continue;
+        }
+      }
+    }
     pending.clear();
     bool unproved = false;
     for (auto i = state.first; i < state.first + state.count; ++i) {

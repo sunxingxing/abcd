@@ -79,6 +79,79 @@ try {
         [compute.entity, event.line, event.column]);
     }
   }
+  // A previous member argument may require expanded selection discovery.
+  // The later callee must still be read lazily, before its own argument.
+  for (const [name, first] of [
+    ['nestedSave', 'v == null ? null : g(h(v) ? v : j())'],
+    ['sharedSave', 'v ? g(v ? j() : v) : v'],
+    ['plainSave', 'v'],
+  ]) {
+    const code = `export function make(f, g, h, j) {
+      return function(a, v) {
+        try {
+          a.send(${first});
+          a.x = v == null ? null : f(g(h(v) ? v : j()));
+          return a.x;
+        } catch (e) { return e; }
+      };
+    }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const reference = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    function invoke(make, value, stop) {
+      const events = [];
+      const step = name => x => {
+        events.push([name, x]);
+        if (events.length === stop) throw name;
+        return x;
+      };
+      const run = make(step('outer'), step('inner'), step('test'), step('fallback'));
+      return [run({send: step('send')}, value), events];
+    }
+    for (const value of [null, 0, 5]) for (let stop = 0; stop <= 8; ++stop)
+      assert.deepEqual(invoke(restored.make, value, stop), invoke(reference.make, value, stop));
+  }
+  // Rethrowing through a retained Catch can revisit an outer close with
+  // different inner iterators already closed. Preserve the saved value.
+  for (const [name, transfer, handler] of [
+    ['relayBreak', 'break', 'throw e'],
+    ['relayThrow', 'throw y', 'throw e'],
+    ['observedBreak', 'break', 'p(e); throw e'],
+  ]) {
+    const code = `export function run(a,p) {
+      let s = 0;
+      try {
+        for (const x of a) {
+          try { for (const y of x) { s = p(y); if (p(y)) ${transfer}; } }
+          catch (e) { ${handler}; }
+        }
+      } catch (e) { p(s); return s; }
+      return s;
+    }`;
+    const {file, row} = compile(name, code, false, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const reference = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    function invoke(run, failure) {
+      const events = [];
+      function* items(label, value) {
+        try { yield value; }
+        finally {
+          events.push(label);
+          if (failure === label) throw label;
+        }
+      }
+      const result = run(items('outer', items('inner', 4)), value => {
+        events.push(value);
+        if (failure === events.length) throw 'call';
+        return value + 1;
+      });
+      return {result, events};
+    }
+    for (const failure of [null, 1, 2, 'inner', 'outer'])
+      assert.deepEqual(invoke(restored.run, failure), invoke(reference.run, failure));
+  }
   // The captured constructor survives reassignment of the exported binding.
   // Exercise both an initializer and a direct declaration, including a
   // descendant closure and names already taken by a field and module binding.
