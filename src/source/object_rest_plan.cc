@@ -286,11 +286,29 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p){
   for(std::uint32_t u=0;u<g.uses.size();++u){const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;const auto input=Canonical(p,use.operand);const auto* value=std::get_if<ValueId>(&input);if(!value)continue;if(const auto* owner=std::get_if<OpId>(&use.owner);owner&&(p.operations[owner->value].kind==EvaluationKind::kAlias||p.operations[owner->value].kind==EvaluationKind::kElidedPure))continue;links[u]=heads[value->value];heads[value->value]=UseId{u};}
 
   std::vector<std::optional<ValueHandler>> handlers;handlers.resize(g.ops.size());
-  std::vector<std::uint8_t> exits;exits.resize(g.ops.size());
-  for(const auto& exit:g.exceptional_exits){RequireTree(exit.op.value<exits.size()&&!exits[exit.op.value]++,kProof);handlers[exit.op.value]=exit.handler;}
+  enum class ExitState : std::uint8_t { kAbsent, kDirect, kStaged };
+  std::vector<ExitState> exits(g.ops.size(), ExitState::kAbsent);
+  for (const auto& exit : g.exceptional_exits) {
+    RequireTree(exit.op.value < exits.size() && exits[exit.op.value] == ExitState::kAbsent, kProof);
+    exits[exit.op.value] = ExitState::kDirect;
+    handlers[exit.op.value] = exit.handler;
+  }
+  // The combined pattern has one throw site. A shared handler alone does
+  // not prove it sees the same locals. Reuse the executable copy projection
+  // and leave sites requiring separate Before saves at their original PCs.
+  if (p.exceptions) {
+    RequireTree(p.phis && p.phis->bundles.size() == p.exceptions->placements.size(), kProof);
+    for (std::size_t b = 0; b < p.exceptions->placements.size(); ++b) {
+      const auto* site = std::get_if<ThrowCopies>(&p.exceptions->placements[b]);
+      if (site && StagedCopyCount(*p.exceptions, *p.phis, b)) {
+        RequireTree(site->operation.value < exits.size() && exits[site->operation.value] != ExitState::kAbsent, kProof);
+        exits[site->operation.value] = ExitState::kStaged;
+      }
+    }
+  }
 
   bool deferred = false;
-  for(std::uint32_t i=0;i<g.ops.size();++i){const auto& op=g.ops[i];const auto* rest=std::get_if<ValueObjectRest>(&op.operation);if(!rest||op.life!=ValueLife::kLive)continue;RequireTree(nonnull[i]==3&&exits[i],kProof);auto source=Input(g,p,{i},0);const auto* id=std::get_if<ValueId>(&source);RequireTree(id,kProof);auto& entry=result.entries[next++];entry.copy={i};entry.source=*id;
+  for(std::uint32_t i=0;i<g.ops.size();++i){const auto& op=g.ops[i];const auto* rest=std::get_if<ValueObjectRest>(&op.operation);if(!rest||op.life!=ValueLife::kLive)continue;RequireTree(nonnull[i]==3&&exits[i] != ExitState::kAbsent,kProof);auto source=Input(g,p,{i},0);const auto* id=std::get_if<ValueId>(&source);RequireTree(id,kProof);auto& entry=result.entries[next++];entry.copy={i};entry.source=*id;
     const bool empty=rest->keys&&Special(g,p,Input(g,p,{i},1))==SpecialValue::kUndefined;entry.fields.resize(empty?0:rest->keys);OpId cursor{i};
     bool contiguous = true;
     bool split_keys = false;
@@ -332,7 +350,7 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p){
         extraction_key = Input(g, p, cursor, 1);
         split_keys = true;
       }
-      RequireTree(order->after[cursor.value].has_value()&&exits[cursor.value]&&handlers[cursor.value]==handlers[i],kProof);
+      RequireTree(order->after[cursor.value].has_value()&&exits[cursor.value] != ExitState::kAbsent&&handlers[cursor.value]==handlers[i],kProof);
       for (auto use = heads[std::get<ValueId>(Canonical(p, *read.result)).value]; use; use = links[use->value]) {
         const auto& occurrence = g.uses[use->value];
         if (BeforeUse(g, order, {i}, occurrence)) continue;
@@ -349,7 +367,12 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p){
       // The pattern can precede pure computations and private stores only
       // when every normal route reaches the same next operation and no
       // handler can observe an earlier throw. Computed keys must already exist.
-      RequireTree(!handlers[i] && contiguous, kProof);
+      RequireTree(contiguous, kProof);
+      if (handlers[i]) {
+        RequireTree(p.exceptions && exits[i] == ExitState::kDirect, kProof);
+        for (const auto& field : entry.fields)
+          RequireTree(field.read && exits[field.read->value] == ExitState::kDirect, kProof);
+      }
       const auto& anchor = g.ops[entry.fields.front().read->value];
       for (std::size_t k = 0; k < entry.fields.size(); ++k) {
         const auto& field = entry.fields[k];

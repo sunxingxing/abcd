@@ -8,6 +8,8 @@ import {join} from 'node:path';
 
 const [engine, compiler] = process.argv.slice(2);
 const fixtures = {
+  caught: 'function run(o, defaults, consume) { try { const {a = 4, ...rest} = o; return consume(rest, a); } catch (e) { return ["caught"]; } }',
+  caughtAlias: 'function run(o, defaults, consume) { try { const {b: n = false, ...rest} = o; return consume(n, rest); } catch (e) { return ["caught"]; } }',
   unusedFirst: 'function run(o, defaults) { const {a, b = defaults.value, ...rest} = o; return [b, rest]; }',
   unusedLast: 'function run(o, defaults) { const {a = defaults.value, b, ...rest} = o; return [a, rest]; }',
   unusedWithCapture: 'function run(o, defaults) { const {a, b = defaults.value, c, ...rest} = o; return [b, () => c, () => rest]; }',
@@ -196,6 +198,29 @@ try {
         }
       }
     }
+  }
+  // The same handler observes different values before the first Get and
+  // during the rest copy. A single snapshot cannot represent both throws.
+  const staged = `export function run(o, get) {
+    let x = 7, r;
+    try { ({a: x = 4, ...r} = o); return get(x, r); } catch (e) { return x; }
+  }`;
+  const original = await load(staged);
+  assert.equal(original({get a() { throw 1; }}), 7);
+  assert.equal(original({get tail() { throw 1; }}), 4);
+  const input = join(work, 'staged.js');
+  writeFileSync(input, staged);
+  for (const opt of [0, 2]) {
+    const out = join(work, 'staged-O' + opt);
+    const abc = out + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${opt}`, `--output=${abc}`, input]);
+    execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
+    const record = records.find(row => row.source_status !== 2);
+    assert.equal(record.source_status, 3);
+    assert.equal(record.source, undefined);
+    assert.deepEqual(record.source_failure.causes[0], {domain: 'abcd::source::EvaluationError', value: 5});
   }
   console.log(`${comparisons} object rest default behavior comparisons`);
 } finally {
