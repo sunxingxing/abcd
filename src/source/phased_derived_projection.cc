@@ -964,7 +964,11 @@ class ReceiverProof {
         Require((entry & receiver) == receiver, Error::kOperand);
         for (const auto& input : input_.ssa.Inputs(id)) {
           const auto* edge = std::get_if<SsaEdge>(&input.edge);
-          if (!edge) { require_value(input.value, before, false, kind, {}); continue; }
+          // A successful receiver guard can exclude an uninitialized
+          // predecessor before this use. Intersect each incoming state with
+          // the actual demand after the freshness check above. A demand at
+          // the guard itself still checks both outcomes.
+          if (!edge) { require_value(input.value, before & receiver, false, kind, {}); continue; }
           const auto source = edge->source.value;
           const auto& node = flow.nodes[source];
           const auto& reached = incoming[source];
@@ -972,8 +976,9 @@ class ReceiverProof {
           const auto& operation = Instruction(flow, {source}).operation;
           const bool newer_commit = reached.commit_after_join ||
               (reached.past_join && node.phase == ExceptionPhase::kCommit && ConstructsReceiver(operation));
-          require_value(input.value, on_edge(ExceptionNodeId{source}, node, operation, reached.receiver,
-              node.successors[edge->successor].kind), newer_commit, kind, {source}, edge->successor);
+          const auto incoming_state = on_edge(ExceptionNodeId{source}, node, operation,
+              reached.receiver, node.successors[edge->successor].kind);
+          require_value(input.value, incoming_state & receiver, newer_commit, kind, {source}, edge->successor);
         }
       } else {
         const auto* def = std::get_if<InstructionValue>(&origin);

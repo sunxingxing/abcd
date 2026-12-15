@@ -13,6 +13,8 @@ const attempt = "try { super(baseArg()); after(); } catch (e) { caught(e); }";
 const receiverStores = "this.one = readField(); this.two = { left: readField(), right: assemble() };";
 const fixtures = {
   swallowed: attempt,
+  explicitReceiver: attempt + " return this;",
+  guardedCopy: attempt + " const saved = this; if (alternate) read(saved); return saved;",
   rethrown: "try { super(baseArg()); after(); } catch (e) { caught(e); throw e; }",
   read: attempt + " read(this);",
   protectedRead: `try { ${attempt} read(this); } catch (e) { outer(e); throw e; }`,
