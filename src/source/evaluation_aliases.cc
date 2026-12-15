@@ -23,6 +23,11 @@ namespace abcd::source {
 namespace {
 using namespace analysis;
 using Error = EvaluationError;
+// Only the checked phi schedule can redirect private transport to ordinary
+// storage. Other iterator values retain the raw component identity.
+ValueId ProtocolAnchor(const EvaluationPlan& plan, ValueId value, ValueId raw) {
+  return plan.phis && ForOfValue(plan, value) ? plan.phis->IdentityRoot(value).value_or(raw) : raw;
+}
 void Require(bool condition, Error error) { if (!condition) throw error; }
 std::optional<ValueId> StorageCopyInput(const ValueProgram& graph, const ValueOp& op) {
   if (op.life != ValueLife::kLive || !std::holds_alternative<ValueCopy>(op.operation) ||
@@ -667,12 +672,29 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     CatchPhiBindings catch_bindings, std::span<const std::uint8_t> joined) {
   std::vector<std::optional<ValueId>> aliases;
   has_phi_binding_roots = false;
-  struct PhiPlacement { bool close = false; bool protocol = false; bool close_exit = false; };
+  struct PhiPlacement {
+    bool close = false;
+    bool protocol = false;
+    bool close_exit = false;
+    bool transported = false;
+  };
   std::vector<PhiPlacement> native;
   RequireTree(for_of.empty() || for_of.size() == graph.uses.size(), TreeStructureError::kOwnership);
   RequireTree(joined.empty() || joined.size() == graph.values.size(), TreeStructureError::kOwnership);
   for (std::size_t i = 0; i < for_of.size(); ++i) {
     const auto& placement = for_of[i];
+    // An erased iterator move can feed a retained parallel copy from a
+    // private phi. Retain the exact source demand before scheduling writes.
+    if (placement.transport_source && !placement.protocol && graph.uses[i].life == ValueLife::kLive &&
+        graph.uses[i].role == OperandRole::kPhiInput) {
+      const auto source = placement.transport_source->value;
+      RequireTree(source < graph.uses.size(), TreeStructureError::kOwnership);
+      if (const auto* value = std::get_if<ValueId>(&graph.uses[source].operand)) {
+        RequireTree(value->value < graph.values.size(), TreeStructureError::kOwnership);
+        if (native.empty()) native.resize(graph.values.size());
+        native[value->value].transported = true;
+      }
+    }
     if (!placement.implicit_close && !placement.protocol && !placement.close_exit) continue;
     const auto* phi = std::get_if<ValueId>(&graph.uses[i].owner);
     if (!phi || graph.uses[i].life != ValueLife::kLive) continue;
@@ -739,9 +761,12 @@ std::vector<std::optional<analysis::ValueId>> IndexPhasedPhiAliases(const analys
     // A retained join after closing can also read the same existing binding.
     // Prove the full phi and its activation, including inputs that never close.
     const bool exits_close = !native.empty() && native[i].close_exit;
-    const bool native_binding = !for_of.empty() && (in_close || (!source_catch && (exits_close || target_catch)));
-    if ((!reused_binding && !native_binding) ||
-        (!native.empty() && (native[i].protocol || native[root.value].close || native[root.value].protocol)) ||
+    const bool retained_transport = !native.empty() && native[i].protocol && native[i].transported;
+    const bool native_binding = !for_of.empty() &&
+        (in_close || retained_transport || (!source_catch && (exits_close || target_catch)));
+    const bool private_anchor = !native.empty() && (native[root.value].close || native[root.value].protocol);
+    if ((!reused_binding && !native_binding) || private_anchor ||
+        (!native.empty() && native[i].protocol && !retained_transport) ||
         !ValueAvailableAt(graph, dominators, root, phi->block, 0)) continue;
     if (dominators.entry_reaches_cycle && !cycles) {
       auto checked = AnalyzeFlowCycles(graph);
@@ -796,9 +821,8 @@ std::variant<EvaluationAliasesBuilt, EvaluationFailure> BuildEvaluationAliases(
     for (std::size_t i=0;i<graph.values.size();++i) {
       const ValueId value{static_cast<std::uint32_t>(i)};
       if ((plan.for_in && plan.for_in->values[i]) || ForOfValue(plan,{static_cast<std::uint32_t>(i)})) {
-        // Closed protocol SCCs have an immutable raw definition, not a source
-        // phi location. This identity does not create a key or enumerator symbol.
-        plan.aliases[i] = identities.canonical[i]; continue;
+        plan.aliases[i] = ProtocolAnchor(plan, value, identities.canonical[i]);
+        continue;
       }
       if (const auto root = plan.phis ? plan.phis->IdentityRoot(value) : SourcePhiAlias(graph, identities.canonical, value)) {
         plan.aliases[i] = *root; continue;
@@ -949,7 +973,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
         // Iterator ownership supplies the raw equality; a different source root
         // can only come from independently checked storage for that anchor. A
         // raw fixed point must name itself, so it cannot validate its own alias.
-        const auto anchor = identities.canonical[i];
+        const ValueId value{static_cast<std::uint32_t>(i)};
+        const auto anchor = checked_roots ? ProtocolAnchor(plan, value, identities.canonical[i]) : identities.canonical[i];
         Require(root == (anchor.value == i ? anchor : plan.aliases[anchor.value]), Error::kOwnership);
         continue;
       }
