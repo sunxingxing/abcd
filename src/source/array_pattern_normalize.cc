@@ -1616,15 +1616,20 @@ class PatternParser {
     if (!proof && extension && !prefer_extension && extension->index != end) proof = replay_extension();
     Require(proof.has_value());
     normal_done_.clear();
+    // A verified member Set preserves register bindings on success. Carry
+    // every common done alias to the next step or close. The throwing path
+    // still needs its independent active/exhausted snapshots below.
+    const bool member_store = proof->active_write_failure && !element_binding &&
+        !replay_->bindings.contains(end);
+    const bool preserves_flags = next_step || end == context_end || member_store;
     if (!std::ranges::binary_search(proof->normal_done, done_)) {
-      Require(next_step || end == context_end ||
-          body_.instructions[end].decoded.opcode == Opcode::kSTA_V8);
-      if (!next_step && end < context_end)
+      Require(preserves_flags || body_.instructions[end].decoded.opcode == Opcode::kSTA_V8);
+      if (!preserves_flags)
         std::erase(proof->normal_done, BindingOperand(body_.instructions[end]));
       Require(!proof->normal_done.empty());
       done_ = proof->normal_done.front();
     }
-    if (next_step || end == context_end) normal_done_ = std::move(proof->normal_done);
+    if (preserves_flags) normal_done_ = std::move(proof->normal_done);
     match.steps.back().fallback = proof->fallback;
     while (match.scalar_seeds.size() > first_seed && match.scalar_seeds.back().store >= end)
       match.scalar_seeds.pop_back();

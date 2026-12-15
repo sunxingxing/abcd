@@ -970,6 +970,34 @@ void WriteFailureIterator(const char* path) {
     if (site.decoded.opcode == abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8) setters.push_back(site.offset);
   Check(setters.size() == 2);
 
+  // The first advance can replace its input flag with a different
+  // register. Both the following step and a throwing setter need the
+  // flag produced by the advance, never its initially false input.
+  for (const auto incoming : {kAlias, std::uint8_t{0}}) {
+    auto body = original;
+    auto init = std::ranges::find_if(body.instructions, [](const auto& site) {
+      return site.decoded.opcode == abc::Opcode::kLDFALSE;
+    });
+    Check(init != body.instructions.end());
+    init = std::find_if(init + 1, body.instructions.end(), [](const auto& site) {
+      return site.decoded.opcode == abc::Opcode::kLDFALSE;
+    });
+    Check(init != body.instructions.end() && (init + 1)->decoded.opcode == abc::Opcode::kSTA_V8);
+    const auto output = (init + 1)->decoded.operands[0].raw_bits;
+    (init + 1)->decoded.operands[0].raw_bits = incoming;
+    const auto reads_flag = [output](const auto& site) {
+      return site.decoded.opcode == abc::Opcode::kLDA_V8 && site.decoded.operands[0].raw_bits == output;
+    };
+    auto first = std::find_if(init + 2, body.instructions.end(), reads_flag);
+    Check(first != body.instructions.end());
+    first->decoded.operands[0].raw_bits = incoming;
+    Check(std::holds_alternative<source::ArrayPatternBody>(fold(body)));
+    auto next = std::find_if(first + 1, body.instructions.end(), reads_flag);
+    Check(next != body.instructions.end());
+    next->decoded.operands[0].raw_bits = incoming;
+    Check(std::holds_alternative<source::NoArrayPatternFold>(fold(body)));
+  }
+
   for (const bool copy_chain : {false, true}) {
     auto body = original;
     const auto alias = copy_chain ? test::Body({kMove, 0, kIterator, kMove, kAlias, 0})
