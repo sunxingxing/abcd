@@ -86,7 +86,7 @@ for (const [phase, reports] of [[false,normal],[true,phased]]) for (const {sourc
   const changed = source.replace('42', '43'); assert.notEqual(changed,source);
   const corrupted = pair(changed,phase);
   assert.throws(() => exercise(corrupted.recovered,corrupted,phase,'return',null,false));
-  const object = source.replace(/\["run", 42(, null, true, \(-0\))?\]/,
+  const object = source.replace(/\["run", 42(, null, true, -0)?\]/,
     phase ? '({0:"run",1:42})' : '({0:"run",1:42,2:null,3:true,4:-0})');
   assert.notEqual(object, source);
   const identity = pair(object, phase);

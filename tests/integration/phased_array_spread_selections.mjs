@@ -67,7 +67,7 @@ async function observe(run, value, failure) {
 
 // Compare the saved value's identity and every original effect surrounding its
 // read. A getter can replace both callees, or throw before the actual call.
-async function observePhiCall(run, select, fault) {
+async function observePhiCall(run, select, fault, prefix) {
   const events = [];
   const marker = {};
   const left = {}, right = {};
@@ -80,6 +80,7 @@ async function observePhiCall(run, select, fault) {
     return function (...items) {
       assert.equal(this, out);
       event('call');
+      if (prefix) assert.equal(items.shift(), select ? 0 : 1);
       assert.equal(items[0], select ? left : right);
       return items[1];
     };
@@ -1191,14 +1192,17 @@ try {
   }
   const retained = 'let value; if (select) value = box.left(); else value = box.right();';
   const spread = 'return out.consume(...source.make(source, value, box.last, tail));';
+  const afterChoice = 'return out.consume(select ? 0 : 1, ...source.make(source, value, box.last, tail));';
   const phiReads = {
+    selectedSibling: [true, `${retained} await tail; ${afterChoice}`, true],
+    protectedSibling: [false, `${retained} try { ${afterChoice} } catch (error) { return error; }`, true],
     asyncPhiBeforeAwait: [true, `${retained} await tail; ${spread}`],
     asyncPhiAfterAwait: [true, `await tail; ${retained} ${spread}`],
     conditionalPhi: [true, `const value = select ? box.left() : box.right(); await tail; ${spread}`],
     caughtPhi: [false, `${retained} try { ${spread} } catch (error) { return error; }`],
     finalizedPhi: [true, `${retained} try { ${spread} } finally { box.end(value); }`],
   };
-  for (const [name, [async, body]] of Object.entries(phiReads)) {
+  for (const [name, [async, body, prefix]] of Object.entries(phiReads)) {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export ${async ? 'async ' : ''}function run(out, source, box, select, tail) { ${body} }`);
     const original = (await import(pathToFileURL(source))).run;
@@ -1206,7 +1210,7 @@ try {
       const emitted = await decompile(source, name, level, api);
       for (const select of [false, true]) for (const fault of [null, 'out', 'source', 'last', 'make',
         'iterator', 'next', 'call', 'left', 'right', 'replace']) {
-        assert.deepEqual(await observePhiCall(emitted, select, fault), await observePhiCall(original, select, fault),
+        assert.deepEqual(await observePhiCall(emitted, select, fault, prefix), await observePhiCall(original, select, fault, prefix),
           `${name}-${api}-O${level}: ${select} / ${fault}`);
       }
     }
