@@ -3,6 +3,7 @@
 
 #include "method_performance.h"
 #include "flow_liveness.h"
+#include "binding_paths.h"
 #include "flow_definition_index.h"
 #include "live_bindings.h"
 #include <algorithm>
@@ -43,7 +44,7 @@ namespace {
 enum class Roots { kAllReads, kObservable };
 struct LivenessResult { FlowLiveness liveness; std::vector<std::uint8_t> retained; };
 std::variant<LivenessResult,TreeStructureError> Solve(
-    const RecoveryFlow& flow,Roots roots, std::span<const LiveBinding> queries = {}, const FlowDefinitionIndex* batches = nullptr) {
+    const RecoveryFlow& flow,Roots roots, std::span<const LiveBinding> queries = {}, const FlowDefinitionIndex* batches = nullptr, bool initializer = false) {
   const MethodPerformanceScope performance(MethodPhase::kLiveness, true);
   using Error=TreeStructureError;
   try {
@@ -156,9 +157,29 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     // Both analyses share gen/kill and exception-edge traversal. Observable
     // roots discover def-use dependencies on demand, without materializing a
     // potentially dense read/definition product. Regions activate only once.
+    // Value/copy equations consume point facts only for private bindings;
+    // interference consumes temporaries. Other bindings need definitions,
+    // entry/reset uses and unavailable transfers, all explicit at boundaries.
+    std::optional<BindingPaths> paths;
+    if (!pending.empty() && !flow.bindings.empty() && (initializer || roots==Roots::kObservable) &&
+        std::ranges::any_of(flow.bindings, [](const auto& binding) {
+          return binding.exposure==FlowBindingExposure::kObservable && binding.kind!=BindingKind::kCompilerTemporary;
+        })) paths.emplace(flow);
     while (!pending.empty()) {
       auto fact = pending.back();
       pending.pop_back();
+      const bool summarize=paths && fact.binding.value<flow.bindings.size() && flow.bindings[fact.binding.value].exposure==FlowBindingExposure::kObservable &&
+          flow.bindings[fact.binding.value].kind!=BindingKind::kCompilerTemporary;
+      const auto jump=[&] {
+        if(!summarize)return true;
+        const auto from=paths->Source(fact,false);
+        if(from==fact)return true;
+        const auto first=flow.events[fact.point.value].incoming;
+        if(!first || flow.TransferBinding(fact.binding,flow.edges[*first])!=FlowUnitTransfer::kPreserved)return true;
+        fact=from;
+        return facts.Insert(fact);
+      };
+      if(!jump())continue;
       auto edge = flow.events[fact.point.value].incoming;
       const auto transfer_binding = flow.TransferForBinding(fact.binding);
       while (edge) {
@@ -182,10 +203,12 @@ std::variant<LivenessResult,TreeStructureError> Solve(
           // The last new predecessor would be popped immediately. Follow it
           // directly, keeping earlier pending facts in the same LIFO order.
           fact.point = predecessor;
-          edge = event.incoming;
+          if(!jump())break;
+          edge = flow.events[fact.point.value].incoming;
         }
       }
     }
+    paths.reset();
     if(roots==Roots::kAllReads) {
       facts.Publish(result.liveness.live_in);
       unavailable.Publish(result.liveness.unavailable);
@@ -194,6 +217,11 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   } catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}
 }
+}
+std::variant<FlowLiveness,TreeStructureError> AnalyzeInitializerLiveness(const RecoveryFlow& flow) {
+  auto solved=Solve(flow,Roots::kAllReads,{},nullptr,true);
+  if(const auto* error=std::get_if<TreeStructureError>(&solved))return *error;
+  return std::move(std::get<LivenessResult>(solved).liveness);
 }
 std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
     const RecoveryFlow& flow, std::span<const LiveBinding> queries) {

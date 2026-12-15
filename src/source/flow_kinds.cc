@@ -909,7 +909,7 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowValueStates& states,
     const RecoveryExpressionInput& input,
     const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
-  if(states.owner!=&flow||states.topology!=flow.TopologyStamp()||
+  if((states.completion && (states.completion!=completion||states.tree!=&tree))||states.owner!=&flow||states.topology!=flow.TopologyStamp()||
       states.canonical.size()!=states.states.size())return TreeStructureError::kOwnership;
   return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical},input,completion,initialization);
 }

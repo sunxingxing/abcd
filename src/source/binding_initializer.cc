@@ -7,6 +7,7 @@
 #include "source_names.h"
 #include "source_name_retirement.h"
 #include "binding_initializer.h"
+#include "binding_paths.h"
 #include "close_frame_selection.h"
 #include "generator_invocation_syntax.h"
 #include "declaration_retirement.h"
@@ -1399,7 +1400,7 @@ class Initializers {
     auto& facts=CurrentFacts();
     if(facts.liveness)return *facts.liveness;
     const auto& flow=CurrentFlow();
-    auto analyzed=AnalyzeFlowLiveness(flow);
+    auto analyzed=AnalyzeInitializerLiveness(flow);
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
     facts.liveness=std::get<FlowLiveness>(std::move(analyzed));
     cost_.live_facts+=facts.liveness->live_in.size();
