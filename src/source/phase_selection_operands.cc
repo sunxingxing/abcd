@@ -848,6 +848,7 @@ class OperandSelections {
     std::vector<std::size_t> nested;
     nested.resize(regions.size());
     GroupDependencies dependencies(groups.size());
+    std::vector<std::size_t> pending_dispatch;
     std::optional<LaterSelections> later(std::in_place, groups, region_index);
     InlineReferences inline_calls{calls, {}};
     const auto depend_on_inline_calls = [&](std::size_t group, std::size_t enclosure) {
@@ -923,6 +924,11 @@ class OperandSelections {
           const auto outer = std::get<OpId>(graph_.uses[input->value].owner);
           if (const auto reference = calls[outer.value]; reference && *reference != group_index) {
             dependencies.Add(*reference, group_index);
+            prefix_dispatch = outer;
+          } else if (!reference && outer == plan_.eager_reference) {
+            // A later eager operand may prove the enclosing Reference only
+            // after this argument. Borrow its dispatch provisionally.
+            pending_dispatch.push_back(group_index);
             prefix_dispatch = outer;
           }
         }
@@ -1111,6 +1117,13 @@ class OperandSelections {
       if (!failures[selected[i].branch.value]) continue;
       const auto group = publication_groups[i]; closed[group] = 0;
       Refuse(operands[groups[group].first].consumer, CallRouteGate::kScope, selected[i].branch);
+    }
+    // Require the actual Reference owner, including its scope and prefix
+    // dependencies. A missing or self-dependent proof cannot supply dispatch.
+    for (const auto group : pending_dispatch) {
+      const auto owner = calls[plan_.eager_reference->value];
+      if (!owner || *owner == group) closed[group] = 0;
+      else dependencies.Add(*owner, group);
     }
     CloseDependencies(scope, branches, calls, groups, operands, selected, publication_groups,
         closed, queue, mode, dependencies);
