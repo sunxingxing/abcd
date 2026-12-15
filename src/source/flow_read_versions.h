@@ -12,12 +12,16 @@ namespace abcd::source {
 // lifetime reset starts a new path at the root, even inside a cycle. A read
 // dominating another read here sees the same dynamic binding version on
 // every path. Ordinary execution dominance alone cannot prove that property.
+// With cycle information, follow current-value copies between bindings.
+// This changes the predecessor relation: compare only common nonrepeating
+// ancestors, never ordinary dominance through a copy from a prior iteration.
 class FlowReadVersions {
  public:
   FlowReadVersions(const RecoveryFlow& flow, const FlowLiveness& live,
-      std::span<const std::uint8_t> bindings) {
+      std::span<const std::uint8_t> bindings, std::span<const std::uint8_t> cyclic = {}) {
     using namespace analysis;
     using Error = TreeStructureError;
+    RequireTree(cyclic.empty() || cyclic.size() == flow.events.size(), Error::kOwnership);
     std::size_t count = 0;
     for (const auto fact : live.live_in) {
       count += bindings[fact.binding.value] && live.reachable[fact.point.value];
@@ -42,15 +46,18 @@ class FlowReadVersions {
         // A direct assignment of the current private value preserves the
         // version at commit. A captured iteration input may be older.
         const bool writes = definition && definition->binding == binding;
-        const bool unchanged = writes && definition->kind == FlowDefinitionKind::kAssignment &&
-            definition->copy == binding && !definition->input &&
+        const bool copy = writes && (definition->kind == FlowDefinitionKind::kAssignment ||
+            (!cyclic.empty() && definition->kind == FlowDefinitionKind::kInitializer)) &&
+            definition->copy && !definition->input &&
+            (*definition->copy == binding || (!cyclic.empty() &&
+              !flow.bindings[definition->copy->value].MayBeChangedByUserCode())) &&
             !flow.bindings[binding.value].MayBeChangedByUserCode();
         if (flow.TransferBinding(binding, arc) != FlowUnitTransfer::kPreserved ||
-            (writes && !unchanged)) {
+            (writes && !copy)) {
           root = true;
           continue;
         }
-        if (const auto from = Find({arc.from, binding})) edges.push_back({*from, destination});
+        if (const auto from = Find({arc.from, copy ? *definition->copy : binding})) edges.push_back({*from, destination});
         else root = true;
       }
       if (root) edges.push_back({BlockId{}, destination});
@@ -72,11 +79,32 @@ class FlowReadVersions {
       throw *error == DominatorError::kResourceLimit ? Error::kResourceLimit :
           *error == DominatorError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     versions_ = std::get<DominatorTree>(std::move(built));
+    if (!cyclic.empty()) {
+      // A copy can outlive a later assignment to its source. Only a common
+      // version that executes at most once identifies both dynamic values.
+      anchors_.resize(count + 1);
+      std::vector<BlockId> preorder(count + 1);
+      for (std::uint32_t i = 1; i <= count; ++i) {
+        const auto begin = versions_.nodes[i].begin;
+        RequireTree(begin <= preorder.size(), Error::kOwnership);
+        if (begin) preorder[begin - 1] = BlockId{i};
+      }
+      for (auto id : preorder) {
+        if (!id.value) continue;
+        const auto parent = versions_.nodes[id.value].parent;
+        if (parent) anchors_[id.value] = anchors_[parent->value];
+        if (!anchors_[id.value].value && !cyclic[facts_[id.value - 1].point.value])
+          anchors_[id.value] = id;
+      }
+      versions_ = {};
+    }
   }
 
   bool Preserved(LiveBinding earlier, LiveBinding later) const {
     const auto start = Find(earlier), end = Find(later);
-    return start && end && versions_.Dominates(*start, *end);
+    if (!start || !end) return false;
+    if (anchors_.empty()) return versions_.Dominates(*start, *end);
+    return anchors_[start->value].value && anchors_[start->value] == anchors_[end->value];
   }
  private:
   std::optional<analysis::BlockId> Find(LiveBinding fact) const {
@@ -87,6 +115,7 @@ class FlowReadVersions {
   }
   std::vector<LiveBinding> facts_;
   analysis::DominatorTree versions_;
+  std::vector<analysis::BlockId> anchors_;
 };
 }  // namespace abcd::source
 #endif

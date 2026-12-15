@@ -757,6 +757,14 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
   // just as a projected close store can refresh a loop snapshot. A second
   // definition is equivalent only when both capture the same runtime value.
   std::optional<FlowCycles> cycles;
+  const auto cyclic_points = [&]() -> const std::vector<std::uint8_t>& {
+    if (!cycles) {
+      auto built = AnalyzeFlowCycles(flow);
+      if (const auto* error = std::get_if<Error>(&built)) throw *error;
+      cycles = std::get<FlowCycles>(std::move(built));
+    }
+    return cycles->cyclic;
+  };
   const auto read_expression = [&](const FlowDefinition& definition) -> std::optional<ExprId> {
     if (!definition.original) return {};
     const auto input = definition.original->input;
@@ -859,6 +867,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     }
     return versions->Preserved(from, to);
   };
+  std::optional<FlowReadVersions> copies;
   const auto same_saved_value = [&](FlowDefinitionId a, FlowDefinitionId b, bool actual = false) {
     if (a == b) return true;
     const auto& left = flow.definitions[a.value];
@@ -879,12 +888,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       if (literal && literal == input_literal(right)) return true;
       const auto input = input_definition(left);
       if (input && input == input_definition(right)) {
-        if (!cycles) {
-          auto built = AnalyzeFlowCycles(flow);
-          if (const auto* error = std::get_if<Error>(&built)) throw *error;
-          cycles = std::get<FlowCycles>(std::move(built));
-        }
-        if (!cycles->cyclic[flow.definitions[input->value].point.value]) return true;
+        if (!cyclic_points()[flow.definitions[input->value].point.value]) return true;
       }
     } else if (!normal_writes.empty() && normal_writes[a.value] && normal_writes[b.value] &&
         left.value == left.original->input && right.value == right.original->input) {
@@ -909,6 +913,16 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
           const auto start = visible_copy_root(*from), end = visible_copy_root(*to);
           if ((start != *from || end != *to) &&
               (preserved(start, end) || preserved(end, start))) return true;
+          // A loop merge can have several reaching copies. Require a common
+          // single-execution source for both saves, in addition to the raw
+          // operand match and write ordering checked above.
+          if (!copies) {
+            std::vector<std::uint8_t> tracked(flow.bindings.size());
+            for (std::size_t i = 0; i < tracked.size(); ++i)
+              tracked[i] = !flow.bindings[i].MayBeChangedByUserCode();
+            copies.emplace(flow, live, tracked, cyclic_points());
+          }
+          if (copies->Preserved(*from, *to)) return true;
         }
       }
     }

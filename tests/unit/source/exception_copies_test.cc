@@ -5,6 +5,7 @@
 #include "../../../src/source/exception_snapshot_index.h"
 #include "../../../src/source/exception_result_stages.h"
 #include "../../../src/source/flow_read_versions.h"
+#include "../../../src/source/flow_cycles.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/phased_availability_scope.h"
@@ -215,6 +216,47 @@ std::uint64_t SnapshotVersions(std::uint32_t distance, SnapshotWrite intervening
   const FlowReadVersions versions(flow, live, tracked);
   test::Check(versions.Preserved({earlier, binding}, {end, binding}) == ((intervening == SnapshotWrite::kNone || intervening == SnapshotWrite::kSelf) && !bypass));
   return flow.events.size();
+}
+
+// The snapshot and the loop-carried copy must both depend on the same
+// activation. A different input on any repeat invalidates that proof.
+void SnapshotCopyJoin(std::uint32_t distance, FlowDefinitionKind kind, bool change, bool repeat_source) {
+  RecoveryFlow flow;
+  constexpr SymbolId source{0}, copy{1}, saved{2};
+  constexpr FlowPoint entry{0}, setup{1}, snapshot{2}, read{3}, header{4};
+  const FlowPoint repeat{header.value + distance};
+  flow.entry = entry;
+  flow.events.resize(repeat.value + 1);
+  flow.bindings.resize(3);
+  for (auto& binding : flow.bindings) {
+    binding.kind = BindingKind::kCompilerTemporary;
+    binding.exposure = FlowBindingExposure::kPrivate;
+  }
+  const auto assign = [&](FlowPoint point, SymbolId binding, std::optional<SymbolId> input) {
+    flow.events[point.value].definition = FlowDefinitionId{static_cast<std::uint32_t>(flow.definitions.size())};
+    flow.definitions.push_back({point, binding, point == repeat ? FlowDefinitionKind::kAssignment : kind, input});
+  };
+  assign(entry, source, {});
+  assign(setup, copy, source);
+  assign(snapshot, saved, copy);
+  assign(repeat, copy, change ? std::nullopt : std::optional{source});
+  flow.events[read.value].read = saved;
+  flow.events[header.value].read = copy;
+  const auto link = [&](FlowPoint from, FlowPoint to) {
+    const auto edge = flow.edges.size();
+    flow.edges.emplace_back(from, to, FlowCompletion::kNormal,
+        flow.events[to.value].incoming, flow.events[from.value].outgoing);
+    flow.events[to.value].incoming = edge;
+    flow.events[from.value].outgoing = edge;
+  };
+  for (std::uint32_t i = 0; i < repeat.value; ++i) link({i}, {i + 1});
+  link(repeat, header);
+  if (repeat_source) link(repeat, entry);
+  const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
+  const auto cycles = std::get<FlowCycles>(AnalyzeFlowCycles(flow));
+  constexpr std::array<std::uint8_t, 3> tracked{1, 1, 1};
+  const FlowReadVersions versions(flow, live, tracked, cycles.cyclic);
+  test::Check(versions.Preserved({read, saved}, {header, copy}) == (!change && !repeat_source));
 }
 
 DominatorTree IndexFixtureEdges(ValueProgram& graph) {
@@ -1735,6 +1777,11 @@ int main(int argc, char** argv) {
   CatchCarriesCurrentLoopValue();
   NativePhiAliases();
   CatchSnapshotsFromMixedPhi();
+  for (auto kind : {FlowDefinitionKind::kAssignment, FlowDefinitionKind::kInitializer}) {
+    for (const auto length : {2U, 200U, 201U, 400U}) SnapshotCopyJoin(length, kind, false, false);
+    SnapshotCopyJoin(2, kind, true, false);
+    SnapshotCopyJoin(2, kind, false, true);
+  }
   SnapshotVersions(2, SnapshotWrite::kChange, false);
   SnapshotVersions(2, SnapshotWrite::kCaptured, false);
   SnapshotVersions(2, SnapshotWrite::kSelf, false);
