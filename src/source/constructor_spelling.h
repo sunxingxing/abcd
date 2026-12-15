@@ -8,13 +8,13 @@
 namespace abcd::source {
 // Print-only projection. The verified tree and its original positions remain
 // authoritative. A moved initializer keeps its own span in the signature.
-struct ConstructorSpelling {
+struct ParameterProjection {
   std::vector<std::optional<NameId>> names;
   std::vector<std::optional<SymbolId>> parameters;
   std::vector<std::optional<ExprId>> defaults, retained;
   std::vector<bool> omitted;
 };
-ConstructorSpelling PlanConstructorSpelling(const FunctionTree&, const BindingInitializers&,
+ParameterProjection PlanParameterProjection(const FunctionTree&, const BindingInitializers&,
     const ClassNames&, const GlobalScope*);
 }  // namespace abcd::source
 #endif

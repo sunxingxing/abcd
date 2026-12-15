@@ -692,7 +692,7 @@ class TreePrinter {
     }
     if (!fields && !module && ClassRoot()) PlanCapturedReceivers();
     if (ClassRoot() && class_root_->Constructor() && !fields && !module)
-      constructor_ = PlanConstructorSpelling(Tree(), Initializers(), Names(), scope_);
+      constructor_ = PlanParameterProjection(Tree(), Initializers(), Names(), scope_);
     if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
@@ -1384,9 +1384,9 @@ class TreePrinter {
         if (failure) ConcurrentRefusal(*failure);
       }
     }
-    if (ClassRoot() && !constructor_.names.empty()) {
-      const auto parameter = constructor_.parameters[stored.value].value_or(stored);
-      if (const auto key = constructor_.names[parameter.value]) { Identifier(Tree().names[key->value]); return; }
+    if (const auto& plan = ParameterSpelling(); !plan.names.empty()) {
+      const auto parameter = plan.parameters[stored.value].value_or(stored);
+      if (const auto key = plan.names[parameter.value]) { Identifier(Tree().names[key->value]); return; }
       if (parameter != stored) { Identifier(Names().BindingName(Tree().names[Tree().symbols[parameter.value].name.value])); return; }
     }
     const auto name = Names().BindingName(Tree().names[Tree().symbols[stored.value].name.value]);
@@ -2261,6 +2261,10 @@ class TreePrinter {
     if (Tree().concurrent) {
       const auto& directive = *Tree().concurrent;
       ConcurrentPrint::Directive(directive);
+      if (!Tree().modules.empty() && Tree().phased_defaults) {
+        concurrent_owner_ = current_;
+        concurrent_parameters_ = PlanParameterProjection(Tree(), Initializers(), Names(), scope_);
+      }
       if (!MatchesConcurrentCaptureSyntax(Tree(), true) ||
           (Tree().self && Tree().self_form == SelfForm::kCreationBinding)) {
         ConcurrentFailure failure;
@@ -2616,9 +2620,11 @@ class TreePrinter {
     Result().parameters[cursor.index].begin = written_;
     FormalBinding(cursor.index);
     Push(ParameterCursor{cursor.index + 1}); Push(EndParameter{cursor.index});
-    if (ClassRoot() && !constructor_.defaults.empty() && constructor_.defaults[cursor.index]) {
+    if (const auto& defaults = ParameterSpelling().defaults; !defaults.empty() && defaults[cursor.index]) {
       Append(" = ");
-      Push(ExpressionOperand{*constructor_.defaults[cursor.index], {ExpressionGrammar::kAssignmentValue}});
+      if (parameter.initializer)
+        Push(ProjectedExpression{*parameter.initializer, written_, written_, GeneratedExtent::kBoundary, {}});
+      Push(ExpressionOperand{*defaults[cursor.index], {ExpressionGrammar::kAssignmentValue}});
     } else if (parameter.initializer) {
       if (!Tree().parameter_expressions &&
           !NativeInitializer(Tree().expressions[parameter.initializer->value].expression))
@@ -4297,8 +4303,8 @@ class TreePrinter {
   void Run(ElideStatement at) {
     // The prepared plan owns omission. Traverse all owned source origins once
     // at the current boundary; emission performs no new semantic decisions.
-    if (ClassRoot() && !constructor_.retained.empty() && constructor_.retained[at.id.value])
-      at.retained = constructor_.retained[at.id.value];
+    if (!ParameterSpelling().retained.empty() && ParameterSpelling().retained[at.id.value])
+      at.retained = ParameterSpelling().retained[at.id.value];
     OmitBindingStatement(at.id, at.retained);
     const auto& node = Tree().statements[at.id.value].statement;
     if (const auto* block = std::get_if<BlockStmt>(&node))
@@ -4705,7 +4711,7 @@ class TreePrinter {
       }
     }
     const auto child = Tree().children[block.first_child + at.index];
-    if (ClassRoot() && !constructor_.omitted.empty() && constructor_.omitted[child.value]) {
+    if (!ParameterSpelling().omitted.empty() && ParameterSpelling().omitted[child.value]) {
       Push(ElideStatement{child});
       return;
     }
@@ -5176,7 +5182,13 @@ class TreePrinter {
   };
   std::map<std::pair<std::size_t, ExprId>, EnumCapture> enum_expressions_;
   EnumCapture* enum_capture_ = nullptr;
-  ConstructorSpelling constructor_;
+  ParameterProjection constructor_, concurrent_parameters_;
+  std::optional<std::size_t> concurrent_owner_;
+  const ParameterProjection& ParameterSpelling() const {
+    static const ParameterProjection empty;
+    if (ClassRoot()) return constructor_;
+    return current_ == concurrent_owner_ ? concurrent_parameters_ : empty;
+  }
   const ClassTreeContext* class_root_ = nullptr;
   const ClassKeyWriter* class_key_ = nullptr;
   std::ostream& output_;

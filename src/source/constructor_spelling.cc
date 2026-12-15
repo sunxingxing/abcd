@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "constructor_spelling.h"
+#include "phased_parameter_defaults.h"
+#include "abcd/source/concurrent_directive.h"
 #include "expression_children.h"
 #include "tree_checks.h"
 #include "abcd/source/global_reference.h"
@@ -86,9 +88,9 @@ std::optional<FieldStore> Field(const FunctionTree& tree, StmtId id) {
 }
 }  // namespace
 
-ConstructorSpelling PlanConstructorSpelling(const FunctionTree& tree, const BindingInitializers& bindings,
+ParameterProjection PlanParameterProjection(const FunctionTree& tree, const BindingInitializers& bindings,
     const ClassNames& names, const GlobalScope* scope) {
-  ConstructorSpelling out;
+  ParameterProjection out;
   const auto* body = std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
   if (!body || !tree.recovery_issues.empty() || !bindings.capture_uses_complete ||
       bindings.scope_uses.size() != tree.symbols.size()) return out;
@@ -132,6 +134,35 @@ ConstructorSpelling PlanConstructorSpelling(const FunctionTree& tree, const Bind
     if (p.initializer) next = i + 1;
     if (!p.rest) ordinal[p.symbol.value] = i;
   }
+  // Concurrent request metadata excludes parameter evaluation. An imported
+  // read absent from the body requests can anchor a default at entry.
+  std::set<SymbolId> imports;
+  if (tree.concurrent) {
+    if (!tree.phased_defaults || tree.modules.empty()) return {};
+    const auto& directive = *tree.concurrent;
+    const auto requests = directive.Requests();
+    std::set<abc::ModuleRequestId> body_requests(requests.begin(), requests.end());
+    for (const auto& alias : tree.modules) {
+      const auto index = alias.target.symbol.value;
+      if (!alias.local && alias.target.owner.value == directive.Record().value &&
+          index < directive.Bindings().size() && !body_requests.contains(directive.Bindings()[index]))
+        imports.insert(alias.symbol);
+    }
+    if (imports.empty()) return {};
+    if (const auto marker = tree.phased_defaults->Evidence().length_marker) next = *marker;
+  }
+  const auto imported = [&](ExprId id) {
+    // Named property reads retain their receiver and getter order. Computed
+    // keys need their own scope proof before moving to parameter evaluation.
+    while (const auto* member = std::get_if<MemberExpr>(&Node(tree, id))) {
+      if (member->lookup != analysis::PropertyLookup::kObject ||
+          !std::holds_alternative<NameId>(member->key)) return false;
+      id = member->base;
+    }
+    const auto* read = std::get_if<SymbolExpr>(&Node(tree, id));
+    return read && imports.contains(read->symbol) && !shared[read->symbol.value];
+  };
+  bool moved_import = false;
   // Keep Function.length and parameter scope unchanged. A result replaces
   // its formal only when the two observed reads are the test and present arm.
   for (const auto id : statements) {
@@ -167,16 +198,25 @@ ConstructorSpelling PlanConstructorSpelling(const FunctionTree& tree, const Bind
     const auto* present = std::get_if<SymbolExpr>(&Node(tree, supplied.value));
     const auto dst = supplied.target.value;
     const auto& symbol = tree.symbols[dst];
+    const bool declared = tree.concurrent && std::holds_alternative<DeclarationStmt>(node);
+    const auto expected_writes = declared ? 0u : (fallback.statement == supplied.statement ? 1u : 2u);
+    const bool module_read = tree.concurrent && imported(fallback.value);
     if (!present || present->symbol != param->symbol || symbol.kind != BindingKind::kCompilerTemporary ||
         symbol.scope != tree.body_scope || shared[dst] ||
-        writes[dst] != (fallback.statement == supplied.statement ? 1u : 2u) ||
-        !declarations[dst] || !ClosedLiteral(tree, fallback.value)) break;
-    out.omitted[declarations[dst]->value] = out.omitted[id.value] = true;
+        writes[dst] != expected_writes || (!declared && !declarations[dst]) ||
+        (!module_read && !ClosedLiteral(tree, fallback.value))) break;
+    moved_import |= module_read;
+    if (!declared) out.omitted[declarations[dst]->value] = true;
+    out.omitted[id.value] = true;
     out.retained[fallback.statement.value] = fallback.value;
     out.defaults[i] = fallback.value;
     out.parameters[dst] = param->symbol;
     ordinal[dst] = i;
     next = i + 1;
+  }
+  if (tree.concurrent) {
+    if (!moved_import) return {};
+    return out;
   }
   std::vector<std::optional<NameId>> proposed(tree.parameters.size());
   std::vector<bool> ambiguous(tree.parameters.size());
