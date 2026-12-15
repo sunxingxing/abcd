@@ -1018,6 +1018,12 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           }
           if (prefix_producer && (!expected_producer || expected_producer == prefix_producer) &&
               belongs_to_operand(id, *prefix_producer, callee)) {
+            // Scoped roots include provisional single-use saves. Only an
+            // enclosing operand proof can move a retained root into this arm.
+            if (evaluation.operations[id.value].kind == EvaluationKind::kRoot &&
+                !evaluation.argument_prefixes.Owns(id) &&
+                !(id.value < evaluation.phase_prefixes.size() && evaluation.phase_prefixes[id.value]))
+              requires_consumer = true;
             if (!eager) {
               expected_producer = prefix_producer;
               requires_consumer = true;
