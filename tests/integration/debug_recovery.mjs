@@ -630,6 +630,43 @@ try {
       for (const stop of ['', 'lookup', 'mode', 'read', 'saved', 'send'])
         assert.deepEqual(observe(restored, mode, value, stop), observe(original, mode, value, stop));
   }
+  // A selection after a chained call must preserve the earlier lookup
+  // across suspension. Moving the lookup after await changes the method.
+  for (const opt of [0, 2]) for (const late of [false, true]) for (const optional of [false, true]) {
+    const code = `export async function run(b, a, x) {
+      const c = b.set(${optional ? 'x?.k' : 'x.k ?? null'});
+      ${late ? 'const v = await a?.fetch(); c.put(v)' : 'c.put(await a?.fetch())'}
+        .first(${optional ? 'x?.v' : 'x.v ?? 1'});
+      return b;
+    }`;
+    const {text, row} = compile(`await-chain-${opt}-${late}-${optional}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+    const original = await load(code), restored = await load(text);
+    async function observe(run, absent, stop) {
+      const log = [], marker = {};
+      let changed = false;
+      function note(name, ...args) {
+        log.push([name, ...args]);
+        if (name === stop) throw marker;
+      }
+      const end = {first(v) { note('first', this === end, v); }};
+      const c = {get put() {
+        note('lookup');
+        const replaced = changed;
+        return function(v) { note('put', this === c, replaced, v); return end; };
+      }};
+      const b = {set(k) { note('set', this === b, k); return c; }};
+      const a = {async fetch() { note('fetch'); await 0; changed = true; return 7; }};
+      const x = {get k() { note('k'); return null; }, get v() { note('v'); return undefined; }};
+      try { assert.equal(await run(b, absent ? null : a, x), b); }
+      catch (error) { assert.equal(error, marker); log.push('threw'); }
+      return log;
+    }
+    for (const absent of [false, true]) for (const stop of ['', 'k', 'set', 'lookup', 'fetch', 'put', 'v', 'first'])
+      assert.deepEqual(await observe(restored.run, absent, stop), await observe(original.run, absent, stop));
+  }
   // Each branch needs its own method lookup before the optional argument.
   // A later getter can replace that method or throw before the invocation.
   for (const branches of [2, 3]) for (const opt of [0, 2]) {
