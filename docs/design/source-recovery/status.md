@@ -1,5 +1,12 @@
 # 当前状态
 
+## 标签模板插值中的条件求值
+
+- **共因**　8d615f889 上，[普通控制流的实参区间](../../../src/source/logical_evaluation.cc)重复计入模板构造内部的数组写入，导致方法读取区间不能与模板对象衔接。自建直接属性和方法结果的空值合并，在局部与全局接收者、O0 与 O2 共八种组合均被拒绝，去掉空值合并的八组正常。
+- **范围**　修复后十六组均完整。[行为回归](../../../tests/integration/nested_checked_argument.mjs)比较标签的接收者、原始及处理后的字符串、插值期间删除方法、零与空值、回退调用和不同异常时点。单记录 13 个方法完整导出，Node 语法通过。共享库构建及 118 项定向 CTest 通过。未做全量或设备验证。
+- **适用**　只折叠 [TemplateConstructions](../../../src/source/template_construction.cc) 证明私有且有序的模板内部操作。模板对象本身、插值和其他数组操作保留各自事件。未改变模板对象跨次执行的身份假设或分阶段异常路径。
+- **复用**　构建与验证共享 Event，使用[独立验证](../../../src/source/evaluation_verify.cc)的模板归属索引，单次查询常数时间，无新索引或重复求解。
+
 ## 条件表达式中捕获读取的初始化检查
 
 - **共因**　e78c469c4 上的 [checkedTest](../../../tests/integration/nested_checked_argument.mjs) 在 O0 复现顺序拒绝。组合验证把捕获读取归入条件，却没有把配对的初始化检查归入同一条件，导致 [SelectionSpan](../../../src/source/phase_composition.cc) 回溯时在检查处中断。之前的实参区间复用要求区间已经完整，无法解决这个更早的缺口。
