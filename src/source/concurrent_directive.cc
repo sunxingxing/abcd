@@ -54,6 +54,7 @@ std::variant<ConcurrentDirective,ConcurrentFailure> ProveConcurrentDirective(
     if (sites.empty())
       verify(VerifyConcurrentAsync(*original, owner.Frame(), owner.Identity().profile, graph));
     auto evidence = std::make_shared<ConcurrentAsyncEvidence>();
+    if (phases) evidence->defaults = phases->ParameterDefaults();
     evidence->frame=owner.Frame(); evidence->profile=owner.Identity().profile;
     if (sites.empty()) {
       auto& body = std::get<abc::MethodBody>(evidence->input);

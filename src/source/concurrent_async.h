@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_CONCURRENT_ASYNC_H_
 #define ABCD_SOURCE_CONCURRENT_ASYNC_H_
 
+#include <memory>
 #include "abcd/source/async_completion.h"
 #include "abcd/source/concurrent_failure.h"
 
@@ -48,12 +49,14 @@ struct ConcurrentAsyncSite {
   std::optional<abc::CodeOffset> original;
   bool returned;
 };
+class PhasedParameterDefaults;
 struct ConcurrentAsyncEvidence {
   // A file with its sealed normalization retains only the expected sites
   // needed after dropping the original flow. Other callers own the raw input.
   std::variant<abc::MethodBody, std::vector<ConcurrentAsyncSite>> input;
   abc::FrameLayout frame;
   abc::ProfileId profile;
+  std::shared_ptr<const PhasedParameterDefaults> defaults = {};
 };
 // Validate every working/original origin and native success return against
 // the async normalization owner. A raw caller proves the protocol first.
