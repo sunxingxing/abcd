@@ -4386,8 +4386,14 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
     if (observations.empty()) return {};
     for (const auto& proposal : plan.repeated_argument_immediates) {
       const auto& argument = graph.uses[proposal.argument.value];
-      if (argument.owner == decltype(argument.owner){call} && argument.role == OperandRole::kArgument &&
-          observations[proposal.producer.value] == Observation::kCandidate)
+      // Scope discovery already witnessed this immediate inside an argument.
+      // Carry every pending Reference's checked proposals into the same replay.
+      // Restricting them to the first failure strands later independent calls.
+      const auto* owner = std::get_if<OpId>(&argument.owner);
+      if (!owner || argument.role != OperandRole::kArgument ||
+          observations[proposal.producer.value] != Observation::kCandidate) continue;
+      const auto property = MemberProperty(graph, plan, *owner);
+      if (property && !PhasedMemberReferencePlaced(graph, plan, *owner, *property))
         observations[proposal.producer.value] = Observation::kCheckedScope;
     }
     const ReferenceArguments references(graph, plan, {},
