@@ -400,6 +400,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         analysis::IsValueOperation<ValueOwnWrite>(graph.ops[field.value].operation) &&
         IsStagedLiteral(evaluation.literals ? &*evaluation.literals : nullptr, field);
   };
+  // A downstream use can become a saved reference after discovery. Replay
+  // the exact unique operand even when the candidate root has changed.
+  // The domain verifier still checks every event and the original interval.
+  const auto published_consumer = [&](ValueId value, OpId branch) {
+    const auto& used = value_uses[value.value];
+    const auto& placed = evaluation.operations[branch.value];
+    return construction_mode == ConstructionArmDiscovery::kPublished &&
+        !evaluation.logical_values.empty() && evaluation.logical_values[value.value] == branch &&
+        used.use && !used.multiple && placed.kind == EvaluationKind::kLogicalValue &&
+        placed.consumer == used.use;
+  };
   // The sole branch consumer owns the selected value regardless of whether
   // the condition is a statement or an enclosing expression's predicate.
   // Regional-prefix and consumer proofs retain the original effect order;
@@ -408,6 +419,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const auto& used = value_uses[value.value];
     if (used.multiple || !used.use) return false;
     if (used.joint_result) return true;
+    if (published_consumer(value, branch)) return true;
     const auto& sole = graph.uses[used.use->value];
     if (SelectedArrayInput(evaluation, *used.use) == value || references.Contains(sole)) return true;
     const auto* decider = std::get_if<OpId>(&sole.owner);
@@ -1631,14 +1643,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const bool joint_replay = published_region &&
         evaluation.operations[branch_id.value].logical_observations == LogicalObservations::kJoint &&
         !joint_values.empty() && joint_values[merged.value].has_value();
-    const auto& placement = evaluation.operations[branch_id.value];
-    // Discovery may follow a downstream joint candidate to propose this
-    // local selection. That candidate need not be published. Rebuild this
-    // selection at its own exact consumer; the coverage and interval
-    // checks still have to prove all original events at that occurrence.
-    const bool replaying_consumer = replaying && published_region && argument &&
-        !value_uses[merged.value].multiple && placement.kind == EvaluationKind::kLogicalValue &&
-        placement.consumer == argument;
+    const bool replaying_consumer = published_consumer(merged, branch_id);
     if (!condition_prefixes.empty()) {
       if (!proposed || !argument || (!array_operand && !joint_replay && !replaying_consumer &&
           !references.ArgumentCall(graph.uses[argument->value]) && !nested_argument(merged))) continue;
