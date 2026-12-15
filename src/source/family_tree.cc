@@ -189,7 +189,8 @@ class FamilyTrees {
           (function.Normal().values.environments ? &*function.Normal().values.environments : nullptr);
       std::optional<ConcurrentParameterCapture> concurrent_parameter;
       if(context.Concurrent()) {
-        auto checked=VerifyConcurrentBoundary(graph,function.Cells(),function.Defaults().get(),environments);
+        auto checked = VerifyConcurrentBoundary(graph, function.Cells(), function.Defaults().get(), environments,
+            phase && IsAsyncCallable(context.Callable()) ? phase->ParameterDefaults().get() : nullptr);
         if(const auto* error=std::get_if<ConcurrentFailure>(&checked)) {
           auto failure=context.Concurrent()->location;failure.kind=error->kind;
           failure.operation=error->operation;failure.pc=error->pc;failure.working_pc=error->working_pc;

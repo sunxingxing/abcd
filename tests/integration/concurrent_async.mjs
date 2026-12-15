@@ -11,6 +11,45 @@ const dir=mkdtempSync(join(tmpdir(),'abcd-concurrent-async-'));
 const run=(exe,args,status=0)=>{const p=spawnSync(exe,args,{encoding:'utf8',timeout:180000,maxBuffer:64*1024*1024});assert.ifError(p.error);assert.equal(p.status,status,p.stdout+'\n'+p.stderr);return p.stdout;};
 const inspect=file=>JSON.parse(run(probe,[file]));
 try {
+ // Captures belong only to the parameter prelude. Repeated reads of one
+ // cell and independent cells must both survive signature reconstruction.
+ const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).choose;
+ for (const [variant, defaults] of Object.entries({
+   single: 'a = low', distinct: 'a = low, b = high', shared: 'a = low, b = low',
+ })) for (const level of [0, 2]) {
+   const base = join(dir, variant + level);
+   const program = `const low = 5, high = 8;
+     export async function choose(x, ${defaults}) {
+       "use concurrent";
+       return (await x) + a ${variant === 'single' ? '' : '+ b'};
+     }`;
+   const compile = (name, text) => {
+     writeFileSync(name + '.js', text);
+     run(compiler, ['--module', '--merge-abc', '--target-api-version=18', '--record-name=choose',
+       '--opt-level=' + level, '--output=' + name + '.abc', name + '.js']);
+   };
+   compile(base, program);
+   run(structure, [base + '.abc', base, '--workers', '8', '--debug-artifacts']);
+   const row = JSON.parse(readFileSync(join(base, 'manifest.json'))).records.find(r => r.source_status !== 2);
+   assert.equal(row.source_status, 0, JSON.stringify(row));
+   const text = readFileSync(join(base, row.source), 'utf8');
+   assert.match(text, /"use concurrent";/);
+   const original = await load(program), recovered = await load(text);
+   assert.equal(recovered.length, original.length);
+   for (const args of [[1], [1, undefined, 0], [2, null, 3], [3, 9]])
+     assert.equal(await recovered(...args), await original(...args));
+   compile(base + '-roundtrip', text);
+   const metadata = name => {
+     const {kind, annotation_present, requests} = inspect(name + '.abc').find(r => r.functions.length).functions[0];
+     return {kind, annotation_present, requests};
+   };
+   assert.deepEqual(metadata(base + '-roundtrip'), metadata(base));
+   const invalid = base + '-body.js';
+   writeFileSync(invalid, program.replace('(await x)', '(await x) + low'));
+   const rejected = spawnSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+     '--output=' + invalid + '.abc', invalid], {encoding: 'utf8'});
+   assert.match(rejected.stderr + rejected.stdout, /Concurrent function should only use import variable or local variable/);
+ }
  // O0 retains these register copies in the notification proof. The source
  // tree eliminates them, but still owns the original async evidence.
  let expectedCopies;

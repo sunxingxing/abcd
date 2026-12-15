@@ -5,9 +5,35 @@
 #include "concurrent_completion.h"
 #include "concurrent_async.h"
 #include <algorithm>
+#include <set>
+#include "phased_parameter_defaults.h"
 namespace abcd::source {
 bool MatchesConcurrentCaptureSyntax(const FunctionTree& tree, bool require_signature) {
   const auto& capture = tree.concurrent->ParameterCapture();
+  if (const auto* async = tree.concurrent->Async(); async && async->defaults) {
+    // The residual tree is checked once before signature attachment.
+    // Publication must use the same certificate and every captured symbol.
+    if (capture || (tree.phased_defaults && tree.phased_defaults != async->defaults)) return false;
+    std::set<std::pair<std::uint32_t, std::uint32_t>> storage;
+    std::set<SymbolId> symbols;
+    for (const auto& entry : async->defaults->Evidence().defaults) {
+      const auto* read = std::get_if<SignatureCapture>(&entry.fallback);
+      if (!read) continue;
+      storage.emplace(read->storage.depth.value, read->storage.slot.value);
+      if (!tree.phased_defaults && !require_signature) continue;
+      if (!tree.phased_defaults || entry.ordinal >= tree.parameters.size()) return false;
+      const auto init = tree.parameters[entry.ordinal].initializer;
+      if (!init || init->value >= tree.expressions.size()) return false;
+      const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[init->value].expression);
+      if (!symbol) return false;
+      symbols.insert(symbol->symbol);
+    }
+    if (tree.captures.size() != storage.size()) return false;
+    if (!tree.phased_defaults) return true;
+    for (const auto& binding : tree.captures)
+      if (!symbols.erase(binding.symbol)) return false;
+    return symbols.empty();
+  }
   if (!capture) return tree.captures.empty();
   if (tree.captures.size() != 1 || capture->parameter >= tree.parameters.size()) return false;
   const auto initializer = tree.parameters[capture->parameter].initializer;
