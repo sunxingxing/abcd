@@ -94,6 +94,41 @@ try {
     compile(output.file, rebuilt, level);
     readSource(decompile(rebuilt, join(dir, label + '-rebuilt-source')));
   }
+  // A Sendable function can write an initialized ESM local. A lexical
+  // capture has no such slot, even when its spelling is identical.
+  for (const level of [0, 2]) {
+    for (const [kind, body] of [
+      ['direct', 'current = value; return value;'],
+      ['readback', 'current = value; return current;'],
+      ['conditional', 'if (value) current = value; return current;'],
+    ]) {
+      const label = `store-${kind}-O${level}`;
+      const source = join(dir, label + '.ts');
+      const abc = join(dir, label + '.abc');
+      const code = `export let current = 1;
+        export function set(value) { "use sendable"; ${body} }
+        export function read() { return current; }`;
+      writeFileSync(source, code);
+      compile(source, abc, level);
+      const output = decompile(abc, join(dir, label + '-source'));
+      const text = readSource(output);
+      const rebuilt = join(dir, label + '-rebuilt.abc');
+      compile(output.file, rebuilt, level);
+      const again = readSource(decompile(rebuilt, join(dir, label + '-rebuilt-source')));
+      const observe = mod => [mod.current, mod.set(7), mod.read(), mod.set(0), mod.current, mod.read()];
+      const expected = observe(await load(code, label + '-original'));
+      assert.deepEqual(observe(await load(text, label + '-recovered')), expected);
+      assert.deepEqual(observe(await load(again, label + '-roundtrip')), expected);
+    }
+    const local = join(dir, 'lexical.ts');
+    const abc = join(dir, `lexical-O${level}.abc`);
+    writeFileSync(local, `let current = 1;
+      export function set(value) { "use sendable"; current = value; }
+      export function read() { return current; }`);
+    compile(local, abc, level);
+    const rejected = decompile(abc, join(dir, `lexical-O${level}-source`));
+    assert.ok(rejected.record.source_failure?.capture, JSON.stringify(rejected.record));
+  }
   // A native self name would capture the realm identifier here.
   const collision = join(dir, 'realm-shadow.ts');
   writeFileSync(collision, `export function factory() {
