@@ -239,7 +239,76 @@ async function compareCatchLifetimes() {
   console.log(JSON.stringify({catchLifetimeComparisons: comparisons, detectedMutations: 1}));
 }
 
+async function checkBreakRelays() {
+  async function observeBreak(run, route, fault) {
+    const trace = [], saved = [];
+    const failure = {};
+    const values = [{c: true}, {[route]: true}, {}];
+    const event = name => {
+      trace.push(name);
+      if (name === fault) throw failure;
+    };
+    let cursor = 0;
+    const iterator = {
+      next() {
+        event('next');
+        return {done: cursor === values.length, value: values[cursor++]};
+      },
+      get return() {
+        event('lookup');
+        return function () { assert.equal(this, iterator); event('close'); return {}; };
+      },
+    };
+    function visit(value) {
+      if (typeof value === 'function') { saved.push(value); return; }
+      if (value === failure) { event('catch'); return; }
+      if (typeof value === 'number') { event(value); return value; }
+      event('visit');
+      return fault === 'reject' ? Promise.reject(failure) : Promise.resolve();
+    }
+    try { trace.push(await run({[Symbol.iterator]: () => iterator}, visit)); }
+    catch (error) { assert.equal(error, failure); trace.push('escaped'); }
+    return [trace, saved.map(read => values.indexOf(read()))];
+  }
+  for (const capture of [false, true]) {
+    const code = `export async function run(items, visit) {
+      for (const item of items) {
+        ${capture ? 'visit(() => item);' : ''}
+        try {
+          if (item.a) break;
+          if (item.b) { await visit(item); break; }
+          if (item.c) continue;
+          if (item.d) { visit(1); break; }
+          await visit(item);
+        } catch (error) { visit(error); break; }
+      }
+      return visit(0);
+    }`;
+    const load = async source => (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
+    const original = await load(code);
+    const input = join(work, `relay-${capture}.js`);
+    writeFileSync(input, code);
+    for (const level of [0, 2]) {
+      const out = join(work, `relay-${capture}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record.source_status, capture ? 5 : 0, JSON.stringify(record.source_failure));
+      const emitted = await load(readFileSync(join(out, record.source ?? record.approximate_source)));
+      for (const route of ['a', 'b', 'c', 'd', 'normal']) {
+        for (const fault of ['', 'lookup', 'close', 'visit', 'reject', 1]) {
+          assert.deepEqual(await observeBreak(emitted, route, fault), await observeBreak(original, route, fault),
+            `capture=${capture}/O${level}/${route}/${fault}`);
+        }
+      }
+    }
+  }
+}
+
 try {
+  await checkBreakRelays();
   await compareCatchExits();
   await compareCatchLifetimes();
   for (const {name, value, nested} of forms) {
