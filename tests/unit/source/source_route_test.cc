@@ -204,7 +204,8 @@ int main() {
     auto malformed = capture_json; malformed["failure"]["call_reference"]["checked"][field] = invalid;
     Check(std::holds_alternative<RouteReceiptError>(ParseRouteReceipt(malformed.dump())));
   }
-  for (const auto kind : {CallReferenceError::kSharedCallee, CallReferenceError::kJoinedReference}) {
+  for (const auto kind : {CallReferenceError::kSharedCallee, CallReferenceError::kJoinedReference,
+                          CallReferenceError::kReceiverIdentity}) {
     auto reference = caused;
     reference.failure->call_reference->kind = kind;
     const auto encoded = std::get<std::string>(SerializeRouteReceipt(reference));

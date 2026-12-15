@@ -69,6 +69,10 @@ void Member(bool wrong_receiver, bool shared_callee) {
   if (wrong_receiver || shared_callee) {
     const auto& failure = std::get<CallPlanFailure>(result);
     Check(failure == (shared_callee ? CallPlanError::kReference : CallPlanError::kReceiver));
+    if (!shared_callee) {
+      Check(failure.reference && failure.reference->kind == CallReferenceError::kReceiverIdentity &&
+            failure.reference->call == call && failure.reference->property == OpId{0});
+    }
     if (shared_callee) {
       Check(failure.pc == abcd::abc::CodeOffset{101} && failure.working_pc == abcd::abc::CodeOffset{11});
       Check(failure.reference && failure.reference->call == call && failure.reference->property == OpId{0});

@@ -279,7 +279,7 @@ bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation
 }
 [[noreturn]] void ReferenceFailure(const ValueProgram& graph, const EvaluationPlan& evaluation,
     OpId call, std::optional<OpId> property, CallReferenceError reason) {
-  CallPlanFailure failure{Error::kReference};
+  CallPlanFailure failure{reason == CallReferenceError::kReceiverIdentity ? Error::kReceiver : Error::kReference};
   failure.cause = reason;
   failure.reference = CallReferenceEvidence{reason, call, property, {}, {}, {}};
   if (property) {
@@ -578,7 +578,9 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
         // Native Reference identity may pass through retained or inline copies.
         // Actual source availability remains a final flow obligation.
         if (same_identity(base, receiver) && StableReceiver(graph, evaluation, receiver, property.first_use)) continue;
-        Require(may_host && !alternatives.empty(), Error::kReceiver);
+        if (!may_host || alternatives.empty())
+          ReferenceFailure(graph, evaluation, OpId{static_cast<std::uint32_t>(i)}, member->property,
+                           CallReferenceError::kReceiverIdentity);
       }
       // Only plan construction may replace a failed native reference. Its
       // already-verified evaluation and the raw operand order remain the same.

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {sourceBody} from './source_header.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -99,7 +100,7 @@ try {
       const library = execFileSync(probe, ['--hosted-literal', abc], {encoding: 'utf8'});
       const hosted = exportSource(abc, join(directory, `${name}-O${level}-host`), host);
       const ordinary = exportSource(abc, join(directory, `${name}-O${level}-ordinary`));
-      assert.equal(hosted, library);
+      assert.equal(sourceBody(hosted), library);
       assert.equal(ordinary, hosted);
       if (name === 'caught' && level === 0) checkInvalidBindings(abc);
       const recovered = await load(hosted);

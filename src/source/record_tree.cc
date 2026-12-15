@@ -403,6 +403,22 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
 }
 }  // namespace
 
+struct ReceiverProjection {
+  bool eligible = false;
+  bool approximate_import = false;
+  bool omitted_reference = false;
+
+  // A retry is useful for a saved property value or a distinct receiver.
+  // A region boundary alone does not justify changing the call destination.
+  // The new plan still proves every explicit operand and its effect order.
+  bool Retry(const std::optional<CallReferenceEvidence>& reference) const {
+    return reference && (approximate_import ||
+        reference->kind == CallReferenceError::kReceiverIdentity ||
+        reference->kind == CallReferenceError::kSharedCallee ||
+        reference->temporary == TemporaryReason::kMultipleUses);
+  }
+};
+
 static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     const RecordModuleContext& context, abc::MethodPosition entry,
@@ -410,7 +426,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names, const HostOperationBindings* host, RecordSourceMode mode,
     RecordPositionOutput position_output, PrivateEntryAttempt* private_entry,
-    bool project_receiver, bool& receiver_candidate) {
+    bool project_receiver, ReceiverProjection& receiver) {
   const auto lexical_bindings = mode == RecordSourceMode::kBindingDraft
       ? LexicalBindingMode::kDraft : LexicalBindingMode::kStrict;
   using Error = RecordProgramError;
@@ -591,13 +607,15 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       standalone.emplace(std::move(*function)); function = &*standalone;
     }
     if (function) record_gap = function->record_prefix_gap.get();
-    // A record already requiring unchecked import semantics may also need
-    // a saved callee and receiver. Keep the checked explicit operands and
-    // disclose the mutable Reflect.apply assumption at publication.
+    // A saved function can outlive its property Reference. Only retry a
+    // verified language export without an explicit host. The native attempt
+    // must first establish a missing receiver proof, independently of imports.
     const HostReceiverCallBinding projected_call{u"invokeWithReceiver"};
-    receiver_candidate = mode == RecordSourceMode::kVerified && !host && function && identity.contract == SourceContract::kLanguageSourceV10 &&
+    receiver.eligible = mode == RecordSourceMode::kVerified && !host && function &&
+        identity.contract == SourceContract::kLanguageSourceV10;
+    receiver.approximate_import = receiver.eligible &&
         std::ranges::any_of(function->values.modules.pairs, &ModuleReadSite::approximate);
-    const bool reflect = project_receiver && receiver_candidate;
+    const bool reflect = project_receiver && receiver.eligible;
     if (reflect) class_scope.receiver_call_binding = &projected_call;
     std::string gap_notice, capture_notice;
     std::vector<EnvironmentCleanupSite> cleanup_sites;
@@ -1454,6 +1472,9 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
                   .working_pc = later->cause.offset};
             }
           }
+          // Missing bodies can invalidate the enclosing class cache before
+          // the printer publishes omissions. Retain their typed evidence.
+          receiver.omitted_reference |= receiver.Retry(item.call_reference) || receiver.Retry(item.later_reference);
           omitted_members.push_back(std::move(item));
         };
         for (const auto& gap : definition.omissions) append(gap);
@@ -1736,24 +1757,24 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names, const HostOperationBindings* host, RecordSourceMode mode,
     RecordPositionOutput position_output, PrivateEntryAttempt* private_entry) {
-  bool candidate = false;
+  ReceiverProjection candidate;
   auto native = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
       roles, functions, classes, metadata_names, proposed_names, host, mode, position_output,
       private_entry, false, candidate);
-  if (!candidate || (private_entry && private_entry->selected)) return native;
+  if (!candidate.eligible || (private_entry && private_entry->selected)) return native;
   // A saved-reference destination changes call planning, captures, statement
   // ordering and source positions throughout the family. Retry once with the
   // same immutable record inputs only if native publication lacked that proof.
-  const auto needs_receiver = [](const auto& failure) {
-    if (failure.call_reference) return true;
+  const auto needs_receiver = [&](const auto& failure) {
+    if (candidate.Retry(failure.call_reference)) return true;
     const auto& print = failure.printing;
-    return print && print->kind == TreePrintError::kUnsupportedContext &&
+    if (candidate.omitted_reference && print && print->obligation == TreeObligation::kBindings)
+      return true;
+    return candidate.approximate_import && print && print->kind == TreePrintError::kUnsupportedContext &&
         (print->site == TreePrintSite::kTokenOutput || print->obligation == TreeObligation::kBindings);
   };
   if (const auto* source = std::get_if<PrintedSource>(&native)) {
-    if (std::ranges::none_of(source->omitted_members, [](const auto& member) {
-          return std::holds_alternative<CallReferenceError>(member.cause) || member.later_reference;
-        })) return native;
+    if (source->omitted_members.empty() || !candidate.omitted_reference) return native;
   } else if (const auto* failure = std::get_if<RecordProgramFailure>(&native)) {
     if (!needs_receiver(*failure)) return native;
   } else if (const auto* refusal = std::get_if<RouteRefusal>(&native)) {
