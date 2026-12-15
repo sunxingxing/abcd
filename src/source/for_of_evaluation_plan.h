@@ -62,7 +62,8 @@ struct ForOfNativeOutput {
 struct ForOfYieldReturn {
   analysis::OpId yield, predicate, branch;
   IteratorProtocolId protocol;
-  ControlId close, continuation;
+  ControlId close;
+  std::optional<ControlId> continuation;  // Empty at the end of a structured arm.
   analysis::EdgeId next, returned;
   std::optional<analysis::OpId> preparation;
   std::optional<analysis::EdgeId> preparation_commit, close_entry;
