@@ -300,6 +300,7 @@ async function checkSavedUpdate() {
 
 async function checkConditionalReceiver() {
   const variants = [
+    ['nestedArgument', 'new TestClock(TestInput.round(input.item?.flag))', false],
     ['constructorChoice', 'new TestClock(input.item?.flag) || 0', false],
     ['methodChoice', 'new TestClock(input.item?.flag).read() || 0', false],
     ['constructed', 'new TestClock(input.item?.flag).read()', true],
@@ -339,6 +340,20 @@ async function checkConditionalReceiver() {
       configurable: true,
       get() { visit('constructor lookup'); return Clock; },
     });
+    const helper = {
+      get round() {
+        visit('method lookup');
+        return function (value) {
+          assert.equal(this, helper);
+          visit('round');
+          return value;
+        };
+      },
+    };
+    Object.defineProperty(globalThis, 'TestInput', {
+      configurable: true,
+      get() { visit('helper lookup'); return helper; },
+    });
     const obj = {
       read() { visit('first'); return 9; },
       get() { visit('receiver'); return receiver; },
@@ -346,7 +361,7 @@ async function checkConditionalReceiver() {
     };
     try { return [trace, JSON.stringify(await run(obj, input))]; }
     catch (error) { assert.equal(error, marker); return [trace, 'throw']; }
-    finally { delete globalThis.TestClock; }
+    finally { delete globalThis.TestClock; delete globalThis.TestInput; }
   }
   for (const [label, expression, saved] of variants) {
     const source = `export async function run(obj, input) {
