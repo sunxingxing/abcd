@@ -1581,14 +1581,15 @@ WorkBlockId CorridorTail(const DomainIndex& index,WorkBlockId block) {
 // expression in the same block (e.g. the argument call of `o.f(G(x?.y))`).
 // That whole expression is the transformation's final consumer: its earlier
 // operands, such as a member callee read before the selection, belong to the
-// same eager evaluation and join the same interval proof. Only actual inline
-// consumer edges extend it, forward within the block; any root or other
-// placement ends it. Returns the final consumer; collects the ancestors.
+// same eager evaluation and join the same interval proof. A predicate save
+// executes at its assigned use too. Follow that one edge, never later reads
+// of the saved value, so intervening effects force independent storage.
 OpId InlineAncestors(const ValueProgram& graph, const EvaluationPlan& plan, OpId consumer,
     std::vector<OpId>* chain = nullptr) {
   for (;;) {
     const auto& placement = plan.operations[consumer.value];
-    if (placement.kind != EvaluationKind::kInline || !placement.consumer) return consumer;
+    if (!placement.consumer || (placement.kind != EvaluationKind::kInline &&
+        placement.kind != EvaluationKind::kPredicateSnapshot)) return consumer;
     const auto* owner = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
     if (!owner || graph.ops[owner->value].block != graph.ops[consumer.value].block ||
         graph.ops[owner->value].order <= graph.ops[consumer.value].order) return consumer;
@@ -5280,6 +5281,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       used[selected_region->join.value].prefix_end = array
           ? ScopedJoinPrefix(graph, selected_region->join, selected_region == route.back()
                 ? (array_consumer ? array_consumer->call : ArrayTail(plan, *array)) : owner)
+          : selected_region == route.back() && !object
+          ? InlineAncestors(graph, plan, owner)
           : selected_region==route.back() && object
           ? ObjectTail(graph,*object)
           : selected_region != route.back() && index.IsScopedContinuation(selected_region->branch)
