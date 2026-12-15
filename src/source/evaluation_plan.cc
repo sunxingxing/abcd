@@ -1188,6 +1188,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
     }
     if (flow == EvaluationFlow::kNormal) {
+      // Establish native updates before provisional snapshots can borrow
+      // their operands. Snapshot intervals then see the final Set owner.
+      BuildMemberUpdates(graph, plan);
       // Use-site assignments are independent of phi/predicate syntax. A later
       // logical LHS proof may supersede the provisional snapshot using the
       // original forest, without losing any other retained observation.
@@ -1204,11 +1207,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       // Only guarded member calls split across phase blocks (`o.cb?.(v)`).
       witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
       BuildPredicateSnapshots(graph, plan, visible);
-    }
-    if (flow == EvaluationFlow::kNormal) {
-      // Selection intervals consume the original Set as the value-producing
-      // argument. Publish its member-update certificate before planning them.
-      BuildMemberUpdates(graph, plan);
     }
     const ClosedPureOperands closed_operands{visible, pinned};
     std::vector<DiscardedSelection> discarded_selections;

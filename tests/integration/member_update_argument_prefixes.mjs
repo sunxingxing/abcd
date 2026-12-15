@@ -21,6 +21,9 @@ const fixtures = {
   savedBefore: 'const old = first.value++; return owner.send(old, flag ? tail(1) : tail(2));',
 };
 const unprotected = {
+  scaled: 'return owner.scale * owner.send(owner.input, first.value++);',
+  shifted: 'return owner.scale + owner.send(owner.input, first.value--);',
+  stored: 'const saved = first.value++; return owner.scale * owner.send(owner.input, saved);',
   inlinePostfix: 'return owner.send(first.value++, "tag");',
   nestedPostfix: 'if (flag) return owner.channel.send(first.value++, "tag"); return tail(0);',
   computedCallee: 'return owner[choose("send")](first.value++, "tag");',
@@ -37,10 +40,12 @@ function observe(run, value, fault, flag) {
   };
   const callee = label => function (...args) {
     event(label, this === owner ? 'owner' : this === channel ? 'channel' : 'unexpected receiver', args);
-    return args;
+    return args[0] === marker ? args[1] : args;
   };
   const channel = {get send() { event('get callee', 'channel'); return callee('original call'); }};
   const owner = {
+    get scale() { event('scale'); return 3; },
+    get input() { event('input'); return marker; },
     get send() {
       event('get callee', 'owner');
       return callee('original call');
@@ -95,7 +100,7 @@ try {
       const recovered = await import(pathToFileURL(join(output, record.source)));
       for (const flag of [false, true, 0, null, '', {}]) {
         for (const value of [-0, NaN, '4', 3n, Symbol('invalid')]) {
-          for (const fault of ['none', 'get channel', 'get callee', 'key', 'get first', 'convert first', 'set first',
+          for (const fault of ['none', 'scale', 'input', 'get channel', 'get callee', 'key', 'get first', 'convert first', 'set first',
             'get second', 'convert second', 'set second', 'tail', 'original call', 'replacement call']) {
             assert.deepEqual(observe(recovered.run, value, fault, flag), observe(original.run, value, fault, flag),
               `${name}/O${level}/${String(value)}/${fault}/${String(flag)}`);
