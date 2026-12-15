@@ -535,6 +535,9 @@ class Composition {
     nodes.resize(count); edges.resize(arcs); origins.resize(arcs);
     std::uint32_t edge_count = 0;
     std::size_t transfers = 0;
+    std::vector<bool> normal_ports;
+    if (std::ranges::any_of(t_.scoped_entries, [](const auto& entry) { return entry.scope.has_value(); }))
+      normal_ports.resize(t_.mapping.regions.size(), true);
     for (std::size_t n = 0; n < remap.size(); ++n) {
       if (!remap[n]) continue;
       const auto id = *remap[n];
@@ -561,6 +564,17 @@ class Composition {
         Require(target && transfers < t_.nested_transfers.size());
         t_.nested_transfers[transfers++] = {id, {{anchor.value}, *target}};
       }
+      // A forward loop exit can bypass an entire wrapper, never a
+      // pending cleanup. Account for every retained terminal of both arms
+      // while their original lexical owners and exit routing are available.
+      if (!normal_ports.empty() && t_.owners[n]) {
+        const bool port = std::holds_alternative<TryExitUnit>(t_.mapping.units[n]);
+        const bool normal = node.termination == ControlTermination::kNormal &&
+            node.completion == ControlCompletion::kOrdinary &&
+            (port ? !node.arc_count && (nested_destinations_.empty() || !nested_destinations_[n])
+                  : node.arc_count != 0);
+        if (!normal) normal_ports[t_.owners[n]->value] = false;
+      }
       t_.mapping.units[id.value] = t_.mapping.units[n];
       t_.loops.owners[id.value] = t_.loops.owners[n]; t_.owners[id.value] = t_.owners[n];
     }
@@ -568,6 +582,17 @@ class Composition {
     for (auto& scope : t_.loops.iterator_body_scopes) {
       Require(remap[scope.node.value] && remap[scope.header.value]);
       scope = {*remap[scope.node.value], *remap[scope.header.value]};
+    }
+    // Nested wrappers inherit any unrepresented abrupt completion.
+    if (!normal_ports.empty()) {
+      for (auto it = regions_.order.rbegin(); it != regions_.order.rend(); ++it) {
+        const auto parent = regions_.regions[it->value].parent;
+        if (parent && !normal_ports[it->value]) normal_ports[parent->region.value] = false;
+      }
+      for (auto& entry : t_.scoped_entries) {
+        if (const auto region = t_.owners[entry.node.value])
+          entry.normal_ports_only = normal_ports[region->value];
+      }
     }
     // Headers and roots lie in the stable real-phase/try-wrapper prefix.
     t_.mapping.units.resize(count); t_.loops.owners.resize(count); t_.owners.resize(count);

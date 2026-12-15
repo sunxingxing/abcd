@@ -20,7 +20,11 @@ const search = `found: {
   }
   work.other();
 }`;
+const recoveredStep = 'try { work.third(); } catch (error) { work.other(error); } work.step();';
 const variants = {
+  nestedCatch: ['function', search.replace('work.step();', recoveredStep) + ' return work.finish();'],
+  nestedAwait: ['async function', caught(search.replace('work.step();',
+    recoveredStep.replace('work.step();', 'await work.step();')) + ' return work.finish();')],
   sharedExit: ['function', caught(`${search} return work.finish();`)],
   laterHandler: ['function', `${search} ${caught('return work.finish();')}`],
   plainExit: ['function', `${search} return work.finish();`],

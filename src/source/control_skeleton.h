@@ -11,6 +11,9 @@ namespace abcd::source {
 struct ScopedControlEntry {
   ControlNodeId node;
   std::optional<LoopId> scope;
+  // Both arms of the enclosing try leave through normal wrapper ports.
+  // Protocol projections still require independent exhaustion evidence.
+  bool normal_ports_only = false;
 };
 struct IteratorLoopEntry {
   ControlNodeId acquisition, header;
