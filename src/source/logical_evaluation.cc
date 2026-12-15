@@ -291,10 +291,9 @@ struct SelectionIndex {
       WorkBlockId allocation) const {
     if (array_prefixes.empty()) return nullptr;
     const auto& prefix = array_prefixes[&region - regions.data()];
-    // A completed selection available before the allocation can retain its
-    // own expression. Moving it into the literal could cross its first spread.
-    if (prefix.predecessor && !consumers[prefix.predecessor->branch.value].keep &&
-        corridors.Follows(prefix.predecessor->join, allocation)) return nullptr;
+    // A keep edge preserves the earlier value, not its evaluation point.
+    // Even a saved predicate must stay before intervening spread effects.
+    if (prefix.predecessor && corridors.Follows(prefix.predecessor->join, allocation)) return nullptr;
     return &prefix;
   }
   std::optional<LiteralEventView> literal_events;

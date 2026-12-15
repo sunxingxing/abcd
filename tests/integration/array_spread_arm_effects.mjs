@@ -64,7 +64,60 @@ function observe(run, first, second, fault) {
   })};
 }
 
+function observeSpread(run, initial, fault) {
+  const trace = [];
+  const marker = {};
+  function event(key) {
+    trace.push(key);
+    if (key === fault) throw marker;
+  }
+  const saved = {get value() { event('saved'); return 7; }};
+  let current = initial ? {get item() { event('item'); return saved; }} : null;
+  const input = {get box() { event('box'); return current; }};
+  const items = {
+    *[Symbol.iterator]() {
+      event('spread');
+      current = {item: {value: 42}};
+      yield 1;
+    },
+  };
+  try {
+    return [trace, run(input, items)];
+  } catch (error) {
+    assert.equal(error, marker);
+    return [trace, 'thrown'];
+  }
+}
+
+async function checkSpreadOrder() {
+  for (const [name, body] of [
+    ['early', 'const x = input.box?.item; return [...items, x?.value];'],
+    ['choice', 'const x = input.box?.item; return [...items, x ? x.value : 0];'],
+    ['late', 'return [...items, input.box?.item?.value];'],
+  ]) {
+    const source = join(root, name + '.js');
+    const text = `export function run(input, items) { ${body} }`;
+    writeFileSync(source, text);
+    const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+    for (const opt of [0, 2]) {
+      const output = source + '-O' + opt;
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + opt, '--output=' + abc, source]);
+      execFileSync(decompiler, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const row = records.find(record => record.source_status !== 2);
+      assert.ok(row.source_complete, output + JSON.stringify(row.source_failure));
+      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      for (const initial of [true, false]) for (const fault of [null, 'box', 'item', 'spread', 'saved']) {
+        assert.deepEqual(observeSpread(recovered, initial, fault), observeSpread(run, initial, fault), output);
+      }
+    }
+  }
+}
+
 try {
+  await checkSpreadOrder();
   for (const [name, body] of Object.entries(cases)) {
     const source = join(root, name + '.js');
     writeFileSync(source, `export function run(ports, items) {
