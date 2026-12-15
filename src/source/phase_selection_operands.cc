@@ -965,7 +965,9 @@ class OperandSelections {
                            local_dispatch, previous ? ArmIntervals{} : group.arm, retained_callee);
         if (!entry) { complete = false; break; }
         if (local_dispatch) group.prefix_dispatch = local_dispatch;
-        const auto children_dispatch = local_dispatch ? local_dispatch : prefix_dispatch;
+        // Check may have chosen a distinct throwing prefix for a literal.
+        // Nested arms execute under that proved dispatch before the field write.
+        const auto children_dispatch = local_dispatch ? local_dispatch : entry->prefix_dispatch;
         entry->saved = operands[i].saved;
         // Use the exact placement that proved the corridor. A copy may
         // already be inline at this same occurrence before selection fusion.

@@ -630,6 +630,51 @@ try {
       for (const stop of ['', 'lookup', 'mode', 'read', 'saved', 'send'])
         assert.deepEqual(observe(restored, mode, value, stop), observe(original, mode, value, stop));
   }
+  // A later literal's nested conditions share the predicate's catch state.
+  // The earlier call still has to retain its lookup before testing the argument.
+  for (const opt of [0, 2]) for (const optional of [false, true]) {
+    const code = `import {a, b} from "./ports.mjs";
+      export async function run(x, cb) {
+        let saved;
+        try {
+          const r = await b.send(x.test() ? a.y : a.z, x.read().q, x.read().r);
+          saved = x.mark();
+          cb${optional ? '?.' : ''}({${optional ? 'ok:true,' : ''}item:r?.key?.v});
+        } finally { x.done(saved); }
+      }`;
+    const {file, row} = compile(`nested-dispatch-${opt}-${optional}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const ports = join(dirname(file), 'ports.mjs'), original = join(dirname(file), 'original.mjs');
+    writeFileSync(ports, 'export const a = {y:1,z:2}, b = {};');
+    writeFileSync(original, code);
+    const {b} = await import(pathToFileURL(ports));
+    const reference = await import(pathToFileURL(original)), restored = await import(pathToFileURL(file));
+    async function observe(run, mode, stop) {
+      const log = [], marker = {};
+      function note(name, ...args) {
+        log.push([name, ...args]);
+        if (name === stop) throw marker;
+      }
+      const leaf = {get v() { note('v'); return 9; }};
+      const result = {get key() { note('key'); return mode === 1 ? null : leaf; }};
+      b.send = async function(...args) {
+        note('send', this === b, ...args);
+        return mode === 0 ? null : result;
+      };
+      const x = {
+        test() { note('test'); b.send = () => note('replacement'); return mode === 2; },
+        read() { note('read'); return {q:3, r:4}; },
+        mark() { note('mark'); return 5; },
+        done(v) { note('done', v); }
+      };
+      try { await run(x, optional && mode === 3 ? null : value => note('callback', value)); }
+      catch (error) { assert.equal(error, marker); log.push('threw'); }
+      return log;
+    }
+    for (const mode of [0, 1, 2, 3]) for (const stop of ['', 'test', 'read', 'send', 'mark', 'key', 'v', 'callback'])
+      assert.deepEqual(await observe(restored.run, mode, stop), await observe(reference.run, mode, stop));
+  }
   // A selection after a chained call must preserve the earlier lookup
   // across suspension. Moving the lookup after await changes the method.
   for (const opt of [0, 2]) for (const late of [false, true]) for (const optional of [false, true]) {
