@@ -2326,12 +2326,15 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   auto replay = plan.phase_reference_replays.begin();
   for (const auto root : plan.phase_compositions) {
     auto cut = prefix_ends.empty() ? std::nullopt : prefix_ends[root.value];
-    if (!cut && !reference_prefixes.empty()) cut = reference_prefixes[root.value];
+    const bool replay_tree = matches(replay, plan.phase_reference_replays.end(), root);
+    // A reference replay owns its nested calls, including those producing
+    // the receiver. A direct argument cut would discard that proof.
+    if (!cut && !replay_tree && !reference_prefixes.empty()) cut = reference_prefixes[root.value];
     // A complete outer tree can own a nested call's composed selection.
     // Collect every replayed use's join; a root-local cut only controls the
     // prefix boundary, not which nested proofs must survive this handoff.
     const auto observations = std::span(joins);
-    proof.ReplayReferences(matches(replay, plan.phase_reference_replays.end(), root));
+    proof.ReplayReferences(replay_tree);
     for (const auto node : proof.Verify(root, observations, cut, reference_proof(root))) {
       Require(!mask[node.value]); mask[node.value] = 1;
       MarkCellPostfixMembers(graph, plan, node, mask);
