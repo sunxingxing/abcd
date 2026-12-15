@@ -630,6 +630,51 @@ try {
       for (const stop of ['', 'lookup', 'mode', 'read', 'saved', 'send'])
         assert.deepEqual(observe(restored, mode, value, stop), observe(original, mode, value, stop));
   }
+  // A super result can be stored in a captured binding before a callback.
+  // A later construction can return that binding without calling super again.
+  for (const opt of [0, 2]) for (const spread of [false, true]) for (const separate of [false, true]) {
+    const args = spread ? '...args' : 'x';
+    const code = `export function make(Base, notify) {
+      let cache;
+      return class extends Base {
+        constructor(${args}) {
+          if (!cache) {
+            ${separate ? 'super(' + args + '); cache = this;' : 'cache = super(' + args + ');'}
+            notify(cache);
+          }
+          return cache;
+        }
+      };
+    }`;
+    const {text, row} = compile(`receiver-use-${opt}-${spread}-${separate}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+    const original = await load(code), restored = await load(text);
+    function observe(make, mode) {
+      const log = [], marker = {}, replacement = {};
+      let saved;
+      class Base {
+        constructor(...values) {
+          log.push(['base', ...values]);
+          if (mode === 'base') throw marker;
+          if (mode === 'replace') return replacement;
+        }
+      }
+      const Sub = make(Base, value => {
+        saved = value;
+        log.push(['notify', value === replacement, value instanceof Sub]);
+        if (mode === 'notify') throw marker;
+      });
+      for (const n of [1, 2]) {
+        try { log.push(['result', new Sub(n, 3) === saved]); }
+        catch (error) { assert.equal(error, marker); log.push('throw'); }
+      }
+      return log;
+    }
+    for (const mode of ['normal', 'base', 'replace', 'notify'])
+      assert.deepEqual(observe(restored.make, mode), observe(original.make, mode));
+  }
   // A later literal's nested conditions share the predicate's catch state.
   // The earlier call still has to retain its lookup before testing the argument.
   for (const opt of [0, 2]) for (const optional of [false, true]) {

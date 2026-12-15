@@ -1407,12 +1407,9 @@ class TreeBuilder {
         (id.value < evaluation_.phase_prefixes.size() && evaluation_.phase_prefixes[id.value]);
   }
   bool UseSiteSnapshot(analysis::OpId id) const {
-    if (evaluation_.operations[id.value].kind != EvaluationKind::kPredicateSnapshot) return false;
-    const auto result = graph_.ops[id.value].result;
-    // The operand builder owns the save at the exact consuming use. A
-    // native receiver trace in a derived constructor still needs its root.
-    return !(tree_.derived_protocol && result &&
-        std::holds_alternative<NativeReceiverBinding>(forest_.bindings.values[result->value]));
+    // The exact consuming use owns the expression, including super().
+    // Native receiver storage removes the temporary, not that occurrence.
+    return evaluation_.operations[id.value].kind == EvaluationKind::kPredicateSnapshot;
   }
   void MapLiteralInitializer(analysis::OpId id, std::optional<ExprId> expression) {
     if (IsArrayInitialization(evaluation_, id)) {
