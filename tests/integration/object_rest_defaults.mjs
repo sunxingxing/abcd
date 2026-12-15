@@ -8,6 +8,10 @@ import {join} from 'node:path';
 
 const [engine, compiler] = process.argv.slice(2);
 const fixtures = {
+  unusedFirst: 'function run(o, defaults) { const {a, b = defaults.value, ...rest} = o; return [b, rest]; }',
+  unusedLast: 'function run(o, defaults) { const {a = defaults.value, b, ...rest} = o; return [a, rest]; }',
+  unusedWithCapture: 'function run(o, defaults) { const {a, b = defaults.value, c, ...rest} = o; return [b, () => c, () => rest]; }',
+  independentRead: 'function run(o, defaults) { o.a; const {a, b = defaults.value, ...rest} = o; return [b, rest]; }',
   last: 'function run(o, defaults) { const {a, b = defaults.value, ...rest} = o; return [a, b, rest]; }',
   middle: 'function run(o, defaults) { const {a = defaults.value, b, ...rest} = o; return [a, b, rest]; }',
   both: 'function run(o, defaults) { const {a = defaults.value, b = defaults.value, ...rest} = o; return [a, b, rest]; }',
