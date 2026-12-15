@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-project(abcd VERSION 1.0.7 LANGUAGES CXX)
+project(abcd VERSION 1.0.8 LANGUAGES CXX)
 include(CTest)
 option(ABCD_BUILD_TOOLS "Build standalone ABC command-line tools" ON)
 option(ABCD_RESOURCE_DIAGNOSTICS "Enable method time and process memory warnings" ON)
