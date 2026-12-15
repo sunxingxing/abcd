@@ -680,11 +680,7 @@ class FamilyReader {
     throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
   }
   bool SupportsModuleSendableSlots(abc::EntityOffset record) const {
-    if (!modules_) return false;
-    if (modules_->OrdinarySynchronous(file_, record)) return true;
-    const auto* attributes = modules_->Attributes(file_, record);
-    return attributes && attributes->module && attributes->shared.value_or(false) &&
-        !attributes->common_js.value_or(false) && !attributes->top_level_await.value_or(false);
+    return modules_ && modules_->SupportsSendableSlots(file_, record);
   }
   bool SharesModuleHead(const FilePhasedFunction& entry, analysis::OpId head, analysis::OpId site) const {
     const auto& topology = entry.Phases().SendableEnvironments();

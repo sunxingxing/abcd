@@ -55,6 +55,14 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
         }
       }
     }
+    // Shared exports may expose a function to another reader. Keep all
+    // module publications observable there, even when the local head stores
+    // and function creations preceding publication are private.
+    const bool sendable_prefix = result.module_publications ||
+        (modules && input.IsModuleEntry() && !locals.sendable_stores.empty() &&
+         (attr->kind == abc::FunctionKind::kNone || attr->kind == abc::FunctionKind::kBaseConstructor) &&
+         modules->Storage(file, input.Record()) == ModuleStorage::kShared &&
+         modules->SupportsSendableSlots(file, input.Record()));
     const auto source = input.Phases().TreeInput(input.Body());
     const auto& flow = source.input.flow;
     const auto& graph = input.Phases().Graph();
@@ -112,7 +120,7 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       if (input.IsModuleEntry() && std::holds_alternative<PushSendableEnvironment>(operation))
         private_effect[i] = 1;
       if (const auto* store = std::get_if<SendableStore>(&operation);
-          store && result.module_publications && sendable && i < graph.input.sites.size()) {
+          store && sendable_prefix && sendable && i < graph.input.sites.size()) {
         const auto site = graph.input.sites[i];
         const auto* working = site && site->value < graph.ops.size()
             ? std::get_if<SendableStore>(&graph.ops[site->value].operation) : nullptr;
@@ -128,7 +136,7 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
           return *error == abc::MetadataError::kFileChanged ? Error::kChanged :
               *error == abc::MetadataError::kResourceLimit ? Error::kResourceLimit : Error::kRead;
         const auto* resolved = std::get_if<abc::MethodTarget>(&target);
-        private_effect[i] = PrivateCaptureCreation(index, resolved, input.Record(), result.module_publications);
+        private_effect[i] = PrivateCaptureCreation(index, resolved, input.Record(), sendable_prefix);
       }
     }
     struct Observations {
@@ -175,7 +183,7 @@ std::variant<PhasedCapturePrefixes, ModulePrefixError> BuildPhasedCapturePrefixe
       result.initializations[candidate.cell.value] = LocalAccessPlan::UnexposedInitialization{
           *locals.plan.allocations[owner], candidate.store};
     }
-    if (result.module_publications && sendable && sendable->flow.allocations.size() == 1 &&
+    if (sendable_prefix && sendable && sendable->flow.allocations.size() == 1 &&
         module_observations.high && !locals.sendable_stores.empty()) {
       const auto& allocation = sendable->flow.allocations.front();
       if (allocation.instruction >= graph.ops.size()) return Error::kRead;

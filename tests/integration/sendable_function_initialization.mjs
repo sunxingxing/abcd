@@ -127,8 +127,20 @@ try {
   }
   // No other function reads these slots before family preparation reaches
   // the actual class or nested function occurrence.
-  for (const [label, reader, invoke] of classReaders) {
-    const original = ['import { firstValue } from "./constants.mjs";', ...functions, reader].join('\n');
+  const sharedFunctions = ['"use shared";', 'function first() { "use sendable"; return 7; }', functions[1]];
+  const sharedReaders = [
+    ['shared class method', 'export class Reader { "use sendable"; read(call) { return call(first, second); } }',
+      (Reader, call) => new Reader().read(call), true],
+    ['shared static initialization', `export class Reader {
+      "use sendable";
+      static value = 7;
+      static read(call) { return call(first, second); }
+    }`, (Reader, call) => Reader.read(call), true],
+  ];
+  for (const [label, reader, invoke, shared] of [...classReaders, ...sharedReaders]) {
+    const original = shared
+      ? [...sharedFunctions, reader].join('\n')
+      : ['import { firstValue } from "./constants.mjs";', ...functions, reader].join('\n');
     const source = join(directory, 'class-reader.ts');
     const abc = join(directory, 'class-reader.abc');
     writeFileSync(source, original);
@@ -143,6 +155,7 @@ try {
       const [record] = manifest.records.filter(entry => entry.source_status !== 2);
       assert.ok(record?.source_complete, `${label} O${level} ${JSON.stringify(record)}`);
       const emitted = join(out, record.source);
+      if (shared) assert.match(readFileSync(emitted, 'utf8'), /^"use shared";/m);
       const rebuilt = run(compiler, [...options, `--output=${join(directory, 'round-trip.abc')}`, emitted]);
       assert.deepEqual(sendableEvents(rebuilt).sort(), sendableEvents(assembly).sort(), label);
       assert.deepEqual(observeReader(await load(readFileSync(emitted, 'utf8'), `recovered-${fixture}`), invoke),
@@ -152,18 +165,22 @@ try {
   }
   // A method that can replace a slot invalidates the closed storage proof.
   const rewritten = join(directory, 'mutable-reader.ts');
-  writeFileSync(rewritten, ['import { firstValue } from "./constants.mjs";', ...functions,
-    classReaders[0][1], 'export function replace() { first = second; }'].join('\n'));
-  for (const level of [0, 2]) {
-    const abc = join(directory, 'mutable-reader.abc');
-    const assembly = run(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
-      '--dump-assembly', `--opt-level=${level}`, `--output=${abc}`, rewritten]);
-    assert.equal(sendableEvents(assembly).filter(event => event.includes('stsendablevar')).length, 3);
-    const out = join(directory, `mutable-${level}`);
-    run(exporter, ['d', abc, '-o', out, '--workers', '8', '--debug-artifacts'], 3);
-    const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
-    const [record] = manifest.records.filter(entry => entry.source_status !== 2);
-    assert.ok(record?.source_failure?.internal_value?.input && !record.source_complete);
+  for (const [domain, program] of [
+    ['ordinary', ['import { firstValue } from "./constants.mjs";', ...functions, classReaders[0][1]]],
+    ['shared', [...sharedFunctions, sharedReaders[0][1]]],
+  ]) {
+    writeFileSync(rewritten, [...program, 'export function replace() { first = second; }'].join('\n'));
+    for (const level of [0, 2]) {
+      const abc = join(directory, 'mutable-reader.abc');
+      const assembly = run(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
+        '--dump-assembly', `--opt-level=${level}`, `--output=${abc}`, rewritten]);
+      assert.equal(sendableEvents(assembly).filter(event => event.includes('stsendablevar')).length, 3);
+      const out = join(directory, `mutable-${domain}-${level}`);
+      run(exporter, ['d', abc, '-o', out, '--workers', '8', '--debug-artifacts'], 3);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(entry => entry.source_status !== 2);
+      assert.ok(record?.source_failure?.internal_value?.input && !record.source_complete);
+    }
   }
 } finally {
   rmSync(directory, { recursive: true, force: true });
