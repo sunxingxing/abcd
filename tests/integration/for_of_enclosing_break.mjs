@@ -126,6 +126,31 @@ if (process.argv[2] === '--compile') {
     retained: `let i; i = 0; o.prefix(i); exit: for (; i < o.limit(); ++i) { ${body} } o.after(i);`,
     while: `let i = 0; exit: while (o.again()) { ${body} o.step(i++, i); }`,
     inner: `for (let i = 0; i < o.limit(); ++i) { ${body.replace('break exit;', 'break;')} }`,
+    nestedExit: `for (const x of xs) {
+      if (o.quit(x)) continue;
+      for (const y of o.child(x)) {
+        if (o.quit(y)) break;
+        o.step(y);
+      }
+      o.save(x);
+      break;
+    }`,
+    nestedExitInverted: `for (const x of xs) {
+      if (o.quit(x)) continue;
+      for (const y of o.child(x)) {
+        if (!o.quit(y)) { o.step(y); continue; }
+        break;
+      }
+      break;
+    }`,
+    nestedRepeat: `for (const x of xs) {
+      if (o.quit(x)) continue;
+      for (const y of o.child(x)) {
+        if (o.quit(y)) break;
+        o.step(y);
+      }
+      o.save(x);
+    }`,
     selectedBreak: selected('', 'break;'),
     selectedReturn: selected('', 'return out;'),
     selectedAsync: selected('await ', 'break;'),
