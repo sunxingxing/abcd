@@ -33,6 +33,11 @@ const cases = [
   {name: 'aggregate_write', body: 'super(mode); super.read = [{nested: [mode]}];'},
   {name: 'handler', body: `try { ${initialize} this.second = super.read(7); } catch (error) { throw error; }`},
   {name: 'spread', args: '...args', body: 'super(...args); this.first = [280]; this.second = super.read(7);'},
+  {name: 'spread_arrow', args: '...args', body: 'super(...args); this.getCaptured = () => super.read(7);'},
+  {name: 'spread_arrow_collision', className: 'arg0', args: '...args',
+    body: 'super(...args); this.getCaptured = () => super.read(7);'},
+  {name: 'spread_arrow_handler', args: '...args',
+    body: 'try { super(...args); this.getCaptured = () => super.read(7); } catch (error) { throw error; }'},
   {name: 'uninitialized', body: 'this.second = super.read(7); super(mode);', refused: true},
   {name: 'unknown_key', args: 'mode, key', body: `${initialize} this.second = super[key];`, ark: 'ldsuperbyvalue'},
   {name: 'computed_call', args: 'mode, getKey', body: `${initialize} this.second = super[getKey()](7);`, ark: 'ldsuperbyvalue'},
@@ -198,8 +203,8 @@ async function receiverPrefixCases(directory) {
 
 const temp = mkdtempSync(join(tmpdir(), 'abcd-derived-super-'));
 try {
-  for (const {name, args = 'mode', body, refused = false, ark} of cases) {
-    const text = `${base}\nexport default class Child extends Base { constructor(${args}) { ${body} } }\n`;
+  for (const {name, args = 'mode', className = 'Child', body, refused = false, ark} of cases) {
+    const text = `${base}\nexport default class ${className} extends Base { constructor(${args}) { ${body} } }\n`;
     const input = join(temp, name + '.js');
     const original = join(temp, name + '.mjs');
     writeFileSync(input, text);
@@ -235,7 +240,7 @@ try {
       }
       assert.match(record.source, /\.mjs$/, label);
       assert.deepEqual(await evaluate(source, name), expected, label);
-      if (name === 'named_call') {
+      if (name === 'named_call' || name === 'spread_arrow') {
         const mutation = output + '-wrong-base.mjs';
         const printed = readFileSync(source, 'utf8');
         assert.match(printed, /super\.read/);

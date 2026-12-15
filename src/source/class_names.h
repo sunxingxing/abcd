@@ -36,6 +36,9 @@ struct ClassNames {
   struct Entry { const ClassTree* definition; bool named; };
   struct Use { bool named; };
   std::vector<Entry> entries;
+  // The native inner name belongs to this exact constructor, not to a
+  // mutable outer alias that happened to receive the class expression.
+  std::map<const FunctionTree*, std::u16string_view> constructor_names;
   // Verified instance definitions belonging to this exact constructor.
   std::map<const FunctionTree*, const FunctionTree*> instance_definitions;
   // Owned descendant plans used for this exact immutable printing projection.

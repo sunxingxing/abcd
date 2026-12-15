@@ -652,6 +652,8 @@ struct EvaluationShape {
     return inputs == InputEvaluation::kConditionalArgument || inputs == InputEvaluation::kInvocationConstructor;
   }
   [[nodiscard]] bool NeedsSnapshot(analysis::OperandRole role, bool assignment_result_used = false) const {
+    // Native super dispatch has no syntax slot for the invocation constructor.
+    if (invocation_constructor && role == analysis::OperandRole::kConstructor) return true;
     return inputs == InputEvaluation::kConditionalArgument || inputs == InputEvaluation::kReceiverGuard ||
         inputs == InputEvaluation::kMaterialized ||
         (role == analysis::OperandRole::kStoredValue &&

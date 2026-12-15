@@ -1373,6 +1373,12 @@ class TreePrinter {
   }
   void Name(SymbolId id) {
     const auto stored=Initializers().Storage(id);
+    if (stored == Tree().self && Tree().callable == CallableKind::kDerivedConstructor) {
+      const auto where = Names().constructor_names.find(&Tree());
+      if (!ClassRoot() || where == Names().constructor_names.end()) throw Error::kUnsupportedContext;
+      Identifier(where->second);
+      return;
+    }
     if (NativeReceiver(stored)) throw Error::kUnsupportedContext;
     if (StaticBody()) CheckStaticBinding(stored);
     if (auto* proof = ActiveConcurrentProof(); proof && !Tree().modules.empty()) {
@@ -2116,8 +2122,14 @@ class TreePrinter {
         node.definition->creation.creator != Tree().method) throw Error::kUnsupportedContext;
     Result().arkts |= node.key_timing == ClassKeyTiming::kArk;
     if (node.heritage) {
-      if (!node.definition->DraftPrepared() || node.definition->callable != CallableKind::kDerivedConstructor)
-        throw Error::kUnsupportedContext;
+      if (node.definition->callable != CallableKind::kDerivedConstructor) throw Error::kUnsupportedContext;
+      // NamedEvaluation sets .name but does not introduce the immutable
+      // constructor binding required by a saved invocation function.
+      if (form == ClassPrintForm::kInferredExpression && !Names().constructor_names.empty()) {
+        const auto& family = node.definition->constructor->Family();
+        if (Names().constructor_names.contains(&family.members[family.root.value].tree))
+          form = ClassPrintForm::kNamedExpression;
+      }
       if (form == ClassPrintForm::kNamedExpression || form == ClassPrintForm::kBareNamedExpression || form == ClassPrintForm::kDeclaration) {
         Append(form == ClassPrintForm::kNamedExpression ? "(class " : "class ");
         Identifier(node.definition->name); Append(" extends ");

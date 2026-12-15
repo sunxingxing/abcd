@@ -241,9 +241,20 @@ class NamePlan {
       result.entries[i] = {candidates_[i].definition, candidates_[i].named};
     if (ownership_ == Ownership::kPrinted) for (const auto& entry : result.entries) {
       const auto& cls = *entry.definition;
-      if (!cls.constructor || !cls.instance_fields) continue;
+      if (!cls.constructor) continue;
       const auto& family = cls.constructor->Family();
-      result.instance_definitions.emplace(&family.members[family.root.value].tree, &cls.instance_fields->Tree());
+      const auto& constructor = family.members[family.root.value].tree;
+      if (constructor.self && entry.named) {
+        // The lexical plan protects existing free reads. Check the converse
+        // too: the new self read must not resolve to a local or parameter.
+        const bool shadowed = std::ranges::any_of(constructor.symbols, [&](const auto& symbol) {
+          return symbol.kind != BindingKind::kFunctionSelf && symbol.kind != BindingKind::kClassInner &&
+              result.BindingName(constructor.names[symbol.name.value]) == cls.name;
+        });
+        if (!shadowed) result.constructor_names.emplace(&constructor, cls.name);
+      }
+      if (!cls.instance_fields) continue;
+      result.instance_definitions.emplace(&constructor, &cls.instance_fields->Tree());
     }
     std::sort(result.entries.begin(), result.entries.end(), [&](auto a, auto b) {
       return std::less<const ClassTree*>{}(a.definition, b.definition);

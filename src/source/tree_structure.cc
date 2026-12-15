@@ -243,7 +243,8 @@ class StructureCheck {
               self.evidence == NameEvidence::kMetadata, Error::kBinding);
           break;
         case SelfForm::kCreationBinding:
-          RequireTree(tree_.inferred_name && self.evidence == NameEvidence::kSynthesized, Error::kBinding);
+          RequireTree((tree_.inferred_name || tree_.callable == CallableKind::kDerivedConstructor) &&
+              self.evidence == NameEvidence::kSynthesized, Error::kBinding);
           break;
         case SelfForm::kModuleEntryInput:
           RequireTree(tree_.callable == CallableKind::kFunction && !tree_.inferred_name &&
