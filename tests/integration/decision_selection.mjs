@@ -78,9 +78,9 @@ for (let i = 0; i < recovered.length; ++i) {
   }
 }
 for (const mutated of [
-  source.replaceAll(' || ', ' && '),
+  source.replaceAll(' && ', ' || '),
   source.replaceAll('value.items(', 'value.items.call(value,'),
-  source.replaceAll('? value.other : value.probe', '? value.probe : value.probe'),
+  source.replaceAll('? value.probe : value.other', '? value.probe : value.probe'),
 ]) {
   assert.notEqual(mutated, source);
   const [fn] = runInNewContext(mutated); // Every mutation is valid JavaScript.
