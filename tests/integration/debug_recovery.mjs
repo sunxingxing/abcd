@@ -495,6 +495,46 @@ try {
     for (const missing of [false, true]) for (let stop = 0; stop <= 5; ++stop)
       assert.deepEqual(await observe(restored.run, missing, stop), await observe(original.run, missing, stop));
   }
+  // The predicate's member lookup precedes its optional argument. Neither
+  // the argument nor the unselected arm may observe a replacement method.
+  for (const alternate of ['2', 'a.last?.m ?? 1']) for (const opt of [0, 2]) {
+    const code = `export function run(a) {
+      return {x: Check.ok(a.item?.x) ? a.next?.n ?? 0 : ${alternate}};
+    }`;
+    const {text, row} = compile(`predicate-lookup-${alternate.length}-${opt}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(
+      'let Check; export function setup(obj) { Check = obj; }\n' + source));
+    const original = await load(code), restored = await load(text);
+    function observe(mod, item, stop) {
+      const events = [], fault = {};
+      function step(name, value) {
+        events.push(name);
+        if (name === stop) throw fault;
+        return value;
+      }
+      let replaced = false;
+      const check = {get ok() {
+        const name = replaced ? 'replacement' : 'saved';
+        return step('lookup', function (x) {
+          events.push(this === check);
+          return step(name, x);
+        });
+      }};
+      mod.setup(check);
+      const input = {
+        get item() { replaced = true; return step('argument', item); },
+        get next() { return step('yes', {n: null}); },
+        get last() { return step('no', {m: 9}); },
+      };
+      try { return [events, mod.run(input)]; }
+      catch (e) { assert.equal(e, fault); return [events, 'caught']; }
+    }
+    for (const item of [null, {x: true}, {x: false}])
+      for (const stop of ['', 'lookup', 'argument', 'saved', 'yes', 'no'])
+        assert.deepEqual(observe(restored, item, stop), observe(original, item, stop));
+  }
   // A throw observes the last completed assignment. The method lookup
   // must precede the second item read even when that read replaces it.
   for (const asyncMode of [false, true]) for (const opt of [0, 2]) {

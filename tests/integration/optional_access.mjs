@@ -3,7 +3,8 @@
 
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-const reports = execFileSync(process.argv[2], ['--source'], {encoding: 'utf8'})
+// The deep conditional variants emit about 18 MB of formatted source.
+const reports = execFileSync(process.argv[2], ['--source'], {encoding: 'utf8', maxBuffer: 32 * 1024 * 1024})
   .trim().split('\n').map(line => JSON.parse(line));
 assert.equal(reports.length, 152);
 const marker = {}, failure = {};

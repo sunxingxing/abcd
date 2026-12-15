@@ -3605,22 +3605,35 @@ void PublishReferenceArgumentPrefixes(EvaluationPlan& plan, const ValueProgram& 
 std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, const ControlPlan& control, std::span<const std::uint8_t> local_domains,
     std::span<const SelectionConsumer> local_consumers, std::vector<ValueId>& local_joints,
     std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered,
-    const ClosedPureOperands& closed_operands, std::vector<ReferenceArgumentPrefix>& argument_prefixes,
+    const ReferenceRouteIndex& initial, const ReferenceRouteIndex& candidates,
+    std::span<const DiscardedSelection> discovered_effects, const ClosedPureOperands& closed_operands, std::vector<ReferenceArgumentPrefix>& argument_prefixes,
     std::vector<ReferenceFieldPrefix>& field_prefixes) {
-  std::size_t unmet=0;
+  bool deferred = false;
+  std::size_t unmet = 0;
   for(std::size_t i=0;i<graph.ops.size();++i) {
     const OpId call{static_cast<std::uint32_t>(i)};
-    if(const auto property=MemberProperty(graph,plan,call);property && !MemberReferenceInline(graph,plan,call,*property))++unmet;
+    if(const auto property=MemberProperty(graph,plan,call);property && !MemberReferenceInline(graph,plan,call,*property)) {
+      ++unmet;
+      deferred |= initial.Regions(call).empty() && !candidates.Regions(call).empty();
+    }
   }
   if(!unmet)return {};
   const auto proposals = FindJointSelectionUses(graph, plan, control, discovered);
-  // A sealed local selection can close the predicate or arm of a containing
-  // Reference argument even when no phi has a joint predicate/keep use.
-  // Discover on the updated placements once, with either source of evidence.
-  if (proposals.empty() && local_domains.empty()) return {};
+  // A selected argument may require its own saved lookup before any
+  // selection can publish locally. Complete that interval in dependency
+  // order, after the initial routes have had first claim on nested calls.
+  const bool no_local_proof = proposals.empty() && local_domains.empty();
+  if (no_local_proof && !deferred) return {};
   std::vector<DiscardedSelection> effects;
-  auto regions = FindSelectionExpressions(graph, control, plan, nullptr,
+  std::vector<SelectionRegion> refreshed;
+  // Reuse branch and effect discovery only before any owner changes.
+  // Pending references still need their own consumer and prefix indexes.
+  const bool reuse = no_local_proof && plan.logical_reference_routes.empty() &&
+      plan.joint_selection_uses.empty() && plan.construction_selections.empty();
+  if (!reuse) refreshed = FindSelectionExpressions(graph, control, plan, nullptr,
       proposals, true, ConstructionArmDiscovery::kPendingReferences, &effects);
+  const auto regions = reuse ? discovered : std::span<const SelectionRegion>{refreshed};
+  const auto arm_effects = reuse ? discovered_effects : std::span<const DiscardedSelection>{effects};
   DomainIndex domain_index(graph);
   const auto index=IndexSelections(graph, plan, regions, domain_index, proposals, ConstructionArmDiscovery::kPendingReferences);
   const ReferenceRouteIndex plain_references(graph, plan, regions, index, ReferenceSelections::kCandidates, false, false, CompletedReferences::kEnclosingOperand);
@@ -3690,7 +3703,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     if(!property || MemberReferenceInline(graph,plan,call,*property))continue;
     ConstructionMembers construction;
     std::optional<SelectedObject> object; bool literal=false; bool found=false;
-    ConstructionArmTrial arm_trial(plan, dependencies ? &*dependencies : nullptr, regions, independent, effects);
+    ConstructionArmTrial arm_trial(plan, dependencies ? &*dependencies : nullptr, regions, independent, arm_effects);
     for(const bool through:{false,true}) {
       const auto& references=through?literal_references:plain_references;
       const auto& prefixes = through ? literal_prefixes : plain_prefixes;
@@ -3884,7 +3897,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
   std::vector<DiscardedSelection>{}.swap(effects);
   if (!published) return {};
   IndexLiteralFieldSelections(plan.literal_fields);
-  return regions;
+  return refreshed;
 }
 
 void PublishJointOwners(EvaluationPlan& plan, std::span<const ValueId> local_values) {
@@ -4438,7 +4451,8 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
   retain_initial_joints(reference_owned);
   construction_dependencies.reset();
   const auto completed = CompleteReferenceRoutes(graph, plan, *control, local_domains,
-      index.consumers, local_joint_values, module_peers, regions, closed_operands, argument_prefixes, field_prefixes);
+      index.consumers, local_joint_values, module_peers, regions, plain_references, literal_references,
+      effects, closed_operands, argument_prefixes, field_prefixes);
   finish_forwarding();
   std::vector<ReferenceArgumentPrefix>{}.swap(argument_prefixes);
   std::vector<ReferenceFieldPrefix>{}.swap(field_prefixes);
