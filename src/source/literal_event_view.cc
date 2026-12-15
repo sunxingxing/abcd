@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "literal_event_view.h"
+#include "derived_native_protocol.h"
 #include "evaluation_plan.h"
 #include <algorithm>
 
@@ -98,11 +99,14 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     parents[i] = *owner;
     if (!roles[i]) roles[i] = LiteralEventRole::kOperand;
   }
-  const auto attach_guard = [&](OpId read, OpId guard) {
+  enum class GuardInput { kValue, kReceiver };
+  const auto attach_guard = [&](OpId read, OpId guard, GuardInput kind = GuardInput::kValue) {
     Require(read.value < roles.size(), LiteralEventError::kCorrespondence);
     if (!roles[read.value]) return;
     valid(read); valid(guard);
-    Require(std::holds_alternative<ValueGuard>(graph.ops[guard.value].operation),
+    Require(kind == GuardInput::kReceiver
+                ? evaluation && evaluation->operations[guard.value].kind == EvaluationKind::kReceiverGuard
+                : std::holds_alternative<ValueGuard>(graph.ops[guard.value].operation),
             LiteralEventError::kCorrespondence);
     if (roles[guard.value]) {
       Require(roles[guard.value] == LiteralEventRole::kGuard && parents[guard.value] == read,
@@ -113,8 +117,18 @@ LiteralEventView Derive(const ValueProgram& graph, const LiteralPlan& plan,
     parents[guard.value] = read;
   };
   if (evaluation) {
-    Require(!evaluation->cells || evaluation->operations.size() == graph.ops.size(),
+    Require((!evaluation->cells && evaluation->receiver_guards.empty()) ||
+        evaluation->operations.size() == graph.ops.size(),
         LiteralEventError::kCorrespondence);
+    // Captured this can reach its check through SSA copies. Keep the
+    // original throw port in the same arm as the verified lexical read.
+    for (const auto guard : evaluation->receiver_guards) {
+      valid(guard);
+      const auto input = InitializedReceiverCheckInput(graph, guard);
+      if (!input) continue;
+      if (const auto load = CapturedReceiverLoad(graph, ResolveEvaluationValue(*evaluation, *input)))
+        attach_guard(*load, guard, GuardInput::kReceiver);
+    }
     for (const auto& module : evaluation->modules) {
       if (module.pair.guard) attach_guard(module.pair.read, *module.pair.guard);
     }

@@ -345,6 +345,62 @@ try {
       }
     }
   }
+  for (const [name, argument] of [
+    ['receiverField', 'take ? {} : {amount: this.first}'],
+    ['nestedReceiverField', '[{choice: take ? {} : {amount: -this.first}}, this.last]'],
+    ['ordinaryField', 'take ? {} : {amount: api.first}'],
+  ]) {
+    const source = `export function extend(Base) {
+      return class extends Base {
+        constructor(api) {
+          super();
+          this.callback = take => {
+            for (const item of api.items) item();
+            api.emit(${argument});
+          };
+        }
+      };
+    }`;
+    writeFileSync(join(work, name + '.js'), source);
+    const {extend} = await load(source);
+    const trace = (factory, take, fail) => {
+      const events = [];
+      const mark = key => {
+        events.push(key);
+        if (fail === key) throw key;
+        return 7;
+      };
+      class Base {
+        get first() {
+          Object.defineProperty(api, 'emit', {value() { mark('replacement'); }});
+          return mark('first');
+        }
+        get last() { return mark('last'); }
+      }
+      const api = {
+        items: [() => mark('item')],
+        get first() { return mark('ordinary'); },
+        get emit() {
+          mark('lookup');
+          return function(value) { events.push(this === api, value); mark('call'); };
+        },
+      };
+      const Child = factory(Base);
+      try { new Child(api).callback(take); }
+      catch (error) { events.push('caught', error); }
+      return events;
+    };
+    for (const opt of [0, 2]) {
+      const {record, output} = recover(name, opt);
+      assert.ok(record.source_complete, JSON.stringify(record.source_failure));
+      const {extend: recovered} = await load(readFileSync(join(output, record.source), 'utf8'));
+      for (const take of [true, false])
+        for (const fail of [undefined, 'item', 'lookup', 'first', 'ordinary', 'last', 'call']) {
+          assert.deepEqual(trace(recovered, take, fail), trace(extend, take, fail), name);
+          ++comparisons;
+        }
+    }
+  }
   console.log(`Initialized receiver arguments: ${comparisons} behavioral comparisons`);
   console.log(`Implicit super receivers: ${superComparisons} behavioral comparisons`);
   console.log(`Pre-super receiver arguments: ${checkedComparisons} behavioral comparisons`);

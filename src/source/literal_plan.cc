@@ -39,8 +39,14 @@ std::uint64_t BufferPrefix(std::span<const std::optional<std::uint32_t>> buffers
 std::vector<std::uint8_t> InitializedReceiverChecks(const analysis::ValueProgram& graph,
     std::span<const analysis::OpId> guards, const EvaluationPlan* evaluation) {
   std::vector<std::uint8_t> initialized;
+  // Phased planning has already validated the guard identities, but has
+  // not assigned operation placements yet. Replay uses the same identities.
+  if (evaluation) {
+    Require(guards.empty(), Error::kReceiver);
+    guards = evaluation->receiver_guards;
+  }
   if (guards.empty()) return initialized;
-  Require(!evaluation && graph.phases.empty(), Error::kReceiver);
+  Require(evaluation || graph.phases.empty(), Error::kReceiver);
   initialized.resize(graph.ops.size());
   for (std::size_t i = 0; i < guards.size(); ++i) {
     const auto id = guards[i];
