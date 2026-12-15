@@ -8,6 +8,9 @@
 #include "../analysis/value_phi.h"
 #include "../analysis/value_phi_equations.h"
 #include "evaluation_liveness.h"
+#include "literal_field_forest.h"
+#include "checked_read_event.h"
+#include "effect_order.h"
 #include "function_object.h"
 #include "phase_evaluation.h"
 #include "logical_evaluation.h"
@@ -284,6 +287,94 @@ bool GuardedSnapshot(const ValueProgram& graph, const EvaluationPlan& evaluation
   }
   return callees == 1;
 }
+// Preserve the selection proof for arguments that depend on a new join.
+// Already available values end this walk, including earlier loop phis.
+bool IndependentCallInputs(const ValueProgram& graph, const EvaluationPlan& plan,
+                           const DominatorTree& dominators, const ValueOp& lookup,
+                           const ValueOp& invoke) {
+  std::vector<ValueId> inputs;
+  std::vector<bool> visited(graph.values.size());
+  const auto enqueue = [&](const ValueOp& op) {
+    for (std::uint32_t i = 0; i < op.use_count; ++i) {
+      const auto input = ResolveEvaluationOperand(plan, graph.uses[op.first_use.value + i].operand);
+      const auto* value = std::get_if<ValueId>(&input);
+      if (!value || visited[value->value]) continue;
+      visited[value->value] = true;
+      inputs.push_back(*value);
+    }
+  };
+  enqueue(invoke);
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    const auto id = inputs[i];
+    if (ValueAvailableAt(graph, dominators, id, lookup.block, lookup.order)) continue;
+    const auto* producer = std::get_if<OpResult>(&graph.values[id.value].origin);
+    if (!producer) return false;
+    enqueue(graph.ops[producer->op.value]);
+  }
+  return true;
+}
+
+// The native proof failed. A saved property and receiver may span a
+// discarded observation that cannot simply move ahead of the lookup.
+// This witness requests independent explicit-operand planning only. It
+// never authorizes reordering, suppressing a throw or changing the receiver.
+bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
+                       OpId property, OpId call) {
+  const auto& lookup = graph.ops[property.value];
+  const auto& invoke = graph.ops[call.value];
+  if (!lookup.result || !HasRetainedEvaluationValue(graph, plan, *lookup.result) ||
+      std::get<ValueInvoke>(invoke.operation).form != CallArgumentForm::kRegisters) return false;
+  const auto receiver = ResolveEvaluationOperand(plan, graph.uses[invoke.first_use.value + 1].operand);
+  if (!SameValue(receiver, ResolveEvaluationOperand(plan, graph.uses[lookup.first_use.value].operand)) ||
+      !StableReceiver(graph, plan, receiver, lookup.first_use)) return false;
+
+  auto built = BuildEffectOrder(graph);
+  if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
+    if (*error == ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
+    if (*error == ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
+    return false;
+  }
+  const auto& order = std::get<EffectOrder>(built);
+  if (!IndependentCallInputs(graph, plan, order->Dominators(), lookup, invoke)) return false;
+
+  // Follow original successful execution. Stop at a fresh lookup or the
+  // consumer. Each block is visited at most once per observation state.
+  struct Path { WorkBlockId block; bool observed; };
+  std::vector<Path> pending;
+  std::vector<bool> seen(graph.blocks.size()), observed(graph.blocks.size());
+  const auto follow = [&](WorkBlockId id, bool effect) {
+    const auto& block = graph.blocks[id.value];
+    for (std::uint32_t i = 0; i < block.edge_count; ++i) {
+      const auto& edge = graph.edges[block.first_edge.value + i];
+      if (edge.kind == FlowEdgeKind::kException) continue;
+      auto& visited = effect ? observed : seen;
+      if (visited[edge.target.value]) continue;
+      visited[edge.target.value] = true;
+      pending.push_back({edge.target, effect});
+    }
+  };
+  pending.push_back({lookup.block, false});
+  for (std::size_t i = 0; i < pending.size(); ++i) {
+    const auto [id, prior] = pending[i];
+    const auto& block = graph.blocks[id.value];
+    bool effect = prior;
+    bool stopped = false;
+    for (auto j = i ? block.first_op.value : property.value + 1;
+         j < block.first_op.value + block.op_count; ++j) {
+      if (j == property.value || j == call.value) {
+        if (j == call.value && effect) return true;
+        stopped = true;
+        break;
+      }
+      const auto& op = graph.ops[j];
+      if (!HasOrderedEffect(op) || order.Before(graph, OpId{j}, invoke.block, invoke.order)) continue;
+      effect |= NormalDiscardedExpression(op, plan.operations[j]) || DiscardedCheckedRead(plan, OpId{j});
+    }
+    if (!stopped) follow(id, effect);
+  }
+  return false;
+}
+
 [[noreturn]] void ReferenceFailure(const ValueProgram& graph, const EvaluationPlan& evaluation,
     OpId call, std::optional<OpId> property, CallReferenceError reason) {
   CallPlanFailure failure{reason == CallReferenceError::kReceiverIdentity ? Error::kReceiver : Error::kReference};
@@ -575,7 +666,9 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
           const OpId call{static_cast<std::uint32_t>(i)};
           ReferenceFailure(graph, evaluation, call, member->property,
               SharedCallee(graph, evaluation, call, *property.result) ?
-                  CallReferenceError::kSharedCallee : CallReferenceError::kNotInline);
+                  CallReferenceError::kSharedCallee :
+                  SavedAcrossEffect(graph, evaluation, member->property, call) ?
+                      CallReferenceError::kSavedAcrossEffect : CallReferenceError::kNotInline);
         }
       } else {
         Require(SameValue(ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value].operand),

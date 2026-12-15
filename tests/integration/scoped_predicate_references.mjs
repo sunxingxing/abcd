@@ -13,6 +13,11 @@ const right = "(flag.second && (host.parameters.options.policy === undefined || 
 const compound = `${left} && host.override && ${right} ? options.first : options.second`;
 const savedCalls = "host.enabled && (flag.first || options.test(host.a ?? '') || options.test(host.b ?? ''))";
 const cases = [
+  {label: 'discarded-import', input: '(host.enabled ? first : second, 7)', imports: true, saved: true},
+  {label: 'discarded-read', input: '(host.enabled ? host.a : host.b, 7)', saved: true},
+  {label: 'discarded-tail', input: '(host.enabled ? host.a : host.b, host.c)', caught: true, saved: true},
+  {label: 'discarded-capture', input: '(host.enabled ? host.a : host.b, 7)', captured: true, saved: true},
+  {label: 'used-read', input: 'host.enabled ? host.a : host.b'},
   {label: 'selected-call-suffix', input: "host.enabled && (flag.first || options.test(host.a ?? ''))", suffix: true},
   {label: 'selected-call-suffix-chain', input: savedCalls, suffix: true},
   {label: 'literal-call-suffix-chain', input: "host.enabled && (flag.first || ['all','self'].includes(host.a ?? '') || ['all','self'].includes(host.b ?? ''))", suffix: true},
@@ -31,9 +36,12 @@ let comparisons = 0;
 function source(fixture) {
   const invoke = `return receiver.run(${fixture.input});`;
   const statement = fixture.caught ? `try { ${invoke} } catch (error) { return error; }` : invoke;
+  const imports = fixture.imports
+    ? 'import {first, second} from "data:text/javascript,export%20const%20first=1,second=2";\n'
+    : '';
   return fixture.captured ?
     `export function run(host) { return function execute(receiver, flag, options) { ${statement} }; }` :
-    `export function run(receiver, host, flag, options) { ${statement} }`;
+    `${imports}export function run(receiver, host, flag, options) { ${statement} }`;
 }
 
 function observe(run, fixture, state, fault) {
@@ -212,8 +220,13 @@ try {
         }
         continue;
       }
-      assert.equal(record.source_complete, true, label);
-      const path = join(output, record.source);
+      if (fixture.saved) {
+        assert.equal(record.source_approximate, true, label);
+        assert.equal(record.source_complete, false, label);
+        assert.equal(record.incomplete_source, undefined, label);
+      } else assert.equal(record.source_complete, true, label);
+      const path = join(output, record.source ?? record.approximate_source);
+      if (fixture.saved) assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
       execFileSync(process.execPath, ['--check', path]);
       const recovered = (await import(pathToFileURL(path))).run;
       for (let state = 0; state < 48; state++) {
