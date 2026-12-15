@@ -2648,8 +2648,12 @@ class OperandCheck {
         Save(sequence.left,target->symbol,save.value,operand);
         if (operation == U::kToNumeric)
           if (const auto postfix = PostfixUpdateOf(graph_, evaluation_, current_)) {
+            const auto consumer = evaluation_.operations[current_.value].consumer;
+            RequireMeaning(consumer && std::holds_alternative<analysis::OpId>(graph_.uses[consumer->value].owner), Error::kOperator);
+            const auto owner = std::get<analysis::OpId>(graph_.uses[consumer->value].owner);
+            const bool local = graph_.ops[owner.value].block == graph_.ops[postfix->value].block;
             original_.numeric_updates.push_back({current_,*postfix,sequence.right,update,
-                evaluation_.flow == EvaluationFlow::kPhased ? NumericReadOrder::kSourceWriteback :
+                !local || evaluation_.flow == EvaluationFlow::kPhased ? NumericReadOrder::kSourceWriteback :
                     NumericReadOrder::kOriginalSchedule});
             original_.operations[current_.value].completion=OriginalCompletionBoundary::kIntrinsicAction;
             original_.operations[postfix->value].completion=OriginalCompletionBoundary::kIntrinsicAction;

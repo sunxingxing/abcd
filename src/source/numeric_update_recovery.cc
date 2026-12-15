@@ -11,8 +11,8 @@ void VerifyNumericUpdateRecovery(const FunctionTree& tree, const RecoveryFlow& f
   writes.resize(tree.symbols.size());
   bool any = false;
   for (const auto& pair : flow.original->numeric_updates) {
-    // Normal scheduling retains its existing independently verified use-order
-    // proof, including correlated selected paths. Phased proposals defer this
+    // Local normal scheduling retains its existing independently verified use-order
+    // proof, including correlated selected paths. Phased and cross-block proposals defer this
     // obligation to the current writeback proof; raw dominance must not replace
     // the older proof for candidates which did not use this proposal route.
     switch (pair.reads) {
