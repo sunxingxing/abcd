@@ -435,6 +435,79 @@ async function checkNestedPredicateArguments(dir) {
   return comparisons;
 }
 
+async function checkNestedGuardedReceivers(dir) {
+  const loadClass = async text => (await import('data:text/javascript;base64,' +
+    Buffer.from(text).toString('base64'))).Reader;
+  function observe(Reader, value, fault) {
+    const events = [];
+    const failure = {};
+    const event = (key, result) => {
+      events.push(key);
+      if (events.length === fault) throw failure;
+      return result;
+    };
+    const output = [];
+    const sink = {get add() {
+      return event('lookup', function (entry) {
+        assert.equal(this, sink);
+        output.push(event('original', entry.args));
+      });
+    }};
+    const item = {
+      get left() { return event('left', value); },
+      get middle() {
+        Object.defineProperty(sink, 'add', {value: entry => output.push(event('replacement', entry.args))});
+        return event('middle', value);
+      },
+      get right() { return event('right', value); },
+    };
+    for (const key of ['first', 'second']) {
+      Object.defineProperty(Reader, key, {configurable: true, get() {
+        return event(key, function (arg) {
+          assert.equal(this, Reader);
+          return event('invoke ' + key, arg === item ? 'row' : arg);
+        });
+      }});
+    }
+    try { new Reader().run([item], sink); }
+    catch (error) { assert.equal(error, failure); events.push('caught'); }
+    return {events, output};
+  }
+  let comparisons = 0;
+  for (const form of ['direct', 'copy', 'late']) {
+    const arg = form === 'copy' ? 'alias' : 'row';
+    const entry = `new Entry(1, row.left ?? 2, Reader.first(${arg}), Reader.second(row.middle ?? 3), row.right ?? 4)`;
+    const text = `export class Entry {constructor(...args) {this.args = args;}}
+      export class Reader {run(rows, sink) {
+        for (const row of rows) {
+          ${form === 'copy' ? 'const alias = row;' : ''}
+          ${form === 'late' ? `const saved = ${entry}; sink.add(saved);` : `sink.add(${entry});`}
+        }
+      }}`;
+    const original = await loadClass(text);
+    const input = join(dir, `receiver-${form}.js`);
+    writeFileSync(input, text);
+    for (const api of [18, 24]) for (const level of [0, 2]) {
+      const out = join(dir, `receiver-${form}-${api}-${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [`${out}.abc`, out, '--debug-artifacts', '--workers', '8']);
+      const record = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.at(-1);
+      assert.ok(record.source_complete, out);
+      const recovered = await loadClass(readFileSync(join(out, record.source), 'utf8'));
+      for (const value of [null, undefined, 0, 9]) {
+        const normal = observe(original, value, 0);
+        assert.equal(normal.events.at(-1), form === 'late' ? 'replacement' : 'original');
+        for (let fault = 0; fault <= normal.events.length; ++fault) {
+          assert.deepEqual(observe(recovered, value, fault), observe(original, value, fault));
+          ++comparisons;
+        }
+      }
+    }
+  }
+  return comparisons;
+}
+
 const dir = mkdtempSync(join(build, 'phased-eager-argument-'));
 try {
   let comparisons = 0;
@@ -467,7 +540,8 @@ try {
   const earlyRead = await load(source(variants.loop));
   const lateRead = await load(source(variants.late));
   assert.notDeepEqual(trace(earlyRead, true, true, 0, true, 0), trace(lateRead, true, true, 0, true, 0));
-  console.log(JSON.stringify({ comparisons, nestedEarlierOperands: await checkNestedEarlierOperands(dir),
+  console.log(JSON.stringify({ comparisons, guardedReceivers: await checkNestedGuardedReceivers(dir),
+    nestedEarlierOperands: await checkNestedEarlierOperands(dir),
     guardedCallPrefixes: await checkGuardedCallPrefixes(dir), literalPredicateArguments: await checkLiteralPredicateArguments(dir),
     nestedPredicateArguments: await checkNestedPredicateArguments(dir) }));
 } finally {

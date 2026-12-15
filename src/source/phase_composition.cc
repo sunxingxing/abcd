@@ -544,7 +544,8 @@ class Composition {
       // identity (including the explicit receiver) and the same ordered/catch
       // equations above prove the native base read is evaluated once.
       if (property && (checked || replay_references_ || snapshot_reads_) &&
-          (!transitive_ || mode == Mode::kVerify || seed_[consumer.value])) {
+          (!transitive_ || mode == Mode::kVerify || seed_[consumer.value] ||
+           (replay_references_ && checked && fresh))) {
         const auto placement = Placement(*property);
         repaired |= placement.kind == EvaluationKind::kInline && placement.consumer == op.first_use;
       }
@@ -2095,6 +2096,16 @@ bool ComposeNestedPhaseReferences(const ValueProgram& graph, EvaluationPlan& pla
     const auto* reference = std::get_if<PhaseCallReference>(&selection.owner);
     if (!reference) continue;
     const auto placement = BeforeLogicalFusion(graph, plan, reference->call.value);
+    // A sealed lookup can still have a separately saved, guarded base.
+    // Its call may feed a pending outer argument through an eager expression.
+    // Reuse the checked replay only while this receiver still needs placement.
+    if (!plan.guarded_reads.empty() && placement.kind == EvaluationKind::kRoot) {
+      const auto base = EvaluationProducer(graph, plan, graph.ops[reference->callee.value].first_use);
+      if (base && GuardedInput(plan, *base) && BeforeLogicalFusion(graph, plan, base->value).kind == EvaluationKind::kRoot) {
+        selected_reference = true;
+        checked_operand = true;
+      }
+    }
     selected_reference |= placement.kind == EvaluationKind::kInline ||
         plan.phase_prefixes[reference->call.value].has_value();
     if (enclosing || plan.phase_prefix_domain != PhasePrefixDomain::kSelection ||
