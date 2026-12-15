@@ -215,8 +215,69 @@ function observePredicate(setup, early, take, fault, replace) {
   return {trace, result};
 }
 
+// An early invocation must only observe the uninitialized key on paths
+// that evaluate it. Keep lookup, key coercion, and the later argument ordered.
+function observeKey(factory, missing, fault) {
+  const events = [], marker = {};
+  function step(name, result) {
+    events.push(name);
+    if (fault === name) throw marker;
+    return result;
+  }
+  const key = {[Symbol.toPrimitive]() { return step('key', 'field'); }};
+  const row = {get field() {
+    return step('field', missing === 'item' ? null : {get label() { return step('label', 5); }});
+  }};
+  const input = {
+    get head() { return step('head', missing === 'head' ? null : row); },
+    get tail() { return step('tail', 9); },
+  };
+  const host = {get send() {
+    return step('lookup', function(...args) {
+      assert.equal(this, host);
+      return step('call', args.map(value => value === key ? 'same key' : value));
+    });
+  }};
+  function report(error) {
+    events.push(error === marker ? 'fault' : error.name);
+  }
+  const invoke = factory(host, input, key, report, callback => events.push(callback()));
+  events.push(invoke());
+  return events;
+}
+
+async function checkKeys() {
+  let count = 0;
+  for (const [name, args] of Object.entries({
+    guardedKey: 'input?.head[key]?.label, input.tail',
+    repeatedKey: 'key, input?.head[key]?.label, input.tail',
+    optionalKey: 'input.head?.[key]?.label, input.tail',
+  })) {
+    const source = `export function factory(host, input, initial, report, expose) {
+      const invoke = () => {
+        try { return host.send(${args}); } catch (error) { report(error); }
+      };
+      expose(invoke);
+      const key = initial;
+      return invoke;
+    }`;
+    const original = await load(source);
+    for (const opt of [0, 2]) {
+      const actual = await load(published(name, source, opt));
+      for (const missing of ['none', 'head', 'item']) {
+        for (const fault of [undefined, 'lookup', 'head', 'key', 'field', 'label', 'tail', 'call']) {
+          assert.deepEqual(observeKey(actual, missing, fault), observeKey(original, missing, fault),
+            JSON.stringify([name, opt, missing, fault]));
+          ++count;
+        }
+      }
+    }
+  }
+  return count;
+}
+
 try {
-  let comparisons = 0;
+  let comparisons = await checkKeys();
   for (const [name, expression] of Object.entries(cases)) {
     const source = `export function factory(outer, take, choices, literal, left, right, middle, value, other, ready, caught) {
       function run() { try { return ${expression}; } catch (error) { return caught(error); } }

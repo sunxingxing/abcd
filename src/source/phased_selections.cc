@@ -1034,11 +1034,10 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
           // proof may own it, and every use is the inner tests or its arm.
           // The operand proof's own prefix index must place it before the
           // inner predicate, or it would stay a separate statement.
-          const auto kind = evaluation.operations[id.value].kind;
-          // Literal field operations inherit their allocation's exact eager
-          // owner. The child prefix still has to prove that owner and order.
-          const auto owner = borrow_literals && evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection &&
-              (kind == EvaluationKind::kInitializer || kind == EvaluationKind::kNestedLiteral) ? roots[id.value] : id;
+          // Consume the same execution root as predicate indexing. A checked
+          // load and its throwing guard have separate events but one source
+          // owner, just as literal fields share the allocation's owner.
+          const auto owner = roots[id.value];
           if (prefix_owner.empty()) return {};
           const auto owns_prefix = [&](OpId branch) {
             return prefix_owner[id.value] == branch || prefix_owner[owner.value] == branch;
