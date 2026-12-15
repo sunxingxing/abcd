@@ -1181,6 +1181,37 @@ class TreePrinter {
   const CloseFrameSelection* CloseSelection() const {
     return Tree().close_frame_selection && scope_ && scope_->close_frames ? scope_->close_frames->Find(Tree()) : nullptr;
   }
+  // The previewer wraps an iterator result yielded while processing
+  // RETURN in another done result. Native JS exposes the inner result.
+  // Only visit certified cleanup subtrees, never a sibling delegated yield.
+  bool DelegatesDuringReturn() const {
+    const auto& tree = Tree();
+    if (tree.yield_returns.empty() || tree.callable == CallableKind::kAsyncGenerator) return false;
+    std::vector<StmtId> statements;
+    std::vector<ExprId> expressions;
+    for (const auto& route : tree.yield_returns) {
+      StatementChildren(tree, route.enclosure, [&](StmtId id) {
+        const auto* scope = std::get_if<TryStmt>(&tree.statements[id.value].statement);
+        if (scope && scope->finalizer) statements.push_back(*scope->finalizer);
+      });
+    }
+    while (!statements.empty()) {
+      const auto id = statements.back();
+      statements.pop_back();
+      StatementChildren(tree, id, [&](StmtId child) { statements.push_back(child); });
+      VisitStatementExpressions(tree.statements[id.value].statement,
+          [&](ExprId expr) { expressions.push_back(expr); });
+    }
+    while (!expressions.empty()) {
+      const auto id = expressions.back();
+      expressions.pop_back();
+      const auto& expr = tree.expressions[id.value].expression;
+      if (const auto* yield = std::get_if<YieldExpr>(&expr); yield && yield->form == YieldForm::kDelegate)
+        return true;
+      VisitExpressionChildren(tree, expr, [&](ExprId child) { expressions.push_back(child); });
+    }
+    return false;
+  }
   const ConditionalFrameBinding* FrameApproximation() const {
     const auto& binding = Tree().conditional_binding_join;
     if (binding && binding->ordinary_frame_approximation) return binding.get();
@@ -2318,6 +2349,11 @@ class TreePrinter {
       for (auto& at : Result().statements) at = range;
       for (auto& at : Result().anchors) at = begin;
       Run(EndFunction{start.grouped}); return;
+    }
+    if (DelegatesDuringReturn()) {
+      Result().approximate = true;
+      Append("/* 近似恢复 (APPROXIMATE): during return(), Ark may wrap a delegated iterator "
+             "result in a completed result. JavaScript forwards the delegated result directly. */ ");
     }
     if (const auto* approximate_frame = FrameApproximation()) {
       const auto& binding = *approximate_frame;
