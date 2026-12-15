@@ -223,6 +223,49 @@ try {
     for (const value of [null, 0, 4]) for (let stop = 0; stop <= 6; ++stop)
       assert.deepEqual(invoke(restored.run, value, stop), invoke(reference.run, value, stop));
   }
+  // Earlier comparisons must keep the outer receiver and rejection path
+  // even when only a later argument proves the member reference.
+  for (const [name, body] of [
+    ['comparisons', 'return a.take(b?.x === false, b?.y === false);'],
+    ['resumed', 'const c = await b; return a.take(c?.x === false, c?.y === false, c?.z === false);'],
+    ['priorRead', 'const first = b?.x === false; return a.take(first, b?.y === false);'],
+  ]) {
+    const code = `export async function run(a, b) { ${body} }`;
+    const {file, row} = compile(name, code, true, ['--merge-abc', '--record-name=' + name]);
+    assert.equal(row.source_status, 0);
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const restored = await import(pathToFileURL(file));
+    async function observe(run, missing, stop) {
+      const events = [];
+      function note(event) {
+        events.push(event);
+        if (events.length === stop) throw events;
+      }
+      const a = {
+        get take() {
+          note('lookup');
+          return function(...args) { note('call'); return [this === a, ...args]; };
+        },
+      };
+      const b = {
+        get x() {
+          note('x');
+          Object.defineProperty(a, 'take', {value() { note('replacement'); }});
+          return false;
+        },
+        get y() { note('y'); return 0; },
+        get z() { note('z'); return false; },
+      };
+      try {
+        return {result:await run(a, missing ? null : b), events};
+      } catch (error) {
+        assert.equal(error, events);
+        return {rejected:true, events};
+      }
+    }
+    for (const missing of [false, true]) for (let stop = 0; stop <= 5; ++stop)
+      assert.deepEqual(await observe(restored.run, missing, stop), await observe(original.run, missing, stop));
+  }
   // A saved call and a later conditional both need selections. Discovery
   // of the first must not displace the second on independent replay.
   for (const [name, read, condition] of [
