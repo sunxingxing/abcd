@@ -152,12 +152,11 @@ async function checkLaterUses() {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(row => row.source_status !== 2);
-      if (!required && !record.source_complete) {
-        assert.equal(record.source_failure?.call_reference?.route?.gate, 12, label);
-        continue;
-      }
-      assert.ok(record.source_complete, `${label} ${JSON.stringify(record.source_failure)}`);
-      const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
+      const savedCall = !required;
+      assert.equal(record.source_status, savedCall ? 5 : 0, label);
+      const path = join(output, record.source ?? record.approximate_source);
+      if (savedCall) assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
+      const recovered = await load(readFileSync(path, 'utf8'));
       for (const hasValue of [false, true]) for (const scale of [null, 0, 2]) {
         const expected = observeLaterUse(original, hasValue, scale, 0);
         for (let fault = 0; fault <= expected.events.length; ++fault) {

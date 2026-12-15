@@ -323,8 +323,8 @@ async function compareNestedStages() {
     {name: 'earlier-sibling', call: `outer.finish(input.tag, input.tag + ${suffix})`, coercion: true},
     {name: 'earlier-selected-sibling', call: `outer.finish(input.tag, ${earlier} + ${suffix})`, coercion: true},
     {name: 'earlier-selected-argument', call: `outer.finish(input.tag, ${earlier}, ${selectedCall})`},
-    {name: 'different-prefix', call: `outer.finish((state = next, ${selectedCall}))`, refused: true},
-    {name: 'different-suffix', call: `outer.finish(${selectedCall}, state = next)`, refused: true},
+    {name: 'different-prefix', call: `outer.finish((state = next, ${selectedCall}))`, savedCall: true},
+    {name: 'different-suffix', call: `outer.finish(${selectedCall}, state = next)`, savedCall: true},
   ];
   const observe = async (run, missing, fault, coercion) => {
     const events = [];
@@ -374,7 +374,7 @@ async function compareNestedStages() {
     return {value: await run(outer, inner, input), events};
   };
   let comparisons = 0;
-  for (const {name, call, refused, coercion} of shapes) {
+  for (const {name, call, savedCall, coercion} of shapes) {
     const source = `export async function run(outer, inner, input) {
       let state = input.initial;
       const prior = input.prior, next = input.next;
@@ -398,13 +398,10 @@ async function compareNestedStages() {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
-      if (refused) {
-        assert.equal(row.source_status, 3, label);
-        assert.ok(row.source_failure?.call_reference, label);
-        continue;
-      }
-      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
-      const recovered = (await import(pathToFileURL(join(output, row.source)))).run;
+      assert.equal(row.source_status, savedCall ? 5 : 0, label);
+      const path = join(output, row.source ?? row.approximate_source);
+      if (savedCall) assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
+      const recovered = (await import(pathToFileURL(path))).run;
       const faults = ['', 'read', 'outer lookup', 'earlier operand', 'middle lookup', 'inner lookup', 'property',
         'inner invoke', 'coerce', 'middle invoke', 'outer invoke', 'observe', 'status', 'status coercion',
         'response error', 'serialize response error'];

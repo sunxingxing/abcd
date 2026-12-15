@@ -23,10 +23,10 @@ const cases = [
   {label: 'literal-call-suffix-chain', input: "host.enabled && (flag.first || ['all','self'].includes(host.a ?? '') || ['all','self'].includes(host.b ?? ''))", suffix: true},
   {label: 'nested-or', input: 'host.a ? host.b || host.c || host.d : flag.first'},
   {label: 'nested-comparison', input: 'host.a ? !host.b || host.c === undefined || host.d : flag.first'},
-  {label: 'scoped-compound', input: compound, mayRefuse: [0], savedReferenceRefusal: true},
-  {label: 'captured-compound', input: compound, captured: true, mayRefuse: [0], savedReferenceRefusal: true},
+  {label: 'scoped-compound', input: compound, savedAt: [0]},
+  {label: 'captured-compound', input: compound, captured: true, savedAt: [0]},
   {label: 'previous-direct', input: 'host.a ? host.b || host.c : flag.first'},
-  {label: 'explicit-catch', input: compound, caught: true, mayRefuse: [0, 2]},
+  {label: 'explicit-catch', input: compound, caught: true, savedAt: [0, 2]},
 ];
 const values = [undefined, null, false, 0, 2, -3, '', 'yes', NaN];
 const faults = ['none', 'callee', 'a', 'b', 'c', 'd', 'enabled', 'primary', 'setting',
@@ -298,7 +298,78 @@ async function checkSavedUpdate() {
   }
 }
 
+async function checkConditionalReceiver() {
+  const variants = [
+    ['constructed', 'new TestClock(input.item?.flag).read()', true],
+    ['fallback', 'obj.make(input.item?.flag) || 0', true],
+    ['native', 'obj.make(input.item?.flag).read()', false],
+  ];
+  async function observe(run, branch, fault) {
+    const trace = [];
+    const marker = {};
+    function visit(name) {
+      trace.push(name);
+      if (trace.length === fault) throw marker;
+    }
+    const receiver = {
+      get send() {
+        visit('lookup');
+        return function (a, b) {
+          assert.equal(this, receiver);
+          visit('send');
+          return [a, b];
+        };
+      },
+    };
+    let first = true;
+    const input = {get item() {
+      visit('item');
+      Object.defineProperty(receiver, 'send', {configurable: true, value() { assert.fail('second lookup'); }});
+      if (first) { first = false; return branch ? {flag: true} : null; }
+      return {get flag() { visit('value'); return 7; }};
+    }};
+    globalThis.TestClock = class {
+      constructor(value) { visit('construct'); this.value = value; }
+      read() { visit('read'); return this.value; }
+    };
+    const obj = {
+      read() { visit('first'); return 9; },
+      get() { visit('receiver'); return receiver; },
+      make(value) { visit('make'); return new TestClock(value); },
+    };
+    try { return [trace, JSON.stringify(await run(obj, input))]; }
+    catch (error) { assert.equal(error, marker); return [trace, 'throw']; }
+    finally { delete globalThis.TestClock; }
+  }
+  for (const [label, expression, saved] of variants) {
+    const source = `export async function run(obj, input) {
+      const a = obj.read(input);
+      return await obj.get().send(a, input.item?.flag ? undefined : ${expression});
+    }`;
+    const file = join(root, label + '.js');
+    writeFileSync(file, source);
+    const original = await import('data:text/javascript,' + encodeURIComponent(source));
+    for (const level of [0, 2]) {
+      const output = join(root, label + level), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + level, '--output=' + abc, file]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.equal(record.source_status, saved ? 5 : 0, output);
+      const path = join(output, record.source ?? record.approximate_source);
+      if (saved) assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
+      const recovered = await import(pathToFileURL(path));
+      for (const branch of [false, true]) {
+        const [trace] = await observe(original.run, branch, 0);
+        for (let fault = 0; fault <= trace.length; ++fault)
+          assert.deepEqual(await observe(recovered.run, branch, fault), await observe(original.run, branch, fault));
+      }
+    }
+  }
+}
+
 try {
+  await checkConditionalReceiver();
   await checkSavedUpdate();
   await checkAssignedArguments();
   const nestedLiteralComparisons = await checkNestedLiteralPredicate();
@@ -319,33 +390,14 @@ try {
       const records = manifest.records.filter(row => row.source_status !== 2);
       assert.equal(records.length, 1, label);
       const [record] = records;
-      if (!record.source_complete && fixture.mayRefuse?.includes(level)) {
-        const failure = record.source_failure;
-        assert.equal(record.source, undefined, label);
-        assert.equal(failure?.class, 'unproved', label);
-        if (fixture.savedReferenceRefusal) {
-          // The predicate passes logical-input verification. The outstanding
-          // obligation is to keep the original member lookup across it.
-          const notInline = 1; // CallReferenceError::kNotInline
-          const crossRegion = 4; // TemporaryReason::kCrossRegionValue
-          const ref = failure.call_reference;
-          assert.equal(ref?.kind, notInline, label);
-          assert.equal(ref.temporary, crossRegion, label);
-          assert.ok(Number.isInteger(ref.property) && Number.isInteger(ref.call), label);
-          assert.ok(failure.causes.some(cause =>
-            cause.domain === 'abcd::source::CallReferenceError' && cause.value === notInline), label);
-        } else {
-          assert.ok(failure.call_reference, label);
-        }
-        continue;
-      }
-      if (fixture.saved) {
+      const saved = fixture.saved || fixture.savedAt?.includes(level);
+      if (saved) {
         assert.equal(record.source_approximate, true, label);
         assert.equal(record.source_complete, false, label);
         assert.equal(record.incomplete_source, undefined, label);
       } else assert.equal(record.source_complete, true, label);
       const path = join(output, record.source ?? record.approximate_source);
-      if (fixture.saved) assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
+      if (saved) assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
       execFileSync(process.execPath, ['--check', path]);
       const recovered = (await import(pathToFileURL(path))).run;
       for (let state = 0; state < 48; state++) {

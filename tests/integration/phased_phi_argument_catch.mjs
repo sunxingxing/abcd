@@ -489,15 +489,11 @@ try {
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
       const label = `${name}/O${opt}`;
-      if (!complete && !row?.source_complete) {
-        // Distinct catch inputs need their own save points. A later proof
-        // can recover this case if it preserves the behavior checked below.
-        assert.equal(row?.source_status, 3, label);
-        assert.ok(row?.source_failure?.call_reference, label);
-        continue;
-      }
-      assert.ok(row?.source_complete, `${label} ${JSON.stringify(row?.source_failure)}`);
-      const {run: actual} = await import(pathToFileURL(join(output, row.source)));
+      const savedCall = !complete;
+      assert.equal(row.source_status, savedCall ? 5 : 0, label);
+      const path = join(output, row.source ?? row.approximate_source);
+      if (savedCall) assert.match(readFileSync(path, 'utf8'), /APPROXIMATE.*Reflect\.apply/);
+      const {run: actual} = await import(pathToFileURL(path));
       for (const flag of [false, true]) for (const number of [2, 3]) {
         const successful = observe(original, flag, number, 0);
         for (let fault = 0; fault <= successful.events.length; ++fault) {
