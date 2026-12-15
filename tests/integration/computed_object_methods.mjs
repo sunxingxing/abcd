@@ -175,6 +175,31 @@ try {
   const expected = await load(source);
   const expectedSpread = await load(spreadMethods);
   for (const level of [0, 2]) {
+    for (const method of ['get size() { return first.size; }', '[Symbol.iterator]() { return first.keys(); }']) {
+      const code = `export function make() {
+        const first = new Map(), second = new Map();
+        return {label: 1, first, second, ${method}, lookup(k) { return second.get(k); }};
+      }`;
+      const label = method.startsWith('get') ? 'getter' : 'iterator';
+      const result = recover(`guard-${label}-O${level}`, code, level);
+      assert.equal(result.record.source_status, 0, JSON.stringify(result.record.source_failure));
+      const item = (await load(result.source)).make();
+      item.first.set('red', 4);
+      item.second.set('red', 9);
+      assert.equal(item.lookup('red'), 9);
+      if (label === 'getter') assert.equal(item.size, 1);
+      else assert.deepEqual([...item], ['red']);
+    }
+    // An observed field read before initialization must still throw.
+    const early = `export function make() {
+      const result = {label: 1, first: a, get size() { return a; }};
+      const a = 1;
+      return result;
+    }`;
+    assert.throws((await load(early)).make, ReferenceError);
+    const before = recover(`guard-early-O${level}`, early, level);
+    if (before.record.source_complete) assert.throws((await load(before.source)).make, ReferenceError);
+    else assert.equal(before.record.source_status, 3);
     const restored = recover(`methods-O${level}`, source, level);
     assert.equal(restored.record.source_status, 0, JSON.stringify(restored.record.source_failure));
     const actual = await load(restored.source);

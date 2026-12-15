@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <new>
+#include <set>
 #include <stdexcept>
 
 #include "../analysis/value_edits.h"
@@ -403,6 +404,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       const auto connect = [&](OpId current, OpId allocation, std::optional<UseId> computed_key) {
         if (!HasOrderedEffect(graph.ops[current.value])) return;
         bool key_expression = false;
+        std::set<OpId> pending_guards;
         while (const auto* predecessor = std::get_if<OpId>(&(*predecessors)[entry(current).value])) {
           if (*predecessor == allocation) break;
           const auto& op = graph.ops[predecessor->value];
@@ -442,19 +444,33 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             // consumer before either event can join the corridor.
             const auto* read = std::get_if<OpId>(&order->before[predecessor->value]);
             const auto* pair = read && std::holds_alternative<ValueGuard>(op.operation) ? pair_for(*read) : nullptr;
-            require(pair && pair->guard == *predecessor, Error::kFlow);
-            result.guarded_operands = true;
+            if (pair && pair->guard == *predecessor) {
+              result.guarded_operands = true;
+            } else {
+              // Normal graphs have no phased guard certificate. Claim only
+              // the operand dependency here. Cell evaluation still proves
+              // initialization before removing the check from source.
+              require(graph.phases.empty() && std::holds_alternative<ValueGuard>(op.operation) &&
+                  op.use_count == 1, Error::kFlow);
+              pending_guards.insert(*predecessor);
+            }
           } else {
             std::optional<OpId> consumer;
             observe(*op.result, [&](UseId id, const OperandUse& use) {
               const auto* target = std::get_if<OpId>(&use.owner);
-              // A guard in this private corridor already matched the pair
-              // against its preceding effect. Its read still needs a separate
-              // key or field consumer; this occurrence only performs the TDZ check.
-              if (target && use.role == OperandRole::kGuardValue && !private_stores.empty() &&
-                  private_stores[target->value] == allocation &&
-                  std::holds_alternative<ValueGuard>(graph.ops[target->value].operation) &&
-                  order->before[target->value] == EffectPredecessor{*predecessor}) return;
+              // Match the actual read through copies. A check alone never
+              // supplies the separate field or computed-key consumer.
+              if (target && use.role == OperandRole::kGuardValue && use.purpose == ReadPurpose::kOperand &&
+                  !private_stores.empty() && private_stores[target->value] == allocation &&
+                  std::holds_alternative<ValueGuard>(graph.ops[target->value].operation)) {
+                if (graph.phases.empty()) {
+                  require(std::holds_alternative<ValueLexicalLoad>(op.operation) &&
+                      pending_guards.erase(*target), Error::kFlow);
+                } else {
+                  require(order->before[target->value] == EffectPredecessor{*predecessor}, Error::kFlow);
+                }
+                return;
+              }
               const bool key = id == computed_key && use.role == OperandRole::kKey;
               const bool operand = target && !private_stores.empty() && private_stores[target->value] == allocation &&
                   (use.role != OperandRole::kBase || key_expression) && use.role != OperandRole::kHomeObject;
@@ -467,6 +483,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           record_store(*predecessor, allocation);
           current = *predecessor;
         }
+        require(pending_guards.empty(), Error::kFlow);
         joined_operands |= std::holds_alternative<EffectJoin>((*predecessors)[entry(current).value]);
       };
       const auto connect_members = [&] {
