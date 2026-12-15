@@ -129,12 +129,13 @@ async function trace(run, action, close) {
   return {events, first, second, third: await read(generator.next('after')), last: await read(generator.next())};
 }
 
-async function traceEnclosed(run, action, delegated, enclosing) {
+async function traceEnclosed(run, action, delegated, enclosing, synchronous = false) {
+  const iterator = synchronous ? Symbol.iterator : Symbol.asyncIterator;
   const events = [];
   const reason = {};
   let innerNext = 0, outerNext = 0;
   const inner = {
-    [Symbol.asyncIterator]() { return this; },
+    [iterator]() { return this; },
     next(value) {
       assert.equal(this, inner);
       events.push(['inner next', value]);
@@ -146,13 +147,14 @@ async function traceEnclosed(run, action, delegated, enclosing) {
       return function (value) {
         assert.equal(this, inner);
         events.push(['inner return', arguments.length, value]);
+        if (delegated === 'throw') throw reason;
         if (delegated === 'reject') return Promise.reject(reason);
         return {done: delegated !== 'continues', value: 'delegated return'};
       };
     },
   };
   const outer = {
-    [Symbol.asyncIterator]() { return this; },
+    [iterator]() { return this; },
     next() {
       assert.equal(this, outer);
       events.push('outer next');
@@ -173,13 +175,13 @@ async function traceEnclosed(run, action, delegated, enclosing) {
     },
   };
   const generator = run({items() { return outer; }});
-  const observe = promise => promise.then(({done, value}) => [done, value],
+  const observe = step => Promise.resolve().then(step).then(({done, value}) => [done, value],
     error => error === reason ? 'reason' : error instanceof TypeError ? 'TypeError' : String(error));
-  const first = await observe(generator.next());
+  const first = await observe(() => generator.next());
   assert.deepEqual(first, [false, 'element']);
-  const second = await observe(action === 'throw' ? generator.throw(reason) :
+  const second = await observe(() => action === 'throw' ? generator.throw(reason) :
     generator.return(action === 'reject-return' ? Promise.reject(reason) : 'returned'));
-  const later = await observe(generator.next());
+  const later = await observe(() => generator.next());
   return {events, first, second, later};
 }
 
@@ -235,6 +237,46 @@ function changeCatchTransport(abc, output) {
 }
 
 try {
+  for (const opt of [0, 2]) {
+    const custom = join(temporary, 'sync-finally-' + opt);
+    writeFileSync(custom + '.js',
+      'export function* run(input, cleanup) { try { yield* input; } finally { cleanup(); } }');
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=18', `--opt-level=${opt}`, `--output=${custom}.abc`, custom + '.js']);
+    const result = exportRecord(custom + '.abc', custom);
+    if (result.source_complete) {
+      const text = readFileSync(join(custom, result.source), 'utf8');
+      const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+      const events = [];
+      const iterator = run([1, 2], () => events.push('cleanup'));
+      assert.deepEqual(iterator.next(), {value: 1, done: false});
+      assert.deepEqual(events, []);
+      assert.deepEqual(iterator.return(7), {value: 7, done: true});
+      assert.deepEqual(events, ['cleanup']);
+    } else {
+      assert.equal(result.source_status, 3, JSON.stringify(result.source_failure));
+    }
+    const base = join(temporary, 'sync-loop-' + opt);
+    const source = base + '.js', abc = base + '.abc';
+    const code = 'export function* run(input) { for (const value of input.items()) { yield* value; } }';
+    writeFileSync(source, code);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, source]);
+    const record = exportRecord(abc, base);
+    assert.equal(record.source_complete, true, JSON.stringify(record.source_failure));
+    const load = text => import('data:text/javascript,' + encodeURIComponent(text));
+    const original = (await load(code)).run;
+    const emitted = (await load(readFileSync(join(base, record.source), 'utf8'))).run;
+    for (const action of ['return', 'throw']) {
+      for (const delegated of ['absent', 'done', 'continues', 'throw']) {
+        for (const enclosing of ['absent', 'done', 'lookup', 'call', 'primitive']) {
+          assert.deepEqual(await traceEnclosed(emitted, action, delegated, enclosing, true),
+            await traceEnclosed(original, action, delegated, enclosing, true),
+            `sync/O${opt}/${action}/${delegated}/${enclosing}`);
+        }
+      }
+    }
+  }
   for (const [label, body] of Object.entries(enclosures)) {
     const source = join(temporary, `${label}.js`);
     writeFileSync(source, `export async function* run(input, cleanup) { ${body} }`);

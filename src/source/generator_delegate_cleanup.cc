@@ -47,7 +47,7 @@ struct Corridor {
 
 struct CloseSites {
   Corridor corridor;
-  AwaitRegion awaited;
+  std::optional<AwaitRegion> awaited;
   std::array<RegisterTransportRead, 2> receivers;
 };
 
@@ -201,13 +201,15 @@ void CleanupProof::RecordReplacedExceptions(ExceptionNodeId before, std::pmr::ve
 
 CloseSites CleanupProof::Describe(const DelegateReturnPort& port) {
   const auto prefix = Scan(port);
-  Require(prefix.read && prefix.await);
-  const auto awaited = ProveAwait(Site(*prefix.await).pc);
+  const bool asynchronous = open_.delegate.origin.execution == YieldExecution::kAsynchronous;
+  Require(prefix.read && asynchronous == prefix.await.has_value());
+  std::optional<AwaitRegion> awaited;
+  if (prefix.await) awaited = ProveAwait(Site(*prefix.await).pc);
   std::optional<ExceptionNodeId> catcher;
   const auto& getter = flow_.nodes[prefix.read->value];
   for (const auto& edge : std::span(getter.successors).first(getter.successor_count))
     if (edge.kind == ExceptionArcKind::kException) catcher = edge.target;
-  auto corridor = Scan(port, &awaited, catcher);
+  auto corridor = Scan(port, awaited ? &*awaited : nullptr, catcher);
   Require(corridor.read == prefix.read && corridor.call && !corridor.await);
   const auto& lookup = std::get<NamedRead>(Site(*corridor.read).operation);
   const auto& invoke = std::get<ReceiverCall>(Site(*corridor.call).operation);
@@ -226,7 +228,7 @@ void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& s
   if (!inputs_) {
     inputs_.emplace(body_, profile, registers, flow_, ssa_, CompletionReplay::kCapture, policy_);
   }
-  auto query = CloseOutcomeQuery{*corridor.read, *corridor.call, policy_, {}, corridor.await, &sites.awaited};
+  auto query = CloseOutcomeQuery{*corridor.read, *corridor.call, policy_, {}, corridor.await, sites.awaited ? &*sites.awaited : nullptr};
   const std::array entries{CompletionEntry{port.edge,
       {PendingCompletionKind::kReturn, CompletionEntryPayload{0}, CompletionCaller{}}}};
   const auto analyze = [&] {
@@ -259,6 +261,17 @@ void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& s
   std::pmr::set<ExceptionNodeId> checked_tails(arena_.Resource());
   for (const auto exit : preserving) {
     if (!checked_tails.insert(Target(exit)).second) continue;
+    if (open_.delegate.origin.execution == YieldExecution::kSynchronous) {
+      // The corridor ends at a RETURN whose exact operand was transported
+      // from this port. No settlement or implicit wait follows.
+      const auto target = Target(exit);
+      Require(std::ranges::binary_search(port.transported, target, {}, &DelegateReturnPort::Use::before));
+      const auto pc = Site(target).pc;
+      Require(!completion || *completion == pc);
+      completion = pc;
+      members.push_back(pc);
+      continue;
+    }
     const auto result = ProveDelegateReturnTail(body_, open_.delegate.begin, open_.delegate.end,
         open_.delegate.origin.state, frame_, names_, flow_, dispatch_, ssa_, constants_, port, exit);
     const auto& tail = Proof(result);
@@ -296,7 +309,8 @@ void CleanupProof::ProvePort(const DelegateReturnPort& port, const CloseSites& s
       relation, CompletionReplay::kCapture, &*inputs_));
   for (const auto& event : relation.events) {
     const auto& site = Site(event.node);
-    const auto in_await = std::ranges::find(*sites.awaited.instructions, site.pc) != sites.awaited.instructions->end();
+    const auto in_await = sites.awaited &&
+        std::ranges::find(*sites.awaited->instructions, site.pc) != sites.awaited->instructions->end();
     const auto* thrown = std::get_if<ThrowOperation>(&site.operation);
     // Replay checks the explicit rethrow's outcome and payload. A certified
     // await covers its raw suspension and resume, including resume throws.

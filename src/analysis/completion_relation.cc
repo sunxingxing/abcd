@@ -552,7 +552,11 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
 
   void BindCapturedReturn(const abc::MethodBody& body, std::uint64_t frame) requires(ReplayReturn) {
     const auto& tail = *query_.captured_return;
-    if (tail.preserving_exits.empty() || tail.members.empty() || tail.rejections.empty() ||
+    // A synchronous tail returns the transported payload directly. Any
+    // settlement work still needs its own verified rejection paths.
+    const bool direct = !tail.awaited_value && std::ranges::all_of(tail.members,
+        [&](auto pc) { return pc == tail.completion; });
+    if (tail.preserving_exits.empty() || tail.members.empty() || (tail.rejections.empty() && !direct) ||
         !std::ranges::is_sorted(tail.preserving_exits) || !std::ranges::is_sorted(tail.members) ||
         !std::ranges::is_sorted(tail.rejections) || !std::ranges::is_sorted(tail.close_failures))
       Fail(CompletionRelationError::kInput);

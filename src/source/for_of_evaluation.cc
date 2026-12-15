@@ -41,7 +41,6 @@ void IndexDelegateReturns(const ValueProgram& graph, const ForOfEvaluationInput&
   acquisitions.reserve(plan.identity.loops.size());
   for (const auto& loop : plan.identity.loops) {
 
-    if (!loop.await) continue;
     const auto& origin = graph.origins[graph.ops[loop.acquisition.value].origin.value];
     acquisitions.emplace_back(origin.original.value_or(origin.pc), loop.protocol);
   }
@@ -64,6 +63,10 @@ void IndexDelegateReturns(const ValueProgram& graph, const ForOfEvaluationInput&
     quota.Require(owner != acquisitions.end() && owner->first == pc &&
         (std::next(owner) == acquisitions.end() || std::next(owner)->first != pc) &&
         next < plan.delegate_returns.size());
+    quota.Require(owner->second.value < plan.identity.loops.size() &&
+        plan.identity.loops[owner->second.value].protocol == owner->second &&
+        plan.identity.loops[owner->second.value].await.has_value() ==
+            (yield->origin.Get().execution == YieldExecution::kAsynchronous));
     plan.delegate_returns[next++] = {{index}, owner->second};
   }
   quota.Require(next == plan.delegate_returns.size());

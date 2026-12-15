@@ -17,6 +17,7 @@ const cases = {
   resume_after_continue: `for (let i = 0; i < 3; ++i) {
     try { if (i) yield probe.offer(i); } catch (error) { continue; }
   }`,
+  delegated_loop: 'for (const x of iterable) { yield x; yield* probe.delegate(x); }',
   delegated_store: 'receiver.value = yield* probe.delegate(receiver.input);',
   delegated_transform: 'if (receiver.enabled) receiver.value = probe.before(yield* probe.delegate(receiver.input));',
   delegated_read: 'probe.save(yield* probe.delegate(receiver.input));',
