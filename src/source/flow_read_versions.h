@@ -8,7 +8,7 @@
 #include "recovery_scratch.h"
 
 namespace abcd::source {
-// Dominance in the graph of incoming binding values. A source write or a
+// Dominance in the graph of incoming binding values. A value-changing write or a
 // lifetime reset starts a new path at the root, even inside a cycle. A read
 // dominating another read here sees the same dynamic binding version on
 // every path. Ordinary execution dominance alone cannot prove that property.
@@ -38,8 +38,15 @@ class FlowReadVersions {
         const auto& arc = flow.edges[*edge];
         if (!live.reachable[arc.from.value]) continue;
         const auto write = flow.events[arc.from.value].definition;
+        const auto* definition = write ? &flow.definitions[write->value] : nullptr;
+        // A direct assignment of the current private value preserves the
+        // version at commit. A captured iteration input may be older.
+        const bool writes = definition && definition->binding == binding;
+        const bool unchanged = writes && definition->kind == FlowDefinitionKind::kAssignment &&
+            definition->copy == binding && !definition->input &&
+            !flow.bindings[binding.value].MayBeChangedByUserCode();
         if (flow.TransferBinding(binding, arc) != FlowUnitTransfer::kPreserved ||
-            (write && flow.definitions[write->value].binding == binding)) {
+            (writes && !unchanged)) {
           root = true;
           continue;
         }

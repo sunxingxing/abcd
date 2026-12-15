@@ -172,7 +172,8 @@ void EdgeScratchLifetime(std::uint32_t count) {
   };
   verify();
 }
-std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, bool bypass) {
+enum class SnapshotWrite { kNone, kChange, kSelf, kCaptured };
+std::uint64_t SnapshotVersions(std::uint32_t distance, SnapshotWrite intervening, bool bypass) {
   RecoveryFlow flow;
   const FlowPoint end{distance + 2}, repeat{distance + 3};
   constexpr FlowPoint entry{0}, earlier{1};
@@ -190,7 +191,15 @@ std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, b
   };
   write(entry);
   write(repeat);
-  if (intervening_write) write(FlowPoint{distance + 1});
+  if (intervening != SnapshotWrite::kNone) {
+    write(FlowPoint{distance + 1});
+    auto& definition = flow.definitions.back();
+    if (intervening == SnapshotWrite::kSelf) definition.copy = binding;
+    if (intervening == SnapshotWrite::kCaptured) {
+      definition.kind = FlowDefinitionKind::kIterationCopy;
+      definition.input = FlowCapturedValue{entry, binding};
+    }
+  }
   const auto link = [&](FlowPoint from, FlowPoint to) {
     const auto edge = flow.edges.size();
     flow.edges.push_back({from, to, FlowCompletion::kNormal,
@@ -204,7 +213,7 @@ std::uint64_t SnapshotVersions(std::uint32_t distance, bool intervening_write, b
   const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
   constexpr std::array<std::uint8_t, 1> tracked{1};
   const FlowReadVersions versions(flow, live, tracked);
-  test::Check(versions.Preserved({earlier, binding}, {end, binding}) == (!intervening_write && !bypass));
+  test::Check(versions.Preserved({earlier, binding}, {end, binding}) == ((intervening == SnapshotWrite::kNone || intervening == SnapshotWrite::kSelf) && !bypass));
   return flow.events.size();
 }
 
@@ -1678,11 +1687,15 @@ int main(int argc, char** argv) {
   CatchCarriesCurrentLoopValue();
   NativePhiAliases();
   CatchSnapshotsFromMixedPhi();
-  SnapshotVersions(2, true, false);
-  SnapshotVersions(2, false, true);
+  SnapshotVersions(2, SnapshotWrite::kChange, false);
+  SnapshotVersions(2, SnapshotWrite::kCaptured, false);
+  SnapshotVersions(2, SnapshotWrite::kSelf, false);
+  SnapshotVersions(2, SnapshotWrite::kSelf, true);
+  SnapshotVersions(2, SnapshotWrite::kNone, true);
   std::uint64_t previous_version = 0;
   for (const auto length : {200U, 201U, 400U, 800U}) {
-    const auto work = SnapshotVersions(length, false, false);
+    SnapshotVersions(length, SnapshotWrite::kSelf, false);
+    const auto work = SnapshotVersions(length, SnapshotWrite::kNone, false);
     if (previous_version) test::Check(work < previous_version * 3);
     previous_version = work;
   }
