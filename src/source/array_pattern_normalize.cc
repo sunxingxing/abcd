@@ -1990,6 +1990,17 @@ std::optional<std::pmr::vector<LiveWord>> ReplayLiveness(const abc::MethodBody& 
   return result;
 }
 
+// The semantic lifter replaces protocol anchors. Their original register
+// effects do not survive, even when a scratch slot later holds a live scalar.
+std::pmr::set<std::size_t> RetainedInstructions(const PatternMatch& match,
+    std::pmr::memory_resource& memory) {
+  std::pmr::set<std::size_t> retained(match.kept.begin(), match.kept.end(), &memory);
+  retained.erase(match.begin);
+  retained.erase(match.rest.value_or(match.close));
+  for (const auto& step : match.steps) retained.erase(step.first);
+  return retained;
+}
+
 // Retain the original non-redundant saves before their throwing Step. Other
 // writes to the observed slots must be exact identities on all original
 // incoming paths, including internal handler paths. A projected site is
@@ -2001,11 +2012,7 @@ bool RetainAbruptCopies(const abc::MethodBody& body, const abc::FrameLayout& fra
   std::pmr::set<abc::RegisterId> observed(&memory);
   for (std::size_t r = 0; r < match.abrupt_registers; ++r)
     if (abrupt[r / kLiveWordBits] & LiveBit(r)) observed.insert(match.registers[r]);
-  std::pmr::set<std::size_t> retained(match.kept.begin(), match.kept.end(), &memory);
-  retained.erase(match.begin);
-  retained.erase(match.close);
-  if (match.rest) retained.erase(*match.rest);
-  for (const auto& step : match.steps) retained.erase(step.first);
+  const auto retained = RetainedInstructions(match, memory);
 
   std::pmr::map<std::size_t, const StepPrefixCopy*> prefix(&memory);
   for (const auto& copy : match.step_prefix_copies)
@@ -2124,10 +2131,13 @@ void RestoreLiveScalarSeeds(const abc::MethodBody& body, const abc::FrameLayout&
   const auto add_slot = [&](const auto& slot) {
     if (const auto* reg = std::get_if<abc::RegisterId>(&slot)) add(*reg, 1);
   };
+  // Normalized steps read the iterator and write acc. Close reads only
+  // the iterator. Keep these effects separate from unmodified instructions.
+  const auto retained = RetainedInstructions(match, *match.scalar_seeds.get_allocator().resource());
   add(match.iterator, 1);
   for (const auto& seed : match.scalar_seeds)
     if (seed.result_transport) add(seed.result_transport->slot, 1);
-  for (const auto at : match.kept) {
+  for (const auto at : retained) {
     const auto lifted = analysis::LiftRegisterEffect(body.instructions[at].decoded, frame.registers);
     const auto* effect = std::get_if<analysis::RegisterEffect>(&lifted);
     if (!effect) return;
@@ -2141,7 +2151,10 @@ void RestoreLiveScalarSeeds(const abc::MethodBody& body, const abc::FrameLayout&
   std::pmr::vector<std::size_t> accumulator_uses(match.scalar_seeds.get_allocator().resource());
   for (const auto at : match.kept) {
     const auto& decoded = body.instructions[at].decoded;
-    if (decoded.accumulator_read || decoded.accumulator_write) accumulator_uses.push_back(at);
+    const bool uses_accumulator = retained.contains(at)
+        ? decoded.accumulator_read || decoded.accumulator_write
+        : match.rest || at != match.close;
+    if (uses_accumulator) accumulator_uses.push_back(at);
   }
   std::ranges::sort(match.scalar_seeds, [](const auto& a, const auto& b) {
     return a.slot != b.slot ? a.slot < b.slot : a.store > b.store;
