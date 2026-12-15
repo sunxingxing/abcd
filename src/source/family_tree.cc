@@ -2108,7 +2108,10 @@ class FamilyTrees {
               edge.cells.creation == *edge.phase_operation &&
               phased_parent->Matches(*parent_function.Phase(), parent_function.Graph()),
               FamilyTreeError::kContext);
-          if (phased_parent->CapturesReceiver({*edge.phase_operation, source->cell}))
+          const auto timing = phased_parent->CaptureTiming({*edge.phase_operation, source->cell});
+          if (timing == ReceiverTiming::kTracksCommit && IsArrowCallable(callable))
+            receivers[target.child.value] = ReceiverCell{family.Owner(edge.parent), ReceiverFact::kTracksCommit};
+          if (timing == ReceiverTiming::kInitialized)
             receivers[target.child.value] = ReceiverCell{family.Owner(edge.parent), ReceiverFact::kInitialized};
         }
         if (source && entry && (!receivers[target.child.value] ||
