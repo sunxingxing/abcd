@@ -9,7 +9,17 @@ import {join} from 'node:path';
 const [engine, compiler] = process.argv.slice(2);
 const dir = mkdtempSync(join(process.cwd(), 'receiver-spelling-'));
 const load = text => import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
+const widths = [200, 201, 400];
+const wide = widths.map(width => {
+  const slots = Array.from({length: width}, (_, i) => i);
+  return `export class Wide${width} {
+    constructor(${slots.map(i => 'p' + i).join(', ')}) {
+      ${slots.map(i => 'this.slot' + i + ' = p' + i + ';').join('\n')}
+    }
+  }`;
+}).join('\n');
 const source = `
+${wide}
 export class Panel extends Parent {
   constructor(options, offset = -1) {
     super(offset);
@@ -20,6 +30,71 @@ export class Panel extends Parent {
   }
   change() { return value => () => { this.flag = value; }; }
   static update() { return value => { this.current = value; }; }
+}
+export class Range {
+  constructor(a = Math.floor(5.5), b = 7, c = -7, d = [2, 3], e = false, f = 7) {
+    this.start = a;
+    this.high = b;
+    this.low = c;
+    this.steps = d;
+    this.wrap = e;
+    this.limit = f;
+  }
+}
+export class Crate {
+  constructor(seed = Math.floor(9.5), label, depth, items, rate) {
+    let text;
+    if (label !== undefined) text = label;
+    else text = 4;
+    const size = depth === undefined ? -2 : depth;
+    const list = items === undefined ? [1, 3] : items;
+    const factor = rate === undefined ? 4 : rate;
+    this.id = seed;
+    this.text = text;
+    this.size = size;
+    this.list = list;
+    this.factor = factor;
+  }
+}
+export class Raw {
+  constructor(seed = 0, input) {
+    const result = input === undefined ? 8 : input;
+    this.seed = seed;
+    this.value = result;
+    this.raw = input;
+  }
+}
+export class Slots {
+  left = 0;
+  right = 0;
+  constructor(a = 1, b = 2) {
+    this.left = 42;
+    this.right = 43;
+    this.left = a;
+    this.right = b;
+  }
+}
+export class Observed {
+  left = 0;
+  constructor(a, observe) {
+    this.left = 44;
+    observe(this);
+    this.left = a;
+  }
+}
+export class Setters {
+  constructor(a) {
+    this.count = 45;
+    this.count = a;
+  }
+}
+export class Collision {
+  constructor(a, b) {
+    this.Math = a;
+    this.input = b;
+    this.copy = b;
+    this.rounded = Math.floor(a);
+  }
 }
 export class Delivery {
   run(f) {
@@ -125,7 +200,34 @@ try {
     assert.match(text, /const launch = \(\) =>/);
     assert.match(text, /const defer = async \(\) =>/);
     assert.doesNotMatch(text, /const taken =/);
+    assert.match(text, /constructor\(start = Math.floor\(5.5\), high = 7, low = -7, steps = \[2, 3\], wrap = false, limit = 7\)/);
+    assert.match(text, /constructor\(left = 1, right = 2\)/);
+    assert.doesNotMatch(text, /this\.left = 42|this\.right = 43|constructor\(Math[,)]/);
     const recovered = await load(text);
+    for (const args of [[], [null, null, 0, null, true], [undefined, 3, undefined, [9], false, 0]]) {
+      for (const key of ['Range', 'Slots', 'Collision', 'Crate', 'Raw'])
+        assert.deepEqual({...new recovered[key](...args)}, {...new original[key](...args)});
+    }
+    assert.match(text, /constructor\(id = Math.floor\(9.5\), text = 4, size = -2, list = \[1, 3\], factor = 4\)/);
+    assert.equal(recovered.Crate.length, original.Crate.length);
+    assert.notEqual(new recovered.Crate().list, new recovered.Crate().list);
+    for (const width of widths) {
+      const key = 'Wide' + width;
+      const args = Array.from({length: width}, (_, i) => i * 3);
+      assert.equal(recovered[key].length, width);
+      assert.deepEqual({...new recovered[key](...args)}, {...new original[key](...args)});
+      assert.ok(text.includes('this.slot' + (width - 1) + ' = slot' + (width - 1) + ';'));
+    }
+    assert.equal(recovered.Range.length, original.Range.length);
+    assert.notEqual(new recovered.Range().steps, new recovered.Range().steps);
+    for (const mod of [original, recovered]) {
+      const events = [];
+      Object.defineProperty(mod.Setters.prototype, 'count', {configurable: true, set(value) { events.push(value); }});
+      new mod.Setters(9);
+      const item = new mod.Observed(11, value => events.push(value.left));
+      assert.deepEqual(events, [45, 9, 44]);
+      assert.equal(item.left, 11);
+    }
     for (const mod of [original, recovered]) {
       const instance = new mod.Delivery();
       instance.taken = 31;
