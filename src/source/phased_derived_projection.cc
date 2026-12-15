@@ -867,8 +867,12 @@ class ReceiverProof {
                                    ExceptionNodeId point, std::optional<std::uint8_t> edge = {}) {
       if (!receiver) return;
       if ((receiver == after && states_[id.value] == State::kSuper) ||
-          (receiver == before && states_[id.value] == State::kUndefined)) return;
-      if (kind == DemandKind::kExplicitResult && receiver == after) {
+          (kind == DemandKind::kReceiver && receiver == before && states_[id.value] == State::kUndefined)) return;
+      // An explicit defined value completes at the native constructor
+      // boundary even before super(). For a joined result, qualify each
+      // reachable input at its own edge. Only a receiver guard can consume
+      // the uninitialized receiver representation as undefined.
+      if (kind == DemandKind::kExplicitResult) {
         const auto kinds = input_.values.Facts()[id.value];
         if (kinds.IsDefined()) return;
         if (kinds.IsLanguage()) {
@@ -924,15 +928,18 @@ class ReceiverProof {
           result.native->reads.push_back(guard);
         }
       } else if (const auto* returned = std::get_if<ReturnOperation>(&operation)) {
-        Require(receiver == after, Error::kForwardingMissing);
         const auto reads = Reads(site);
         Require(RegisterOperand(returned->value) && reads.size() == 1, Error::kForwardingReturn);
-        if (!CurrentLexicalReceiver(reads.front().value, *before_[site])) {
+        if (CurrentLexicalReceiver(reads.front().value, *before_[site])) {
+          Require(receiver == after, Error::kForwardingMissing);
+        } else {
           bool implicit = false;
           if (result.native && !result.native->implicit_returns.empty()) {
             implicit = std::ranges::binary_search(result.native->implicit_returns, *graph_.input.sites[site]);
           }
-          require_value(reads.front().value, after, reached.commit_after_join,
+          Require(!implicit || receiver == after, Error::kForwardingMissing);
+          if (receiver != after && !result.native) result.native.emplace();
+          require_value(reads.front().value, receiver, reached.commit_after_join,
               implicit ? DemandKind::kReceiver : DemandKind::kExplicitResult, *before_[site]);
         }
       }

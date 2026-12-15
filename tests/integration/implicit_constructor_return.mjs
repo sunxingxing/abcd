@@ -95,6 +95,60 @@ try {
       assert.deepEqual(observe(recovered, mode), outcome, `O${opt} mode ${mode}`);
     }
   }
+  // On the defined arm, construction completes without a receiver. The
+  // undefined arm must still run super or fail the original receiver check.
+  for (const test of ['result !== undefined', 'result', 'skip']) {
+    const code = `class Base {
+      constructor(log, fail) {
+        log.push("base");
+        if (fail) throw new RangeError();
+      }
+    }
+    export class Choice extends Base {
+      constructor(pick, log, skip, fail) {
+        try {
+          const result = pick(arguments);
+          if (${test}) return result;
+          super(log, fail);
+          this.ready = true;
+        } catch (error) { throw error; }
+      }
+    }`;
+    const original = (await asModule(code)).Choice;
+    const file = join(directory, 'choice.js');
+    writeFileSync(file, code);
+    for (const opt of [0, 2]) {
+      const output = join(mkdtempSync(join(directory, 'choice-')), 'out');
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, file]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record?.source_complete, true, JSON.stringify(record));
+      const recovered = (await asModule(readFileSync(join(output, record.source), 'utf8'))).Choice;
+      const failure = {};
+      for (const value of [{}, () => {}, null, 0, 1, undefined, failure]) {
+        for (const skip of [false, true]) for (const fail of [false, true]) {
+          function run(Choice) {
+            const events = [];
+            const pick = args => {
+              events.push(args.length);
+              if (value === failure) throw failure;
+              return value;
+            };
+            try {
+              const instance = new Choice(pick, events, skip, fail);
+              return [events, instance === value, instance.ready];
+            } catch (error) {
+              return [events, error === failure ? 'pick' : error.name];
+            }
+          }
+          assert.deepEqual(run(recovered), run(original), `${test} O${opt}`);
+        }
+      }
+    }
+  }
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
