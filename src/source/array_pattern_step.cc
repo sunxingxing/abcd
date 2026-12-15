@@ -189,7 +189,7 @@ class StepReplay {
     if (proof_.selection) {
       // The original arm remains in the value graph. Computed means
       // "defined by that arm", never a constant shared between outcomes.
-      Require(guard_ && undefined_partition_ && !bindings.empty() && !proof.selection->throwing.empty());
+      Require(guard_ && undefined_partition_ && (!bindings.empty() || accumulator_value));
       for (const auto& [reg, sites] : bindings) proof.selection->outputs.push_back(reg);
       for (const auto& saved : proof.saved_literals) {
         const auto found = prefix_.find(saved.slot);
@@ -198,7 +198,10 @@ class StepReplay {
       }
       auto& sites = proof.selection->sites;
       for (auto i = *guard_; i < input_.end; ++i) sites.push_back(i);
-      Require(proof.active_write_failure && proof.exhausted_write_failure);
+      // Only language throws require a close snapshot. A pure initializer
+      // still owns a fresh value on each missing-element path.
+      if (!proof.selection->throwing.empty() || throwing_binding)
+        Require(proof.active_write_failure && proof.exhausted_write_failure);
     } else {
       if (accumulator_value) merge_default(*absent_acc);
       for (const auto& [reg, sites] : bindings) merge_default(*sites.absent);

@@ -9,6 +9,10 @@ import {join} from 'node:path';
 const [engine, compiler] = process.argv.slice(2);
 const packet = {left: 5, right: 8};
 const fixtures = {
+  beforeChild: ['const [a,b=[],[c]]=x; return [a,b,c];', [1, undefined, [2]]],
+  childDefault: ['const [a,b,[c]=[]]=x; return [a,b,c];', [1, 2, [3]]],
+  combined: ['const [a,b=[],[c]=[],d]=x; return [a,b,c,d];', [1, undefined, [3], 4]],
+  callDefault: ['const [a,b=[],[c]=make(a),d]=x; return [a,b,c,d];', [1, undefined, undefined, 4]],
   first: ['const [[a,b],c]=x; return [a,b,c];', [[1,2],3]],
   last: ['const [a,[b,c]]=x; return [a,b,c];', [1,[2,3]]],
   siblings: ['const [[a,b],[c,d]]=x; return [a,b,c,d];', [[1,2],[3,4]]],
@@ -118,7 +122,10 @@ function observe(run, values, fault, failClose, guarded) {
         assert.ok(errors.has(error) || error instanceof TypeError);
         return ['failed', first, second, errors.get(error) ?? error.name];
       },
-    }, 60, 70) : run(input);
+    }, 60, 70) : run(input, value => {
+      event('initializer');
+      return iterable([value], 'initializer result');
+    });
     const returned = typeof result === 'function' ? result() : result;
     return {trace, result: returned.map(value => identities.get(value) ?? value)};
   } catch (error) {
@@ -137,6 +144,8 @@ try {
       ? 'export function run(o,first,second) { try { ' + body + ' } catch(error) { return o.failed(error,first,second); } }'
       : guarded
       ? 'export function run(o) { let state=0; try { ' + body + ' } catch(error) { return o.caught(state,error); } }'
+      : name === 'callDefault'
+      ? 'export function run(x, make) { ' + body + ' }'
       : 'export function run(x) { ' + body + ' }';
     const original = await load(source);
     if (name === 'objectOnly' || name === 'objectSeparate') {
@@ -161,7 +170,7 @@ try {
       const record = records.find(row => row.source_complete);
       assert.ok(record, JSON.stringify(records));
       const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
-      for (const input of [values, [], values.slice(0, 1), [null, []], [[], [1]], [1, [2, []]]]) {
+      for (const input of [values, [1, 2, null, 4], [1, undefined, undefined, 4], [], values.slice(0, 1), [null, []], [[], [1]], [1, [2, []]]]) {
         const normal = observe(original, input, undefined, false, guarded);
         for (const fault of [undefined, ...normal.trace]) for (const failClose of [false, true]) {
           assert.deepEqual(observe(recovered, input, fault, failClose, guarded), observe(original, input, fault, failClose, guarded),

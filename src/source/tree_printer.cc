@@ -3656,7 +3656,14 @@ class TreePrinter {
     const auto& targets = Variables().array_patterns.targets;
     const auto& target = targets[index];
     Push(ArrayPatternCursor{at.pattern, at.index + 1});
-    if (target.kind == ArrayTargetKind::kClose) { Append("]"); return; }
+    if (target.kind == ArrayTargetKind::kClose) {
+      Append("]");
+      if (target.initializer) {
+        Append(" = ");
+        Push(ExpressionOperand{*target.initializer, {ExpressionGrammar::kAssignmentValue}});
+      }
+      return;
+    }
     if (target.kind == ArrayTargetKind::kCloseObject) { Append("}"); return; }
     if (at.index && targets[index - 1].kind != ArrayTargetKind::kOpen &&
         targets[index - 1].kind != ArrayTargetKind::kOpenObject) Append(", ");

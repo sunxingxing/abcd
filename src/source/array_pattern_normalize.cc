@@ -1512,11 +1512,28 @@ class PatternParser {
       if (const auto* dest = std::get_if<abc::RegisterId>(&copy->destination)) {
         const auto* value = std::get_if<analysis::ScalarValue>(&copy->expression);
         const auto* source = value ? std::get_if<abc::RegisterId>(value) : nullptr;
-        Require(source && !match.normal_writes.contains(*source) && dest->value < frame_.locals &&
+        Require(source && dest->value < frame_.locals &&
             *dest != iterator() && *dest != done_ && *dest != closed_ && (*dest != method_ || resume == limit));
-        match.normal_writes.erase(*dest);
-        retained_writes_.insert(*dest);
-        Keep(match, next_);
+        // A register shuffle can consume a previous Step result or just
+        // park a dead scratch value. Propagate the latter as a removed
+        // write so the ordinary and abrupt exit checks still see it.
+        bool available = !match.normal_writes.contains(*source) || match.normal_bindings.contains(*source);
+        if (!available) {
+          if (const auto saved = match.live_result_candidates.find(*source);
+              saved != match.live_result_candidates.end()) {
+            KeepResultCopies(match, saved->second.last);
+            match.normal_bindings.insert(*source);
+            available = true;
+          }
+        }
+        NormalWrites(match, std::span(dest, 1));
+        if (available) {
+          match.normal_writes.erase(*dest);
+          retained_writes_.insert(*dest);
+          Keep(match, next_);
+        } else {
+          Use(*dest);
+        }
       }
       ++next_;
     }
@@ -1634,17 +1651,18 @@ class PatternParser {
     // A scalar replay can end before the strict undefined test. Retain
     // the selection through its consumer only if the same step proof also
     // covers the initializer's register inputs and exceptional exits.
-    if (!next_step && !rest_prelude_ && end < context_end && !element_binding && !retains_registers &&
-        !replay_->bindings.contains(end)) {
+    if (!next_step && !rest_prelude_ && end < context_end && !element_binding && !retains_registers) {
       auto boundary = end;
       bool guarded = false;
-      while (boundary < context_end && !ProtectedStepAt(body_.instructions[boundary].offset)) {
+      while (boundary < context_end && !replay_->bindings.contains(boundary) &&
+             !ProtectedStepAt(body_.instructions[boundary].offset)) {
         const auto& site = body_.instructions[boundary++];
         guarded |= abc::GetControlTransfer(site.decoded.opcode) == abc::ControlTransfer::kBranch;
       }
       if (guarded) {
-        if (auto guarded_step = replay(boundary, boundary < context_end, {}, true)) {
-          next_step = boundary < context_end;
+        const bool another = boundary < context_end && !replay_->bindings.contains(boundary);
+        if (auto guarded_step = replay(boundary, another, {}, true)) {
+          next_step = another;
           end = boundary;
           proof = std::move(guarded_step);
         } else retains_registers = false;
@@ -1704,17 +1722,15 @@ class PatternParser {
         retained_writes_.insert(reg);
       }
       binding_sites_.insert(binding_sites_.end(), flow.throwing.begin(), flow.throwing.end());
-      RecordWriteFailure(active_write_failure_, std::move(*proof->active_write_failure));
-      RecordWriteFailure(exhausted_write_failure_, std::move(*proof->exhausted_write_failure));
-      match.regions.push_back(region.index);
-      next_ = end;
-      return;
     }
     if (proof->active_write_failure) {
-      Require((proof->accumulator_value || (element_binding && element_binding->lexical_sites)) &&
+      Require((proof->accumulator_value || (proof->selection && !replay_->bindings.contains(end)) ||
+          (element_binding && element_binding->lexical_sites)) &&
           proof->exhausted_write_failure.has_value());
-      throwing_binding_ = end;
-      if (!element_binding) binding_sites_.push_back(end);
+      if (!proof->selection || replay_->bindings.contains(end)) {
+        throwing_binding_ = end;
+        if (!element_binding) binding_sites_.push_back(end);
+      }
       // A throw can occur after any child binding. Only facts still true
       // after those retained stores are usable by the parent handler.
       const auto invalidate = [&](const auto& outputs) {
@@ -1738,6 +1754,11 @@ class PatternParser {
           proof->exhausted_write_failure->done_slots, std::back_inserter(target_done_));
       RecordWriteFailure(active_write_failure_, std::move(*proof->active_write_failure));
       RecordWriteFailure(exhausted_write_failure_, std::move(*proof->exhausted_write_failure));
+    }
+    if (proof->selection) {
+      match.regions.push_back(region.index);
+      next_ = end;
+      return;
     }
     if (element_binding) {
       KeepElementBinding(match, *element_binding, *proof);

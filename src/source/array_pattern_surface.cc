@@ -252,7 +252,8 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         return following;
       };
       auto record = *head->target;
-      std::vector<SymbolId> parents;
+      struct Parent { SymbolId record; std::optional<ExprId> initializer; };
+      std::vector<Parent> parents;
       bool nested = false;
       const auto first = static_cast<std::uint32_t>(out.targets.size());
       const auto first_store = static_cast<std::uint32_t>(out.stores.size());
@@ -333,6 +334,7 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           member = tree.children[block->first_child + j];
           current = form(member);
         }
+        std::optional<ExprId> nested_step;
         std::optional<StmtId> step_statement;
         std::optional<ExprId> initializer;
         if (!prepared && current && current->target && !frame_marker(member)) {
@@ -347,17 +349,23 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
               const auto dest = tree.children[block->first_child + following];
               auto next = form(dest);
               if (next && next->target && use.last == dest && !frame_marker(dest) &&
-                  bindings.Storage(*next->target) != storage && (initializer = default_arm(next->value, storage))) {
-                step_statement = member;
-                next->value = current->value;
-                current = next;
-                member = dest;
-                j = following;
+                  bindings.Storage(*next->target) != storage) {
+                // The selected iterable can be consumed directly by the
+                // child acquire. Its default belongs after the nested target.
+                const auto* child = Pattern(tree, next->value, PatternAction::kAcquire);
+                const auto selected = child ? child->operand : next->value;
+                if (retained_value(selected, {}) && (initializer = default_arm(selected, storage))) {
+                  step_statement = member;
+                  if (child) nested_step = current->value;
+                  else next->value = current->value;
+                  current = next;
+                  member = dest;
+                  j = following;
+                }
               }
             }
           }
         }
-        std::optional<ExprId> nested_step;
         if (!current && At(bindings.omitted, member.value) && j + 1 < block->child_count) {
           // The binding plan may remove a private result slot and transfer the
           // very same Step to the following real binding. Use that committed
@@ -483,10 +491,12 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
           // Independent acquisitions cannot cross a close or an intervening use.
           const auto* input = Pattern(tree, nested_step.value_or(step->operand), PatternAction::kStep);
           if (!input || input->fallback || !ReadsRecord(tree, input->operand, record)) break;
-          parents.push_back(record);
+          parents.push_back({record, initializer});
+          computed_default |= initializer.has_value();
           nested = true;
           record = *current->target;
           out.targets.push_back({member, {}, {}, {}, step_statement, {}, {}, {}, ArrayTargetKind::kOpen});
+          out.targets.back().initializer = initializer;
           continue;
         }
         if (step && (step->action == PatternAction::kStep || step->action == PatternAction::kCollectRest)) {
@@ -566,11 +576,6 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
               out.stores.resize(target.first_store);
             }
           }
-          if (initializer) {
-            // A private result copy may have been retired after the
-            // conditional. Ordinary Step transfers retain their own owner.
-            j = next_step_consumer(j + 1) - 1;
-          }
           if (rest) {
             close = member;
             strict_rest = true;
@@ -582,7 +587,8 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             end && !prepared && !current->target && !current->member_assignment && ReadsRecord(tree, end->operand, record)) {
           if (!parents.empty()) {
             out.targets.push_back({member, {}, {}, {}, {}, {}, {}, {}, ArrayTargetKind::kClose});
-            record = parents.back();
+            out.targets.back().initializer = parents.back().initializer;
+            record = parents.back().record;
             parents.pop_back();
             continue;
           }
