@@ -1,5 +1,12 @@
 # 当前状态
 
+## 清理结束后按词法范围恢复异常路径
+
+- **共因**　3cb5f5c91 的[恢复流](../../../src/source/recovery_flow.cc)从全局分派点进入任意 finally 和处理器。[自建用例](../../../tests/integration/staged_numeric_updates.mjs)中先前清理能绕过后置写入直达读取，导致[支配验证](../../../src/source/numeric_update_recovery.cc)拒绝。同步和异步、增减及附加读取的八种组合在 O0、O2 均复现。仅隔离最外层仍在嵌套场景失败。
+- **范围**　待传播异常连接外层处理器，非局部转移保留外层清理及原有显式目标。相同修复也消除了保存接收者重试时的异常状态拒绝。共享跳转目标仍保守，未证明每种待决完成的精确替换。
+- **验证**　[行为对照](../../../tests/integration/staged_numeric_updates.mjs)覆盖零次、多次循环、回调和清理抛错，另有[提前返回反例](../../../tests/integration/loop_exit_nesting.mjs)。两组定向 CTest 21 和 40 项通过。定向导出一项完整，一项依赖原始 Reflect.apply 的近似恢复，均无遗漏。前次完整记录仍完整，输出有声明收窄、初始化合并和临时变量变化，调用及控制关键字计数一致。三份均通过 Node 语法检查，未验证设备等价性或全量语料。
+- **复用**　所有消费者复用 FlowBuilder 已有词法上下文和恢复图，未修改支配检查或异常验证。每个 finally 常数条边，不新增节点或求解。无清理的路径保持不变。
+
 ## 普通循环多出口中的嵌套异常区域
 
 - **共因**　483af566f 的[循环控制](../../../src/source/loop_control.cc)把所有继承循环作用域的异常入口视为可能携带清理。同步及异步[自建用例](../../../tests/integration/projected_loop_exit.mjs)均在正常汇合时被拒绝。
