@@ -495,6 +495,57 @@ try {
     for (const missing of [false, true]) for (let stop = 0; stop <= 5; ++stop)
       assert.deepEqual(await observe(restored.run, missing, stop), await observe(original.run, missing, stop));
   }
+  // A throw observes the last completed assignment. The method lookup
+  // must precede the second item read even when that read replaces it.
+  for (const asyncMode of [false, true]) for (const opt of [0, 2]) {
+    const code = `export ${asyncMode ? 'async ' : ''}function run(o, k) {
+      let y = k;
+      try {
+        y = o.first();
+        ${asyncMode ? 'y = o.second();' : ''}
+        const z = o.item?.node.applyTo(0, o.item?.node.width("x") + 2);
+        y = z;
+        o.end();
+        return z;
+      } catch (e) { return y; }
+    }`;
+    const {text, row} = compile(`catch-argument-${asyncMode}-${opt}`, code, false,
+      ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
+    assert.ok(row.source_complete);
+    const load = source => import('data:text/javascript,' + encodeURIComponent(source));
+    const original = await load(code), restored = await load(text);
+    async function observe(run, absent, failAt) {
+      const events = [];
+      function step(name, result) {
+        events.push(name);
+        if (events.length === failAt) throw new Error(name);
+        return result;
+      }
+      let reads = 0;
+      const node = {
+        get applyTo() {
+          const version = reads;
+          return step('lookup', function (first, size) {
+            return step(['apply', version, this === node, first, size], size);
+          });
+        },
+        width(key) { return step(['width', this === node, key], 7); },
+      };
+      const o = {
+        first() { return step('first', 11); },
+        second() { return step('second', 23); },
+        get item() { return step('item', ++reads === absent ? null : {node}); },
+        end() { step('end'); },
+      };
+      return [await run(o, -1), events];
+    }
+    for (const absent of [0, 1, 2]) {
+      const expected = await observe(original.run, absent, 0);
+      assert.deepEqual(await observe(restored.run, absent, 0), expected);
+      for (let at = 1; at <= expected[1].length; ++at)
+        assert.deepEqual(await observe(restored.run, absent, at), await observe(original.run, absent, at));
+    }
+  }
   // Reading the argument can replace the binding after the callee was saved.
   for (const callee of ['scale', 'f']) for (const opt of [0, 2]) {
     const code = `export function run(o, f, a) {

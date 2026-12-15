@@ -1928,19 +1928,17 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   // A returned plan owns its search result. Reuse even a negative result
   // on the unchanged fallback, but never carry it across a replacement.
   const auto retry_arguments = [&](std::variant<EvaluationPlan, EvaluationFailure> selected,
-                                   std::optional<Reference>* pending = nullptr,
-                                   std::vector<analysis::OpId>* retained = nullptr)
+                                   std::optional<Reference>& pending,
+                                   std::vector<analysis::OpId>& repeats)
       -> std::variant<EvaluationPlan, EvaluationFailure> {
     auto* prior = std::get_if<EvaluationPlan>(&selected);
     if (!prior || receiver_uses != ReceiverUses::kMemberReference ||
         prior->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
     const auto missing = first_missing(*prior);
-    if (pending) *pending = missing;
+    pending = missing;
     if (!missing) return selected;
     const auto* invoke = std::get_if<analysis::ValueInvoke>(&graph.ops[missing->call.value].operation);
     if (!invoke || !invoke->arguments) return selected;
-    std::vector<analysis::OpId> local_repeats;
-    auto& repeats = retained ? *retained : local_repeats;
     try {
       repeats = ProposeRepeatedArgumentImmediates(graph, *prior, missing->call);
     } catch (TreeStructureError error) {
@@ -1964,7 +1962,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
       auto replacement = build_selected(prior->exception_stage_domain, {}, nullptr,
           CatchPhiBindings::kPreserve, nullptr, repeats);
       if (auto* proved = finish_argument(replacement)) {
-        if (pending) *pending = first_missing(*proved);
+        pending = first_missing(*proved);
         return replacement;
       }
     }
@@ -1977,7 +1975,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         nullptr, CatchPhiBindings::kPreserve, nullptr, repeats);
     if (auto* proved = finish_argument(replacement)) {
       if (!first_missing(*proved)) {
-        if (pending) pending->reset();
+        pending.reset();
         return replacement;
       }
       return selected;
@@ -2029,12 +2027,13 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
     return expanded;
   }
   if (member_references_inline(*prior)) return expanded;
-  if (!prior->exceptions || std::ranges::none_of(prior->exceptions->staging,
-      [](const auto& slot) { return slot.has_value(); })) {
+  // Staging catch snapshots does not settle argument order. Both routes
+  // must carry unresolved lookups into the same checked placement trial.
+  const auto place_arguments = [&](std::variant<EvaluationPlan, EvaluationFailure> input)
+      -> std::variant<EvaluationPlan, EvaluationFailure> {
     std::optional<Reference> pending;
     std::vector<analysis::OpId> repeated;
-    auto selected = retry_arguments(
-        FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions), &pending, &repeated);
+    auto selected = retry_arguments(std::move(input), pending, repeated);
     const auto* current = std::get_if<EvaluationPlan>(&selected);
     if (!current || !current->phis || receiver_uses != ReceiverUses::kMemberReference ||
         current->phase_selection_placement == PhaseSelectionPlacement::kStatements) return selected;
@@ -2060,6 +2059,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
           return MemberProperty(graph, *checked, call) == MemberProperty(graph, *current, call);
         })) return direct;
     return selected;
+  };
+  if (!prior->exceptions || std::ranges::none_of(prior->exceptions->staging,
+      [](const auto& slot) { return slot.has_value(); })) {
+    return place_arguments(FinishResultSavedEvaluation(graph, std::move(*prior), for_of, exception_regions));
   }
   auto staged = build_selected(ExceptionStageDomain::kUniform, {});
   if (std::holds_alternative<EvaluationPlan>(staged)) {
@@ -2211,7 +2214,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
         !represented(plan, reference.call, reference.property);
   };
   if (!deferred_arms || receiver_uses != ReceiverUses::kMemberReference)
-    return retry_equal_phis(retry_arguments(std::move(current)));
+    return retry_equal_phis(place_arguments(std::move(current)));
   // Prefer the established schedule. If it places the first Reference but
   // still cannot place the next one, replay the alternative that proved the
   // next Reference and admitted an arm for the first. Neither fact by itself
@@ -2219,7 +2222,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const bool combined = !still_missing(*existing, *missing);
   auto retry_mode = deferred_arms;
   if (combined) {
-    current = retry_equal_phis(retry_arguments(std::move(current)));
+    current = retry_equal_phis(place_arguments(std::move(current)));
     existing = std::get_if<EvaluationPlan>(&current);
     if (!existing || !composed_arms || !next_missing || !still_missing(*existing, *next_missing)) return current;
     retry_mode = composed_arms;
