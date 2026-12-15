@@ -79,7 +79,10 @@ void CheckCallable(const FunctionTree& tree) {
         tree.strictness == Strictness::kStrict && !tree.ImplicitConstructor() &&
         SendableOutput(tree.identity.contract) == SendableOutputPolicy::kArkDirectiveV1, Error::kUnsupportedSyntax);
     if (!tree.sendable->literal) for (const auto& alias : tree.modules) {
-      RequireTree(!alias.local && alias.access == ModuleAccess::kReadOnly, Error::kUnsupportedSyntax);
+      // Only the module entry declares storage. ModuleAliasTree verifies
+      // writes, and ModuleDestination excludes mutable imports.
+      RequireTree(!alias.local && (alias.access == ModuleAccess::kReadOnly ||
+          alias.access == ModuleAccess::kMutable), Error::kUnsupportedSyntax);
     }
     if (!tree.sendable->literal && !tree.self) {
       RequireTree(tree.inferred_name && tree.inferred_name->value < tree.names.size(), Error::kUnsupportedSyntax);

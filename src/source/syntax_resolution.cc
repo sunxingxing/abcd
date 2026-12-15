@@ -77,10 +77,10 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
           Require(std::ranges::binary_search(initialized, site), Error::kContext);
           continue;
         }
-        // Module reads keep the ordinary alias/guard verification, including
-        // the pinned profile's Sendable module-domain checks at input.
-        Require(!std::holds_alternative<analysis::ValueModuleWrite>(op.operation) &&
-            !std::holds_alternative<analysis::ValueDynamicImport>(op.operation) &&
+        // STMODULEVAR writes an ESM slot, distinct from SendableStore.
+        // BindModuleAliases proves initialization and exact slot ownership
+        // after syntax resolution. Preserve the original load domain too.
+        Require(!std::holds_alternative<analysis::ValueDynamicImport>(op.operation) &&
             !std::holds_alternative<analysis::SendableStore>(op.operation) &&
             !std::holds_alternative<analysis::SendableClassLoad>(op.operation), Error::kContext);
       }
