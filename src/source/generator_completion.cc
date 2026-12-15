@@ -628,13 +628,37 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
   const auto projected_delegate = [](const auto& delegate) {
     return std::holds_alternative<DelegateErasedDefinitions>(*delegate.origin.private_registers);
   };
+  std::vector<std::uint8_t> checked;
+  std::vector<SsaValueId> pending;
   for (const auto& delegate : delegates) {
     const bool project = projected_delegate(delegate);
     for (auto i = delegate.begin; i < delegate.end; ++i) {
       failure = {Error::kKind, Check::kStateDefinition, body.instructions[i].offset};
       for (const auto& use : ssa.Reads(node(i, ExceptionPhase::kBefore))) {
         const auto* slot = std::get_if<abc::RegisterId>(&values[use.value.value].slot);
-        if (slot && *slot == state) Require(use.value == state_definition);
+        if (slot && *slot == state && use.value != state_definition) {
+          // Only private reaching definitions may reuse the slot. The
+          // delegate proof checks the state object at each coroutine use.
+          Require(project && delegate.origin.execution == YieldExecution::kSynchronous);
+          pending.clear();
+          pending.push_back(use.value);
+          while (!pending.empty()) {
+            const auto id = pending.back();
+            pending.pop_back();
+            const auto& origin = values[id.value].origin;
+            const auto* def = std::get_if<InstructionValue>(&origin);
+            const auto* phi = std::get_if<PhiValue>(&origin);
+            Require(def || phi);
+            const auto at = original.nodes[def ? def->instruction.value : phi->block.value].instruction.value;
+            Require(delegate.begin <= at && at < delegate.end);
+            if (def) continue;
+            if (checked.empty()) checked.resize(values.size());
+            if (checked[id.value]) continue;
+            checked[id.value] = 1;
+            Require(!ssa.Inputs(id).empty());
+            for (const auto& arm : ssa.Inputs(id)) pending.push_back(arm.value);
+          }
+        }
       }
       if (!project) continue;
       if (const auto id = ssa.Write(node(i, ExceptionPhase::kCommit))) {
@@ -815,7 +839,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     std::span<std::uint8_t> retained, std::span<const ProtocolPart> protocol,
     std::size_t& source_entry, GeneratorCompletionFailure& failure,
     const analysis::ExceptionSsa* shared,
-    const analysis::NormalFlow* original_normal) {
+    const analysis::NormalFlow* original_normal, std::span<const analysis::CompletionEdge> replaced_exceptions) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
   const auto* flow = &original;
@@ -1004,7 +1028,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
         return retained[instruction] &&
             !(protocol[instruction] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(values[use.value.value].slot));
-      }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, preserve);
+      }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, preserve, replaced_exceptions);
   if (!carried) return;
   // Compare projected register versions with the original SSA before each
   // demanded copy. A later scratch reuse need not invalidate a saved value.
@@ -1618,9 +1642,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         const auto port = absent && returned ? std::min(absent->entry, returned->entry) :
             absent ? absent->entry : returned->entry;
         failure = {Error::kKind, Check::kDelegateCleanup, port};
-        Require(asynchronous && async_registers && original_flow);
+        const auto& registers = asynchronous ? async_registers : delegate_registers;
+        Require(registers && original_flow);
         const auto closure = ProveDelegateCleanup(body, frame, *names, *original_flow, original_dispatch,
-            *async_registers, delegate_constants, *open, code[handler].offset, exceptions);
+            *registers, delegate_constants, *open, code[handler].offset, exceptions);
         if (const auto* error = std::get_if<abc::MetadataError>(&closure)) return *error;
         if (const auto* error = std::get_if<Error>(&closure); error && *error != Error::kKind) throw *error;
         if (auto* proved = std::get_if<DelegateCleanup>(&closure)) {
@@ -1639,6 +1664,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           delegate.origin.return_iterator = proved->acquisition;
           parsed = std::move(delegate);
         } else {
+          if (!asynchronous) return failure;
           deferred = DeferredDelegate{code[i].offset, open->delegate.origin.continuation, port};
           break;
         }
@@ -2085,7 +2111,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       try {
         VerifyResumeRegisters(body, frame, graph, enter + 1,
             {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol,
-            source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr);
+            source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr, replaced_exceptions);
       } catch (Error error) {
         // Reuse the failed check's original SSA. Only a proved private state
         // transfer changes the premise for a single fresh layout verification.

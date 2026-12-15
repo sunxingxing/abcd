@@ -502,9 +502,9 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     const auto& route = resume.route;
     const auto close = yield_close(resume.expression, route.yield, route.protocol);
     const auto& action = f.iteration_closes[close];
-    // The raw closed-return proof routes failures straight to the generator's
-    // rejection with no additional source handler or enclosing close.
-    Need(action.await && action.target == f.terminal && action.thrown == f.terminal);
+    // The raw close forwards failures to the generator's terminal handler.
+    Need(action.await.has_value() == (tree.callable == CallableKind::kAsyncGenerator) &&
+        action.target == f.terminal && action.thrown == f.terminal);
   }
   std::pmr::vector<std::uint8_t> enclosing_jumps(&scratch);
   if (!native.enclosing_transfers.empty()) {

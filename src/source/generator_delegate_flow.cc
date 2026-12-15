@@ -303,7 +303,9 @@ Value DelegateFlow::Read(Path& path, const ScalarValue& value) {
 
 void DelegateFlow::Write(Path& path, const ScalarSlot& dest, Value value) {
   if (const auto* reg = std::get_if<RegisterId>(&dest)) {
-    Require(reg->value < frame_.locals && *reg != state_);
+    // A terminal sync path can recycle the state slot. Track the new
+    // binding, so every later coroutine use must still prove kState.
+    Require(reg->value < frame_.locals && (!Asynchronous() || *reg != state_));
     if (path.track_entry) path.writes.insert(*reg);
     path.registers.insert_or_assign(*reg, value);
     if (value == Value::kPayload && resume_ && path.at > *resume_ && !result_store_) {
@@ -525,7 +527,12 @@ void DelegateFlow::ProveReturnTransport(DelegateReturnPort& port, std::size_t en
   for (auto i = begin_; i < end; ++i) {
     const auto& code = body_.instructions[i].decoded;
     std::optional<ScalarSlot> slot;
-    if (port.pending_await) {
+    if (!Asynchronous()) {
+      if (const auto* ret = std::get_if<ReturnOperation>(&flow_.instructions[i].operation)) {
+        if (const auto* reg = std::get_if<abc::RegisterId>(&ret->value)) slot = *reg;
+        else if (std::holds_alternative<Accumulator>(ret->value)) slot = Accumulator{};
+      }
+    } else if (port.pending_await) {
       const auto lifted = LiftCoroutineInstruction(code, frame_.registers);
       if (const auto* wait = std::get_if<CoroutineTransfer>(&lifted);
           wait && wait->kind == CoroutineTransferKind::kAwait)
@@ -568,6 +575,12 @@ void DelegateFlow::Return(Path& path, Value value, bool without_method) {
     }
     Settle(path, value, true);
     value = Value::kSettlement;
+  } else {
+    NextEffect(path, WalkTo::kReturn);
+    if (!std::holds_alternative<ReturnOperation>(flow_.instructions[path.at].operation)) {
+      OpenReturn(path, value, without_method, false);
+      return;
+    }
   }
   (void)FinishReturn(path, value);
 }
