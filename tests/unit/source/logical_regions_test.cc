@@ -1731,8 +1731,10 @@ int main(int argc, char** argv) {
   }
   for (unsigned count : {2U, 3U, 200U, 201U, 402U}) {
     const auto text = Source(NestedSelections(count));
+    // Shared defaults can combine two guards into one conditional.
     std::size_t found = 0, offset = 0;
-    while ((offset = text.find(" ? ", offset)) != std::string::npos) { ++found; offset += 3; }
+    while ((offset = text.find("value !== void 0", offset)) != std::string::npos) { ++found; ++offset; }
+    Check(text.find("value.probe") != std::string::npos);
     Check(found == count && text.find("if (") == std::string::npos);
   }
   const auto observable = OptionalAccess(true);

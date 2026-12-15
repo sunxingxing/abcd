@@ -1762,7 +1762,10 @@ class TreePrinter {
     const auto yes = inverted ? node.alternate : node.consequent;
     const auto no = inverted ? node.consequent : node.alternate;
     const auto plain = [&](ExprId id) {
-      return !Initializers().replacements[id.value] && !Initializers().transports[id.value];
+      // A recovered optional chain owns its guard, receiver and argument
+      // effects. Expanding the underlying conditional would detach its call.
+      return !Initializers().replacements[id.value] && !Initializers().transports[id.value] &&
+          (Nullish().projections.empty() || !Nullish().projections[id.value]);
     };
     const auto& test = Tree().expressions[condition.value].expression;
     const bool nested_else = std::holds_alternative<ConditionalExpr>(Tree().expressions[no.value].expression);
