@@ -28,7 +28,7 @@ const cases = [
     sink(Handler); let payload = seed(); return Handler;
   }`, escapes: true},
   {name: 'foreign_effect', source: `${declaration} export async function prepare${args}
-    ${body(options.replace('mode: 10', 'mode: (a(), 10)'), 'await ')}`, rejected: true},
+    ${body(options.replace('mode: 10', 'mode: (a(), 10)'), 'await ')}`, savedReceiver: true},
 ];
 const load = async source =>
   import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
@@ -175,7 +175,7 @@ async function compareReferenceArms() {
 }
 
 try {
-  for (const {name, source, escapes, rejected} of cases) {
+  for (const {name, source, escapes, savedReceiver} of cases) {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const original = await load(source);
@@ -189,15 +189,13 @@ try {
       const executable = records.filter(row => row.source_status !== 2);
       assert.equal(executable.length, 1, `${name}-O${opt}`);
       const [record] = executable;
-      assert.equal(record.source_status, rejected ? 3 : 0,
+      assert.equal(record.source_status, savedReceiver ? 5 : 0,
         `${name}-O${opt} ${JSON.stringify(record.source_failure)}`);
-      if (rejected) {
-        assert.equal(record.source_failure.call_reference.temporary, 4);
+      if (savedReceiver) {
         const {trace} = await observe(original, true);
         assert.deepEqual(trace.slice(0, 2), ['read member', 'independent operand effect']);
-        continue;
       }
-      const recovered = await load(readFileSync(join(output, record.source)));
+      const recovered = await load(readFileSync(join(output, record.source ?? record.approximate_source)));
       for (const flag of [true, false, undefined]) {
         for (const fault of ['', 'read', 'call', ...(name === 'sync_class' ? [] : ['await'])]) {
           assert.deepEqual(await observe(recovered, flag, fault, escapes),

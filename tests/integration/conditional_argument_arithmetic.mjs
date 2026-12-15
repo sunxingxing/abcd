@@ -400,14 +400,10 @@ async function checkMemberArgumentPredicatePrefixes(root) {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
-      if (fixture.interleaved && !record?.source_complete) {
-        // The getter belongs after the throwing left operand. A comma
-        // prefix of the complete test would move it before that operation.
-        assert.ok(record?.source_failure?.call_reference, `${label} ${JSON.stringify(record?.source_failure)}`);
-        continue;
-      }
-      assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
-      const actual = (await import(pathToFileURL(join(output, record.source)))).build;
+      // A saved receiver keeps the interleaved getter after the throwing left operand.
+      if (fixture.interleaved && !record.source_complete) assert.equal(record.source_approximate, true, label);
+      else assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
+      const actual = (await import(pathToFileURL(join(output, record.source ?? record.approximate_source)))).build;
       for (const state of ['null', 'undefined', 'value']) {
         const {trace} = observe(original, fixture, state, 0);
         for (let fault = 0; fault <= trace.length; ++fault) {

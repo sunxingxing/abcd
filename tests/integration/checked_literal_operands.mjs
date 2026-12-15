@@ -187,14 +187,11 @@ async function compareStaged(root) {
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(row => row.source_status !== 2);
       if (snapshot) {
-        assert.equal(record.source_status, 3, label);
-        assert.ok(record.source_failure.call_reference.checked, label);
+        assert.equal(record.source_approximate, true, label);
         assert.deepEqual(observeStaged(original, true, true, 'wrap getter', false).result, [0, 'original exception']);
         assert.deepEqual(observeStaged(original, true, true, 'first', false).result, [1, 'original exception']);
-        continue;
-      }
-      assert.equal(record.source_status, 0, `${label}: ${JSON.stringify(record.source_failure)}`);
-      const recovered = await stagedLoad(readFileSync(join(output, record.source), 'utf8'));
+      } else assert.equal(record.source_status, 0, `${label}: ${JSON.stringify(record.source_failure)}`);
+      const recovered = await stagedLoad(readFileSync(join(output, record.source ?? record.approximate_source), 'utf8'));
       for (const initialized of [false, true]) for (const choose of [false, true])
       for (const fault of faults) for (const replace of [false, true]) {
         assert.deepEqual(observeStaged(recovered, initialized, choose, fault, replace),

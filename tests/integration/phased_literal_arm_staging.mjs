@@ -99,15 +99,15 @@ try {
       execFileSync(engine, [`${output}.abc`, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
-      if (name === 'differentCatchStates' && !record?.source_complete) {
+      if (name === 'differentCatchStates' && opt === 0 && !record?.source_complete) {
         const causes = record?.source_failure?.causes ?? [];
         assert.ok(causes.some(({domain, value}) =>
           (domain === 'abcd::source::EvaluationError' && value === 10) ||
           (domain === 'abcd::source::CallReferenceError' && value === 1)));
         continue;
       }
-      assert.ok(record?.source_complete, `${name} O${opt}: ${JSON.stringify(record?.source_failure)}`);
-      const {run: recovered} = await asModule(readFileSync(join(output, record.source)));
+      assert.ok(record?.source_complete || (name === 'differentCatchStates' && opt === 2 && record?.source_approximate), `${name} O${opt}: ${JSON.stringify(record?.source_failure)}`);
+      const {run: recovered} = await asModule(readFileSync(join(output, record.source ?? record.approximate_source)));
       for (const flag of [false, true]) for (const noTimer of [false, true]) {
         const {events} = await observe(original, flag, undefined, noTimer);
         for (const fault of [undefined, ...events, ['schedule await', 'catch'], ['schedule await', 'close await'],
