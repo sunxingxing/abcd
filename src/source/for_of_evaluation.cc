@@ -135,21 +135,14 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     std::optional<EdgeId> preparation_commit, close_entry;
     std::optional<WorkBlockId> return_block;
     if (const auto* first = std::get_if<PhaseControlUnit>(&control.units[return_arm.value])) {
-      // O0 can preserve the normalized RETURN test as a local scalar write.
-      // Its Before and Commit belong to this completion, with the same
-      // reachability and invariant Boolean certified by generator preparation.
+      // The return corridor may compute a private value before closing.
+      // Generator normalization owns any incoming mode capture. Here prove
+      // erasure is effect-free. Index separately rejects ordinary result uses.
       const auto& capture = graph.phases[first->block.value];
       const auto& first_node = control.skeleton.nodes[return_arm.value];
       if (capture.phase != ExceptionPhase::kBefore || !capture.operation || !first_node.next || first_node.arms) continue;
-      const auto& sites = input.input.flow.yields;
-      const auto yield_pc = graph.origins[yield.origin.value].pc;
-      const auto normalized = std::ranges::lower_bound(sites, yield_pc,
-          [&](auto a, auto b) { return a < b; }, &YieldSite::pc);
-      if (normalized == sites.end() || normalized->pc != yield_pc ||
-          normalized->return_test_capture != graph.origins[graph.ops[capture.operation->value].origin.value].pc) continue;
-      const auto stored = ImmediateCopyOperand(graph, *capture.operation);
-      const auto* truth = stored ? std::get_if<SpecialValue>(&*stored) : nullptr;
-      if (!truth || *truth != SpecialValue::kTrue) continue;
+      const auto& operation = graph.ops[capture.operation->value];
+      if (!operation.result || !CanErasePureOp(operation)) continue;
       const auto commit_id = *first_node.next;
       const auto* commit_unit = std::get_if<PhaseControlUnit>(&control.units[commit_id.value]);
       const auto& commit_node = control.skeleton.nodes[commit_id.value];
@@ -248,8 +241,11 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     p.operations[op.value] = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
   }
   for (const auto& route : p.yield_returns) if (route.preparation) {
-    q.Require(!p.operations[route.preparation->value]);
-    p.operations[route.preparation->value] = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
+    // A private copy of iterator state already belongs to this protocol.
+    // Preserve its transport identity and reject conflicting ownership.
+    auto& owner = p.operations[route.preparation->value];
+    if (owner) q.Require(*owner == ForOfMember{route.protocol, ForOfRole::kTransport});
+    else owner = ForOfMember{route.protocol, ForOfRole::kYieldReturnDispatch};
   }
   std::pmr::vector<std::uint8_t> ordinary(g.values.size(),0,&q.memory);
   std::pmr::deque<ValueId> pending(&q.memory);
