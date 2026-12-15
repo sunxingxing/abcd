@@ -818,26 +818,7 @@ class FlowBuilder {
     const auto relay = std::ranges::lower_bound(relays, wrapper,
         [&](auto a, auto b) { return a < b; }, &OriginalYieldThrowRelay::wrapper);
     if (relay == relays.end() || relay->wrapper != wrapper) return;
-    // Only the verified synthetic catch may forward the exception. The
-    // private flag write, payload read and guard must survive this proposal.
-    const auto changed = [](auto values, auto id) { return !values.empty() && bool(values[id.value]); };
-    for (const auto statement : relay->statements) {
-
-      if (changed(projection_.omitted, statement) || changed(projection_.initializers, statement) ||
-          changed(projection_.forwarded_values, statement) || changed(projection_.statement_values, statement) ||
-          changed(projection_.undefined_stores, statement) || changed(projection_.declaration_values, statement) ||
-          changed(projection_.declaration_completions, statement) || changed(projection_.loop_declarations, statement)) return;
-    }
-    for (const auto expression : relay->expressions) {
-
-      if (changed(projection_.replacements, expression) || changed(projection_.transports, expression) ||
-          changed(projection_.read_literals, expression) || changed(projection_.read_bindings, expression) ||
-          changed(projection_.read_sources, expression)) return;
-    }
-    for (const auto binding : {relay->flag, relay->caught}) {
-
-      if (Resolve(binding) != binding || changed(projection_.literals, binding)) return;
-    }
+    if (!PreservesYieldThrowRelay(projection_, *relay)) return;
     Append(yield_throw_entries_, {result_.statements[relay->handler.value], context.Exceptions()});
   }
   void ProjectOriginal() {

@@ -1,5 +1,12 @@
 # 当前状态
 
+## 生成器异常转发的绑定身份
+
+- **共因**　[转发校验](../../../src/source/exception_stage_recovery.cc)曾用表达式编号读取绑定表，编号重合时误判无关替换，编号较大时越界。修复前交替导出六次有四次失败。
+- **范围**　[自建测试](../../../tests/unit/source/recovery_projection_test.cc)覆盖编号碰撞和超出绑定表范围的合法表达式。同步和异步生成器都可能经过此校验。
+- **边界**　表达式编辑仍按出现位置检查，标志和捕获值按绑定检查。修改实际绑定或读取位置的反例均拒绝复用证明。
+- **复用与验证**　[恢复流程](../../../src/source/recovery_flow.cc)复用 BindingProjection，无新增求解，按转发语句及表达式数量线性检查。macOS arm64 Release 定向导出 14 次均通过源码及 Node 语法检查，未验证设备执行。19 项定向 CTest 通过 17 项，file_generator_prelude_source_test 和 generator_yield_reference_source_test 在修复前亦失败。未跑全量回归或基准。
+
 ## 保存调用结果后保留独立条件
 
 - **共因**　[选择计划](../../../src/source/phase_selection_operands.cc)发现新候选时按全部候选分组，可能遗漏原来独立成立的条件。旧版因分支编号无法对齐而放弃整次发布。直接读取、嵌套调用及计算属性等八个自建变体都复现同一调用引用拒绝。
