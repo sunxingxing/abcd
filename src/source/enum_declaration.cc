@@ -1,11 +1,12 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "numeric_enum.h"
+#include "enum_declaration.h"
 #include "abcd/source/scalar_expression.h"
 #include <bit>
 #include <cmath>
 #include <map>
+#include <set>
 
 namespace abcd::source {
 namespace {
@@ -126,7 +127,7 @@ class EnumWrites {
  public:
   EnumWrites(const FunctionTree& tree, const BindingInitializers& plan)
       : tree_(tree), plan_(plan), target_(tree.parameters.front().symbol) {}
-  std::optional<NumericEnum> Collect() {
+  std::optional<EnumDeclaration> Collect() {
     const auto* block = std::get_if<BlockStmt>(&tree_.statements[tree_.body.value].statement);
     result_.name = tree_.names[tree_.inferred_name->value];
     if (!block || !IsSourceIdentifier(result_.name)) return {};
@@ -154,14 +155,15 @@ class EnumWrites {
     }
     return std::get_if<TreeLiteral>(&Node(tree_, id));
   }
-  std::u16string_view Text(ExprId id) const {
+  std::optional<std::u16string_view> StringValue(ExprId id) const {
     const auto* literal = Literal(id);
     const auto* text = literal ? std::get_if<TextId>(literal) : nullptr;
-    return text ? std::u16string_view(tree_.texts[text->value]) : std::u16string_view{};
+    if (!text) return {};
+    return tree_.texts[text->value];
   }
   std::u16string_view Key(const MemberKey& key) const {
     if (const auto* name = std::get_if<NameId>(&key)) return tree_.names[name->value];
-    return Text(std::get<ComputedKey>(key).expression);
+    return StringValue(std::get<ComputedKey>(key).expression).value_or(u"");
   }
   std::optional<double> Number(ExprId id) const {
     bool minus = false;
@@ -197,34 +199,63 @@ class EnumWrites {
     return member && write.lookup == analysis::PropertyLookup::kObject &&
         Read(tree_, member->base) == target_ ? member : nullptr;
   }
-  bool Forward(StmtId id, const MemberTarget& member, ExprId rhs) {
+  bool Forward(StmtId id, const MemberTarget& member, ExprId rhs, bool reversed) {
     const auto name = Key(member.key);
-    const auto value = ForwardValue(rhs);
-    if (!IsSourceIdentifier(name) || !value || !values_.emplace(name, *value).second) return false;
-    pending_.emplace(name, result_.entries.size());
-    result_.entries.push_back({name, *value, id, {}});
-    last_forward_[*value] = name;
+    if (!IsSourceIdentifier(name) || !members_.insert(name).second) return false;
+    // A private snapshot may have moved to its only observation. Classify
+    // the projected value but retain the destination id for token capture.
+    const auto destination = rhs;
+    while (const auto replacement = plan_.replacements[rhs.value]) rhs = *replacement;
+    // TypeScript string members have no numeric reverse entry. An empty
+    // string is still a value, distinct from a missing constant.
+    if (const auto text = StringValue(rhs)) {
+      if (reversed) return false;
+      strings_.insert(name);
+      result_.entries.push_back({name, *text, id, {}});
+      return true;
+    }
+    if (const auto value = ForwardValue(rhs)) {
+      values_.emplace(name, *value);
+      if (!reversed) pending_.emplace(name, result_.entries.size());
+      result_.entries.push_back({name, *value, id, {}});
+      last_forward_[*value] = name;
+      if (reversed) last_reverse_[*value] = name;
+      return true;
+    }
+    // The assignment expression itself supplies the reverse key. A second
+    // computation, even of an identical call, would not prove value identity.
+    if (Literal(rhs)) return false;
+    if (!reversed) {
+      // String aliases read an earlier field without a reverse write.
+      // Preserve the read itself rather than substituting its prior value.
+      const auto* read = std::get_if<MemberExpr>(&Node(tree_, rhs));
+      if (!read || read->lookup != analysis::PropertyLookup::kObject ||
+          Read(tree_, read->base) != target_ || !strings_.contains(Key(read->key))) return false;
+      strings_.insert(name);
+    }
+    result_.computed = true;
+    result_.entries.push_back({name, EnumDeclaration::Computed{destination, {}}, id, {}});
     return true;
   }
   bool Write(StmtId id, ExprId expression) {
     const auto* write = std::get_if<AssignmentExpr>(&Node(tree_, expression));
     const auto* member = write ? Target(*write) : nullptr;
     if (!member) return false;
-    if (!Key(member->key).empty()) return Forward(id, *member, write->value);
+    if (!Key(member->key).empty()) return Forward(id, *member, write->value, false);
     const auto* index = std::get_if<ComputedKey>(&member->key);
     if (!index) return false;
-    const auto name = Text(write->value);
-    auto number = Number(index->expression);
+    const auto name = StringValue(write->value);
+    if (!name) return false;
     if (const auto* nested = std::get_if<AssignmentExpr>(&Node(tree_, index->expression))) {
       const auto* inner = Target(*nested);
-      if (!inner || Key(inner->key) != name || !Forward(id, *inner, nested->value)) return false;
-      number = result_.entries.back().number;
+      return inner && Key(inner->key) == *name && Forward(id, *inner, nested->value, true);
     }
-    const auto found = pending_.find(name);
-    if (found == pending_.end() || number != result_.entries[found->second].number) return false;
+    const auto number = Number(index->expression);
+    const auto found = pending_.find(*name);
+    if (found == pending_.end() || number != std::get<double>(result_.entries[found->second].value)) return false;
     // Repeated values are legal. Only describe an enum if its final
     // reverse lookup will name the last declared member of each value.
-    last_reverse_[*number] = name;
+    last_reverse_[*number] = *name;
     auto& entry = result_.entries[found->second];
     if (entry.forward == previous_) entry.adjacent_reverse = id;
     pending_.erase(found);
@@ -233,14 +264,15 @@ class EnumWrites {
   const FunctionTree& tree_;
   const BindingInitializers& plan_;
   SymbolId target_;
-  NumericEnum result_;
+  EnumDeclaration result_;
   std::optional<StmtId> previous_;
+  std::set<std::u16string_view> members_, strings_;
   std::map<double, std::u16string_view> last_forward_, last_reverse_;
   std::map<std::u16string_view, double> values_;
   std::map<std::u16string_view, std::size_t> pending_;
 };
 }  // namespace
-std::optional<NumericEnum> InferNumericEnum(const FunctionTree& tree, const BindingInitializers& plan) {
+std::optional<EnumDeclaration> InferEnumDeclaration(const FunctionTree& tree, const BindingInitializers& plan) {
   if (!tree.inferred_name || tree.parameters.size() != 1) return {};
   return EnumWrites(tree, plan).Collect();
 }

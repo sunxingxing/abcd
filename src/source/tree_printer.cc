@@ -18,7 +18,7 @@
 #include "discarded_read.h"
 #include "class_names.h"
 #include "constructor_spelling.h"
-#include "numeric_enum.h"
+#include "enum_declaration.h"
 #include "class_stack.h"
 #include "../analysis/register_value_rule.h"
 #include "nullish_syntax.h"
@@ -39,6 +39,8 @@
 #include <memory>
 #include <new>
 #include <ostream>
+#include <sstream>
+#include <utility>
 #include <stdexcept>
 
 #include "abcd/source/scalar_expression.h"
@@ -672,14 +674,19 @@ class TreePrinter {
     if (ProgramBody() && !script_body_) {
       for (const auto& candidate : ModuleEnumCandidates(*family_)) {
         current_ = candidate.function.value;
-        auto inferred = InferNumericEnum(Tree(), Initializers());
+        auto inferred = InferEnumDeclaration(Tree(), Initializers());
         if (!inferred) continue;
-        for (const auto& entry : inferred->entries) {
+        auto [where, inserted] = enums_.emplace(candidate.declaration, std::move(*inferred));
+        if (!inserted) continue;
+        for (auto& entry : where->second.entries) {
+          if (auto* computed = std::get_if<EnumDeclaration::Computed>(&entry.value)) {
+            enum_expressions_.emplace(std::pair{current_, computed->expression},
+                EnumCapture{current_, where->second.name, computed});
+          }
           if (!entry.adjacent_reverse) continue;
           enum_lines_.emplace(std::pair{current_, entry.forward}, EnumLine::kForward);
           enum_lines_.emplace(std::pair{current_, *entry.adjacent_reverse}, EnumLine::kReverse);
         }
-        enums_.emplace(candidate.declaration, std::move(*inferred));
       }
       current_ = family_->root.value;
     }
@@ -1277,6 +1284,7 @@ class TreePrinter {
   void Append(std::string_view text) {
     TreePrintSiteScope site(TreePrintSite::kTokenOutput);
     if (text.size() > std::numeric_limits<std::size_t>::max() - written_) { throw Error::kOutputLimit; }
+    if (enum_capture_) enum_capture_->value->spelling.append(text);
     output_.write(text.data(), static_cast<std::streamsize>(text.size()));
     if (!output_) throw Error::kWrite;
     written_ += text.size();
@@ -1284,6 +1292,12 @@ class TreePrinter {
   }
   void Quoted(std::u16string_view text) {
     TreePrintSiteScope site(TreePrintSite::kTokenOutput);
+    if (enum_capture_) {
+      std::ostringstream quoted;
+      if (std::holds_alternative<EmitError>(WriteStringLiteral(text, quoted))) throw Error::kWrite;
+      Append(quoted.view());
+      return;
+    }
     const auto written = WriteStringLiteral(text, output_);
     if (const auto* bytes = std::get_if<std::size_t>(&written)) {
       if (*bytes > std::numeric_limits<std::size_t>::max() - written_) throw Error::kOutputLimit;
@@ -1376,6 +1390,15 @@ class TreePrinter {
       if (parameter != stored) { Identifier(Names().BindingName(Tree().names[Tree().symbols[parameter.value].name.value])); return; }
     }
     const auto name = Names().BindingName(Tree().names[Tree().symbols[stored.value].name.value]);
+    if (enum_capture_ && current_ == enum_capture_->owner && stored == Tree().parameters.front().symbol) {
+      // The initializer parameter denotes the enum object. Only the
+      // declaration uses its module name, never the executable binding.
+      auto* capture = std::exchange(enum_capture_, nullptr);
+      capture->value->spelling.append(capture->name.begin(), capture->name.end());
+      Identifier(name);
+      enum_capture_ = capture;
+      return;
+    }
     if (Tree().self_form == SelfForm::kModuleEntryInput && stored == Tree().self && !CallableEntryBody() &&
         !Result().module_entry_binding) {
       // The final name projection may discard an unused frame read.
@@ -2839,6 +2862,10 @@ class TreePrinter {
   }
   void Run(ExprId id) { Run(ExpressionOperand{id, {}}); }
   void BeginExpression(ExprId id) {
+    if (!enum_expressions_.empty() && !enum_capture_) {
+      const auto at = enum_expressions_.find({current_, id});
+      if (at != enum_expressions_.end()) enum_capture_ = &at->second;
+    }
     Result().expressions[id.value].begin = written_;
     Result().expression_extents[id.value] = GeneratedExtent::kSpan;
     Push(EndExpression{id});
@@ -3289,7 +3316,11 @@ class TreePrinter {
       else Expression(node);
     }, Tree().expressions[id.value].expression);
   }
-  void Run(EndExpression end) { Result().expressions[end.id.value].end = written_; }
+  void Run(EndExpression end) {
+    Result().expressions[end.id.value].end = written_;
+    if (enum_capture_ && enum_capture_->owner == current_ && enum_capture_->value->expression == end.id)
+      enum_capture_ = nullptr;
+  }
   void Run(ProjectElidedOperands projection) {
     // Normalize origins of every omitted owned operand, independent of the
     // expression's grammar. Retained descendants keep their actual spans.
@@ -4486,19 +4517,36 @@ class TreePrinter {
     if (node.exit_placeholder)
       Push(ProjectedExpression{*node.exit_placeholder, written_, written_, GeneratedExtent::kBoundary});
   }
-  void WriteEnum(const NumericEnum& inferred, std::size_t depth) {
-    Append("// Inferred TypeScript numeric enum\n");
+  void WriteEnum(const EnumDeclaration& inferred, std::size_t depth) {
+    if (inferred.computed) {
+      // Reuse the already emitted token stream. No second expression walk
+      // or execution. A missing span or multiline token cannot be copied
+      // verbatim into a line comment.
+      for (const auto& entry : inferred.entries) {
+        const auto* computed = std::get_if<EnumDeclaration::Computed>(&entry.value);
+        if (!computed) continue;
+        const auto& text = computed->spelling;
+        if (text.empty() || text.find_first_of("\r\n") != std::string::npos ||
+            text.find("\xe2\x80\xa8") != std::string::npos || text.find("\xe2\x80\xa9") != std::string::npos) return;
+      }
+      Append("\n"); Run(Indent{depth});
+    }
+    Append("// Inferred TypeScript enum\n");
     Run(Indent{depth}); Append("// enum "); Identifier(inferred.name); Append(" {\n");
     for (const auto& entry : inferred.entries) {
       Run(Indent{depth}); Append("//   "); Identifier(entry.name); Append(" = ");
-      Numeric(entry.number); Append(",\n");
+      if (const auto* number = std::get_if<double>(&entry.value)) Numeric(*number);
+      else if (const auto* text = std::get_if<std::u16string_view>(&entry.value)) Quoted(*text);
+      else Append(std::get<EnumDeclaration::Computed>(entry.value).spelling);
+      Append(",\n");
     }
-    Run(Indent{depth}); Append("// }\n"); Run(Indent{depth});
+    Run(Indent{depth}); Append("// }");
+    Append("\n"); Run(Indent{depth});
   }
   void Run(Statement at) {
     if (!enums_.empty() && ProgramBody()) {
       const auto found = enums_.find(at.id);
-      if (found != enums_.end()) WriteEnum(found->second, at.depth);
+      if (found != enums_.end() && !found->second.computed) WriteEnum(found->second, at.depth);
     }
     depth_ = at.depth;
     if (const auto* selection=CloseSelection(); selection && selection->live) {
@@ -4590,7 +4638,13 @@ class TreePrinter {
       PrintObjectRest(at.id, Original()->object_rests[*Variables().object_rests[at.id.value]]);
     else std::visit([&](const auto& node) { StatementNode(node, at); }, Tree().statements[at.id.value].statement);
   }
-  void Run(EndStatement end) { Result().statements[end.id.value].end = written_; }
+  void Run(EndStatement end) {
+    Result().statements[end.id.value].end = written_;
+    if (!enums_.empty() && ProgramBody()) {
+      const auto found = enums_.find(end.id);
+      if (found != enums_.end() && found->second.computed) WriteEnum(found->second, depth_);
+    }
+  }
   void Run(BlockCursor at) {
     const auto private_scope = ScriptPrivateBlock(at);
     if (!generator_method_body_ && generator_invocation_cut_ && ClassRoot() && at.id == Tree().body &&
@@ -5107,7 +5161,14 @@ class TreePrinter {
   const ConstructedFamily* family_ = nullptr;
   enum class EnumLine { kForward, kReverse };
   std::map<std::pair<std::size_t, StmtId>, EnumLine> enum_lines_;
-  std::map<StmtId, NumericEnum> enums_;
+  std::map<StmtId, EnumDeclaration> enums_;
+  struct EnumCapture {
+    std::size_t owner;
+    std::u16string_view name;
+    EnumDeclaration::Computed* value;
+  };
+  std::map<std::pair<std::size_t, ExprId>, EnumCapture> enum_expressions_;
+  EnumCapture* enum_capture_ = nullptr;
   ConstructorSpelling constructor_;
   const ClassTreeContext* class_root_ = nullptr;
   const ClassKeyWriter* class_key_ = nullptr;
