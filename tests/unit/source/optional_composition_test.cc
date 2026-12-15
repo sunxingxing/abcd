@@ -136,6 +136,31 @@ struct Syntax {
     if(capture)tree.closure_captures.push_back(receiver);
     return branch;
   }
+  enum class CopyCase { kBoth, kNested, kPrefixOnly, kTailOnly, kMissing, kChanged, kCaptured };
+  StmtId CopyTail(CopyCase form) {
+    const auto source = Temporary(), alias = Temporary(), callee = Temporary();
+    const auto saved = Temporary(), result = Temporary();
+    const auto copy = [&](SymbolId to, SymbolId from) {
+      return Add(ExpressionStmt{Store(to, Read(from))});
+    };
+    const auto save = [&] { return Block({copy(alias, source)}); };
+    auto alternate = form == CopyCase::kMissing ? Block({}) : save();
+    if (form == CopyCase::kNested)
+      alternate = Block({Add(IfStmt{Read({0}), save(), alternate})});
+    std::vector<StmtId> body{copy(source, {0}), Add(IfStmt{Read({0}), save(), alternate})};
+    if (form == CopyCase::kChanged) body.push_back(Add(ExpressionStmt{Store(source, Undefined())}));
+    if (form == CopyCase::kCaptured) tree.closure_captures.push_back(alias);
+    body.push_back(copy(saved, form == CopyCase::kTailOnly ? source : alias));
+    const auto method = Store(callee, Add(MemberExpr{Read({0}), NameId{2}}));
+    const auto invoke = Add(ExpressionStmt{Add(CallExpr{Read(callee), {}, CallReference::kGuardedMember})});
+    const auto skip = Block({copy(result, form == CopyCase::kPrefixOnly ? source : alias)});
+    const auto live = Block({copy(saved, source), invoke, copy(result, source)});
+    const auto root = Add(IfStmt{Guard(callee, method), skip, live});
+    body.push_back(root);
+    body.push_back(Add(ReturnStmt{Read(result)}));
+    Body(body);
+    return root;
+  }
   StmtId CommonTail(unsigned count,bool split=false) {
     const auto callee=Temporary(),result=Temporary();std::vector<StmtId> body;
     const NameId tick{static_cast<std::uint32_t>(tree.names.size())};tree.names.push_back(u"tick");
@@ -266,6 +291,20 @@ int main() {
     const auto rejected=PlanNullishSyntax(syntax.tree);
     Check(std::holds_alternative<TreeStructureError>(rejected));
     Check(std::get<TreeStructureError>(rejected)==TreeStructureError::kOwnership);
+  }
+  using Case = Syntax::CopyCase;
+  for (auto form : {Case::kBoth, Case::kNested, Case::kPrefixOnly, Case::kTailOnly, Case::kMissing, Case::kChanged, Case::kCaptured}) {
+    Syntax syntax;
+    const auto root = syntax.CopyTail(form);
+    const auto plan = Plan(syntax.tree);
+    const bool safe = form == Case::kBoth || form == Case::kNested || form == Case::kPrefixOnly || form == Case::kTailOnly;
+    Check(plan.statement_projections[root.value].has_value() == safe);
+    if (safe) {
+      CheckReplay(syntax.tree, plan);
+      std::ostringstream printed;
+      Check(std::holds_alternative<PrintedFunction>(PrintFunctionTree(syntax.tree, printed)));
+      Check(printed.str().find("m?.()") != std::string::npos);
+    }
   }
   for(const auto count:{0u,1u,200u,201u,400u,800u})for(const bool split:{false,true}) {
     Syntax syntax;const auto root=syntax.CommonTail(count,split);const auto plan=Plan(syntax.tree);
