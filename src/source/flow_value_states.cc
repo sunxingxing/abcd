@@ -3,20 +3,38 @@
 
 #include "method_performance.h"
 #include "flow_value_states.h"
-#include "flow_dominance.h"
+#include "binding_paths.h"
 #include "live_bindings.h"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 namespace abcd::source {
 std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
-    const RecoveryFlow& flow, FlowReachability* reached) {
+    const RecoveryFlow& flow, FlowReachability* reached, const FunctionTree* tree, const FlowEffectInput* completion) {
   using Error=TreeStructureError;
   try {
     const MethodPerformanceScope performance(MethodPhase::kFlowValueStates, true);
     auto& memory = *std::pmr::new_delete_resource();
     FlowValueStates result;result.owner=&flow;result.topology=flow.TopologyStamp();
+    result.tree=tree; result.completion=completion;
     const auto count=flow.events.size();
+    RequireTree(!completion || (tree && completion->evaluations.size()==tree->expressions.size()),Error::kOwnership);
+    // A callback contributes the entire language domain and invalidates
+    // provenance on its own executable edge. No older value can widen either.
+    // Keep the predecessor whenever operand refinement can remove this effect.
+    const auto clobbers=[&](const FlowEdge& edge) {
+      const auto& event=flow.events[edge.from.value];
+      if(!completion || !event.MayInvokeUserCode(edge.completion) || !event.expression ||
+          event.kind!=FlowEventKind::kEvaluation || event.definition || event.input) return false;
+      RequireTree(event.expression->value < tree->expressions.size(), Error::kOwnership);
+      // NormalValueEffects refines coercions from operands. Assignment
+      // retention also depends on a solver-owned table unavailable here.
+      const auto& node=tree->expressions[event.expression->value].expression;
+      if(std::holds_alternative<UnaryExpr>(node)||std::holds_alternative<BinaryExpr>(node)||
+          std::holds_alternative<UpdateExpr>(node)||std::holds_alternative<AssignmentExpr>(node))return false;
+      const auto effects=EvaluateFlowEventEffects(flow,*tree,event,*completion,{event.read_completion,true});
+      return FlowEvent::MayInvokeUserCode(edge.completion,effects.retention,effects.intrinsic);
+    };
     RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
     std::pmr::vector<FlowPoint> pending(&memory);
     std::vector<SoleFlowEdge> parents;
@@ -57,117 +75,8 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     if (queries.empty()) {
       return result;
     }
-    // Single-predecessor regions form a forest even when a node branches.
-    // This is sparse evaluation graph construction, never a recovery admission:
-    // every other edge is retained at an explicit join/unit boundary.
-    const auto boundary=[&](FlowPoint point) {
-      const auto& event=flow.events[point.value];
-      return event.ResetsScopeUnit()||event.ResetsLoopUnit();
-    };
-    const auto same_context=[&](const FlowEdge& edge) {
-      if(boundary(edge.from)||boundary(edge.to))return false;
-      if(!flow.scopes)return true;
-      const auto& scopes=*flow.scopes;
-      const auto unchanged=[&](const auto& contexts) {
-        // An absent context table stays absent; TransferBinding still rejects
-        // units requiring it. Partial tables cannot certify interval equality.
-        if(contexts.empty())return true;
-        if(contexts.size()!=count)return false;
-        const auto& from=contexts[edge.from.value];const auto& to=contexts[edge.to.value];
-        return from.before==from.after&&from.after==to.before&&to.before==to.after;
-      };
-      return unchanged(scopes.events)&&unchanged(scopes.loop_events);
-    };
-    if (!reached) parents.resize(count);
-    for(std::size_t i=0;i<count;++i) {
-      if(!result.reachable[i])continue;
-      if (!reached) for (auto edge = flow.events[i].incoming; edge; edge = flow.edges[*edge].incoming) {
-        if (result.reachable[flow.edges[*edge].from.value]) parents[i].Add(*edge);
-      }
-      const auto parent = parents[i].Only();
-      if (FlowPoint{static_cast<std::uint32_t>(i)} == flow.entry || !parent || !same_context(flow.edges[*parent])) {
-        parents[i].Reset();
-        pending.push_back({static_cast<std::uint32_t>(i)});
-      }
-    }
-    struct Action {FlowPoint point;SymbolId binding;auto operator<=>(const Action&)const=default;};
-    std::pmr::vector<Action> actions(&memory);
-    for(const auto& definition:flow.definitions){actions.push_back({definition.point,definition.binding});}
-    for(const auto& reference:flow.references){if(reference.kind==FlowReferenceKind::kWrite)actions.push_back({reference.point,reference.binding});}
-    for(std::size_t i=0;i<flow.bindings.size();++i){if(flow.bindings[i].allocation)actions.push_back({*flow.bindings[i].allocation,SymbolId{static_cast<std::uint32_t>(i)}});}
-    const auto action_less=[&](const Action& a,const Action& b){return a<b;};
-    std::sort(actions.begin(),actions.end(),action_less);
-    actions.erase(std::unique(actions.begin(),actions.end()),actions.end());
-    // Every forest edge examines only the actions at its predecessor.
-    // Keep point order, but find its row without searching all action sites.
-    std::pmr::vector<std::uint32_t> action_offsets(&memory);
-    if(!actions.empty()) {
-      RequireTree(actions.size()<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      action_offsets.resize(count+1);
-      for(const auto& action:actions) {
-        RequireTree(action.point.value<count,Error::kOwnership);
-        ++action_offsets[static_cast<std::size_t>(action.point.value)+1];
-      }
-      for(std::size_t i=1;i<action_offsets.size();++i) {
-        action_offsets[i]+=action_offsets[i-1];
-      }
-    }
-    const auto actions_at=[&](FlowPoint point) -> std::span<const Action> {
-      if(action_offsets.empty())return {};
-      const auto first=action_offsets[point.value];
-      const auto last=action_offsets[static_cast<std::size_t>(point.value)+1];
-      return std::span<const Action>{actions}.subspan(first,last-first);
-    };
-    // Path-copying array: O(log B) per actual binding action, O(log B) per
-    // query. No B-element environment copy and no graph walk per binding.
-    struct MapNode {FlowLink left,right;FlowPoint value;};
-    std::pmr::vector<MapNode> maps(&memory);
-    struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
-    std::pmr::vector<State> states(&memory);states.resize(count);
-    const auto set=[&](auto&& self,FlowLink prior,std::size_t first,std::size_t last,SymbolId binding,FlowPoint value)->FlowLink {
-      RequireTree(first<last&&binding.value>=first&&binding.value<last,Error::kBinding);
-      RequireTree(maps.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      const auto id=maps.size();maps.push_back(prior?maps[*prior]:MapNode{});
-      if(last-first==1){maps[id].value=value;return FlowLink{id};}
-      const auto middle=first+(last-first)/2;
-      if(binding.value<middle){const auto child=self(self,maps[id].left,first,middle,binding,value);maps[id].left=child;}
-      else {const auto child=self(self,maps[id].right,middle,last,binding,value);maps[id].right=child;}
-      return FlowLink{id};
-    };
-    std::size_t visited=0;
-    while(!pending.empty()) {
-      const auto point=pending.back();pending.pop_back();++visited;
-      auto& state=states[point.value];
-      if(const auto parent=parents[point.value].Only()) {
-        const auto& edge=flow.edges[*parent];state=states[edge.from.value];++state.depth;
-        for(const auto& action:actions_at(edge.from)) {
-          state.map=set(set,state.map,0,flow.bindings.size(),action.binding,point);
-        }
-        if(flow.events[edge.from.value].MayInvokeUserCode(edge.completion))state.callback=point;
-      } else state.root=point;
-      for(auto edge=flow.events[point.value].outgoing;edge;edge=flow.edges[*edge].outgoing) {
-        const auto target=flow.edges[*edge].to;if(parents[target.value].Is(*edge))pending.push_back(target);
-      }
-    }
-    std::size_t reached=0;for(const auto value:result.reachable){reached+=value!=0;}
-    RequireTree(visited==reached,Error::kOwnership);
-    const auto canonical=[&](LiveBinding fact) {
-      RequireTree(fact.point.value<count&&fact.binding.value<flow.bindings.size(),Error::kOwnership);
-      if(!result.reachable[fact.point.value])return fact;
-      const auto& state=states[fact.point.value];
-      if(state.root==fact.point)return fact;
-      auto point=state.root;auto node=state.map;
-      std::size_t first=0,last=flow.bindings.size();
-      while(node) {
-        if(last-first==1){point=maps[*node].value;break;}
-        const auto middle=first+(last-first)/2;
-        if(fact.binding.value<middle){node=maps[*node].left;last=middle;}
-        else {node=maps[*node].right;first=middle;}
-      }
-      if(state.callback&&flow.bindings[fact.binding.value].MayBeChangedByUserCode()&&
-          states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
-      return LiveBinding{point,fact.binding};
-    };
+    BindingPaths paths(flow,result.reachable,std::move(parents));
+    const auto canonical=[&](LiveBinding fact){return paths.Source(fact,true);};
     while(!queries.empty()) {
       const auto query=queries.back();queries.pop_back();
       if(!result.reachable[query.point.value])continue;
@@ -183,11 +92,12 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         if(definition&&flow.definitions[definition->value].binding==fact.binding)continue;
         // Allocation actions are value boundaries too, but only the common
         // transfer above decides whether the unit survives an allocation.
-        const auto row=actions_at(incoming.from);
-        const auto action=std::lower_bound(row.begin(),row.end(),fact.binding,[&](const Action& a,SymbolId b) {
+        const auto row=paths.ActionsAt(incoming.from);
+        const auto action=std::lower_bound(row.begin(),row.end(),fact.binding,[&](const BindingPaths::Action& a,SymbolId b) {
           return a.binding<b;
         });
         if(action!=row.end()&&action->binding==fact.binding)continue;
+        if(flow.bindings[fact.binding.value].MayBeChangedByUserCode() && clobbers(incoming))continue;
         add({incoming.from,fact.binding});
       }
     }
@@ -195,8 +105,6 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     // vectors and action index own no facts needed by the output.
     decltype(pending){std::move(pending)};
     decltype(parents){std::move(parents)};
-    decltype(actions){std::move(actions)};
-    decltype(action_offsets){std::move(action_offsets)};
     decltype(queries){std::move(queries)};
     facts.Publish(result.states);
     result.canonical.resize(result.states.size());

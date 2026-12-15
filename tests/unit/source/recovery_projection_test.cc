@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/flow_units.h"
+#include "../../../src/source/binding_paths.h"
 #include "../../../src/source/exception_stage_recovery.h"
 #include "../../../src/source/binding_normalization.h"
 #include "../../../src/source/expression_observation.h"
@@ -100,7 +101,7 @@ std::variant<FlowNormalKinds,TreeStructureError> CheckedFlowNormalKinds(
     const FlowEffectInput* completion=nullptr,const FlowInitializationProgram* initialization=nullptr) {
   auto dense=AnalyzeFlowNormalKinds(tree,flow,live,input,completion,initialization);
   if(const auto* expected=std::get_if<FlowNormalKinds>(&dense)) {
-    auto prepared=BuildFlowValueStates(flow);Check(std::holds_alternative<FlowValueStates>(prepared));
+    auto prepared=BuildFlowValueStates(flow,nullptr,&tree,completion);Check(std::holds_alternative<FlowValueStates>(prepared));
     const auto sparse=AnalyzeFlowNormalKinds(tree,flow,std::get<FlowValueStates>(prepared),input,completion,initialization);
     Check(std::holds_alternative<FlowNormalKinds>(sparse));const auto& actual=std::get<FlowNormalKinds>(sparse);
     Check(actual.expressions==expected->expressions);Check(actual.truths==expected->truths);Check(actual.executable==expected->executable);
@@ -1959,6 +1960,47 @@ void SparseStateScaling() {
   Check(metadata.truths==source.truths);
 }
 
+void CallbackTransport() {
+  FunctionTree tree{};
+  tree.expressions={{SymbolExpr{{0}},{0}},{CallExpr{{0},{0,0},CallReference::kValue},{0}}};
+  std::vector<ExpressionEvaluation> evaluations(2,ExpressionEvaluation::kRequired);
+  std::vector<std::uint8_t> stores(2);
+  const FlowEffectInput input{evaluations,stores,{},{},{}};
+  for(unsigned length : {200U,201U,1000U}) {
+    RecoveryFlow flow;
+    flow.events.resize(length);
+    flow.bindings.resize(2);
+    flow.bindings[0].kind=BindingKind::kLocal;
+    flow.bindings[0].exposure=FlowBindingExposure::kObservable;
+    flow.bindings[1].exposure=FlowBindingExposure::kPrivate;
+    for(auto& event:flow.events)event.effect=ExpressionEvaluation::kInert;
+    for(unsigned i=1;i<length;++i) {
+      flow.events[i-1].outgoing=flow.edges.size();
+      flow.events[i].incoming=flow.edges.size();
+      flow.edges.push_back({{i-1},{i},FlowCompletion::kNormal,{},{}});
+    }
+    auto& call=flow.events[length/2];
+    call.kind=FlowEventKind::kEvaluation;
+    call.expression=ExprId{1};
+    call.effect=ExpressionEvaluation::kRequired;
+    flow.events[length-2].read=SymbolId{0};
+    flow.events[length-1].read=SymbolId{1};
+    const auto dense=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
+    const auto live=std::get<FlowLiveness>(AnalyzeInitializerLiveness(flow));
+    Check(live.reachable==dense.reachable && live.live_definitions==dense.live_definitions);
+    for(unsigned b:{0U,1U})Check(live.live_in.Contains({flow.entry,{b}}));
+    Check(live.live_in.Contains({{1},{1}}) && !live.live_in.Contains({{1},{0}}));
+    for(bool refined:{false,true}) {
+      if(refined)flow.original_effects={std::nullopt,SourceEffects{}};
+      const auto states=std::get<FlowValueStates>(BuildFlowValueStates(flow,nullptr,&tree,&input));
+      const auto entry=[&](unsigned b) {
+        return std::binary_search(states.states.begin(),states.states.end(),LiveBinding{flow.entry,{b}});
+      };
+      Check(entry(1) && entry(0)==refined);
+    }
+  }
+}
+
 void CanonicalBoundaries() {
   for (bool loop : {false, true}) {
     RecoveryFlow flow;
@@ -3059,6 +3101,7 @@ int main(int argc,char** argv) {
   YieldRelayProjection();
   RetainedRecoverySubtrees();
   if (argc == 2 && std::string_view(argv[1]) == "--stage-retention") return 0;
+  CallbackTransport();
   CanonicalBoundaries();
   SharedPhysicalPredecessors();
   CheckCarriedRecovery();

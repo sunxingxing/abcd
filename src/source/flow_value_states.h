@@ -10,6 +10,8 @@ class FlowReachability;
 // its own last completion guard; its source skips only unchanged unit/value
 // transport. Joins, successful writes and callback clobbers remain explicit.
 struct FlowValueStates {
+  const FunctionTree* tree=nullptr;
+  const FlowEffectInput* completion=nullptr;
   const RecoveryFlow* owner=nullptr;
   FlowTopologyStamp topology{};
   std::vector<LiveBinding> states;
@@ -19,6 +21,6 @@ struct FlowValueStates {
   std::vector<std::uint8_t> reachable;
 };
 [[nodiscard]] std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
-    const RecoveryFlow&, FlowReachability* = nullptr);
+    const RecoveryFlow&, FlowReachability* = nullptr, const FunctionTree* = nullptr, const FlowEffectInput* = nullptr);
 }
 #endif

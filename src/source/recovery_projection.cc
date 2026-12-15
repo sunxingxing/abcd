@@ -506,14 +506,14 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
       // Joint clauses keep the conservative graph's edge identity until the
       // solve finishes. Early compaction would invalidate their guards.
       {
-        auto analyzed = BuildFlowValueStates(result.flow,
-            reachability_bytes ? &initialization_program.reachability : nullptr);
-        if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-        const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
         // The joint solver owns the changing assignment table. It seeds
         // effects and store retention together from these definitions.
         const FlowEffectInput completion{result.expressions.evaluations,
             result.expressions.normal_stores,{},{}};
+        auto analyzed = BuildFlowValueStates(result.flow,
+            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion);
+        if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
+        const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
         auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));
