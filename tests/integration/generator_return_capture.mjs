@@ -11,6 +11,9 @@ import {pathToFileURL} from 'node:url';
 const [structure, compiler] = process.argv.slice(2);
 const root = mkdtempSync(join(tmpdir(), 'abcd-generator-return-capture-'));
 const sources = {
+  guarded: 'let last; for (const value of iterable) { if (last) yield last; last = value; } probe.save(last);',
+  filtered: 'let last; for (const value of iterable) { if (!value) continue; if (last) yield last; last = value; } if (last) yield last;',
+  skipped: 'for (const value of iterable) { if (value < 0) yield value; probe.save(value); }',
   discarded: 'for (const value of iterable) { yield value; }',
   retained: 'for (const value of iterable) { const next = yield value; probe.save(next); }',
 };

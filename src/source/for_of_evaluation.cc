@@ -171,12 +171,13 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
       if (action->entry != CompletionEdge{graph.phases[original.source.value].input, original.successor}) continue;
     }
     const auto continuation = layout.arms->taken ? layout.arms->taken : layout.next;
-    if (!continuation || (layout.arms->taken && layout.next) || continuation->value >= control.skeleton.nodes.size()) continue;
-    const auto* next_phase = continuation->value < control.units.size()
+    if ((layout.arms->taken && layout.next) ||
+        (continuation && continuation->value >= control.skeleton.nodes.size())) continue;
+    const auto* next_phase = continuation && continuation->value < control.units.size()
         ? std::get_if<PhaseControlUnit>(&control.units[continuation->value]) : nullptr;
-    const auto& synthetic = control.skeleton.nodes[continuation->value].synthetic;
-    const auto* loop = std::get_if<LoopTransfer>(&synthetic);
-    const auto* region = std::get_if<RegionTransfer>(&synthetic);
+    const auto* synthetic = continuation ? &control.skeleton.nodes[continuation->value].synthetic : nullptr;
+    const auto* loop = std::get_if<LoopTransfer>(synthetic);
+    const auto* region = std::get_if<RegionTransfer>(synthetic);
     const auto* arc = loop ? std::get_if<EdgeId>(&loop->source)
         : region ? std::get_if<EdgeId>(&region->source) : nullptr;
     std::optional<EdgeId> next, returned;
@@ -190,7 +191,10 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
         // In a structured loop or labelled region the original NEXT edge
         // can own a transfer instead of a separate destination statement.
         // Keep that verified transfer and its original edge copies.
-        if ((next_phase && original.target == next_phase->block) ||
+        // An empty taken arm with no local successor falls through to the
+        // enclosing join. Both tree passes still consume this exact NEXT
+        // edge (including its copies) before leaving the arm.
+        if (!continuation || (next_phase && original.target == next_phase->block) ||
             (arc && arc->value < control.arcs.size() && arc->value < control.skeleton.edges.size() &&
              control.arcs[arc->value].edge == edge && control.skeleton.edges[arc->value].owner == ControlId{index} &&
              control.skeleton.edges[arc->value].placement == EdgePlacement::kTaken)) next = edge;
@@ -226,7 +230,7 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
     }
     quota.Require(plan.yield_returns.size() < plan.yield_returns.capacity());
     plan.yield_returns.push_back({site->yield, definition->op, branch, action->protocol,
-        close, *continuation, *next, *returned, preparation, preparation_commit, close_entry});
+        close, continuation, *next, *returned, preparation, preparation_commit, close_entry});
   }
   std::ranges::sort(plan.yield_returns, [&](auto a, auto b) { return a < b; },
       &ForOfYieldReturn::branch);
