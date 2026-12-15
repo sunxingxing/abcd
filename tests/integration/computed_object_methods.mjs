@@ -175,6 +175,26 @@ try {
   const expected = await load(source);
   const expectedSpread = await load(spreadMethods);
   for (const level of [0, 2]) {
+    for (const [kind, name] of [['input', 'key'], ['builtin', 'Symbol.iterator']]) {
+      const code = `export function make(key) {
+        return [key, {[${name}]() { return this; }}];
+      }`;
+      const result = recover(`nested-${kind}-O${level}`, code, level);
+      assert.equal(result.record.source_status, 0, JSON.stringify(result.record.source_failure));
+      const {make} = await load(result.source);
+      const seen = [];
+      const key = {[Symbol.toPrimitive]() { seen.push('key'); return symbol; }};
+      const [saved, object] = make(key);
+      assert.equal(saved, key);
+      assert.deepEqual(seen, kind === 'input' ? ['key'] : []);
+      const field = kind === 'input' ? symbol : Symbol.iterator;
+      assert.deepEqual(Reflect.ownKeys(object), [field]);
+      assert.equal(object[field](), object);
+      assert.throws(() => new object[field](), TypeError);
+      const error = new Error('key');
+      if (kind === 'input') assert.throws(() => make({[Symbol.toPrimitive]() { throw error; }}),
+        thrown => thrown === error);
+    }
     for (const method of ['get size() { return first.size; }', '[Symbol.iterator]() { return first.keys(); }']) {
       const code = `export function make() {
         const first = new Map(), second = new Map();
