@@ -271,7 +271,7 @@ target_sources(abcd_source PRIVATE src/source/capture_evaluation.cc)
 target_sources(abcd_source PRIVATE src/source/capture_tree.cc)
 target_sources(abcd_source PRIVATE src/source/capture_aliases.cc)
 target_sources(abcd_source PRIVATE src/source/function_family.cc src/source/lexical_super.cc)
-target_sources(abcd_source PRIVATE src/source/family_enclosure.cc src/source/class_names.cc src/source/constructor_spelling.cc)
+target_sources(abcd_source PRIVATE src/source/family_enclosure.cc src/source/class_names.cc src/source/constructor_spelling.cc src/source/numeric_enum.cc)
 target_sources(abcd_source PRIVATE src/source/family_writes.cc src/source/lexical_stores.cc)
 target_sources(abcd_source PRIVATE src/source/function_file.cc src/source/instance_initialization.cc src/source/array_pattern_normalize.cc src/source/protocol_rebase.cc)
 target_sources(abcd_source PRIVATE src/source/array_pattern_step.cc src/source/array_pattern_close.cc)
@@ -4974,6 +4974,10 @@ if(BUILD_TESTING)
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
         add_test(NAME initialized_receiver_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/initialized_receiver_argument.mjs
+          $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        add_test(NAME numeric_enum_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/numeric_enum.mjs
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
         add_test(NAME receiver_spelling_source_test COMMAND ${ABCD_NODE_EXECUTABLE}

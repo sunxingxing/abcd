@@ -18,6 +18,7 @@
 #include "discarded_read.h"
 #include "class_names.h"
 #include "constructor_spelling.h"
+#include "numeric_enum.h"
 #include "class_stack.h"
 #include "../analysis/register_value_rule.h"
 #include "nullish_syntax.h"
@@ -668,6 +669,20 @@ class TreePrinter {
     PrepareNativeNames();
     current_ = family_->root.value; depth_ = indent;
     WriteSendableTypePrelude(module);
+    if (ProgramBody() && !script_body_) {
+      for (const auto& candidate : ModuleEnumCandidates(*family_)) {
+        current_ = candidate.function.value;
+        auto inferred = InferNumericEnum(Tree(), Initializers());
+        if (!inferred) continue;
+        for (const auto& entry : inferred->entries) {
+          if (!entry.adjacent_reverse) continue;
+          enum_lines_.emplace(std::pair{current_, entry.forward}, EnumLine::kForward);
+          enum_lines_.emplace(std::pair{current_, *entry.adjacent_reverse}, EnumLine::kReverse);
+        }
+        enums_.emplace(candidate.declaration, std::move(*inferred));
+      }
+      current_ = family_->root.value;
+    }
     if (!fields && !module && ClassRoot()) PlanCapturedReceivers();
     if (ClassRoot() && class_root_->Constructor() && !fields && !module)
       constructor_ = PlanConstructorSpelling(Tree(), Initializers(), Names(), scope_);
@@ -4471,7 +4486,20 @@ class TreePrinter {
     if (node.exit_placeholder)
       Push(ProjectedExpression{*node.exit_placeholder, written_, written_, GeneratedExtent::kBoundary});
   }
+  void WriteEnum(const NumericEnum& inferred, std::size_t depth) {
+    Append("// Inferred TypeScript numeric enum\n");
+    Run(Indent{depth}); Append("// enum "); Identifier(inferred.name); Append(" {\n");
+    for (const auto& entry : inferred.entries) {
+      Run(Indent{depth}); Append("//   "); Identifier(entry.name); Append(" = ");
+      Numeric(entry.number); Append(",\n");
+    }
+    Run(Indent{depth}); Append("// }\n"); Run(Indent{depth});
+  }
   void Run(Statement at) {
+    if (!enums_.empty() && ProgramBody()) {
+      const auto found = enums_.find(at.id);
+      if (found != enums_.end()) WriteEnum(found->second, at.depth);
+    }
     depth_ = at.depth;
     if (const auto* selection=CloseSelection(); selection && selection->live) {
       const auto& plan = Initializers();
@@ -4712,9 +4740,12 @@ class TreePrinter {
     if(Variables().braces.statements[child.value]==BraceReason::kStatementList){
       Push(Statement{child,depth,BlockForm::kList});return;
     }
-    Push(std::string_view("\n"));
+    // Retain both assignment spans and the original [[Set]] order.
+    const auto line = enum_lines_.find({current_, child});
+    const bool pair = line != enum_lines_.end();
+    Push(std::string_view(pair && line->second == EnumLine::kForward ? " " : "\n"));
     Push(Statement{child, depth, BlockForm::kBraced, true, predicate_cases});
-    Push(Indent{depth});
+    if (!pair || line->second != EnumLine::kReverse) Push(Indent{depth});
   }
   void StaticScope(std::optional<StmtId> scope,std::size_t depth) {
     if(scope==static_scope_)return;
@@ -5074,6 +5105,9 @@ class TreePrinter {
   const FunctionTree* tree_ = nullptr;
   const OriginalFlow* original_ = nullptr;
   const ConstructedFamily* family_ = nullptr;
+  enum class EnumLine { kForward, kReverse };
+  std::map<std::pair<std::size_t, StmtId>, EnumLine> enum_lines_;
+  std::map<StmtId, NumericEnum> enums_;
   ConstructorSpelling constructor_;
   const ClassTreeContext* class_root_ = nullptr;
   const ClassKeyWriter* class_key_ = nullptr;
