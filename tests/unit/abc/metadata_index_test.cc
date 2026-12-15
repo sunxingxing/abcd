@@ -188,6 +188,17 @@ int main() {
   Check(index.methods[0].code->offset.value == 360);
   Check(index.methods[0].code->instruction_offset.value == 364);
   Check(index.methods[0].code->instruction_bytes == 3);
+  Check(index.records[0].instruction_bytes == 3);
+  {
+    Fixture multiple;
+    multiple.bytes[141] = 2;
+    std::copy_n(multiple.bytes.begin() + 165, 20, multiple.bytes.begin() + 185);
+    auto parsed = multiple.Build();
+    Check(std::get<abcd::abc::MetadataIndex>(parsed).records[0].instruction_bytes == 6);
+    multiple.bytes[194] = 0;  // The second method has no code tag.
+    parsed = multiple.Build();
+    Check(std::get<abcd::abc::MetadataIndex>(parsed).records[0].instruction_bytes == 3);
+  }
   Check(index.methods[0].annotations.count == 0);
 
   {
