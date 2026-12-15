@@ -95,13 +95,11 @@
 ./abcd d app.abc -o output -j 8 --performance-summary > timing.json
 ```
 
-识别到两类核心时，`auto` 和 `balanced` 共享待处理记录。两类线程同时空闲时，性能线程优先领取。性能线程完成任务后可直接接手积压任务，忙于计算或等待输出空间时不阻塞能效线程。运行中的记录由原线程完成。`performance` 和 `efficiency` 分别让计算线程优先使用性能核和能效核。所有模式都让调度和源码写入优先使用能效核。
+默认 `auto` 由操作系统调度全部线程。未指定 `-j` 时使用可用逻辑处理器数，至少 1 个，不为协调和异步写入扣减计算线程。可用 `performance.source_submit_wait_ns` 和 `performance.source_blocked_submissions` 查看等待写入队列空位的总纳秒数和次数。
 
-多线程反编译按每条 Record 的方法字节码总量分档。性能线程从大到小取，能效线程从小到大取。同一档内不精排，例如 4 KiB 到不足 8 KiB 的记录属于同一档。预读命中的源码放在最小档。单线程、全部预读命中、单一档位和需要严格按序交接时沿用输入顺序。可在 `performance.record_schedule` 和 `performance.record_schedule_wall_ns` 查看采用的调度方式和分档耗时。
+多线程反编译按 Record 内的方法字节码总量分档。识别到两类核心时，性能组优先领取大任务，能效组领取小任务，空闲时两组共享剩余任务。预读命中放在最小档。同档内不精排，运行中的记录由原线程完成。`performance.record_schedule` 和 `performance.record_schedule_wall_ns` 分别报告调度方式和分档耗时。
 
-未指定 `-j` 时，混合模式使用全部性能核和扣除两个服务线程后的能效核，单类模式使用对应的物理核数，能效核同样扣除两个服务线程。无法区分核心时，使用系统调度和逻辑处理器数减二。始终保留至少一个计算线程。
-
-Linux 使用可用 CPU 的亲和性掩码，Windows 使用 CPU Sets，macOS 使用 QoS 偏好。系统拒绝请求时，相应线程沿用系统调度。`performance.cpu` 中的 `*_applied` 表示系统接受了请求，`*_claims` 统计各类线程领取的记录数，无法据此推断实际驻留在哪个物理核上。
+显式选择 `balanced`、`performance`、`efficiency` 时，仅对计算线程请求混合、性能核或能效核调度，默认并发数使用对应的物理核数。无法区分时按可用逻辑处理器数调度。Linux 使用 CPU 亲和性，Windows 使用 CPU Sets，macOS 使用 QoS 偏好。协调和写入始终沿用系统调度。`performance.cpu.mechanism` 表示采用的系统接口，`*_workers` 和 `*_claims` 统计队列分组及其领取数，不能用于判断物理核驻留位置。
 
 默认会在本机缓存完整恢复的源码。测量完整重算耗时或不希望写入磁盘缓存时，将环境变量 `ABCD_CACHE_DIR` 设为 `off`。更多选项见 `abcd d --help`。
 

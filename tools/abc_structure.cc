@@ -712,7 +712,7 @@ int Export(const std::filesystem::path& input,
   if (reorder && (!rows.Reorder(output, selected.size()) || !requests.Reorder(output, selected.size())))
     return Fail(ExportError::kOutput);
   const bool write_sources = emit_source && !selected.empty();
-  tools::SourceWriter writer(cpu, write_sources);
+  tools::SourceWriter writer(write_sources, performance_summary);
   auto write = [&](std::size_t ordinal, PreparedRecord& prepared) {
     const auto record_index = selected[ordinal];
     const auto& record = index->records[record_index];
@@ -1030,11 +1030,12 @@ int Export(const std::filesystem::path& input,
     }
     report_fields["performance"] = {{"sha256", Hex(hash->sha256)},
         {"cpu", {{"policy", tools::PolicyName(cpu.policy)},
-                 {"mechanism", pipeline.performance_workers || pipeline.efficiency_workers ||
-                                    pipeline.coordinator_on_efficiency || writer.OnEfficiency()
+                 {"mechanism", cpu.RequestsPlacement() &&
+                                    (pipeline.performance_workers || pipeline.efficiency_workers)
                                    ? tools::CpuMechanism() : std::string_view{"system"}},
-                 {"coordinator_efficiency_applied", pipeline.coordinator_on_efficiency},
-                 {"writer_efficiency_applied", writer.OnEfficiency()},
+                 {"coordinator_efficiency_applied", false},
+                 {"writer_efficiency_applied", false},
+                 {"available_threads", cpu.allowed_threads ? cpu.allowed_threads : tools::RecordWorkers().logical},
                  {"performance_cores", cpu.performance}, {"efficiency_cores", cpu.efficiency},
                  {"performance_workers", pipeline.performance_workers},
                  {"efficiency_workers", pipeline.efficiency_workers},
@@ -1055,6 +1056,8 @@ int Export(const std::filesystem::path& input,
         {"source_bytes", source_bytes}, {"phases", phases.Report()}, {"slow_records", std::move(timings)},
         {"record_schedule", schedule.Ordinals().empty() ? "input_order" : "bytecode_buckets"},
         {"record_schedule_wall_ns", schedule_ns},
+        {"source_submit_wait_ns", writer.SubmitWaitNs()},
+        {"source_blocked_submissions", writer.BlockedSubmissions()},
         {"worker_window_wait_ns", pipeline.worker_window_wait_ns},
         {"worker_output_wait_ns", pipeline.worker_output_wait_ns},
         {"writer_input_wait_ns", pipeline.writer_input_wait_ns}, {"writer_work_ns", pipeline.writer_work_ns},
@@ -1111,9 +1114,9 @@ void PrintHelp(std::ostream& out, Command command) {
          "  -o, --output <dir>   Output directory (default: <filename>_YYYYMMDD_HHMMSS_ffffff beside input)\n"
          "  -j, --workers <n>   Compute workers, 1 to " << tools::RecordWorkers().maximum
       << " (default: " << tools::AutomaticWorkers(tools::DetectCpuPlan(tools::CpuPolicy::kAuto))
-      << ", reserves a coordinator and a source writer, minimum 1)\n"
+      << ", available logical processors, minimum 1)\n"
          "      --cpu-policy <mode>  auto (default), performance, efficiency, balanced\n"
-         "                       Auto and balanced favor ready fast workers. Services prefer efficiency cores.\n"
+         "                       Auto uses system scheduling. Other modes request compute placement only.\n"
          "      --json          Print a machine-readable result\n"
          "      --require-complete  Exit 3 if source recovery is incomplete or empty\n"
          "      --debug-artifacts   Also write a manifest, structure, and source maps\n"

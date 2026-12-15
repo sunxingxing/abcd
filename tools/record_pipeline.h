@@ -67,7 +67,6 @@ constexpr bool CanClaim(WorkerClass role, std::size_t remaining, unsigned ready_
 }
 
 struct RecordPipelineMetrics {
-  bool coordinator_on_efficiency = false;
   unsigned performance_workers = 0, efficiency_workers = 0;
   std::size_t performance_claims = 0, efficiency_claims = 0;
   std::size_t priority_deferrals = 0;
@@ -157,7 +156,8 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     try {
       auto role = cpu.Role(next_worker.fetch_add(1, std::memory_order_relaxed));
       const bool initially_fast = role == WorkerClass::kPerformance;
-      if (!cpu.Apply(role)) role = WorkerClass::kSystem;
+      // Queue roles are independent of OS placement in automatic mode.
+      if (cpu.RequestsPlacement() && !cpu.Apply(role)) role = WorkerClass::kSystem;
       const bool fast = role == WorkerClass::kPerformance;
       const bool slow = role == WorkerClass::kEfficiency;
       std::unique_lock lock(mutex);
@@ -232,10 +232,6 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   });
   try {
     pool.Start(workers);
-    // Linux threads inherit affinity. Narrow the CLI coordinator only after
-    // launching the entire pool so failed placement keeps the original mask.
-    const bool placed = cpu.PlaceService();
-    if (metrics) metrics->coordinator_on_efficiency = placed;
     for (std::size_t ticket = 0; ticket < count; ++ticket) {
       std::unique_lock lock(mutex);
       auto& slot = slots[ticket % slots.size()];

@@ -21,15 +21,11 @@ namespace abcd::tools {
 // active writes, so a slow filesystem cannot retain unbounded source text.
 class SourceWriter {
  public:
-  explicit SourceWriter(const CpuPlan& cpu, bool enabled = true) {
-    if (enabled) thread_ = std::thread([this, &cpu] {
-      efficiency_ = cpu.PlaceService();
-      Run();
-    });
+  explicit SourceWriter(bool enabled = true, bool measure = false) : measure_(measure) {
+    if (enabled) thread_ = std::thread([this] { Run(); });
   }
-  SourceWriter(const CpuPlan&&, bool = true) = delete;
-  // Read only after Finish joins the writer.
-  bool OnEfficiency() const { return efficiency_; }
+  std::int64_t SubmitWaitNs() const { return submit_wait_ns_; }
+  std::size_t BlockedSubmissions() const { return blocked_; }
   ~SourceWriter() { Finish(); }
 
   static bool Write(const std::filesystem::path& path, const source::SourceText& text,
@@ -59,10 +55,19 @@ class SourceWriter {
     if (!thread_.joinable()) return entity;
     const auto bytes = text.AllocatedBytes();
     std::unique_lock lock(mutex_);
-    changed_.wait(lock, [&] {
+    const auto ready = [&] {
       return failure_ || !pending_ || (pending_ < 32 && bytes <= kQueuedSourceBytes &&
                                       retained_ <= kQueuedSourceBytes - bytes);
-    });
+    };
+    if (!ready()) {
+      using Clock = std::chrono::steady_clock;
+      const auto start = measure_ ? Clock::now() : Clock::time_point{};
+      changed_.wait(lock, ready);
+      if (measure_) {
+        ++blocked_;
+        submit_wait_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+      }
+    }
     if (failure_) return failure_;
     queue_.push_back({entity, std::move(path), std::move(text), suffix, bytes});
     retained_ += bytes;
@@ -116,7 +121,9 @@ class SourceWriter {
   std::condition_variable changed_;
   std::deque<Job> queue_;
   std::thread thread_;
-  bool efficiency_ = false;
+  const bool measure_;
+  std::int64_t submit_wait_ns_ = 0;
+  std::size_t blocked_ = 0;
   std::optional<std::uint32_t> failure_;
   std::size_t pending_ = 0, retained_ = 0;
   bool closing_ = false;

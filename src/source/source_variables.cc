@@ -299,7 +299,7 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
     // verifier rebuilds the same plan for externally supplied proposals.
     result.readable=BuildReadableStatements(tree,result.bindings,result.nullish,result.loops,original);
     result.array_patterns=PlanArrayPatternSurfaces(tree,result.bindings,result.loops,result.readable,original);
-    result.readable_equalities=BuildReadableEqualityTargets(tree,result.bindings.replacements);
+    result.readable_equalities=BuildEqualityProjections(tree,result.bindings.replacements);
     return result;
   }catch(TreeStructureError error){trace.failure.cause=error;trace.Propagate();return error;}
   catch(const std::bad_alloc&){ trace.Propagate();return TreeStructureError::kResourceLimit;}

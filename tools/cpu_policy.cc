@@ -39,15 +39,14 @@ std::optional<CpuPolicy> ParseCpuPolicy(std::string_view name) {
 }
 
 unsigned CpuPlan::Automatic(unsigned fallback) const {
-  // One coordinator and one source writer share the efficiency class.
-  constexpr unsigned kServiceThreads = 2;
-  const auto available = [](unsigned n) { return n > kServiceThreads ? n - kServiceThreads : 1u; };
-  if (!Hybrid()) return available(allowed_threads ? allowed_threads : fallback);
+  // Services overlap computation. Do not reserve processors for them.
+  const auto logical = std::max(1u, allowed_threads ? allowed_threads : fallback);
+  if (!Hybrid()) return logical;
   switch (policy) {
-    case CpuPolicy::kAuto:
-    case CpuPolicy::kBalanced: return std::max(performance, available(performance + efficiency));
+    case CpuPolicy::kAuto: return logical;
+    case CpuPolicy::kBalanced: return performance + efficiency;
     case CpuPolicy::kPerformance: return performance;
-    case CpuPolicy::kEfficiency: return available(efficiency);
+    case CpuPolicy::kEfficiency: return efficiency;
   }
   return fallback;
 }

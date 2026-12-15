@@ -63,9 +63,14 @@ with TemporaryDirectory() as scratch:
         assert report["performance"]["coordinator_threads"] == report["performance"]["io_workers"] == 1
         assert sum(cpu[k + "_claims"] for k in ("performance", "efficiency", "system")) == report["recovery"]["selected"]
         p, e = cpu["performance_cores"], cpu["efficiency_cores"]
-        if p and e:
-            count = {"auto": p + max(0, e - 2), "balanced": p + max(0, e - 2),
-                     "performance": p, "efficiency": max(1, e - 2)}[policy]
+        assert not cpu["coordinator_efficiency_applied"] and not cpu["writer_efficiency_applied"]
+        assert report["performance"]["source_submit_wait_ns"] >= 0
+        if policy == "auto":
+            assert cpu["mechanism"] == "system"
+            assert report["workers"] == min(cpu["available_threads"], report["recovery"]["selected"])
+        elif p and e:
+            count = {"balanced": p + e,
+                     "performance": p, "efficiency": e}[policy]
             assert report["workers"] == min(count, report["recovery"]["selected"])
             if policy == "performance":
                 assert cpu["efficiency_workers"] == 0

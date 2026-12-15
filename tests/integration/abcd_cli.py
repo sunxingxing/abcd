@@ -39,7 +39,7 @@ def main():
         assert run().stdout == top_help
         decompile_help = run("decompile", "--help").stdout
         assert "--output" in decompile_help and "--require-complete" in decompile_help
-        limits = re.search(r"--workers <n> +Compute workers, 1 to (\d+) \(default: (\d+), reserves a coordinator", decompile_help)
+        limits = re.search(r"--workers <n> +Compute workers, 1 to (\d+) \(default: (\d+), available logical processors", decompile_help)
         assert limits, decompile_help
         maximum, automatic = map(int, limits.groups())
         assert 1 <= automatic <= maximum and maximum >= 8
