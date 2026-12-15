@@ -1624,13 +1624,18 @@ std::optional<ArrayCallConsumer> ArrayCallUse(const ValueProgram& graph, const E
   if (!uses.first || uses.multiple) return {};
   const auto& input = graph.uses[uses.first->value];
   const auto* call = std::get_if<OpId>(&input.owner);
-  if (!call || input.role != OperandRole::kArgument) return {};
+  if (!call) return {};
   const auto& op = graph.ops[call->value];
-  const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
-  // Member calls still use their saved Reference proof. Here the receiver
-  // has no source evaluation and the original callee placement stays fixed.
-  if (!invoke || invoke->form != CallArgumentForm::kApplyArray ||
-      !HasUndefinedApplyReceiver(graph, plan, op)) return {};
+  // Both forms consume the private argument array after the saved callee.
+  // Member calls need a separate Reference proof. Constructability and
+  // destination-specific spread semantics remain obligations of CallPlan.
+  if (std::holds_alternative<ValueConstructApply>(op.operation)) {
+    if (input.role != OperandRole::kInput || !array.has_spread) return {};
+  } else {
+    const auto* invoke = std::get_if<ValueInvoke>(&op.operation);
+    if (input.role != OperandRole::kArgument || !invoke || invoke->form != CallArgumentForm::kApplyArray ||
+        !HasUndefinedApplyReceiver(graph, plan, op)) return {};
+  }
   const auto& tail = graph.ops[ArrayTail(plan, array).value];
   if (!domain.Follows(tail.block, op.block) || (tail.block == op.block && tail.order >= op.order)) return {};
   return ArrayCallConsumer{*uses.first, *call};
