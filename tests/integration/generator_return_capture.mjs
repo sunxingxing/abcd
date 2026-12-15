@@ -62,7 +62,7 @@ const traces = [
   ['throw', 'next'],
 ];
 
-function checkAdditionalAccumulatorRead(abc, out) {
+async function checkReturnEntry(abc, out, original) {
   const bytes = readFileSync(abc);
   // The pinned API 18 O0 fixture reaches its RETURN arm through JEQZ and
   // copies the test to v20. Replace its subsequent LDA v10 with STA v10.
@@ -71,7 +71,31 @@ function checkAdditionalAccumulatorRead(abc, out) {
   const entry = Buffer.from([0x4f, 75, sta, 20, lda, 10, 0xfb, 0x13, 14, 0x51, 61]);
   const offset = bytes.indexOf(entry);
   assert.ok(offset >= 0 && offset === bytes.lastIndexOf(entry), 'pinned RETURN entry');
+  // The initial spill is dead. A pure reload there is overwritten by
+  // the following LDA before the iterator close can observe it.
+  for (const slot of [10, 11]) {
+    const variant = Buffer.from(bytes);
+    variant[offset + 2] = lda;
+    variant[offset + 3] = slot;
+    const path = `${out}-reload-${slot}`;
+    exportVariant(variant, path);
+    const {records} = JSON.parse(readFileSync(join(path, 'manifest.json')));
+    const record = records.find(item => item.source_status !== 2);
+    assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+    const {run} = await import(pathToFileURL(join(path, record.source)));
+    compare(run, original, path);
+  }
   bytes[offset + 4] = sta;
+  const modified = `${out}-additional-read`;
+  exportVariant(bytes, modified);
+  const {records} = JSON.parse(readFileSync(join(modified, 'manifest.json')));
+  const record = records.find(item => item.source_status !== 2);
+  assert.equal(record?.source_status, 3);
+  assert.ok(record.source_failure?.causes.some(({domain, value}) =>
+    domain === 'abcd::source::GeneratorCompletionCheck' && value === 11));
+}
+
+function exportVariant(bytes, modified) {
   const checksumOffset = 8, checksumStart = 12, modulus = 65521;
   let first = 1, second = 0;
   for (const value of bytes.subarray(checksumStart)) {
@@ -79,14 +103,15 @@ function checkAdditionalAccumulatorRead(abc, out) {
     second = (second + first) % modulus;
   }
   bytes.writeUInt32LE(second * 65536 + first, checksumOffset);
-  const modified = `${out}-additional-read`;
   writeFileSync(`${modified}.abc`, bytes);
   execFileSync(structure, [`${modified}.abc`, modified, '--workers', '8', '--debug-artifacts']);
-  const {records} = JSON.parse(readFileSync(join(modified, 'manifest.json')));
-  const record = records.find(item => item.source_status !== 2);
-  assert.equal(record?.source_status, 3);
-  assert.ok(record.source_failure?.causes.some(({domain, value}) =>
-    domain === 'abcd::source::GeneratorCompletionCheck' && value === 11));
+}
+
+function compare(run, original, out) {
+  for (const steps of traces) for (const close of ['valid', 'absent', 'non-callable', 'primitive', 'getter throws', 'call throws']) {
+    assert.deepEqual(observe(run, steps, close), observe(original, steps, close), `${out}/${steps}/${close}`);
+    ++comparisons;
+  }
 }
 
 let comparisons = 0;
@@ -106,11 +131,8 @@ try {
       const record = records.find(item => item.source_status !== 2);
       assert.ok(record?.source_complete, `${out} ${JSON.stringify(record?.source_failure ?? record?.source_printing)}`);
       const {run} = await import(pathToFileURL(join(out, record.source)));
-      for (const steps of traces) for (const close of ['valid', 'absent', 'non-callable', 'primitive', 'getter throws', 'call throws']) {
-        assert.deepEqual(observe(run, steps, close), observe(original, steps, close), `${out}/${steps}/${close}`);
-        ++comparisons;
-      }
-      if (name === 'discarded' && api === 18 && level === 0) checkAdditionalAccumulatorRead(abc, out);
+      compare(run, original, out);
+      if (name === 'discarded' && api === 18 && level === 0) await checkReturnEntry(abc, out, original);
     }
   }
 } finally {
