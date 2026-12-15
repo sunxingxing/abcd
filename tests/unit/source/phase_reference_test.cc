@@ -591,6 +591,8 @@ int main(int argc, char** argv) {
                               abc::ProfileId::kDynamic1301}) {
       for (const auto postfix : {Corridor::kCellPostfixEarlyUse, Corridor::kCellPostfixRepeatedUse,
           Corridor::kCellPostfixCatchSnapshot}) Run(1, profile, postfix);
+      // Extra copies cannot make the two original handler values equal.
+      Run(201, profile, Corridor::kCellPostfixCatchSnapshot);
       std::uint64_t previous = 0;
       for (const auto count : {1U, 2U, 200U, 201U, 402U}) {
         const auto size = Run(count, profile, Corridor::kCellPostfix);

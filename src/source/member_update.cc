@@ -676,13 +676,17 @@ void BuildMemberUpdates(const ValueProgram& g, EvaluationPlan& p) {
     // incoming edge still owns the mutation result within that selection.
     p.operations[update.write.value] = {
         AssignmentResultKind(g.uses[update.result->value]), update.result, {}};
-    // A provisional discarded Set can have been attached to a later
-    // argument. The checked native update now executes that same Set at
-    // its original result use as part of the ordered Get/Set interval.
-    if (prefixes.Owns(update.write)) {
-      prefixes.owners[update.write.value].reset();
+    // A provisional argument prefix can contain both the discarded Set
+    // and snapshots feeding it. Transfer every port now executed by the
+    // native update, leaving independent argument effects in order.
+    const auto transfer = [&](OpId id) {
+      if (!prefixes.Owns(id)) return;
+      prefixes.owners[id.value].reset();
       transferred_prefix = true;
-    }
+    };
+    for (const auto& port : update.ports) transfer(port.operation);
+    for (const auto& input : update.inputs)
+      if (input.moved) transfer(input.producer);
   }
   if (transferred_prefix) {
     std::size_t next = 0;

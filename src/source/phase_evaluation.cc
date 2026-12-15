@@ -197,6 +197,22 @@ void SaveRoot(std::vector<RootPlacementUndo>& undo, OpId operation, const OpEval
   undo.push_back({operation, original.consumer.value_or(UseId{}), original.temporary,
       original.logical_observations, original.consumer.has_value()});
 }
+// A native postfix has no place for a handler save between conversion
+// and arithmetic. Compare the original throw states before result staging
+// can hide their differences, both when scheduling and during replay.
+void CheckPostfixCatch(const ValueProgram& graph, const EvaluationPlan& plan,
+                       PhaseCorridors& corridors, OpId id) {
+  const auto cell = AbsorbedCellPostfix(graph, plan, id);
+  if (!cell) return;
+  std::optional<OpId> previous;
+  for (const auto part : {cell->load, cell->conversion, cell->update, cell->store}) {
+    if (!EvaluationMayThrow(graph, plan, part)) continue;
+    if (previous && !corridors.SameCatch(*previous, part))
+      throw EvaluationFailure{Error::kCatchState,
+          EvaluationAt(graph, plan, cell->update, EvaluationObligation::kPhaseConsumption)};
+    previous = part;
+  }
+}
 void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& corridors,
     const ExpressionCatches& catches, std::vector<EffectInterval>& intervals,
     std::size_t effect_extent, const RetryPartition* retry, std::vector<RootPlacementUndo>* undo,
@@ -220,6 +236,7 @@ void Schedule(const ValueProgram& graph, EvaluationPlan& plan, PhaseCorridors& c
     const OpId id{static_cast<std::uint32_t>(i)};
     if (retry && !retry->rejected[retry->roots[i].value]) continue;
     const auto& op = graph.ops[i];
+    CheckPostfixCatch(graph, plan, corridors, id);
     intervals[i] = corridors.Interval(id);
     // Capture the original start before folding prefixes or child effects.
     auto expected = intervals[i].end - intervals[i].count;
@@ -524,6 +541,7 @@ std::variant<PhaseEvaluationCost, EvaluationFailure> CheckPhaseExpressionForest(
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const OpId id{static_cast<std::uint32_t>(i)};
       const auto& op = graph.ops[i];
+      CheckPostfixCatch(graph, plan, corridors, id);
       intervals[i] = corridors.Interval(id);
       const auto end = intervals[i].end - intervals[i].count;
       if (plan.argument_prefixes.Owns(id)) {

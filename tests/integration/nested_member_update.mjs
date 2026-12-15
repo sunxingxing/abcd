@@ -174,6 +174,7 @@ async function checkUpdateReceivers() {
     postfix: 'return owner.action(tag, (counter.count++).toString());',
     prefix: 'return owner.action(tag, (--counter.count).toString());',
     keyed: 'return owner.action(tag, (counter[key]++).toString());',
+    keyedDecrement: 'return owner.action(tag, (counter[key]--).toString());',
     compound: 'return owner.action(tag, (counter.count += delta).toString());',
     retained: 'const saved = counter.count++; return owner.action(tag, saved.toString(), saved);',
   };
