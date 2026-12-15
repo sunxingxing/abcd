@@ -240,11 +240,6 @@ try {
       execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '8']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(item => item.source_status !== 2);
-      if (name === 'literal') {
-        assert.equal(record.source_status, 3, label);
-        assert.equal(record.source_failure.call_reference.kind, 1, label);
-        continue;
-      }
       assert.equal(record.source_complete, true, `${label}: ${JSON.stringify(record.source_failure)}`);
       const recovered = (await asModule(readFileSync(join(output, record.source)))).run;
       for (const value of [2, -0, 3n, '4', 'coercible', Symbol('invalid numeric input')]) {
