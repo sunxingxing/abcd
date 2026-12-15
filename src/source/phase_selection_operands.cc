@@ -1368,10 +1368,18 @@ class OperandSelections {
     if (!input) return {};
     const auto& use = graph_.uses[input->value];
     const auto* call = std::get_if<OpId>(&use.owner);
-    // The nearest argument occurrence and the final execution root are
-    // independent. Recover only the pending Reference of this invocation.
-    if (use.role != OperandRole::kArgument || !call || roots_[call->value] != execution ||
-        !ReferenceArguments::PendingProperty(graph_, plan_, *call)) return {};
+    if (use.role != OperandRole::kArgument || !call || roots_[call->value] != execution) return {};
+    if (!ReferenceArguments::PendingProperty(graph_, plan_, *call)) {
+      // A plain nested invocation can separate the selected operand from
+      // the pending member call. Keep its nearest argument occurrence so
+      // CallPrefix proves the inner lookup and Ancestors checks the outer
+      // Reference. Only the requested root's argument can supply this proof.
+      const auto outer = root_inputs_[operand.value];
+      if (plan_.eager_reference != execution || *call == execution || !outer ||
+          graph_.uses[outer->value].role != OperandRole::kArgument ||
+          graph_.uses[outer->value].owner != decltype(use.owner){execution} ||
+          !ReferenceArguments::PendingProperty(graph_, plan_, execution)) return {};
+    }
     // An eager operand can feed the final Reference directly. Its selection
     // proof covers the original join up to that operand. From the operand
     // onward, the existing inline owner must cover every original effect

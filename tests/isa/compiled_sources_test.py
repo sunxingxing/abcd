@@ -197,6 +197,9 @@ class CompiledSources(unittest.TestCase):
      self.assertTrue(observed['decompiled'])
      record_node(abc,out,source,__file__,observed['cases'],tool(BUILD, "abcd"),dependencies=[harness])
 
+ def test_nested_argument_reference(self):
+  self.check_optional_call_fixture('nested_argument_reference')
+
  def test_phased_nested_optional_call_boundary(self):
   self.check_optional_call_fixture('phased_nested_optional_call')
 

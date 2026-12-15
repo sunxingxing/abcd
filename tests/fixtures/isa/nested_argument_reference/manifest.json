@@ -1,0 +1,38 @@
+{
+  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
+  "fixtures": [
+    {
+      "path": "tests/fixtures/isa/nested_argument_reference/default.abc",
+      "source": "tests/fixtures/isa/nested_argument_reference/source.js",
+      "sha256": "cb724776328c96d3cae3854ef7e2d20d5aa886f9f3701196799636cc63d80076",
+      "source_sha256": "adc135e01162eea4d47eaaa804af29ebba0c5821d391f128ee84e988ddfdd5c0",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_argument_reference",
+        "--source-file=source.js",
+        "--output=tests/fixtures/isa/nested_argument_reference/default.abc",
+        "tests/fixtures/isa/nested_argument_reference/source.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/nested_argument_reference/O0.abc",
+      "source": "tests/fixtures/isa/nested_argument_reference/source.js",
+      "sha256": "d0f893d6e707df6598bef5131d69fe9bbcb95fb997437185701f6dc08d5268d1",
+      "source_sha256": "adc135e01162eea4d47eaaa804af29ebba0c5821d391f128ee84e988ddfdd5c0",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_argument_reference",
+        "--source-file=source.js",
+        "--opt-level=0",
+        "--output=tests/fixtures/isa/nested_argument_reference/O0.abc",
+        "tests/fixtures/isa/nested_argument_reference/source.js"
+      ]
+    }
+  ]
+}
