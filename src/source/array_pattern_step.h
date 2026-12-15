@@ -38,6 +38,7 @@ struct ArrayStepInput {
   // Primitive definitions established on every normal route of an earlier
   // step and still available at this entry.
   std::function<std::optional<analysis::PatternDefault>(abc::RegisterId)> saved_literal = {};
+  bool initially_active = false;
 };
 
 struct ArrayStepResultCopy {
@@ -50,6 +51,7 @@ struct ArrayStepResultCopy {
   bool temporary = false;
 };
 struct ArrayStepProof {
+  std::vector<abc::RegisterId> normal_done;
   // One existing StoreAccumulator site, when the step itself binds the value.
   std::optional<std::size_t> binding;
   bool accumulator_value = false;

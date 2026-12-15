@@ -536,7 +536,7 @@ class PatternParser {
       Require(context_end && step.index != outer_.index);
       match.steps.push_back({next_}); Keep(match, next_);
       if (replay_) {
-        if (!prepared) target_done_.clear();
+        if (!prepared) target_done_.assign(normal_done_.begin(), normal_done_.end());
         ReplayStep(step, match);
       } else Step(step, match);
       if (prepares_target) Require(throwing_binding_ == next_);
@@ -890,7 +890,8 @@ class PatternParser {
           instruction->effects.before_throw != analysis::LanguageEffect::kNone ||
           instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible ||
           (target->value >= frame_.locals && target->value < frame_.first_parameter.value) ||
-          *target == iterator() || *target == done_ || *target == closed_) break;
+          *target == iterator() || *target == done_ || *target == closed_ ||
+          std::ranges::binary_search(normal_done_, *target)) break;
       if (!published.contains(*source) && !match.normal_bindings.contains(*source)) {
         const auto found = match.live_result_candidates.find(*source);
         if (found == match.live_result_candidates.end()) break;
@@ -921,6 +922,7 @@ class PatternParser {
       return ArrayWriteFailureView{facts->done_slots, facts->aliases, facts->iterator_slots};
     };
     Require(!rest_proof_ || !active_write_failure_);
+    input.normal_done = normal_done_;
     input.active_write_failure = write_view(active_write_failure_);
     input.exhausted_write_failure = write_view(exhausted_write_failure_);
     input.same_at_entry = [&](auto entry, auto slot, auto source) {
@@ -1362,6 +1364,7 @@ class PatternParser {
     });
   }
   void ReplayRest(PatternMatch& match) {
+    normal_done_.clear();
     const auto& rest=*rest_prelude_;
     for(const auto write:rest.writes)Use(write);
     NormalWrites(match,rest.writes);
@@ -1592,7 +1595,7 @@ class PatternParser {
                 if (const auto integer = topology.IntegerValueAt(begin_, slot))
                   return analysis::IntegerLiteral{*integer};
                 return {};
-              }});
+              }, match.steps.size() == 1});
     };
     auto extension = !next_step && !rest_prelude_ && end < context_end ?
         ExtendedStepContinuation(end, context_end) : std::nullopt;
@@ -1612,6 +1615,16 @@ class PatternParser {
         ? std::move(extension->binding) : std::nullopt);
     if (!proof && extension && !prefer_extension && extension->index != end) proof = replay_extension();
     Require(proof.has_value());
+    normal_done_.clear();
+    if (!std::ranges::binary_search(proof->normal_done, done_)) {
+      Require(next_step || end == context_end ||
+          body_.instructions[end].decoded.opcode == Opcode::kSTA_V8);
+      if (!next_step && end < context_end)
+        std::erase(proof->normal_done, BindingOperand(body_.instructions[end]));
+      Require(!proof->normal_done.empty());
+      done_ = proof->normal_done.front();
+    }
+    if (next_step || end == context_end) normal_done_ = std::move(proof->normal_done);
     match.steps.back().fallback = proof->fallback;
     while (match.scalar_seeds.size() > first_seed && match.scalar_seeds.back().store >= end)
       match.scalar_seeds.pop_back();
@@ -1747,6 +1760,7 @@ class PatternParser {
   std::pmr::map<abc::RegisterId, std::size_t> register_positions_;
   std::pmr::set<abc::RegisterId> retained_writes_;
   std::pmr::vector<abc::RegisterId> target_done_;
+  std::vector<abc::RegisterId> normal_done_;
   std::optional<abc::RegisterId> initialized_undefined_;
   std::map<abc::RegisterId, analysis::PatternDefault> saved_literals_;
   std::optional<std::size_t> throwing_binding_;

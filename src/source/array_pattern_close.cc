@@ -182,7 +182,7 @@ class CloseReplay {
       if (origin != reg) return {Kind::kExternal, origin};
       return {Kind::kExternal, input_.abrupt_incoming.Origin(reg)};
     }
-    if (route != Route::kStepError && reg == input_.done) {
+    if (route != Route::kStepError && (reg == input_.done || std::ranges::binary_search(input_.normal_done, reg))) {
       return {route == Route::kDone ? Kind::kTruthy : Kind::kFalsy};
     }
     if (route == Route::kStepError) {

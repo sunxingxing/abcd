@@ -91,6 +91,12 @@ class StepReplay {
     // undefined. An exhausted iteration has the same value, but no value read.
     Replay({false, false, {}});
     ArrayStepProof proof;
+    // Allocation may reuse the incoming done register for the element.
+    // Intersect exact completion flags across all reachable normal outcomes.
+    for (const auto& [reg, state] : slots_) {
+      if (reg.value < frame_.locals && (state.value == Kind::kFalse || state.value == Kind::kFalsyDone))
+        proof.normal_done.push_back(reg);
+    }
     const bool throwing_binding = input_.nested_binding || !input_.member_inputs.empty();
     if (throwing_binding) RecordWriteFailure(proof.active_write_failure, false);
     const auto parameter = parameter_write_;
@@ -123,7 +129,13 @@ class StepReplay {
     }
     for (const Scenario done : {Scenario{false, true, {}}, Scenario{true, true, {}}, Scenario{false, false, {}, true}}) {
       if (done.undefined_element && !undefined_partition_) continue;
+      if (done.already_done && input_.initially_active) continue;
       Replay(done);
+      std::erase_if(proof.normal_done, [&](auto reg) {
+        const auto value = Read(reg);
+        return done.finishes ? value != Kind::kTrue && value != Kind::kTruthyDone :
+            value != Kind::kFalse && value != Kind::kFalsyDone;
+      });
       std::erase_if(proof.saved_literals, [&](const auto& saved) {
         return Read(saved.slot).literal != saved.value;
       });
@@ -179,6 +191,7 @@ class StepReplay {
         return DefaultValue(*binding.second.absent) != proof.fallback;
       });
     }
+    Require(!proof.normal_done.empty());
     proof.normal_writes.assign(writes_.begin(), writes_.end());
     std::pmr::vector<ArrayPatternAlias> abrupt_aliases(&memory_);
     const auto record_abrupt = [&](Event event) {
@@ -415,7 +428,7 @@ class StepReplay {
       if (i == input_.end) {
         Require(!rest_ || (scenario.finishes && Read(rest_->array) == Kind::kCollector));
         Require(!scenario.fails && *event == expected && Read(input_.iterator) == Kind::kIterator &&
-            Read(input_.closed) == Kind::kFalse && Truth(Read(input_.done)) == scenario.finishes);
+            Read(input_.closed) == Kind::kFalse && (!rest_ || Truth(Read(input_.done)) == scenario.finishes));
         Require(!input_.needs_next || scenario.finishes || Read(input_.next) == Kind::kNext);
         RecordWrites();
         return;

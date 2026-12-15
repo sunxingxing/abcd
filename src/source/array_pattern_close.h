@@ -36,6 +36,7 @@ struct ArrayCloseInput {
   // previous element that the last Step did not touch.
   std::function<bool(abc::RegisterId, abc::RegisterId)> same_at_binding = {};
   std::function<bool(std::size_t, abc::RegisterId, abc::RegisterId)> same_at_entry = {};
+  std::span<const abc::RegisterId> normal_done = {};
 };
 
 struct ArrayCloseExitDifference {

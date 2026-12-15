@@ -478,6 +478,31 @@ void Acquisition(const char* path) {
     Check(pos != body.instructions.end() && pos->offset == pc);
     return pos;
   };
+  // Split the incoming flag from the result of the first advance. Both
+  // the next advance and close must observe the new allocation.
+  constexpr std::uint8_t kDeadInputCopy = 3;
+  for (const auto flag : {kUnused, kDeadInputCopy, kOther}) {
+    body = with_replayed_step;
+    auto start = at(body.tries[first_step_index].offset);
+    Check(start->decoded.opcode == abc::Opcode::kLDA_V8);
+    const auto prior = start->decoded.operands[0].raw_bits;
+    for (auto it = start + 1; it != body.instructions.end(); ++it) {
+      auto& ins = it->decoded;
+      if ((ins.opcode == abc::Opcode::kLDA_V8 || ins.opcode == abc::Opcode::kSTA_V8) &&
+          ins.operands[0].raw_bits == prior) ins.operands[0].raw_bits = flag;
+    }
+    if (flag == kOther) {
+      // The expression result still reads this register after the close.
+      Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+      continue;
+    }
+    same_join();
+    auto next_read = at(join) + 1;
+    Check(next_read->decoded.opcode == abc::Opcode::kLDA_V8);
+    next_read->decoded.operands[0].raw_bits = prior;
+    Check(std::holds_alternative<source::NoArrayPatternFold>(fold()));
+  }
+  body = with_replayed_step;
   const auto& first = body.tries[first_step_index];
   const auto end_first_step = at({first.offset.value + first.length});
   const auto filled = std::find_if(at(first.offset), end_first_step, [&](const auto& site) {
