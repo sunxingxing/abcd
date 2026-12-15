@@ -2170,9 +2170,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           }
           const auto& dispatch = local ? *local : original_dispatch;
           if (dispatch.Find(site.offset) == dispatch.Find(awaited->await)) {
-              throw Error::kResourceLimit;
             await_joins.push_back(site.offset);
-              throw Error::kResourceLimit;
           }
         }
       }
