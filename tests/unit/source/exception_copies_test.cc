@@ -1431,6 +1431,27 @@ void SharedTransportChains() {
     plan.bindings[1].reset();
     plan.operations[0].reset();
     check({});
+
+    // Exception staging reads the input of an erased iterator spill even
+    // without a phi-use occurrence. A retained snapshot ends the chain.
+    EvaluationPlan evaluation;
+    evaluation.operations.resize(count);
+    for (auto& placement : evaluation.operations) placement.kind = EvaluationKind::kForOfEvent;
+    for (auto& owner : plan.operations) owner = ForOfMember{IteratorProtocolId{0}, ForOfRole::kClose};
+    const auto verify = [&](ValueId expected) {
+      evaluation.for_of = std::make_shared<ForOfEvaluationPlan>(plan);
+      SourceOperands operands(graph, evaluation);
+      for (auto i = count; i > 0; --i)
+        test::Check(operands.Resolve(ValueId{i}) == ValueOperand{i < expected.value ? ValueId{0} : expected});
+    };
+    verify(ValueId{0});
+    const auto middle = count / 2;
+    plan.bindings[middle] = IteratorProtocolId{0};
+    verify(ValueId{middle});
+    plan.bindings[middle].reset();
+    plan.operations[middle - 1].reset();
+    evaluation.operations[middle - 1].kind = EvaluationKind::kRoot;
+    verify(ValueId{middle});
   }
 }
 void ProjectedLoopCopies() {

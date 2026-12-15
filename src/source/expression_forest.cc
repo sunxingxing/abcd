@@ -1568,8 +1568,7 @@ class ForestBuilder {
     return Add(node.expression, node.origin);
   }
   ExprId Operand(const analysis::ValueOperand& operand, TreeOriginId origin) {
-    const auto resolved = ResolveEvaluationOperand(evaluation_, operand);
-    const auto repeated = RepeatedEvaluationOperand(graph_, evaluation_, resolved);
+    const auto resolved = source_operands_.Resolve(operand);
     return std::visit([&](const auto& value) -> ExprId {
       using T = std::decay_t<decltype(value)>;
       if constexpr (!std::is_same_v<T, analysis::ValueId>) {
@@ -1602,11 +1601,6 @@ class ForestBuilder {
           return Add(ThisExpr{owner_}, origin);
         }
         const auto* result = std::get_if<analysis::OpResult>(&graph_.values[value.value].origin);
-        // A move inside a for-of close event has no binding of its own; the
-        // reader receives the value that move transports.
-        if (result && evaluation_.operations[result->op.value].kind == EvaluationKind::kForOfEvent &&
-            analysis::IsValueOperation<analysis::ValueCopy>(graph_.ops[result->op.value].operation))
-          return Operand(graph_.uses[graph_.ops[result->op.value].first_use.value].operand, origin);
         Require(result && result->op.value < forest_.operations.size() &&
                 (evaluation_.operations[result->op.value].kind == EvaluationKind::kInline ||
                  evaluation_.operations[result->op.value].kind == EvaluationKind::kLogicalLeft ||
@@ -1614,7 +1608,7 @@ class ForestBuilder {
                 forest_.operations[result->op.value].has_value(), Error::kUnavailableValue);
         return *forest_.operations[result->op.value];
       }
-    }, repeated.value_or(resolved));
+    }, resolved);
   }
   ExprId Use(analysis::UseId use, TreeOriginId origin) {
     if (const auto assignment = AssignmentProducer(evaluation_, use)) {
@@ -2113,6 +2107,7 @@ class ForestBuilder {
   const ForInEmissionView* enumeration_;
   const analysis::ValueProgram& graph_;
   const EvaluationPlan& evaluation_;
+  SourceOperands source_operands_{graph_, evaluation_};
   FunctionOwnerId owner_;
   ExpressionConstants constants_;
 
