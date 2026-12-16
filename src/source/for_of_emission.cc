@@ -1659,6 +1659,12 @@ void IndexExhaustionSteps(const ValueProgram& graph, const ForOfEvaluationInput&
           quota.Require(!copies.exhaustion_roots[op.value]);
           copies.exhaustion_roots[op.value] = 1;
           steps.emplace_back(op);
+        } else if (operation.life == ValueLife::kLive && placement.kind == EvaluationKind::kForOfEvent) {
+          // Protocol-private transport has no source evaluation. Keep walking
+          // its outgoing edge: ordinary phi copies still belong to done only.
+          quota.Require(ForOfOperation(evaluation, op) &&
+              evaluation.for_of->operations[op.value]->role == ForOfRole::kTransport &&
+              CanErasePureOp(operation));
         } else {
           quota.Require(operation.life != ValueLife::kLive || placement.kind == EvaluationKind::kAlias ||
               placement.kind == EvaluationKind::kElidedPure || std::holds_alternative<ValueJump>(operation.operation) ||

@@ -60,7 +60,60 @@ function trace(run, selected, failure, initialize) {
 }
 
 let stableComparisons = 0;
+function nestedTrace(run, selected, failure) {
+  const events = [];
+  function* values(name, items) {
+    try { yield* items; events.push(name + ' done'); }
+    finally {
+      events.push(name + ' close');
+      if (failure === name) throw name;
+    }
+  }
+  const row = values('inner', [1, 2]);
+  const result = run(values('outer', [row]), x => x === row || x === selected,
+    (...args) => { events.push(args); return args[0] * 10; });
+  return {events, result};
+}
+
+async function checkNestedBreak() {
+  for (const copy of [false, true]) {
+    const source = `export function run(rows, stop, visit) {
+      let last = 0;
+      try {
+        for (const row of rows) {
+          if (stop(row)) {
+            for (const x of row) {
+              ${copy ? 'const y = x;' : ''}
+              if (stop(x)) { last = visit(${copy ? 'y' : 'x'}); break; }
+            }
+            ${copy ? 'visit(last);' : ''}
+            break;
+          }
+        }
+      } catch (error) { visit(error, last); }
+      return last;
+    }`;
+    const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+    const input = join(root, 'nested.js');
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(root, `nested-${copy}-${level}`);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--value-source']);
+      const record = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.ok(record.source_complete, JSON.stringify(record.source_failure));
+      const actual = (await import(pathToFileURL(join(output, record.source)))).run;
+      for (const selected of [-1, 1, 2])
+        for (const failure of [null, 'inner', 'outer'])
+          assert.deepEqual(nestedTrace(actual, selected, failure), nestedTrace(expected, selected, failure));
+    }
+  }
+}
+
 try {
+  await checkNestedBreak();
   // A discarded conversion can consume a spill after close. Its inputs
   // may still have effects, and an observed conversion must survive.
   for (const [name, suffix] of Object.entries({
