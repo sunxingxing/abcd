@@ -92,6 +92,49 @@ async function compare(published, output, source, name) {
 }
 
 try {
+  // The selected argument seals the callee after the checked lookup has
+  // already been composed. Both calls must keep their own reference.
+  for (const opt of [0, 2]) for (const construct of [false, true]) {
+    const earlier = construct ? 'new Box(key)' : 'make(key)';
+    const text = `let key = "seed";
+      export function get() { return key; }
+      export function run(obj, make, Box, ok, x, y) {
+        const result = obj.put(${earlier}, x).put(${earlier}, ok ? x : y);
+        if (!x) return result;
+        try { return make(result); } catch (e) { return result; }
+      }`;
+    const label = `checked-callee-${opt}-${construct}`;
+    const {published, output} = record(label, text, opt);
+    assert.equal(published.source_status, 0, label);
+    const original = await load(text);
+    const actual = await load(readFileSync(join(output, published.source), 'utf8'));
+    const invoke = (run, ok, fault) => {
+      const events = [];
+      const mark = value => {
+        events.push(value);
+        if (events.length === fault) throw events;
+      };
+      const receiver = id => ({
+        get put() {
+          mark(['lookup', id]);
+          const owner = this;
+          return function (key, item) {
+            assert.equal(this, owner);
+            mark(['call', id, key, item]);
+            return id ? item : receiver(1);
+          };
+        },
+      });
+      function make(value) {
+        mark([new.target ? 'construct' : 'make', value]);
+        return {value};
+      }
+      try { return [run(receiver(0), make, make, ok, 3, 7), events]; }
+      catch (error) { assert.equal(error, events); return events; }
+    };
+    for (const ok of [false, true]) for (let fault = 0; fault <= 7; ++fault)
+      assert.deepEqual(invoke(actual, ok, fault), invoke(original, ok, fault), label);
+  }
   const variants = [
     ['inverted-return', 'function', `return target.send(${argument});`],
     ['inverted-await', 'async function', `return await target.send(${argument});`],
