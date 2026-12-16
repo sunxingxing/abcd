@@ -112,7 +112,16 @@ inline void PrintDelegateReturnPorts(const char* path) {
             }
           }
         }
-        return {{"entry", found->entry.value}, {"copies", found->payload.size()},
+        auto exits = nlohmann::json::array();
+        for (const auto& exit : found->exits) {
+          switch (found->Classify(flow, exit)) {
+            case source::DelegateExitKind::kForwardedReturn: exits.push_back("forwarded"); break;
+            case source::DelegateExitKind::kUnprovedReturn: exits.push_back("other"); break;
+            case source::DelegateExitKind::kThrow: exits.push_back("throw"); break;
+            case source::DelegateExitKind::kNormal: exits.push_back("normal"); break;
+          }
+        }
+        return {{"exits", exits}, {"entry", found->entry.value}, {"copies", found->payload.size()},
             {"pending_await", found->pending_await}, {"uses", uses}, {"tail", tail}};
       };
       const auto cleanup = source::ProveDelegateCleanup(body, frame, names, flow, dispatch, ssa, constants,

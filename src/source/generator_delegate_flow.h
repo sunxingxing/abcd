@@ -22,6 +22,9 @@ inline analysis::ExceptionNodeId OriginalNode(const analysis::ExceptionFlow& flo
 // delegates. Raw input may have no single integer mode.
 enum class DelegateModeFact : std::uint8_t { kUnseen, kUnproved, kReturn, kThrow, kNext, kTrue, kFalse };
 
+enum class DelegateExitKind : std::uint8_t {
+  kForwardedReturn, kUnprovedReturn, kThrow, kNormal
+};
 // A source cleanup consumes an original return edge and its pending value.
 // The absent-method arm may still owe the final await of that value.
 struct DelegateReturnPort {
@@ -38,6 +41,10 @@ struct DelegateReturnPort {
   std::vector<Use> transported;
   // Exact original slots holding the private generator at this physical edge.
   std::vector<analysis::ScalarSlot> state;
+  // Raw synchronous exits after crossing this edge, including replacement
+  // returns and external throws. A transported operand alone does not seal it.
+  std::vector<analysis::CompletionExit> exits;
+  [[nodiscard]] DelegateExitKind Classify(const analysis::ExceptionFlow&, analysis::CompletionExit) const;
 };
 struct DelegateOpenReturns {
   GeneratorDelegate delegate;

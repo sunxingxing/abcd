@@ -238,7 +238,7 @@ function changeCatchTransport(abc, output) {
 
 // A source finalizer may forward the suspended return or replace it.
 // Inspect the raw SSA evidence even when source projection is unavailable.
-function checkSyncPorts(abc, preserves) {
+function checkSyncPorts(abc, preserves, otherReturn = false) {
   const routes = inspectReturns(abc);
   assert.equal(routes.length, 1, abc);
   const [route] = routes;
@@ -247,17 +247,22 @@ function checkSyncPorts(abc, preserves) {
     assert.ok(port);
     assert.equal(port.pending_await, false);
     assert.equal(port.uses.length, preserves ? 1 : 0, abc);
+    assert.equal(port.exits.filter(kind => kind === 'forwarded').length, preserves ? 1 : 0, abc);
+    assert.equal(port.exits.includes('other'), otherReturn, abc);
+    assert.ok(port.exits.includes('throw'), abc);
+    assert.ok(!port.exits.includes('normal'), abc);
   }
   return Math.min(route.without_method.entry, route.completed_method.entry);
 }
 
 try {
   for (const opt of [0, 1, 2]) {
-    for (const [name, cleanup, preserves] of [
+    for (const [name, cleanup, preserves, otherReturn] of [
       ['conditional', 'if (flag) cleanup();', true],
-      ['nested', 'yield* other;', true],
+      ['nested', 'yield* other;', true, true],
       ['iteration', 'for (const value of other) cleanup(value);', true],
-      ['replace', 'return cleanup();', false],
+      ['replace', 'return cleanup();', false, true],
+      ['mixed', 'if (flag) return cleanup();', true, true],
       ['throw', 'throw other;', false],
     ]) {
       const base = join(temporary, `sync-${name}-${opt}`);
@@ -266,7 +271,7 @@ try {
       }`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${base}.abc`, base + '.js']);
-      const entry = checkSyncPorts(base + '.abc', preserves);
+      const entry = checkSyncPorts(base + '.abc', preserves, otherReturn);
       const record = exportRecord(base + '.abc', base);
       if (!record.source_complete) {
         // Until the finalizer is projected, normalization must still prove

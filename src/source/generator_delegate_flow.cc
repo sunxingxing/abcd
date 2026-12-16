@@ -543,7 +543,7 @@ void DelegateFlow::ProveReturnTransport(DelegateReturnPort& port, std::size_t en
     if (slot) reads.push_back({OriginalNode(flow_, i, ExceptionPhase::kBefore), *slot});
   }
   const auto values = ProveRegisterValueTransport(body_, frame_, flow_, ssa_, port.edge, port.payload,
-      begin_, end, reads);
+      begin_, end, reads, Asynchronous() ? nullptr : &port.exits);
   const auto count = static_cast<std::size_t>(std::ranges::count_if(values, [](const auto& value) {
     return value.has_value();
   }));
@@ -923,6 +923,20 @@ DelegateProofResult DelegateFlow::Prove() {
   return delegate;
 }
 }  // namespace
+
+DelegateExitKind DelegateReturnPort::Classify(const ExceptionFlow& flow, CompletionExit exit) const {
+  if (const auto* edge = std::get_if<CompletionEdge>(&exit)) {
+    const auto& arc = flow.nodes[edge->source.value].successors[edge->successor];
+    return arc.kind == ExceptionArcKind::kException ? DelegateExitKind::kThrow : DelegateExitKind::kNormal;
+  }
+  const auto& node = flow.nodes[std::get<CompletionCallerExit>(exit).source.value];
+  if (node.phase == ExceptionPhase::kBefore) return DelegateExitKind::kThrow;
+  // The caller receives the value at Commit. The physical operand must
+  // carry this port's pending return at the matching Before, on every path.
+  const auto before = OriginalNode(flow, node.instruction.value, ExceptionPhase::kBefore);
+  return std::ranges::binary_search(transported, before, {}, &Use::before)
+      ? DelegateExitKind::kForwardedReturn : DelegateExitKind::kUnprovedReturn;
+}
 
 std::variant<DelegateReturnTail, FunctionEmitError> ProveDelegateReturnTail(
     const abc::MethodBody& body, std::size_t begin, std::size_t end, abc::RegisterId state,
