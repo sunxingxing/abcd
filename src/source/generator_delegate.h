@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_GENERATOR_DELEGATE_H_
 #define ABCD_SOURCE_GENERATOR_DELEGATE_H_
+#include <vector>
 #include "abcd/abc/frame_layout.h"
 #include "abcd/analysis/yield_region.h"
 #include "abcd/abc/metadata_index.h"
@@ -22,6 +23,9 @@ struct GeneratorDelegate {
   analysis::YieldRegion origin;
   std::size_t begin, end;
   abc::CodeOffset close_begin, close_end, close_catch, close_catch_end;
+  // Closed delegated suspensions inside a retained RETURN cleanup.
+  std::vector<GeneratorDelegate> nested;
+  const GeneratorDelegate* NestedAt(abc::CodeOffset pc) const;
 };
 // Exact pinned OH7 synchronous YieldStar/Iterator.Close. String operands are
 // resolved from this file's regional pool, not assumed from IC slots or IDs.

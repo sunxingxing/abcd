@@ -238,12 +238,12 @@ function changeCatchTransport(abc, output) {
 
 // A source finalizer may forward the suspended return or replace it.
 // Inspect the raw SSA evidence even when source projection is unavailable.
-function checkSyncPorts(abc, preserves, otherReturn = false, escapes = true) {
+function checkSyncPorts(abc, preserves, otherReturn = false, escapes = true, nested = false) {
   const routes = inspectReturns(abc);
   assert.equal(routes.length, 1, abc);
   const [route] = routes;
   assert.equal(route.close_and_return, false);
-  assert.equal(route.paired, preserves && !otherReturn, abc);
+  assert.equal(route.paired, preserves && (!otherReturn || nested), abc);
   for (const port of [route.without_method, route.completed_method]) {
     assert.ok(port);
     assert.equal(port.pending_await, false);
@@ -266,6 +266,8 @@ try {
       ['template', 'cleanup(flag ? { item: other } : null);', true],
       ['receiver', 'other.invoke(input);', true],
       ['nested', 'yield* other;', true, true],
+      ['nestedGuard', 'if (flag) yield* other;', true, true],
+      ['nestedTwice', 'yield* other; yield* other;', true, true],
       ['iteration', 'for (const value of other) cleanup(value);', true],
       ['replace', 'return cleanup();', false, true],
       ['mixed', 'if (flag) return cleanup();', true, true],
@@ -277,7 +279,8 @@ try {
       }`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${base}.abc`, base + '.js']);
-      const entry = checkSyncPorts(base + '.abc', preserves, otherReturn, name !== 'ignored');
+      const nested = name.startsWith('nested');
+      const entry = checkSyncPorts(base + '.abc', preserves, otherReturn, name !== 'ignored', nested);
       if (name === 'receiver') {
         // Vary the receiver and argument independently without changing
         // either pending return or the iterator protocol.
@@ -301,7 +304,18 @@ try {
         }
       }
       const record = exportRecord(base + '.abc', base);
-      if (preserves && !otherReturn && name !== 'iteration') {
+      if (nested) {
+        assert.equal(record.source_status, 5);
+        const text = readFileSync(join(base, record.approximate_source), 'utf8');
+        const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+        for (const interrupt of [false, true]) {
+          const it = run([1], [3], null, true);
+          assert.deepEqual(it.next(), {value: 1, done: false});
+          assert.deepEqual(it.return(7), {value: 3, done: false});
+          if (name === 'nestedTwice') assert.deepEqual(it.next(), {value: 3, done: false});
+          assert.deepEqual(interrupt ? it.return(9) : it.next(), {value: interrupt ? 9 : 7, done: true});
+        }
+      } else if (preserves && !otherReturn && name !== 'iteration') {
         assert.ok(record.source_complete, JSON.stringify(record.source_failure));
         if (name === 'guarded' || name === 'ignored') {
           const text = readFileSync(join(base, record.source), 'utf8');
@@ -324,6 +338,27 @@ try {
         assert.ok(record.source_failure.causes.some(cause =>
           cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === expected), base);
       }
+    }
+    for (const [name, body] of [
+      ['caught', 'try { yield first; } catch { try { yield* second; } finally { log(); } }'],
+      ['shared', 'try { yield* first; } catch { yield* second; } finally { log(); }'],
+      ['reused', 'try { yield* first; yield* second; yield* first; yield second; } catch { yield* second; } finally { log(); }'],
+    ]) {
+      const base = join(temporary, `sync-reuse-${name}-${opt}`);
+      writeFileSync(base + '.js', `export function* run(first, second, log) { ${body} }`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${base}.abc`, base + '.js']);
+      const record = exportRecord(base + '.abc', base);
+      assert.ok(record.source_complete, JSON.stringify(record.source_failure));
+      const text = readFileSync(join(base, record.source), 'utf8');
+      const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+      let count = 0;
+      const it = run([1], [2], () => ++count);
+      assert.deepEqual(it.next(), {value: name === 'caught' ? [1] : 1, done: false});
+      assert.deepEqual(it.throw(4), {value: 2, done: false});
+      assert.equal(count, 0);
+      assert.equal(it.next().done, true);
+      assert.equal(count, 1);
     }
     for (const report of [false, true]) {
       const base = join(temporary, `sync-catch-state-${report}-${opt}`);

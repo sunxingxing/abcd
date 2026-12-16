@@ -93,8 +93,10 @@ bool SameAction(const GeneratorNames& names, const SemanticInstruction& a, const
 class ReturnPair {
  public:
   ReturnPair(const abc::MethodBody& body, const abc::FrameLayout& frame,
-      const GeneratorNames& names, const ExceptionFlow& flow, const ExceptionSsa& ssa, const DelegateOpenReturns& open)
-      : body_(body), frame_(frame), names_(names), flow_(flow), ssa_(ssa), open_(open) {}
+      const GeneratorNames& names, const ExceptionFlow& flow, const ExceptionSsa& ssa, const DelegateOpenReturns& open,
+      const ExceptionDispatch& dispatch, std::span<DelegateModeFact> constants, DelegateOrigins& origins)
+      : body_(body), frame_(frame), names_(names), flow_(flow), ssa_(ssa), open_(open), dispatch_(dispatch),
+        constants_(constants), state_origins_(origins) {}
 
   // The common completion tree represents one inline RETURN corridor.
   // Only project a closed interval whose other instructions are accounted
@@ -125,6 +127,12 @@ class ReturnPair {
     }
     for (const auto& [edge, step] : right_arrivals_)
       mark(flow_.nodes[edge.source.value].successors[edge.successor].target, false);
+    for (const auto& [left, right] : peers_) {
+      const auto& a = children_.at(left);
+      const auto& b = children_.at(right);
+      for (auto i = a.begin; i < a.end; ++i) kept[i - begin] = covered[i - begin] = 1;
+      for (auto i = b.begin; i < b.end; ++i) covered[i - begin] = 1;
+    }
     if (!DelegateCoverageClosed(flow_, begin, covered, open_.decisions) || first >= last || last >= end) return {};
     // The protocol interpreter follows transparent argument transfers up
     // to the first effect. Restore that input prelude as well.
@@ -150,6 +158,11 @@ class ReturnPair {
     // the restored accumulator. Do not borrow an external continuation.
     if (save + 1 >= port.dispatch->branch || last + 1 >= end) return {};
     DelegateFinalizer result{save, save + 1, port.dispatch->branch, first, last, end - 1, {}};
+    for (const auto& [left, right] : peers_) {
+      const auto& nested = children_.at(left);
+      if (nested.begin < first || nested.end > last) return {};
+      result.nested.push_back(nested);
+    }
     // A preserving exit can merge a different payload copy per arm.
     // Follow only the certified terminal value inside this corridor. The
     // retained-use audit still rejects any other observation of a copy.
@@ -216,6 +229,23 @@ class ReturnPair {
             inputs_.emplace_back(Origin(u[j].value), Origin(v[j].value));
         }
       }
+      // The Before pair owns acquisition inputs and the common throw
+      // route. A closed delegate owns every inner suspend and overriding
+      // RETURN. Continue comparison at each normal result's Commit.
+      if (x.phase == ExceptionPhase::kCommit &&
+          std::holds_alternative<AcquireIterator>(flow_.instructions[x.instruction.value].operation)) {
+        const auto* left = Closed(x.instruction.value);
+        const auto* right = Closed(y.instruction.value);
+        if (left || right) {
+          if (!left || !right || !peers_.emplace(left->begin, right->begin).second) return false;
+          const auto u = OriginalNode(flow_, left->end - 1, ExceptionPhase::kCommit);
+          const auto v = OriginalNode(flow_, right->end - 1, ExceptionPhase::kCommit);
+          if (!pairs_.emplace(u, v).second || !right_.insert(v).second ||
+              flow_.nodes[u.value].successor_count != 1 || flow_.nodes[v.value].successor_count != 1) return false;
+          pending_.emplace_back(CompletionEdge{u, 0}, CompletionEdge{v, 0});
+          continue;
+        }
+      }
       for (std::uint8_t j = 0; j < x.successor_count; ++j) {
         const auto u = x.successors[j], v = y.successors[j];
         if (u.kind != v.kind) return false;
@@ -277,6 +307,21 @@ class ReturnPair {
   }
 
  private:
+  const GeneratorDelegate* Closed(std::size_t start) {
+    const auto next = children_.lower_bound(start);
+    if (next != children_.end() && next->first == start) return &next->second;
+    if (next != children_.begin() && std::prev(next)->second.end > start) return nullptr;
+    const auto limit = next == children_.end() ? open_.delegate.end : next->first;
+    auto proof = ProveGeneratorDelegateFlow(body_, start, limit, open_.delegate.origin.state, frame_, names_,
+        flow_, dispatch_, ssa_, constants_, YieldExecution::kSynchronous, &state_origins_);
+    if (const auto* error = std::get_if<abc::MetadataError>(&proof)) throw *error;
+    if (const auto* error = std::get_if<FunctionEmitError>(&proof); error && *error != FunctionEmitError::kKind)
+      throw *error;
+    auto* result = std::get_if<GeneratorDelegate>(&proof);
+    if (!result || result->end <= start || result->end > limit) return nullptr;
+    return &children_.emplace_hint(next, start, std::move(*result))->second;
+  }
+
   bool Inside(ExceptionNodeId id) const {
     const auto i = flow_.nodes[id.value].instruction.value;
     return i >= open_.delegate.begin && i < open_.delegate.end;
@@ -323,6 +368,11 @@ class ReturnPair {
   const ExceptionFlow& flow_;
   const ExceptionSsa& ssa_;
   const DelegateOpenReturns& open_;
+  const ExceptionDispatch& dispatch_;
+  std::span<DelegateModeFact> constants_;
+  DelegateOrigins& state_origins_;
+  std::map<std::size_t, GeneratorDelegate> children_;
+  std::map<std::size_t, std::size_t> peers_;
   bool forwarded_ = false;
   std::map<ExceptionNodeId, ExceptionNodeId> pairs_;
   std::map<ExceptionNodeId, ExceptionNodeId> next_;
@@ -337,9 +387,10 @@ class ReturnPair {
 
 bool MatchDelegateReturnEffects(const abc::MethodBody& body, const abc::FrameLayout& frame,
     const GeneratorNames& names, const ExceptionFlow& flow, const ExceptionSsa& ssa, const DelegateOpenReturns& open,
+    const ExceptionDispatch& dispatch, std::span<DelegateModeFact> constants, DelegateOrigins& origins,
     std::optional<DelegateFinalizer>* projection) {
   try {
-    ReturnPair pair(body, frame, names, flow, ssa, open);
+    ReturnPair pair(body, frame, names, flow, ssa, open, dispatch, constants, origins);
     if (!pair.Check()) return false;
     if (projection) *projection = pair.Project();
     return true;

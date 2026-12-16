@@ -1,5 +1,12 @@
 # 当前状态
 
+### 同步委托的嵌套清理和寄存器复用
+
+1. [ReturnPair](../../../src/source/generator_return_pair.cc) 原来逐条比较两个清理分支，无法表示内层委托自己的 RETURN。两边共用原图、SSA 和委托证明，只有闭合子委托才折叠。普通迭代仍逐边匹配。
+2. [DelegateFlow](../../../src/source/generator_delegate_flow.cc) 原先按局部槽范围拒绝优化后的输入槽复用。异常后再次委托和连续委托均可触发。原先捕获路径又会越过私有写入，误读旧值。
+3. [VerifyResumeRegisters](../../../src/source/generator_completion.cc) 沿复制和合流验证删除定义不外泄，回放仍需支配及版本证明。仅无保留观察者的私有 Commit 终止对应旧值探测，Before 仍检查异常边。复用已有位图和线性区间扫描，子区间索引每次查询对数开销。异步委托与开放的内层 RETURN 未扩展。
+4. [自建验证](../../../tests/integration/async_generator_delegate.mjs) 覆盖条件、连续委托、再次 RETURN、异常注入与接收者变更反例。构建成功，定向 CTest 20/20。八线程定向三条，两条完整源码摘要未变，一条近似，API 18 O0/O1/O2 回编均通过。委托完成值包装差异仍保留近似标记。未测设备、全量及峰值。
+
 ## 循环内的委托清理与前向标签
 
 - [完成树](../../../src/source/completion_tree.cc)曾将同一条已封闭的控制路径等同于同一语法块。转发标签可能隔开挂起与分派，或使 NEXT 与 RETURN 在清理中间交错。带循环退出及嵌套异常的自建变体在 O1/O2 复现相同的分派位置拒绝。

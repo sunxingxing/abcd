@@ -145,7 +145,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
             return site.origin.return_iterator == proved->acquisition;
           });
       }
-      results.push_back({{"paired", source::MatchDelegateReturnEffects(body, frame, names, flow, ssa, *open)},
+      results.push_back({{"paired", source::MatchDelegateReturnEffects(body, frame, names, flow, ssa, *open, dispatch, constants, origins)},
           {"without_method", port(open->without_method)},
           {"completed_method", port(open->completed_method)},
           {"close_and_return", std::holds_alternative<source::DelegateCleanup>(cleanup)},
