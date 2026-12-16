@@ -762,6 +762,41 @@ console.log(JSON.stringify([read(first), read(second), box.read()]));
                 assert header not in partial and "Recovered private method signatures" in partial, partial
 
 
+def check_private_strings(work):
+    values = ["", 'a"b\\c\n雪📐*/end*/']
+    for index, value in enumerate(values):
+        literal = json.dumps(value, ensure_ascii=False)
+        original = work / f"field_text{index}.js"
+        original.write_text(f"""export class Item {{
+  #pending;
+  #label = {literal};
+  #other = {literal};
+  #pair() {{ return [this.#pending, this.#label, this.#other]; }}
+  read() {{ return this.#pair(); }}
+}}""", encoding="utf-8")
+        for level in (0, 2):
+            abc = work / f"field_text{index}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           capture_output=True, check=True, timeout=30)
+            record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
+            declarations = re.findall(r"^  #field.*;$", text, re.MULTILINE)
+            assert len(declarations) == 3 and declarations[0] == "  #field0;", text
+            assert all("*/" not in line for line in declarations), text
+            subprocess.run(["node", "--check", "--input-type=module"], input=text,
+                           text=True, check=True, timeout=10)
+            shell = "class Item {\n" + "\n".join(declarations) + """
+  read() { return [this.#field0, this.#field1, this.#field2]; }
+}"""
+            for program in (original.read_text(encoding="utf-8"), shell):
+                result = subprocess.check_output(["node", "--input-type=module", "-e",
+                    program + "\nconsole.log(JSON.stringify(new Item().read()));"], text=True, timeout=10)
+                assert json.loads(result) == [None, value, value], text
+
+
 def check_private_capture_slots(work):
     original = work / "capture.mjs"
     original.write_text("""export function writer() {
@@ -1678,6 +1713,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_template_receiver(work)
     check_template_captures(work)
     check_template_children(work)
+    check_private_strings(work)
     check_private_capture_slots(work)
     check_private_initialization_observers(work)
     check_entry_installations(work)

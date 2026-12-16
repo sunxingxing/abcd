@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <bit>
+#include <map>
+#include "abcd/abc/string_entity.h"
 #include <new>
 #include <stdexcept>
 #include <tuple>
@@ -178,8 +180,29 @@ std::optional<PrivateFieldInitialization> ReadPrivateFieldInitialization(const c
   if (!method) return {};
   auto proven = ProvePrivateFieldInitialization(method->body, header.profile, method->frame,
       window, member.class_depth);
-  if (auto* fields = std::get_if<PrivateFieldInitialization>(&proven)) return std::move(*fields);
-  return {};
+  auto* fields = std::get_if<PrivateFieldInitialization>(&proven);
+  if (!fields) return {};
+  // An unresolved literal invalidates the fragment, not the field-order proof.
+  std::map<abc::PoolIndex, std::shared_ptr<const std::u16string>> texts;
+  for (auto& declaration : fields->declarations) {
+    auto* literal = std::get_if<PrivateFieldString>(&declaration.value);
+    if (!literal) continue;
+    auto& text = texts[literal->value];
+    if (!text) {
+      const auto reference = abc::ResolvePoolReference(file, header, index, index.methods[target->value].offset,
+          literal->value, abc::PoolEntityKind::kString);
+      const auto* pool = std::get_if<abc::PoolReference>(&reference);
+      if (!pool) break;
+      auto decoded = abc::ReadStringEntity(file, header, pool->offset);
+      auto* value = std::get_if<std::u16string>(&decoded);
+      if (!value) break;
+      text = std::make_shared<const std::u16string>(std::move(*value));
+    }
+    literal->text = text;
+  }
+  if (std::ranges::any_of(texts, [](const auto& item) { return !item.second; }))
+    fields->declarations.clear();
+  return std::move(*fields);
 }
 
 enum class PrivateConstructorRead { kFragment, kCompleteClass };
