@@ -25,3 +25,5 @@ an early observation, re-entry at the allocation before completion, and
 repetition of a definition within one allocation. The test exercises
 200/201/400/800 fields and exact byte/work budgets during construction and
 independent verification.
+
+Run the `o1_commands` in `manifest.json` from this directory to regenerate the O1 inputs. The same behavior checks run at both levels.

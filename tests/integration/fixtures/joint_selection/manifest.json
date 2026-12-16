@@ -134,6 +134,76 @@
       "--source-file=booleanConjunction.js",
       "--output=tests/integration/fixtures/joint_selection/booleanConjunction-default.abc",
       "tests/integration/fixtures/joint_selection/booleanConjunction.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=booleanJoin",
+      "--source-file=booleanJoin.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/joint_selection/booleanJoin-O1.abc",
+      "tests/integration/fixtures/joint_selection/booleanJoin.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=booleanNot",
+      "--source-file=booleanNot.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/joint_selection/booleanNot-O1.abc",
+      "tests/integration/fixtures/joint_selection/booleanNot.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=booleanNormalized",
+      "--source-file=booleanNormalized.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/joint_selection/booleanNormalized-O1.abc",
+      "tests/integration/fixtures/joint_selection/booleanNormalized.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=optionalMethod",
+      "--source-file=optionalMethod.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/joint_selection/optionalMethod-O1.abc",
+      "tests/integration/fixtures/joint_selection/optionalMethod.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=optionalProperty",
+      "--source-file=optionalProperty.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/joint_selection/optionalProperty-O1.abc",
+      "tests/integration/fixtures/joint_selection/optionalProperty.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=nullishChain",
+      "--source-file=nullishChain.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/joint_selection/nullishChain-O1.abc",
+      "tests/integration/fixtures/joint_selection/nullishChain.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=booleanConjunction",
+      "--source-file=booleanConjunction.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/joint_selection/booleanConjunction-O1.abc",
+      "tests/integration/fixtures/joint_selection/booleanConjunction.js"
     ]
   ],
   "fixtures": [
@@ -220,6 +290,48 @@
       "mode": "default",
       "source": "booleanConjunction.js",
       "abc": "booleanConjunction-default.abc"
+    },
+    {
+      "name": "booleanJoin",
+      "mode": "O1",
+      "source": "booleanJoin.js",
+      "abc": "booleanJoin-O1.abc"
+    },
+    {
+      "name": "booleanNot",
+      "mode": "O1",
+      "source": "booleanNot.js",
+      "abc": "booleanNot-O1.abc"
+    },
+    {
+      "name": "booleanNormalized",
+      "mode": "O1",
+      "source": "booleanNormalized.js",
+      "abc": "booleanNormalized-O1.abc"
+    },
+    {
+      "name": "optionalMethod",
+      "mode": "O1",
+      "source": "optionalMethod.js",
+      "abc": "optionalMethod-O1.abc"
+    },
+    {
+      "name": "optionalProperty",
+      "mode": "O1",
+      "source": "optionalProperty.js",
+      "abc": "optionalProperty-O1.abc"
+    },
+    {
+      "name": "nullishChain",
+      "mode": "O1",
+      "source": "nullishChain.js",
+      "abc": "nullishChain-O1.abc"
+    },
+    {
+      "name": "booleanConjunction",
+      "mode": "O1",
+      "source": "booleanConjunction.js",
+      "abc": "booleanConjunction-O1.abc"
     }
   ],
   "hashes": {
@@ -243,6 +355,13 @@
     "optionalProperty.js": "c7c1132634319960a6a904876db4cc5d4c44bce0f5dc4564c9e02881a3571aeb",
     "booleanNormalized-O0.abc": "1a16ab75398a28d475d91096777a50611a0b449b3c5130e03005b065f40676d3",
     "optionalMethod.js": "7454013f141602820d3eecd06b41f6715858e9c38c6eb6889b527ae230f782bd",
-    "booleanNormalized.js": "e357b0a9222640cf399472334505370068e29b1d4766631eff0092f7876ecb52"
+    "booleanNormalized.js": "e357b0a9222640cf399472334505370068e29b1d4766631eff0092f7876ecb52",
+    "booleanJoin-O1.abc": "3f7fe99a90491e6e4fbc808088d1c0fdcd4d5c7a5acddeb1324f5c11405b922e",
+    "booleanNot-O1.abc": "510e0ee7a05840c2f12d6e3277bb90d918441c9fb298df3293587f6f1e61c554",
+    "booleanNormalized-O1.abc": "f79c6789e3bdf0a26232c9f114c50f1d7a39f71bb3cd6fa44d1adc94adb82837",
+    "optionalMethod-O1.abc": "592ac11becb30712e96d7e7de6a2bce584e2ec32f8b21426a977e4f4224e596d",
+    "optionalProperty-O1.abc": "821953ddde04328d4104cb74cb86c8a37bca6d2f8d050ac578d6a4323a6c708f",
+    "nullishChain-O1.abc": "2b95916ad01495462cf54a6d5f103589c3da77c5314d0dadd9137dfea22ae308",
+    "booleanConjunction-O1.abc": "147d5d4bd46075dcca9cede5131f1ab35f8e56286a511e1cba39e3c9486f0179"
   }
 }

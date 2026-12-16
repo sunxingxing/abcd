@@ -8,6 +8,18 @@
   ],
   "hashes": {
     "calls.abc": "f70d6d2d13a369d46c906f2946a9f2b6b484137145bf4341da908f748879fe60",
-    "calls.js": "1546e2ecfa85db68d5bc01c991b000095d7f3af64e3fd79bde67ba6083f41778"
-  }
+    "calls.js": "1546e2ecfa85db68d5bc01c991b000095d7f3af64e3fd79bde67ba6083f41778",
+    "calls-O1.abc": "963f7f0d5a26679a2f06204b06ed8769be2b0bc5565729463bfd769cb40ffe78"
+  },
+  "o1_commands": [
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--opt-level=1",
+      "--output",
+      "calls-O1.abc",
+      "calls.js"
+    ]
+  ]
 }

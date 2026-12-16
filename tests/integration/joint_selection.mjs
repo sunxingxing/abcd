@@ -38,7 +38,7 @@ console.log(JSON.stringify({count,trace}));`);
     if(['optionalMethod','optionalProperty','nullishChain'].includes(entry.name)) {
       assert.equal(record.source_status,0,JSON.stringify(record));run(process.execPath,['--check',join(output,record.source)]);continue; // Full differential: nullish_call_values_source_test.
     }
-    // Check both compiler layouts for every boolean fixture.
+    // Check all compiler layouts for every boolean fixture.
     assert.ok(['booleanJoin','booleanNot','booleanConjunction','booleanNormalized'].includes(entry.name));
     assert.equal(record.source_status,0,JSON.stringify(record));const source=join(output,record.source);run(process.execPath,['--check',source]);
     const original=join(temp,entry.name+'.mjs');writeFileSync(original,readFileSync(join(fixture,entry.source)));
@@ -51,6 +51,6 @@ console.log(JSON.stringify({count,trace}));`);
       assert.ok(text.includes(' && '));writeFileSync(wrong,text.replace(' && ',' || '));assert.notEqual(run(process.execPath,[runner,wrong,entry.name]),expected);
     }
   }
-  assert.equal(scenarios,56000);
-  console.log(scenarios+' engine-output/original scenarios; 6 nullish publication checks; receiver/operator mutations observed');
+  assert.equal(scenarios,84000);
+  console.log(scenarios+' engine-output/original scenarios; 9 nullish publication checks; receiver/operator mutations observed');
 } finally {rmSync(temp,{recursive:true,force:true});}
