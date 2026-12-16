@@ -106,7 +106,7 @@ class Templates(unittest.TestCase):
      export async function nested(o, tag, x) { return o.accept('v' + tag`a${x}`); }
      export function sync(o, tag, x) { return o.accept(tag`a${x}b`); }
    """)
-   for level in (0, 2):
+   for level in (0, 1, 2):
     with self.subTest(level=level):
      abc = root / f'tags-{level}.abc'
      subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js', '--target-api-version=18',

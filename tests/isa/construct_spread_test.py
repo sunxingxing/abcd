@@ -26,7 +26,7 @@ class Constructs(unittest.TestCase):
       self.assertEqual(record['source_language'],'arkts')
       self.assertEqual(emitted.suffix,'.ets')
       self.assertNotIn('host_operations',record)
-      for level in ('0','2'):
+      for level in ('0','1','2'):
        rebuilt=scratch/f'rebuilt-{i}-{level}.abc'
        assembly=subprocess.check_output([registry['compiler'],'--module','--merge-abc','--extension=ts',
            '--record-name=constructSpreadRoundtrip','--target-api-version=12','--opt-level='+level,

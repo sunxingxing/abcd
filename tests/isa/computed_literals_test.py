@@ -37,7 +37,7 @@ class ComputedLiterals(unittest.TestCase):
      self.assertEqual(emitted.suffix, '.ets')
      self.assertNotIn('host_operations', record)
      self.assertEqual(sha(Path(manifest['compiler'])), manifest['compiler_sha256'])
-     for level in ('0', '2'):
+     for level in ('0', '1', '2'):
       regenerated = Path(temporary) / f'roundtrip-{i}-{level}.abc'
       assembly = subprocess.check_output([manifest['compiler'], '--module', '--merge-abc',
           '--extension=ts', '--target-api-version=18', '--record-name=keys',

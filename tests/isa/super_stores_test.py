@@ -46,7 +46,7 @@ class SuperStores(unittest.TestCase):
       emitted=out/r['source'];self.assertEqual(emitted.suffix,'.ets')
       # The Ark opcode performs key conversion and lookup in VM order.
       # Recompilation must preserve the computed store in both SDK modes.
-      for level in (0,2):
+      for level in (0,1,2):
        assembly=subprocess.check_output([COMPILER,'--module','--merge-abc','--extension=ts',
          f'--opt-level={level}','--dump-assembly','--record-name=isaSuperKey',
          '--output='+str(root/'key-roundtrip.abc'),emitted],text=True)
