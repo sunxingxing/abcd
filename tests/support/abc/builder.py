@@ -46,6 +46,7 @@ class Entity(Enum):
     LITERAL_INDEX = auto()
     METHOD_NAME = auto()
     MODULE_NAME = auto()
+    SHARED_NAME = auto()
     REQUEST = auto()
     IMPORT = auto()
     MODULE = auto()
@@ -137,6 +138,7 @@ class Module:
     # emits) instead of moduleRecordIdx; func_main_0 is its entry.
     script: bool = False
     imports: tuple[tuple[str, str], ...] = ()
+    shared: bool = False
 
 class Writer:
     def __init__(self, limit, offsets, output=None):
@@ -272,6 +274,8 @@ def layout(w, module, labels, code_size, functions):
     for i, value in enumerate(module.pool_strings):
         w.mark((Entity.METHOD_INDEX, i)); w.string(value)
     w.mark(Entity.METHOD_NAME); w.string('func_main_0')
+    if module.shared:
+        w.mark(Entity.SHARED_NAME); w.string('isSharedModule')
     w.mark(Entity.MODULE_NAME); w.string('isCommonjs' if module.script else 'moduleRecordIdx')
     for i, function in enumerate(module.functions):
         w.mark((Entity.METHOD_NAME, i)); w.string(function.name)
@@ -301,13 +305,16 @@ def layout(w, module, labels, code_size, functions):
         raise BuildError(BuildErrorKind.STRING)
     w.leb((len(module.name) + 2) * 2 + 1)
     w.put(b'L'); w.put(module.name.encode('ascii')); w.put(b';\0')
-    w.uint(0, 4); w.leb(1); w.leb(1); w.leb(1 + len(module.functions))
+    w.uint(0, 4); w.leb(1); w.leb(1 + module.shared); w.leb(1 + len(module.functions))
     w.uint(2, 1); w.uint(ECMASCRIPT, 1); w.uint(0, 1)
     w.uint(0, 2); w.uint(1, 2); w.ref(Entity.MODULE_NAME); w.leb(PUBLIC_STATIC)
     w.uint(2, 1)
     if module.script: w.uint(0, 4)
     else: w.ref(Entity.MODULE)
     w.uint(0, 1)
+    if module.shared:
+        w.uint(0, 2); w.uint(1, 2); w.ref(Entity.SHARED_NAME); w.leb(PUBLIC_STATIC)
+        w.uint(2, 1); w.uint(1, 4); w.uint(0, 1)
     w.mark(Entity.METHOD)
     w.uint(0, 2); w.uint(NO_PROTO, 2); w.ref(Entity.METHOD_NAME); w.leb(PUBLIC_STATIC)
     w.uint(1, 1); w.ref(Entity.CODE); w.uint(0, 1)
