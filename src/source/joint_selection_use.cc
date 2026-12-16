@@ -462,11 +462,14 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     // In replay, interval verification reconstructs the published owner.
     const auto owner = published ? Owner{JointLocalOwner{}} : *roots[i];
     if (eager_save(set)) {
-      indices[i].reset();
+      // A later member may move between inline and staged field ownership.
+      // Its placement cannot erase the predicate that first saved the value.
+      // Argument saves still use the eager interval alone.
+      if (!PredicateInput(graph, plan, graph.uses[set.save->value])) indices[i].reset();
       result.push_back({ValueId{static_cast<std::uint32_t>(i)}, *set.save, owner, {}, true});
-      continue;
+    } else {
+      result.push_back({ValueId{static_cast<std::uint32_t>(i)}, (set.keep ? *set.keep : *set.base), owner, {}, !set.keep});
     }
-    result.push_back({ValueId{static_cast<std::uint32_t>(i)}, (set.keep ? *set.keep : *set.base), owner, {}, !set.keep});
     auto& predicates=result.back().predicates;predicates.reserve(set.predicates);
   }
   for(std::size_t i=0;i<graph.uses.size();++i) {
@@ -475,7 +478,11 @@ static std::vector<JointSelectionUse> DeriveJointSelectionUses(const ValueProgra
     if(value && indices[value->value] && PredicateInput(graph,plan,use))result[*indices[value->value]].predicates.push_back(UseId{static_cast<std::uint32_t>(i)});
   }
   // Guarded values save at the first test; a member Reference saves at its base.
-  for(auto& proof:result) if(proof.snapshot && !proof.predicates.empty()) proof.keep=proof.predicates.front();
+  // Preserve a proven eager save even when use IDs differ from dominance order.
+  for (auto& proof : result) {
+    if (proof.snapshot && !proof.predicates.empty() && !eager_save(uses[proof.value.value]))
+      proof.keep = proof.predicates.front();
+  }
   return result;
 }
 std::vector<JointSelectionUse> FindJointSelectionUses(const ValueProgram& graph,
