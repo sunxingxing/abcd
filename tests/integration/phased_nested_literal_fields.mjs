@@ -15,6 +15,24 @@ const argument = nested => `owner.send({
   result, action: ${nested}, track: input.getTracker()?.(worker => worker.push(input.ready)),
 })`;
 const variants = {
+  nestedLookup: `export async function run(owner, input) {
+    const result = input.ready;
+    const packet = {action: owner.wrap({nested: owner.make({v: input.flag ? 1 : 2})}), result};
+    return await owner.send(packet);
+  }`,
+  nestedSibling: `export async function run(owner, input) {
+    const result = input.ready;
+    const packet = {action: owner.wrap({
+      nested: owner.make({v: input.flag ? 1 : 2}), sibling: owner.make({v: input.label})
+    }), result};
+    return await owner.send(packet);
+  }`,
+  separateLookup: `export async function run(owner, input) {
+    const result = input.ready;
+    const value = owner.make({v: input.flag ? 1 : 2});
+    const packet = {action: owner.wrap({nested: value}), result};
+    return await owner.send(packet);
+  }`,
   afterAwait: `export async function run(owner, input) {
     const result = await input.ready;
     return ${argument(inner)};
@@ -65,10 +83,25 @@ async function observe(run, name, present, failing) {
   };
   let readCallee = false;
   let exposed;
-  const owner = { get send() { mark('callee'); readCallee = true; return invoke; } };
+  let changed = false;
+  function lookup(name) {
+    const version = changed ? 'late' : 'early';
+    mark('get ' + name);
+    return function (value) {
+      assert.equal(this, owner);
+      mark(name + ' ' + version);
+      return value;
+    };
+  }
+  const owner = {
+    get send() { mark('callee'); readCallee = true; return invoke; },
+    get make() { return lookup('make'); },
+    get wrap() { return lookup('wrap'); },
+  };
   let next = 0;
   const input = {
     get ready() { mark('ready'); return id; },
+    get flag() { mark('flag'); changed = true; return present[0]; },
     get label() { mark('label'); return 'label'; },
     getTracker() {
       assert.equal(this, input);
@@ -92,6 +125,8 @@ async function observe(run, name, present, failing) {
     const result = await run(owner, input);
     if (result === failure) return { events, completion: 'caught' };
     assert.equal(result.result, id);
+    if (['nestedLookup', 'nestedSibling', 'separateLookup'].includes(name))
+      return { events, completion: 'return', action: result.action };
     if (name === 'arrayChild' || name === 'arrayParent') {
       assert.ok(Array.isArray(result.action));
       return { events, completion: 'return', action: result.action, track: result.track };

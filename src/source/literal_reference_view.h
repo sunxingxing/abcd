@@ -23,6 +23,11 @@ struct LiteralReferenceView {
   std::optional<analysis::OpId> prefix_thrower;
   bool operator==(const LiteralReferenceView&) const = default;
 };
+// Parent allocations precede children, followed by the original field events.
+// Only nested staged intervals need this finer view of outer membership.
+struct NestedLiteralMember {
+  analysis::OpId allocation, member;
+};
 enum class LiteralReferenceDomain {
   kMemberCalls, kEagerArguments, kNativeExpressions, kNativeWithStagedArguments
 };
@@ -34,7 +39,8 @@ enum class LiteralReferenceDomain {
 IndexLiteralReferences(
     const analysis::ValueProgram&, const EvaluationPlan&, std::vector<std::optional<analysis::OpId>>* members = nullptr,
     LiteralReferenceDomain = LiteralReferenceDomain::kMemberCalls,
-    std::vector<std::optional<analysis::OpId>>* nested_intervals = nullptr);
+    std::vector<std::optional<analysis::OpId>>* nested_intervals = nullptr,
+    std::vector<NestedLiteralMember>* staged_members = nullptr);
 // Re-derive the private construction boundaries after a composition changes
 // their RHS ownership. Publish only if every requested final write is proved.
 // The expanded native-field route may propose late immediate leaves for the
