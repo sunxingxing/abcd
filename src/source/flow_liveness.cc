@@ -3,7 +3,7 @@
 
 #include "method_performance.h"
 #include "flow_liveness.h"
-#include "binding_paths.h"
+#include "projection_analyses.h"
 #include "flow_definition_index.h"
 #include "live_bindings.h"
 #include <algorithm>
@@ -45,7 +45,8 @@ enum class Roots { kAllReads, kObservable };
 struct LivenessResult { FlowLiveness liveness; std::vector<std::uint8_t> retained; };
 std::variant<LivenessResult,TreeStructureError> Solve(
     const RecoveryFlow& flow,Roots roots, std::span<const LiveBinding> queries = {}, const FlowDefinitionIndex* batches = nullptr, bool initializer = false,
-    const BindingActions* actions = nullptr) {
+    const BindingActions* actions = nullptr,
+    const detail::Request<detail::FullBindingPaths>* shared = nullptr) {
   const MethodPerformanceScope performance(MethodPhase::kLiveness, true);
   using Error=TreeStructureError;
   try {
@@ -161,7 +162,8 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     // Value/copy equations consume point facts only for private bindings;
     // interference consumes temporaries. Other bindings need definitions,
     // entry/reset uses and unavailable transfers, all explicit at boundaries.
-    std::optional<BindingPaths> paths;
+    std::optional<BindingPaths> local;
+    const BindingPaths* paths = nullptr;
     // Direct propagation avoids building and sorting a forest on short
     // flows. This crossover selects a representation only: both walks run
     // to convergence. Larger flows index only on a live observable fact.
@@ -175,8 +177,9 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       const auto jump=[&] {
         if(!summarize)return true;
         if (!paths) {
-          if (actions) paths.emplace(flow, *actions);
-          else paths.emplace(flow, BindingActions(flow));
+          if (shared) paths = &shared->Get();
+          else if (actions) paths = &local.emplace(flow, *actions);
+          else paths = &local.emplace(flow, BindingActions(flow));
         }
         const auto from=paths->Source(fact,false);
         if(from==fact)return true;
@@ -214,7 +217,7 @@ std::variant<LivenessResult,TreeStructureError> Solve(
         }
       }
     }
-    paths.reset();
+    local.reset();
     if(roots==Roots::kAllReads) {
       facts.Publish(result.liveness.live_in);
       unavailable.Publish(result.liveness.unavailable);
@@ -224,6 +227,24 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   catch(const std::length_error&){return Error::kResourceLimit;}
 }
 }
+BindingPaths detail::FullBindingPaths::Build(const RecoveryProjection& p) {
+  if (p.binding_actions) return BindingPaths(p.flow, *p.binding_actions);
+  return BindingPaths(p.flow, BindingActions(p.flow));
+}
+
+FlowLiveness detail::AllReads::Build(const RecoveryProjection& p, const Request<FullBindingPaths>& paths) {
+  auto solved = Solve(p.flow, Roots::kAllReads, {}, nullptr, true, nullptr, &paths);
+  if (const auto* error = std::get_if<TreeStructureError>(&solved)) throw *error;
+  return std::move(std::get<LivenessResult>(solved).liveness);
+}
+
+FlowDemand detail::ObservableDemand::Build(const RecoveryProjection& p, const Request<FullBindingPaths>& paths) {
+  auto solved = Solve(p.flow, Roots::kObservable, {}, nullptr, false, nullptr, &paths);
+  if (const auto* error = std::get_if<TreeStructureError>(&solved)) throw *error;
+  auto facts = std::get<LivenessResult>(std::move(solved));
+  return {std::move(facts.liveness.live_definitions), std::move(facts.retained), &p.flow};
+}
+
 std::variant<FlowLiveness,TreeStructureError> AnalyzeInitializerLiveness(const RecoveryFlow& flow, const BindingActions* actions) {
   auto solved=Solve(flow,Roots::kAllReads,{},nullptr,true,actions);
   if(const auto* error=std::get_if<TreeStructureError>(&solved))return *error;

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/flow_units.h"
-#include "../../../src/source/binding_paths.h"
+#include "../../../src/source/projection_analyses.h"
 #include "../../../src/source/exception_stage_recovery.h"
 #include "../../../src/source/binding_normalization.h"
 #include "../../../src/source/expression_observation.h"
@@ -24,6 +24,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <source_location>
+#include <new>
+#include <utility>
 using namespace abcd;
 using namespace abcd::source;
 namespace {
@@ -2010,6 +2012,134 @@ void CallbackTransport() {
   }
 }
 
+namespace manager_test {
+using namespace abcd::source::detail;
+struct Probe {
+  mutable int builds = 0;
+  mutable int destroyed = 0;
+  bool fail = false;
+};
+struct Owned {
+  const Probe& probe;
+  int id;
+  Owned(const Probe& p, int i) : probe(p), id(i) {}
+  Owned(Owned&& other) noexcept : probe(other.probe), id(std::exchange(other.id, 0)) {}
+  ~Owned() { if (id) probe.destroyed = probe.destroyed * 10 + id; }
+};
+struct Source {
+  using Requires = Analyses<>;
+  using Result = Owned;
+  static Owned Build(const Probe& p) { ++p.builds; return {p, 1}; }
+};
+struct Consumer {
+  using Requires = Analyses<Source>;
+  using Result = Owned;
+  static Owned Build(const Probe& p, const Request<Source>& source) {
+    const auto& first = source.Get();
+    Check(&first == &source.Get() && &first.probe == &p);
+    if (p.fail) throw std::bad_alloc{};
+    return {p, 2};
+  }
+};
+struct Queries final : AnalysisManager<Probe, Source, Consumer> {
+  explicit Queries(const Probe& p) : AnalysisManager(p) {}
+  void Run() { (void)Get<Consumer>(); }
+  bool Published() const { return Ready<Consumer>(); }
+};
+void CheckLifetime() {
+  Probe outer, inner;
+  inner.fail = true;
+  {
+    Queries a(outer);
+    Check(outer.builds == 0);
+    a.Run();
+    {
+      Queries b(inner);
+      try { b.Run(); Check(false); }
+      catch (const std::bad_alloc&) { Check(!b.Published()); }
+    }
+    Check(inner.builds == 1 && inner.destroyed == 1 && outer.destroyed == 0);
+    a.Run();
+    Check(outer.builds == 1 && a.Published());
+  }
+  Check(outer.destroyed == 21);
+}
+struct Cycle { using Requires = Analyses<Cycle>; };
+static_assert(ValidOrder(Analyses<>{}, Analyses<Source,Consumer>{}));
+static_assert(!ValidOrder(Analyses<>{}, Analyses<Source,Source>{}));
+static_assert(!ValidOrder(Analyses<>{}, Analyses<Consumer>{}));
+static_assert(!ValidOrder(Analyses<>{}, Analyses<Cycle>{}));
+static_assert(!std::is_copy_constructible_v<ProjectionAnalyses>);
+static_assert(!std::is_move_constructible_v<ProjectionAnalyses>);
+static_assert(!std::is_constructible_v<ProjectionAnalyses,RecoveryProjection&&>);
+
+void CheckProjectionQueries() {
+  for (unsigned count : {128U,129U,200U,201U,400U}) {
+    RecoveryProjection projection;
+    auto& flow = projection.flow;
+    flow.entry={0};
+    flow.bindings.resize(1);
+    flow.bindings.front().kind=BindingKind::kLocal;
+    flow.bindings.front().exposure=FlowBindingExposure::kObservable;
+    flow.events.resize(count);
+    for (unsigned i=1;i<count;++i) {
+      flow.events[i-1].outgoing=i-1;
+      flow.events[i].incoming=i-1;
+      flow.edges.push_back({{i-1},{i}});
+    }
+    flow.events.back().read=SymbolId{0};
+    projection.binding_actions.emplace(flow);
+    const auto live=std::get<FlowLiveness>(AnalyzeInitializerLiveness(flow));
+    const auto demand=std::get<FlowDemand>(AnalyzeFlowDemand(flow));
+    for (const bool live_first : {false,true}) {
+      ProjectionAnalyses scope(projection);
+      Check(!scope.HasPaths() && !scope.HasLiveness());
+      if (live_first) (void)scope.Liveness();
+      else (void)scope.Demand();
+      Check(scope.HasPaths()==(count>kDirectBindingFlowSize));
+      const auto& a=scope.Liveness();
+      const auto& b=scope.Demand();
+      Check(!scope.HasPaths() && &scope.Liveness()==&a && &scope.Demand()==&b);
+      Check(a.live_definitions==live.live_definitions && a.reachable==live.reachable);
+      Check(a.live_in.size()==live.live_in.size() && a.unavailable.size()==live.unavailable.size());
+      for (const auto fact:live.live_in) Check(a.live_in.Contains(fact));
+      for (const auto fact:live.unavailable) Check(a.unavailable.Contains(fact));
+      Check(b.owner==&flow && b.definitions==demand.definitions && b.retained==demand.retained);
+    }
+    // Same owner and topology, different read roots. End all borrows first.
+    const auto old=flow.TopologyStamp();
+    flow.events.back().read.reset();
+    ProjectionAnalyses replacement(projection);
+    Check(flow.TopologyStamp()==old && !replacement.Liveness().live_in.size());
+    Check(!replacement.HasPaths());
+  }
+}
+
+void CheckEffectInvalidation() {
+  RecoveryFlow flow;
+  flow.entry={0};
+  flow.events.resize(4);
+  flow.bindings.resize(1);
+  flow.bindings[0].kind=BindingKind::kLocal;
+  flow.bindings[0].exposure=FlowBindingExposure::kObservable;
+  for (auto& event:flow.events) event.effect=ExpressionEvaluation::kInert;
+  for (unsigned i=1;i<4;++i) {
+    flow.events[i-1].outgoing=i-1;
+    flow.events[i].incoming=i-1;
+    flow.edges.push_back({{i-1},{i}});
+  }
+  const BindingActions actions(flow);
+  const auto stamp=flow.TopologyStamp();
+  const LiveBinding fact{{3},{0}};
+  Check(BindingPaths(flow,actions).Source(fact,true).point==flow.entry);
+  flow.events[1].effect=ExpressionEvaluation::kRequired;
+  Check(flow.TopologyStamp()==stamp);
+  const BindingPaths refreshed(flow,actions);
+  Check(refreshed.Source(fact,true).point==FlowPoint{2});
+  Check(refreshed.Source(fact,false).point==flow.entry);
+}
+}  // namespace manager_test
+
 void SharedActionsKeepSeparatePaths() {
   RecoveryFlow flow;
   flow.events.resize(3);
@@ -3133,6 +3263,9 @@ int main(int argc,char** argv) {
   RetainedRecoverySubtrees();
   if (argc == 2 && std::string_view(argv[1]) == "--stage-retention") return 0;
   CallbackTransport();
+  manager_test::CheckLifetime();
+  manager_test::CheckProjectionQueries();
+  manager_test::CheckEffectInvalidation();
   SharedActionsKeepSeparatePaths();
   CanonicalBoundaries();
   SharedPhysicalPredecessors();
