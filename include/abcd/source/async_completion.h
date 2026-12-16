@@ -28,7 +28,10 @@ using AsyncCompletion = std::variant<abc::MethodBody, AsyncCompletionFailure>;
     std::vector<analysis::AwaitSite>* awaits = nullptr,
     abc::ProfileId profile = abc::ProfileId::kUnknown,
     ResourceFailureScope resources = ResourceFailureScope::kObservable,
-    AsyncEntry entry = AsyncEntry::kFunction);
+    AsyncEntry entry = AsyncEntry::kFunction,
+    // Only a caller preserving this receipt may represent a synchronous
+    // pre-entry throw as a rejection in language-source output.
+    bool* approximate_prelude = nullptr);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_ASYNC_COMPLETION_H_

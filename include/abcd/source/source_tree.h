@@ -631,6 +631,7 @@ struct FunctionTree {
   std::optional<abc::CodeOffset> generator_invocation_end;
   // Pinned Ark explicit return settles the resumed value on either await outcome.
   bool ark_async_generator_return = false;
+  bool approximate_async_prelude = false;
   Strictness strictness;
   std::optional<SymbolId> self;
   ScopeId parameter_scope;

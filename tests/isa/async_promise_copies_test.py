@@ -10,6 +10,7 @@ Run with --generate to rewrite the fixtures and manifest."""
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -138,6 +139,46 @@ def generate():
     (FIX/'manifest.json').write_text(json.dumps({'fixtures': entries}, indent=1) + '\n')
 
 class AsyncPromiseCopies(unittest.TestCase):
+    def test_throwing_prefix(self):
+        from dataclasses import replace
+        c = catalog()
+        oracle = """
+            import assert from "node:assert/strict";
+            const { f } = await import(process.argv[1]);
+            const log = [], marker = new Error();
+            let fault = true;
+            function fn() { log.push("body"); return 7; }
+            Object.defineProperty(fn, "p", {get() {
+                log.push("prefix");
+                if (fault) throw marker;
+            }});
+            const result = f(fn);
+            assert.ok(result instanceof Promise);
+            await assert.rejects(result, e => e === marker);
+            fault = false;
+            assert.equal(await f(fn), 7);
+            assert.deepEqual(log, ["prefix", "prefix", "body"]);
+        """
+        for copies in ((), (op(c, 'STA_V8', 2), op(c, 'LDA_V8', 2))):
+            with self.subTest(copies=len(copies)), tempfile.TemporaryDirectory() as tmp:
+                base = module('awaited', Profile.DYNAMIC1206)
+                child, = base.functions
+                prefix = (op(c, 'LDA_V8', 9), *copies, op(c, 'LDOBJBYNAME_IMM8_ID16', 0, 2))
+                child = replace(child, instructions=prefix + child.instructions)
+                abc, out = Path(tmp)/'input.abc', Path(tmp)/'out'
+                abc.write_bytes(build(replace(base, functions=(child,)))[0])
+                run = subprocess.run([tool(BUILD, "abcd"), 'd', abc, '-o', out, '-j', '8',
+                                      '--debug-artifacts', '--require-complete'], capture_output=True,
+                                     env={**os.environ, 'ABCD_CACHE_DIR': 'off'})
+                self.assertEqual(run.returncode, 3, run.stderr)
+                row, = [r for r in json.loads((out/'manifest.json').read_text())['records']
+                        if r['source_status'] != 2]
+                self.assertEqual(row['source_status'], 5, row.get('source_failure'))
+                emitted = out/row['approximate_source']
+                self.assertIn('before async entry', emitted.read_text())
+                subprocess.run(['node', '--input-type=module', '-e', oracle, emitted.as_uri()],
+                               check=True, timeout=30)
+
     def test_original_slot_read_in_dead_code(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

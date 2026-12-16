@@ -2354,6 +2354,11 @@ class TreePrinter {
       for (auto& at : Result().anchors) at = begin;
       Run(EndFunction{start.grouped}); return;
     }
+    if (Tree().approximate_async_prelude) {
+      Result().approximate = true;
+      Append("/* 近似恢复 (APPROXIMATE): an exception before async entry can escape synchronously "
+             "in the ABC. Here it rejects the returned Promise. */ ");
+    }
     if (DelegatesDuringReturn()) {
       Result().approximate = true;
       Append("/* 近似恢复 (APPROXIMATE): during return(), Ark may wrap a delegated iterator "
