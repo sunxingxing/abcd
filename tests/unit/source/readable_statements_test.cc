@@ -120,6 +120,21 @@ int main(int argc,char**){
   sw.statements[5].statement=LoopStmt{{7},{}};sw.statements.push_back({BlockStmt{{4},3,1},{0}});
   Check(!Plan(sw).plain_breaks[6]);Check(!Plan(sw).omit_labels[2]);}
  auto t=Guard();auto o=Certificate();Check(Plan(t,&o).guards[1]==ReadableGuard::kRemove);Check(Plan(t).guards[1]==ReadableGuard::kNoCertificate);
+ // Only the original read has a certificate, regardless of which pair is visited first.
+ for(bool reverse:{false,true}){
+  auto x=t;
+  x.expressions.push_back(x.expressions[0]);
+  x.expressions.push_back(x.expressions[1]);
+  x.expressions.push_back({AssignmentExpr{SymbolTarget{{0}},{4}},{0}});
+  x.statements.push_back({ExpressionStmt{{3}},{0}});
+  x.statements.push_back({ExpressionStmt{{5}},{0}});
+  x.children={{1},{2},{3},{4}};
+  if(reverse)x.children={{3},{4},{1},{2}};
+  std::get<BlockStmt>(x.statements[0].statement).child_count=4;
+  auto plan=Plan(x,&o);
+  Check(plan.guards[3]==ReadableGuard::kNoCertificate);
+  Check(plan.guards[1]==ReadableGuard::kRemove);
+ }
  {auto x=t;std::get<SymbolExpr>(x.expressions[0].expression).loading=analysis::ModuleLoading::kLazy;Check(Plan(x,&o).guards[1]==ReadableGuard::kNoCertificate);}
  {auto x=t;x.expressions[2].expression=UpdateExpr{{0},UpdateDirection::kIncrement,UpdateResult::kPostfix};Check(Plan(x,&o).guards[1]==ReadableGuard::kRemove);}
  {auto wrong=o;wrong.action_regions[0].reference={9};Check(Plan(t,&wrong).guards[1]==ReadableGuard::kNoCertificate);}
