@@ -4,7 +4,6 @@
 #ifndef ABCD_ANALYSIS_ENVIRONMENT_INDEX_H_
 #define ABCD_ANALYSIS_ENVIRONMENT_INDEX_H_
 
-#include "abcd/memory_limit.h"
 #include <array>
 #include <compare>
 #include <cstddef>

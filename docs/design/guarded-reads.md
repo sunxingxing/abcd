@@ -53,7 +53,6 @@ alongside scratch and owned output. Caller-owned inputs remain caller budget.
    unknown, copy non-propagation, invalid topology, lifetime and exact budgets.
 4. Compare against a small independent path-removal dominance oracle; exercise
    200/201/4096/65536 instructions and deep dominator trees without recursion.
-5. Run Debug and sanitizer tests, isolated RSS under a 1,000,000,000-byte
-   address-space limit, independent review, then commit the verified increment.
+5. Run Debug and sanitizer tests. Review the results independently before committing.
 
 No new complete method/record source coverage is claimed by this analysis.

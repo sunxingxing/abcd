@@ -3,7 +3,6 @@
 
 #ifndef ABCD_ANALYSIS_CLASS_HERITAGE_H_
 #define ABCD_ANALYSIS_CLASS_HERITAGE_H_
-#include "abcd/memory_limit.h"
 #include "abcd/abc/method_body.h"
 
 namespace abcd::analysis {

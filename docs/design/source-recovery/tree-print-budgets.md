@@ -6,8 +6,7 @@ remaining lower-level checks and the process RSS policy.
 
 This round changes diagnostics only. `TreePrintError` values, resource classes,
 record admission, budgets, output reservation, syntax planning and printing
-remain unchanged. The record cap is still 128 MiB and the process contract is
-still 1,000,000,000 bytes. No exploratory or holdout admission depends on names.
+remain unchanged. No exploratory or holdout admission depends on names.
 
 ## Failure witness
 

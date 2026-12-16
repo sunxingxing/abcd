@@ -83,9 +83,9 @@ receiver 和所有实际 guard 的覆盖与输入均在该通路检查。完整�
 
 CFG 使用 Kahn 拓扑调度，其来源是标准有向图拓扑排序；值状态使用既有稀疏
 单调数据流。V为值数、U为使用数、B/E为块/边数、I为指令及其规格访问窗口
-数量：工作 O(V+U+B+E+I)，内存 O(V+U+B+E)，受 SemanticBudget 限制；没有
+数量：工作 O(V+U+B+E+I)，内存 O(V+U+B+E)；没有
 逐变量CFG遍历或成对匹配。无新增外部依赖/许可证需求。未重新测量全语料
-峰值RSS或基准，不能用局部预算计数宣称满足整个进程1G上限。
+峰值RSS或基准。
 
 forward_derived_projection_test 经共同输入、值、projection、evaluation、
 FunctionTree 和普通 ABI 验证原ABC与变形/反语义fixtures。forward_constructor

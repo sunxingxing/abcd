@@ -4,7 +4,6 @@
 #ifndef ABCD_ABC_LITERAL_ARRAY_H_
 #define ABCD_ABC_LITERAL_ARRAY_H_
 
-#include "abcd/memory_limit.h"
 #include "abcd/abc/metadata_index.h"
 
 namespace abcd::abc {

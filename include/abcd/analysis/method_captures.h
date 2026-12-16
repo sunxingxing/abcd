@@ -4,7 +4,7 @@
 #ifndef ABCD_ANALYSIS_METHOD_CAPTURES_H_
 #define ABCD_ANALYSIS_METHOD_CAPTURES_H_
 
-#include "abcd/memory_limit.h"
+#include <cstddef>
 #include "abcd/analysis/capture_summary.h"
 
 namespace abcd::analysis {
