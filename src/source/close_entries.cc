@@ -1091,15 +1091,16 @@ class Derivation {
     q_.Require(call.count==1 && call.arguments==0 && call.receiver &&
         call.receiver->value==scan_.candidates[region.protocol.value].iterator.value,CloseEntryError::kAcquisition,region.read.before);
   }
-  // All normal successors must terminate in a return. Exceptional exits
+  // At least one path must return. Explicit throws, like exceptional exits,
   // keep their original dispatch. Reject cycles even with a returning exit.
-  enum class ReturnPath : std::uint8_t { kUnknown, kPending, kReturn, kUnproved };
+  enum class ReturnPath : std::uint8_t { kUnknown, kPending, kReturn, kThrow, kUnproved };
   bool ReturnsAfterCleanup(ExceptionNodeId start) {
     if (return_paths_.empty()) return_paths_.resize(in_.flow.nodes.size());
     struct Visit {
       ExceptionNodeId node;
       std::size_t edge = 0;
       bool normal = false;
+      bool returns = false;
     };
     std::pmr::vector<Visit> stack(&q_.memory);
     if (return_paths_[start.value] == ReturnPath::kUnknown) stack.push_back({start});
@@ -1112,11 +1113,17 @@ class Derivation {
           stack.pop_back();
           continue;
         }
+        if (std::holds_alternative<ThrowOperation>(Instruction(visit.node).operation)) {
+          state = ReturnPath::kThrow;
+          stack.pop_back();
+          continue;
+        }
         state = ReturnPath::kPending;
       }
       const auto& node = Node(visit.node);
       if (visit.edge == node.successor_count) {
-        state = visit.normal ? ReturnPath::kReturn : ReturnPath::kUnproved;
+        state = visit.returns ? ReturnPath::kReturn :
+            visit.normal ? ReturnPath::kThrow : ReturnPath::kUnproved;
         stack.pop_back();
         continue;
       }
@@ -1128,7 +1135,8 @@ class Derivation {
       visit.normal = true;
       switch (return_paths_[edge.target.value]) {
         case ReturnPath::kUnknown: stack.push_back({edge.target}); break;
-        case ReturnPath::kReturn: ++visit.edge; break;
+        case ReturnPath::kReturn: visit.returns = true; ++visit.edge; break;
+        case ReturnPath::kThrow: ++visit.edge; break;
         case ReturnPath::kPending:
         case ReturnPath::kUnproved:
           state = ReturnPath::kUnproved;
@@ -1322,7 +1330,10 @@ class Derivation {
       const bool scope_exit = replay_ == CompletionReplay::kAllProtocols &&
           in_.Bound() && IsLexicalScopeExit(instruction);
       if (!scope_exit && replay_ == CompletionReplay::kAllProtocols &&
-          node.phase == ExceptionPhase::kBefore && (!loop || !Inside(*loop,n) || (resumes && (!pure || node.successor_count > 1))) &&
+          // A conditional splits at Commit. Keep its Before and operands
+          // on the continuation side of the cut.
+          node.phase == ExceptionPhase::kBefore && (!loop || !Inside(*loop,n) ||
+              (resumes && (!pure || std::holds_alternative<BranchOperation>(instruction.operation)))) &&
           !BoundaryTransport(n)) {
         // A headerless iteration can still have an ordinary continuation
         // after close. Its lexical placement is verified separately from
@@ -1370,31 +1381,33 @@ class Derivation {
     if (transport_writes.empty()) return boundary;
     // The first ordinary action may check a different operand, for example a
     // binding's TDZ, before the continuation consumes an earlier RHS. Use
-    // original def-use and dominance to keep that preparation with its use.
-    if (!observable_reads_) {
-      observable_reads_.emplace(&q_.memory);
+    // backward liveness through copies and phi inputs. A join need not be
+    // dominated by the first action. Only definitions on this arrival after
+    // the last close can move the cut. Each root is expanded at most once.
+    // Mark definitions, not their register spills: a copy of an existing
+    // live-in is still transport and must not pull the boundary backwards.
+    if (observable_.empty()) {
+      observable_.resize(deps_.size());
+      std::pmr::vector<SsaValueId> pending(&q_.memory);
+      const auto mark = [&](SsaValueId id) {
+        const auto root = deps_[id.value].copy_root;
+        if (!observable_[root.value]) {
+          observable_[root.value] = true;
+          pending.push_back(root);
+        }
+      };
       for (const auto& read : in_.ssa.AllReads()) {
-
         const ExceptionNodeId use{read.instruction.value};
-        const auto visit = dom_.nodes[use.value].begin;
-        if (!visit || BoundaryTransport(use)) continue;
-        observable_reads_->emplace_back(read.value, visit);
-        const auto root = deps_[read.value.value].copy_root;
-        if (root != read.value) observable_reads_->emplace_back(root, visit);
+        if (dom_.nodes[use.value].begin && !BoundaryTransport(use)) mark(read.value);
       }
-      std::sort(observable_reads_->begin(), observable_reads_->end(), [&](const auto& left, const auto& right) {
-
-        return left < right;
-      });
+      while (!pending.empty()) {
+        const auto value = pending.back();
+        pending.pop_back();
+        for (const auto input : PhiInputs(value)) mark(input);
+      }
     }
-    const auto& subtree = dom_.nodes[action.value];
-    for (const auto written : transport_writes) {
-
-      const auto use = std::lower_bound(observable_reads_->begin(), observable_reads_->end(),
-          std::pair{written, subtree.begin});
-      if (use != observable_reads_->end() && use->first == written && use->second < subtree.end)
-        retain(written);
-    }
+    for (const auto written : transport_writes)
+      if (observable_[written.value]) retain(written);
     return boundary;
   }
   CompletionEdge BypassEdge(const Guard& guard) {
@@ -1907,7 +1920,7 @@ class Derivation {
   std::pmr::vector<abc::RegisterId> alias_slots_;
   std::pmr::vector<std::optional<ExceptionNodeId>> boundaries_;
   std::pmr::vector<ContinuationArrival> continuation_arrivals_;
-  std::optional<std::pmr::vector<std::pair<SsaValueId, std::uint32_t>>> observable_reads_;
+  std::pmr::vector<std::uint8_t> observable_{&q_.memory};
   std::pmr::vector<ExitWitness> exit_witnesses_;
   std::pmr::map<ExceptionNodeId,ExitWitnessRange> exit_witness_ranges_;
   std::pmr::vector<std::optional<SsaValueId>> writes_;
