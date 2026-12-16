@@ -142,7 +142,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
     const abc::FrameLayout& frame, const analysis::PrivateNameWindow& names,
     analysis::CapturedDepth depth) {
   using namespace analysis;
-  if (!frame.this_value || !names.fields) return FieldError::kInput;
+  if (!frame.this_value || (!names.fields && !names.instance_brand)) return FieldError::kInput;
   try {
     auto built = BuildExceptionFlow(body, profile, frame.registers, {}, &frame,
         {}, {}, PrivateNameUse::kObserve);
@@ -180,11 +180,23 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
     PrivateFieldInitialization result;
     result.sites.reserve(frames->Observations().size());
     const auto end = std::uint32_t{names.first.value} + names.fields;
+    const std::uint32_t brand_count = names.instance_brand.has_value();
+    if (names.instance_brand && (!names.methods || names.instance_brand->value != end + names.methods))
+      return FieldError::kBinding;
+    const auto is_brand = [&](const DefinePrivateProperty& field) {
+      return names.instance_brand && names.instance_brand->value == field.lexical_slot;
+    };
+    const auto input_literal = [&](ExceptionNodeId phase) {
+      const auto input = ssa->Reads(phase)[1].value;
+      const auto root = identities.roots[input.value];
+      const auto* def = root ? std::get_if<InstructionValue>(&ssa->Values()[root->value].origin) : nullptr;
+      return def ? FieldLiteral(operation({def->instruction.value}).operation) : std::nullopt;
+    };
     for (const auto& observed : frames->Observations()) {
       const auto& instruction = operation(observed.phase);
       const auto* field = PrivateDefinition(instruction.operation);
       if (!field) continue;
-      if (field->lexical_slot < names.first.value || field->lexical_slot >= end ||
+      if ((!is_brand(*field) && (field->lexical_slot < names.first.value || field->lexical_slot >= end)) ||
           observed.ancestor.depth != depth ||
           !std::holds_alternative<EnvironmentFrameEntry>(frames->Definition(observed.ancestor.frame)))
         return FieldError::kBinding;
@@ -194,9 +206,15 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
       if (!root) return FieldError::kReceiver;
       if (!detail::IsEntryRegister(ssa->Values()[root->value],*frame.this_value))
         return FieldError::kReceiver;
+      if (is_brand(*field)) {
+        const auto literal = input_literal(observed.phase);
+        const auto* value = literal ? std::get_if<SpecialValue>(&*literal) : nullptr;
+        if (!value || *value != SpecialValue::kUndefined) return FieldError::kBinding;
+        continue;
+      }
       result.sites.push_back({instruction.pc, {{field->lexical_level}, {field->lexical_slot}}});
     }
-    if (result.sites.empty()) return FieldError::kBinding;
+    if (result.sites.empty() && !brand_count) return FieldError::kBinding;
 
     // Arrival prefixes refer to one shared field sequence. An exception bypasses
     // Commit and carries the incoming prefix. A loop or merge cannot repeat a
@@ -228,8 +246,12 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
       if (node.phase == ExceptionPhase::kCommit) {
         if (const auto* field = PrivateDefinition(semantic)) {
           const LexicalSlot slot{field->lexical_slot};
-          if (prefix < result.order.size()) {
-            if (result.order[prefix] != slot) return FieldError::kOrder;
+          // The brand precedes instance fields on every successful path.
+          // Count its Commit in arrivals, never in source field ordinals.
+          if (prefix < brand_count) {
+            if (!is_brand(*field)) return FieldError::kOrder;
+          } else if (prefix - brand_count < result.order.size()) {
+            if (result.order[prefix - brand_count] != slot) return FieldError::kOrder;
           } else {
             if (slot.value < names.first.value || slot.value >= end) return FieldError::kBinding;
             const auto ordinal = slot.value - names.first.value;
@@ -255,7 +277,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
         }
       }
     }
-    if (returned != result.order.size()) return FieldError::kOrder;
+    if (returned != result.order.size() + brand_count) return FieldError::kOrder;
     if (!closed) return result;
 
     // The fragment must account for the whole initializer, not just the
@@ -273,10 +295,8 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
       for (const auto& observed : frames->Observations()) {
         const auto* field = PrivateDefinition(operation(observed.phase).operation);
         if (!field) continue;
-        const auto input = ssa->Reads(observed.phase)[1].value;
-        const auto root = identities.roots[input.value];
-        const auto* def = root ? std::get_if<InstructionValue>(&ssa->Values()[root->value].origin) : nullptr;
-        const auto literal = def ? FieldLiteral(operation({def->instruction.value}).operation) : std::nullopt;
+        if (is_brand(*field)) continue;
+        const auto literal = input_literal(observed.phase);
         auto& stored = literals[field->lexical_slot - names.first.value];
         if (!literal || (stored && !SameFieldLiteral(*stored, *literal))) return result;
         stored = *literal;
