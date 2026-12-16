@@ -193,6 +193,27 @@
       "oracle": null
     },
     {
+      "path": "o1.abc",
+      "sha256": "101d99d5a9bc78c46ab8c6386847c2501e8fd901d4642435de07343054bcf969",
+      "origin": "es2abc",
+      "options": [
+        "--opt-level=1"
+      ],
+      "variants": [
+        "LDSUPERBYVALUE_IMM8_V8",
+        "LDSUPERBYVALUE_IMM16_V8",
+        "STOWNBYNAMEWITHNAMESET_IMM8_ID16_V8",
+        "STOWNBYVALUEWITHNAMESET_IMM8_V8_V8",
+        "STSUPERBYVALUE_IMM8_V8_V8",
+        "STSUPERBYVALUE_IMM16_V8_V8",
+        "STSUPERBYNAME_IMM8_ID16_V8",
+        "STSUPERBYNAME_IMM16_ID16_V8",
+        "STOWNBYVALUEWITHNAMESET_IMM16_V8_V8",
+        "STOWNBYNAMEWITHNAMESET_IMM16_ID16_V8"
+      ],
+      "oracle": null
+    },
+    {
       "path": "default.abc",
       "sha256": "58524816a33881a311010135449de1131c411b1b45fb9f3e584d76bb3ce7ee7a",
       "origin": "es2abc",

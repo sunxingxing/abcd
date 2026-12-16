@@ -30,7 +30,7 @@ def generate():
  entries=[];(FIX/'constructed.js').write_text('export function f(tag,x){return tag`a${x}b`;}\n')
  wide=FIX/'wide.js';wide.write_text('export function wide(o,tag,x){\n'+''.join(f'o.p{i};\n' for i in range(140))+'return tag`a${x}b`;}\n')
  for source in [FIX/'templates.js',wide]:
-  for mode,opts in [('default',[]),('o0',['--opt-level=0'])]:
+  for mode,opts in [('default',[]),('o0',['--opt-level=0']),('o1',['--opt-level=1'])]:
    abc=FIX/(source.stem+'-'+mode+'.abc');cmd=compile_source(source,abc,opts);rows=probe(abc);entries.append(dict(path=abc.name,sha256=sha(abc),source=source.name,source_sha256=sha(source),origin='es2abc',command=cmd,opcodes=sorted({r['encoding']['opcode'] for r in rows})))
  for kind in ['GETTEMPLATEOBJECT_IMM8','GETTEMPLATEOBJECT_IMM16']:
   for profile in [Profile.DYNAMIC1206,Profile.DYNAMIC2400]:

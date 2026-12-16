@@ -15,7 +15,7 @@ FIX=ROOT/'tests/fixtures/isa/super_stores'
 def generate():
  entries=[]
  for source in sorted(FIX.glob('*.js')):
-  for mode,opts in [('default',[]),('o0',['--opt-level=0'])]:
+  for mode,opts in [('default',[]),('o0',['--opt-level=0']),('o1',['--opt-level=1'])]:
    abc=source.with_name(source.stem+'-'+mode+'.abc');cmd=compile_source(source,abc,opts)
    entries.append(dict(path=abc.name,sha256=sha(abc),source=source.name,source_sha256=sha(source),command=cmd,complete=source.stem in ['stores','wide','effectful','key'],opcodes=sorted({r['encoding']['opcode'] for r in probe(abc)})))
  (FIX/'manifest.json').write_text(json.dumps(dict(compiler_sha256=sha(COMPILER),disassembler_sha256=sha(DISASM),fixtures=entries),indent=2)+'\n')

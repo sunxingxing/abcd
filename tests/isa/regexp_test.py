@@ -42,7 +42,7 @@ def generate():
  source=FIX/'sdk.js';source.write_text((FIX/'constructed.js').read_text()+'''export function loop(){const values=[];for(let i=0;i<3;i++){const r=/a/g;values.push([r.lastIndex,r.test("a"),r.lastIndex]);}return values;}
 export function wide(o){\n'''+''.join(f'o.p{i};\n' for i in range(140))+'''return /a/g;}
 ''')
- for mode,opts in [('default',[]),('o0',['--opt-level=0'])]:
+ for mode,opts in [('default',[]),('o0',['--opt-level=0']),('o1',['--opt-level=1'])]:
   abc=FIX/('sdk-'+mode+'.abc');cmd=[str(COMPILER),'--module','--merge-abc','--extension=js','--record-name=isaRegExp','--source-file=sdk.js',*opts,'--output='+str(abc.relative_to(ROOT)),str(source.relative_to(ROOT))];subprocess.run(cmd,check=True,cwd=ROOT);entries.append(dict(path=abc.name,sha256=sha(abc),source=source.name,source_sha256=sha(source),origin='es2abc',command=cmd,opcodes=sorted({r['encoding']['opcode'] for r in probe(abc)})))
  (FIX/'manifest.json').write_text(json.dumps(dict(compiler_sha256=sha(COMPILER),disassembler_sha256=sha(DISASM),fixtures=entries),indent=2)+'\n')
  p=ROOT/'tests/isa/coverage_manifest.json';d=json.loads(p.read_text());prefix='tests/fixtures/isa/regexp/';d['fixtures']=[e for e in d['fixtures'] if not e['path'].startswith(prefix)]

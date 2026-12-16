@@ -33,7 +33,7 @@ def probe(path):
 def generate():
     entries=[]
     for source in sorted(FIX.glob('*.js')):
-        for mode,flags in [('default',[]),('o0',['--opt-level=0'])]:
+        for mode,flags in [('default',[]),('o0',['--opt-level=0']),('o1',['--opt-level=1'])]:
             path=source.with_name(source.stem+'-'+mode+'.abc')
             cmd=[str(COMPILER),'--module','--merge-abc','--extension=js','--record-name=isaRecovery',
                 '--source-file='+source.name,*flags,'--output='+str(path.relative_to(ROOT)),str(source.relative_to(ROOT))]

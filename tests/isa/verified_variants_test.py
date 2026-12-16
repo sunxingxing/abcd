@@ -61,7 +61,7 @@ def generate():
     c=catalog(); entries=[]
     for source_name in ('expressions', 'wide-new', 'wide-super'):
       source=FIX/(source_name+'.js')
-      for mode,options in [('default',[]),('o0',['--opt-level=0'])]:
+      for mode,options in [('default',[]),('o0',['--opt-level=0']),('o1',['--opt-level=1'])]:
         path=FIX/f'{source_name}-{mode}.abc'
         command=[str(ES2ABC),'--module','--merge-abc','--record-name=isaVerified',
                  '--source-file='+source.name,*options,'--output='+str(path.relative_to(ROOT)),str(source.relative_to(ROOT))]

@@ -64,6 +64,36 @@
       ]
     },
     {
+      "path": "effectful-o1.abc",
+      "sha256": "bf2219a1394ac8413f7c6ac5ec7f126d319bb7222f29a1590a6ab7f7079888d7",
+      "source": "effectful.js",
+      "source_sha256": "d1460c5d1e6c4da45d2e49782993da7684d23296da894d06a4f65a030092bd51",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaTemplates",
+        "--source-file=effectful.js",
+        "--opt-level=1",
+        "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/effectful-o1.abc",
+        "/Users/sun/abcd/tests/fixtures/isa/super_stores/effectful.js"
+      ],
+      "complete": true,
+      "opcodes": [
+        41,
+        53,
+        66,
+        96,
+        97,
+        100,
+        101,
+        112,
+        124,
+        208
+      ]
+    },
+    {
       "path": "key-default.abc",
       "sha256": "3d2ffb4dfe6ff1d07c57f7227ccd2b6cda37a1ed9d3bb2c267475965a19a1ee9",
       "source": "key.js",
@@ -123,6 +153,35 @@
       ]
     },
     {
+      "path": "key-o1.abc",
+      "sha256": "3d2ffb4dfe6ff1d07c57f7227ccd2b6cda37a1ed9d3bb2c267475965a19a1ee9",
+      "source": "key.js",
+      "source_sha256": "5e7010b33ec47167cf2cbf64347e17f63bb805db57fb64d1be970968909941e8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaTemplates",
+        "--source-file=key.js",
+        "--opt-level=1",
+        "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/key-o1.abc",
+        "/Users/sun/abcd/tests/fixtures/isa/super_stores/key.js"
+      ],
+      "complete": true,
+      "opcodes": [
+        53,
+        66,
+        96,
+        97,
+        100,
+        101,
+        112,
+        124,
+        201
+      ]
+    },
+    {
       "path": "object-default.abc",
       "sha256": "76db802eca00927ebcf74712f22ae5a0ea9db382a6b6b679eb213fdcf5c39d77",
       "source": "object.js",
@@ -172,6 +231,33 @@
         68,
         96,
         97,
+        100,
+        101,
+        124,
+        208
+      ]
+    },
+    {
+      "path": "object-o1.abc",
+      "sha256": "76db802eca00927ebcf74712f22ae5a0ea9db382a6b6b679eb213fdcf5c39d77",
+      "source": "object.js",
+      "source_sha256": "4817c270b96ec9e91f0384596d2c64ad8dd5d2fcc5b203444f3c08613da9b772",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaTemplates",
+        "--source-file=object.js",
+        "--opt-level=1",
+        "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/object-o1.abc",
+        "/Users/sun/abcd/tests/fixtures/isa/super_stores/object.js"
+      ],
+      "complete": false,
+      "opcodes": [
+        7,
+        51,
+        96,
         100,
         101,
         124,
@@ -242,6 +328,37 @@
       ]
     },
     {
+      "path": "stores-o1.abc",
+      "sha256": "b5071bc45df1930b9568af0601f691fba772dc42a2ba9adf0bbb264db072e9aa",
+      "source": "stores.js",
+      "source_sha256": "f00530bdc2f2254bfed2b176cb02fd86864b800741b208b42d2cabefb9064245",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaTemplates",
+        "--source-file=stores.js",
+        "--opt-level=1",
+        "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/stores-o1.abc",
+        "/Users/sun/abcd/tests/fixtures/isa/super_stores/stores.js"
+      ],
+      "complete": true,
+      "opcodes": [
+        53,
+        62,
+        66,
+        96,
+        97,
+        100,
+        101,
+        112,
+        124,
+        201,
+        208
+      ]
+    },
+    {
       "path": "wide-default.abc",
       "sha256": "48ac5a6d9e829e78309a7a5118c6817949785f3b1170d0c3b3be3928182a0103",
       "source": "wide.js",
@@ -295,6 +412,38 @@
         62,
         66,
         68,
+        96,
+        97,
+        100,
+        101,
+        112,
+        124,
+        144,
+        202,
+        209
+      ]
+    },
+    {
+      "path": "wide-o1.abc",
+      "sha256": "48ac5a6d9e829e78309a7a5118c6817949785f3b1170d0c3b3be3928182a0103",
+      "source": "wide.js",
+      "source_sha256": "9bf5cf93b5f40955b2f062ca72a445d27ab0c43869fbf1bc5396bdcdb4932c06",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaTemplates",
+        "--source-file=wide.js",
+        "--opt-level=1",
+        "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/wide-o1.abc",
+        "/Users/sun/abcd/tests/fixtures/isa/super_stores/wide.js"
+      ],
+      "complete": true,
+      "opcodes": [
+        53,
+        62,
+        66,
         96,
         97,
         100,

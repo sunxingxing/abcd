@@ -75,7 +75,7 @@ def generate():
         path=FIX/(name.lower()+'.abc'); path.write_bytes(build(specimen(spec))[0])
         entries.append({'name':name,'opcode':spec['opcode'],'path':path.name,'sha256':sha(path),
             'origin':'constructed','oracle':None})
-    for label,options in [('o0',['--opt-level=0']),('default',[])]:
+    for label,options in [('o0',['--opt-level=0']),('o1',['--opt-level=1']),('default',[])]:
         path=FIX/(label+'.abc')
         subprocess.run([ES2ABC,'--module','--merge-abc',*options,'--output='+str(path),FIX/'properties.js'],check=True)
         present={r['encoding']['opcode'] for r in probe(path)}

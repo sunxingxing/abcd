@@ -83,7 +83,7 @@ def generate():
             path=FIX/(kind.lower()+'-'+profile.name.lower()+'.abc');path.write_bytes(build(specimen(kind,profile))[0])
             entries.append({'path':path.name,'sha256':sha(path),'kind':kind,'profile':profile.name,'source':src.name,'source_sha256':sha(src),'origin':'constructed','opcodes':[catalog()[kind]['opcode']]})
     source=FIX/'newtarget-sdk.js';source.write_text('export function target(){return new.target;}\nexport class A{constructor(){this.target=new.target;}}\n')
-    for mode,opts in [('default',[]),('o0',['--opt-level=0'])]:
+    for mode,opts in [('default',[]),('o0',['--opt-level=0']),('o1',['--opt-level=1'])]:
         abc=FIX/('newtarget-sdk-'+mode+'.abc');cmd=[str(COMPILER),'--module','--merge-abc','--extension=js','--record-name=isaFrame','--source-file='+source.name,*opts,'--output='+str(abc.relative_to(ROOT)),str(source.relative_to(ROOT))]
         subprocess.run(cmd,check=True,cwd=ROOT)
         entries.append({'path':abc.name,'sha256':sha(abc),'source':source.name,'source_sha256':sha(source),'kind':'sdk','origin':'es2abc','command':cmd,'opcodes':sorted({r['encoding']['opcode'] for r in probe(abc)})})

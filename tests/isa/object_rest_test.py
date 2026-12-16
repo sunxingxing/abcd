@@ -40,7 +40,7 @@ def probe(path):
 def generate():
  entries=[]
  for source_name,record_name in [('rest.js','isaRest'),('wide.js','isaRestWide')]:
-  for mode,flags in [('default',[]),('o0',['--opt-level=0'])]:
+  for mode,flags in [('default',[]),('o0',['--opt-level=0']),('o1',['--opt-level=1'])]:
    path=FIX/(source_name[:-3]+'-'+mode+'.abc');cmd=[str(COMPILER),'--module','--merge-abc','--extension=js','--record-name='+record_name,'--source-file='+source_name,*flags,'--output='+str(path.relative_to(ROOT)),str((FIX/source_name).relative_to(ROOT))];subprocess.run(cmd,check=True)
    entries.append(dict(path=path.name,sha256=sha(path),source=source_name,source_sha256=sha(FIX/source_name),origin='es2abc',command=cmd,opcodes=sorted({r['encoding']['opcode'] for r in probe(path)})))
  (FIX/'constructed.js').write_text('export function f(source){const {...rest}=source;return rest;}\n')
