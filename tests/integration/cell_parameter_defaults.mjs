@@ -129,23 +129,25 @@ try {
     const js=join(dir,label+'-roundtrip.js'),compiled=join(dir,label+'-roundtrip.abc');// Pinned es2abc predates string export names; only identifier-valued export
     // aliases are unquoted for this compiler boundary. Function text is exact.
     writeFileSync(js,out.source.replace(/ as "([A-Za-z_$][\w$]*)"/g,' as $1'));
-    run(compile,['--module','--merge-abc','--opt-level=0','--output='+compiled,js]);
-    const roundDir=join(dir,label+'-roundtrip');run(structure,[compiled,roundDir]);
-    const metadata=JSON.parse(readFileSync(join(roundDir,'manifest.json'))).records.map(r=>JSON.parse(readFileSync(join(roundDir,r.metadata))));
-    const methods=metadata.find(r=>r.module!==null&&r.module!==undefined).methods;const parameter=methods.find(m=>m.abi?.parameter_slots===3);assert.ok(parameter);
-    const ops=instructions(compiled,parameter.entity);
-    assert.ok(ops.some(i=>i.opcode===0x3c&&i.operands[0].bits===1),'separate outer cell');
-    assert.ok(ops.some(i=>i.opcode===0x3d&&i.operands[0].bits===0),'body cell initialization');
-    assert.ok(ops.some(i=>i.opcode===0x09fe&&i.exception_edge.propagates_to_caller),'TDZ guard');
-    const decision=ops.find(i=>i.opcode===0x4f),read=ops.find(i=>i.opcode===0x3c&&i.operands[0].bits===1);
-    const guard=ops.find(i=>i.opcode===0x09fe),store=ops.find(i=>i.opcode===0x3d&&i.operands[0].bits===0);
-    assert.ok(decision&&read&&guard&&store);
-    const joinPc=decision.pc+decision.operands[0].bits;
-    assert.ok(decision.pc<read.pc&&read.pc<guard.pc&&guard.pc<joinPc&&joinPc<=store.pc,'provided edge bypasses read/guard before body commit');
-    const closures=methods.filter(m=>m.abi?.parameter_slots===0&&m.runtime_name!=='func_main_0');
-    assert.ok(closures.some(m=>instructions(compiled,m.entity).some(i=>i.opcode===0x3c&&i.operands[0].bits===0&&i.operands[1].bits===store.operands[1].bits)),'closure targets body cell');
-    const creations=methods.flatMap(m=>instructions(compiled,m.entity)).filter(i=>i.opcode===0x33&&i.operands.some(o=>o.method_entity===parameter.entity));
-    assert.equal(creations.length,1);assert.equal(creations[0].operands.at(-1).bits,2,'recompiled native length');
+    for (const level of [0, 1]) {
+      run(compile,['--module','--merge-abc','--opt-level='+level,'--output='+compiled,js]);
+      const roundDir=join(dir,label+'-roundtrip-'+level);run(structure,[compiled,roundDir]);
+      const metadata=JSON.parse(readFileSync(join(roundDir,'manifest.json'))).records.map(r=>JSON.parse(readFileSync(join(roundDir,r.metadata))));
+      const methods=metadata.find(r=>r.module!==null&&r.module!==undefined).methods;const parameter=methods.find(m=>m.abi?.parameter_slots===3);assert.ok(parameter);
+      const ops=instructions(compiled,parameter.entity);
+      assert.ok(ops.some(i=>i.opcode===0x3c&&i.operands[0].bits===1),'separate outer cell');
+      assert.ok(ops.some(i=>i.opcode===0x3d&&i.operands[0].bits===0),'body cell initialization');
+      assert.ok(ops.some(i=>i.opcode===0x09fe&&i.exception_edge.propagates_to_caller),'TDZ guard');
+      const decision=ops.find(i=>i.opcode===0x4f),read=ops.find(i=>i.opcode===0x3c&&i.operands[0].bits===1);
+      const guard=ops.find(i=>i.opcode===0x09fe),store=ops.find(i=>i.opcode===0x3d&&i.operands[0].bits===0);
+      assert.ok(decision&&read&&guard&&store);
+      const joinPc=decision.pc+decision.operands[0].bits;
+      assert.ok(decision.pc<read.pc&&read.pc<guard.pc&&guard.pc<joinPc&&joinPc<=store.pc,'provided edge bypasses read/guard before body commit');
+      const closures=methods.filter(m=>m.abi?.parameter_slots===0&&m.runtime_name!=='func_main_0');
+      assert.ok(closures.some(m=>instructions(compiled,m.entity).some(i=>i.opcode===0x3c&&i.operands[0].bits===0&&i.operands[1].bits===store.operands[1].bits)),'closure targets body cell');
+      const creations=methods.flatMap(m=>instructions(compiled,m.entity)).filter(i=>i.opcode===0x33&&i.operands.some(o=>o.method_entity===parameter.entity));
+      assert.equal(creations.length,1);assert.equal(creations[0].operands.at(-1).bits,2,'recompiled native length');
+    }
   }
   const localSource=`export function make(increment, byDefault = true) {
     var current;

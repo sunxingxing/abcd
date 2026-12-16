@@ -22,14 +22,16 @@ try {
   // aliases are unquoted at this compiler boundary; function text is exact.
   const js=join(dir,'roundtrip.js'),roundtrip=join(dir,'roundtrip.abc');
   writeFileSync(js,text.replace(/ as "([A-Za-z_$][\w$]*)"/g,' as $1'));
-  execFileSync(compiler,['--module','--merge-abc','--opt-level=0','--output='+roundtrip,js]);
-  const meta=join(dir,'metadata');execFileSync(structure,[roundtrip,meta]);
-  const roundManifest=JSON.parse(readFileSync(join(meta,'manifest.json')));
-  const tables=roundManifest.records.map(r=>JSON.parse(readFileSync(join(meta,r.metadata))));
-  const method=tables.flatMap(r=>r.methods).find(m=>m.abi?.parameter_slots===2);assert.ok(method);
-  // Re-import immutable original flow/SSA and reprove acquisition, cached next,
-  // object check, done/value, receiver, iteration and every effectful close.
-  execFileSync(probe,[roundtrip,String(method.entity),'--protocol-only'],{timeout:120000});
+  for (const level of [0, 1]) {
+    execFileSync(compiler,['--module','--merge-abc','--opt-level='+level,'--output='+roundtrip,js]);
+    const meta=join(dir,'metadata-'+level);execFileSync(structure,[roundtrip,meta]);
+    const roundManifest=JSON.parse(readFileSync(join(meta,'manifest.json')));
+    const tables=roundManifest.records.map(r=>JSON.parse(readFileSync(join(meta,r.metadata))));
+    const method=tables.flatMap(r=>r.methods).find(m=>m.abi?.parameter_slots===2);assert.ok(method);
+    // Re-import immutable original flow/SSA and reprove acquisition, cached next,
+    // object check, done/value, receiver, iteration and every effectful close.
+    execFileSync(probe,[roundtrip,String(method.entity),'--protocol-only'],{timeout:120000});
+  }
   execFileSync(process.execPath,['--check',output]);
   const draft=(await import(pathToFileURL(output))).scan;
   const oracle=(await import(`data:text/javascript;base64,${Buffer.from(readFileSync(source)).toString('base64')}`)).scan;

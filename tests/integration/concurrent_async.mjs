@@ -126,18 +126,22 @@ try {
  assert.equal((source.match(/"use concurrent";/g)||[]).length,6);assert.equal((source.match(/async function/g)||[]).length,6);
  const before=inspect(join(fixture,'functions.abc')).find(r=>r.functions.length);assert.equal(before.functions.length,6);
  const emitted=join(dir,'emitted.js');writeFileSync(emitted,source);
- const abc=join(dir,'emitted.abc');run(compiler,['--module','--merge-abc','--opt-level=0',`--record-name=${before.record.slice(1,-1)}`,'--source-file=functions.js',`--output=${abc}`,emitted]);
- const after=inspect(abc).find(r=>r.record===before.record);assert.ok(after);
- for(const key of ['requests','request_phases','imports','namespace_imports','exports','indirect_exports','star_exports'])assert.deepEqual(after[key],before[key],key);
  const summarize=f=>({name:f.name,kind:f.kind,sendable:f.sendable,annotation_present:f.annotation_present,requests:f.requests,async_protocol:f.async_protocol});
- assert.deepEqual(after.functions.map(summarize).sort((a,b)=>a.name.localeCompare(b.name)),before.functions.map(summarize).sort((a,b)=>a.name.localeCompare(b.name)));
- for(const f of [...before.functions,...after.functions]) {
-  assert.equal(f.kind,7);assert.equal(f.sendable,false);assert.equal(f.async_protocol,true);
-  assert.equal(f.completion_verified,true);assert.equal(f.async_owner_verified,true);
-  assert.ok(f.resolve_ports>=1);assert.equal(f.reject_ports,1);assert.equal(f.notifications,f.resolve_ports+f.reject_ports);
+ for (const level of [0, 1]) {
+   const abc=join(dir,'emitted.abc');run(compiler,['--module','--merge-abc','--opt-level='+level,`--record-name=${before.record.slice(1,-1)}`,'--source-file=functions.js',`--output=${abc}`,emitted]);
+   const after=inspect(abc).find(r=>r.record===before.record);assert.ok(after);
+   for(const key of ['requests','request_phases','imports','namespace_imports','exports','indirect_exports','star_exports'])assert.deepEqual(after[key],before[key],key);
+   assert.deepEqual(after.functions.map(summarize).sort((a,b)=>a.name.localeCompare(b.name)),before.functions.map(summarize).sort((a,b)=>a.name.localeCompare(b.name)));
+   for(const f of [...before.functions,...after.functions]) {
+    assert.equal(f.kind,7);assert.equal(f.sendable,false);assert.equal(f.async_protocol,true);
+    assert.equal(f.completion_verified,true);assert.equal(f.async_owner_verified,true);
+    // Both unconditional throws lose their unreachable implicit return at O1.
+    const onlyRejects = level === 1 && after.functions.includes(f) && ['before', 'after'].includes(f.name);
+    assert.equal(f.resolve_ports, onlyRejects ? 0 : 1);assert.equal(f.reject_ports,1);assert.equal(f.notifications,f.resolve_ports+f.reject_ports);
+   }
+   const erased=join(dir,'erased.js'),erasedAbc=join(dir,'erased.abc');writeFileSync(erased,source.replaceAll('"use concurrent";',''));
+   run(compiler,['--module','--merge-abc','--opt-level='+level,'--record-name=erased',`--output=${erasedAbc}`,erased]);assert.equal(inspect(erasedAbc).find(r=>r.record==='Lerased;').functions.length,0);
  }
- const erased=join(dir,'erased.js'),erasedAbc=join(dir,'erased.abc');writeFileSync(erased,source.replaceAll('"use concurrent";',''));
- run(compiler,['--module','--merge-abc','--opt-level=0','--record-name=erased',`--output=${erasedAbc}`,erased]);assert.equal(inspect(erasedAbc).find(r=>r.record==='Lerased;').functions.length,0);
  writeFileSync(join(dir,'package.json'),'{"type":"module"}');copyFileSync(join(fixture,'dependency.js'),join(dir,'dependency.js'));
  const original=join(dir,'original.mjs'),recovered=join(dir,'recovered.mjs');copyFileSync(join(fixture,'functions.js'),original);writeFileSync(recovered,source);
  const harness=join(dir,'harness.mjs');writeFileSync(harness,`
@@ -158,10 +162,12 @@ try {
  const cleanupBefore=inspect(join(fixture,'finally.abc')).find(r=>r.functions.length);
  assert.ok(cleanupBefore.functions.every(f=>f.completion_verified&&f.async_owner_verified));
  const cleanupJs=join(dir,'cleanup.js'),cleanupAbc=join(dir,'cleanup.abc');writeFileSync(cleanupJs,cleanupSource);
- run(compiler,['--module','--merge-abc','--opt-level=0',`--record-name=${cleanupBefore.record.slice(1,-1)}`,'--source-file=finally.js',`--output=${cleanupAbc}`,cleanupJs]);
- const cleanupAfter=inspect(cleanupAbc).find(r=>r.record===cleanupBefore.record);assert.ok(cleanupAfter);
- assert.deepEqual(cleanupAfter.functions.map(summarize),cleanupBefore.functions.map(summarize));
- assert.ok(cleanupAfter.functions.every(f=>f.completion_verified&&f.async_owner_verified));
+ for (const level of [0, 1]) {
+   run(compiler,['--module','--merge-abc','--opt-level='+level,`--record-name=${cleanupBefore.record.slice(1,-1)}`,'--source-file=finally.js',`--output=${cleanupAbc}`,cleanupJs]);
+   const cleanupAfter=inspect(cleanupAbc).find(r=>r.record===cleanupBefore.record);assert.ok(cleanupAfter);
+   assert.deepEqual(cleanupAfter.functions.map(summarize),cleanupBefore.functions.map(summarize));
+   assert.ok(cleanupAfter.functions.every(f=>f.completion_verified&&f.async_owner_verified));
+ }
  const cleanupOriginal=join(dir,'cleanup-original.mjs'),cleanupRecovered=join(dir,'cleanup-recovered.mjs');
  copyFileSync(join(fixture,'finally.js'),cleanupOriginal);writeFileSync(cleanupRecovered,cleanupSource);
  const cleanupHarness=join(dir,'cleanup-harness.mjs');writeFileSync(cleanupHarness,`
