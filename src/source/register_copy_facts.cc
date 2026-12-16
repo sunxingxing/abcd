@@ -806,7 +806,8 @@ std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     const ExceptionFlow& flow, const ExceptionSsa& ssa, CompletionEdge entry,
     std::span<const ScalarSlot> carriers, std::size_t first, std::size_t end,
-    std::span<const RegisterTransportRead> queries) {
+    std::span<const RegisterTransportRead> queries, std::vector<CompletionExit>* reachable_exits) {
+  if (reachable_exits) reachable_exits->clear();
   RawEventArena arena;
   std::vector<std::optional<SsaValueId>> result(queries.size());
   if (first >= end || end > body.instructions.size() || entry.source.value >= flow.nodes.size())
@@ -819,7 +820,7 @@ std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
     const auto i = flow.nodes[id.value].instruction.value;
     return i >= first && i < end;
   };
-  if (!contains(begin) || queries.empty()) return result;
+  if (!contains(begin) || (queries.empty() && !reachable_exits)) return result;
 
   // Filter phi inputs by reachability after crossing the selected physical
   // edge, including exception entries. The first arrival and a loop back
@@ -830,14 +831,28 @@ std::vector<std::optional<SsaValueId>> ProveRegisterValueTransport(
     std::pmr::vector<ExceptionNodeId> pending({begin}, memory);
     reached[begin.value] = 1;
     for (std::size_t i = 0; i < pending.size(); ++i) {
-      const auto& from = flow.nodes[pending[i].value];
-      for (const auto& arc : std::span(from.successors).first(from.successor_count)) {
-        if (!contains(arc.target) || reached[arc.target.value]) continue;
+      const auto id = pending[i];
+      const auto& from = flow.nodes[id.value];
+      // Share the edge-filtered SSA traversal with completion consumers.
+      // These are possible raw exits, not proof of predicate feasibility.
+      if (reachable_exits &&
+          ((from.phase == ExceptionPhase::kBefore && from.exception && !from.exception->target) ||
+           (from.phase == ExceptionPhase::kCommit &&
+            std::holds_alternative<ReturnOperation>(flow.instructions[from.instruction.value].operation))))
+        reachable_exits->emplace_back(CompletionCallerExit{id});
+      for (std::uint8_t edge = 0; edge < from.successor_count; ++edge) {
+        const auto& arc = from.successors[edge];
+        if (!contains(arc.target)) {
+          if (reachable_exits) reachable_exits->emplace_back(CompletionEdge{id, edge});
+          continue;
+        }
+        if (reached[arc.target.value]) continue;
         reached[arc.target.value] = 1;
         pending.push_back(arc.target);
       }
     }
   }
+  if (queries.empty()) return result;
   std::pmr::vector<Slot> slots(memory);
   slots.reserve(carriers.size());
   for (const auto& slot : carriers) slots.push_back(FrameSlot(slot, frame.registers));

@@ -112,9 +112,19 @@ Corridor CleanupProof::Scan(const DelegateReturnPort& port, const AwaitRegion* a
   Require(inside(entry));
   std::pmr::vector<std::uint8_t> visited(flow_.nodes.size(), arena_.Resource());
   constexpr std::uint8_t kReached = 1, kPayloadRead = 2;
-  for (const auto& use : port.transported) {
-    Require(inside(use.before));
-    visited[use.before.value] |= kPayloadRead;
+  if (delegate.origin.execution == YieldExecution::kSynchronous) {
+    for (const auto& exit : port.exits) {
+      if (port.Classify(flow_, exit) != DelegateExitKind::kForwardedReturn) continue;
+      const auto commit = std::get<CompletionCallerExit>(exit).source;
+      const auto before = OriginalNode(flow_, flow_.nodes[commit.value].instruction.value, ExceptionPhase::kBefore);
+      Require(inside(before));
+      visited[before.value] |= kPayloadRead;
+    }
+  } else {
+    for (const auto& use : port.transported) {
+      Require(inside(use.before));
+      visited[use.before.value] |= kPayloadRead;
+    }
   }
   Corridor corridor(arena_.Resource());
   std::pmr::vector<ExceptionNodeId> queue(arena_.Resource());

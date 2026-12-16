@@ -94,11 +94,14 @@ struct GeneratorOrigin {
 // The caller proves which slots carry the value on that edge. The half-open
 // instruction range limits this query, and grants no ownership of a later
 // escape or re-entry. An empty element supplies no transport proof.
+// If requested, replace reachable_exits with the raw edges leaving this
+// interval and caller exits, even when no register reads are requested.
 [[nodiscard]] std::vector<std::optional<analysis::SsaValueId>> ProveRegisterValueTransport(
     const abc::MethodBody&, const abc::FrameLayout&,
     const analysis::ExceptionFlow&, const analysis::ExceptionSsa&,
     analysis::CompletionEdge entry, std::span<const analysis::ScalarSlot> carriers,
-    std::size_t first, std::size_t end, std::span<const RegisterTransportRead>);
+    std::size_t first, std::size_t end, std::span<const RegisterTransportRead>,
+    std::vector<analysis::CompletionExit>* reachable_exits = nullptr);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_REGISTER_COPY_FACTS_H_

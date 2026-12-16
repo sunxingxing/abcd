@@ -621,8 +621,26 @@ void PendingValueTransport(PendingCopy variant, unsigned count) {
   const CompletionEdge edge{{static_cast<std::uint32_t>(2 * (index(first) - 1) + 1)}, 0};
   const std::array carriers{ScalarSlot{abc::RegisterId{kPending}}};
   const RegisterTransportRead read{{static_cast<std::uint32_t>(2 * index(consumer))}, abc::RegisterId{kResult}};
+  // Cutting just after the call exposes both the success and catch edges.
+  // Extending the same query through the catch leaves only the final return.
+  std::vector<CompletionExit> exits;
+  const auto cut = ProveRegisterValueTransport(body, layout, flow, ssa, edge, carriers,
+      index(first), index(call_end), {}, &exits);
+  test::Check(cut.empty() && exits.size() == 2);
+  for (const auto& exit : exits) {
+    const auto arc = std::get<CompletionEdge>(exit);
+    const auto& source = flow.nodes[arc.source.value];
+    const auto& successor = source.successors[arc.successor];
+    test::Check(source.instruction.value == index(call));
+    const auto destination = successor.kind == ExceptionArcKind::kException ? caught : call_end;
+    test::Check(flow.nodes[successor.target.value].instruction.value == index(destination));
+  }
   const auto isolated = ProveRegisterValueTransport(body, layout, flow, ssa, edge, carriers,
-      index(first), body.instructions.size(), std::span{&read, 1});
+      index(first), body.instructions.size(), std::span{&read, 1}, &exits);
+  test::Check(exits.size() == 1);
+  const auto& terminal = flow.nodes[std::get<CompletionCallerExit>(exits.front()).source.value];
+  test::Check(terminal.phase == ExceptionPhase::kCommit &&
+      terminal.instruction.value + 1 == body.instructions.size());
   test::Check(isolated.front().has_value() == (variant != PendingCopy::kOtherOnException));
   if (variant == PendingCopy::kOtherOnException) {
     test::Check(std::get<RegisterTransportFailure>(proof).pc == consumer);
