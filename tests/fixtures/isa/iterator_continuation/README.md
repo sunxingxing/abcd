@@ -1,6 +1,6 @@
 # Iterator exhaustion continuation
 
-Pinned O0 JS fixtures for a natural for-of loop with conditional early returns
+Pinned O0 and O1 JS fixtures for a natural for-of loop with conditional early returns
 and a separate exhaustion suffix. `manifest.json` contains the exact compiler
 commands and source/ABC SHA-256 identities. Neither corpus source nor paired
 source is an engine input.

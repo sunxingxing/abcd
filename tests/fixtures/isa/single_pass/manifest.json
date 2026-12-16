@@ -76,6 +76,132 @@
         "tests/fixtures/isa/single_pass/nested_return_refused.js"
       ],
       "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/single_pass/once.js",
+      "path": "tests/fixtures/isa/single_pass/once-O1.abc",
+      "source_sha256": "93cab2415cdbe11f75a8706b5c4a5eb65f257c8d529d2a9c0caf1674e56dc049",
+      "sha256": "8b2f2726c8a0f1a942aac8b51a1778f52e3d1b0672de441d85deb7e78b88f156",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=single_pass",
+        "--source-file=once.js",
+        "--output=tests/fixtures/isa/single_pass/once-O1.abc",
+        "--opt-level=1",
+        "tests/fixtures/isa/single_pass/once.js"
+      ],
+      "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/single_pass/variants.js",
+      "path": "tests/fixtures/isa/single_pass/variants-O1.abc",
+      "source_sha256": "1f2c2dc021afd59c0bcde44111400d104466aff8d7c8554735fab704635752fe",
+      "sha256": "d8f9f1d5d13c3bbc4ff673045dc85d3f8d1802e85ec0d4799ca98ac6be314fc1",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=single_pass_variants",
+        "--source-file=variants.js",
+        "--output=tests/fixtures/isa/single_pass/variants-O1.abc",
+        "--opt-level=1",
+        "tests/fixtures/isa/single_pass/variants.js"
+      ],
+      "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/single_pass/for_await.js",
+      "path": "tests/fixtures/isa/single_pass/for_await-O1.abc",
+      "source_sha256": "f8fdcf8085858623b2a7017a8546b5dbdf647baaab79eebb1145ff653f3d5bf3",
+      "sha256": "239581d3218ae2b43dc8846633c65515bd3112d7ab077bd1af2228d9f79260a8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=single_pass_for_await",
+        "--source-file=for_await.js",
+        "--output=tests/fixtures/isa/single_pass/for_await-O1.abc",
+        "--opt-level=1",
+        "tests/fixtures/isa/single_pass/for_await.js"
+      ],
+      "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/single_pass/nested_return_refused.js",
+      "path": "tests/fixtures/isa/single_pass/nested_return_refused-O1.abc",
+      "source_sha256": "794d6cf74d88e97a5e2b771815e0f69ec038b3bb99b8d2f2d8067e4e0286617c",
+      "sha256": "9a766b4622cbde729c737736d2848d6818853c6884876b810d5a14faafa3f408",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=single_pass_nested_return_refused",
+        "--source-file=nested_return_refused.js",
+        "--output=tests/fixtures/isa/single_pass/nested_return_refused-O1.abc",
+        "--opt-level=1",
+        "tests/fixtures/isa/single_pass/nested_return_refused.js"
+      ],
+      "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/single_pass/exhaustion.js",
+      "path": "tests/fixtures/isa/single_pass/exhaustion-O0.abc",
+      "source_sha256": "583d15429b9bbf09afd96e9e04d686a141759cc9c276597f3afe13b195bbd8cb",
+      "sha256": "bb6a1ba17eba7d378bcd7d11141cb43759b3802adf7a2046e1553f38c012e453",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=single_pass",
+        "--source-file=exhaustion.js",
+        "--output=tests/fixtures/isa/single_pass/exhaustion-O0.abc",
+        "--opt-level=0",
+        "tests/fixtures/isa/single_pass/exhaustion.js"
+      ],
+      "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/single_pass/exhaustion.js",
+      "path": "tests/fixtures/isa/single_pass/exhaustion-O1.abc",
+      "source_sha256": "583d15429b9bbf09afd96e9e04d686a141759cc9c276597f3afe13b195bbd8cb",
+      "sha256": "f5b1829679b85e205c14b13036cd1d18c096217d653556c230bbcf9fe2431a40",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=single_pass",
+        "--source-file=exhaustion.js",
+        "--output=tests/fixtures/isa/single_pass/exhaustion-O1.abc",
+        "--opt-level=1",
+        "tests/fixtures/isa/single_pass/exhaustion.js"
+      ],
+      "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/single_pass/exhaustion.js",
+      "path": "tests/fixtures/isa/single_pass/exhaustion-O2.abc",
+      "source_sha256": "583d15429b9bbf09afd96e9e04d686a141759cc9c276597f3afe13b195bbd8cb",
+      "sha256": "f5b1829679b85e205c14b13036cd1d18c096217d653556c230bbcf9fe2431a40",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=single_pass",
+        "--source-file=exhaustion.js",
+        "--output=tests/fixtures/isa/single_pass/exhaustion-O2.abc",
+        "--opt-level=2",
+        "tests/fixtures/isa/single_pass/exhaustion.js"
+      ],
+      "profile": 6
     }
   ]
 }

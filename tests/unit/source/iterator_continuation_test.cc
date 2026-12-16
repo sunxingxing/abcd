@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../support/analysis/parameter_load.h"
 #include "../../../src/source/iterator_continuation.h"
 
 #include <algorithm>
@@ -126,38 +127,7 @@ int main(int argc, char** argv) {
           static_cast<std::uint32_t>(*branch->decoded.branch_delta);
       body.instructions.push_back(jump);
     }
-    if (mode == "copies") {
-      auto copy = body.instructions.front();
-      Check(copy.decoded.opcode == abc::Opcode::kLDA_V8 ||
-            copy.decoded.opcode == abc::Opcode::kMOV_V8_V8);
-      const std::uint32_t size = copy.decoded.size,
-                          at = copy.offset.value + size;
-      const auto shifted = [&](std::uint32_t pc) {
-        return pc >= at ? pc + size : pc;
-      };
-      for (auto& instruction : body.instructions) {
-        instruction.offset.value = shifted(instruction.offset.value);
-        if (instruction.branch_target) {
-          instruction.branch_target->value =
-              shifted(instruction.branch_target->value);
-          instruction.decoded.branch_delta =
-              std::int64_t(instruction.branch_target->value) -
-              instruction.offset.value;
-        }
-      }
-      for (auto& region : body.tries) {
-        const auto end = shifted(region.offset.value + region.length);
-        region.offset.value = shifted(region.offset.value);
-        region.length = end - region.offset.value;
-      }
-      for (auto& handler : body.handlers) {
-        const auto end = shifted(handler.offset.value + handler.length);
-        handler.offset.value = shifted(handler.offset.value);
-        handler.length = end - handler.offset.value;
-      }
-      copy.offset = {at};
-      body.instructions.insert(body.instructions.begin() + 1, copy);
-    }
+    if (mode == "copies") test::DuplicateParameterLoad(body, frame.first_parameter);
     const auto flow_owner =
         std::make_shared<ExceptionFlow>(Take<ExceptionFlow>(BuildExceptionFlow(
             body, header.profile, frame.registers, {}, &frame)));

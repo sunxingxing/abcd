@@ -1255,6 +1255,16 @@ if(BUILD_TESTING)
   target_include_directories(single_pass_test PRIVATE tests/support)
   target_compile_definitions(single_pass_test PRIVATE
     ABCD_SINGLE_PASS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/single_pass/once-O0.abc")
+  foreach(padding 100 200 201 400 800)
+    add_test(NAME single_pass_scale_${padding}_o1_test COMMAND single_pass_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/single_pass/once-O1.abc" onceSync ${padding})
+  endforeach()
+  add_test(NAME single_pass_o1_test COMMAND single_pass_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/single_pass/once-O1.abc")
+  foreach(variation registers copies split)
+    add_test(NAME single_pass_${variation}_o1_test COMMAND single_pass_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/single_pass/once-O1.abc" onceSync 0 ${variation})
+  endforeach()
   add_test(NAME single_pass_test COMMAND single_pass_test)
   foreach(variation registers copies split)
     add_test(NAME single_pass_${variation}_test COMMAND single_pass_test
@@ -1265,6 +1275,16 @@ if(BUILD_TESTING)
   target_include_directories(iterator_continuation_test PRIVATE tests/support)
   target_compile_definitions(iterator_continuation_test PRIVATE
     ABCD_ITERATOR_CONTINUATION_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O0.abc")
+  foreach(padding 100 200 201 400 800)
+    add_test(NAME iterator_continuation_scale_${padding}_o1_test COMMAND iterator_continuation_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O1.abc" choose ${padding})
+  endforeach()
+  add_test(NAME iterator_continuation_o1_test COMMAND iterator_continuation_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O1.abc")
+  foreach(variation registers copies split)
+    add_test(NAME iterator_continuation_${variation}_o1_test COMMAND iterator_continuation_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O1.abc" choose 0 ${variation})
+  endforeach()
   add_test(NAME iterator_continuation_test COMMAND iterator_continuation_test)
   add_test(NAME iterator_continuation_registers_test COMMAND iterator_continuation_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/iterator_continuation/choose-O0.abc" choose 0 registers)
