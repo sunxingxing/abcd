@@ -395,9 +395,17 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
     // A shared destination may instead be an early return reached both
     // through and around a child loop. When another continuation is required,
     // let the full arrival census decide whether this join belongs inside.
+    // Delay one arrival until the other corridors drain. If distinct
+    // destinations remain, the join may itself lead into another child.
+    // Its final arrival must then pass the same full predecessor census.
+    std::optional<ControlArcId> deferred;
     if (!retained_exit && shared && !competing_shared_destinations && !following_preserving &&
-        !needs_continuation)
-      retained_exit = shared;
+        !needs_continuation) {
+      if (graph.Node(graph.Arc(*shared).target).arc_count && loops.loops[l].header != required_loop)
+        deferred = shared;
+      else
+        retained_exit = shared;
+    }
     if (retained_exit) following = retained_exit;
     // A cell lifetime witness can require an exit corridor to stay inside
     // its loop activation. Drop the elective boundary only. The same arrival
@@ -422,7 +430,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
           ++destinations;
         }
       }
-      pending[count++] = id;
+      if (id != deferred) pending[count++] = id;
     };
     for (auto seed = seeds[l]; seed; seed = next[seed->value]) {
       // Distinct preserving exits remain distinct continuations. Let the
@@ -433,7 +441,11 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
           (!extend_required_scope && seed == following && required_body(target) != loop))) continue;
       enqueue(*seed);
     }
-    for (std::size_t first = begin; first < count; ++first) {
+    for (std::size_t first = begin; first < count || deferred; ++first) {
+      if (first == count) {
+        pending[count++] = *deferred;
+        deferred.reset();
+      }
       // Leave the shared destination in its owner once all remaining normal
       // exits agree. Every absorbed prefix must still pass the same complete
       // incoming-edge census; a foreign entry keeps its original owner.
