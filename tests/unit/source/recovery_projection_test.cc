@@ -2071,7 +2071,11 @@ static_assert(!ValidOrder(Analyses<>{}, Analyses<Consumer>{}));
 static_assert(!ValidOrder(Analyses<>{}, Analyses<Cycle>{}));
 static_assert(!std::is_copy_constructible_v<ProjectionAnalyses>);
 static_assert(!std::is_move_constructible_v<ProjectionAnalyses>);
-static_assert(!std::is_constructible_v<ProjectionAnalyses,RecoveryProjection&&>);
+using BaseEquations = std::vector<FlowValueEquation>;
+static_assert(!std::is_constructible_v<ProjectionInputs, RecoveryProjection&&,
+    BindingInitializers&, FunctionTree&, BaseEquations&, PrimitiveId, RecoveryCost&>);
+static_assert(!std::is_constructible_v<ProjectionInputs, RecoveryProjection&,
+    BindingInitializers&, FunctionTree&, BaseEquations&&, PrimitiveId, RecoveryCost&>);
 
 void CheckProjectionQueries() {
   for (unsigned count : {128U,129U,200U,201U,400U}) {
@@ -2091,8 +2095,13 @@ void CheckProjectionQueries() {
     projection.binding_actions.emplace(flow);
     const auto live=std::get<FlowLiveness>(AnalyzeInitializerLiveness(flow));
     const auto demand=std::get<FlowDemand>(AnalyzeFlowDemand(flow));
+    const BindingInitializers plan{};
+    const FunctionTree tree{};
+    RecoveryCost cost{};
+    const BaseEquations equations;
+    const ProjectionInputs inputs{projection, plan, tree, equations, {}, cost};
     for (const bool live_first : {false,true}) {
-      ProjectionAnalyses scope(projection);
+      ProjectionAnalyses scope(inputs);
       Check(!scope.HasPaths() && !scope.HasLiveness());
       if (live_first) (void)scope.Liveness();
       else (void)scope.Demand();
@@ -2109,10 +2118,54 @@ void CheckProjectionQueries() {
     // Same owner and topology, different read roots. End all borrows first.
     const auto old=flow.TopologyStamp();
     flow.events.back().read.reset();
-    ProjectionAnalyses replacement(projection);
+    ProjectionAnalyses replacement(inputs);
     Check(flow.TopologyStamp()==old && !replacement.Liveness().live_in.size());
     Check(!replacement.HasPaths());
   }
+}
+
+void CheckTransitiveQueries() {
+  RecoveryProjection projection;
+  auto& flow = projection.flow;
+  flow.entry = {0};
+  flow.events.resize(201);
+  flow.bindings.resize(1);
+  flow.bindings.front().kind = BindingKind::kLocal;
+  flow.bindings.front().exposure = FlowBindingExposure::kObservable;
+  for (unsigned i = 1; i < flow.events.size(); ++i) {
+    flow.events[i-1].outgoing = i-1;
+    flow.events[i].incoming = i-1;
+    flow.edges.push_back({{i-1}, {i}});
+  }
+  flow.events.back().read = SymbolId{0};
+  const BindingInitializers plan{};
+  const FunctionTree tree{};
+  RecoveryCost cost{};
+  const BaseEquations equations;
+  const ProjectionInputs inputs{projection, plan, tree, equations, {}, cost};
+  {
+    ProjectionAnalyses scope(inputs);
+    Check(!scope.HasPrivateReads());
+    Check(scope.Statements().observations.empty() && !scope.HasLiveness() && !scope.HasPaths());
+    (void)scope.Demand();
+    Check(scope.HasPaths() && !scope.HasLiveness());
+    const auto& constants = scope.Constants();
+    Check(scope.HasLiveness() && !scope.HasPaths());
+    const auto count = scope.Liveness().live_in.size();
+    Check(count && cost.live_facts == count);
+    Check(scope.Copies().reads.empty() && cost.live_facts == count);
+    scope.Retain({RecoveryFact::kConstants});
+    Check(!scope.HasLiveness() && &constants == &scope.Constants());
+    Check(scope.Copies().reads.empty() && cost.live_facts == 2 * count);
+    scope.Retain({});
+    Check(!scope.HasLiveness() && !scope.HasPaths());
+  }
+  // A dependency failure must preserve the independent solver's error.
+  flow.entry = {201};
+  const auto expected = std::get<TreeStructureError>(AnalyzeInitializerLiveness(flow));
+  ProjectionAnalyses failed(inputs);
+  try { (void)failed.Constants(); Check(false); }
+  catch (TreeStructureError error) { Check(error == expected && !failed.HasLiveness()); }
 }
 
 void CheckEffectInvalidation() {
@@ -3265,6 +3318,7 @@ int main(int argc,char** argv) {
   CallbackTransport();
   manager_test::CheckLifetime();
   manager_test::CheckProjectionQueries();
+  manager_test::CheckTransitiveQueries();
   manager_test::CheckEffectInvalidation();
   SharedActionsKeepSeparatePaths();
   CanonicalBoundaries();

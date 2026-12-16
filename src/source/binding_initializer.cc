@@ -367,6 +367,7 @@ class Initializers {
     PublishScopeUses(CurrentFlow());
     AnalyzeExpressions();
     const auto& flow = CurrentFlow();
+    CurrentFacts().analyses.reset();  // End all queries before moving projection fields.
     plan_.normal_stores = std::move(CurrentFacts().projection->expressions.normal_stores);
     plan_.evaluations = std::move(CurrentFacts().projection->expressions.evaluations);
     RetireFieldGuardStorage(flow);
@@ -421,16 +422,7 @@ class Initializers {
     ProjectionRevision revision;
     std::optional<RecoveryProjection> projection;
     std::optional<ProjectionAnalyses> analyses;
-    std::optional<FlowConstants> constants;
-    std::optional<FlowCopies> copies;
-    std::optional<FlowStatements> statements;
-    std::optional<FlowCycles> cycles;
-    std::optional<std::vector<FlowValueEquation>> binding_equations;
-    std::optional<bool> private_reads;
   };
-  std::span<const std::uint8_t> InitializedReads() const {
-    return CurrentProjection().initialized_reads;
-  }
   ProjectionFacts& CurrentFacts() const {
     RequireAnalysis();
     if(!facts_)facts_.emplace(schedule_.Revision());
@@ -443,25 +435,7 @@ class Initializers {
   void RetainFacts(RecoveryFactSet required) const {
     RequireAnalysis();if(!facts_)return;
     schedule_.RequireCurrent(facts_->revision);
-    const auto retain=[&](RecoveryFact kind,auto& product) {
-      if(required.Contains(kind)||!product)return;
-      product.reset();
-    };
-    // Callers have ended their borrows of the optional products at this
-    // boundary. The immutable projection and its revision remain owned.
-    // Allowed queries still follow RequiredFacts.
-    // Both consumers have the same lifetime in RetainedFacts. Only a
-    // trial or semantic commit ends the immutable analysis scope.
-    if (!required.Contains(RecoveryFact::kLiveness) && !required.Contains(RecoveryFact::kDemand))
-      facts_->analyses.reset();
-    retain(RecoveryFact::kConstants,facts_->constants);
-    retain(RecoveryFact::kCopies,facts_->copies);
-    retain(RecoveryFact::kStatements,facts_->statements);
-    retain(RecoveryFact::kCycles,facts_->cycles);
-    if(facts_->binding_equations && !required.Contains(RecoveryFact::kConstants) &&
-        !required.Contains(RecoveryFact::kCopies)) {
-      facts_->binding_equations.reset();
-    }
+    if (facts_->analyses) facts_->analyses->Retain(required);
   }
   void RunStage() {
     worklist_.emplace(schedule_.CurrentStage());
@@ -1375,44 +1349,24 @@ class Initializers {
     return *facts.projection;
   }
   const RecoveryFlow& CurrentFlow() const {return CurrentProjection().flow;}
-  const FlowCycles& CurrentCycles() const {
-    schedule_.RequireFact(RecoveryFact::kCycles);auto& facts=CurrentFacts();
-    if(!facts.cycles) {
-      auto analyzed=AnalyzeFlowCycles(CurrentFlow());
-      if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-      facts.cycles=std::get<FlowCycles>(std::move(analyzed));
+  ProjectionAnalyses& CurrentAnalyses(RecoveryFact fact) const {
+    // Residence never grants permission to query a fact in another pass.
+    schedule_.RequireFact(fact);
+    auto& facts = CurrentFacts();
+    if (!facts.analyses) {
+      facts.analyses.emplace(detail::ProjectionInputs{
+          CurrentProjection(), plan_, tree_, value_equations_, undefined_value_, cost_});
     }
-    return *facts.cycles;
-  }
-  const FlowStatements& CurrentStatements() const {
-    schedule_.RequireFact(RecoveryFact::kStatements);auto& facts=CurrentFacts();
-    if(!facts.statements) {
-      const auto& flow=CurrentFlow();bool needed=false;
-      for(const auto& statement:flow.statement_semantics){needed|=statement&&statement->repeat_point.has_value();}
-      const FlowCycles absent;const auto& cycles=needed?CurrentCycles():absent;
-      const auto* demand = flow.discarded.empty() ? nullptr : &CurrentDemand();
-      auto analyzed = AnalyzeFlowStatements(flow, cycles, demand);
-      if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-      facts.statements=std::get<FlowStatements>(std::move(analyzed));
-    }
-    return *facts.statements;
-  }
-  ProjectionAnalyses& CurrentAnalyses() const {
-    auto& facts=CurrentFacts();
-    if (!facts.analyses) facts.analyses.emplace(CurrentProjection());
     return *facts.analyses;
   }
+  const FlowStatements& CurrentStatements() const {
+    return CurrentAnalyses(RecoveryFact::kStatements).Statements();
+  }
   const FlowLiveness& CurrentLiveness() const {
-    schedule_.RequireFact(RecoveryFact::kLiveness);
-    auto& analyses=CurrentAnalyses();
-    const bool fresh=!analyses.HasLiveness();
-    const auto& live=analyses.Liveness();
-    if (fresh) cost_.live_facts+=live.live_in.size();
-    return live;
+    return CurrentAnalyses(RecoveryFact::kLiveness).Liveness();
   }
   const FlowDemand& CurrentDemand() const {
-    schedule_.RequireFact(RecoveryFact::kDemand);
-    return CurrentAnalyses().Demand();
+    return CurrentAnalyses(RecoveryFact::kDemand).Demand();
   }
   bool PrivateDefinitionStorage(std::size_t i) const {
     const auto& use = uses_[i];
@@ -1811,11 +1765,6 @@ class Initializers {
     }
     std::ranges::sort(rest_record_reads_, [&](ExprId a, ExprId b) { return a < b; });
   }
-  FlowValueEquation ProjectedBindingValue(SymbolId id) const {
-    RequireAnalysis();
-    if(const auto primitive=plan_.literals[id.value])return FlowPrimitiveReference{*primitive};
-    return FlowBindingValue{plan_.ReadBinding(id)};
-  }
   const TreeLiteral& LiteralValue(PrimitiveId literal) const {return plan_.primitives[literal.value];}
   bool SameLiteral(PrimitiveId left,PrimitiveId right) const {return SamePrimitiveValue(LiteralValue(left),LiteralValue(right));}
   std::vector<std::optional<ExprId>> PlanStoredResultElisions(
@@ -1966,75 +1915,14 @@ class Initializers {
     result.references=flow.references;
     return result;
   }
-  FlowValueEquations CurrentValueEquations(ProjectionFacts& facts) const {
-    if(!facts.binding_equations) {
-      auto& bindings=facts.binding_equations.emplace();
-      bindings.resize(tree_.symbols.size());
-      for(std::uint32_t i=0;i<bindings.size();++i) {
-        bindings[i]=ProjectedBindingValue({i});
-      }
-    }
-    return {value_equations_,plan_.replacements,*facts.binding_equations,InitializedReads(),
-        plan_.read_literals,{},plan_.transports,plan_.read_sources};
-  }
   const FlowConstants& CurrentConstants() const {
-    schedule_.RequireFact(RecoveryFact::kConstants);
-    auto& facts=CurrentFacts();
-    if(!facts.constants) {
-      const auto& flow=CurrentFlow();
-      const auto expressions=CurrentValueEquations(facts);
-      std::vector<FlowDefinitionValue> values;values.resize(flow.definitions.size());
-      for(std::size_t i=0;i<values.size();++i) {
-        const auto& definition=flow.definitions[i];
-        switch(definition.kind) {
-          case FlowDefinitionKind::kUndefined:case FlowDefinitionKind::kUndefinedStore:
-            values[i]=FlowPrimitiveValue{LiteralValue(undefined_value_),undefined_value_};break;
-          case FlowDefinitionKind::kAssignment:case FlowDefinitionKind::kInitializer:
-            if(definition.value)values[i]=FlowExpressionValue{*definition.value};
-            break;
-          case FlowDefinitionKind::kIterationCopy:
-            if(definition.input)values[i]=*definition.input;
-            break;
-          // Update computes a new numeric value; its stored-result identity
-          // is not a transparent self-copy equation. Entry/external values
-          // remain unknown until their independent semantics are modeled.
-          case FlowDefinitionKind::kUpdate:case FlowDefinitionKind::kRestParameter:case FlowDefinitionKind::kParameter:
-          case FlowDefinitionKind::kCatch:
-          case FlowDefinitionKind::kClassInner:
-          case FlowDefinitionKind::kFunctionSelf:
-            break;
-        }
-      }
-      auto analyzed=AnalyzeFlowConstants(flow,CurrentLiveness(),values,expressions,plan_.primitives,tree_.texts);
-      if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-      facts.constants=std::get<FlowConstants>(std::move(analyzed));
-    }
-    return *facts.constants;
+    return CurrentAnalyses(RecoveryFact::kConstants).Constants();
   }
   const FlowCopies& CurrentCopies() const {
-    schedule_.RequireFact(RecoveryFact::kCopies);auto& facts=CurrentFacts();
-    if(!facts.copies) {
-      const auto& flow=CurrentFlow();
-      const auto expressions=CurrentValueEquations(facts);
-      auto analyzed=AnalyzeFlowCopies(flow,CurrentLiveness(),expressions);
-      if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-      facts.copies=std::get<FlowCopies>(std::move(analyzed));
-    }
-    return *facts.copies;
+    return CurrentAnalyses(RecoveryFact::kCopies).Copies();
   }
   bool HasPrivateReads() const {
-    const auto& flow=CurrentFlow();
-    auto& facts=CurrentFacts();
-    if(facts.private_reads) return *facts.private_reads;
-    for(const auto& reference:flow.references) {
-      if(reference.kind==FlowReferenceKind::kRead&&
-          flow.bindings[reference.binding.value].exposure==FlowBindingExposure::kPrivate) {
-        facts.private_reads=true;
-        return true;
-      }
-    }
-    facts.private_reads=false;
-    return false;
+    return CurrentAnalyses(RecoveryFact::kFlow).HasPrivateReads();
   }
   void Constants() {
     bool candidate=false;

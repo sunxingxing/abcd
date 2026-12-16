@@ -4,52 +4,111 @@
 #ifndef ABCD_SOURCE_PROJECTION_ANALYSES_H_
 #define ABCD_SOURCE_PROJECTION_ANALYSES_H_
 
+#include <functional>
 #include "analysis_manager.h"
 #include "binding_paths.h"
+#include "flow_copies.h"
+#include "flow_statements.h"
 #include "recovery_projection.h"
+#include "recovery_schedule.h"
 
 namespace abcd::source {
 namespace detail {
-// Value-state paths depend on a reachability mask and pre-refinement effects.
-// They deliberately have no slot in this post-refinement family.
+// All views expire before any semantic edit. No builder receives the planner.
+struct ProjectionInputs {
+  // Accept only lvalue owners. The descriptor itself can be copied safely.
+  ProjectionInputs(std::reference_wrapper<const RecoveryProjection> projected,
+                   std::reference_wrapper<const BindingInitializers> bindings,
+                   std::reference_wrapper<const FunctionTree> function,
+                   std::reference_wrapper<const std::vector<FlowValueEquation>> base,
+                   PrimitiveId undefined_id, RecoveryCost& counters)
+      : projection(projected.get()), plan(bindings.get()), tree(function.get()),
+        equations(base.get()), undefined(undefined_id), cost(counters) {}
+
+  const RecoveryProjection& projection;
+  const BindingInitializers& plan;
+  const FunctionTree& tree;
+  std::span<const FlowValueEquation> equations;
+  PrimitiveId undefined;
+  RecoveryCost& cost;
+};
+
 struct FullBindingPaths {
   using Requires = Analyses<>;
   using Result = BindingPaths;
-  static Result Build(const RecoveryProjection&);
+  static Result Build(const ProjectionInputs&);
 };
 struct AllReads {
   using Requires = Analyses<FullBindingPaths>;
   using Result = FlowLiveness;
-  static Result Build(const RecoveryProjection&, const Request<FullBindingPaths>&);
+  static Result Build(const ProjectionInputs&, const Request<FullBindingPaths>&);
 };
 struct ObservableDemand {
   using Requires = Analyses<FullBindingPaths>;
   using Result = FlowDemand;
-  static Result Build(const RecoveryProjection&, const Request<FullBindingPaths>&);
+  static Result Build(const ProjectionInputs&, const Request<FullBindingPaths>&);
 };
+struct PrivateReads {
+  using Requires = Analyses<>;
+  using Result = bool;
+  static Result Build(const ProjectionInputs&);
+};
+struct StatementCycles {
+  using Requires = Analyses<>;
+  using Result = FlowCycles;
+  static Result Build(const ProjectionInputs&);
+};
+struct StatementFacts {
+  using Requires = Analyses<StatementCycles, ObservableDemand>;
+  using Result = FlowStatements;
+  static Result Build(const ProjectionInputs&, const Request<StatementCycles>&, const Request<ObservableDemand>&);
+};
+struct BindingEquations {
+  using Requires = Analyses<>;
+  using Result = std::vector<FlowValueEquation>;
+  static Result Build(const ProjectionInputs&);
+};
+struct ConstantFacts {
+  using Requires = Analyses<BindingEquations, AllReads>;
+  using Result = FlowConstants;
+  static Result Build(const ProjectionInputs&, const Request<BindingEquations>&, const Request<AllReads>&);
+};
+struct CopyFacts {
+  using Requires = Analyses<BindingEquations, AllReads>;
+  using Result = FlowCopies;
+  static Result Build(const ProjectionInputs&, const Request<BindingEquations>&, const Request<AllReads>&);
+};
+
+using ProjectionSlots = AnalysisManager<ProjectionInputs, FullBindingPaths,
+    AllReads, ObservableDemand, PrivateReads, StatementCycles, StatementFacts,
+    BindingEquations, ConstantFacts, CopyFacts>;
 }  // namespace detail
 
-// Bound to the final projection in its stable storage. The caller ends all
-// borrows before retiring this scope or changing any of its inputs.
-class ProjectionAnalyses final : private detail::AnalysisManager<RecoveryProjection,
-    detail::FullBindingPaths, detail::AllReads, detail::ObservableDemand> {
+// The descriptor is constructed before the slots and outlives them. The
+// projection itself stays in the revision owner, even when trials drop facts.
+class ProjectionAnalyses final : private detail::ProjectionInputs, private detail::ProjectionSlots {
  public:
-  explicit ProjectionAnalyses(const RecoveryProjection& p) : AnalysisManager(p) {}
-  ProjectionAnalyses(RecoveryProjection&&) = delete;
-  ProjectionAnalyses(const RecoveryProjection&&) = delete;
-
-  const FlowLiveness& Liveness() & {
-    const auto& result = Get<detail::AllReads>();
-    if (Ready<detail::ObservableDemand>()) Release<detail::FullBindingPaths>();
-    return result;
-  }
-  const FlowDemand& Demand() & {
-    const auto& result = Get<detail::ObservableDemand>();
-    if (Ready<detail::AllReads>()) Release<detail::FullBindingPaths>();
-    return result;
-  }
+  explicit ProjectionAnalyses(const detail::ProjectionInputs& inputs)
+      : ProjectionInputs(inputs), detail::ProjectionSlots(static_cast<const ProjectionInputs&>(*this)) {}
+  const FlowLiveness& Liveness() & { return Query<detail::AllReads>(); }
+  const FlowDemand& Demand() & { return Query<detail::ObservableDemand>(); }
+  const FlowStatements& Statements() & { return Query<detail::StatementFacts>(); }
+  const FlowConstants& Constants() & { return Query<detail::ConstantFacts>(); }
+  const FlowCopies& Copies() & { return Query<detail::CopyFacts>(); }
+  bool HasPrivateReads() & { return Query<detail::PrivateReads>(); }
   bool HasLiveness() const { return Ready<detail::AllReads>(); }
   bool HasPaths() const { return Ready<detail::FullBindingPaths>(); }
+  void Retain(RecoveryFactSet keep) &;
+
+ private:
+  template<class T>
+  const typename T::Result& Query() {
+    const auto& result = Get<T>();
+    // Dependencies may have been built indirectly by a statement or value query.
+    if (HasPaths() && HasLiveness() && Ready<detail::ObservableDemand>())
+      Release<detail::FullBindingPaths>();
+    return result;
+  }
 };
 }  // namespace abcd::source
 #endif
