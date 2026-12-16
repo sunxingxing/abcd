@@ -31,7 +31,16 @@ using PhasedFileFailure = std::variant<PhasedFileError, abc::MetadataError,
 // in both shared and isolated modules. Binding and elision need separate proof.
 struct SendableModuleSlots {
   struct Census {
-    std::vector<std::uint8_t> slots;
+    struct Readers {
+      bool observed = false;
+      std::optional<abc::EntityOffset> sole_reader;
+      void Observe(abc::EntityOffset method) {
+        if (!observed) sole_reader = method;
+        else if (sole_reader != method) sole_reader.reset();
+        observed = true;
+      }
+    };
+    std::vector<Readers> slots;
     std::vector<abc::MethodPosition> methods;
     // Slot initialization dominates every observation of a synchronous
     // ordinary module. The unique writes carry verified Sendable functions.

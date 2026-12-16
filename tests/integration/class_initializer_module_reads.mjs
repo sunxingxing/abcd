@@ -281,6 +281,34 @@ try {
         cause.domain === 'abcd::analysis::InternalValueInput'), JSON.stringify(refusal));
     }
   }
+  // A named static self-read can use a private slot before publication.
+  // Both consumers must subsequently see the same initialized constructor.
+  for (const receiver of ['Cell', 'this']) for (const level of [0, 2]) {
+    const out = join(scratch, `static-receiver-${receiver}-O${level}`);
+    const source = `class Cell {
+      constructor() { "use sendable"; }
+      static seed: number = 5;
+      static total: number = ${receiver}.seed + ${receiver}.seed;
+    }
+    export class Reader { static self = Reader; static cell = Cell; }
+    export function read() { return Cell; }`;
+    const compile = (file, output) => execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
+      '--target-api-version=18', `--opt-level=${level}`, `--output=${output}`, file]);
+    writeFileSync(out + '.ts', source);
+    compile(out + '.ts', out + '.abc');
+    execFileSync(engine, [out + '.abc', out, '--value-source', '--workers', '8']);
+    const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+    const record = manifest.records.find(row => row.source_status !== 2);
+    assert.equal(record?.source_complete, true, `${receiver}/O${level} ${JSON.stringify(record)}`);
+    const recovered = join(out, record.source);
+    compile(recovered, out + '-recompiled.abc');
+    for (const text of [source, readFileSync(recovered, 'utf8')]) {
+      const {Reader, read} = await load(text.replaceAll(': number', ''));
+      assert.equal(Reader.cell, read());
+      assert.equal(read().total, 10);
+    }
+    ++cases;
+  }
   const classExport = `${sendableClass}
     export default Cell;
     export class Reader {

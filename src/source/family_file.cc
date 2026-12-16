@@ -608,7 +608,7 @@ class FamilyReader {
     return analysis::HasOnlyTransparentRethrowRegions(body);
   }
   bool VisitsSendableStorage(const abc::MethodInfo& method, SendableStorageAccess access,
-      std::span<std::uint8_t> readers = {}, bool* reads_slot = nullptr) {
+      std::span<SendableModuleSlots::Census::Readers> readers = {}, bool* reads_slot = nullptr) {
     const bool writes = access == SendableStorageAccess::kWrite;
     const auto decoded = abc::BorrowMethodBody(file_, header_.profile, *method.code);
     const auto* body = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded);
@@ -620,7 +620,7 @@ class FamilyReader {
       if (const auto* load = std::get_if<analysis::SendableLoad>(&operation)) {
         if (reads_slot) *reads_slot = true;
         if (!load->address.depth.value && load->address.slot.value < readers.size()) {
-          readers[load->address.slot.value] = 1;
+          readers[load->address.slot.value].Observe(method.offset);
         }
       }
       if (writes ? std::holds_alternative<analysis::PushSendableEnvironment>(operation) ||
@@ -809,7 +809,7 @@ class FamilyReader {
       const auto& op = root.function.Graph().ops[pair.read.value];
       if (const auto* load = std::get_if<analysis::SendableLoad>(&op.operation);
           load && !load->address.depth.value && load->address.slot.value < count)
-        readers.slots[load->address.slot.value] = 1;
+        readers.slots[load->address.slot.value].Observe(root.function.Method());
     }
     for (std::size_t ordinal = 0; ordinal < methods.size(); ++ordinal) {
       const auto& candidate = methods[ordinal];
