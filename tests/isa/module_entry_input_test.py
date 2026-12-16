@@ -4,6 +4,9 @@
 
 """Exercise the loader-owned callable with independently constructed ABCs."""
 
+from dataclasses import replace
+from itertools import product
+
 import json
 import os
 from pathlib import Path
@@ -266,11 +269,65 @@ assert.deepEqual(log, ['get', 'arg', 'call']);
                                       capture_output=True, text=True)
                 self.assertEqual(node.returncode, 0, (source, node.stderr))
 
+    def test_shared_import(self):
+        start, end, handler, done = map(Label, range(4))
+        direct = op('LDEXTERNALMODULEVAR_IMM8', 0)
+        wide = Instruction(OPCODES['WIDE_LDEXTERNALMODULEVAR_PREF_IMM16'], bytes((0, 0)), opcode_width=2)
+        guard = Instruction(OPCODES['THROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16'], bytes((1, 0)), opcode_width=2)
+        read = op('LDOBJBYINDEX_IMM8_IMM16', 0, 0, 0)
+        with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+            for phased in (False, True):
+                for name, load in [('direct', (direct,)), ('copy', (wide, op('STA_V8', 0), op('LDA_V8', 0))),
+                                   ('guarded', (direct, guard))]:
+                    with self.subTest(phased=phased, name=name):
+                        code = load + (read, op('RETURNUNDEFINED'))
+                        if phased:
+                            code = (start,) + code + (end, handler, op('RETURNUNDEFINED'), done)
+                        fixture = Module(code, pool_strings=('items',), shared=True, imports=(('./dep.mjs', 'items'),),
+                                         catches=(Catch(start, end, handler, done),) if phased else ())
+                        run, record, output = self.export(Path(temporary), fixture, f'{name}-{phased}')
+                        exact = name == 'guarded'
+                        self.assertEqual(record['source_status'], 0 if exact else 5, record)
+                        self.assertEqual(run.returncode, 0 if exact else 3)
+                        source = (output / record['source' if exact else 'approximate_source']).read_text()
+                        self.assertIn('"use shared";', source)
+                        self.assertIn('items[0]', source)
+                        self.assertEqual('APPROXIMATE' in source, not exact)
+                        self.assertEqual('catch' in source, phased)
+                        # Exercise ordinary ESM GetValue and catch placement.
+                        # Node does not implement Ark shared storage.
+                        model = Path(temporary) / 'read.mjs'
+                        model.write_text(source)
+                        (model.parent / 'dep.mjs').write_text(
+                            'export const items = {get 0() { ++globalThis.hits; throw globalThis.marker; }};')
+                        oracle = """
+import assert from 'node:assert/strict';
+globalThis.hits = 0;
+globalThis.marker = new Error('read');
+const evaluation = import(process.argv[1]);
+if (process.argv[2] === 'True') await evaluation;
+else await assert.rejects(evaluation, error => error === globalThis.marker);
+assert.equal(hits, 1);
+"""
+                        node = subprocess.run([NODE, '--input-type=module', '-e', oracle, model.as_uri(), str(phased)],
+                                              capture_output=True, text=True)
+                        self.assertEqual(node.returncode, 0, (source, node.stderr))
+
+    def test_shared_import_other_domains(self):
+        with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+            for opcode in ('CALLRUNTIME_LDSENDABLEEXTERNALMODULEVAR_PREF_IMM8',
+                           'CALLRUNTIME_LDLAZYMODULEVAR_PREF_IMM8'):
+                load = Instruction(OPCODES[opcode], bytes((0,)), opcode_width=2)
+                fixture = Module((load, op('LDOBJBYINDEX_IMM8_IMM16', 0, 0, 0), op('RETURNUNDEFINED')),
+                                 shared=True, imports=(('./dep.mjs', 'items'),))
+                _, record, _ = self.export(Path(temporary), fixture, opcode)
+                self.assertEqual(record['source_status'], 3, record)
+
     def test_phased_callback_store(self):
         with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
             base = initializer_write_in_callback()
             start, end, handler, done = map(Label, range(4))
-            for mode in ('direct', 'copy', 'absent'):
+            for shared, mode in product((False, True), ('direct', 'copy', 'absent')):
                 entry = base.instructions[:4]
                 if mode == 'copy':
                     entry = (op('MOV_V8_V8', 0, 1),) + entry[2:]
@@ -279,8 +336,8 @@ assert.deepEqual(log, ['get', 'arg', 'call']);
                 code = entry + (start,) + base.instructions[4:-3] + (
                     end, op('RETURNUNDEFINED'), handler, op('RETURNUNDEFINED'), done)
                 fixture = Module(code, functions=base.functions, pool_strings=base.pool_strings,
-                                 exports=base.exports, catches=(Catch(start, end, handler, done),))
-                run, record, output = self.export(Path(temporary), fixture, mode)
+                                 exports=base.exports, shared=shared, catches=(Catch(start, end, handler, done),))
+                run, record, output = self.export(Path(temporary), fixture, f'{mode}-{shared}')
                 if mode == 'absent':
                     self.assertEqual(run.returncode, 3, record)
                     self.assertIn({'domain': 'abcd::source::ModuleAliasError', 'value': 5},
@@ -291,6 +348,16 @@ assert.deepEqual(log, ['get', 'arg', 'call']);
                 self.assertEqual(source.count('declare var value: unknown;'), 1)
                 self.assertEqual(source.count('value = 1;'), 1)
                 self.assertIn('catch', source)
+                self.assertEqual('"use shared";' in source, shared)
+                if shared:
+                    # Adding an eager read must only change the read policy.
+                    read = (op('LDEXTERNALMODULEVAR_IMM8', 0), op('LDOBJBYINDEX_IMM8_IMM16', 0, 0, 0))
+                    combined = replace(fixture, instructions=read + code, imports=(('./dep.mjs', 'items'),))
+                    _, saved, folder = self.export(Path(temporary), combined, f'combined-{mode}')
+                    self.assertEqual(saved['source_status'], 5, saved)
+                    text = (folder / saved['approximate_source']).read_text()
+                    self.assertIn('declare var value: unknown;', text)
+                    self.assertIn('APPROXIMATE', text)
                 model = Path(temporary) / 'callback.mjs'
                 model.write_text(source.replace('declare var ', 'var ').replace(': unknown;', ';'))
                 oracle = '''
@@ -367,6 +434,10 @@ assert.equal(read(), 1);
                           op('STA_V8', 0)) + observe
             fixture = Module(entry + base.instructions[-3:], functions=base.functions + (reader,),
                              pool_strings=('observe', 'value'), exports=('value',))
+            # Mirroring a shared variable would make a pair of writes observable.
+            _, rejected, _ = self.export(directory, replace(fixture, shared=True), 'shared-read-write')
+            self.assertEqual(rejected['source_status'], 3, rejected)
+            self.assertEqual(rejected['source_failure_domain'], 'record_program', rejected)
             run, record, output = self.export(directory, fixture, 'read-write')
             self.assertEqual(run.returncode, 0, (run.stderr, record))
             source = (output / record['source']).read_text()

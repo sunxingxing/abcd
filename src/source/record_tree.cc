@@ -69,7 +69,7 @@ class RecordStoreProjection {
 
   // The final syntax census includes class bodies, defaults and captured
   // readers. Allocate collision-free names once across all lexical owners.
-  static void Publish(ModuleEnclosure& enclosure, std::size_t count,
+  [[nodiscard]] static bool Publish(ModuleEnclosure& enclosure, std::size_t count,
       std::span<const RecordPositionOwner> owners, std::span<const std::u16string> names) {
     const auto external = enclosure.Names().size();
     auto plan = std::make_shared<ModuleStorePlan>();
@@ -100,10 +100,15 @@ class RecordStoreProjection {
       }
     };
     for (std::size_t i = 0; i < count; ++i) if (reads[i]) {
+      // A private mirror and its export are two writes. Another shared
+      // reader could observe the interval between them. Publish only direct
+      // shared sinks until a single shared read/write binding is available.
+      if (enclosure.Shared()) return false;
       if (plan->hole.empty()) plan->hole = fresh();
       plan->exports[i] = fresh();
     }
     enclosure.stores_ = std::move(plan);
+    return true;
   }
 };
 
@@ -664,7 +669,9 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       return tree.self_form == SelfForm::kModuleEntryInput && tree.self.has_value();
     };
     const auto can_project = [&] {
-      return !record_gap && context.OrdinarySynchronous(file, record.offset) && slots->slot_count() &&
+      // ModuleEnclosure already verified shared ESM and excluded top-level await.
+      return !record_gap && slots->slot_count() &&
+          (enclosure->Shared() || context.OrdinarySynchronous(file, record.offset)) &&
           identity.contract == SourceContract::kLanguageSourceV10;
     };
     const auto project_stores = [&] {
@@ -1543,8 +1550,9 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     std::sort(print_owners.begin(), print_owners.end(), [&](const auto& a, const auto& b) {
       return a.tree->owner < b.tree->owner;
     });
-    if (projected_stores)
-      RecordStoreProjection::Publish(*enclosure, slots->slot_count(), print_owners, names);
+    if (projected_stores &&
+        !RecordStoreProjection::Publish(*enclosure, slots->slot_count(), print_owners, names))
+      return fail(Error::kInitializer);
     const auto original_destination = class_scope.family_destination;
     std::optional<RecordCloseFrames> close_frames;
     if (!source.conditional_bindings.empty() && omitted_members.empty() && mode == RecordSourceMode::kVerified &&

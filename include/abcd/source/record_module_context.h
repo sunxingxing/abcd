@@ -83,9 +83,12 @@ class RecordModuleContext {
   }
   analysis::ModuleReadPolicy ExternalReadPolicy(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     const auto* attributes = Attributes(file, owner);
+    // Shared ESM also has ordinary eager named reads. Only those reads
+    // may acquire a source TDZ check in approximate output. Sendable and
+    // lazy accesses still require their own evidence (IsEagerExternalValue).
     return attributes && module_ && HasImports() && !attributes->common_js.value_or(false) &&
-        !attributes->shared.value_or(false) ? analysis::ModuleReadPolicy::kApproximateExternal
-                                           : analysis::ModuleReadPolicy::kExact;
+        !attributes->json_content ? analysis::ModuleReadPolicy::kApproximateExternal
+                                  : analysis::ModuleReadPolicy::kExact;
   }
   bool GlobalScriptOwner(const corpus::AbcFile& file, abc::EntityOffset owner) const {
     const auto* attributes = Attributes(file, owner);
