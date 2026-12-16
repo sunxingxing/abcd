@@ -40,6 +40,43 @@
    "sha256": "3e1f2047182aedc75bebe06f617b18cf0f3a0fd8a5e58a8dbc940626a867e5fa",
    "profile": 6,
    "note": "Completes since 2026-10-28 (TreeFlow maps projected condition units via SourceBlock); the source comment predates that."
+  },
+  {
+   "source": "tests/fixtures/isa/guarded_catch_payload/main.js",
+   "path": "tests/fixtures/isa/guarded_catch_payload/main-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=guarded_catch_payload",
+    "--source-file=main.js",
+    "--output=tests/fixtures/isa/guarded_catch_payload/main-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/guarded_catch_payload/main.js"
+   ],
+   "source_sha256": "9ec580fa4fba180f52ca852b302c4489e80822ba1f373aadc95ffd6f1830af0a",
+   "sha256": "83657146c43f55a9c4b1ebe1d18a92faf943ff6d449e10e6a72825a74db97fea",
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/guarded_catch_payload/combined.js",
+   "path": "tests/fixtures/isa/guarded_catch_payload/combined-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=guarded_catch_payload_combined",
+    "--source-file=combined.js",
+    "--output=tests/fixtures/isa/guarded_catch_payload/combined-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/guarded_catch_payload/combined.js"
+   ],
+   "source_sha256": "f2903a80eb1c16fd52b63f8e8ccbe6bc8c6575924c2def8d626e55e094cdcc3f",
+   "sha256": "51995d49b6cfc89c063c3c36326214c620095799718222a97e0506b85bb6da46",
+   "profile": 6,
+   "note": "Completes since 2026-10-28 (TreeFlow maps projected condition units via SourceBlock); the source comment predates that."
   }
  ],
  "note": "O0; real JS guarded close payloads and catch selections. Combined ownership and final tree placement now close; both fixtures carry Node differentials."

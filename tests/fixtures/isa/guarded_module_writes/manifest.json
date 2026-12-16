@@ -39,6 +39,24 @@
     "tests/fixtures/isa/guarded_module_writes/writes.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/guarded_module_writes/writes.js",
+   "path": "tests/fixtures/isa/guarded_module_writes/writes-O1.abc",
+   "sha256": "4dde9adf105b8e56118d3f5772ba295221946ab53a26a404f8de90f40b5fed01",
+   "source_sha256": "2b7b2c2c82cd33a310d8b17456590fa8e1fbeb498e65eb49ac1a0382d5586e70",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=guarded_module_writes",
+    "--source-file=writes.js",
+    "--output=tests/fixtures/isa/guarded_module_writes/writes-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/guarded_module_writes/writes.js"
+   ],
+   "profile": 6
   }
  ]
 }

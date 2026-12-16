@@ -21,6 +21,24 @@
     "tests/fixtures/isa/const_assignment/assign.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/const_assignment/assign.js",
+   "path": "tests/fixtures/isa/const_assignment/assign-O1.abc",
+   "sha256": "c1cec1a7af092a174f00aef068b3f4efa8b343db156f07f7d277dcfb93925eac",
+   "source_sha256": "c51f8309184d842d4bcf983aa022518b8a1c76d03ed0d75263460379908de3f5",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=const_assignment",
+    "--source-file=assign.js",
+    "--output=tests/fixtures/isa/const_assignment/assign-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/const_assignment/assign.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only."

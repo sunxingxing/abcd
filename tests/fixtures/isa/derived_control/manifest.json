@@ -21,6 +21,24 @@
     "tests/fixtures/isa/derived_control/control.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/derived_control/control.js",
+   "path": "tests/fixtures/isa/derived_control/control-O1.abc",
+   "sha256": "7315597dcf0ab2d7b19a6edd02cc4a92af7342c7bd4c722e5100778ad354aec6",
+   "source_sha256": "bf3e371606a43d2e3e2a90bcbb754177795622b49b1bd01a12875a75aeb13378",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=derived_control",
+    "--source-file=control.js",
+    "--output=tests/fixtures/isa/derived_control/control-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/derived_control/control.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only."

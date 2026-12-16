@@ -21,6 +21,24 @@
     "tests/fixtures/isa/instance_fields/fields.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/instance_fields/fields.js",
+   "path": "tests/fixtures/isa/instance_fields/fields-O1.abc",
+   "sha256": "584c8fd12e75bb8e977461722f74444c64e39c2542dd569b1b8f971973fa14d9",
+   "source_sha256": "2c65b5f14285d58ad916db8d12474b5691ac47be4b22d0934411ad05d80ad8a3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=instance_fields",
+    "--source-file=fields.js",
+    "--output=tests/fixtures/isa/instance_fields/fields-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/instance_fields/fields.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only."

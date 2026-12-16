@@ -39,6 +39,24 @@
     "tests/fixtures/isa/guarded_imports/imports.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/guarded_imports/imports.js",
+   "path": "tests/fixtures/isa/guarded_imports/imports-O1.abc",
+   "sha256": "8cef6dfca0ee4faf69633773aff8f42b0829442dd779dfe1592639bd795174c0",
+   "source_sha256": "36700369caabb82ad4dc853deb645e288073494c411a4544b75fe2d3186b5748",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=guarded_imports",
+    "--source-file=imports.js",
+    "--output=tests/fixtures/isa/guarded_imports/imports-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/guarded_imports/imports.js"
+   ],
+   "profile": 6
   }
  ]
 }

@@ -35,6 +35,23 @@
         "--opt-level=2",
         "tests/fixtures/isa/derived_phases/constructors.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/derived_phases/constructors-O1.abc",
+      "source": "tests/fixtures/isa/derived_phases/constructors.js",
+      "sha256": "41c4168c7c198235849ad5cc91422b382699a2fc012acd9a1ce887894d11f25b",
+      "source_sha256": "8adc93c6ed32c544ad91571b65969482ae3745ad844cc44d6693ce56ce203014",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=derived_phases",
+        "--source-file=constructors.js",
+        "--output=tests/fixtures/isa/derived_phases/constructors-O1.abc",
+        "--opt-level=1",
+        "tests/fixtures/isa/derived_phases/constructors.js"
+      ]
     }
   ],
   "capture_store": {

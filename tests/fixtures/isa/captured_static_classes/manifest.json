@@ -39,6 +39,24 @@
     "tests/fixtures/isa/captured_static_classes/classes.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/captured_static_classes/classes.js",
+   "path": "tests/fixtures/isa/captured_static_classes/classes-O1.abc",
+   "sha256": "7d73e3650d526fd8e1e87ebdea00b046bb4c53b2b86b3dfc6677173226ecc90c",
+   "source_sha256": "e981a3d00f639653d968d959c5f30c6f204a00bed38a08d01d15b65c9ab76803",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=captured_static_classes",
+    "--source-file=classes.js",
+    "--output=tests/fixtures/isa/captured_static_classes/classes-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/captured_static_classes/classes.js"
+   ],
+   "profile": 6
   }
  ]
 }

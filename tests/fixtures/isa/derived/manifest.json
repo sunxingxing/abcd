@@ -38,6 +38,24 @@
     "tests/fixtures/isa/derived/basic.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/derived/basic.js",
+   "path": "tests/fixtures/isa/derived/basic-O1.abc",
+   "sha256": "106e2fa4c6c44446951d31374a1f21df5516aba388c174666915d4b58beb8c26",
+   "source_sha256": "aa6673e7697588df41484be7b9f365bc9da8d1b1430d582398878859d0a5a62b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=derived",
+    "--source-file=basic.js",
+    "--output=tests/fixtures/isa/derived/basic-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/derived/basic.js"
+   ],
+   "profile": 6
   }
  ]
 }

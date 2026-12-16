@@ -77,6 +77,24 @@
     "tests/fixtures/isa/long_forms/callable_names.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/long_forms/long_jumps.js",
+   "path": "tests/fixtures/isa/long_forms/long_jumps-O1.abc",
+   "sha256": "b0ca360f2eb711fb4a94909aecf10d7bed7cf8630dec7427c9665b558f753dae",
+   "source_sha256": "edd18e30f610c62e21b3b96014637d9bfa6c6c0a5acef4c4b63c2e5086840f3f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=long_jumps",
+    "--source-file=long_jumps.js",
+    "--output=tests/fixtures/isa/long_forms/long_jumps-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/long_forms/long_jumps.js"
+   ],
+   "profile": 6
   }
  ]
 }

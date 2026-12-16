@@ -21,6 +21,24 @@
     "tests/fixtures/isa/for_of_user_try/user_try.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/for_of_user_try/user_try.js",
+   "path": "tests/fixtures/isa/for_of_user_try/user_try-O1.abc",
+   "sha256": "6c33849460a6825fab64eb26bf8d8507909c1d7abf48d93c3577ee7cd681dc06",
+   "source_sha256": "7fa3cbd7dcee985f79292df842d13b1152f6315046ba22fd605d4e6dcdc6b367",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=for_of_user_try",
+    "--source-file=user_try.js",
+    "--output=tests/fixtures/isa/for_of_user_try/user_try-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/for_of_user_try/user_try.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only. break from a catch and try/finally in a for-of body still refuse."

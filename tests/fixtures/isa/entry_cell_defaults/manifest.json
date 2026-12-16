@@ -39,6 +39,24 @@
     "tests/fixtures/isa/entry_cell_defaults/defaults.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/entry_cell_defaults/defaults.js",
+   "path": "tests/fixtures/isa/entry_cell_defaults/defaults-O1.abc",
+   "sha256": "171b83ae47bc762990fb4e46489d89bfcb9924cce91619d4b9d03429c32c249d",
+   "source_sha256": "ded10b8552b1a16fbfdd93e348e56f5e8166483738563814eda2f8060b0a5dfe",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=entry_cell_defaults",
+    "--source-file=defaults.js",
+    "--output=tests/fixtures/isa/entry_cell_defaults/defaults-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/entry_cell_defaults/defaults.js"
+   ],
+   "profile": 6
   }
  ]
 }

@@ -107,6 +107,106 @@
    "profile": 6,
    "kind": "async_generator_after",
    "source_language": "arkts"
+  },
+  {
+   "source": "tests/fixtures/isa/normalized_protocols/async.js",
+   "path": "tests/fixtures/isa/normalized_protocols/async-O1.abc",
+   "sha256": "433f481adba35afa3366b7ecee6f37a0adf6b8ca8529d89a239ac4835719b77f",
+   "source_sha256": "5d68bcaf012b9aa2d7b5d247dc0c557c33c51f0e8a45e99e7aa6e0e673cfcd8e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=normalized_async",
+    "--source-file=async.js",
+    "--output=tests/fixtures/isa/normalized_protocols/async-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/normalized_protocols/async.js"
+   ],
+   "profile": 6,
+   "kind": "async"
+  },
+  {
+   "source": "tests/fixtures/isa/normalized_protocols/generators.js",
+   "path": "tests/fixtures/isa/normalized_protocols/generators-O1.abc",
+   "sha256": "21fb49fde1615ef04eaf7ebc23f41bdd4f250d3713057ad95f5463cb25daf670",
+   "source_sha256": "4fe33066e5f0ad620352064db5c5c944bf86db0613b74726833d0b510c48c47b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=normalized_generators",
+    "--source-file=generators.js",
+    "--output=tests/fixtures/isa/normalized_protocols/generators-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/normalized_protocols/generators.js"
+   ],
+   "profile": 6,
+   "kind": "generators"
+  },
+  {
+   "source": "tests/fixtures/isa/normalized_protocols/async_generators.js",
+   "path": "tests/fixtures/isa/normalized_protocols/async_generators-O1.abc",
+   "sha256": "6f8f4a4a393f6d7bf8f50d62eadddaad3bdbd7f15752d6866fed24f24dbd8786",
+   "source_sha256": "4063c7203a9af4ff64ad336e7da48d5b724cc63ff14f511822ed7455525c287d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=normalized_async_generators",
+    "--source-file=async_generators.js",
+    "--output=tests/fixtures/isa/normalized_protocols/async_generators-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/normalized_protocols/async_generators.js"
+   ],
+   "profile": 6,
+   "kind": "async_generators"
+  },
+  {
+   "source": "tests/fixtures/isa/normalized_protocols/concurrent.js",
+   "path": "tests/fixtures/isa/normalized_protocols/concurrent-O1.abc",
+   "sha256": "4473febd398276928874238bb0a358209c3331094b688cdb400b069380f99006",
+   "source_sha256": "44966379495c9cb20dbd7dc036959c29c3cd61482b930d8ee27ae0db4810089b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=normalized_concurrent",
+    "--source-file=concurrent.js",
+    "--output=tests/fixtures/isa/normalized_protocols/concurrent-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/normalized_protocols/concurrent.js"
+   ],
+   "profile": 6,
+   "kind": "concurrent",
+   "refusal": {
+    "domain": "abcd::source::ConcurrentError",
+    "value": 17
+   }
+  },
+  {
+   "source": "tests/fixtures/isa/normalized_protocols/async_generator_after.js",
+   "path": "tests/fixtures/isa/normalized_protocols/async_generator_after-O1.abc",
+   "sha256": "71e2ad2fc3ae898da9479d8833fd80e48db7a52d72a2451e261c4eb076e12cd9",
+   "source_sha256": "f71cddb5728b97bdd2a2c93bd05e1dee6c9a6321330922d500096a339ca971db",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=normalized_async_generator_after",
+    "--source-file=async_generator_after.js",
+    "--output=tests/fixtures/isa/normalized_protocols/async_generator_after-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/normalized_protocols/async_generator_after.js"
+   ],
+   "profile": 6,
+   "kind": "async_generator_after",
+   "source_language": "arkts"
   }
  ],
  "note": "O0 normalization composition. The pattern after an async yield and before a terminal explicit return is verified as Ark source. The mixed async-generator and concurrent fixtures still exercise typed refusals."

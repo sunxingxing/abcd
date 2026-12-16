@@ -300,6 +300,154 @@
         140,
         141
       ]
+    },
+    {
+      "path": "const-o1.abc",
+      "sha256": "66012c69912cbdf123cc545389a77886778576c1d914221427802f66e71feebf",
+      "source": "const.js",
+      "source_sha256": "7022f40b57fba03048d1e627c1449db13dd4843e896af66c4fad84cd2aeb1711",
+      "origin": "es2abc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaglobals",
+        "--source-file=const.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/globals/const-o1.abc",
+        "tests/fixtures/isa/globals/const.js"
+      ],
+      "opcodes": [
+        64,
+        66,
+        67,
+        71,
+        77,
+        96,
+        97,
+        98,
+        101,
+        109,
+        213
+      ]
+    },
+    {
+      "path": "script-o1.abc",
+      "sha256": "90d6ec522c3a62f0837f982893de4643427f5cd979a334564bb3948f73065033",
+      "source": "script.js",
+      "source_sha256": "4fbad0cc8bdd956dc7672c37306263d9eb94024ae3ac3c463a860c6bee756a9e",
+      "origin": "es2abc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaglobals",
+        "--source-file=script.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/globals/script-o1.abc",
+        "tests/fixtures/isa/globals/script.js"
+      ],
+      "opcodes": [
+        0,
+        10,
+        53,
+        63,
+        64,
+        65,
+        66,
+        71,
+        72,
+        96,
+        97,
+        98,
+        100,
+        101,
+        112,
+        127
+      ]
+    },
+    {
+      "path": "sloppy-o1.abc",
+      "sha256": "cdd94b3a72894eafb04757068e4face2fdf5f0e54e76d01a58ec362c57e9902c",
+      "source": "sloppy.js",
+      "source_sha256": "2b737498362619133aabe5c1d4cc0033a46ddff65e20ebccbc58a556d087fa02",
+      "origin": "es2abc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaglobals",
+        "--source-file=sloppy.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/globals/sloppy-o1.abc",
+        "tests/fixtures/isa/globals/sloppy.js"
+      ],
+      "opcodes": [
+        64,
+        98,
+        101
+      ]
+    },
+    {
+      "path": "tdz-o1.abc",
+      "sha256": "77d0d7d40a84afa93e90ad88e19ad3d77d040c656c06f577a47ec247f2734756",
+      "source": "tdz.js",
+      "source_sha256": "1e3f51f673b10fdb815c97718dd5ab0dda5f246acab89bb1100d444abae142a1",
+      "origin": "es2abc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaglobals",
+        "--source-file=tdz.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/globals/tdz-o1.abc",
+        "tests/fixtures/isa/globals/tdz.js"
+      ],
+      "opcodes": [
+        28,
+        63,
+        66,
+        67,
+        72,
+        77,
+        96,
+        97,
+        98,
+        101,
+        109,
+        213
+      ]
+    },
+    {
+      "path": "wide-o1.abc",
+      "sha256": "b377e4ad0a4cac552e4fef910ec2804bf146f49ee7a887c342835858196461da",
+      "source": "wide.js",
+      "source_sha256": "6befe3543559dd0b3cfe3a2ff70b1a65b850596d9a7e7bf0d7f9e5189c348a70",
+      "origin": "es2abc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaglobals",
+        "--source-file=wide.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/globals/wide-o1.abc",
+        "tests/fixtures/isa/globals/wide.js"
+      ],
+      "opcodes": [
+        0,
+        10,
+        65,
+        72,
+        96,
+        97,
+        98,
+        101,
+        127,
+        140,
+        141
+      ]
     }
   ]
 }

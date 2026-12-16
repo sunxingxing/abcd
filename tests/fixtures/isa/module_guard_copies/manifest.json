@@ -39,6 +39,24 @@
     "tests/fixtures/isa/module_guard_copies/copies.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/module_guard_copies/copies.js",
+   "path": "tests/fixtures/isa/module_guard_copies/copies-O1.abc",
+   "sha256": "e9f2a888c7d6b3bb85e148667ee77298405c6a759a92346186b39842950633ce",
+   "source_sha256": "a3d767a34d5ade1cc505221fd0ed202281f9089b2807126e5c501bc8d69f56b4",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=module_guard_copies",
+    "--source-file=copies.js",
+    "--output=tests/fixtures/isa/module_guard_copies/copies-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/module_guard_copies/copies.js"
+   ],
+   "profile": 6
   }
  ]
 }

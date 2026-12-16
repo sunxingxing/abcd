@@ -74,6 +74,42 @@
     "tests/fixtures/isa/module_creation_states/normal.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/module_creation_states/phased.js",
+   "path": "tests/fixtures/isa/module_creation_states/phased-O1.abc",
+   "sha256": "22f2e10156ea65efadc272595d924003495479a34350e7831461e235f0028cde",
+   "source_sha256": "63b6fc634af8ec007e917058dad1029256abb588b9c43ea33594b68616c02a50",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=module_creation_states",
+    "--source-file=phased.js",
+    "--output=tests/fixtures/isa/module_creation_states/phased-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/module_creation_states/phased.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/module_creation_states/normal.js",
+   "path": "tests/fixtures/isa/module_creation_states/normal-O1.abc",
+   "sha256": "1aa96d94ea4210275b35a789e2ac7eaa985aa08392c3bb8c1f554af8e3ad3e71",
+   "source_sha256": "a587fa710d84b6f11b144b4ce92b120a8344fa0356d5745cda07033f46a77173",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=module_creation_states",
+    "--source-file=normal.js",
+    "--output=tests/fixtures/isa/module_creation_states/normal-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/module_creation_states/normal.js"
+   ],
+   "profile": 6
   }
  ]
 }

@@ -26,7 +26,7 @@ class Evidence(unittest.TestCase):
      record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],e['source_status']);self.assertEqual(record.get('source_failure',{}).get('causes',[]),e['causes'])
  def test_computed_class_key_source(self):
   with tempfile.TemporaryDirectory() as directory:
-   for optimization in ['default', 'O0']:
+   for optimization in ['default', 'O0', 'O1']:
     with self.subTest(optimization=optimization):
      out=Path(directory)/optimization
      subprocess.run([tool(BUILD, "abcd"),FIX/f'property_key-{optimization}.abc',out,

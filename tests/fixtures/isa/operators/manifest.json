@@ -38,6 +38,24 @@
     "tests/fixtures/isa/operators/basic.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/operators/basic.js",
+   "path": "tests/fixtures/isa/operators/basic-O1.abc",
+   "sha256": "847868ba4482d5ddcd90cfd0be114d62383ffc40d531324d1a20d7f095659843",
+   "source_sha256": "cc0d63ca12881b47def81fc81eb37e0b9982681c2adcdf87cd4a310dbbd3122c",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=operators",
+    "--source-file=basic.js",
+    "--output=tests/fixtures/isa/operators/basic-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/operators/basic.js"
+   ],
+   "profile": 6
   }
  ]
 }

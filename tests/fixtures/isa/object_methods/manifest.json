@@ -21,6 +21,24 @@
     "tests/fixtures/isa/object_methods/methods.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/object_methods/methods.js",
+   "path": "tests/fixtures/isa/object_methods/methods-O1.abc",
+   "sha256": "94426f4f5211d2d838f4597d191ee76eea819dcf2feed4b5568ed1979b9fc107",
+   "source_sha256": "d567cd38461e2fb14ddedcb211293fe956656a731144cc3ed9cd69cf6cf60b5d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=object_methods",
+    "--source-file=methods.js",
+    "--output=tests/fixtures/isa/object_methods/methods-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/object_methods/methods.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only."

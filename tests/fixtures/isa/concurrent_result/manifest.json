@@ -39,6 +39,24 @@
     "tests/fixtures/isa/concurrent_result/concurrent.ts"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/concurrent_result/concurrent.ts",
+   "path": "tests/fixtures/isa/concurrent_result/concurrent-O1.abc",
+   "sha256": "988315830edf6f21c6ed618ba9cb5eb425a9c2a80c54664e03edd268e2548d5f",
+   "source_sha256": "d59f624666ee82385f744394fe6d782036cdaef6207bba2528149f2280a9f5ca",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=ts",
+    "--record-name=concurrent_result",
+    "--source-file=concurrent.ts",
+    "--output=tests/fixtures/isa/concurrent_result/concurrent-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/concurrent_result/concurrent.ts"
+   ],
+   "profile": 6
   }
  ]
 }

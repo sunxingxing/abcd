@@ -74,6 +74,42 @@
     "tests/fixtures/isa/self_classes/entry.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/self_classes/function.js",
+   "path": "tests/fixtures/isa/self_classes/function-O1.abc",
+   "sha256": "f5e97eb541df1b751075b6896ce43abdbf4389be32586e872b47b50cdd1753d7",
+   "source_sha256": "4a61ae8637e7ef657fa3e3b57923ac2aa12e32052b8fcae16c20acfd4ed2b83d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=self_classes",
+    "--source-file=function.js",
+    "--output=tests/fixtures/isa/self_classes/function-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/self_classes/function.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/self_classes/entry.js",
+   "path": "tests/fixtures/isa/self_classes/entry-O1.abc",
+   "sha256": "deb1d01dd84cd9956be188b7ab7b331b62f10f2bf8ddc9b54278d689d76bfb89",
+   "source_sha256": "802f94a43f5f23ef7b77573660840a3f18972645e7363ba80dc50efc3c59a7a6",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=self_classes",
+    "--source-file=entry.js",
+    "--output=tests/fixtures/isa/self_classes/entry-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/self_classes/entry.js"
+   ],
+   "profile": 6
   }
  ]
 }

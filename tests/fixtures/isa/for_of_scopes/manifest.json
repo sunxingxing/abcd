@@ -21,6 +21,24 @@
     "tests/fixtures/isa/for_of_scopes/scopes.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/for_of_scopes/scopes.js",
+   "path": "tests/fixtures/isa/for_of_scopes/scopes-O1.abc",
+   "sha256": "540e3defb1974179d09367df47ea0050a69ddf12fa2bc7ea17a6d5500a2fae13",
+   "source_sha256": "2cb3df576a52634952eeca3b9b24be1652e63e454b11702a04a772db61d9f83b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=for_of_scopes",
+    "--source-file=scopes.js",
+    "--output=tests/fixtures/isa/for_of_scopes/scopes-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/for_of_scopes/scopes.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only. A break out of an environment-scoped body (PhasedMethodError::kEnvironment), truly nested for-of (CloseObligation::kNested), user try in a for-of body and a captured loop binding itself are not yet admitted."

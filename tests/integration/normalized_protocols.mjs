@@ -7,7 +7,7 @@ const load = async path => import('data:text/javascript;base64,' + (await readFi
 const original = await load(process.argv[2]);
 const emitted = await load(process.argv[3]);
 const kind = process.argv[4];
-const generator = kind === 'generators' || kind === 'async_generator_after';
+const generator = kind === 'generators' || kind === 'async_generators' || kind === 'async_generator_after';
 let cases = 0;
 const scenarios = [
   {}, {empty:true}, {object:true}, {fail:0}, {fail:1}, {fail:2},
