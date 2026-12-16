@@ -94,59 +94,71 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   out.omit_continues.resize(count);
   std::vector<std::uint32_t> reads,writes;
   std::vector<std::uint8_t> captured;
-  reads.resize(tree.symbols.size());writes.resize(tree.symbols.size());
-  captured.resize(tree.symbols.size());
-  for(const auto symbol:tree.closure_captures){captured.at(symbol.value)=1;}
-  for(const auto& e:tree.expressions){
-    if(const auto* ref=std::get_if<SymbolExpr>(&e.expression))++reads.at(ref->symbol.value);
-    if(const auto* assignment=std::get_if<AssignmentExpr>(&e.expression))
-      if(const auto* target=std::get_if<SymbolTarget>(&assignment->target))++writes.at(target->symbol.value);
-    if(const auto* update=std::get_if<UpdateExpr>(&e.expression))++writes.at(update->symbol.value);
-  }
-  bool switches=false;
-  for(const auto& s:tree.statements){
-    switches|=std::holds_alternative<SwitchStmt>(s.statement);
-    if(const auto* d=std::get_if<DeclarationStmt>(&s.statement);d&&d->initializer)++writes.at(d->symbol.value);
-  }
+  // Only a switch with an adjacent snapshot needs the symbol census.
+  // All such switches share the same immutable tree and capture facts.
   std::optional<SourceCells> cells;
-  if(switches)cells=AnalyzeSourceCells(tree);
+  const auto prepare_switch = [&] {
+    if (cells) return;
+    reads.resize(tree.symbols.size());writes.resize(tree.symbols.size());
+    captured.resize(tree.symbols.size());
+    for(const auto symbol:tree.closure_captures){captured.at(symbol.value)=1;}
+    for(const auto& e:tree.expressions){
+      if(const auto* ref=std::get_if<SymbolExpr>(&e.expression))++reads.at(ref->symbol.value);
+      if(const auto* assignment=std::get_if<AssignmentExpr>(&e.expression))
+        if(const auto* target=std::get_if<SymbolTarget>(&assignment->target))++writes.at(target->symbol.value);
+      if(const auto* update=std::get_if<UpdateExpr>(&e.expression))++writes.at(update->symbol.value);
+    }
+    for (const auto& s : tree.statements) {
+      if (const auto* d = std::get_if<DeclarationStmt>(&s.statement); d && d->initializer)
+        ++writes.at(d->symbol.value);
+    }
+    cells = AnalyzeSourceCells(tree);
+  };
   std::vector<std::uint8_t> bound, guarded, empty;
   std::vector<std::uint32_t> label_uses, removed_uses;
-  bound.resize(tree.scopes.size());guarded.resize(tree.expressions.size());
+  bound.resize(tree.scopes.size());
   empty.resize(count);label_uses.resize(tree.labels.size());
   removed_uses.resize(tree.labels.size());
   for(const auto& s:tree.symbols){bound.at(s.scope.value)=1;}
   if(tree.capture_scope)bound.at(tree.capture_scope->value)=1;
-  // OriginalActionRegion is the independently checked raw read+HoleGuard
-  // composition. A coincident identifier spelling is never guard evidence.
-  if(original)for(const auto& r:original->action_regions){
-    if(r.expression.value<guarded.size() && r.entry!=r.exit &&
-        r.reference && r.reference->value<tree.symbols.size() &&
-        FindOriginalActionRegion(*original,r.entry)==&r) {
-      const auto* ref=std::get_if<SymbolExpr>(&tree.expressions[r.expression.value].expression);
-      if(ref&&ref->symbol==r.reference)guarded[r.expression.value]=1;
+  // Build the guard index only when an adjacent read and write have
+  // already passed the storage, projection and loading checks.
+  const auto has_guard = [&](ExprId expression) {
+    if (!original) return false;
+    if (!guarded.empty()) return guarded[expression.value] != 0;
+    guarded.resize(tree.expressions.size());
+    // OriginalActionRegion is the independently checked raw read+HoleGuard
+    // composition. A coincident identifier spelling is never guard evidence.
+    for(const auto& r:original->action_regions){
+      if(r.expression.value<guarded.size() && r.entry!=r.exit &&
+          r.reference && r.reference->value<tree.symbols.size() &&
+          FindOriginalActionRegion(*original,r.entry)==&r) {
+        const auto* ref=std::get_if<SymbolExpr>(&tree.expressions[r.expression.value].expression);
+        if(ref&&ref->symbol==r.reference)guarded[r.expression.value]=1;
+      }
     }
-  }
-  if(original)for(const auto& operation:original->operations) {
-    if(!operation.evidence.Read().initialized_guard)continue;
-    const auto& proof=*operation.evidence.Read().initialized_guard;
-    const auto result=FindOriginalResult(*original,proof.load);
-    if(!result || result->value!=proof.value || result->expression.value>=guarded.size())continue;
-    // An initialized-cell guard is a verified non-Hole fact, not an absent
-    // certificate. Retain the raw read/guard identity even when the VM guard
-    // has already become a nonexecuting source anchor.
-    const auto* read=std::get_if<SymbolExpr>(&tree.expressions[result->expression.value].expression);
-    if(read && original->cells && proof.load.value<original->cells->references.size()) {
-      const auto& ref=original->cells->references[proof.load.value];
-      if(ref && ref->kind==CellAccessKind::kLoad && ref->expression==result->expression &&
-          ref->cell.value<original->cells->bindings.size() &&
-          original->cells->bindings[ref->cell.value].binding==read->symbol)guarded[result->expression.value]=1;
+    for(const auto& operation:original->operations) {
+      if(!operation.evidence.Read().initialized_guard)continue;
+      const auto& proof=*operation.evidence.Read().initialized_guard;
+      const auto result=FindOriginalResult(*original,proof.load);
+      if(!result || result->value!=proof.value || result->expression.value>=guarded.size())continue;
+      // An initialized-cell guard is a verified non-Hole fact, not an absent
+      // certificate. Retain the raw read/guard identity even when the VM guard
+      // has already become a nonexecuting source anchor.
+      const auto* read=std::get_if<SymbolExpr>(&tree.expressions[result->expression.value].expression);
+      if(read && original->cells && proof.load.value<original->cells->references.size()) {
+        const auto& ref=original->cells->references[proof.load.value];
+        if(ref && ref->kind==CellAccessKind::kLoad && ref->expression==result->expression &&
+            ref->cell.value<original->cells->bindings.size() &&
+            original->cells->bindings[ref->cell.value].binding==read->symbol)guarded[result->expression.value]=1;
+      }
     }
-  }
+    return guarded[expression.value] != 0;
+  };
   // Tail continues: walk each loop body's tail through blocks and unprojected
   // if-branches only (never into try/switch/labels of other statements).
   // Iterative; each statement is visited from at most one loop tail.
-  std::vector<StmtId> tails;tails.resize(count);
+  std::vector<StmtId> tails;
   for(std::size_t i=0;i<count;++i){
     const auto& node=tree.statements[i].statement;
     std::optional<StmtId> body;
@@ -154,6 +166,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     else if(const auto* f=std::get_if<ForInStmt>(&node))body=f->body;
     else if(const auto* f=std::get_if<ForOfStmt>(&node))body=f->body;
     if(!body)continue;
+    if (tails.empty()) tails.resize(count);
     const StmtId loop{static_cast<std::uint32_t>(i)};
     std::size_t size=0;tails[size++]=*body;
     while(size){const auto at=tails[--size];
@@ -235,7 +248,9 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
           const auto& clause=std::get<SwitchCaseStmt>(tree.statements[tree.children[cases.first_child+c].value].statement);
           if(clause.condition)++uses;
         }
-        if(value && target==syntax.cache && cells && cells->captures_complete &&
+        if (!value || target != syntax.cache) continue;
+        prepare_switch();
+        if(cells->captures_complete &&
             cells->access[syntax.cache.value]==CellVisibility::kClosed && !captured[syntax.cache.value] &&
             tree.symbols[syntax.cache.value].kind==BindingKind::kCompilerTemporary &&
             bindings.Storage(syntax.cache)==syntax.cache && bindings.ReadBinding(syntax.cache)==syntax.cache &&
@@ -278,7 +293,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
           (!bindings.read_literals.empty() && bindings.read_literals[expr->expression.value]) ||
           (!bindings.literals.empty() && bindings.literals[read->symbol.value]))continue;
       out.guards[child.value]=ReadableGuard::kNoCertificate;
-      if(!guarded[expr->expression.value])continue;
+      if(!has_guard(expr->expression))continue;
       out.guards[child.value]=ReadableGuard::kRhsEffect;
       // Whole projected RHS summary includes every child, hook, throw and
       // suspension. PutValue's TDZ test moves only across an inert evaluation.
@@ -295,7 +310,10 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   const StmtId no_iteration{static_cast<std::uint32_t>(count)};
   std::vector<Visit> stack;stack.resize(count);std::size_t size=0;
   if(count) {
-    if (ark_retained_cleanup) tails[0] = no_iteration;
+    if (ark_retained_cleanup) {
+      if (tails.empty()) tails.resize(count);
+      tails[0] = no_iteration;
+    }
     stack[size++]={tree.body,{}};
   }
   while(size){
