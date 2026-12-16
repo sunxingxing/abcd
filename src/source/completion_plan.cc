@@ -68,6 +68,7 @@ struct Corridor {
   std::vector<OpId> operations;
   std::optional<ControlId> transfer;
   std::optional<OpId> return_guard;
+  std::optional<ControlId> handler_boundary;
 };
 struct SharedCompletion {
   bool valid = true;
@@ -390,13 +391,17 @@ class CompletionBuilder {
       const auto& operation = graph_.ops[i];
       if (operation.life != ValueLife::kLive || !ValueThrowPayload(operation.operation)) continue;
       const auto operand = Operand({i}, 0);
-      const auto* value = std::get_if<ValueId>(&operand);
-      if (!value || !std::holds_alternative<CatchDefinition>(graph_.values[value->value].origin)) continue;
-      const auto binding = std::lower_bound(bindings.begin(), bindings.end(), *value,
+      const auto* input = std::get_if<ValueId>(&operand);
+      if (!input) continue;
+      // A transport phi can retain distinct storage while all incoming
+      // edges carry the same caught exception. Preserve ambiguity checks.
+      const auto value = RetainedIdentity(*input);
+      if (!std::holds_alternative<CatchDefinition>(graph_.values[value.value].origin)) continue;
+      const auto binding = std::lower_bound(bindings.begin(), bindings.end(), value,
           [&](const auto& entry, ValueId target) { return entry.value < target; });
-      if (binding == bindings.end() || binding->value != *value) continue;
+      if (binding == bindings.end() || binding->value != value) continue;
       const auto next = std::next(binding);
-      if (next != bindings.end() && next->value == *value) continue;
+      if (next != bindings.end() && next->value == value) continue;
       auto& owner = rethrows[ScopeIndex({binding->region, CatchPart::kProtected})];
       owner.ambiguous |= owner.rethrow.has_value();
       owner.rethrow = OpId{i};
@@ -540,7 +545,10 @@ class CompletionBuilder {
           std::move(path.nodes), std::move(path.operations)};
     }
     if (path.nodes.empty()) return {};
-    auto guard = control_.skeleton.nodes[path.nodes.back().value].next;
+    // A failed whole-handler walk may have crossed the guard and stopped
+    // inside a nested rethrow. Start the conditional proof at its enclosing
+    // boundary, never at the last visited nested operation.
+    auto guard = path.handler_boundary ? path.handler_boundary : control_.skeleton.nodes[path.nodes.back().value].next;
     std::optional<ControlId> forward_scope;
     auto placement = CleanupPlacement::kBodyTail;
     // Encoded protection can end at an independently verified region port.
@@ -1045,6 +1053,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     std::optional<CatchScope> protection;
     std::optional<std::pair<WorkBlockId, OpId>> implicit_join;
     std::optional<OpId> deferred_return;
+    std::optional<WorkBlockId> terminal_exit;
     std::vector<ProtectedInterval>* intervals = nullptr;
     const auto& skeleton = control_.skeleton;
     const auto& forward = skeleton.forward_regions;
@@ -1077,13 +1086,18 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         } else {
           counts.second = path.operations.size() - branch.begin;
           cursor = branch.join;
-          if (!predicate) protection = branch.parent;
+          if (!predicate) {
+            protection = branch.parent;
+            const auto region = (*intervals)[std::get<std::size_t>(branch.owner)].region;
+            if (branches.size() == 1) terminal_exit = control_.regions[region.value]->exit;
+          }
           branches.pop_back();
         }
         continue;
       }
       const auto id = *cursor;
       if (id == stop) return branches.empty();
+      terminal_exit.reset();
       if (id.value < control_.skeleton.nodes.size() &&
           std::holds_alternative<LoopTransfer>(control_.skeleton.nodes[id.value].synthetic)) {
         path.transfer = id;
@@ -1092,6 +1106,8 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
       if (retained && forward && id.value < skeleton.nodes.size()) {
         const auto& label = skeleton.nodes[id.value];
         if (const auto* wrapper = std::get_if<RegionControl>(&label.synthetic)) {
+          if (handler && !path.handler_boundary && !path.nodes.empty() && labels.empty() && branches.empty())
+            path.handler_boundary = id;
           if (wrapper->scope.value >= forward->regions.size() || labels.size() >= forward->regions.size()) return false;
           const auto& scope = forward->regions[wrapper->scope.value];
           if (scope.wrapper != id || (scope.target && (!label.next ||
@@ -1234,6 +1250,9 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     if (path.nodes.empty() || stop->value >= control_.units.size()) return false;
     const auto* from = std::get_if<PhaseControlUnit>(&control_.units[path.nodes.back().value]);
     const auto* to = std::get_if<PhaseControlUnit>(&control_.units[stop->value]);
+    // Both arms returned through the checked try ports. The last visited
+    // instruction may be a throw in the handler and has no normal edge.
+    if (terminal_exit) return to && *terminal_exit == to->block;
     if (!from || !to) return false;
     if (implicit_join && !path.operations.empty() && path.operations.back() == implicit_join->second) {
       // The throwing arm cannot reach the join. Check the normal edge
