@@ -388,7 +388,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
                 generator->awaits, generator->source_pcs, generator->yields,
                 raw_generator ? std::optional{generator->creation} : std::nullopt, private_fields)
           : PhasedMethod::Build(*context, *body, modules ? &*modules : nullptr,
-                awaits, origins, {}, {}, private_fields);
+                awaits, origins, {}, {}, private_fields, fragment_captures);
       auto* result = std::get_if<PhasedMethod>(&built);
       if (!result) {
         if (const auto* failure = std::get_if<EvaluationFailure>(&built)) throw *failure;
