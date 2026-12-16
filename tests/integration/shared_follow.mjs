@@ -203,7 +203,7 @@ try {
     const abc = join(fixtures, fixture.path);
     assert.equal(digest(readFileSync(abc)), fixture.sha256);
     const out = join(directory, fixture.path);
-    const run = spawnSync(structure, [abc, out, '--value-source'], {encoding: 'utf8'});
+    const run = spawnSync(structure, [abc, out, '--workers', '8', '--value-source'], {encoding: 'utf8'});
     assert.equal(run.status, 0, run.stderr);
     const rows = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).records;
     const records = rows.filter(record => record.source_status !== 2);

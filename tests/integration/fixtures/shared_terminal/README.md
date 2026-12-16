@@ -35,3 +35,23 @@ verified branch inversion/arm layout and consequent register, label, feedback
 slot and literal-address allocation. This is not reported as strict bytecode
 identity; see `docs/design/source-recovery/control-shared-terminals.md` for the
 comparison boundary. No source is fed back to the decompiler.
+
+Rebuild the optimized input and independent callback modules from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=shared --source-file=shared.js --output=tests/integration/fixtures/shared_terminal/shared-O1.abc tests/integration/fixtures/shared_terminal/shared.js
+```
+
+SHA-256 `20cd7bf8214c8588861bb8ec03d51c868e7528ef2d7de37bbf285f8937b2e148`
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=0 --record-name=dispatch --source-file=dispatch.js --output=tests/integration/fixtures/shared_terminal/dispatch-O0.abc tests/integration/fixtures/shared_terminal/dispatch.js
+```
+
+SHA-256 `7418ca213ba853b90d9c011249a1efa419a0b8eab963b4c5cad14f85ce682a95`
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=dispatch --source-file=dispatch.js --output=tests/integration/fixtures/shared_terminal/dispatch-O1.abc tests/integration/fixtures/shared_terminal/dispatch.js
+```
+
+SHA-256 `113b4b191e880c0e011e8dcef10cb88fe8542b4d9d5b3b70424b381f08f01968`

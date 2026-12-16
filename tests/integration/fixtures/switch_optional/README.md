@@ -38,3 +38,23 @@ exist. Strict report: 0 exact / 1 differing record per mode, not bytecode-equali
 passes. The full differences and semantic boundaries are recorded in
 `docs/design/source-recovery/switch-case-ownership.md`. No checker allowance or
 register/branch normalization is used; no Ark runtime execution is claimed.
+
+Rebuild the optimized input and independent callback modules from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=switch_optional --source-file=switch_optional.js --output=tests/integration/fixtures/switch_optional/switch_optional-O1.abc tests/integration/fixtures/switch_optional/switch_optional.js
+```
+
+SHA-256 `1730cfe0ae09b57b7aa86e448b95a967d9f259d3b56b1dd2337a0d56ffddc94e`
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=0 --record-name=dispatch --source-file=dispatch.js --output=tests/integration/fixtures/switch_optional/dispatch-O0.abc tests/integration/fixtures/switch_optional/dispatch.js
+```
+
+SHA-256 `adb8a98d16217f8926b24491452dc3632b244873cb98ac361d698b873926fc71`
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=dispatch --source-file=dispatch.js --output=tests/integration/fixtures/switch_optional/dispatch-O1.abc tests/integration/fixtures/switch_optional/dispatch.js
+```
+
+SHA-256 `b080f297aca7ef5e93735217085cc83edd2d50b155c6a54021a495eb8b5d30ff`
