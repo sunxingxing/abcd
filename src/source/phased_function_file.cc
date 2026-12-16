@@ -47,6 +47,7 @@ struct FilePhasedFunction::Storage {
   std::vector<analysis::ModuleStateSnapshot> module_creations;
   bool concurrent_projection = false;
   bool ark_async_generator_return = false;
+  bool approximate_async_prelude = false;
   struct CaptureGap {
     PhasedCaptureGap site;
     std::shared_ptr<const PhasedOmissionRefusal> original_refusal;
@@ -93,6 +94,7 @@ std::span<const analysis::SemanticInstruction> FilePhasedFunction::ConcurrentPro
 ExceptionTreeInput FilePhasedFunction::TreeInput() const {
   auto input = Phases().TreeInput(Body());
   input.ark_async_generator_return = storage_->ark_async_generator_return;
+  input.approximate_async_prelude = storage_->approximate_async_prelude;
   return input;
 }
 const PhasedBody& FilePhasedFunction::Phases() const { return storage_->phases; }
@@ -281,6 +283,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     PhasedSignatureInput signature;
     bool generator_parameter_writes = false;
     bool ark_async_generator_return = false;
+    bool approximate_async_prelude = false;
     const auto* class_method = context.ClassContext();
     if (private_class && class_method && class_method->Constructor()) {
       const auto* initializer = private_class->ConstructorInitializer(method.offset);
@@ -338,7 +341,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         completion = std::move(normalized.body);
       } else completion = ProveAsyncCompletion(body, frame, &source_pcs, &awaits,
           header.profile, ResourceFailureScope::kExcluded,
-          context.IsModuleEntry() ? AsyncEntry::kModule : AsyncEntry::kFunction);
+          context.IsModuleEntry() ? AsyncEntry::kModule : AsyncEntry::kFunction,
+          identity.contract == SourceContract::kLanguageSourceV10 ? &approximate_async_prelude : nullptr);
       if (auto* failure = std::get_if<AsyncCompletionFailure>(&completion)) {
         failure->async.location.method = method.offset;
         throw PhasedFileFailure{*failure};
@@ -761,6 +765,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     storage->module_creations = std::move(states.states);
     storage->concurrent_projection = concurrent_projection;
     storage->ark_async_generator_return = ark_async_generator_return;
+    storage->approximate_async_prelude = approximate_async_prelude;
     if (storage->parameter_defaults) {
       const auto& original = storage->parameter_defaults->Original().Graph();
       for (const auto& entry : storage->parameter_defaults->Evidence().defaults) {

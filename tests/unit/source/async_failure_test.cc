@@ -1256,6 +1256,23 @@ int main() {
       return ProveAsyncCompletion(candidate, frame, &origins, nullptr,
           abc::ProfileId::kDynamic1206, resources);
     };
+    bool approximate = false;
+    const auto recover = [&](const abc::MethodBody& candidate) {
+      return ProveAsyncCompletion(candidate, frame, &origins, nullptr,
+          abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded,
+          AsyncEntry::kFunction, &approximate);
+    };
+    test::Check(std::get<AsyncCompletionFailure>(prove(external, ResourceFailureScope::kExcluded))
+                    .async.check == AsyncCompletionCheck::kPreludeEffects);
+    test::Check(std::holds_alternative<abc::MethodBody>(recover(external)) && approximate);
+    auto covered = external;
+    auto& region = covered.tries.front();
+    region.length += region.offset.value;
+    region.offset = {0};
+    test::Check(std::get<AsyncCompletionFailure>(recover(covered)).async.check ==
+                AsyncCompletionCheck::kPreludeEffects && !approximate);
+    test::Check(std::holds_alternative<abc::MethodBody>(recover(external)) && approximate);
+    test::Check(std::holds_alternative<abc::MethodBody>(recover(body)) && !approximate);
     const auto accepted = prove(body, ResourceFailureScope::kExcluded);
     const auto* normalized = std::get_if<abc::MethodBody>(&accepted);
     test::Check(normalized && origins.size() == normalized->instructions.size());

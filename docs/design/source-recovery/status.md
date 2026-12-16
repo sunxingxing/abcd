@@ -1,5 +1,13 @@
 # 当前状态
 
+## 异步入口前可能抛错的读取
+
+- 共因。[完成协议](../../../src/source/async_completion.cc)原先在创建 Promise 前拒绝可抛错的导入和属性读取。两个失败记录均停在 PreludeEffects。原生 async 会把同步异常改为拒绝，并提前创建 Promise。
+- 范围。[文件恢复](../../../src/source/phased_function_file.cc)仅为语言源码的普通异步函数接收近似标记。前缀须可提升、顺序执行、无挂起且无覆盖它的异常区间。模块、精确调用方与可观察资源失败保持原限制。
+- 适用。[单元测试](../../../tests/unit/source/async_failure_test.cc)检查保护区、精确调用与标记重置。[自建 ABC](../../../tests/isa/async_promise_copies_test.py)覆盖直接读取和寄存器复制，Node 验证 getter 次数、顺序和拒绝值。
+- 复用。沿用完成协议的指令效果与寄存器证明，额外至多一次线性异常表检查，常量额外状态。树验证后由[打印器](../../../src/source/tree_printer.cc)标注差异。
+- 本地重建后 async CTest 34/34。8 线程定点复验 9 条，2 完整、7 近似，原有 7 份输出字节一致。新增两份通过 Node 语法与 es2abc 回编。未验证设备运行等价，未跑全量。
+
 ## Sendable 环境安装前的可观察操作
 
 - 共因。[类存储证明](../../../src/source/class_initializer_projection.cc) 曾要求分配属于入口序言，无法区分调用本身与对新环境的观察。第一处在表达式阶段暴露显式分配，另一处在后代读取时缺少槽位依据。

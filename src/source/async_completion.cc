@@ -180,7 +180,8 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
                                      std::vector<abc::CodeOffset>* source_pcs,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
-                                     ResourceFailureScope resources, bool has_await, AsyncEntry entry) {
+                                     ResourceFailureScope resources, bool has_await, AsyncEntry entry,
+                                     bool* approximate_prelude) {
   using abc::Opcode;
   const auto& sites = body.instructions;
   using Check = AsyncCompletionCheck;
@@ -196,7 +197,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
   // Module namespace imports are retained separately below. Ordinary
   // function instantiation before ASYNCFUNCTIONENTER is retained verbatim in
   // the normalized prefix. Admit it by its typed semantics, not by opcode
-  // layout: every instruction must lift through the common lifter, cannot
+  // layout: for exact recovery every instruction must lift through the common lifter, cannot
   // throw or transfer control, and is either an effect-free no-op/scalar
   // assignment (register/acc copy or constant) or, with a fresh environment,
   // a depth-0 store into it (e.g. a captured parameter). No user code,
@@ -205,6 +206,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
   const auto prefix_begin = enter;
   const bool allocation_only = AllowsLexicalPrelude(profile, resources);
   bool lexical_prelude = false;
+  bool synchronous_throw = false;
   while (enter < sites.size() &&
          sites[enter].decoded.opcode != Opcode::kASYNCFUNCTIONENTER) {
     const auto lifted = analysis::LiftSemanticInstruction(sites[enter], profile, frame.registers, &frame);
@@ -249,6 +251,18 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
         continue;
       }
     }
+    // Preserve the entire straight-line prefix, including potential
+    // accessor calls. Promise creation now precedes these effects. Never absorb a
+    // suspension or transfer a protected region across promise creation.
+    if (approximate_prelude && entry == AsyncEntry::kFunction && allocation_only && instruction &&
+        control == abc::ControlTransfer::kFallthrough &&
+        instruction->effects.exceptional == analysis::ExceptionalCompletion::kMayThrow &&
+        (static_cast<unsigned>(instruction->effects.normal | instruction->effects.before_throw) &
+         static_cast<unsigned>(analysis::LanguageEffect::kSuspension)) == 0) {
+      synchronous_throw = true;
+      ++enter;
+      continue;
+    }
     if (!instruction || instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible ||
         control != abc::ControlTransfer::kFallthrough)
       return fail(Check::kPreludeEffects, enter);
@@ -270,6 +284,9 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
       sites[enter].decoded.operand_count != 0)
     return fail(Check::kEnter, enter);
   abc::RegisterId promise;
+  if (synchronous_throw && std::ranges::any_of(body.tries, [&](const auto& region) {
+        return region.length && region.offset < sites[enter].offset;
+      })) return fail(Check::kPreludeEffects, prefix_begin);
   if (!IsRegister(sites[enter + 1], Opcode::kSTA_V8, &promise) ||
       promise.value >= frame.locals)
     return fail(Check::kPromiseStore, enter + 1);
@@ -530,6 +547,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     }
     if (source_pcs) *source_pcs = std::move(origins);
     if (awaits) *awaits = std::move(await_sites);
+    if (approximate_prelude) *approximate_prelude = synchronous_throw;
     return source;
   } catch (const std::bad_alloc&) {
     return FunctionEmitError::kResourceLimit;
@@ -1104,7 +1122,9 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
                                      std::vector<abc::CodeOffset>* source_pcs,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
-                                     ResourceFailureScope resources, AsyncEntry entry) {
+                                     ResourceFailureScope resources, AsyncEntry entry,
+                                     bool* approximate_prelude) {
+  if (approximate_prelude) *approximate_prelude = false;
   // Discover terminal copies in the same scan that checks promise-register
   // transport. A copy after resolution can be dead without moving the promise.
   const auto& sites = body.instructions;
@@ -1128,7 +1148,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
   const bool waits = HasAwait(body, frame.registers);
   const bool empty_try = std::any_of(body.tries.begin(), body.tries.end(), [](const auto& region) { return region.length == 0; });
   if (!moves && !resolve_spills && !waits && !empty_try)
-    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources, waits, entry);
+    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources, waits, entry, approximate_prelude);
   // Compact only the applicable protocol changes. Each rebase composes with
   // the already retained original offsets.
   std::optional<CoroutineLayout> compacted;
@@ -1148,7 +1168,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     // Compaction can drop an unreachable await or change its state register.
     const bool has_await = compacted ? awaits && HasAwait(working(), frame.registers) : waits;
     return ProveCompletionLayout(working(), frame,
-        compacted ? &pcs : source_pcs, awaits, profile, resources, has_await, entry);
+        compacted ? &pcs : source_pcs, awaits, profile, resources, has_await, entry, approximate_prelude);
   };
   AsyncCompletion result;
   try {
