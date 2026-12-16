@@ -51,6 +51,28 @@ void Same(const ExceptionRegions& a, const ExceptionRegions& b) {
     test::Check(a.regions[i].body == b.regions[i].body && a.regions[i].handler == b.regions[i].handler &&
         same_scope(a.regions[i].parent, b.regions[i].parent) && a.regions[i].inactive == b.regions[i].inactive);
 }
+void NestedForwardExit(abc::ProfileId profile, bool split, bool gap) {
+  // Both protected ranges end at the inner handler. Only the inner
+  // failure reaches the final read, whose exceptions must escape.
+  constexpr unsigned kInnerTry = 4, kProtectedEnd = 9;
+  std::vector<std::uint8_t> bytes{G, 0, 0, 0, G, 0, 0, 0, R};
+  if (gap) bytes.push_back(N);
+  const auto inner = static_cast<unsigned>(bytes.size());
+  if (split) bytes.insert(bytes.end(), {S, 0, J, 2});
+  bytes.insert(bytes.end(), {J, 4});
+  const auto outer = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {T, R, G, 0, 0, 0, R});
+  auto body = test::Body(bytes);
+  Region(body, kInnerTry, kProtectedEnd - kInnerTry, inner, 0);
+  Region(body, 0, kProtectedEnd, outer, 0);
+  const auto inferred = InferRegions(body, profile);
+  body.handlers[0].length = outer - inner;
+  const auto recorded = InferRegions(body, profile);
+  const auto& layout = std::get<ExceptionRegions>(inferred);
+  Same(layout, std::get<ExceptionRegions>(recorded));
+  test::Check(layout.regions[0].outer_dispatch == TryId{1} &&
+              !layout.scopes[body.instructions.size() - 2]);
+}
 void NestedHandlerExit(abc::ProfileId profile, bool split, bool written_extent, bool ordered) {
   // The protected body ends at the inner handler. Only that handler can
   // reach its separate outgoing jump back to the start of the outer body.
@@ -502,6 +524,8 @@ int main() {
   const auto enclosing = Regions(outer_inferred);
   test::Check(enclosing.regions[0].handler.begin.value == 2 && enclosing.regions[0].handler.end.value == 6);
   for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301}) {
+    for (const bool split : {false, true})
+      for (const bool gap : {false, true}) NestedForwardExit(profile, split, gap);
     for (const bool split : {false, true})
       for (const unsigned bypasses : {1U, 2U, 3U}) SharedHandlerSuffix(profile, bypasses, split);
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);

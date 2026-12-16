@@ -14,6 +14,18 @@ const loop = 'for (const group of groups) for (const value of group.items) visit
 const forward = "try { action('first'); } catch (error) { throw error; }";
 const withCatch = 'try { ' + forward + ' } catch (error) { handle(error); }';
 const source = `
+export function nested(groups, action, visit, handle) {
+  try {
+    action('first');
+    try { return action('second'); } catch (ignored) {}
+  } catch (error) { handle(error); throw error; }
+}
+export async function nestedAwait(groups, action, visit, handle) {
+  try {
+    await action('first');
+    try { return action('second'); } catch {}
+  } catch (error) { handle(error); throw error; }
+}
 export function before(groups, action, visit, handle) { ${withCatch} ${loop} }
 export function after(groups, action, visit, handle) { ${loop} ${withCatch} }
 export function inCatch(groups, action, visit, handle) {
@@ -54,7 +66,7 @@ async function observe(fn, form, failsAt, fault, empty) {
   }
   function action(name) {
     events.push(name);
-    if (form === 'resumed') return Promise.resolve().then(() => {
+    if (form === 'resumed' || (form === 'nestedAwait' && name === 'first')) return Promise.resolve().then(() => {
       event('resume');
       if (name === failsAt) throw actionError;
     });
@@ -83,6 +95,10 @@ async function observe(fn, form, failsAt, fault, empty) {
     await fn(groups, action, value => event('visit ' + value), handle);
     return events;
   } catch (caught) {
+    if ((form === 'nested' || form === 'nestedAwait') && failsAt === 'first' && fault !== 'handle') {
+      assert.equal(caught, actionError);
+      return [...events, 'outer rethrow'];
+    }
     assert.equal(caught, error);
     return [...events, 'escaped'];
   }
@@ -99,7 +115,7 @@ try {
     const abc = out + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       '--opt-level=' + level, '--output=' + abc, input]);
-    execFileSync(engine, [abc, out, '--value-source']);
+    execFileSync(engine, [abc, out, '--value-source', '--workers', '8']);
     const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
     const record = records.find(row => row.source_status !== 2);
     assert.equal(record?.source_complete, true, JSON.stringify(record?.source_failure));
