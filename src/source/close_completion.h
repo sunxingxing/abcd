@@ -192,6 +192,12 @@ struct OriginalCloseCompletion {
 }
 // Standalone synchronous diagnostic analysis. Derives/validates its own entries;
 // not caller-supplied assumptions. A result can contain missing obligations.
+// Retain the native forward derivation until ownership verifies it against
+// a fresh backward derivation on the same method. No completion ports.
+[[nodiscard]] std::variant<CloseCompletionSummary, CloseCompletionFailure> AnalyzeNativeCloseCompletion(
+    const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
+    const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
+    const IteratorProtocolScan&, SourceContract, CloseEntries&);
 // Raw facts for a mixed advance do not authorize native ownership.
 // Conservative sentinel paths are never erased.
 [[nodiscard]] std::variant<CloseCompletionSummary, CloseCompletionFailure> AnalyzeCloseCompletion(
@@ -207,6 +213,6 @@ struct OriginalCloseCompletion {
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, const CloseCompletionSummary&, SourceContract = kSourceContract,
-    const VerifiedCompletionPorts* = nullptr);
+    const VerifiedCompletionPorts* = nullptr, const CloseEntries* native_entries = nullptr);
 }  // namespace abcd::source
 #endif

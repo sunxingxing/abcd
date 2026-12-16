@@ -61,7 +61,8 @@ class RecordSourceCache {
   [[nodiscard]] std::optional<CachedRecordSource> Load(std::size_t index, abc::EntityOffset record) const;
   [[nodiscard]] std::string LoadSites(std::uint64_t input_size) const;
   void StoreSites(std::string_view data) const;
-  void Store(std::size_t index, abc::EntityOffset record, SourceLanguage language, std::string_view text) const;
+  void Store(std::size_t index, abc::EntityOffset record, SourceLanguage language,
+             std::string_view prefix, std::string_view text) const;
 
  private:
   RecordSourceCache(std::filesystem::path root, corpus::Sha256 key)

@@ -80,14 +80,14 @@ void CheckManifestRows() {
     abcd::tools::SourceWriter writer;
     for (unsigned i = 0; i < 80; ++i) {
       const auto text = std::to_string(i);
-      Check(!writer.Submit(i, dir / text, abcd::source::SourceText(text), " suffix"));
+      Check(!writer.Submit(i, dir / text, abcd::source::SourceText(text), " suffix", "prefix " + text));
     }
     Check(!writer.Finish());
     for (unsigned i = 0; i < 80; ++i) {
       const auto text = std::to_string(i);
       std::ifstream input(dir / text);
       std::string contents;
-      Check(std::getline(input, contents) && contents == text + " suffix");
+      Check(std::getline(input, contents) && contents == "prefix " + text + text + " suffix");
       input.close();
       Check(std::filesystem::remove(dir / text));
     }

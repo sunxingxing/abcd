@@ -161,17 +161,20 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     // interference consumes temporaries. Other bindings need definitions,
     // entry/reset uses and unavailable transfers, all explicit at boundaries.
     std::optional<BindingPaths> paths;
-    if (!pending.empty() && !flow.bindings.empty() && (initializer || roots==Roots::kObservable) &&
-        std::ranges::any_of(flow.bindings, [](const auto& binding) {
-          return binding.exposure==FlowBindingExposure::kObservable && binding.kind!=BindingKind::kCompilerTemporary;
-        })) paths.emplace(flow);
+    // Direct propagation avoids building and sorting a forest on short
+    // flows. This crossover selects a representation only: both walks run
+    // to convergence. Larger flows index only on a live observable fact.
+    constexpr std::size_t short_flow = 128;
+    const bool use_paths = (initializer || roots == Roots::kObservable) &&
+        flow.events.size() > short_flow && !flow.bindings.empty();
     while (!pending.empty()) {
       auto fact = pending.back();
       pending.pop_back();
-      const bool summarize=paths && fact.binding.value<flow.bindings.size() && flow.bindings[fact.binding.value].exposure==FlowBindingExposure::kObservable &&
+      const bool summarize=use_paths && fact.binding.value<flow.bindings.size() && flow.bindings[fact.binding.value].exposure==FlowBindingExposure::kObservable &&
           flow.bindings[fact.binding.value].kind!=BindingKind::kCompilerTemporary;
       const auto jump=[&] {
         if(!summarize)return true;
+        if (!paths) paths.emplace(flow);
         const auto from=paths->Source(fact,false);
         if(from==fact)return true;
         const auto first=flow.events[fact.point.value].incoming;

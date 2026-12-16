@@ -1984,7 +1984,9 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         auto scanned=ScanIteratorProtocols(imported.graph,input,regions,*keys);
         if(auto* scan=std::get_if<IteratorProtocolScan>(&scanned)) {
 
-          auto analyzed=AnalyzeCloseCompletion(body,binding->header.profile,imported.graph,input,regions,*keys,*scan,context.Identity().contract);
+          CloseEntries native_entries;
+          auto analyzed=AnalyzeNativeCloseCompletion(body,binding->header.profile,imported.graph,input,regions,
+              *keys,*scan,context.Identity().contract,native_entries);
           if(auto* summary=std::get_if<CloseCompletionSummary>(&analyzed)) {
             if(!summary->mixed_advances.empty()) {
               try_ark_iteration=iterator_surface==IteratorSurface::kNative &&
@@ -1999,7 +2001,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
             if(!mixed_advance || try_ark_iteration) {
 
               auto sealed=VerifyProtocolRegionOwnership(body,binding->header.profile,imported.graph,input,regions,
-                  std::move(*keys),std::move(*scan),std::move(*summary),context.Identity().contract);
+                  std::move(*keys),std::move(*scan),std::move(*summary),context.Identity().contract,nullptr,&native_entries);
               if (auto* owner = std::get_if<VerifiedProtocolRegionOwnership>(&sealed)) {
                 owner->prepared_ = true;
                 protocols.emplace(std::move(*owner));
