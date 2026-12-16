@@ -1607,9 +1607,12 @@ class TreePrinter {
       return;
     }
     BeginHostCall(HostOperation::kCallReceiver);
-    Push(std::string_view("])"));
+    // The private array already contains the expanded arguments. Passing
+    // it directly avoids iterating it twice or nesting it as one argument.
+    const bool apply = node.surface == ReceiverCallSurface::kHostApply;
+    Push(std::string_view(apply ? ")" : "])"));
     Push(ArgumentCursor{node.arguments, 0});
-    Push(std::string_view(", ["));
+    Push(std::string_view(apply ? ", " : ", ["));
     Push(ExpressionOperand{node.receiver, {ExpressionGrammar::kAssignmentValue}});
     Push(std::string_view(", "));
     Push(ExpressionOperand{node.callee, {ExpressionGrammar::kAssignmentValue}});

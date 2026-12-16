@@ -342,11 +342,15 @@ bool SavedAcrossEffect(const ValueProgram& graph, const EvaluationPlan& plan,
                        OpId property, OpId call, JoinedReferenceInputs& joined) {
   const auto& lookup = graph.ops[property.value];
   const auto& invoke = graph.ops[call.value];
-  if (!lookup.result || !HasRetainedEvaluationValue(graph, plan, *lookup.result) ||
-      std::get<ValueInvoke>(invoke.operation).form != CallArgumentForm::kRegisters) return false;
+  if (!lookup.result || !HasRetainedEvaluationValue(graph, plan, *lookup.result)) return false;
   const auto receiver = ResolveEvaluationOperand(plan, graph.uses[invoke.first_use.value + 1].operand);
   if (!SameValue(receiver, ResolveEvaluationOperand(plan, graph.uses[lookup.first_use.value].operand)) ||
       !StableReceiver(graph, plan, receiver, lookup.first_use)) return false;
+
+  // VerifyCalls has already proved the private array's sole consumption.
+  // A retained lookup precedes the inlined array construction, which can
+  // run user code. Only request a retry, preserving both raw snapshots.
+  if (std::get<ValueInvoke>(invoke.operation).form == CallArgumentForm::kApplyArray) return true;
 
   auto built = BuildEffectOrder(graph);
   if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
@@ -540,8 +544,9 @@ ConstructCall ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& 
 }
 bool CanHost(const ValueProgram& graph, const EvaluationPlan& plan, OpId call,
              const ValueInvoke& invoke, HostOperationSet host) {
-  if (!host.Contains(HostOperation::kCallReceiver) || invoke.receiver != InvokeReceiver::kExplicit ||
-      invoke.form != CallArgumentForm::kRegisters) return false;
+  if (!host.Contains(HostOperation::kCallReceiver) || invoke.receiver != InvokeReceiver::kExplicit) return false;
+  // SpreadArray validates the private argument carrier before either
+  // construction or verification of this explicit receiver binding.
   if (UsesExplicitReceiver(plan, call)) return true;
   const auto& op = graph.ops[call.value];
   // A native plan may have consumed the receiver as the property base.

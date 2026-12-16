@@ -188,7 +188,61 @@ async function checkMixed(level, alias) {
     assert.deepEqual(trace(recovered, input, fail), trace(original, input, fail));
 }
 
+// A getter in an argument may replace the method after its lookup. The
+// private array must reach the original method once, with its original base.
+async function checkSavedSpread(level, computed, independent) {
+  const name = 'spread-' + level + (computed ? '-computed' : '-named') + (independent ? '-direct' : '');
+  const output = join(directory, name);
+  const file = output + '.js';
+  const abc = file + '.abc';
+  const member = computed ? '[key]' : '.send';
+  const code = `export function run(receiver, input, tail, key) {
+    return receiver${member}(7, input?.value ?? 3, ...${independent ? 'tail' : 'input.tail'});
+  }`;
+  writeFileSync(file, code);
+  execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+    '--opt-level=' + level, '--output=' + abc, file]);
+  const original = await load(code);
+  function trace(run, value, fault) {
+    const events = [];
+    const issue = {};
+    function touch(name) {
+      events.push(name);
+      if (name === fault) throw issue;
+    }
+    const receiver = {get send() {
+      touch('lookup');
+      return function (...args) { touch('call'); return [this === receiver, ...args]; };
+    }};
+    const input = {get tail() { touch('tail'); return tail; }, get value() {
+      touch('argument');
+      Object.defineProperty(receiver, 'send', {value: () => touch('replacement')});
+      return value;
+    }};
+    const tail = {*[Symbol.iterator]() { touch('start'); yield 2; touch('end'); yield 5; }};
+    try { return [run(receiver, input, tail, 'send'), events]; }
+    catch (error) { assert.equal(error, issue); return events; }
+  }
+  for (const hosted of [false, true]) {
+    const path = output + (hosted ? '-hosted' : '-ordinary');
+    execFileSync(engine, [abc, path, '--workers', '8', '--debug-artifacts', ...(hosted ? host : [])]);
+    const {records} = JSON.parse(readFileSync(join(path, 'manifest.json')));
+    const row = records.find(item => item.source_status !== 2);
+    assert.equal(row.source_status, hosted || independent ? 0 : 5, JSON.stringify({name, failure: row.source_failure}));
+    if (independent) assert.equal(row.host_operations, undefined);
+    else if (hosted) assert.equal(row.host_operations.call_receiver, 'fixtureCall');
+    const text = readFileSync(join(path, row.source ?? row.approximate_source), 'utf8');
+    const recovered = await load((hosted ? 'const fixtureCall = Reflect.apply;\n' : '') + text);
+    for (const value of [undefined, null, 0, 9])
+      for (const fault of ['', 'lookup', 'argument', 'tail', 'start', 'end', 'call'])
+        assert.deepEqual(trace(recovered, value, fault), trace(original, value, fault),
+          JSON.stringify({name, hosted, value, fault}));
+  }
+}
+
 try {
+  for (const level of [0, 2]) for (const computed of [false, true])
+    for (const independent of [false, true]) await checkSavedSpread(level, computed, independent);
   for (const [entry, prefix] of Object.entries({
     normal: '',
     caught: 'try { globalThis.Math.abs(-1); } catch (e) { throw new Error(); }',

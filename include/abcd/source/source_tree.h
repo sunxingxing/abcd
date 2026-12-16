@@ -372,7 +372,7 @@ struct FieldDefinitionExpr {
 };
 struct DynamicImportExpr { ExprId specifier; };
 struct HostIteratorExpr { IteratorHostOperation operation; ExprId operand; };
-enum class ReceiverCallSurface : std::uint8_t { kHost, kGroupedOptional };
+enum class ReceiverCallSurface : std::uint8_t { kHost, kGroupedOptional, kHostApply };
 struct ExplicitReceiverCallExpr {
   ExprId callee, receiver;
   ArgumentRange arguments;
@@ -399,7 +399,8 @@ inline std::optional<HostOperation> HostOperationOf(const TreeExpression& expres
     }
   }
   if (const auto* call = std::get_if<ExplicitReceiverCallExpr>(&expression);
-      call && call->surface == ReceiverCallSurface::kHost) return HostOperation::kCallReceiver;
+      call && (call->surface == ReceiverCallSurface::kHost ||
+               call->surface == ReceiverCallSurface::kHostApply)) return HostOperation::kCallReceiver;
   if (const auto* construct = std::get_if<ConstructExpr>(&expression))
     if (const auto* arguments = std::get_if<ArrayArguments>(&construct->arguments);
         arguments && arguments->form == ArrayArgumentForm::kHostConstructApply)

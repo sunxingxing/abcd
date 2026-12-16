@@ -1207,26 +1207,9 @@ class OperandCheck {
           original_.operations[i].intrinsic_expression=expression;
           constexpr std::uint32_t kValuePrefix = 1;
           constexpr std::uint32_t kMemberPrefix = 2;
-          if (const auto* host = std::get_if<ExplicitReceiverCallExpr>(&tree_.expressions[expression.value].expression)) {
-            RequireMeaning((host->surface == ReceiverCallSurface::kGroupedOptional ||
-                constants_.host_operations.Contains(HostOperation::kCallReceiver)) &&
-                operation.receiver == analysis::InvokeReceiver::kExplicit &&
-                operation.form == analysis::CallArgumentForm::kRegisters &&
-                op.use_count >= kMemberPrefix && operation.arguments == op.use_count - kMemberPrefix, Error::kOperand);
-            InputAt(0, host->callee);
-            InputAt(1, host->receiver);
-            Arguments(op, host->arguments, kMemberPrefix, operation.arguments);
-            return;
-          }
-          const auto& call = Node<CallExpr>(expression);
-          InputAt(0, call.callee);
-          if (operation.form == analysis::CallArgumentForm::kApplyArray) {
+          const auto verify_carrier = [&] {
             RequireMeaning(CallSpread(tree_.identity.contract) == CallSpreadSemantics::kPrivateArgumentsV1 &&
-                op.use_count == 3 && operation.arguments == 1 && call.array_arguments && call.arguments.count == 0,
-                Error::kOperand);
-            if (call.reference == CallReference::kMember) Receiver(op, call, input(0), input(1));
-            else if (call.reference == CallReference::kGuardedMember) GuardedReceiver(op, input(0), input(1));
-            else RequireMeaning(HasUndefinedApplyReceiver(graph_, evaluation_, op), Error::kOperand);
+                op.use_count == kMemberPrefix + 1 && operation.arguments == 1, Error::kOperand);
             const auto source = ResolveEvaluationOperand(evaluation_, input(2));
             const auto* value = std::get_if<analysis::ValueId>(&source);
             RequireMeaning(value && value->value < graph_.values.size() && value->value < uses.values.size() &&
@@ -1237,6 +1220,28 @@ class OperandCheck {
             const auto& placement = evaluation_.operations[result->op.value];
             RequireMeaning((placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
                 placement.consumer == analysis::UseId{op.first_use.value + 2}, Error::kOperand);
+          };
+          if (const auto* host = std::get_if<ExplicitReceiverCallExpr>(&tree_.expressions[expression.value].expression)) {
+            RequireMeaning((host->surface == ReceiverCallSurface::kGroupedOptional ||
+                constants_.host_operations.Contains(HostOperation::kCallReceiver)) &&
+                operation.receiver == analysis::InvokeReceiver::kExplicit &&
+                ((operation.form == analysis::CallArgumentForm::kApplyArray) ==
+                 (host->surface == ReceiverCallSurface::kHostApply)) &&
+                op.use_count >= kMemberPrefix && operation.arguments == op.use_count - kMemberPrefix, Error::kOperand);
+            if (host->surface == ReceiverCallSurface::kHostApply) verify_carrier();
+            InputAt(0, host->callee);
+            InputAt(1, host->receiver);
+            Arguments(op, host->arguments, kMemberPrefix, operation.arguments);
+            return;
+          }
+          const auto& call = Node<CallExpr>(expression);
+          InputAt(0, call.callee);
+          if (operation.form == analysis::CallArgumentForm::kApplyArray) {
+            verify_carrier();
+            RequireMeaning(call.array_arguments && call.arguments.count == 0, Error::kOperand);
+            if (call.reference == CallReference::kMember) Receiver(op, call, input(0), input(1));
+            else if (call.reference == CallReference::kGuardedMember) GuardedReceiver(op, input(0), input(1));
+            else RequireMeaning(HasUndefinedApplyReceiver(graph_, evaluation_, op), Error::kOperand);
             InputAt(2, *call.array_arguments);
             return;
           }
