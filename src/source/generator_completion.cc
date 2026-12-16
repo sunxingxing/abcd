@@ -485,9 +485,9 @@ analysis::ExceptionSsa ReadOriginalRegisters(const analysis::ExceptionFlow& flow
   return std::move(*ssa);
 }
 
-void VerifyOriginalMode(const abc::MethodBody& body, const analysis::ExceptionFlow& flow,
+void VerifyOriginalConstant(const abc::MethodBody& body, const analysis::ExceptionFlow& flow,
     const analysis::ExceptionSsa& ssa, std::optional<std::size_t> compare,
-    analysis::CoroutineResumeMode mode, std::uint8_t fact,
+    std::variant<analysis::CoroutineResumeMode, abc::RegisterId> expected, std::uint8_t fact,
     std::span<std::uint8_t> visited, std::vector<analysis::SsaValueId>& pending,
     GeneratorCompletionFailure& failure) {
   using namespace analysis;
@@ -509,9 +509,11 @@ void VerifyOriginalMode(const abc::MethodBody& body, const analysis::ExceptionFl
     visited[value.value] |= fact;
     pending.push_back(value);
   };
-  const auto input = read(*compare, Accumulator{});
+  const auto* done = std::get_if<abc::RegisterId>(&expected);
+  const auto input = done ? read(*compare, *done) : read(*compare, Accumulator{});
+  if (done) Require(input.has_value());
   if (!input) return; // The entire test is unreachable in the raw graph.
-  failure = {Error::kKind, Check::kModeConstant, body.instructions[*compare].offset};
+  failure = {Error::kKind, done ? Check::kYield : Check::kModeConstant, body.instructions[*compare].offset};
   pending.clear();
   queue(*input);
   for (std::size_t i = 0; i < pending.size(); ++i) {
@@ -525,7 +527,12 @@ void VerifyOriginalMode(const abc::MethodBody& body, const analysis::ExceptionFl
       const auto* operand = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
       Require(operand != nullptr);
       if (const auto* integer = std::get_if<IntegerLiteral>(operand)) {
-        Require(integer->value == static_cast<std::int32_t>(mode));
+        const auto* mode = std::get_if<CoroutineResumeMode>(&expected);
+        Require(mode && integer->value == static_cast<std::int32_t>(*mode));
+        continue;
+      }
+      if (const auto* literal = std::get_if<SpecialValue>(operand)) {
+        Require(done && *literal == SpecialValue::kFalse);
         continue;
       }
       std::optional<SsaValueId> source;
@@ -739,9 +746,9 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout&
   };
   for (const auto& check : checks) {
     const auto& [returns, throws] = check.modes;
-    VerifyOriginalMode(body, original, ssa, returns.value_proof, CoroutineResumeMode::kReturn,
+    VerifyOriginalConstant(body, original, ssa, returns.value_proof, CoroutineResumeMode::kReturn,
         kReturn, visited, pending, failure);
-    VerifyOriginalMode(body, original, ssa, throws.value_proof, CoroutineResumeMode::kThrow,
+    VerifyOriginalConstant(body, original, ssa, throws.value_proof, CoroutineResumeMode::kThrow,
         kThrow, visited, pending, failure);
     if (!check.retains_return_test) erase(returns.begin, returns.compare + 1);
     erase(throws.begin, throws.compare + 1);
@@ -926,9 +933,9 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   };
   const auto verify = [&](const YieldProtocol& item) {
     const auto& resume = item.resume;
-    VerifyOriginalMode(body, original, *ssa, resume.return_test, CoroutineResumeMode::kReturn,
+    VerifyOriginalConstant(body, original, *ssa, resume.return_test, CoroutineResumeMode::kReturn,
         kReturnConstant, visited, pending, failure);
-    VerifyOriginalMode(body, original, *ssa, resume.throw_test, CoroutineResumeMode::kThrow,
+    VerifyOriginalConstant(body, original, *ssa, resume.throw_test, CoroutineResumeMode::kThrow,
         kThrowConstant, visited, pending, failure);
     for (const auto step : {kSuspend, kStateForValue, kStateForMode}) {
       failure = {Error::kKind, Check::kStateDefinition, body.instructions[item.suspend + step].offset};
@@ -2044,18 +2051,29 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // unsupported. Thus each instruction belongs to at most one cleanup and
     // one handshake: O(I + Y log I), no repeated nested-slice graph walks.
     std::size_t cleanup_end = 0;
-    if (!asynchronous) for (std::size_t i = first; i + kCreateYieldResult < handler; ++i) {
-      const auto& create = code[i + kCreateYieldResult];
-      if (protocol[i] == ProtocolPart::kResume || !Op(create, Opcode::kCREATEITERRESULTOBJ_V8_V8)) continue;
+    std::vector<std::uint8_t> false_done;
+    std::vector<analysis::SsaValueId> done_inputs;
+    if (!asynchronous) for (std::size_t site = first; site < handler; ++site) {
+      const auto& create = code[site];
+      if (protocol[site] == ProtocolPart::kResume || !Op(create, Opcode::kCREATEITERRESULTOBJ_V8_V8)) continue;
       failure = {Error::kKind, Check::kYield, create.offset};
-      Require(Op(code[i + kLoadYieldDone], Opcode::kLDFALSE) && Op(code[i + kSaveYieldDone], Opcode::kSTA_V8));
-      // The result reads the original value register. Its producer belongs to
-      // source and can reach this use through the frame, copies or a join.
-      // Normalized SSA still proves availability at the retained yield site.
-      const auto value = Reg(create), done = Reg(code[i + kSaveYieldDone]);
+      const auto value = Reg(create), done = Reg(create, 1);
       Require(value != done && value != state && done != state && value.value < frame.registers &&
-          done.value < frame.locals && Reg(create, 1) == done);
-      const auto suspend = i + kCreateYieldResult + 1;
+          done.value < frame.locals);
+      // The sealed prefix proves false locally. Otherwise retain every producer
+      // in source order and prove the done operand over all incoming SSA edges.
+      auto i = site;
+      if (site - first >= kCreateYieldResult && Op(code[site - kCreateYieldResult], Opcode::kLDFALSE) &&
+          Op(code[site - 1], Opcode::kSTA_V8) && Reg(code[site - 1]) == done) {
+        i -= kCreateYieldResult;
+      } else {
+        if (!original_flow) original_normal.emplace();
+        const auto& graph = original();
+        if (!delegate_registers) delegate_registers.emplace(ReadOriginalRegisters(graph, frame));
+        if (false_done.empty()) false_done.resize(delegate_registers->Values().size());
+        VerifyOriginalConstant(body, graph, *delegate_registers, site, done, 1, false_done, done_inputs, failure);
+      }
+      const auto suspend = site + 1;
       Require(suspend < handler);
       auto resume = Resume(body, suspend, state, frame, failure);
       const auto occupied = resume.protocol_size + resume.continuation_reload.has_value();
@@ -2200,11 +2218,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       const auto protocol_end = suspend + resume.protocol_size;
       // Leave the ordinary continuation to its enclosing region. In nested
       // RETURN cleanup it still inherits the outer protocol's entry boundary.
-      // Predecessors may already have written the yielded value to its
-      // register. Keep the original edge to the retained done initializer:
-      // projected SSA merges the value there, and this load always starts
-      // the complete false-done protocol. Later entry could bypass that
-      // definition. An outer RETURN cleanup still owns its interior.
+      // Seal the local initializer when it supplies the proof. With a
+      // reaching-definition proof, only the create is the protocol entry.
       std::fill(interior.begin() + i + kSaveYieldDone, interior.begin() + protocol_end, 1);
       // Strip protocol, leaving ordinary cleanup instructions in the shared IR.
       std::fill(retained.begin() + suspend, retained.begin() + protocol_end, 0);
@@ -2549,7 +2564,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
                 (pending_transport.empty() || !pending_transport[i]);
         }
         for (const auto& item : yields) {
-          for (auto i : {item.prefix + kSaveYieldDone, item.suspend + kStoreResult, item.suspend + kStoreMode})
+          if (item.prefix + kCreateYieldResult == item.suspend - 1)
+            covered[item.prefix + kSaveYieldDone] = retained[item.prefix + kSaveYieldDone];
+          for (auto i : {item.suspend + kStoreResult, item.suspend + kStoreMode})
             covered[i] = retained[i];
         }
         // A range certificate probes every private slot again at the
