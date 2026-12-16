@@ -51,6 +51,29 @@ void Same(const ExceptionRegions& a, const ExceptionRegions& b) {
     test::Check(a.regions[i].body == b.regions[i].body && a.regions[i].handler == b.regions[i].handler &&
         same_scope(a.regions[i].parent, b.regions[i].parent) && a.regions[i].inactive == b.regions[i].inactive);
 }
+void LoopEntryTail(abc::ProfileId profile, bool split, bool throwing) {
+  // Normal completion skips the trailer. The loop latch enters it from
+  // outside protection, then the trailer jumps to the original try entry.
+  std::vector<std::uint8_t> bytes{G, 0, 0, 0, J, 0};
+  const auto trailer = static_cast<unsigned>(bytes.size());
+  if (split) bytes.insert(bytes.end(), {S, 0, J, 2});
+  if (throwing) bytes.insert(bytes.end(), {G, 0, 0, 0});
+  bytes.insert(bytes.end(), {J, static_cast<std::uint8_t>(0U - bytes.size())});
+  const auto handler = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {U, R, T, B, static_cast<std::uint8_t>(trailer - handler - 3), U, R});
+  bytes[5] = static_cast<std::uint8_t>(handler + 2 - 4);
+  auto body = test::Body(bytes);
+  Region(body, 0, handler, handler, 2);
+  const auto inferred = InferRegions(body, profile);
+  if (throwing) {
+    const auto* error = std::get_if<CatchRegionFailure>(&inferred);
+    test::Check(error && error->kind == CatchRegionError::kNormalEntry);
+    return;
+  }
+  const auto& layout = std::get<ExceptionRegions>(inferred);
+  test::Check(layout.regions.front().body.end == InstructionId{2});
+  test::Check(layout.scopes[0] && !layout.scopes[2]);
+}
 void NestedForwardExit(abc::ProfileId profile, bool split, bool gap) {
   // Both protected ranges end at the inner handler. Only the inner
   // failure reaches the final read, whose exceptions must escape.
@@ -528,6 +551,10 @@ int main() {
       for (const bool gap : {false, true}) NestedForwardExit(profile, split, gap);
     for (const bool split : {false, true})
       for (const unsigned bypasses : {1U, 2U, 3U}) SharedHandlerSuffix(profile, bypasses, split);
+    for (const bool split : {false, true}) {
+      LoopEntryTail(profile, split, false);
+      LoopEntryTail(profile, split, true);
+    }
     for (const bool written_extent : {false, true}) FirstDispatchedHandler(profile, written_extent);
     for (const bool split : {false, true}) for (const bool outer : {false, true})
       for (const bool interior : {false, true}) ForwardingTail(profile, split, outer, interior);

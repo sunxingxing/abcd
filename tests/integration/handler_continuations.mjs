@@ -23,6 +23,7 @@ const loop = `for (const item of input.items) {
 return input.finish(error);`;
 const inner = 'try { return STEP input.inner(error); } catch (inner) { input.caught(inner); }';
 const cases = [
+  ['retry', '', '', ''],
   ['sync', '', '', single],
   ['async', 'async ', 'await ', multiple],
   ['generator', '', 'yield ', single],
@@ -36,7 +37,14 @@ async function observe(run, path, fault, kind) {
   const errors = {outer: new Error('outer'), inner: new Error('inner'), tail: new Error('tail')};
   const seen = error => Object.keys(errors).find(name => errors[name] === error);
   const input = {
-    read() { return invoke(this, 'read', 'outer', 8); },
+    read(previous) {
+      if (kind === 'retry') {
+        events.push(['read', previous]);
+        if (events.length === path + 1 && fault.read === 'throw') throw errors.outer;
+        return previous + 1;
+      }
+      return invoke(this, 'read', 'outer', 8);
+    },
     inner(error) { return invoke(this, 'inner', 'inner', 15, error); },
     caught(error) { return invoke(this, 'caught', 'tail', 17, error); },
     bypass(error) { return invoke(this, 'bypass', 'tail', 19, error); },
@@ -91,7 +99,15 @@ try {
   let comparisons = 0;
   for (const [kind, prefix, step, body] of cases) {
     const expression = body.replace('INNER', `{ ${inner} }`).replaceAll('STEP ', step);
-    const code = `export ${prefix}function${kind === 'generator' ? '*' : ''} run(input, path) {
+    const code = kind === 'retry' ? `export function run(input, path) {
+      let current = path;
+      let rounds = 0;
+      do {
+        try { current = input.read(current); } catch (error) { return current; }
+        ++rounds;
+      } while (current !== path && rounds < 3);
+      return current;
+    }` : `export ${prefix}function${kind === 'generator' ? '*' : ''} run(input, path) {
       try { return ${step}input.read(); } catch (error) { ${expression} }
     }`;
     const source = join(root, kind + '.js');
