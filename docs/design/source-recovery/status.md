@@ -1,5 +1,10 @@
 # 当前状态
 
+### O1 共享出口、分支汇合和可选调用
+
+- [回调测试](../../../tests/integration/dispatch_oracle.mjs)改用独立编写的编辑器和事件分派模块。对 O0/O1 与两个导出配置交叉检查完整记录、模块语法、箭头函数、接收者、属性读取、调用顺序、结果和异常。每组分别运行 [4176 个提前退出场景](../../../tests/integration/shared_terminal_record.mjs)和 [960 个可选调用场景](../../../tests/integration/switch_optional_record.mjs)。删除提前返回或可选保护均被检出。
+- [共享汇合点](../../../tests/integration/shared_follow.mjs)使用固定 SDK 新增 O1，三个优化级别各通过 13116 次源码对照和 51 次字节码完成路径对照。原共享出口及可选分支用例也增加 O1。5 项定向 CTest 通过，未运行外部语料或 Ark VM。
+
 ### O1 展开调用
 
 - [调用集成测试](../../../tests/integration/call_spread.mjs)保留 O0 固定摘要和记录身份校验，使用已核验摘要的 SDK 从两份自建源码临时编译 O1。按输入级别回编译普通展开调用，逐方法核对构造数组、展开、APPLY 序列和接收者形式，嵌套调用复用迭代及异常顺序对照。异步与选择表达式继续独立运行 O0/O1/O2。
