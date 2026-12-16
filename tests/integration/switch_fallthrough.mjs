@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The engine receives only the ABC. Source is an independent execution oracle.
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,copyFileSync,rmSync} from 'node:fs';
@@ -9,6 +10,11 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 const [structure,fixture]=process.argv.slice(2),dir=mkdtempSync(join(tmpdir(),'abcd-switch-fallthrough-'));
 try {
+  const build = JSON.parse(readFileSync(join(fixture, 'compiler.json')));
+  const digest = file => createHash('sha256').update(readFileSync(join(fixture, file))).digest('hex');
+  assert.equal(digest('switch_fallthrough.js'), build.source_sha256);
+  assert.equal(digest('switch_fallthrough.abc'), build.abc_sha256);
+  assert.equal(digest('switch_fallthrough-O1.abc'), build.o1_abc_sha256);
   const runner=join(dir,'run.mjs');writeFileSync(runner,`
 const m=await import(process.argv[2]),runs=[];
 for(const name of ['dispatch','three','middle','empty','exits','loop','ordered'])
@@ -30,8 +36,8 @@ console.log(JSON.stringify(runs));
   const run=path=>spawnSync(process.execPath,[runner,path],{encoding:'utf8',maxBuffer:16*1024*1024});
   const source=join(dir,'original.mjs');copyFileSync(join(fixture,'switch_fallthrough.js'),source);
   const expected=run(source);assert.equal(expected.status,0,expected.stderr);assert.equal(JSON.parse(expected.stdout).length,3150);
-  for(const [name,flags] of [['default',[]],['source',['--language-source']]]) {
-    const out=join(dir,name),exported=spawnSync(structure,[join(fixture,'switch_fallthrough.abc'),out,'--value-source',...flags],{encoding:'utf8'});
+  for(const binary of ['switch_fallthrough.abc','switch_fallthrough-O1.abc']) for(const [name,flags] of [['default',[]],['source',['--language-source']]]) {
+    const out=join(dir,binary+'-'+name),exported=spawnSync(structure,[join(fixture,binary),out,'--workers','8','--value-source',...flags],{encoding:'utf8'});
     assert.equal(exported.status,0,exported.stderr);
     const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);assert.equal(records.length,1);
     assert.equal(records[0].source_status,0,JSON.stringify(records[0]));

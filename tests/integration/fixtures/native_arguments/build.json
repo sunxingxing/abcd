@@ -26,5 +26,14 @@
     "--output=build/review/native-arguments/entry-default.abc",
     "tests/integration/fixtures/native_arguments/entry.js"
   ],
-  "default_abc_sha256": "d5ede767267c9ee86745acf5c36232fbb531f72a09f14b362c858e4b602af301"
+  "default_abc_sha256": "d5ede767267c9ee86745acf5c36232fbb531f72a09f14b362c858e4b602af301",
+  "o1_command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--opt-level=1",
+    "--output=tests/integration/fixtures/native_arguments/entry-O1.abc",
+    "tests/integration/fixtures/native_arguments/entry.js"
+  ],
+  "o1_abc_sha256": "f73558670ea5aebec21a9a9d4b7e489d062a326a83f38311a46f2cc04e6e72a2"
 }

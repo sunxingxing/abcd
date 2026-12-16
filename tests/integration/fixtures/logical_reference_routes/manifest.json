@@ -30,6 +30,26 @@
       "--opt-level=0",
       "--output=tests/integration/fixtures/logical_reference_routes/retained.abc",
       "tests/integration/fixtures/logical_reference_routes/retained.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=logical_reference_routes",
+      "--source-file=calls.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/logical_reference_routes/calls-O1.abc",
+      "tests/integration/fixtures/logical_reference_routes/calls.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=retained_route",
+      "--source-file=retained.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/logical_reference_routes/retained-O1.abc",
+      "tests/integration/fixtures/logical_reference_routes/retained.js"
     ]
   ],
   "hashes": {
@@ -37,6 +57,8 @@
     "retained.abc": "7ab67e91ca1a969b4aae73394e4857fb3b651173b63e152a974695e746669e71",
     "retained.js": "38f53de9ea160519e5e00c3f0f798e9504f4402dc9ba15f269f0cd137a437c69",
     "default.abc": "8cfa73a9def64ba8bc68b72939530d0e3cee6ff7e5cc11bc0aa0e113816ca479",
-    "calls.js": "a24d7c2634fba73f2c822756c916f1157eaf25e5a9169db7e5d3d1b33ab5b02d"
+    "calls.js": "a24d7c2634fba73f2c822756c916f1157eaf25e5a9169db7e5d3d1b33ab5b02d",
+    "calls-O1.abc": "8cfa73a9def64ba8bc68b72939530d0e3cee6ff7e5cc11bc0aa0e113816ca479",
+    "retained-O1.abc": "ae5f12b5019b7826be9ba2c0b57a756cf5d21920fd297f480b69bd025a9587c4"
   }
 }

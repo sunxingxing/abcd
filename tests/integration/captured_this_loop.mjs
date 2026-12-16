@@ -25,13 +25,13 @@ for(const n of [0,1,3])for(const mode of ['none','break','throw','replace']){
 }
 console.log(JSON.stringify(trace));`);
  const expected=run(process.execPath,[runner,oracle]);let comparisons=0;
- for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
-  const out=join(dir,name);run(engine,[join(fixtures,'capture.abc'),out,'--value-source',...flags]);
+ for(const binary of ['capture.abc','capture-O1.abc']) for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
+  const out=join(dir,binary+'-'+name);run(engine,[join(fixtures,binary),out,'--workers','8','--value-source',...flags]);
   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
   const file=resolve(out,records[0].source);run(process.execPath,['--check',file]);assert.equal(run(process.execPath,[runner,file]),expected);++comparisons;
   const text=readFileSync(file,'utf8');const bad=text.replace(/return ([$\w]+)\.id;/,'return 99;');assert.notEqual(bad,text,'mutation must change capture');
   const mutated=join(out,'wrong-cell.mjs');writeFileSync(mutated,bad);assert.notEqual(run(process.execPath,[runner,mutated]),expected);
  }
- console.log(JSON.stringify({comparisons,scenarios:24,mutations:2}));
+ console.log(JSON.stringify({comparisons,scenarios:48,mutations:4}));
 }finally{rmSync(dir,{recursive:true,force:true});}
