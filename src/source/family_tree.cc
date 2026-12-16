@@ -21,6 +21,9 @@
 #include "class_stack.h"
 #include "deferred_failure.h"
 #include "derived_projection.h"
+#include "derived_value_states.h"
+#include "abcd/source/capture_preservation.h"
+#include "abcd/source/method_context.h"
 #include "derived_native_protocol.h"
 #include "phased_derived_projection.h"
 #include "normal_plan_checks.h"
@@ -2131,6 +2134,9 @@ class FamilyTrees {
     std::vector<analysis::OpId> guards; Reserve(guards, count);
     std::optional<EffectOrder> order;
     std::vector<LexicalReceiverCheck> checks;
+    // A base receiver exists at entry. A captured read inherits that fact
+    // only when all reaching stores and descendant effects preserve it.
+    std::vector<DerivedValueState> base_states;
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
       const analysis::OpId guard{static_cast<std::uint32_t>(i)};
@@ -2142,8 +2148,22 @@ class FamilyTrees {
         const auto load = CapturedReceiverLoad(graph, *value);
         if (!cells || !load || load->value >= cells->operations.size()) continue;
         const auto cell = cells->operations[load->value];
-        if (!cell || cell->value >= receivers.size() || !receivers[cell->value]) continue;
-        if (receivers[cell->value]->fact == ReceiverFact::kTracksCommit) lexical_read = load;
+        if (base && !phase && lookup_ && base_states.empty()) {
+          MethodConstants constants(file_, header_, index_, member.function.Method());
+          auto proof = ProveCapturePreservation(member.function.Normal().body, constants, &*lookup_);
+          if (const auto* failure = std::get_if<SourceFailure>(&proof))
+            Fail(failure->kind == SourceError::kResourceLimit ? FamilyTreeError::kResourceLimit :
+                FamilyTreeError::kContext);
+          auto states = BuildDerivedValueStates(member.function.Normal(), std::span<const analysis::OpId>{},
+              std::get<CapturePreservations>(proof).sites, nullptr, callable);
+          if (const auto* error = std::get_if<DerivedProjectionError>(&states))
+            throw FamilyTreeFailure{member_, *error};
+          base_states = std::get<DerivedValueStates>(std::move(states)).values;
+        }
+        if (base_states.empty() || base_states[value->value] != DerivedValueState::kBaseReceiver) {
+          if (!cell || cell->value >= receivers.size() || !receivers[cell->value]) continue;
+          if (receivers[cell->value]->fact == ReceiverFact::kTracksCommit) lexical_read = load;
+        }
       }
       Require(op.origin.value < graph.origins.size(), FamilyTreeError::kContext);
       const auto& origin = graph.origins[op.origin.value];

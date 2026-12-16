@@ -8,7 +8,7 @@
 #include "abcd/analysis/local_ssa.h"
 namespace abcd::source {
 enum class DerivedValueState : std::uint8_t {
-  kBottom, kUndefined, kSuper, kConstructor, kNewTarget, kOther
+  kBottom, kUndefined, kSuper, kConstructor, kNewTarget, kBaseReceiver, kOther
 };
 struct DerivedValueEdge { std::size_t source, target; };
 // Shared sparse SSA equation solver. A cycle without an external definition
@@ -34,7 +34,8 @@ PrepareDerivedLocals(const FileFunction&,
 BuildDerivedValueStates(const FileFunction&,
                         std::span<const analysis::OpId> calls,
                         std::span<const analysis::CapturePreservation>,
-                        std::optional<analysis::LocalSsa>* prepared = nullptr);
+                        std::optional<analysis::LocalSsa>* prepared = nullptr,
+                        CallableKind constructor = CallableKind::kDerivedConstructor);
 [[nodiscard]] std::variant<DerivedValueStates, DerivedProjectionError> BuildDerivedValueStates(
     const FileFunction&, analysis::OpId call,
     std::span<const analysis::CapturePreservation>);

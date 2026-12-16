@@ -26,7 +26,7 @@ enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape,
   kPrivateReadOnly, kPrivateReadThroughLocal, kPrivateReadOwnLocal,
   kPrivateStoreAndLexicalWrite, kPrivateInstallLocal, kPrivateInstallCaptured };
 enum class CellBranch { kNone, kReceiver, kMixed };
-enum class CaptureScenario { kReceiver, kUndefined, kForwarded, kUninitializedGuard,
+enum class CaptureScenario { kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
   kBufferedDescendant };
 enum class PropertyReceiver { kNone, kCaptured, kOverwritten };
@@ -58,6 +58,9 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
       kSuper, 0, 1, kArgument, kStore, kResult};
   if (guarded) constructor.insert(constructor.end(), {kLoad, kSavedReceiver, kCheckPrefix, kSuperCheck, 1});
   constructor.insert(constructor.end(), {kLoad, kResult, kStore, kReceiver, kLoad, kReceiver, kLexStore, 0});
+  const bool base = scenario == CaptureScenario::kBase;
+  if (base) constructor = {static_cast<std::uint8_t>(abc::Opcode::kNEWLEXENV_IMM8), 1,
+      kLoad, kReceiver, kLexStore, 0};
   if (child == Child::kWriteOtherCell) {
     constructor[1] = 2;
     constructor.insert(constructor.end(), {kUndefined, kLexStore, kOtherCell});
@@ -216,7 +219,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
       descendant.insert(descendant.begin(), {byte(Op::kNEWLEXENV_IMM8), 1});
     }
   }
-  const std::vector<std::uint8_t> caller{kLoad, 4, kStore, 0, 0x35, 0, 0, 0, 1, 0, 1, 0, 0, kReturn};
+  std::vector<std::uint8_t> caller{kLoad, 4, kStore, 0, 0x35, 0, 0, 0, 1, 0, 1, 0, 0, kReturn};
   const auto child_code = kConstructorCode + static_cast<std::uint32_t>(constructor.size()) + 32;
   const auto grandchild_code = child_code + static_cast<std::uint32_t>(descendant.size()) + 32;
   const bool forwarded = scenario == CaptureScenario::kForwarded || buffered_descendant;
@@ -261,6 +264,10 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     const auto start = cursor; std::copy(code.begin(), code.end(), bytes.begin() + start);
     return abc::CodeInfo{{at}, {start}, locals, arguments, static_cast<std::uint32_t>(code.size()), 0};
   };
+  if (base) {
+    caller.erase(caller.begin());
+    caller.front() = static_cast<std::uint8_t>(abc::Opcode::kLDHOLE);
+  }
   const auto caller_info = write_body(kCallerCode, 1, 4, caller);
   const auto constructor_info = write_body(kConstructorCode, 4, 4, constructor);
   const auto child_info = write_body(child_code, reference && !forwarded ? 4 : 0, 3,
@@ -328,6 +335,15 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     }
     Check(safe == 1 && exposed == copies + 1);
     Check(!local.PreservesRead({static_cast<std::uint32_t>(input.instructions.size())}));
+  }
+  if (base) {
+    Check(context.Callable() == CallableKind::kBaseConstructor);
+    const auto functions = std::get<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup));
+    auto prepared = PreparedFamily::PrepareConstructor(file, header, index, lookup, roles, functions, parent, creation,
+        identity, {Strictness::kStrict, nullptr, FunctionFragment::kClassMember});
+    Check(std::holds_alternative<PreparedFamily>(prepared) ==
+        (branch != CellBranch::kMixed && child != Child::kWrite));
+    Check(!file.CheckUnchanged()); Check(unlink(path) == 0); return 0;
   }
   const DerivedCaptureInput captures{file, header, index, lookup};
   const auto projected = ProjectDerivedConstructor(function, context, &captures);
@@ -632,6 +648,9 @@ int main(int argc, char** argv) {
         std::string_view(argv[1]) != "--unguarded-receiver-literal-source" &&
         std::string_view(argv[1]) != "--unguarded-reference-source" && std::string_view(argv[1]) != "--unguarded-forward-reference-source",
         std::string_view(argv[1]) == "--reversed-reference-source" ? Layout::kReversedCapture : Layout::kForward); continue; }
+    for (const auto branch : {CellBranch::kNone, CellBranch::kReceiver, CellBranch::kMixed})
+      Run(profile, 1, Child::kReadOnly, false, branch, false, false, CaptureScenario::kBase);
+    Run(profile, 1, Child::kWrite, false, CellBranch::kNone, false, false, CaptureScenario::kBase);
     // These are real file bodies with the same owner and protocol, not edited
     // cached trees. Guard presence cannot stand in for initialization proof.
     for (const auto layout : {Layout::kReversedCapture, Layout::kReversedInitialization})
