@@ -50,7 +50,7 @@ try {
   const originalPath=join(temp,'original.mjs');writeFileSync(originalPath,readFileSync(join(fixture,'calls.js')));
   const original=await import(pathToFileURL(originalPath));
   for(const input of manifest.fixtures) {
-    const out=join(temp,input.mode);run(engine,[join(fixture,input.abc),out,'--value-source','--language-source']);
+    const out=join(temp,input.mode);run(engine,[join(fixture,input.abc),out,'--workers','8','--value-source','--language-source']);
     const record=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status===0);assert.ok(record);
     const file=join(out,record.source);run(process.execPath,['--check',file]);const emitted=await import(pathToFileURL(file));
     for(const name of ['branches','nested','simple'])compareConstructors(original[name],emitted[name],name);
@@ -73,5 +73,5 @@ try {
       const root=resolve(process.env.ABCD_REVIEW_OUT,input.mode);mkdirSync(root,{recursive:true});writeFileSync(join(root,'original.mjs'),readFileSync(originalPath));writeFileSync(join(root,'emitted.mjs'),readFileSync(file));
     }
   }
-  console.log(`member_constructor_values: ${cases} differential cases; ${mutations} observed mutations; both optimization modes publish`);
+  console.log(`member_constructor_values: ${cases} differential cases; ${mutations} observed mutations; all three compiler configurations publish`);
 } finally {rmSync(temp,{recursive:true,force:true});}

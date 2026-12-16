@@ -60,7 +60,7 @@ try {
   for(const [name,hash]of Object.entries(manifest.hashes))assert.equal(createHash('sha256').update(readFileSync(join(fixture,name))).digest('hex'),hash);
   const source=join(temp,'original.mjs');writeFileSync(source,readFileSync(join(fixture,'updates.js')));const original=await import(pathToFileURL(source));
   for(const input of manifest.fixtures) {
-    const out=join(temp,input.mode);run(engine,[join(fixture,input.abc),out,'--value-source','--language-source']);
+    const out=join(temp,input.mode);run(engine,[join(fixture,input.abc),out,'--workers','8','--value-source','--language-source']);
     const record=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status===0);assert.ok(record,'fixture must publish');
     const file=join(out,record.source);run(process.execPath,['--check',file]);const emitted=await import(pathToFileURL(file));
     const evidenceStart=cases;
@@ -94,7 +94,7 @@ try {
   const catchesSource=join(temp,'catches-original.mjs');writeFileSync(catchesSource,readFileSync(join(fixture,'catches.js')));
   const catches=await import(pathToFileURL(catchesSource));
   for(const input of manifest.catch_fixtures) {
-    const out=join(temp,'catch-'+input.mode);run(engine,[join(fixture,input.abc),out,'--value-source','--language-source']);
+    const out=join(temp,'catch-'+input.mode);run(engine,[join(fixture,input.abc),out,'--workers','8','--value-source','--language-source']);
     const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records;
     if(!input.publishes) {
       const refused=records.find(r=>r.source_failure);assert.ok(refused);
@@ -111,7 +111,7 @@ try {
   const composedSource=join(temp,'composed-original.mjs');writeFileSync(composedSource,readFileSync(join(fixture,'composed.js')));
   const composed=await import(pathToFileURL(composedSource));
   for(const input of manifest.composed_fixtures) {
-    const out=join(temp,'composed-'+input.mode);run(engine,[join(fixture,input.abc),out,'--value-source','--language-source']);
+    const out=join(temp,'composed-'+input.mode);run(engine,[join(fixture,input.abc),out,'--workers','8','--value-source','--language-source']);
     const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records;
     const record=records.find(r=>r.source_complete);assert.ok(record,JSON.stringify(records.find(r=>r.source_failure)?.source_failure));
     const file=join(out,record.source);run(process.execPath,['--check',file]);const emitted=await import(pathToFileURL(file));
@@ -122,5 +122,5 @@ try {
     }
     recordNodeEvidence({abc:join(fixture,input.abc),output:out,original:composedSource,producer:import.meta.url,cases:cases-evidenceStart,engine});
   }
-  console.log(`native_member_updates: ${cases} differential cases; ${mutations} observed mutants; O0/default native and catch builds publish (zero-size handler extents inferred)`);
+  console.log(`native_member_updates: ${cases} differential cases; ${mutations} observed mutants; O0/O1/default native and catch builds publish (zero-size handler extents inferred)`);
 } finally{rmSync(temp,{recursive:true,force:true});}
