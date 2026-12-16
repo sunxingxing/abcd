@@ -482,7 +482,7 @@ class Construction {
   bool Receiver(UseId use) const {
     // A selected base and its VM receiver can be distinct copies of the
     // same phi. Replay the selection once, at the property lookup.
-    return evaluation_ && IsMemberReceiver(g_, *evaluation_, g_.uses[use.value], identity_.canonical);
+    return evaluation_ && IsArrayMemberReceiver(g_, *evaluation_, g_.uses[use.value], identity_.canonical);
   }
   std::optional<ValueId> SelectedInput(UseId use, OpId array) {
     if (!evaluation_) return {};

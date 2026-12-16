@@ -538,11 +538,12 @@ ConstructCall ApplyConstructor(const ValueProgram& graph, const EvaluationPlan& 
   }
   throw failure;
 }
-bool CanHost(const ValueProgram& graph, const EvaluationPlan& plan, const ValueOp& op,
+bool CanHost(const ValueProgram& graph, const EvaluationPlan& plan, OpId call,
              const ValueInvoke& invoke, HostOperationSet host) {
   if (!host.Contains(HostOperation::kCallReceiver) || invoke.receiver != InvokeReceiver::kExplicit ||
       invoke.form != CallArgumentForm::kRegisters) return false;
-  if (plan.receiver_uses == ReceiverUses::kExplicit) return true;
+  if (UsesExplicitReceiver(plan, call)) return true;
+  const auto& op = graph.ops[call.value];
   // A native plan may have consumed the receiver as the property base.
   // Reusing a live snapshot is safe. Replaying an inline producer would
   // duplicate its evaluation, even if it has the same SSA identity.
@@ -596,7 +597,9 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
       const auto resolved = ResolveEvaluationOperand(evaluation, callee.operand);
       const auto* value = std::get_if<ValueId>(&resolved);
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
-      if (CanHost(graph, evaluation, op, *invoke, host) && (!result || !Property(graph.ops[result->op.value].operation))) {
+      const OpId call{static_cast<std::uint32_t>(i)};
+      if (CanHost(graph, evaluation, call, *invoke, host) &&
+          (!result || !Property(graph.ops[result->op.value].operation))) {
         plan.operations[i] = HostedReceiverCall{};
         continue;
       }
@@ -611,7 +614,6 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
             joined ? CallReferenceError::kJoinedReference : CallReferenceError::kNotPropertyResult);
       }
       const UseId receiver{op.first_use.value + 1};
-      const OpId call{static_cast<std::uint32_t>(i)};
       plan.operations[i] = MemberCall{result->op, receiver, spread,
           !MemberReferenceInline(graph, evaluation, call, result->op) && GuardedSnapshot(graph, evaluation, call, result->op)};
     }
@@ -676,7 +678,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
         const auto* value = std::get_if<ValueCall>(&binding);
         Require(value && value->eval == EvalMode::kIndirect && value->array == spread, Error::kBinding); continue;
       }
-      const bool may_host = CanHost(graph, evaluation, op, *invoke, host);
+      const bool may_host = CanHost(graph, evaluation, OpId{static_cast<std::uint32_t>(i)}, *invoke, host);
       if (std::holds_alternative<HostedReceiverCall>(binding)) {
         Require(may_host, Error::kBinding);
         CheckExplicitReceiverOperands(graph, op, *invoke);

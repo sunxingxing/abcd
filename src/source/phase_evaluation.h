@@ -40,14 +40,22 @@ class CheckedPhaseProjection {
 [[nodiscard]] std::variant<PhaseEvaluationCost, EvaluationFailure> VerifyPhaseExpressionForest(
     const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     CheckedPhaseProjection, const ClassKeyOperands&);
+// Array operands consume a native reference locally even when other
+// calls in the method require independent callee and receiver snapshots.
+inline bool UsesExplicitReceiver(const EvaluationPlan& plan, analysis::OpId call) {
+  if (plan.receiver_uses != ReceiverUses::kExplicit) return false;
+  const auto* arrays = ArrayInitializations(plan);
+  return !arrays || call.value >= arrays->nested.size() || !arrays->nested[call.value];
+}
 // Source occurrence projection on an already validated graph and alias map.
 // Follow pure copies only when requested by the caller.
 [[nodiscard]] bool IsMemberReceiver(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const analysis::OperandUse& use,
     bool follow_copies = false);
-// Borrow canonical SSA identities from the same verified graph. This only
-// projects the explicit receiver. The call still owes its reference proof.
-[[nodiscard]] bool IsMemberReceiver(const analysis::ValueProgram& graph,
+// During array construction the nested index is still being built.
+// Borrow its canonical identities for a candidate native reference.
+// Call planning independently checks the final placement and reference.
+[[nodiscard]] bool IsArrayMemberReceiver(const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const analysis::OperandUse& use,
     std::span<const analysis::ValueId> identities);
 // Only after fresh evaluation verification; lookup, not a certificate. Includes
