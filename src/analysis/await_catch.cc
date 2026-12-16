@@ -344,7 +344,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         // rejected throw ends the owned raw corridor.
         const auto* cleanup = region && region->return_route ? &*region->return_route : nullptr;
         folded_protocol |= region &&
-            (region->form == YieldForm::kDelegate ? site->offset < region->continuation :
+            (region->form == YieldForm::kDelegate ? site->offset < region->continuation &&
+                (!cleanup || site->offset < cleanup->cleanup || site->offset >= cleanup->payload) :
              region->execution == YieldExecution::kAsynchronous && site->offset <= region->reject &&
                 (!cleanup || site->offset < cleanup->cleanup || site->offset >= cleanup->payload));
       }

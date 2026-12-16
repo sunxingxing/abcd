@@ -75,7 +75,15 @@ enum AsyncCatchStep : std::size_t {
   kSaveException, kCatchState, kCatchComplete, kExceptionValue, kRejectExit,
   kCatchReturn, kAsyncCatchSize
 };
-enum class ProtocolPart : std::uint8_t { kSource, kResume, kYieldPrefix, kNextTransfer, kAsyncBareReturn };
+enum class ProtocolPart : std::uint8_t {
+  kSource, kResume, kYieldPrefix, kNextTransfer, kDelegateSave, kDelegateReload,
+  kDelegatePredicate, kDelegateBranch, kPayloadCopy, kDelegateTerminal, kAsyncBareReturn
+};
+bool ProjectedReturn(ProtocolPart part) {
+  return part == ProtocolPart::kDelegateSave || part == ProtocolPart::kDelegateReload ||
+      part == ProtocolPart::kDelegatePredicate || part == ProtocolPart::kDelegateBranch ||
+      part == ProtocolPart::kPayloadCopy || part == ProtocolPart::kDelegateTerminal;
+}
 struct ResumeRegion {
   analysis::YieldRegion origin;
   // The physical protocol end and the NEXT destination can differ. An
@@ -599,7 +607,7 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
     const analysis::ExceptionSsa& ssa, std::span<const GeneratorDelegate> delegates,
     abc::RegisterId state, std::optional<analysis::SsaValueId> state_definition,
     std::span<std::uint8_t> visited, std::uint8_t erased,
-    GeneratorCompletionFailure& failure, std::span<const GeneratorOrigin> origins = {}) {
+    GeneratorCompletionFailure& failure, std::span<const GeneratorOrigin> origins, std::span<const ProtocolPart> protocol) {
   using namespace analysis;
   const auto values = ssa.Values();
   const auto node = [&](std::size_t site, ExceptionPhase phase) {
@@ -613,7 +621,8 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
           [](auto pc, const auto& item) { return pc < item.origin.create; });
       if (after == delegates.begin()) return nullptr;
       const auto& item = *std::prev(after);
-      return item.origin.create < target && target < item.origin.continuation ? &item : nullptr;
+      // A retained NEXT reload is still private in the raw interval.
+      return item.origin.create < target && target < body.instructions[item.end].offset ? &item : nullptr;
     };
     const auto check_entry = [&](std::size_t site, abc::CodeOffset target) {
       if (const auto* owner = entry(target); owner && (site < owner->begin || site >= owner->end)) {
@@ -663,7 +672,7 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
           }
         }
       }
-      if (!project) continue;
+      if (!project || (delegate.origin.return_route && protocol[i] == ProtocolPart::kSource)) continue;
       if (const auto id = ssa.Write(node(i, ExceptionPhase::kCommit))) {
         // Native yield supplies the same completed value in acc. Every
         // other definition removed by delegation has to be unobservable.
@@ -728,7 +737,7 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout&
   enum Fact : std::uint8_t { kReturn = 1, kThrow = 2, kErased = 4, kRetained = 8, kDelegateCopy = 16 };
   MarkDelegateDefinitions(body, original, ssa, delegates, state,
       ssa.Write(OriginalNode(original, state_store, ExceptionPhase::kCommit)),
-      visited, kErased | kDelegateCopy, failure);
+      visited, kErased | kDelegateCopy, failure, {}, protocol);
   const auto erase = [&](std::size_t begin, std::size_t end) {
     for (auto i = begin; i < end; ++i) {
       failure = {Error::kKind, Check::kErasedDefinition, body.instructions[i].offset};
@@ -986,7 +995,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     break;
   }
   MarkDelegateDefinitions(body, original, *ssa, delegates, state, state_definition,
-      visited, kErased | kErasedCopyCandidate, failure, origins);
+      visited, kErased | kErasedCopyCandidate, failure, origins, protocol);
   std::optional<std::vector<std::uint8_t>> redundant_copies;
   // A delegate can also carry an ordinary assignment base through its
   // protocol. Replay a demanded register copy on successful NEXT only if
@@ -1003,7 +1012,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     const auto next = std::ranges::upper_bound(delegates, site, {}, &GeneratorDelegate::begin);
     if (next == delegates.begin()) return false;
     const auto& item = *std::prev(next);
-    if (site >= item.end) return false;
+    if (site >= item.end || item.origin.return_route) return false;
     if (!dominance) {
       auto built = BuildExceptionDominators(original);
       if (const auto* error = std::get_if<DominatorError>(&built)) {
@@ -1046,7 +1055,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   };
   VerifyRetainedRegisterUses(original, *ssa, visited, pending, kRetainedUse,
       [&](std::size_t instruction, const SsaRead& use) {
-        return retained[instruction] && (private_transports.empty() || !private_transports[instruction]) &&
+        return retained[instruction] && !ProjectedReturn(protocol[instruction]) && (private_transports.empty() || !private_transports[instruction]) &&
             !(protocol[instruction] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(values[use.value.value].slot));
       }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, preserve, replaced_exceptions);
@@ -1056,6 +1065,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   // A join inside the fold needs an independent path-equivalence proof.
   std::map<SsaValueId, const GeneratorDelegate*> escaping;
   for (const auto& item : delegates) {
+    if (item.origin.return_route) continue;
     std::map<std::uint32_t, SsaValueId> latest;
     bool escapes = false, replay = false;
     const auto internal = [&](std::size_t i) { return i >= item.begin && i < item.end; };
@@ -1708,6 +1718,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (*error == Error::kResourceLimit) throw *error;
         continue;
       }
+      std::optional<DelegateFinalizer> arm;
       if (auto* open = std::get_if<DelegateOpenReturns>(&parsed)) {
         const auto& absent = open->without_method;
         const auto& returned = open->completed_method;
@@ -1737,14 +1748,19 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           parsed = std::move(delegate);
         } else {
           if (!asynchronous) {
-            // A paired source finalizer still needs a retained RETURN arm.
-            // Never erase either path on the strength of matching effects.
-            if (MatchDelegateReturnEffects(body, frame, *names, *original_flow, *registers, *open))
-              failure.cause = Check::kReturnCleanup;
-            return failure;
+            if (!MatchDelegateReturnEffects(body, frame, *names, *original_flow, *registers, *open, &arm))
+              return failure;
+            if (!arm) { failure.cause = Check::kReturnCleanup; return failure; }
+            auto delegate = open->delegate;
+            delegate.origin.continuation = code[arm->reload].offset;
+            const auto terminal = code[arm->completion].offset;
+            delegate.origin.return_route = analysis::YieldReturnRoute{
+                code[arm->branch].offset, code[arm->cleanup].offset, terminal, terminal};
+            parsed = std::move(delegate);
+          } else {
+            deferred = DeferredDelegate{code[i].offset, open->delegate.origin.continuation, port};
+            break;
           }
-          deferred = DeferredDelegate{code[i].offset, open->delegate.origin.continuation, port};
-          break;
         }
       }
       auto delegate = std::get<GeneratorDelegate>(std::move(parsed));
@@ -1752,6 +1768,17 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       std::fill(interior.begin() + i + 1, interior.begin() + delegate.end, 1);
       std::fill(retained.begin() + i + 1, retained.begin() + delegate.end, 0);
       std::fill(protocol.begin() + i, protocol.begin() + delegate.end, ProtocolPart::kResume);
+      if (arm) {
+        retained[arm->save] = retained[arm->predicate] = retained[arm->branch] = retained[arm->reload] = 1;
+        protocol[arm->save] = ProtocolPart::kDelegateSave;
+        protocol[arm->predicate] = ProtocolPart::kDelegatePredicate;
+        protocol[arm->reload] = ProtocolPart::kDelegateReload;
+        protocol[arm->branch] = ProtocolPart::kDelegateBranch;
+        std::fill(retained.begin() + arm->cleanup, retained.begin() + arm->completion + 1, 1);
+        std::fill(protocol.begin() + arm->cleanup, protocol.begin() + arm->completion, ProtocolPart::kSource);
+        for (auto copy : arm->pending_copies) protocol[copy] = ProtocolPart::kPayloadCopy;
+        protocol[arm->completion] = ProtocolPart::kDelegateTerminal;
+      }
       delegates.push_back(std::move(delegate)); i = delegates.back().end - 1;
     }
     forward_entries.clear();
@@ -2237,12 +2264,54 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     }
     failure = {Error::kKind, Check::kProjection, {}};
     std::size_t next_protocol = 0;
+    // The native yield result must survive the synthetic NEXT test. The
+    // original iterator spill is private on every retained path. RETURN
+    // payloads stay native, including when the inner method changes them.
+    std::optional<abc::DecodedInstruction> spill;
     for (std::size_t i = 0; i < handler; ++i) {
       if (!retained[i]) continue;
       failure.pc = code[i].offset;
       const bool yield = next_protocol < result.yields.size() && code[i].offset == result.yields[next_protocol].origin.create;
       if (yield) ++next_protocol;
       const auto transport = pending_transport.empty() ? std::uint8_t{} : pending_transport[i];
+      if (ProjectedReturn(protocol[i])) {
+        retain(i);
+        auto& site = result.body.instructions.back();
+        const auto size = site.decoded.size;
+        if (protocol[i] == ProtocolPart::kDelegateSave) {
+          Require(!spill && Reg(site) != state);
+          spill = site.decoded;
+        } else if (protocol[i] == ProtocolPart::kDelegateReload) {
+          Require(spill.has_value());
+          site.branch_target.reset();
+          site.decoded = *spill;
+          site.decoded.opcode = Opcode::kLDA_V8;
+          site.decoded.operands[0].access = abc::OperandAccess::kRead;
+          site.decoded.accumulator_read = false;
+          site.decoded.accumulator_write = true;
+          spill.reset();
+        } else if (protocol[i] == ProtocolPart::kDelegatePredicate) {
+          site.branch_target.reset();
+          site.decoded = {.opcode = Opcode::kLDFALSE, .size = size, .accumulator_write = true};
+        } else if (protocol[i] == ProtocolPart::kDelegateBranch) {
+          Require(site.decoded.conditional && site.branch_target);
+          const auto condition = analysis::LiftBranchCondition(site.decoded);
+          const auto* test = std::get_if<analysis::UnaryExpression>(&condition);
+          Require(test && std::holds_alternative<analysis::Accumulator>(test->input) &&
+              (test->op == analysis::UnaryOperator::kFalseOrZero ||
+               test->op == analysis::UnaryOperator::kTrueOrNonzeroNumber));
+          // Retain the original branch encoding and polarity. NEXT takes
+          // the edge, while the completion tree owns the fallthrough.
+          auto& predicate = result.body.instructions[result.body.instructions.size() - 2].decoded;
+          Require(predicate.opcode == Opcode::kLDFALSE);
+          if (test->op == analysis::UnaryOperator::kTrueOrNonzeroNumber) predicate.opcode = Opcode::kLDTRUE;
+        } else {
+          site.branch_target.reset();
+          site.decoded = {.opcode = protocol[i] == ProtocolPart::kPayloadCopy ?
+              Opcode::kNOP : Opcode::kRETURNUNDEFINED, .size = size};
+        }
+        continue;
+      }
       const bool private_copy = transport == kPendingCopy;
       if (!private_copy && protocol[i] != ProtocolPart::kResume && protocol[i] != ProtocolPart::kNextTransfer &&
           protocol[i] != ProtocolPart::kAsyncBareReturn) {
@@ -2306,6 +2375,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       failure = *resume_failure;
       throw Error::kKind;
     }
+    Require(!spill);
     // Rewritten RETURN dispatch bypasses the erased VM THROW/NEXT handshake.
     std::size_t next_return = 0;
     for (auto& site : result.body.instructions) {
@@ -2514,6 +2584,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           [](const auto& instruction, auto offset) { return instruction.offset < offset; });
       Require(original != code.end() && original->offset == target &&
           (owned_entry || owned_return || (owned_cleanup && (protocol[original - code.begin()] == ProtocolPart::kSource ||
+              protocol[original - code.begin()] == ProtocolPart::kPayloadCopy ||
               target == route->payload || is_await_boundary(target))) ||
            (!cleanup_owner(target) && std::ranges::binary_search(await_joins, source)) ||
            !interior[original - code.begin()]));
