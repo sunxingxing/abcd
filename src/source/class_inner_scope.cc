@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "family_file.h"
+#include "renewed_class_depth.h"
 #include "abcd/source/scalar_expression.h"
 #include "evaluation_liveness.h"
 #include "parameter_expression_tree.h"
@@ -228,10 +229,7 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
     const auto& env = phase_input ? phase_input->environments :
         function.Normal().input.Proof().environments;
     const bool projected = env.renewal || (env.demand && !env.demand->alternative_arrivals.empty());
-    if (projected) {
-      // A representative declaration alone gives no physical frame identity.
-      need(phased && phased->Phases().PhysicalSendableClassAncestor() == entry);
-    }
+    const bool physically_verified = phased && phased->Phases().PhysicalSendableClassAncestor() == entry;
     ClassInnerScopeProof view(binding);
     view.identity_ = function.Identity();
     view.creator_ = binding.creator;
@@ -251,6 +249,7 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
         at = phase.input.value;
       }
       if (projected) {
+        need(phase_input.has_value());
         const auto& flow = phase_input->flow;
         need(at < flow.nodes.size());
         const auto& before = flow.nodes[at];
@@ -258,6 +257,10 @@ ClassInnerScopeProof::SelectSendable(SendableClassBinding binding, const FamilyF
             before.instruction.value < flow.instructions.size());
         const auto* original = std::get_if<SendableClassLoad>(&flow.instructions[before.instruction.value].operation);
         need(original && *original == std::get<SendableClassLoad>(op.operation));
+        if (!physically_verified) {
+          const auto local = RenewedClassDepth(env, {at});
+          need(local && original->depth.value >= *local && original->depth.value - *local == entry.value);
+        }
       } else {
         need(at < env.before.size());
         const auto& head = env.before[at];

@@ -20,6 +20,15 @@ const cases = {
   object: 'return { before: before(), owner: Owner, after: after() };',
   nested: 'return [before(), { owner: Owner }, after()];',
   other: 'const saved = Owner; return [saved, before(), Other, after()];',
+  renewed: `const readers = [];
+    for (let i = 0; i < 2; ++i) readers.push(() => [Owner, i]);
+    return [before(), Owner, readers[0](), readers[1](), after()];`,
+  renewedCopy: `const readers = [];
+    for (let i = 0; i < 2; ++i) {
+      const read = () => [i, Owner];
+      readers.push(read);
+    }
+    return [readers[1](), before(), readers[0](), after()];`,
   closure: 'return async () => [before(), Owner, await after()];',
 };
 

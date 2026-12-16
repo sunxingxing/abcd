@@ -1164,7 +1164,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       class_scope.module_local_names = std::span<const std::u16string>(names).subspan(external);
       class_scope.module_local_evidence = local_names.evidence;
       if (family->sendable_slots && family->sendable_slots->readers &&
-          std::ranges::any_of(family->sendable_slots->readers->slots, [](auto read) { return read != 0; })) {
+          std::ranges::any_of(family->sendable_slots->readers->slots, [](const auto& read) { return read.observed; })) {
         const auto& module_slots = *family->sendable_slots;
         const auto& member = family->members.front();
         if (module_slots.record != record.offset || module_slots.identity != identity ||
@@ -1211,9 +1211,21 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         };
         if (module_slots.class_storage) {
           if (!member.class_projection || !member.class_projection->sendable_allocation) return fail(Error::kInitializer);
-          for (const auto& store : member.class_projection->sendable_stores) {
+          // Prefer the published slot for a class also stored before its static
+          // call. Family construction must prove the deferred reader is precisely
+          // that call's receiver before accepting two observed slots.
+          const auto& stores = member.class_projection->sendable_stores;
+          std::vector<analysis::OpId> published;
+          for (const auto& store : stores) {
             if (store.slot.value >= count) return fail(Error::kInitializer);
-            if (!module_slots.readers->slots[store.slot.value]) continue;
+            if (!store.initializer_call && module_slots.readers->slots[store.slot.value].observed)
+              published.push_back(store.creation);
+          }
+          std::sort(published.begin(), published.end());
+          for (const auto& store : stores) {
+            const auto& readers = module_slots.readers->slots[store.slot.value];
+            if (!readers.observed || (store.initializer_call && readers.sole_reader &&
+                std::binary_search(published.begin(), published.end(), store.creation))) continue;
             const auto& creation = std::get<analysis::ValueClassCreation>(graph.ops[store.creation.value].operation);
             const auto resolved = abc::ResolvePoolReference(file, header, index, member.function.Method(),
                 creation.constructor, abc::PoolEntityKind::kMethod);

@@ -6,6 +6,7 @@
 #include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
+#include "renewed_class_depth.h"
 #include "admitted_tree_environments.h"
 #include "original_flow.h"
 #include "sendable_module_binding.h"
@@ -158,7 +159,19 @@ class FamilyTrees {
         const auto& env = parent.Phase()
             ? parent.Phase()->Phases().TreeInput(parent.Body()).input.environments
             : parent.Normal().input.Proof().environments;
-        if (env.renewal || (env.demand && !env.demand->alternative_arrivals.empty())) continue;
+        if (env.renewal) {
+          const auto& graph = parent.Graph();
+          if (!incoming->phase_operation || incoming->phase_operation->value >= graph.ops.size()) continue;
+          const auto block = graph.ops[incoming->phase_operation->value].block;
+          if (block.value >= graph.phases.size()) continue;
+          const auto& phase = graph.phases[block.value];
+          if (phase.phase != analysis::ExceptionPhase::kBefore || phase.instruction.value != incoming->site.value) continue;
+          const auto local = RenewedClassDepth(env, phase.input);
+          if (local && *local <= UINT32_MAX - depth->value)
+            sendable_entries[i] = analysis::CapturedDepth{depth->value + *local};
+          continue;
+        }
+        if (env.demand && !env.demand->alternative_arrivals.empty()) continue;
         const auto chain = env.environments.Chain(capture->environment);
         if (!chain || chain->outer.value > depth->value) continue;
         const auto total = std::uint64_t{depth->value - chain->outer.value} + chain->locals;
@@ -1096,11 +1109,22 @@ class FamilyTrees {
           std::optional<analysis::OpId> current;
           bool observed = false;
           for (const auto& store : stores) {
-            const bool read = census && store.slot.value < census->slots.size() && census->slots[store.slot.value];
+            const auto* readers = census && store.slot.value < census->slots.size() ?
+                &census->slots[store.slot.value] : nullptr;
+            bool read = readers && readers->observed;
+            if (read && store.initializer_call && readers->sole_reader) {
+              const auto* tree = std::get_if<std::shared_ptr<const ClassTree>>(&constants.operations[store.creation.value]);
+              if (tree && *tree && (*tree)->initializer) {
+                const auto& fields = *(*tree)->initializer;
+                const auto& site = fields.context.InitializerSite();
+                if (fields.call.call == *store.initializer_call && fields.context.Target() == *readers->sole_reader &&
+                    site && site->sendable_receiver == store.slot) read = false;
+              }
+            }
             if (current == store.creation) {
               // Consecutive writes of the same class may provide one source
               // binding only when the complete module census establishes
-              // that at most one of the slots can be read.
+              // at most one slot needs a binding outside the static receiver.
               Require(census && store.slot.value < census->slots.size() && !(observed && read),
                   FamilyTreeError::kContext);
               observed |= read;
