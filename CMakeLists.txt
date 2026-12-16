@@ -2879,12 +2879,16 @@ if(BUILD_TESTING)
   target_include_directories(phased_defaults_test PRIVATE tests/support)
   target_link_libraries(phased_defaults_test PRIVATE abcd_source)
   add_test(NAME phased_defaults_test COMMAND phased_defaults_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_defaults/defaults-O0.abc)
-  foreach(mode default o0)
+  add_test(NAME phased_defaults_o1_test COMMAND phased_defaults_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_defaults/defaults-O1.abc)
+  foreach(mode default o0 o1)
     add_test(NAME phased_defaults_iterator_${mode}_test COMMAND phased_defaults_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_empty_defaults/defaults-${mode}.abc)
   endforeach()
   foreach(size 200 201 400 800)
     add_test(NAME phased_defaults_scale_${size}_test COMMAND phased_defaults_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_defaults/scale${size}-O0.abc)
+    add_test(NAME phased_defaults_scale_${size}_o1_test COMMAND phased_defaults_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_defaults/scale${size}-O1.abc)
   endforeach()
   add_executable(protocol_rebase_test tests/unit/source/protocol_rebase_test.cc)
   target_link_libraries(protocol_rebase_test PRIVATE abcd_source)
