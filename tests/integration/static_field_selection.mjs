@@ -17,6 +17,8 @@ const variants = {
   guarded: `static a = source.flag ? (${a} ?? []) : source.other;`,
   receiver: 'static a = this.lookup() ?? []; static lookup() { return source.read().info.a; }',
   leaked: `static ready; static { source.observe(this); } ${fields}`,
+  optionalDefault: 'static a = source.select()?.item ?? 42; static b = this.a;',
+  optionalDefaultCall: 'static a = source.select()?.[source.key()] ?? source.fallback();',
   optionalFields: 'static a = source.select()?.item; static b = this.a;',
   optionalComputed: 'static a = source.select()?.[source.key()];',
   optionalMemberCall: 'static a = source.select()?.run(source.argument());',
