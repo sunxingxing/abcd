@@ -123,6 +123,37 @@ void DeferredStoreOrdering() {
     Check(position(7) > position(2) && position(7) > position(6));
   }
 }
+void DeferredStoreJoin() {
+  // Both arms can exit, but only one enters the declaration. Completing
+  // the second predecessor of the exit must not close the read's scope.
+  const ControlNodeId entry{0};
+  for (bool split : {false, true}) for (bool reverse : {false, true}) {
+    std::vector<Targets> targets{{4, 1}, {2, {}}, {4, 3}, {}, {}};
+    if (reverse) std::swap(targets[2][0], targets[2][1]);
+    if (split) {
+      targets[1][0] = 5;
+      targets.push_back({2, {}});
+    }
+    const auto graph = Graph(targets);
+    const ControlGraphView original(graph);
+    std::vector<ControlVertex> vertices;
+    std::vector<ControlLink> arcs;
+    for (std::uint32_t n = 0; n < graph.blocks.size(); ++n) vertices.push_back(original.Node({n}));
+    for (std::uint32_t e = 0; e < graph.edges.size(); ++e) arcs.push_back(original.Arc({e}));
+    vertices[1].lexical_store = true;
+    const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, vertices, arcs});
+    const auto plan = BuildForwardControlView(view, {&entry, 1});
+    VerifyForwardControlView(view, {&entry, 1}, plan);
+    ExecutePlan(graph, plan);
+    const auto& layout = plan.forward_regions->layout;
+    const auto position = [&](ControlNodeId id) { return std::ranges::find(layout.order, id) - layout.order.begin(); };
+    Check(position({1}) < position({3}));
+    for (const auto& scope : layout.scopes) {
+      if (scope.first <= position({1}) && position({1}) < position(scope.target))
+        Check(position({3}) < position(scope.target));
+    }
+  }
+}
 void CaptureScopeOrdering() {
   const auto graph = Graph({{1, 2}, {4, {}}, {3, {}}, {4, {}}, {}});
   const ControlGraphView view(graph);
@@ -657,6 +688,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
 
 }
 int main() {
+  DeferredStoreJoin();
   for (const bool reverse : {false, true}) {
     NestedValueRegions(1, reverse, NestedBranch::kCrossing);
     NestedValueRegions(2, reverse, NestedBranch::kStructured);
