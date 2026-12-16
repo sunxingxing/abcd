@@ -35,6 +35,9 @@ struct FunctionInputAccess {
   }
 };
 struct ClassPrivateInstallationAccess {
+  static void SetTemplates(ClassPrivateInstallation& installation, PrivateTemplateTable table) {
+    installation.templates_ = std::make_shared<const PrivateTemplateTable>(std::move(table));
+  }
   static void SetWindow(ClassPrivateInstallation& installation, analysis::PrivateNameWindow window) {
     installation.window_ = window;
   }
@@ -496,6 +499,31 @@ bool NeedsReceiverPhase(const FunctionInput& input) {
 }
 }  // namespace
 
+std::optional<PrivateFieldInitializationError> ProjectInstanceBrand(
+    abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame,
+    const FunctionContext& context, const ClassPrivateInstallation& installation) {
+  using Error = PrivateFieldInitializationError;
+  const auto* table = installation.Templates();
+  const auto& occurrence = context.InitializerSite();
+  if (!table || !occurrence || occurrence->kind != ClassInitializerKind::kInstance) return {};
+  const auto& window = installation.FieldWindow();
+  if (!window || !window->instance_brand || context.Position() != table->initializer ||
+      occurrence->creation != installation.Creation()) return Error::kBinding;
+  auto result = ProvePrivateFieldInitialization(body, profile, frame, *window, table->depth);
+  if (const auto* failure = std::get_if<Error>(&result)) return *failure;
+  const auto& proof = std::get<PrivateFieldInitialization>(result);
+  if (!proof.brand_before_effects || proof.brand_sites.empty()) return Error::kOrder;
+  // The native methods own the brand. Preserve instruction offsets and
+  // every value producer; do not erase an ordinary field definition.
+  for (auto pc : proof.brand_sites) {
+    auto at = std::ranges::lower_bound(body.instructions, pc, {}, &abc::BodyInstruction::offset);
+    if (at == body.instructions.end() || at->offset != pc) return Error::kInput;
+    const auto size = at->decoded.size;
+    at->decoded = {.opcode = abc::Opcode::kNOP, .size = size};
+  }
+  return {};
+}
+
 static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     abc::MethodPosition position, RouteInputIdentity identity, InputCaptureMode mode, const RecordModuleContext* modules, const FunctionContext* owner,
@@ -520,6 +548,13 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint);
     if (const auto* error = std::get_if<abc::BodyFailure>(&decoded)) return FunctionFileFailure{*error};
     auto body = std::get<abc::MethodBody>(std::move(decoded));
+    if (private_class && owner) {
+      if (auto error = ProjectInstanceBrand(body, header.profile, frame, *owner, *private_class)) {
+        if (*error == PrivateFieldInitializationError::kResourceLimit) throw Error::kResourceLimit;
+        if (*error == PrivateFieldInitializationError::kWorkLimit) return FunctionFileFailure{InstanceInitializationError::kWorkLimit};
+        throw Error::kIdentity;
+      }
+    }
     if (ProjectPrivateMethodLoads(body, owner, private_fields) != TemplateProjection::kApplied) throw Error::kIdentity;
     // Exception-transparent rethrow regions are semantically absent; the
     // method then takes the normal route (analysis/transparent_rethrow.h).
@@ -810,11 +845,12 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       const auto store = at(site.retained_member->store);
       if (!installation || !creation || !store) return Error::kInput;
       std::optional<PrivateEntryInput> standalone;
+      abc::PrivateClassBuffer templates;
       if (entry_input.empty()) {
         auto signature = ReadPrivateClassSignature(file, header, index, lookup, method, function.frame,
             *function.cleanup, site, input.Identity());
         if (!signature) return Error::kInput;
-        const auto window = ReadPrivateNameWindow(file, header, index, method.offset, site);
+        const auto window = ReadPrivateNameWindow(file, header, index, method.offset, site, &templates);
         if (!window) return Error::kInput;
         standalone.emplace(site.installation, std::move(*signature), *window);
       }
@@ -828,6 +864,24 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       if (const auto* error = std::get_if<Error>(&bound)) return *error;
       auto& fact = std::get<ClassPrivateInstallation>(bound);
       ClassPrivateInstallationAccess::SetWindow(fact, raw.window);
+      if (raw.window.methods) {
+        if (!standalone) {
+          const auto checked = ReadPrivateNameWindow(file, header, index, method.offset, site, &templates);
+          if (!checked || checked->first != raw.window.first || checked->fields != raw.window.fields ||
+              checked->methods != raw.window.methods || checked->instance_brand != raw.window.instance_brand)
+            return Error::kInput;
+        }
+        if (!raw.window.instance_brand || templates.instance_methods != raw.window.methods ||
+            !std::holds_alternative<BaseInitializationCall>(raw.signature.Initializer())) return Error::kInput;
+        auto signatures = PrivateSignatures(file, header, index, lookup, method, templates, raw.window);
+        const auto initializer = ResolvePrivateMethod(file, header, index, lookup, method, site.retained_member->method);
+        if (!initializer || signatures.size() != raw.window.methods ||
+            std::ranges::any_of(signatures, [](const auto& signature) {
+              return signature.kind != abc::ClassMethodKind::kOrdinary;
+            })) return Error::kInput;
+        ClassPrivateInstallationAccess::SetTemplates(fact,
+            {*initializer, site.retained_member->class_depth, std::move(signatures)});
+      }
       result->sites.push_back(std::move(fact));
     }
     std::sort(result->sites.begin(), result->sites.end(), [&](const auto& a, const auto& b) {

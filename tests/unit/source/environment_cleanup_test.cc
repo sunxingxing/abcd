@@ -116,12 +116,17 @@ void CheckPrivateInitializerTargets() {
     const auto result = branded(bytes);
     const auto* fields = std::get_if<PrivateFieldInitialization>(&result);
     test::Check(fields && fields->order == std::vector<LexicalSlot>{{1}} &&
-        fields->sites.size() == 1 && fields->declarations.size() == 1);
+        fields->sites.size() == 1 && fields->declarations.size() == 1 &&
+        fields->brand_sites.size() == 1 && fields->brand_before_effects);
   };
   check_mark(mixed);
   auto copied = mixed;
   copied.insert(copied.begin() + 1, {byte(Op::kSTA_V8), 0, byte(Op::kLDA_V8), 0});
   check_mark(copied);
+  auto observed = mixed;
+  observed.insert(observed.begin(), {byte(Op::kLDA_V8), 0, byte(Op::kCALLARG0_IMM8), 0});
+  const auto preceding_call = branded(observed);
+  test::Check(!std::get<PrivateFieldInitialization>(preceding_call).brand_before_effects);
   auto invalid = mixed;
   invalid.front() = byte(Op::kLDNULL);
   test::Check(std::holds_alternative<PrivateFieldInitializationError>(branded(invalid)));

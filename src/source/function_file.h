@@ -63,6 +63,15 @@ struct PrivateMethodSignature {
   abc::FunctionKind function;
   abc::FrameLayout frame;
 };
+// One immutable table per installed class, shared by all its members.
+struct PrivateTemplateTable {
+  abc::MethodPosition initializer;
+  analysis::CapturedDepth depth;
+  std::vector<PrivateMethodSignature> methods;
+};
+[[nodiscard]] std::optional<PrivateFieldInitializationError> ProjectInstanceBrand(
+    abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&, const FunctionContext&,
+    const ClassPrivateInstallation&);
 struct RecordPrefixGap {
   abc::CodeOffset begin;
   abc::CodeOffset end;

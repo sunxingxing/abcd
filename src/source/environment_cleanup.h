@@ -75,6 +75,7 @@ struct ResolvedCaptureRead {
   abc::CodeOffset creation;
   analysis::CapturedDepth depth;
   analysis::ExceptionNodeId before;
+  std::optional<std::uint16_t> private_key = {};
 };
 // Same original frame and slot, with one successful direct store at the
 // creation. This does not turn the live cell into a snapshot or prove writes
