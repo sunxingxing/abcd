@@ -932,14 +932,16 @@ class Composition {
       Require(NativeField(root) || SelectedArm(root) || SavedSelectionArgument(root) || owns_reference ||
           (checked_mode_ && !snapshot_reads_ && OwnsCheckedTree(root)));
     }
-    // The replay can follow a member Reference through its callee even when
-    // the ordinary inline index stops at the lookup. Keep the original
-    // literal owner for nodes reached by this verified incoming phi operand.
-    if (const auto literal = LiteralOwner(root); literal && SelectedArm(root)) {
-      if (verified_literal_arm_members_.empty())
-        verified_literal_arm_members_.resize(graph_.ops.size());
+    // A selection can feed a field through either an incoming arm or a
+    // complete expression consuming the join. Preserve the replayed events
+    // within their verified literal. A prefix alone cannot own the suffix.
+    const bool complete_selection = reference == ReferenceProof::kComplete &&
+        !prefix_end && selection_[root.value];
+    if (const auto literal = LiteralOwner(root); literal && (SelectedArm(root) || complete_selection)) {
+      if (verified_literal_members_.empty())
+        verified_literal_members_.resize(graph_.ops.size());
       for (const auto node : nodes_) {
-        if (LiteralOwner(node) == literal) verified_literal_arm_members_[node.value] = 1;
+        if (LiteralOwner(node) == literal) verified_literal_members_[node.value] = 1;
       }
     }
     return nodes_;
@@ -985,7 +987,7 @@ class Composition {
     // especially implicit definition-base uses, not just the allocation token.
     std::vector<OpId> inline_roots;
     const auto cover = [&](std::size_t i, OpId owner) {
-      const bool verified_member = !verified_literal_arm_members_.empty() && verified_literal_arm_members_[i];
+      const bool verified_member = !verified_literal_members_.empty() && verified_literal_members_[i];
       if (mask[i] && i != owner.value && !verified_member &&
           !(i < plan_.literal_fields.members.size() && plan_.literal_fields.members[i] == owner)) {
         if (inline_roots.empty()) inline_roots = IndexPhaseInlineRoots(graph_, plan_);
@@ -1772,7 +1774,7 @@ class Composition {
   std::vector<std::optional<StagedOperand>> staged_objects_;
   std::size_t staged_count_ = 0;
   std::vector<std::optional<OpId>> literal_members_, nested_literal_intervals_;
-  std::vector<std::uint8_t> verified_literal_arm_members_;
+  std::vector<std::uint8_t> verified_literal_members_;
   std::vector<std::optional<std::size_t>> region_of_, join_of_, predicate_parent_;
   std::vector<SelectionInterval> selection_spans_;
   std::vector<std::size_t> span_stack_;
