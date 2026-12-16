@@ -238,7 +238,7 @@ function changeCatchTransport(abc, output) {
 
 // A source finalizer may forward the suspended return or replace it.
 // Inspect the raw SSA evidence even when source projection is unavailable.
-function checkSyncPorts(abc, preserves, otherReturn = false) {
+function checkSyncPorts(abc, preserves, otherReturn = false, escapes = true) {
   const routes = inspectReturns(abc);
   assert.equal(routes.length, 1, abc);
   const [route] = routes;
@@ -250,7 +250,7 @@ function checkSyncPorts(abc, preserves, otherReturn = false) {
     assert.equal(port.uses.length, preserves ? 1 : 0, abc);
     assert.equal(port.exits.filter(kind => kind === 'forwarded').length, preserves ? 1 : 0, abc);
     assert.equal(port.exits.includes('other'), otherReturn, abc);
-    assert.ok(port.exits.includes('throw'), abc);
+    assert.equal(port.exits.includes('throw'), escapes, abc);
     assert.ok(!port.exits.includes('normal'), abc);
   }
   return Math.min(route.without_method.entry, route.completed_method.entry);
@@ -260,6 +260,8 @@ try {
   for (const opt of [0, 1, 2]) {
     for (const [name, cleanup, preserves, otherReturn] of [
       ['conditional', 'if (flag) cleanup();', true],
+      ['guarded', 'try { if (flag) cleanup(() => other); } catch (error) { cleanup(error); }', true],
+      ['ignored', 'try { cleanup(); } catch (error) {}', true],
       ['closure', 'if (flag) cleanup(() => other);', true],
       ['template', 'cleanup(flag ? { item: other } : null);', true],
       ['receiver', 'other.invoke(input);', true],
@@ -275,7 +277,7 @@ try {
       }`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${base}.abc`, base + '.js']);
-      const entry = checkSyncPorts(base + '.abc', preserves, otherReturn);
+      const entry = checkSyncPorts(base + '.abc', preserves, otherReturn, name !== 'ignored');
       if (name === 'receiver') {
         // Vary the receiver and argument independently without changing
         // either pending return or the iterator protocol.
@@ -301,6 +303,20 @@ try {
       const record = exportRecord(base + '.abc', base);
       if (preserves && !otherReturn && name !== 'iteration') {
         assert.ok(record.source_complete, JSON.stringify(record.source_failure));
+        if (name === 'guarded' || name === 'ignored') {
+          const text = readFileSync(join(base, record.source), 'utf8');
+          const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+          const events = [];
+          const outer = run([1], 11, value => {
+            if (typeof value === 'function') events.push(value());
+            else if (value === 7) { events.push(value); return; }
+            else events.push('ignored');
+            throw 7;
+          }, true);
+          assert.deepEqual(outer.next(), {value: 1, done: false});
+          assert.deepEqual(outer.return(9), {value: 9, done: true});
+          assert.deepEqual(events, name === 'guarded' ? [11, 7] : ['ignored']);
+        }
       } else if (!record.source_complete) {
         assert.equal(record.source_failure?.pc, entry, base);
         const returnCleanup = 11, delegateCleanup = 16;

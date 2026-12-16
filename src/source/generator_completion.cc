@@ -639,37 +639,17 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
   const auto projected_delegate = [](const auto& delegate) {
     return std::holds_alternative<DelegateErasedDefinitions>(*delegate.origin.private_registers);
   };
-  std::vector<std::uint8_t> checked;
-  std::vector<SsaValueId> pending;
   for (const auto& delegate : delegates) {
     const bool project = projected_delegate(delegate);
     for (auto i = delegate.begin; i < delegate.end; ++i) {
       failure = {Error::kKind, Check::kStateDefinition, body.instructions[i].offset};
-      for (const auto& use : ssa.Reads(node(i, ExceptionPhase::kBefore))) {
-        const auto* slot = std::get_if<abc::RegisterId>(&values[use.value.value].slot);
-        if (slot && *slot == state && use.value != state_definition &&
-            (origins.empty() || origins[use.value.value].kind != GeneratorOriginKind::kGenerator)) {
-          // Only private reaching definitions may reuse the slot. The
-          // delegate proof checks the state object at each coroutine use.
-          Require(project && delegate.origin.execution == YieldExecution::kSynchronous);
-          pending.clear();
-          pending.push_back(use.value);
-          while (!pending.empty()) {
-            const auto id = pending.back();
-            pending.pop_back();
-            const auto& origin = values[id.value].origin;
-            const auto* def = std::get_if<InstructionValue>(&origin);
-            const auto* phi = std::get_if<PhiValue>(&origin);
-            Require(def || phi);
-            const auto at = original.nodes[def ? def->instruction.value : phi->block.value].instruction.value;
-            Require(delegate.begin <= at && at < delegate.end);
-            if (def) continue;
-            if (checked.empty()) checked.resize(values.size());
-            if (checked[id.value]) continue;
-            checked[id.value] = 1;
-            Require(!ssa.Inputs(id).empty());
-            for (const auto& arm : ssa.Inputs(id)) pending.push_back(arm.value);
-          }
+      // Synchronous projected delegates verify actual coroutine operands
+      // in VerifyResumeRegisters. Other reads may use a recycled local.
+      if (!project || delegate.origin.execution != YieldExecution::kSynchronous) {
+        for (const auto& use : ssa.Reads(node(i, ExceptionPhase::kBefore))) {
+          const auto* slot = std::get_if<abc::RegisterId>(&values[use.value.value].slot);
+          if (slot && *slot == state && use.value != state_definition)
+            Require(!origins.empty() && origins[use.value.value].kind == GeneratorOriginKind::kGenerator);
         }
       }
       if (!project || (delegate.origin.return_route && protocol[i] == ProtocolPart::kSource)) continue;
@@ -794,6 +774,7 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout&
 
 struct DelegateHandlers {
   std::vector<std::uint8_t> tries, catches;
+  std::set<abc::CodeOffset> cleanup_handlers;
 };
 
 DelegateHandlers FindDelegateHandlers(const abc::MethodBody& body,
@@ -810,7 +791,8 @@ DelegateHandlers FindDelegateHandlers(const abc::MethodBody& body,
     if (after == delegates.begin()) continue;
     const auto& delegate = *std::prev(after);
     const bool inner = region.offset == delegate.close_begin;
-    const bool contained = delegate.origin.return_iterator && delegate.origin.create < region.offset &&
+    const auto& route = delegate.origin.return_route;
+    const bool contained = (delegate.origin.return_iterator || route) && delegate.origin.create < region.offset &&
         region.offset < delegate.origin.continuation;
     if (!inner && !contained) continue;
     failure = {Error::kKind, Check::kDelegateOwnership, region.offset};
@@ -819,6 +801,22 @@ DelegateHandlers FindDelegateHandlers(const abc::MethodBody& body,
     const auto try_end = std::uint64_t(region.offset.value) + region.length;
     const auto catch_end = std::uint64_t(caught.offset.value) + caught.length;
     Require(!caught.type && !result.catches[region.first_handler]);
+    if (route && !inner) {
+      // The paired RETURN proof includes both local exceptional paths.
+      // Retain a whole handler with its protected range, or drop both
+      // with the other copy. A range crossing the partition is unsafe.
+      const auto inside = [&](abc::CodeOffset start, std::uint64_t end) {
+        return start >= route->cleanup && start < route->payload && end <= route->payload.value;
+      };
+      const auto outside = [&](abc::CodeOffset start, std::uint64_t end) {
+        return end <= route->cleanup.value || start >= route->payload;
+      };
+      if (inside(region.offset, try_end) && inside(caught.offset, catch_end)) {
+        result.cleanup_handlers.insert(caught.offset);
+        continue;
+      }
+      Require(outside(region.offset, try_end) && outside(caught.offset, catch_end));
+    }
     if (inner) {
       Require(try_end == delegate.close_end.value &&
           caught.offset == delegate.close_catch && catch_end == delegate.close_catch_end.value);
@@ -904,6 +902,11 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   const auto state = entry.resume.origin.state;
   const auto state_definition = ssa->Write(node(state_store, ExceptionPhase::kCommit));
   Require(state_definition.has_value());
+  const auto verify_state = [&](std::optional<SsaValueId> actual) {
+    if (!actual || actual == state_definition) return;
+    if (origins.empty()) origins = ProveGeneratorOrigins(body, frame, original, *ssa, entry.prefix);
+    Require(origins.size() == values.size() && origins[actual->value].kind == GeneratorOriginKind::kGenerator);
+  };
   const auto verify = [&](const YieldProtocol& item) {
     const auto& resume = item.resume;
     VerifyOriginalMode(body, original, *ssa, resume.return_test, CoroutineResumeMode::kReturn,
@@ -913,7 +916,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     for (const auto step : {kSuspend, kStateForValue, kStateForMode}) {
       failure = {Error::kKind, Check::kStateDefinition, body.instructions[item.suspend + step].offset};
       const auto actual = read(item.suspend + step, state);
-      Require(!actual || actual == state_definition);
+      verify_state(actual);
     }
     failure = {Error::kKind, Check::kErasedDefinition, resume.origin.suspend};
     const auto erase_tests = [&](std::size_t start, std::optional<std::size_t> compare) {
@@ -974,14 +977,22 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   // and let retained-use validation reject any observable copy.
   for (const auto& delegate : delegates) {
     if (!std::holds_alternative<DelegateErasedDefinitions>(*delegate.origin.private_registers)) continue;
-    const auto at = std::ranges::lower_bound(body.instructions, delegate.origin.suspend, {},
-        &abc::BodyInstruction::offset);
-    Require(at != body.instructions.end() && at->offset == delegate.origin.suspend);
-    const auto actual = read(at - body.instructions.begin(), state);
-    if (origins.empty() && (!actual || actual == state_definition)) continue;
-    failure = {Error::kKind, Check::kStateDefinition, delegate.origin.suspend};
-    if (origins.empty()) origins = ProveGeneratorOrigins(body, frame, original, *ssa, entry.prefix);
-    Require(origins.size() == values.size());
+    // Register allocation can restore the generator in another local
+    // while the original slot already holds an ordinary source value.
+    // Verify the exact SSA read at each suspension and resume instead.
+    for (auto i = delegate.begin; i < delegate.end; ++i) {
+      const auto op = LiftCoroutineInstruction(body.instructions[i].decoded, frame.registers);
+      const auto* transfer = std::get_if<CoroutineTransfer>(&op);
+      const auto* resume = std::get_if<CoroutineRead>(&op);
+      if (!transfer && !resume) continue;
+      failure = {Error::kKind, Check::kStateDefinition, body.instructions[i].offset};
+      const auto actual = std::visit([&](auto slot) { return read(i, slot); },
+          transfer ? transfer->state : resume->state);
+      Require(actual.has_value());
+      verify_state(actual);
+    }
+  }
+  if (!origins.empty()) {
     private_transports.resize(body.instructions.size());
     for (std::size_t i = state_store + 1; i < retained.size(); ++i) {
       if (!retained[i] || protocol[i] != ProtocolPart::kSource) continue;
@@ -991,7 +1002,6 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       private_transports[i] = kPendingCopy;
       visited[id->value] |= kErased;
     }
-    break;
   }
   MarkDelegateDefinitions(body, original, *ssa, delegates, state, state_definition,
       visited, kErased | kErasedCopyCandidate, failure, origins, protocol);
@@ -1011,7 +1021,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     const auto next = std::ranges::upper_bound(delegates, site, {}, &GeneratorDelegate::begin);
     if (next == delegates.begin()) return false;
     const auto& item = *std::prev(next);
-    if (site >= item.end || item.origin.return_route) return false;
+    if (site >= item.end || protocol[site] != ProtocolPart::kResume) return false;
     if (!dominance) {
       auto built = BuildExceptionDominators(original);
       if (const auto* error = std::get_if<DominatorError>(&built)) {
@@ -1023,6 +1033,16 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     }
     if (!dominance->Dominates({node(site, ExceptionPhase::kCommit).value},
                               {node(item.end - 1, ExceptionPhase::kBefore).value})) return false;
+    if (const auto& route = item.origin.return_route) {
+      // Replay only a common input. Both the NEXT continuation and the
+      // retained RETURN arm must have observed the original assignment.
+      if (body.instructions[site].offset >= route->branch) return false;
+      const auto cleanup = std::ranges::lower_bound(body.instructions, route->cleanup, {},
+          &abc::BodyInstruction::offset);
+      if (cleanup == body.instructions.end() || cleanup->offset != route->cleanup ||
+          !dominance->Dominates({node(site, ExceptionPhase::kCommit).value},
+              {node(cleanup - body.instructions.begin(), ExceptionPhase::kBefore).value})) return false;
+    }
     carried = true;
     retained[site] = 1;
     return true;
@@ -1064,7 +1084,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   // A join inside the fold needs an independent path-equivalence proof.
   std::map<SsaValueId, const GeneratorDelegate*> escaping;
   for (const auto& item : delegates) {
-    if (item.origin.return_route) continue;
+    std::optional<abc::RegisterId> spill;
     std::map<std::uint32_t, SsaValueId> latest;
     bool escapes = false, replay = false;
     const auto internal = [&](std::size_t i) { return i >= item.begin && i < item.end; };
@@ -1074,7 +1094,8 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
         const auto pc = edge->target->handler_pc;
         escapes |= pc != body.handlers.back().offset && (pc < item.origin.create || pc >= item.origin.continuation);
       }
-      if (i == item.begin || !retained[i]) continue;
+      if (protocol[i] == ProtocolPart::kDelegateSave) spill = Reg(body.instructions[i]);
+      if (i == item.begin || !retained[i] || protocol[i] != ProtocolPart::kResume) continue;
       replay = true;
       failure = {Error::kKind, Check::kErasedDefinition, body.instructions[i].offset};
       const auto input = ssa->Reads(node(i, ExceptionPhase::kBefore)).front().value;
@@ -1089,11 +1110,13 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
       else
         Require(previous == latest.end());
       const auto output = *ssa->Write(node(i, ExceptionPhase::kCommit));
-      latest.insert_or_assign(std::get<abc::RegisterId>(values[output.value].slot).value, output);
+      const auto destination = std::get<abc::RegisterId>(values[output.value].slot);
+      Require(source != spill && destination != spill);
+      latest.insert_or_assign(destination.value, output);
     }
     if (replay && escapes) {
       for (auto i = item.begin + 1; i < item.end; ++i)
-        if (retained[i]) escaping.emplace(*ssa->Write(node(i, ExceptionPhase::kCommit)), &item);
+        if (retained[i] && protocol[i] == ProtocolPart::kResume) escaping.emplace(*ssa->Write(node(i, ExceptionPhase::kCommit)), &item);
     }
   }
   if (escaping.empty()) return;
@@ -1734,7 +1757,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (const auto* error = std::get_if<Error>(&closure); error && *error != Error::kKind) throw *error;
         if (auto* proved = std::get_if<DelegateCleanup>(&closure)) {
           const auto missing = std::ranges::find(proved->covered, 0);
-          if (missing != proved->covered.end())
+          if (missing != proved->covered.end() &&
+              !DelegateCoverageClosed(*original_flow, open->delegate.begin, proved->covered, open->decisions))
             return GeneratorCompletionFailure{Error::kKind, Check::kDelegateOwnership,
                 code[open->delegate.begin + (missing - proved->covered.begin())].offset};
           if (!replaced_exceptions.capacity() && !proved->replaced_exceptions.empty()) {
@@ -2269,6 +2293,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // original iterator spill is private on every retained path. RETURN
     // payloads stay native, including when the inner method changes them.
     std::optional<abc::DecodedInstruction> spill;
+    std::optional<std::size_t> next_predicate;
     for (std::size_t i = 0; i < handler; ++i) {
       if (!retained[i]) continue;
       failure.pc = code[i].offset;
@@ -2280,7 +2305,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         auto& site = result.body.instructions.back();
         const auto size = site.decoded.size;
         if (protocol[i] == ProtocolPart::kDelegateSave) {
-          Require(!spill && Reg(site) != state);
+          // A recycled state slot is legal only after the SSA audit above.
+          Require(!spill && (verified_resume_registers || resume_failure));
           spill = site.decoded;
         } else if (protocol[i] == ProtocolPart::kDelegateReload) {
           Require(spill.has_value());
@@ -2293,6 +2319,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           spill.reset();
         } else if (protocol[i] == ProtocolPart::kDelegatePredicate) {
           site.branch_target.reset();
+          next_predicate = result.body.instructions.size() - 1;
           site.decoded = {.opcode = Opcode::kLDFALSE, .size = size, .accumulator_write = true};
         } else if (protocol[i] == ProtocolPart::kDelegateBranch) {
           Require(site.decoded.conditional && site.branch_target);
@@ -2303,7 +2330,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
                test->op == analysis::UnaryOperator::kTrueOrNonzeroNumber));
           // Retain the original branch encoding and polarity. NEXT takes
           // the edge, while the completion tree owns the fallthrough.
-          auto& predicate = result.body.instructions[result.body.instructions.size() - 2].decoded;
+          Require(next_predicate.has_value());
+          auto& predicate = result.body.instructions[*next_predicate].decoded;
+          next_predicate.reset();
           Require(predicate.opcode == Opcode::kLDFALSE);
           if (test->op == analysis::UnaryOperator::kTrueOrNonzeroNumber) predicate.opcode = Opcode::kLDTRUE;
         } else {
@@ -2555,7 +2584,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           [](const auto& instruction, auto offset) { return instruction.offset < offset; });
       const auto* owner = cleanup_owner(target);
       Require(site != code.end() && site->offset == target &&
-          (!interior[site - code.begin()] || (owner && owner->has_local_handler && retained[site - code.begin()])));
+          (!interior[site - code.begin()] || (retained[site - code.begin()] &&
+              ((owner && owner->has_local_handler) || delegate_handlers.cleanup_handlers.contains(target)))));
     }
     bool needs_widths = false;
     std::size_t next_owner = 0;

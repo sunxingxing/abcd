@@ -8,6 +8,7 @@
 #include "../../../src/source/generator_async_yield.h"
 #include "../../../src/source/generator_completion.h"
 #include "../../../src/source/register_copy_facts.h"
+#include "../../../src/source/generator_delegate_flow.h"
 #include "../../../src/analysis/capture_flow.h"
 #include "../../../src/analysis/yield_catch_graph.h"
 #include "../../support/analysis/ssa_fixture.h"
@@ -36,6 +37,38 @@ abc::MethodBody Body(unsigned n=0) {
 const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(3,1,{}));
 AsyncCompletion Run(const abc::MethodBody& body) {
   return ProveAsyncCompletion(body,frame,nullptr,nullptr,abc::ProfileId::kDynamic1206,ResourceFailureScope::kExcluded);
+}
+
+void DelegateCoverage() {
+  using Op = abc::Opcode;
+  const auto byte = [](Op op) { return static_cast<std::uint8_t>(op); };
+  const auto profile = abc::ProfileId::kDynamic1206;
+  for (auto count : {1U, 200U, 201U, 400U}) {
+    std::vector<std::uint8_t> bytes{byte(Op::kLDTRUE), byte(Op::kJNEZ_IMM16), 0, 0};
+    const auto delta = count + 3; // signed branch offset from the opcode
+    bytes[2] = static_cast<std::uint8_t>(delta);
+    bytes[3] = static_cast<std::uint8_t>(delta >> 8);
+    bytes.insert(bytes.end(), count, byte(Op::kNOP));
+    bytes.push_back(byte(Op::kRETURNUNDEFINED));
+    const auto body = test::Body(bytes);
+    const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, 1));
+    std::vector<std::uint8_t> covered(body.instructions.size());
+    covered.front() = covered[1] = covered.back() = 1;
+    const std::array taken{DelegateDecision{1, ExceptionArcKind::kTaken}};
+    test::Check(DelegateCoverageClosed(flow, 0, covered, taken));
+    test::Check(!DelegateCoverageClosed(flow, 0, covered, {}));
+    const std::array other{DelegateDecision{1, ExceptionArcKind::kFallthrough}};
+    test::Check(!DelegateCoverageClosed(flow, 0, covered, other));
+    covered.back() = 0;
+    test::Check(!DelegateCoverageClosed(flow, 0, covered, taken));
+  }
+  auto body = test::Body({byte(Op::kCALLARG0_IMM8), 0, byte(Op::kRETURNUNDEFINED), byte(Op::kRETURN)});
+  abc::TryRegion region; region.length = 2; region.handler_count = 1;
+  abc::CatchHandler caught; caught.offset = {3}; caught.length = 1;
+  body.tries = {region}; body.handlers = {caught};
+  const auto graph = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, 1));
+  const std::array<std::uint8_t, 3> covered{1, 1, 0};
+  test::Check(!DelegateCoverageClosed(graph, 0, covered, {}));
 }
 
 void ShortThrowCompletions() {
@@ -1184,6 +1217,7 @@ void RoundTrip(AsyncCompletionFailure error) {
 }
 }
 int main() {
+  DelegateCoverage();
   YieldCatchAwaitCommits();
   ShortThrowCompletions();
   LoopTailCompletions();

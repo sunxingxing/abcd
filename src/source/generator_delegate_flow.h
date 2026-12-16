@@ -58,11 +58,21 @@ struct DelegateReturnPort {
   std::vector<analysis::CompletionExit> exits;
   [[nodiscard]] DelegateExitKind Classify(const analysis::ExceptionFlow&, analysis::CompletionExit) const;
 };
+// A dispatch outcome seen on every modeled visit to this branch.
+// No conclusion about a source conditional follows from its location.
+struct DelegateDecision {
+  std::size_t site;
+  analysis::ExceptionArcKind selected;
+};
+[[nodiscard]] bool DelegateCoverageClosed(const analysis::ExceptionFlow&, std::size_t begin,
+    std::span<const std::uint8_t> covered, std::span<const DelegateDecision> decisions);
+
 struct DelegateOpenReturns {
   GeneratorDelegate delegate;
   std::optional<DelegateReturnPort> without_method, completed_method;
   // Original instruction indices reached by the inner protocol proof.
   std::vector<std::size_t> members;
+  std::vector<DelegateDecision> decisions;
 };
 
 // An open return grants no authority to project the delegate. Its cleanup

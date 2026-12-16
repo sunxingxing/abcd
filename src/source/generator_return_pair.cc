@@ -104,7 +104,7 @@ class ReturnPair {
     if (port.transported.size() != 1) return {};
     const auto begin = open_.delegate.begin, end = open_.delegate.end;
     const auto last = flow_.nodes[port.transported.front().before.value].instruction.value;
-    std::vector<bool> covered(end - begin), kept(end - begin);
+    std::vector<std::uint8_t> covered(end - begin), kept(end - begin);
     for (auto i : open_.members) covered[i - begin] = true;
     std::size_t first = last;
     const auto mark = [&](ExceptionNodeId id, bool retain) {
@@ -125,7 +125,7 @@ class ReturnPair {
     }
     for (const auto& [edge, step] : right_arrivals_)
       mark(flow_.nodes[edge.source.value].successors[edge.successor].target, false);
-    if (std::ranges::find(covered, false) != covered.end() || first >= last || last >= end) return {};
+    if (!DelegateCoverageClosed(flow_, begin, covered, open_.decisions) || first >= last || last >= end) return {};
     // The protocol interpreter follows transparent argument transfers up
     // to the first effect. Restore that input prelude as well.
     if (!port.dispatch || port.dispatch->branch <= begin || port.dispatch->branch >= port.dispatch->successor ||
@@ -150,14 +150,29 @@ class ReturnPair {
     // the restored accumulator. Do not borrow an external continuation.
     if (save + 1 >= port.dispatch->branch || last + 1 >= end) return {};
     DelegateFinalizer result{save, save + 1, port.dispatch->branch, first, last, end - 1, {}};
-    auto id = port.transported.front().value;
-    while (const auto* def = std::get_if<InstructionValue>(&ssa_.Values()[id.value].origin)) {
+    // A preserving exit can merge a different payload copy per arm.
+    // Follow only the certified terminal value inside this corridor. The
+    // retained-use audit still rejects any other observation of a copy.
+    std::vector<SsaValueId> pending{port.transported.front().value};
+    std::set<SsaValueId> seen;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+      const auto id = pending[i];
+      if (!seen.insert(id).second) continue;
+      const auto& origin = ssa_.Values()[id.value].origin;
+      if (const auto* phi = std::get_if<PhiValue>(&origin)) {
+        const auto at = flow_.nodes[phi->block.value].instruction.value;
+        if (at >= first && at <= last)
+          for (const auto& input : ssa_.Inputs(id)) pending.push_back(input.value);
+        continue;
+      }
+      const auto* def = std::get_if<InstructionValue>(&origin);
+      if (!def) continue;
       const auto at = flow_.nodes[def->instruction.value].instruction.value;
-      if (at < first || at >= last || !IsScalarTransport(flow_, at)) break;
+      if (at < first || at >= last || !IsScalarTransport(flow_, at)) continue;
       const auto inputs = ssa_.Reads(OriginalNode(flow_, at, ExceptionPhase::kBefore));
       if (inputs.size() != 1) return {};
       result.pending_copies.push_back(at);
-      id = inputs.front().value;
+      pending.push_back(inputs.front().value);
     }
     return result;
   }
