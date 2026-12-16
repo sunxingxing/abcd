@@ -1,6 +1,6 @@
 # Source-language array spread
 
-Independently written source; the decompiler receives only `spread.abc`.
+Independently written source; the decompiler receives only compiled ABC inputs.
 Compiler: DevEco Studio bundled es2abc, SHA-256
 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`.
 
@@ -44,3 +44,14 @@ prototype setters are bypassed by own element definition. These differences,
 including their callbacks and exceptions, are not claimed to be Ark-equivalent.
 Cursor overflow is covered by the user-approved resource-failure exclusion;
 these tests do not attempt multi-billion-element allocation or RSS measurements.
+
+Rebuild O1 inputs from the repository root with the pinned SDK.
+
+```sh
+ES2ABC=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc
+"$ES2ABC" --module --merge-abc --opt-level=1 --record-name=spread --output=tests/integration/fixtures/array_spread/spread-O1.abc tests/integration/fixtures/array_spread/spread.ts
+```
+
+SHA-256
+
+- `spread-O1.abc` 79bd2ce8e699b0be1825cde3a05870a0509aa4918bf1d340ec0544cb7124e06c

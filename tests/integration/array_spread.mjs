@@ -8,15 +8,16 @@ import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const [structure, semantic, fixtures] = process.argv.slice(2);
-const root = mkdtempSync(join(tmpdir(), 'abcd-array-spread-'));
+const temporary = mkdtempSync(join(tmpdir(), 'abcd-array-spread-'));
 const run = (tool, args) => {
   const result = spawnSync(tool, args, {encoding: 'utf8'});
   assert.equal(result.status, 0, result.stderr); return result.stdout;
 };
-try {
-  const input = join(fixtures, 'spread.abc');
+function compare(binary) {
+  const root = mkdtempSync(join(temporary, 'run-'));
+  const input = join(fixtures, binary);
   const out = join(root, 'source');
-  run(structure, [input, out, '--value-source', '--language-source']);
+  run(structure, [input, out, '--workers', '8', '--value-source', '--language-source']);
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json')));
   const record = manifest.records.find(r => r.source_status !== 2);
   assert.equal(record.source_status, 0, JSON.stringify(record));
@@ -33,7 +34,7 @@ try {
   }
   assert.equal(spreads, 8); assert.ok(caught > 0); assert.ok(computed >= 2);
   for (const [i, flags] of [[], ['--language-source']].entries()) {
-    const old = join(root, 'old' + i); run(structure, [input, old, '--value-source', ...flags]);
+    const old = join(root, 'old' + i); run(structure, [input, old, '--workers', '8', '--value-source', ...flags]);
     const rejected = JSON.parse(readFileSync(join(old, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(rejected.source_status, 0);
     assert.equal(readFileSync(join(old, rejected.source), 'utf8'), text);
@@ -54,4 +55,7 @@ try {
   assert.notEqual(reordered, text); assert.notEqual(evaluate('rhs-order', reordered), expected);
   const getterTwice = text.replace(/(\b[A-Za-z_]\w*\.item)/, '($1, $1)');
   assert.notEqual(getterTwice, text); assert.notEqual(evaluate('getter-twice', getterTwice), expected);
-} finally { rmSync(root, {recursive: true, force: true}); }
+}
+try {
+  for (const binary of ['spread.abc', 'spread-O1.abc']) compare(binary);
+} finally { rmSync(temporary, {recursive: true, force: true}); }
