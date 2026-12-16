@@ -1,5 +1,12 @@
 # 当前状态
 
+## 循环出口与异常处理器的独立终止
+
+- 共因。原 [异常循环投影](../../../src/source/exception_loops.cc) 将处理器内直接 return、throw 和待执行清理都归为必须阻止出口转发的终止，原构建在新增 O0 用例报 ExceptionControlError。
+- 范围。普通终止含 Before 到 Commit 的边，未通过转发端口或重定向目的地继续执行。保留 RETURN 的清理和迭代器关闭仍须独立证明。直接回到循环头的 try 端口尚不覆盖。
+- 适用。[自建用例](../../../tests/integration/projected_loop_exit.mjs) 对照返回、重新抛出及随后 await，O0/O2 比较 504 个新增场景，含异常路径。44 项定向 CTest 通过。目标推进到跨标签 yield 清理恢复，仍拒绝输出。
+- 复用。沿用异常拓扑的终止和完成分类，沿现有区域树传播，每节点新增常数判断，无额外图或索引。未跑全量。
+
 ## 生成器 RETURN 清理中的寄存器覆盖
 
 - 共因。[生成器投影](../../../src/source/generator_completion.cc) 将禁止从外部进入的区域与可能跳过的协议写入混同。循环内再次 yield 后，catch 和 finally 都可能读取已被普通赋值替换的临时量。

@@ -22,6 +22,10 @@ const search = `found: {
 }`;
 const recoveredStep = 'try { work.third(); } catch (error) { work.other(error); } work.step();';
 const variants = {
+  returnHandler: ['function', search.replace('work.step();', caught('work.third();') + ' work.step();') + ' return work.finish();'],
+  throwHandler: ['function', search.replace('work.step();',
+    'try { work.third(); } catch (error) { work.other(error); throw error; } work.step();') + ' return work.finish();'],
+  awaitReturnHandler: ['async function', search.replace('work.step();', caught('work.third();') + ' await work.step();') + ' return work.finish();'],
   nestedCatch: ['function', search.replace('work.step();', recoveredStep) + ' return work.finish();'],
   nestedAwait: ['async function', caught(search.replace('work.step();',
     recoveredStep.replace('work.step();', 'await work.step();')) + ' return work.finish();')],

@@ -573,7 +573,13 @@ class Composition {
             node.completion == ControlCompletion::kOrdinary &&
             (port ? !node.arc_count && (nested_destinations_.empty() || !nested_destinations_[n])
                   : node.arc_count != 0);
-        if (!normal) normal_ports[t_.owners[n]->value] = false;
+        // An ordinary return or throw (including its Commit edge)
+        // stays inside its arm. It never uses a forwarded loop landing.
+        // Preserving returns and iterator-close obligations remain barriers.
+        const bool terminal = !port && !destinations_[n] &&
+            node.termination == ControlTermination::kAbrupt &&
+            node.completion == ControlCompletion::kOrdinary;
+        if (!normal && !terminal) normal_ports[t_.owners[n]->value] = false;
       }
       t_.mapping.units[id.value] = t_.mapping.units[n];
       t_.loops.owners[id.value] = t_.loops.owners[n]; t_.owners[id.value] = t_.owners[n];
