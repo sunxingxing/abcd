@@ -114,3 +114,33 @@ export async function protectedAwait(test, visit) {
     throw error;
   }
 }
+
+// A bypass and the first child share a join before another optional child.
+export function optionalChildren(test, visit) {
+  try {
+    while (test(0)) {
+      if (test(2)) continue;
+      if (test(1)) while (test(6)) visit(4);
+      if (test(7)) while (test(8)) visit(8);
+      break;
+    }
+    return visit(12);
+  } catch {
+    return visit(14);
+  }
+}
+
+export async function splitJoin(test, visit) {
+  try {
+    for (let i = 0; test(0); ++i) {
+      if (test(2)) continue;
+      if (test(1)) for (let j = 0; test(6); ++j) visit(4);
+      visit(i);
+      if (test(7)) for (let k = 0; test(8); ++k) visit(8);
+      break;
+    }
+    return visit(12);
+  } catch {
+    return visit(14);
+  }
+}
