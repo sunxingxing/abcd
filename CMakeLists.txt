@@ -4976,6 +4976,10 @@ if(BUILD_TESTING)
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/initialized_receiver_argument.mjs
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        add_test(NAME concurrent_iterator_return_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/concurrent_iterator_return.mjs
+          $<TARGET_FILE:abc_structure>
+          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
         add_test(NAME numeric_enum_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/numeric_enum.mjs
           $<TARGET_FILE:abc_structure>

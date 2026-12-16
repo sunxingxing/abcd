@@ -9,6 +9,8 @@
 #include "tree_flow.h"
 
 namespace abcd::source {
+void BindNotifiedReturns(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    const CompletionPlan& plan, TreeFlow& flow, const FunctionTree& tree);
 // Reuse checked operation placements, preserving both cleanup occurrences and
 // their original SSA identities. No syntax or executable strings are inferred
 // by the printer. Unsupported placements retain their expanded source tree.

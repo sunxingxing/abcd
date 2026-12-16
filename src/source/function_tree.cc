@@ -690,7 +690,7 @@ class TreeBuilder {
     // its original view for final verification because the intermediate flow
     // does not return that view.
     auto assembly = TreeAssemblyFacts{graph_, control_, evaluation_, exceptions_, logicals_,
-        iteration_ ? &*iteration_ : nullptr, nullptr, nullptr};
+        iteration_ ? &*iteration_ : nullptr, nullptr, &plan};
     auto checked = VerifyExceptionTreeFlow(graph_, *exceptions_, evaluation_, tree_, TreeControlCheck::kReuseInBuild, nullptr, nullptr, nullptr, &assembly);
     iteration_.reset();
     auto* flow = std::get_if<TreeFlow>(&checked);
@@ -701,7 +701,11 @@ class TreeBuilder {
       Fail(Error::kSemantics, error, TreeObligation::kFlow);
     }
 
-    try { RecoverFinalizers(graph_, evaluation_, plan, *flow, tree_);
+    const bool notified = flow->for_of && !plan.retained_returns.empty() &&
+        std::ranges::all_of(plan.retained_returns, [&](const auto& route) {
+          return flow->for_of->closes[route.close.value].has_value();
+        });
+    try { if (!notified) RecoverFinalizers(graph_, evaluation_, plan, *flow, tree_);
     } catch (TreeFlowError error) { Fail(Error::kSemantics, error, TreeObligation::kFlow);
     } catch (TreeStructureError error) {
       throw error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
@@ -716,7 +720,7 @@ class TreeBuilder {
     // Completion projection introduces block exits and can move existing loop
     // transfers. Reassign labels from actual syntax ancestry before verification.
     LabelTree();
-    const bool retained = std::ranges::any_of(tree_.finalizers,
+    const bool retained = notified || std::ranges::any_of(tree_.finalizers,
         [](const auto& finalizer) { return !finalizer.retained_returns.empty(); });
     if (retained) {
       CheckSemantics(&plan);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "completion_tree.h"
+#include "concurrent_completion.h"
 #include "../analysis/phased_availability_scope.h"
 #include "statement_children.h"
 #include "tree_correspondence.h"
@@ -184,11 +185,19 @@ struct RetainedReturnSite {
   std::optional<StmtId> wrapper;
 };
 bool AvailableRetainedPayload(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
-    const TreeFlow& flow, const FunctionTree& tree, const analysis::ValueOperand& payload,
+    const TreeFlow& flow, const FunctionTree& tree, const CompletionPlan::RetainedReturn& route,
     ExprId expression, analysis::EdgeId edge) {
   using namespace analysis;
   const auto& syntax = tree.expressions[expression.value].expression;
+  // A canonical constant may still have a materialized copy. Prove the
+  // emitted binding itself dominates close, even when its input is literal.
+  const auto& payload = route.payload;
   const auto* value = std::get_if<ValueId>(&payload);
+  if (!value && std::holds_alternative<SymbolExpr>(syntax)) {
+    const auto& terminal = graph.ops[route.terminal.value];
+    if (!terminal.use_count || terminal.first_use.value >= graph.uses.size()) return false;
+    value = std::get_if<ValueId>(&graph.uses[terminal.first_use.value].operand);
+  }
   if (!value) {
     const auto* literal = std::get_if<TreeLiteral>(&syntax);
     return literal && SameLiteral(*literal, payload);
@@ -208,6 +217,20 @@ bool AvailableRetainedPayload(const analysis::ValueProgram& graph, const Evaluat
   const auto* dominance = PhasedAvailabilityScope::Dominators(graph);
   return dominance && dominance->Dominates({point->value}, {source.value});
 }
+std::optional<StmtId> RetainedTerminal(const analysis::ValueProgram& graph,
+    const EvaluationPlan& evaluation, const TreeFlow& flow, const FunctionTree& tree,
+    const CompletionPlan::RetainedReturn& route) {
+  Require(route.terminal.value < flow.statements.size());
+  const auto terminal = flow.statements[route.terminal.value];
+  Require(terminal && terminal->value < tree.statements.size() &&
+      std::holds_alternative<ReturnStmt>(tree.statements[terminal->value].statement) &&
+      LeafCompletion(tree, *terminal));
+  const auto* close = flow.for_of->view.closes[route.close.value];
+  const auto payload = flow.expressions[route.terminal.value];
+  Require(close && payload && AvailableRetainedPayload(graph, evaluation, flow, tree,
+      route, *payload, close->edge));
+  return terminal;
+}
 std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const CompletionPlan& plan,
     const TreeFlow& flow, const FunctionTree& tree, const StatementAncestry& ancestry,
@@ -226,15 +249,9 @@ std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram
   for (std::size_t i = 0; i < sites.size(); ++i) {
     const auto& route = plan.retained_returns[i];
     const auto& site = sites[i];
-    Require(route.close == site.close && route.terminal.value < flow.statements.size());
-    const auto terminal = flow.statements[route.terminal.value];
-    Require(terminal && terminal->value < positions.size() && positions[terminal->value] &&
-        std::holds_alternative<ReturnStmt>(tree.statements[terminal->value].statement) &&
-        LeafCompletion(tree, *terminal));
-    const auto* close = flow.for_of->view.closes[route.close.value];
-    const auto payload = flow.expressions[route.terminal.value];
-    Require(close && payload && AvailableRetainedPayload(graph, evaluation, flow, tree,
-        route.payload, *payload, close->edge));
+    Require(route.close == site.close);
+    const auto terminal = RetainedTerminal(graph, evaluation, flow, tree, route);
+    Require(terminal->value < positions.size() && positions[terminal->value]);
     std::optional<StmtId> wrapper;
     std::optional<analysis::TryId> region;
     if (route.finalizer) {
@@ -317,6 +334,36 @@ bool SnapshotCopies(std::span<const StmtId> copies,
   return true;
 }
 }  // namespace
+
+void BindNotifiedReturns(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+    const CompletionPlan& plan, TreeFlow& flow, const FunctionTree& tree) {
+  if (!flow.for_of || !evaluation.concurrent || plan.retained_returns.empty() ||
+      !tree.finalizers.empty() || !plan.finalizers.empty() || !plan.yield_returns.empty()) return;
+  // A notification belongs to the surviving return itself. No user cleanup
+  // can be moved before IteratorClose or silently converted to a directive.
+  const auto& proof = *evaluation.concurrent;
+  for (const auto& route : plan.retained_returns) {
+    if (route.finalizer || route.cleanup.empty()) return;
+    for (auto op : route.cleanup) {
+      Require(op.value < proof.members.size());
+      const auto port = proof.members[op.value];
+      if (!port || *port >= proof.returns.size() || proof.returns[*port].returned != route.terminal) return;
+    }
+  }
+  auto& sites = flow.for_of->retained_close_sites;
+  Require(sites.size() == plan.retained_returns.size());
+  std::ranges::sort(sites, {}, &ForOfTreeFlow::RetainedCloseSite::close);
+  for (std::size_t i = 0; i < sites.size(); ++i) {
+    const auto& route = plan.retained_returns[i];
+    const auto& boundary = sites[i].boundary;
+    Require(sites[i].close == route.close && boundary.block.value < tree.statements.size());
+    const auto terminal = RetainedTerminal(graph, evaluation, flow, tree, route);
+    const auto* block = std::get_if<BlockStmt>(&tree.statements[boundary.block.value].statement);
+    Require(block && boundary.index < block->child_count &&
+        tree.children[block->first_child + boundary.index] == terminal);
+    flow.for_of->closes[route.close.value] = terminal;
+  }
+}
 
 void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
                        const CompletionPlan& plan, const TreeFlow& flow,
@@ -1296,7 +1343,7 @@ void CompletionTreeView::Finish(const analysis::ValueProgram& graph, const Evalu
       const auto* native = iteration->closes[close.value];
       const auto expression = flow.expressions[route.plan->terminal.value];
       Require(native && expression && AvailableRetainedPayload(graph, evaluation, flow, tree_,
-          route.plan->payload, *expression, native->edge));
+          *route.plan, *expression, native->edge));
       const auto& origin = Block(site->boundary.block);
       const auto& cleanup = std::get<BlockStmt>(tree_.statements[route.cleanup.value].statement);
       Require(site->boundary.index < origin.child_count && cleanup.child_count < origin.child_count - site->boundary.index);

@@ -213,6 +213,21 @@ class FlowBuilder {
       }
     }
 
+    if (result_.original && result_.original->iterations && !result_.original->notifications.empty()) {
+      const auto& native = *result_.original->iterations;
+      if (native.view.retained_close_count && native.retained_returns.empty()) {
+        notified_closes_.resize(tree_.statements.size());
+        for (std::size_t i = 0; i < native.view.closes.size(); ++i) {
+          const auto* close = native.view.closes[i];
+          if (!close || !close->requires_finalizer) continue;
+          RequireTree(i < native.closes.size() && native.closes[i] &&
+              native.closes[i]->value < notified_closes_.size(), Error::kOwnership);
+          auto& owner = notified_closes_[native.closes[i]->value];
+          RequireTree(!owner && close->protocol.value < native.statements.size(), Error::kOwnership);
+          owner = native.statements[close->protocol.value];
+        }
+      }
+    }
     result_.iteration_closes.clear();
     const bool phased=projection_.original&&!projection_.original->phases.empty();
     if(!projection_.original) {
@@ -2713,7 +2728,16 @@ class FlowBuilder {
               analysis::LanguageEffect::kConcurrentNotification|analysis::LanguageEffect::kUserCode,
               analysis::LanguageEffect::kNone,analysis::ExceptionalCompletion::kImpossible};
           events_[notified.value].effect=ExpressionEvaluation::kRequired;
-          const auto pending=New();Abrupt(pending,notified,context,FlowCompletion::kReturn);
+          const auto pending=New();
+          if (!notified_closes_.empty() && notified_closes_[at.id.value]) {
+            RequireTree(context.iteration && context.iteration == notified_closes_[at.id.value] &&
+                !context.finalizer, Error::kOwnership);
+            semantics.abrupt = pending;
+            const auto handler = CloseFailureTarget(*context.iteration, context.thrown);
+            const auto close = Close(*context.iteration, analysis::PendingCompletionKind::kBreak,
+                notified, handler, FlowCompletion::kJump);
+            Link(pending, result_.iteration_closes[close].entry, FlowCompletion::kJump);
+          } else Abrupt(pending,notified,context,FlowCompletion::kReturn);
           if(!statement_actions_.empty())statement_actions_[at.id.value]=FlowStatementAction{OriginalStatementKind::kReturn,{returned,terminal_,{}}};
           if(!statement_notifications_.empty())statement_notifications_[at.id.value]=FlowOriginalAction{notified,returned,{}};
           Link(start,node.value?Expr(*node.value,context.Operand(pending)):pending);
@@ -2829,6 +2853,7 @@ class FlowBuilder {
     std::optional<std::size_t> returns, guard;
     bool wrapper = false, finalizer = false;
   };
+  std::vector<std::optional<StmtId>> notified_closes_;
   std::vector<RetainedSyntax> retained_syntax_;
   std::vector<std::optional<Point>> retained_handlers_;
   std::pmr::vector<std::uint8_t> seen_;std::vector<FlowDefinition> definitions_;
