@@ -19,6 +19,7 @@ struct ClassPrivateFieldScope {
   abc::EntityOffset creator;
   abc::CodeOffset creation;
   analysis::CapturedDepth depth;
+  std::span<const PrivateMethodSignature> methods{};
 };
 struct ClassPrivateFieldSites {
   std::vector<analysis::PrivateFieldSite> sites;

@@ -378,18 +378,9 @@ std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file,
           auto field = static_cast<std::uint16_t>(use.cell.slot.value - window.first.value);
           std::optional<analysis::PrivateMethodLoad> load;
           if (field >= window.fields) {
-            if (!use.method_load || window.instance_brand != use.cell.slot ||
-                use.action != analysis::PrivateFieldAction::kRead) continue;
-            // Template slots follow the entire field interval. Only an
-            // instance method of this allocation shares its brand.
-            const auto slot = use.method_load->address.slot.value;
-            const auto found = std::ranges::lower_bound(methods, slot, {},
-                [](const auto& entry) { return entry.slot.value; });
-            if (found == methods.end() || found->slot.value != slot ||
-                found->placement != abc::ClassPlacement::kPrototype ||
-                found->kind != abc::ClassMethodKind::kOrdinary) continue;
-            field = slot;
-            load = use.method_load;
+            load = ResolvePrivateMethodLoad(window, methods, use);
+            if (!load) continue;
+            field = load->address.slot.value;
           }
           if (bound.size() == bound.capacity()) {
             const auto old = bound.capacity();

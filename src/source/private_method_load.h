@@ -11,8 +11,25 @@
 #include "abcd/analysis/lexical.h"
 #include "abcd/analysis/private_property.h"
 #include "function_context.h"
+#include "function_file.h"
 
 namespace abcd::source {
+// The caller resolves the captured frame. The brand and template must
+// belong to that allocation, including when a nested closure reads them.
+[[nodiscard]] inline std::optional<analysis::PrivateMethodLoad> ResolvePrivateMethodLoad(
+    const analysis::PrivateNameWindow& window, std::span<const PrivateMethodSignature> methods,
+    const CapturedPrivateAccess& use) {
+  if (!use.method_load || window.instance_brand != use.cell.slot ||
+      use.action != analysis::PrivateFieldAction::kRead) return {};
+  const auto slot = use.method_load->address.slot.value;
+  const auto found = std::ranges::lower_bound(methods, slot, {},
+      [](const auto& entry) { return entry.slot.value; });
+  if (found == methods.end() || found->slot.value != slot ||
+      found->placement != abc::ClassPlacement::kPrototype ||
+      found->kind != abc::ClassMethodKind::kOrdinary) return {};
+  return use.method_load;
+}
+
 enum class TemplateProjection { kApplied, kContext, kBody };
 
 // Apply only to a freshly decoded working body. Discard it on failure.
@@ -27,8 +44,7 @@ enum class TemplateProjection { kApplied, kContext, kBody };
       continue;
     }
     const auto& load = *field.method_load;
-    if (!context || !context->ClassContext() ||
-        context->ClassContext()->PrivateFieldOwner() != std::pair{field.field.creator, field.field.creation} ||
+    if (!context || context->PrivateFieldOwner() != std::pair{field.field.creator, field.field.creation} ||
         field.field.kind != analysis::PrivateMemberKind::kInstanceMethod ||
         field.action != analysis::PrivateFieldAction::kRead ||
         field.field.ordinal != load.address.slot.value) return TemplateProjection::kContext;

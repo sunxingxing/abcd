@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "class_initializer_file.h"
+#include "private_method_load.h"
 #include "phased_function_file.h"
 #include "tree_checks.h"
 #include "abcd/analysis/value_environment.h"
@@ -192,7 +193,13 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> BindClassPrivateFiel
   for (const auto& access : accesses) {
     if (access.cell.depth != scope.depth || access.cell.slot.value < window.first.value) continue;
     const auto ordinal = static_cast<std::uint16_t>(access.cell.slot.value - window.first.value);
-    if (ordinal >= window.fields) continue;
+    if (ordinal >= window.fields) {
+      if (auto load = ResolvePrivateMethodLoad(window, scope.methods, access))
+        fields.sites.push_back({access.pc, access.address,
+            {scope.creator, scope.creation, load->address.slot.value, analysis::PrivateMemberKind::kInstanceMethod},
+            analysis::PrivateFieldAction::kRead, load});
+      continue;
+    }
     // Only the actual initializer may define a new field on the entry receiver.
     // The lifter independently checks the original wire operands.
     const auto action = access.action.value_or(analysis::PrivateFieldAction::kDefine);
@@ -283,7 +290,8 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
             return left < right;
           }, &PrivateCaptureTarget::method)) return Error::kInput;
     }
-    const ClassPrivateFieldScope scope{&proof, &*installation.FieldWindow(), creator, site->class_site, depth};
+    ClassPrivateFieldScope scope{&proof, &*installation.FieldWindow(), creator, site->class_site, depth};
+    if (const auto* table = installation.Templates()) scope.methods = table->methods;
     return BindClassPrivateFieldSites(scope, accesses, initializer.has_value(), instance);
   } catch (TreeStructureError error) {
     return error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit;
