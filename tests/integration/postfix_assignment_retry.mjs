@@ -17,7 +17,15 @@ const variants = {
   caught: `try { ${update} ${write} ${finish} } catch (error) { return error; }`,
   indexed: `${update} ${write} const data = o.data; data[i++] = o.write(data, i); ${finish}`,
 };
-const fixtures = {...variants, literal: `${update} return [r, i];`};
+const fixtures = {
+  ...variants,
+  // The exit test commits even on its false edge. The selected argument
+  // must observe the new value without repeating conversion or lookup.
+  afterDecrement: 'while (i-- > 0) { if (i > 2) return i; } return o.run(i < 0 ? i : 0);',
+  afterIncrement: 'while (i++ < 2) { if (i < 0) return i; } return o.run(i >= 2 ? i : 0);',
+  bodyOnly: 'while (i > 0) { i--; if (i > 2) return i; } return o.run(i < 0 ? i : 0);',
+  literal: `${update} return [r, i];`,
+};
 const asModule = text => import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'));
 
 function observe(run, input, options) {
