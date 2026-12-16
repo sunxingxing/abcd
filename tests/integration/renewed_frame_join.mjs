@@ -109,6 +109,55 @@ try {
         assert.deepEqual(await observe(recovered.Task, mode), await observe(original.Task, mode), label);
     }
 
+  // A captured loop body can exit into cleanup with different frame tails.
+  // Keep a direct loader read separate from a choice between ordinary cells.
+  for (const level of [0, 2]) for (const loop of ['while', 'for-of', 'nested']) {
+    for (const captured of [false, true]) {
+      const label = 'closure-tail-' + [level, loop, captured].join('-');
+      const single = 'const v = h.work(x); h.save(() => v); if (h.stop()) return v;';
+      const body = loop === 'while' ? 'while (h.test()) { const x = h.next(); ' + single + ' }'
+        : loop === 'for-of' ? 'for (const x of h.left) { ' + single + ' }'
+        : `for (const x of h.left) {
+            h.save(() => x);
+            for (const y of h.right) {
+              ${captured ? 'h.save(() => y);' : ''}
+              if (h.stop()) return 2;
+            }
+          }`;
+      const source = loop === 'nested'
+        ? `export function run(h) { try { ${body} } catch (e) { h.fail(e); } return 0; }`
+        : `let key = {}; export function keep() { return key; }
+           export function run(h) {
+             let outer = h;
+             h.save(() => outer);
+             try { ${body} } finally { h.fail(${captured ? 'outer' : 'key'}); }
+             return 0;
+           }`;
+      const {record, output} = recover(label, level, source, 18);
+      const approximate = loop === 'nested' || captured;
+      assert.equal(record.source_status, approximate ? 5 : 0, label);
+      const text = readFileSync(join(output, record.approximate_source ?? record.source), 'utf8');
+      assert.doesNotMatch(text, /UNRECOVERED/);
+      if (approximate) assert.match(text, /APPROXIMATE.*ordinary lexical bindings/);
+      const observe = (mod, mode) => {
+        let index = 0;
+        const saved = [], trace = [], fault = {};
+        const h = {
+          left: [1, 2], right: [3, 4],
+          test() { return index < 2; }, next() { return ++index; },
+          save(fn) { saved.push(fn); }, work(x) { return x + 1; },
+          stop() { if (mode === 'throw') throw fault; return mode === 'return'; },
+          fail(x) { trace.push(x === fault ? 'fault' : x === h ? 'owner' : x === mod.keep?.() ? 'key' : 'other'); },
+        };
+        try { trace.push(mod.run(h)); } catch (e) { trace.push(e === fault ? 'thrown' : 'unexpected'); }
+        return [trace, saved.map(fn => { const v = fn(); return v === h ? 'owner' : v; })];
+      };
+      const original = await load(source), recovered = await load(text);
+      for (const mode of ['exhaust', 'return', 'throw'])
+        assert.deepEqual(observe(recovered, mode), observe(original, mode), label + mode);
+    }
+  }
+
   // A deferred closure cannot use a selector designed for immediate reads.
   // Exercise ordinary source behavior separately from the physical frame claim.
   for (const level of [0, 2]) for (const variant of ['outer', 'module', 'plain']) {
