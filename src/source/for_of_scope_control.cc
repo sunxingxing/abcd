@@ -268,10 +268,14 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
             const auto& continuation = c.skeleton.nodes[node.next->value];
             const EdgeId* arc = nullptr;
             std::optional<ControlId> destination;
-            if (const auto* loop = std::get_if<LoopTransfer>(&continuation.synthetic);
-                loop && loop->kind == LoopTransferKind::kBreak) {
+            if (const auto* loop = std::get_if<LoopTransfer>(&continuation.synthetic)) {
               arc = std::get_if<EdgeId>(&loop->source);
-              const auto landing = c.skeleton.loops[loop->loop.value].exit;
+              // An inner break at the end of the outer body resumes its
+              // header. Retire the projected jump only on exact target
+              // identity below, preserving any intervening continuation.
+              const auto& enclosing = c.skeleton.loops[loop->loop.value];
+              const auto landing = loop->kind == LoopTransferKind::kContinue ?
+                  std::optional{enclosing.header} : enclosing.exit;
               if (landing) destination = ControlId{landing->value};
             } else if (const auto* label = std::get_if<RegionTransfer>(&continuation.synthetic)) {
               arc = std::get_if<EdgeId>(&label->source);
