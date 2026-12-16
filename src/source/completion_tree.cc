@@ -183,7 +183,23 @@ struct RetainedReturnSite {
   std::optional<analysis::TryId> region;
   std::uint32_t end;
   std::optional<StmtId> wrapper;
+  std::optional<StmtId> return_arm;
 };
+// A guarded return can leave the final test only when its sibling throws.
+// Recheck the same partition when projecting the original tree for verification.
+StmtId ReturnArm(const FunctionTree& tree, const Lists& children, StmtId guard, std::optional<StmtId> terminal) {
+  const auto* test = std::get_if<IfStmt>(&tree.statements[guard.value].statement);
+  Require(test && test->alternate);
+  const auto returns = [&](StmtId block) {
+    const auto& arm = children[block.value];
+    return terminal ? arm.size() == 1 && arm.front() == terminal : arm.empty();
+  };
+  const bool first = returns(test->consequent);
+  Require(first != returns(*test->alternate));
+  const auto& other = children[(first ? *test->alternate : test->consequent).value];
+  Require(!other.empty() && std::holds_alternative<ThrowStmt>(tree.statements[other.back().value].statement));
+  return first ? test->consequent : *test->alternate;
+}
 bool AvailableRetainedPayload(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
     const TreeFlow& flow, const FunctionTree& tree, const CompletionPlan::RetainedReturn& route,
     ExprId expression, analysis::EdgeId edge) {
@@ -278,7 +294,15 @@ std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram
         Require(ancestry.Contains(after.block, *rethrow) && !ancestry.Contains(boundary, *rethrow));
       }
     }
-    const auto end = *positions[terminal->value];
+    auto end = *positions[terminal->value];
+    std::optional<StmtId> return_arm;
+    if (route.return_guard) {
+      const auto& sequence = children[site.boundary.block.value];
+      Require(site.boundary.index < sequence.size());
+      return_arm = ReturnArm(tree, children, sequence.back(), *terminal);
+      Require(end.block == return_arm);
+      end = {site.boundary.block, static_cast<std::uint32_t>(sequence.size())};
+    }
     Require(end.block == site.boundary.block && site.boundary.index <= end.index);
     for (const auto operation : route.cleanup) {
       Require(operation.value < flow.statements.size());
@@ -289,9 +313,10 @@ std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram
       // moved interval consists of complete statements and all descendants.
       Require(site.boundary.index < end.index &&
           ancestry.Before(children[end.block.value][site.boundary.index]) <= ancestry.Before(*statement) &&
-          ancestry.Before(*statement) < ancestry.Before(*terminal));
+          (return_arm ? ancestry.Contains(site.boundary.block, *statement) :
+                        ancestry.Before(*statement) < ancestry.Before(*terminal)));
     }
-    bound[i] = {site.boundary, *terminal, route.terminal, region, end.index, wrapper};
+    bound[i] = {site.boundary, *terminal, route.terminal, region, end.index, wrapper, return_arm};
   }
   return bound;
 }
@@ -502,7 +527,12 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
             expression(SymbolExpr{flag}, origin), literal(selector)}, origin);
         const auto arm = statement(IfStmt{condition, cleanup, {}}, origin);
         lists[finalizer.value].push_back(arm);
-        edits.push_back({site.close.block, site.close.index, site.end, {assign(selector)}});
+        SequenceEdit edit{site.close.block, site.close.index, site.end, {assign(selector)}};
+        if (site.return_arm) {
+          edits.push_back({*site.return_arm, 0, 1, {}});
+          edit.replacement.push_back(site.terminal);
+        }
+        edits.push_back(std::move(edit));
       }
       std::vector<StmtId> pending{wrapper};
       while (!pending.empty()) {
@@ -961,7 +991,15 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
       Require(placement.index > 0);
       assignment(before[placement.block.value][placement.index - 1], selector);
       cleanup_parents(test->consequent);
-      retained_edits.push_back({placement.block, placement.index - 1, placement.index, std::move(lists[test->consequent.value])});
+      auto end = placement.index;
+      if ((*found)->return_guard) {
+        const auto& cleanup = before[test->consequent.value];
+        Require(!cleanup.empty());
+        const auto arm = ReturnArm(tree, before, cleanup.back(), {});
+        retained_edits.push_back({arm, 0, 0, {receipt.statement}});
+        ++end;
+      }
+      retained_edits.push_back({placement.block, placement.index - 1, end, std::move(lists[test->consequent.value])});
       bound = {*found, recovered.region, original, outer_id, receipt.statement, cleanup_tests[i], test->consequent};
     }
     std::vector<StmtId> pending{original};
@@ -1379,11 +1417,22 @@ void CompletionTreeView::Finish(const analysis::ValueProgram& graph, const Evalu
           *route.plan, *expression, native->edge));
       const auto& origin = Block(site->boundary.block);
       const auto& cleanup = std::get<BlockStmt>(tree_.statements[route.cleanup.value].statement);
-      Require(site->boundary.index < origin.child_count && cleanup.child_count < origin.child_count - site->boundary.index);
+      Require(site->boundary.index < origin.child_count && cleanup.child_count <= origin.child_count - site->boundary.index);
       for (std::uint32_t j = 0; j < cleanup.child_count; ++j) {
         Require(Child(origin.first_child + site->boundary.index + j) == tree_.children[cleanup.first_child + j]);
       }
-      Require(Child(origin.first_child + site->boundary.index + cleanup.child_count) == route.terminal);
+      if (route.plan->return_guard) {
+        Require(cleanup.child_count && site->boundary.index + cleanup.child_count == origin.child_count);
+        const auto guard = tree_.children[cleanup.first_child + cleanup.child_count - 1];
+        const auto* test = std::get_if<IfStmt>(&tree_.statements[guard.value].statement);
+        Require(test && test->alternate);
+        const auto& arm = Block(std::get<BlockStmt>(tree_.statements[test->consequent.value].statement).child_count ?
+            *test->alternate : test->consequent);
+        Require(arm.child_count == 1 && Child(arm.first_child) == route.terminal);
+      } else {
+        Require(cleanup.child_count < origin.child_count - site->boundary.index &&
+            Child(origin.first_child + site->boundary.index + cleanup.child_count) == route.terminal);
+      }
       flow.for_of->closes[close.value] = route.terminal;
       returns[i] = {close, route.wrapper, route.terminal, route.guard, route.cleanup, route.plan->terminal,
                     route.plan->shared_rethrow};

@@ -65,6 +65,7 @@ struct Corridor {
   std::vector<ControlId> nodes;
   std::vector<OpId> operations;
   std::optional<ControlId> transfer;
+  std::optional<OpId> return_guard;
 };
 struct SharedCompletion {
   bool valid = true;
@@ -309,6 +310,7 @@ class CompletionBuilder {
       Corridor path;
       ++stamp_;
       if (!Path(*next, path, false, {}, false, true) || path.transfer || path.operations.empty()) continue;
+      route.return_guard = path.return_guard;
       route.terminal = path.operations.back();
       if (!std::holds_alternative<ValueReturn>(graph_.ops[route.terminal.value].operation)) continue;
       route.payload = Operand(route.terminal, 0);
@@ -617,6 +619,7 @@ class CompletionBuilder {
       std::size_t handler_stamp) {
     const auto& handler = candidate.cleanup;
     if (normal.cleanup.empty() || normal.cleanup.size() != handler.size()) return false;
+    paired_rethrows_.clear();
     if (!protected_arms_.empty()) {
       // Match protected intervals before pairing instructions. A caught
       // exception is an implicit producer specific to that handler.
@@ -634,6 +637,16 @@ class CompletionBuilder {
         const auto& b = exceptions_.regions[second[i].region.value].binding;
         if (bool(a) != bool(b)) return false;
         if (a) peers_[b->value.value] = {stamp_, a->value};
+        if (!shared_rethrows_.empty()) {
+          const auto x = shared_rethrows_[first[i].region.value], y = shared_rethrows_[second[i].region.value];
+          if (bool(x) != bool(y)) return false;
+          if (x) {
+            const auto u = Operand(*x, 0), v = Operand(*y, 0);
+            if (!std::holds_alternative<ValueId>(u) || !std::holds_alternative<ValueId>(v)) return false;
+            peers_[RetainedIdentity(std::get<ValueId>(v)).value] = {stamp_, RetainedIdentity(std::get<ValueId>(u))};
+            paired_rethrows_[*x] = *y;
+          }
+        }
       }
     }
     MarkCleanupDefinitions(normal.path, stamp_, handler_stamp);
@@ -798,6 +811,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         if (matches.size() != 1) continue;
         if (shared_rethrows_.empty()) shared_rethrows_.resize(exceptions_.regions.size());
         shared_rethrows_[region.value] = matches.front().operation;
+        rethrow_guards_.emplace(*guards[o], matches.front().operation);
       }
     }
   }
@@ -1025,6 +1039,8 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     };
     std::vector<Branch> branches;
     std::optional<CatchScope> protection;
+    std::optional<std::pair<WorkBlockId, OpId>> implicit_join;
+    std::optional<OpId> deferred_return;
     std::vector<ProtectedInterval>* intervals = nullptr;
     auto cursor = std::optional{entry};
     while (cursor || !branches.empty()) {
@@ -1095,7 +1111,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
           std::holds_alternative<LoopTransfer>(control_.skeleton.nodes[node.next->value].synthetic)) {
         Append(path.nodes, id); path.transfer = *node.next; return true;
       }
-      if (node.arms && (!retained || (!node.next && !stop && branches.empty()))) return false;
+      if (node.arms && !retained) return false;
       if (!phase || !std::holds_alternative<std::monostate>(node.synthetic)) return false;
       if (path.nodes.size() >= control_.units.size()) return false;
       Append(path.nodes, id);
@@ -1111,12 +1127,27 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         // finalizer. SSA/catch snapshots retain their existing separate route.
         if (std::holds_alternative<ValueCopy>(graph_.ops[op.value].operation) &&
             std::holds_alternative<ValueId>(Operand(op, 0))) continue;
+        // Keep the successful return separate from the cleanup comparison.
+        // The tree must prove it is the sole statement in the non-throw arm.
+        if (path.return_guard && std::holds_alternative<ValueReturn>(graph_.ops[op.value].operation)) {
+          if (deferred_return) return false;
+          deferred_return = op;
+          continue;
+        }
         Append(path.operations, op);
       }
       if (node.arms) {
         if (path.operations.empty()) return false;
         const auto predicate = path.operations.back();
         if (!std::holds_alternative<ValueBranch>(graph_.ops[predicate.value].operation)) return false;
+        if (!node.next && branches.empty()) {
+          if (!stop) {
+            if (!rethrow_guards_.contains(predicate)) return false;
+            path.return_guard = predicate;
+          } else if (rethrow_guards_.contains(predicate)) {
+            implicit_join = {phase->block, rethrow_guards_.at(predicate)};
+          }
+        }
         arms_[predicate] = {};
         auto arms = *node.arms;
         auto next = node.next;
@@ -1125,11 +1156,24 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         cursor = arms.taken;
       } else cursor = node.next;
     }
+    if (path.return_guard) {
+      if (!deferred_return || path.operations.back() != rethrow_guards_.at(*path.return_guard)) return false;
+      Append(path.operations, *deferred_return);
+    }
     if (!stop) return true;
     if (path.nodes.empty() || stop->value >= control_.units.size()) return false;
     const auto* from = std::get_if<PhaseControlUnit>(&control_.units[path.nodes.back().value]);
     const auto* to = std::get_if<PhaseControlUnit>(&control_.units[stop->value]);
     if (!from || !to) return false;
+    if (implicit_join && !path.operations.empty() && path.operations.back() == implicit_join->second) {
+      // The throwing arm cannot reach the join. Check the normal edge
+      // directly on the predicate, even when the last visited arm throws.
+      const auto& guard = graph_.blocks[implicit_join->first.value];
+      for (std::uint32_t i = 0; i < guard.edge_count; ++i) {
+        const auto& edge = graph_.edges[guard.first_edge.value + i];
+        if (edge.kind != FlowEdgeKind::kException && edge.target == to->block) return true;
+      }
+    }
     const auto& source = graph_.blocks[from->block.value];
     // A structured arm can omit its checked normal join from node.next.
     // Its original normal edge still names that exact landing.
@@ -1211,7 +1255,10 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         IsInitializedCellGuard(graph_, *evaluation_.cells, a) && IsInitializedCellGuard(graph_, *evaluation_.cells, b);
     const bool module = retained && std::holds_alternative<ValueModuleRead>(left.operation) &&
         SameModuleRead(a, b);
-    if ((!direct && !cell && !guard && !module && !branch) ||
+    const bool marker = retained && evaluation_.holes &&
+        (std::holds_alternative<ValueHole>(left.operation) ||
+         (ValueThrowPayload(left.operation) && paired_rethrows_.contains(a) && paired_rethrows_.at(a) == b));
+    if ((!marker && !direct && !cell && !guard && !module && !branch) ||
         (!cell && !SameCleanupOperation(left.operation, right.operation)) ||
         left.normal != right.normal || left.before_throw != right.before_throw ||
         left.exceptional != right.exceptional || left.exception_cause != right.exception_cause ||
@@ -1249,6 +1296,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     std::pair<std::size_t, std::size_t> counts;
   };
   std::map<ControlId, std::vector<ProtectedInterval>> protected_arms_;
+  std::map<OpId, OpId> rethrow_guards_, paired_rethrows_;
   std::map<OpId, std::pair<std::size_t, std::size_t>> arms_;
   struct Position { std::size_t stamp = 0, index = 0; };
   struct Peer { std::size_t stamp = 0; ValueId value; };
