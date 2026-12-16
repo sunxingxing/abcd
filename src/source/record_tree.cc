@@ -660,6 +660,18 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     std::sort(export_order.begin(), export_order.end());
     if (std::adjacent_find(export_order.begin(), export_order.end()) != export_order.end())
       return fail(Error::kExport);
+    const auto callable_entry = [](const FunctionTree& tree) {
+      return tree.self_form == SelfForm::kModuleEntryInput && tree.self.has_value();
+    };
+    const auto can_project = [&] {
+      return !record_gap && context.OrdinarySynchronous(file, record.offset) && slots->slot_count() &&
+          identity.contract == SourceContract::kLanguageSourceV10;
+    };
+    const auto project_stores = [&] {
+      if (!can_project()) return;
+      projected_stores.emplace(RecordStoreProjection::Bind(context, slots->slot_count()));
+      needs_arkts = true;
+    };
     if (!entry_context) {
     MethodTiming timing(index.methods[entry.value].offset,
         family ? family->members.front().function.Elapsed() : standalone_elapsed);
@@ -1152,12 +1164,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       FamilyMember entry_tree{std::move(result->tree), std::move(*flow), {}, {}, {}, record.offset};
       // Keep module slots outside a reentrant initializer. No native let
       // declaration may move into the callable or execute before its store.
-      if (entry_tree.tree.self_form == SelfForm::kModuleEntryInput && entry_tree.tree.self &&
-          !record_gap && context.OrdinarySynchronous(file, record.offset) && slots->slot_count() &&
-          identity.contract == SourceContract::kLanguageSourceV10) {
-        projected_stores.emplace(RecordStoreProjection::Bind(context, slots->slot_count()));
-        needs_arkts = true;
-      }
+      if (callable_entry(entry_tree.tree)) project_stores();
       auto assembled = BuildRecordFamilyTrees(file, header, index, std::move(*family), std::move(entry_tree),
           prepared_family->classes, projected_stores ? &*projected_stores : &context, owner, &lookup, &class_scope);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&assembled))
@@ -1264,7 +1271,12 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         std::sort(lexical_views.begin(), lexical_views.end());
         class_scope.record_bindings = lexical_views;
       }
-      auto built = BuildFileFamilyTrees(file, header, index, std::move(*family), *entry_context, &context, owner, &lookup, RecoveryMode::kAllowPartial, nullptr, &class_scope);
+      // Phased families bind descendants before constructing the entry.
+      // FamilyTrees checks any dependent write against the final self binding.
+      if (can_project() && family->members.size() > 1)
+        projected_stores.emplace(RecordStoreProjection::Bind(context, slots->slot_count()));
+      auto built = BuildFileFamilyTrees(file, header, index, std::move(*family), *entry_context,
+          projected_stores ? &*projected_stores : &context, owner, &lookup, RecoveryMode::kAllowPartial, nullptr, &class_scope);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&built))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       module_family.emplace(std::get<ConstructedFamily>(std::move(built)));
@@ -1272,6 +1284,8 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       // entry-owned binding with its metadata spelling, declared exactly once.
       {
         const auto& root = module_family->members[module_family->root.value].tree;
+        if (!callable_entry(root)) projected_stores.reset();
+        if (projected_stores) needs_arkts = true;
         const auto locals = names.size() - external;
         enum class Declaration : std::uint8_t { kAbsent, kClass, kBinding, kDeclared };
         std::vector<Declaration> declarations(class_scope.module_local_names.size());
