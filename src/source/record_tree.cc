@@ -518,6 +518,14 @@ struct ReceiverProjection {
   }
 };
 
+// One BuildRecordTree call fixes the file, entry, site indexes and module
+// attributes. Neither name selection nor a receiver/prefix retry changes
+// the entry ABI. Cache a successful ordinary decision as well as a frame.
+struct RecordEntryRoute {
+  bool resolved = false;
+  std::optional<FunctionContext> context;
+};
+
 static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::RecordInfo& record,
     const RecordModuleContext& context, abc::MethodPosition entry,
@@ -525,7 +533,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names, const HostOperationBindings* host, RecordSourceMode mode,
     RecordPositionOutput position_output, PrivateEntryAttempt* private_entry,
-    bool project_receiver, ReceiverProjection& receiver) {
+    bool project_receiver, ReceiverProjection& receiver, RecordEntryRoute& route) {
   const auto lexical_bindings = mode == RecordSourceMode::kBindingDraft
       ? LexicalBindingMode::kDraft : LexicalBindingMode::kStrict;
   using Error = RecordProgramError;
@@ -603,47 +611,50 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     // ports, including entries whose handlers only pop their lexical frames.
     // Reuse the instruction census for route selection, then prove the loop
     // and its actual handlers in the phased family.
-    std::optional<FunctionContext> entry_context;
     const auto& entry_method = index.methods[entry.value];
-    const bool sendable_class = classes && classes->CreatesSendableClass(entry_method.offset);
-    const bool sendable_creator = sendable_class || (functions &&
-        std::ranges::any_of(functions->FromCreator(entry_method.offset), [&](auto id) {
-          const auto* site = functions->At(id);
-          return site && site->creation.kind == analysis::CreationKind::kFunction &&
-              site->resolved.attributes.sendable;
-        }));
-    // es2panda emits hasTopLevelAwait on the record. Preserve the module
-    // ABI and prove suspension, resolution and rejection with the async
-    // body normalizer before printing the entry directly at module scope.
-    const auto* attributes = context.Attributes(file, record.offset);
-    const bool async_entry = attributes && attributes->top_level_await.value_or(false);
-    if (async_entry && !functions) return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
-    bool phased_entry = async_entry || (functions && functions->HasPropertyEnumeration(entry));
-    if (!phased_entry && functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
-      const auto& method = entry_method;
-      auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
-      auto* body = std::get_if<abc::MethodBody>(&decoded);
-      if (!body) return fail_with(Error::kBody, std::get<abc::BodyFailure>(decoded));
-      static_cast<void>(analysis::EraseTransparentRethrowRegions(*body));
-      const std::uint64_t frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
-      const bool sendable_storage = sendable_creator && std::ranges::any_of(body->instructions, [&](const auto& instruction) {
-        return std::holds_alternative<analysis::PushSendableEnvironment>(
-            analysis::LiftLexicalInstruction(instruction.decoded, frame_size));
-      });
-      phased_entry = sendable_storage || (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body));
+    if (!route.resolved) {
+      const bool sendable_class = classes && classes->CreatesSendableClass(entry_method.offset);
+      const bool sendable_creator = sendable_class || (functions &&
+          std::ranges::any_of(functions->FromCreator(entry_method.offset), [&](auto id) {
+            const auto* site = functions->At(id);
+            return site && site->creation.kind == analysis::CreationKind::kFunction &&
+                site->resolved.attributes.sendable;
+          }));
+      // es2panda emits hasTopLevelAwait on the record. Preserve the module
+      // ABI and prove suspension, resolution and rejection with the async
+      // body normalizer before printing the entry directly at module scope.
+      const auto* attributes = context.Attributes(file, record.offset);
+      const bool async_entry = attributes && attributes->top_level_await.value_or(false);
+      if (async_entry && !functions) return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
+      bool phased_entry = async_entry || (functions && functions->HasPropertyEnumeration(entry));
+      if (!phased_entry && functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
+        const auto& method = entry_method;
+        auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
+        auto* body = std::get_if<abc::MethodBody>(&decoded);
+        if (!body) return fail_with(Error::kBody, std::get<abc::BodyFailure>(decoded));
+        static_cast<void>(analysis::EraseTransparentRethrowRegions(*body));
+        const std::uint64_t frame_size = std::uint64_t{method.code->registers} + method.code->arguments;
+        const bool sendable_storage = sendable_creator && std::ranges::any_of(body->instructions, [&](const auto& instruction) {
+          return std::holds_alternative<analysis::PushSendableEnvironment>(
+              analysis::LiftLexicalInstruction(instruction.decoded, frame_size));
+        });
+        phased_entry = sendable_storage || (!body->tries.empty() && !OnlyEnvironmentCleanupHandlers(*body));
+      }
+      if (phased_entry) {
+        if (!entry_method.code) return fail(Error::kBody);
+        const auto call = abc::ReadCallType(file, header, index, entry_method.annotations);
+        const auto* type = std::get_if<abc::CallType>(&call);
+        if (!type) return fail_with(Error::kRead, std::get<abc::MetadataError>(call));
+        const auto framed = abc::BuildFrameLayout(entry_method.code->registers, entry_method.code->arguments,
+            abc::DecodeCallFlags(type->value));
+        const auto* frame = std::get_if<abc::FrameLayout>(&framed);
+        if (!frame) return fail(Error::kFrame);
+        route.context.emplace(EntryTreeContext{identity, entry, entry_method.offset, *frame,
+            async_entry ? RecordEntryKind::kAsyncModule : RecordEntryKind::kModule});
+      }
+      route.resolved = true;
     }
-    if (phased_entry) {
-      if (!entry_method.code) return fail(Error::kBody);
-      const auto call = abc::ReadCallType(file, header, index, entry_method.annotations);
-      const auto* type = std::get_if<abc::CallType>(&call);
-      if (!type) return fail_with(Error::kRead, std::get<abc::MetadataError>(call));
-      const auto framed = abc::BuildFrameLayout(entry_method.code->registers, entry_method.code->arguments,
-          abc::DecodeCallFlags(type->value));
-      const auto* frame = std::get_if<abc::FrameLayout>(&framed);
-      if (!frame) return fail(Error::kFrame);
-      entry_context.emplace(EntryTreeContext{identity, entry, entry_method.offset, *frame,
-          async_entry ? RecordEntryKind::kAsyncModule : RecordEntryKind::kModule});
-    }
+    const auto& entry_context = route.context;
     std::optional<ConstructedFunction> entry_result;
     ConstructedFunction* result = nullptr;
     auto class_scope = RecordHostScope(host);
@@ -1914,11 +1925,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     RouteInputIdentity identity, const abc::MethodLookup& lookup,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes, bool metadata_names, bool& proposed_names, const HostOperationBindings* host, RecordSourceMode mode,
-    RecordPositionOutput position_output, PrivateEntryAttempt* private_entry) {
+    RecordPositionOutput position_output, PrivateEntryAttempt* private_entry, RecordEntryRoute& route) {
   ReceiverProjection candidate;
   auto native = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
       roles, functions, classes, metadata_names, proposed_names, host, mode, position_output,
-      private_entry, false, candidate);
+      private_entry, false, candidate, route);
   if (!candidate.eligible) return native;
   // A saved-reference destination changes call planning, captures, statement
   // ordering and source positions throughout the family. Retry once with the
@@ -1949,7 +1960,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
   PrivateEntryAttempt retry;
   auto projected = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
       roles, functions, classes, metadata_names, unused, host, mode, position_output,
-      private_entry && private_entry->selected ? &retry : nullptr, true, candidate);
+      private_entry && private_entry->selected ? &retry : nullptr, true, candidate, route);
   if (const auto* source = std::get_if<PrintedSource>(&projected);
       source && !source->incomplete && source->omitted_members.empty()) return projected;
   if (const auto* failure = std::get_if<RecordProgramFailure>(&projected);
@@ -1966,10 +1977,11 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     const analysis::ClassMethodSites* classes,
     const HostOperationBindings* host, RecordSourceMode mode, RecordPositionOutput position_output) {
   bool proposed = false;
+  RecordEntryRoute route;
   PrivateEntryAttempt private_entry;
   auto result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
       lookup, roles, functions, classes, true, proposed, host, mode, position_output,
-      mode == RecordSourceMode::kVerified && classes ? &private_entry : nullptr);
+      mode == RecordSourceMode::kVerified && classes ? &private_entry : nullptr, route);
   if (private_entry.selected && !std::holds_alternative<PrintedSource>(result)) {
     const auto* refused = std::get_if<RouteRefusal>(&result);
     const auto* failed = std::get_if<RecordProgramFailure>(&result);
@@ -1982,7 +1994,7 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
     // The failed attempt has already released its graph before this retry.
     proposed = false;
     result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-        lookup, roles, functions, classes, true, proposed, host, mode, position_output, nullptr);
+        lookup, roles, functions, classes, true, proposed, host, mode, position_output, nullptr, route);
   }
   if (!proposed || std::holds_alternative<PrintedSource>(result)) return result;
   // Metadata is a naming hint, not authority to capture a descendant's global.
@@ -1998,7 +2010,7 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
   if (!retry) return result;
   bool unused = false;
   return BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
-      lookup, roles, functions, classes, false, unused, host, mode, position_output, nullptr);
+      lookup, roles, functions, classes, false, unused, host, mode, position_output, nullptr, route);
 }
 
 }

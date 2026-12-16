@@ -38,13 +38,15 @@ constexpr std::size_t kKeyBytes = kDigestBytes + kRecordBytes + 1;
 constexpr std::size_t kHeaderBytes = kKeyBytes + kDigestBytes;
 using Header = std::array<std::uint8_t, kHeaderBytes>;
 
-std::optional<corpus::Sha256> Digest(std::span<const std::uint8_t> prefix, std::string_view text = {}) {
+std::optional<corpus::Sha256> Digest(std::span<const std::uint8_t> prefix, std::string_view text = {},
+                                     std::string_view body = {}) {
   const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
   corpus::Sha256 hash;
   unsigned size = 0;
   if (!context || EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) != 1 ||
       EVP_DigestUpdate(context.get(), prefix.data(), prefix.size()) != 1 ||
       (!text.empty() && EVP_DigestUpdate(context.get(), text.data(), text.size()) != 1) ||
+      (!body.empty() && EVP_DigestUpdate(context.get(), body.data(), body.size()) != 1) ||
       EVP_DigestFinal_ex(context.get(), hash.bytes.data(), &size) != 1 || size != hash.bytes.size()) return {};
   return hash;
 }
@@ -171,7 +173,7 @@ bool PrivateDirectory(const fs::path& path) {
 
 // A cache slot is disposable. An interrupted write leaves either a valid
 // matching payload or a miss; it never reaches final source publication.
-void WriteSlot(const fs::path& path, const Header& header, std::string_view text) {
+void WriteSlot(const fs::path& path, const Header& header, std::string_view text, std::string_view body = {}) {
 #if defined(_WIN32)
   corpus::detail::WindowsHandle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
       OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -182,7 +184,9 @@ void WriteSlot(const fs::path& path, const Header& header, std::string_view text
   DWORD written = 0;
   if (!WriteFile(file.Get(), header.data(), static_cast<DWORD>(header.size()), &written, nullptr) ||
       written != header.size()) return;
-  WriteFile(file.Get(), text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+  if (!text.empty() && (!WriteFile(file.Get(), text.data(), static_cast<DWORD>(text.size()), &written, nullptr) ||
+      written != text.size())) return;
+  if (!body.empty()) WriteFile(file.Get(), body.data(), static_cast<DWORD>(body.size()), &written, nullptr);
 #else
   const auto close_fd = [](const int* fd) { close(*fd); };
   const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
@@ -201,7 +205,7 @@ void WriteSlot(const fs::path& path, const Header& header, std::string_view text
     }
     return true;
   };
-  if (write_all({reinterpret_cast<const char*>(header.data()), header.size()})) write_all(text);
+  if (write_all({reinterpret_cast<const char*>(header.data()), header.size()}) && write_all(text)) write_all(body);
 #endif
 }
 }  // namespace
@@ -258,15 +262,17 @@ std::optional<CachedRecordSource> RecordSourceCache::Load(std::size_t index, abc
   return CachedRecordSource{language, std::move(text)};
 }
 
-void RecordSourceCache::Store(std::size_t index, abc::EntityOffset record, SourceLanguage language, std::string_view text) const {
-  if (text.empty() || text.size() > kMaxSourceBytes) return;
+void RecordSourceCache::Store(std::size_t index, abc::EntityOffset record, SourceLanguage language,
+                              std::string_view prefix, std::string_view text) const {
+  if ((prefix.empty() && text.empty()) || prefix.size() > kMaxSourceBytes ||
+      text.size() > kMaxSourceBytes - prefix.size()) return;
   const auto path = Slot(index);
   if (path.empty() || !PrivateDirectory(path.parent_path())) return;
   auto header = CacheHeader(key_, record, language);
-  const auto digest = Digest(std::span(header).first<kKeyBytes>(), text);
+  const auto digest = Digest(std::span(header).first<kKeyBytes>(), prefix, text);
   if (!digest) return;
   std::ranges::copy(digest->bytes, header.begin() + kKeyBytes);
-  WriteSlot(path, header, text);
+  WriteSlot(path, header, prefix, text);
 }
 // Site lists have their own namespace and replacement slots. Keying on
 // both ABC and engine prevents reuse across instruction schema changes.

@@ -139,6 +139,12 @@ struct CloseEntries {
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
     const IteratorProtocolScan&, analysis::CompletionReplay);
+// Return the independently rebuilt entries for subsequent boundary checks.
+// Supplied entries are comparison data only.
+[[nodiscard]] std::variant<CloseEntries, CloseEntryFailure> RebuildCloseEntries(
+    const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
+    const analysis::PhasedControlInput&, const ExceptionPlan&, const IteratorKeys&,
+    const IteratorProtocolScan&, const CloseEntries&, analysis::CompletionReplay);
 // Rebuilds indexes and derivations from immutable inputs. Producer discovery
 // uses forward dominator stacks; verification discovers guards backwards on
 // dominance ancestors. Neither producer entries nor its relation are used to

@@ -2022,9 +2022,20 @@ std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::Meth
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
     const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,
     const CloseEntries& supplied,CompletionReplay replay) {
-  const auto rebuilt = Build(body, profile, graph, input, regions, keys, scan, true, replay);
+  auto rebuilt = RebuildCloseEntries(body, profile, graph, input, regions, keys, scan, supplied, replay);
   if (const auto* failure = std::get_if<CloseEntryFailure>(&rebuilt)) return *failure;
-  return CheckEntries(std::get<CloseEntries>(rebuilt), supplied, false);
+  return std::uint64_t{};
+}
+
+std::variant<CloseEntries, CloseEntryFailure> RebuildCloseEntries(const abc::MethodBody& body,
+    abc::ProfileId profile, const ValueProgram& graph, const PhasedControlInput& input,
+    const ExceptionPlan& regions, const IteratorKeys& keys, const IteratorProtocolScan& scan,
+    const CloseEntries& supplied, CompletionReplay replay) {
+  auto rebuilt = Build(body, profile, graph, input, regions, keys, scan, true, replay);
+  if (const auto* failure = std::get_if<CloseEntryFailure>(&rebuilt)) return *failure;
+  const auto checked = CheckEntries(std::get<CloseEntries>(rebuilt), supplied, false);
+  if (const auto* failure = std::get_if<CloseEntryFailure>(&checked)) return *failure;
+  return rebuilt;
 }
 
 std::variant<CloseEntries,CloseEntryFailure> DeriveCheckedCloseEntries(const abc::MethodBody& body,
