@@ -7,7 +7,7 @@
 #include "source_names.h"
 #include "source_name_retirement.h"
 #include "binding_initializer.h"
-#include "binding_paths.h"
+#include "projection_analyses.h"
 #include "close_frame_selection.h"
 #include "generator_invocation_syntax.h"
 #include "declaration_retirement.h"
@@ -417,10 +417,10 @@ class Initializers {
   // accidentally omit its invalidation. Proved spelling-only edits may transfer
   // the owner's revision; an exact accepted trial may become the new owner.
   struct ProjectionFacts {
+    explicit ProjectionFacts(ProjectionRevision r) : revision(r) {}
     ProjectionRevision revision;
     std::optional<RecoveryProjection> projection;
-    std::optional<FlowLiveness> liveness;
-    std::optional<FlowDemand> demand;
+    std::optional<ProjectionAnalyses> analyses;
     std::optional<FlowConstants> constants;
     std::optional<FlowCopies> copies;
     std::optional<FlowStatements> statements;
@@ -433,7 +433,7 @@ class Initializers {
   }
   ProjectionFacts& CurrentFacts() const {
     RequireAnalysis();
-    if(!facts_)facts_.emplace(ProjectionFacts{schedule_.Revision(),{},{},{},{},{},{},{}});
+    if(!facts_)facts_.emplace(schedule_.Revision());
     schedule_.RequireCurrent(facts_->revision);
     return *facts_;
   }
@@ -450,8 +450,10 @@ class Initializers {
     // Callers have ended their borrows of the optional products at this
     // boundary. The immutable projection and its revision remain owned.
     // Allowed queries still follow RequiredFacts.
-    retain(RecoveryFact::kLiveness,facts_->liveness);
-    retain(RecoveryFact::kDemand,facts_->demand);
+    // Both consumers have the same lifetime in RetainedFacts. Only a
+    // trial or semantic commit ends the immutable analysis scope.
+    if (!required.Contains(RecoveryFact::kLiveness) && !required.Contains(RecoveryFact::kDemand))
+      facts_->analyses.reset();
     retain(RecoveryFact::kConstants,facts_->constants);
     retain(RecoveryFact::kCopies,facts_->copies);
     retain(RecoveryFact::kStatements,facts_->statements);
@@ -525,7 +527,7 @@ class Initializers {
     cost_.commits+=changed;
     if(committed_projection_) {
       RequireTree(changed&&!facts_,TreeStructureError::kOwnership);
-      facts_.emplace(ProjectionFacts{schedule_.Revision(),{},{},{},{},{},{},{}});
+      facts_.emplace(schedule_.Revision());
       facts_->projection=std::move(committed_projection_);committed_projection_.reset();
     }
     if(worklist_)worklist_->Changed(changes_.Domains());
@@ -1395,29 +1397,22 @@ class Initializers {
     }
     return *facts.statements;
   }
+  ProjectionAnalyses& CurrentAnalyses() const {
+    auto& facts=CurrentFacts();
+    if (!facts.analyses) facts.analyses.emplace(CurrentProjection());
+    return *facts.analyses;
+  }
   const FlowLiveness& CurrentLiveness() const {
     schedule_.RequireFact(RecoveryFact::kLiveness);
-    auto& facts=CurrentFacts();
-    if(facts.liveness)return *facts.liveness;
-    const auto& flow=CurrentFlow();
-    const auto& actions = CurrentProjection().binding_actions;
-    auto analyzed=AnalyzeInitializerLiveness(flow, actions ? &*actions : nullptr);
-    if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-    facts.liveness=std::get<FlowLiveness>(std::move(analyzed));
-    cost_.live_facts+=facts.liveness->live_in.size();
-    return *facts.liveness;
+    auto& analyses=CurrentAnalyses();
+    const bool fresh=!analyses.HasLiveness();
+    const auto& live=analyses.Liveness();
+    if (fresh) cost_.live_facts+=live.live_in.size();
+    return live;
   }
   const FlowDemand& CurrentDemand() const {
     schedule_.RequireFact(RecoveryFact::kDemand);
-    auto& facts=CurrentFacts();
-    if(!facts.demand) {
-      const auto& projection = CurrentProjection();
-      const auto& actions = projection.binding_actions;
-      auto analyzed=AnalyzeInitializerDemand(projection.flow, actions ? &*actions : nullptr);
-      if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-      facts.demand=std::get<FlowDemand>(std::move(analyzed));
-    }
-    return *facts.demand;
+    return CurrentAnalyses().Demand();
   }
   bool PrivateDefinitionStorage(std::size_t i) const {
     const auto& use = uses_[i];
