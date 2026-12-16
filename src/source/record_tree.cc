@@ -1559,6 +1559,8 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
                   return std::get<analysis::EnvironmentFlowFailure>(proof.cause).kind;
                 else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, CallPlanFailure>)
                   return std::get<CallReferenceError>(proof.cause);
+                else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, CompletionError>)
+                  return proof;
                 else return proof.kind;
               }, gap.failure),
               gap.Pc(), gap.working_pc, gap.parent, gap.creation_pc, {}, {}};

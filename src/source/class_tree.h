@@ -99,7 +99,7 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput&,
 struct ClassMemberOmission {
   ClassTreeContext context;
   std::variant<analysis::SemanticProofFailure, analysis::ExceptionInputFailure,
-      PhasedControlFailure, PhasedFlowFailure, MethodTimeout, analysis::SemanticFailure, CallPlanFailure> failure;
+      PhasedControlFailure, PhasedFlowFailure, MethodTimeout, analysis::SemanticFailure, CallPlanFailure, CompletionError> failure;
   abc::EntityOffset root;
   abc::EntityOffset method;
   std::optional<abc::EntityOffset> parent;
@@ -113,12 +113,15 @@ struct ClassMemberOmission {
         if (proof.input_gap) return proof.input_gap->cause.pc;
         return {};
       }
-      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout>) return {};
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout> ||
+                         std::is_same_v<std::decay_t<decltype(proof)>, CompletionError>) return {};
       else return proof.pc;
     }, failure);
   }
   [[nodiscard]] bool InputGap() const {
-    if (const auto* call = std::get_if<CallPlanFailure>(&failure)) {
+    const auto* call = std::get_if<CallPlanFailure>(&failure);
+    const auto* completion = std::get_if<CompletionError>(&failure);
+    if (call || completion) {
       if (!later_body || context.Constructor() || root != context.Target() ||
           later_body->method != method || later_body->family_root != root || !later_body->first_owner ||
           !later_body->reserved_owners || later_body->reserved_owners >
@@ -126,10 +129,13 @@ struct ClassMemberOmission {
       const auto* built = later_body->MemberCallRefusal();
       const auto& creation = later_body->failure_creation;
       const bool nested = later_body->member != FileFamily::kRoot;
-      return built && built->kind == call->kind && built->cause == call->cause &&
-          built->reference == call->reference && built->pc == call->pc &&
-          built->working_pc == call->working_pc && built->working_pc == working_pc &&
-          (method != root) == nested && creation.has_value() == nested &&
+      if (completion) {
+        if (*completion != CompletionError::kRetainedContinuation || working_pc ||
+            !later_body->UnresolvedCloseReturn()) return false;
+      } else if (!built || built->kind != call->kind || built->cause != call->cause ||
+                 built->reference != call->reference || built->pc != call->pc ||
+                 built->working_pc != call->working_pc || built->working_pc != working_pc) return false;
+      return (method != root) == nested && creation.has_value() == nested &&
           parent.has_value() == nested && creation_pc.has_value() == nested &&
           (!creation || (parent == creation->parent && creation_pc == creation->pc));
     }
@@ -179,6 +185,7 @@ struct ClassMemberOmission {
       else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, analysis::SemanticFailure>)
         return !context.Constructor() && !later_body && working_pc && (method != root) == parent.has_value() &&
             proof.kind == analysis::SemanticError::kUnnormalizedGeneratorEntry;
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, CompletionError>) return false;
       else return proof.kind == analysis::SemanticProofError::kInternalValue;
     }, failure);
   }

@@ -698,13 +698,16 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       }
       if (const auto* body = std::get_if<FamilyTreeFailure>(&failed->cause);
           body && body->family_root && body->method) {
-        if (const auto* call = body->MemberCallRefusal()) {
+        if (const auto* call = body->MemberCallRefusal(); call || body->UnresolvedCloseReturn()) {
           auto context = resolve();
           if (context.Target() != *body->family_root) return {};
           const auto& creation = body->failure_creation;
-          ClassMemberOmission gap{std::move(context), *call, *body->family_root, *body->method,
+          using Reason = decltype(ClassMemberOmission::failure);
+          ClassMemberOmission gap{std::move(context),
+              call ? Reason{*call} : Reason{CompletionError::kRetainedContinuation},
+              *body->family_root, *body->method,
               creation ? std::optional{creation->parent} : std::nullopt,
-              creation ? std::optional{creation->pc} : std::nullopt, call->working_pc,
+              creation ? std::optional{creation->pc} : std::nullopt, call ? call->working_pc : std::nullopt,
               std::make_shared<FamilyTreeFailure>(*body)};
           // The containing member contributed no publishable tree. Retain the
           // verified class layout and reserve the original family's owner IDs.

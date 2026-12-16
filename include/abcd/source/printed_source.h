@@ -34,6 +34,7 @@ enum class ExceptionInputError : std::uint8_t;
 }
 namespace abcd::source {
 enum class ExceptionControlError : std::uint8_t;
+enum class CompletionError : std::uint8_t;
 struct FailureCauseChain;
 enum class SourceError : std::uint8_t {
   kUnsupportedOperation,
@@ -117,7 +118,7 @@ struct OmittedClassMember {
   abc::EntityOffset member;
   abc::EntityOffset method;
   std::variant<analysis::SemanticProofError, analysis::ExceptionInputError, MethodLimitError,
-      ExceptionControlError, analysis::EnvironmentFlowError, analysis::SemanticError, CallReferenceError> cause;
+      ExceptionControlError, analysis::EnvironmentFlowError, analysis::SemanticError, CallReferenceError, CompletionError> cause;
   std::optional<abc::CodeOffset> pc;
   std::optional<abc::CodeOffset> working_pc;
   std::optional<abc::EntityOffset> creation_method;

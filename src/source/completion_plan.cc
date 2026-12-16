@@ -303,7 +303,7 @@ class CompletionBuilder {
       // exception sites remain ordinary effects with their independent ports.
       Corridor path;
       ++stamp_;
-      if (!Path(*next, path, false) || path.transfer || path.operations.empty()) continue;
+      if (!Path(*next, path, false, {}, false, true) || path.transfer || path.operations.empty()) continue;
       route.terminal = path.operations.back();
       if (!std::holds_alternative<ValueReturn>(graph_.ops[route.terminal.value].operation)) continue;
       route.payload = Operand(route.terminal, 0);
@@ -502,7 +502,7 @@ class CompletionBuilder {
         entry = scope.body;
       }
     }
-    bool complete = Path(entry, path, true);
+    bool complete = Path(entry, path, true, {}, false, true);
     if (complete && !path.transfer && !path.operations.empty() && path.operations.back() == rethrow) {
       path.operations.pop_back();
       return CompletionPlan::RetainedHandler{region, rethrow, {}, CleanupPlacement::kBodyTail,
@@ -549,7 +549,7 @@ class CompletionBuilder {
     for (const auto arm : {branch.arms->taken, branch.arms->fallthrough}) {
       if (!arm) continue;
       Corridor path;
-      if (!Path(*arm, path, false, branch.next) || path.transfer) return {};
+      if (!Path(*arm, path, false, branch.next, false, true) || path.transfer) return {};
       if (path.operations.empty()) continue;
       if (cleanup) return {};  // This proposal needs one unambiguous effect episode.
       cleanup.emplace(std::move(path));
@@ -938,11 +938,36 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     return true;
   }
   bool Path(ControlId entry, Corridor& path, bool handler, std::optional<ControlId> stop = {},
-      bool shared_entry = false) {
+      bool shared_entry = false, bool retained = false) {
+    // The checked skeleton owns joins. Compare the two arms separately
+    // in preorder, so a matching operation list cannot move effects across
+    // a predicate. An arm can end at the enclosing corridor's implicit join.
+    struct Branch {
+      std::optional<ControlId> join, other;
+      OpId predicate;
+      std::size_t begin;
+      bool taken = true;
+    };
+    std::vector<Branch> branches;
     auto cursor = std::optional{entry};
-    while (cursor) {
+    while (cursor || !branches.empty()) {
+      if (!cursor) {
+        auto& branch = branches.back();
+        auto& counts = arms_[branch.predicate];
+        if (branch.taken) {
+          counts.first = path.operations.size() - branch.begin;
+          branch.begin = path.operations.size();
+          cursor = branch.other;
+          branch.taken = false;
+        } else {
+          counts.second = path.operations.size() - branch.begin;
+          cursor = branch.join;
+          branches.pop_back();
+        }
+        continue;
+      }
       const auto id = *cursor;
-      if (id == stop) return true;
+      if (id == stop) return branches.empty();
       if (id.value < control_.skeleton.nodes.size() &&
           std::holds_alternative<LoopTransfer>(control_.skeleton.nodes[id.value].synthetic)) {
         path.transfer = id;
@@ -958,7 +983,8 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
           std::holds_alternative<LoopTransfer>(control_.skeleton.nodes[node.next->value].synthetic)) {
         Append(path.nodes, id); path.transfer = *node.next; return true;
       }
-      if (!phase || node.arms || !std::holds_alternative<std::monostate>(node.synthetic) ||
+      if (node.arms && (!retained || (!node.next && !stop && branches.empty()))) return false;
+      if (!phase || !std::holds_alternative<std::monostate>(node.synthetic) ||
           ((!shared_entry || !path.nodes.empty()) &&
            incoming_[id.value] != (handler && path.nodes.empty() ? 0U : 1U))) return false;
       if (path.nodes.size() >= control_.units.size()) return false;
@@ -977,7 +1003,14 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
             std::holds_alternative<ValueId>(Operand(op, 0))) continue;
         Append(path.operations, op);
       }
-      cursor = node.next;
+      if (node.arms) {
+        if (path.operations.empty()) return false;
+        const auto predicate = path.operations.back();
+        if (!std::holds_alternative<ValueBranch>(graph_.ops[predicate.value].operation)) return false;
+        arms_[predicate] = {};
+        branches.push_back({node.next, node.arms->fallthrough, predicate, path.operations.size()});
+        cursor = node.arms->taken;
+      } else cursor = node.next;
     }
     if (!stop) return true;
     if (path.nodes.empty() || stop->value >= control_.units.size()) return false;
@@ -1052,6 +1085,8 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
   bool PairOperation(OpId a, OpId b, CleanupComparison comparison, std::size_t handler_stamp = 0) {
     const auto& left = graph_.ops[a.value]; const auto& right = graph_.ops[b.value];
     const bool retained = comparison == CleanupComparison::kRetainedClose;
+    const bool branch = retained && std::holds_alternative<ValueBranch>(left.operation) &&
+        arms_.contains(a) && arms_.contains(b) && arms_.at(a) == arms_.at(b);
     const bool direct = comparison == CleanupComparison::kTerminal ?
         (std::holds_alternative<ValueReturn>(left.operation) ||
         ValueThrowPayload(left.operation)) : CleanupOperation(left.operation);
@@ -1061,7 +1096,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         IsInitializedCellGuard(graph_, *evaluation_.cells, a) && IsInitializedCellGuard(graph_, *evaluation_.cells, b);
     const bool module = retained && std::holds_alternative<ValueModuleRead>(left.operation) &&
         SameModuleRead(a, b);
-    if ((!direct && !incoming && !guard && !module) ||
+    if ((!direct && !incoming && !guard && !module && !branch) ||
         (!incoming && !SameCleanupOperation(left.operation, right.operation)) ||
         left.normal != right.normal || left.before_throw != right.before_throw ||
         left.exceptional != right.exceptional || left.exception_cause != right.exception_cause ||
@@ -1089,6 +1124,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     if (left.result) peers_[right.result->value] = {stamp_, *left.result};
     return true;
   }
+  std::map<OpId, std::pair<std::size_t, std::size_t>> arms_;
   struct Position { std::size_t stamp = 0, index = 0; };
   struct Peer { std::size_t stamp = 0; ValueId value; };
   struct RegionCompletion { bool body = false, handler = false, ready = false; };
