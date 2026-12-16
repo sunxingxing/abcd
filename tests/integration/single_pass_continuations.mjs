@@ -184,6 +184,32 @@ export function doWhileLoopCut(take, alternate, items, visit) {
     return visit(error);
   }
 }
+export function resumeLoopHead(take, alternate, items, visit) {
+  let rounds = 0;
+  while (rounds < 2) {
+    ++rounds;
+    for (const value of items) { visit(value); break; }
+  }
+  return rounds;
+}
+export function resumeCapturedHead(take, alternate, items, visit) {
+  let rounds = 0;
+  const advance = () => ++rounds;
+  while (rounds < 2) {
+    advance();
+    for (const value of items) { visit(value); break; }
+  }
+  return rounds;
+}
+export function resumeBeforeHead(take, alternate, items, visit) {
+  let rounds = 0;
+  while (rounds < 2) {
+    ++rounds;
+    for (const value of items) { visit(value); break; }
+    visit("resume");
+  }
+  return rounds;
+}
 export function ordinaryInnerBreak(take, alternate, items, visit) {
   for (const x of items) {
     let i = 0;
