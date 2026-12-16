@@ -388,6 +388,16 @@ static std::variant<std::uint64_t, CaptureTreeError> CheckClassSyntax(
           cells.input.pc == constructor->pc && cells.input.target == owner.Position() &&
           layout.creation.target == constructor->target && layout.creation.creator == constructor->creator &&
           layout.creation.pc == constructor->pc && layout.creation.creation == constructor->creation, Error::kCreation);
+    } else if (const auto* site = owner.ClassContext()->TemplateSite()) {
+      const auto& installed = layout.installed_methods;
+      Require(installed && installed->table && site->ordinal < installed->table->methods.size() &&
+          installed->operation == cells.creation && installed->pc == occurrence_pc &&
+          site->installation == occurrence_pc && site->creator == cells.parent &&
+          site->class_site == layout.creation.original_pc.value_or(layout.creation.pc) &&
+          cells.input.target == owner.Position(), Error::kCreation);
+      const auto& signature = installed->table->methods[site->ordinal];
+      Require(signature.target == owner.Position() && signature.slot == site->slot &&
+          signature.ordinal == site->ordinal, Error::kCreation);
     } else if (const auto* member = owner.ClassSite()) {
       const auto occurrence = owner.ClassContext()->Occurrence();
       Require(occurrence && member->property < layout.member_sites.size() &&

@@ -1917,7 +1917,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
   auto native = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
       roles, functions, classes, metadata_names, proposed_names, host, mode, position_output,
       private_entry, false, candidate);
-  if (!candidate.eligible || (private_entry && private_entry->selected)) return native;
+  if (!candidate.eligible) return native;
   // A saved-reference destination changes call planning, captures, statement
   // ordering and source positions throughout the family. Retry once with the
   // same immutable record inputs only if native publication lacked that proof.
@@ -1942,8 +1942,12 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     if (refusal->failure.method_timeout || !needs_receiver(refusal->failure)) return native;
   } else return native;
   bool unused = false;
+  // Rebuild the same complete private entry under the receiver destination.
+  // The native installation witnesses belong to its discarded graph.
+  PrivateEntryAttempt retry;
   auto projected = BuildRecordTreePlan(file, header, index, record, context, entry, identity, lookup,
-      roles, functions, classes, metadata_names, unused, host, mode, position_output, nullptr, true, candidate);
+      roles, functions, classes, metadata_names, unused, host, mode, position_output,
+      private_entry && private_entry->selected ? &retry : nullptr, true, candidate);
   if (const auto* source = std::get_if<PrintedSource>(&projected);
       source && !source->incomplete && source->omitted_members.empty()) return projected;
   if (const auto* failure = std::get_if<RecordProgramFailure>(&projected);

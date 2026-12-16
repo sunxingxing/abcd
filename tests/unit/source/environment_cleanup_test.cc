@@ -668,7 +668,7 @@ int main(int argc, char** argv) {
           }
         };
         std::optional<ClassPreparation> plan;
-        if (members) {
+        if (members || proof.Templates()) {
           const auto prepare = [&](const ClassPrivateInstallation* premise) {
             return PrepareClassTree(*file, header, index, lookup, roles, functions, classes,
                 entry, proof.Creation(), identity, &globals, nullptr, {}, {1}, RecoveryMode::kCompleteOnly,
@@ -749,6 +749,14 @@ int main(int argc, char** argv) {
         }
         test::Check(std::holds_alternative<PrintedClassTree>(printed));
         test::Check(!std::get<PrintedClassTree>(printed).incomplete);
+        if (const auto* table = proof.Templates()) {
+          test::Check(klass->members.size() == klass->member_sites.size() + table->methods.size());
+          klass->members.pop_back();
+          std::ostringstream missing;
+          test::Check(std::holds_alternative<TreePrintFailure>(PrintClassTree(*klass, missing, &globals)));
+          std::cout << native.str() << '\n';
+          continue;
+        }
         auto& single = std::get<ClassFieldBody::Body>(klass->instance_fields->source);
         analysis::PrivateFieldId* first = nullptr;
         for (auto& expression : single.tree.expressions) {

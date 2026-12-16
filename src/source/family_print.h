@@ -22,6 +22,7 @@ struct ClassKeyWriter {
 struct PrivateFieldPrintScope {
   std::pair<abc::EntityOffset, abc::CodeOffset> owner;
   std::span<const std::uint16_t> ordinals;
+  bool installed_methods = false;
 };
 struct PrintedFamilyDraft {
   std::vector<PrintedFunction> members;

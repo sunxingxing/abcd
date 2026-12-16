@@ -187,6 +187,11 @@ std::variant<std::monostate, CreatorClassFailure> VerifyCreatorClasses(
               tree.creation.creation == expected.creation.creation &&
               tree.creation.original_pc == expected.creation.original_pc &&
               tree.member_sites == expected.member_sites &&
+              tree.installed_methods.has_value() == expected.installed_methods.has_value() &&
+              (!tree.installed_methods ||
+               (tree.installed_methods->table == expected.installed_methods->table &&
+                tree.installed_methods->operation == expected.installed_methods->operation &&
+                tree.installed_methods->pc == expected.installed_methods->pc)) &&
               tree.callable == expected.callable &&
               tree.name == expected.name && tree.sendable == expected.sendable,
           Error::kCreation);

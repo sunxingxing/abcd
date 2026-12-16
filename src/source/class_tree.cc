@@ -145,15 +145,33 @@ bool ClassTree::BodiesPrepared() const {
   return DraftPrepared();
 }
 bool ClassTree::DraftPrepared() const {
-  if (!constructor || members.size() != member_sites.size() ||
+  if (installed_methods && !installed_methods->table) return false;
+  const auto templates = installed_methods ? installed_methods->table->methods.size() : 0;
+  if (!constructor || members.size() < member_sites.size() || members.size() - member_sites.size() != templates ||
       initializer.has_value() != initializer_site.has_value()) return false;
   std::size_t gap = 0;
   for (std::size_t i = 0; i < members.size(); ++i) {
-    if (members[i]) continue;
+    if (i >= member_sites.size()) {
+      const auto ordinal = i - member_sites.size();
+      const auto& signature = installed_methods->table->methods[ordinal];
+      const auto* context = members[i] ? members[i]->ClassContext() : nullptr;
+      const auto* site = context ? context->TemplateSite() : nullptr;
+      if (!site || context->Identity() != identity || context->Position() != signature.target ||
+          site->creator != creation.creator || site->class_site != creation.original_pc.value_or(creation.pc) ||
+          site->installation != installed_methods->pc || site->ordinal != ordinal ||
+          signature.ordinal != ordinal || site->slot != signature.slot ||
+          site->placement != signature.placement || site->kind != signature.kind) return false;
+      continue;
+    }
+    if (members[i]) {
+      const auto* context = members[i]->ClassContext();
+      if (!context || context->TemplateSite()) return false;
+      continue;
+    }
     if (gap >= omissions.size()) return false;
     const auto& omitted = omissions[gap++];
     const auto& context = omitted.context;
-    if (context.Constructor() || context.DefinedMember() ||
+    if (context.Constructor() || context.DefinedMember() || context.TemplateSite() ||
         context.Identity() != identity || context.Occurrence() != member_sites[i] ||
         context.Site().property != i || context.Site().creator != creation.creator ||
         context.Site().pc != creation.original_pc.value_or(creation.pc) ||
@@ -178,6 +196,30 @@ bool ClassTree::DraftPrepared() const {
   }
   return true;
 }
+static const PrivateNamePreparation* BindInstalledMethods(ClassTree& tree, ClassCreator creator,
+    const ClassPrivateInstallation* private_class) {
+  const PrivateNamePreparation* installation = nullptr;
+  if (private_class && private_class->Templates()) {
+    const auto* parent = creator.Normal();
+    if (!parent || !parent->cleanup || private_class->Creation() != tree.operation ||
+        !private_class->Matches(creator.Graph())) throw ClassTreeFailure{Error::kCreation};
+    const auto op = private_class->Installation();
+    const auto& origin = creator.Graph().origins[creator.Graph().ops[op.value].origin.value];
+    installation = parent->cleanup->Proof().PrivateNamesAt(origin.original.value_or(origin.pc));
+    if (!installation || installation->class_site != tree.creation.original_pc.value_or(tree.creation.pc))
+      throw ClassTreeFailure{Error::kCreation};
+    if (tree.installed_methods) {
+      const auto& previous = *tree.installed_methods;
+      if (previous.table.get() != private_class->Templates() || previous.operation != op ||
+          previous.pc != installation->installation) throw ClassTreeFailure{Error::kCreation};
+    } else {
+      tree.installed_methods.emplace(ClassTree::InstalledMethods{
+          private_class->ShareTemplates(), op, installation->installation});
+    }
+  }
+  return installation;
+}
+
 std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
@@ -302,6 +344,7 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassLayout(
       }
       tree.initializer_site = *initializer;
     }
+    BindInstalledMethods(tree, creator, creator.PrivateClassAt(operation));
     if(const auto error=VerifySendableClass(tree,false))throw ClassTreeFailure{LocateSendable(*error,creator,operation)};
     if (file.CheckReadConsistency()) return ClassTreeFailure{abc::MetadataError::kFileChanged};
     return tree;
@@ -346,8 +389,9 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     const auto read_input = FamilyReadInput(globals, record_modules);
     result.layout = Take<ClassTree>(BuildClassLayout(file, header, index, lookup, roles, classes,
         creator, operation, identity, initializer, definitions, shared_projection));
+    const auto* installation = BindInstalledMethods(result.layout, creator, private_class);
     // The preparation already reserves its inline layout envelope.
-    if (auto* self = creator.Self(operation); initializer && self &&
+    if (auto* self = creator.Self(operation); initializer && self && !installation &&
         self->initialization.Evidence().call == *initializer) {
       const auto& desired = read_input;
       const auto& previous = self->read_input;
@@ -392,6 +436,7 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     std::size_t count = 1 + result.layout.member_sites.size() + (initializer != nullptr) + !creator.Instances().empty();
     for (const auto& definition : result.layout.definitions)
       for (const auto& method : definition.site.Methods()) { count += method.operation.has_value(); }
+    if (installation) count += private_class->Templates()->methods.size();
     result.bodies.reserve(count);
     result.next_owner = first_owner.value;
     const auto read = [&](ClassTreeContext context, bool member = true) {
@@ -434,6 +479,15 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     for (const auto occurrence : result.layout.member_sites) {
       read(Take<ClassTreeContext>(ClassTreeContext::Resolve(file, header, index, lookup,
           roles, classes, occurrence, identity, read_input.destination)));
+    }
+    if (installation) {
+      for (const auto& method : private_class->Templates()->methods) {
+        if (method.target.value >= index.methods.size()) throw ClassTreeFailure{Error::kCreation};
+        auto context = ClassTreeContext::PrivateTemplate(identity, creator.Method(),
+            index.methods[method.target.value].offset, *installation, method);
+        if (!context) throw ClassTreeFailure{Error::kMember};
+        read(std::move(*context), false);
+      }
     }
     for (const auto& definition : result.layout.definitions)
       for (const auto& method : definition.site.Methods()) if (method.operation) {
@@ -680,7 +734,10 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       }
       return gap;
     };
-    tree.members.reserve(tree.member_sites.size());
+    const auto* templates = private_class ? private_class->Templates() : nullptr;
+    if ((tree.installed_methods ? tree.installed_methods->table.get() : nullptr) != templates)
+      throw ClassTreeFailure{Error::kCreation};
+    tree.members.reserve(tree.member_sites.size() + (templates ? templates->methods.size() : 0));
     for (const auto occurrence : tree.member_sites) {
       auto prepared =
           preparation
@@ -707,6 +764,13 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       auto member = Take<PreparedFamily>(std::move(prepared));
       next_owner += member.Family().OwnerCount();
       tree.members.push_back(std::move(member));
+    }
+    if (templates) {
+      for (std::size_t i = 0; i < templates->methods.size(); ++i) {
+        auto member = Take<PreparedFamily>(finish());
+        next_owner += member.Family().OwnerCount();
+        tree.members.emplace_back(std::move(member));
+      }
     }
     for (auto& definition : tree.definitions) {
       const auto methods = definition.site.Methods();

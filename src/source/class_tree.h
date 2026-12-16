@@ -256,6 +256,14 @@ struct ClassTree {
   // Set only after checking the entry tree's declaration owner.
   bool sendable_module_declaration = false;
   std::vector<analysis::ClassSiteId> member_sites;
+  // Literal members precede private templates in members. Template slots
+  // belong to the installation, never to the literal property index.
+  struct InstalledMethods {
+    std::shared_ptr<const PrivateTemplateTable> table;
+    analysis::OpId operation;
+    abc::CodeOffset pc;
+  };
+  std::optional<InstalledMethods> installed_methods;
   std::vector<SendableTypeSpelling> sendable_types;
   std::optional<ClassInitializerCall> initializer_site;
   std::optional<PreparedFamily> constructor;

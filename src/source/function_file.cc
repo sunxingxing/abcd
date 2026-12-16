@@ -639,7 +639,8 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
         const bool bound = window && proof.CapturesPreserve(candidate, *window) &&
             proof.EntryPreserves(candidate, *window) && proof.CapturesKeepNamesPrivate(candidate, *window);
         if (consider_full_entry) {
-          if (!bound || !candidate.retained_member || !window->fields || window->methods || window->instance_brand)
+          if (!bound || !candidate.retained_member || !window->fields ||
+              (window->methods != 0) != window->instance_brand.has_value())
             return std::nullopt;
           // Carry the creator's constructor binding and private field window
           // to the working class, which owns the final callable-kind check.

@@ -152,6 +152,7 @@ class ClassPrivateInstallation {
   const PrivateConstructorInitialization* ConstructorInitializer(abc::EntityOffset method) const {
     return method == constructor_ ? &constructor_initializer_ : nullptr;
   }
+  std::shared_ptr<const PrivateTemplateTable> ShareTemplates() const { return templates_; }
   const PrivateTemplateTable* Templates() const { return templates_.get(); }
   const std::optional<analysis::PrivateNameWindow>& FieldWindow() const { return window_; }
  private:
