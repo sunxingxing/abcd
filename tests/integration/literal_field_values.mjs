@@ -121,7 +121,7 @@ async function compareStagedObjects() {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
     const input = join(root, 'staged-' + name + '.js');
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `staged-${name}-${api}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -182,7 +182,7 @@ async function compareRetainedLiteralInputs() {
   for (const [name, body] of Object.entries(variants)) for (const property of [false, true]) {
     const source = `export function run(node) { const saved = ${property ? 'node.saved' : '"Error"'}; ${body} }`;
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `retained-${name}-${property}-O${level}`;
       const input = join(root, label + '.js'), output = join(root, label), abc = output + '.abc';
       writeFileSync(input, source);
@@ -289,7 +289,7 @@ try {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const output = join(root, `${name}-O${optimization}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',

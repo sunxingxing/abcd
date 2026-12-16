@@ -148,7 +148,7 @@ async function checkImportArguments() {
     const source = join(root, `import-argument-${index}.mjs`);
     writeFileSync(source, `import {settings} from './${importFile}';\nexport function run(log) { ${body} }`);
     const {run: original} = await import(pathToFileURL(source));
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `import-argument-${index}-${api}-O${level}`;
       const output = join(root, label);
       const abc = `${output}.abc`;
@@ -255,7 +255,7 @@ async function checkSelectionChain() {
     const source = join(root, `selection-chain-${label}.js`);
     writeFileSync(source, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `selection-chain-${label}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -374,7 +374,7 @@ async function checkSavedPredicateOperands() {
       const input = join(root, `${name}.js`);
       writeFileSync(input, code);
       const {make: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const output = join(root, `${name}-O${level}`);
         const abc = `${output}.abc`;
         execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -433,7 +433,7 @@ async function checkSharedArmLiterals() {
         : builder.make('no', {id: 19, params: []}));
     }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `shared-arm-literal-${count}-O${level}`);
       const source = `${output}.js`, abc = `${output}.abc`;
       writeFileSync(source, code);
@@ -520,7 +520,7 @@ async function checkSharedArmReferences() {
       return () => { out.emit(${tests.join(` ${operator} `)} ? ${arms}); };
     }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const level of [0, 1, 2]) {
       const output = join(root, `shared-arm-reference-${label}-${api}-O${level}`);
       const source = `${output}.js`, abc = `${output}.abc`;
       writeFileSync(source, code);
@@ -613,7 +613,7 @@ export function run(dst, config) {
   return dst;
 }`);
     const {run: original} = await import(pathToFileURL(input));
-    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-O${level}`;
       const output = join(root, `indexed-array-reference-${label}`);
       const abc = `${output}.abc`;
@@ -790,7 +790,7 @@ async function checkPostfixReferenceArguments() {
     const source = join(root, `postfix-reference-${name}.js`);
     writeFileSync(source, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(root, `postfix-reference-${name}-${api}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -867,7 +867,7 @@ async function checkFieldArmsWithDiscardedEffects() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     const input = join(root, `discarded-field-${name}.js`);
     writeFileSync(input, code);
-    for (const api of [12, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 24]) for (const level of [0, 1, 2]) {
       const output = join(root, `discarded-field-${name}-${api}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -960,7 +960,7 @@ async function checkEarlierEagerArguments() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     const input = join(root, `earlier-eager-${name}.js`);
     writeFileSync(input, code);
-    for (const api of [12, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 24]) for (const level of [0, 1, 2]) {
       const output = join(root, `earlier-eager-${name}-${api}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -1049,9 +1049,9 @@ async function checkGuardedCallsInSelectedArguments() {
     ['protected', `try { return await pool.execute(task, item.toDataBean?.() || item); }
       catch (error) { return input.report(error); }`],
     ['three-way', 'return await pool.execute(task, item.toDataBean?.() || input.hint || item);'],
-    ['saved', 'const saved = item.toDataBean?.(); return await pool.execute(task, saved || item);', [0, 2]],
-    ['unconditional', 'return await pool.execute(task, item.toDataBean() || item);', [0, 2]],
-    ['no-fallback', 'return await pool.execute(task, item.toDataBean?.());', [0, 2]],
+    ['saved', 'const saved = item.toDataBean?.(); return await pool.execute(task, saved || item);', [0, 1, 2]],
+    ['unconditional', 'return await pool.execute(task, item.toDataBean() || item);', [0, 1, 2]],
+    ['no-fallback', 'return await pool.execute(task, item.toDataBean?.());', [0, 1, 2]],
   ];
   let comparisons = 0;
   for (const [name, body, levels = [2]] of variants) {
@@ -1144,7 +1144,7 @@ async function checkPhasedPostfixReferenceArguments() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     const source = join(root, `phased-postfix-${name}.js`);
     writeFileSync(source, code);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = `${source}-O${level}`;
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -1238,7 +1238,7 @@ async function checkSequentialSelections() {
     const input = join(root, `sequential-selections-${name}.js`);
     writeFileSync(input, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(root, `sequential-selections-${name}-${api}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -1293,7 +1293,7 @@ async function checkNestedShortCircuitDecision() {
     catch (error) { return {error: error === marker ? 'original' : error.name, events}; }
   };
   let comparisons = 0;
-  for (const [name, suffix] of [['direct', ''], ['comparison', ' === 0']]) for (const level of [0, 2]) {
+  for (const [name, suffix] of [['direct', ''], ['comparison', ' === 0']]) for (const level of [0, 1, 2]) {
     const label = `nested-short-circuit-decision-${name}-O${level}`;
     const output = join(root, label);
     const source = `export function run(output, gate, config) { return output.finish(config, ${argument}${suffix}); }`;
@@ -1370,7 +1370,7 @@ async function checkLateSealedArguments() {
     return {result: run(probe, value, input, 57), events};
   };
   let comparisons = 0;
-  for (const [name, body] of cases) for (const level of [0, 2]) {
+  for (const [name, body] of cases) for (const level of [0, 1, 2]) {
     const label = `late-sealed-argument-${name}-O${level}`;
     const output = join(root, label);
     const code = `export function run(probe, value, input, kind) { ${body} }`;
@@ -1453,7 +1453,7 @@ async function checkEnclosingJoinArguments() {
       Row.create(); Row.width('100%'); ${statement} Row.visibility(0);
     }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `${name}-O${level}`);
       const source = `${output}.js`, abc = `${output}.abc`;
       writeFileSync(source, code);
@@ -1563,7 +1563,7 @@ async function checkOptionalLiteralArguments() {
   for (const [name, body] of variants) {
     const code = `export function run(owner, fallback, text) { ${body} }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `optional-literal-${name}-O${level}`);
       const source = `${output}.js`, abc = `${output}.abc`;
       writeFileSync(source, code);
@@ -1649,7 +1649,7 @@ async function checkGroupedOptionalArguments() {
   for (const [name, body] of variants) {
     const code = `export function run(receiver, input) { ${body} }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `grouped-optional-${name}-O${level}`);
       const input = `${output}.js`, abc = `${output}.abc`;
       writeFileSync(input, code);
@@ -1732,7 +1732,7 @@ async function checkGroupedOptionalInvocations() {
   for (const variant of variants) {
     const code = `export function run(input) { ${variant.expression}; return input.after(); }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const api of [14, 24]) for (const level of [0, 2]) {
+    for (const api of [14, 24]) for (const level of [0, 1, 2]) {
       const label = `guarded-joined-${variant.name}-${api}-O${level}`;
       const output = join(root, label);
       const source = `${output}.js`, abc = `${output}.abc`;
@@ -1790,7 +1790,7 @@ try {
     const code = `export function run(widget, input) { return ${deferred ? `() => ${expression}` : expression}; }`;
     writeFileSync(input, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-O${level}`;
       const output = join(root, label);
       const abc = `${output}.abc`;

@@ -256,7 +256,7 @@ try {
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-API${api}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}.abc`, input]);

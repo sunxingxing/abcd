@@ -86,7 +86,7 @@ try {
   for (const [name, source] of Object.entries(sources)) {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, prefix + source);
-    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${name}-api${api}-O${opt}`;
       const output = join(scratch, label);
       execFileSync(compiler, ['--extension=js', `--target-api-version=${api}`, `--opt-level=${opt}`,

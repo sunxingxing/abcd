@@ -102,7 +102,7 @@ async function checkCarriedReferences() {
     const expected = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(directory, `carried-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const label = `${name}-${api}-O${opt}`;
       const output = join(directory, `carried-${label}`), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -186,7 +186,7 @@ async function checkCheckedArms() {
     const input = join(directory, `checked-arm-${name}.js`);
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).setup;
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const label = `checked-arm-${name}-${api}-O${opt}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -293,7 +293,7 @@ async function checkNestedReferences() {
     const faults = [undefined, 'member', 'metadata', 'metrics', 'load', 'log'];
     if (embedded) faults.push('convert tag');
     for (let i = 0; i < count; ++i) faults.push(`stringify-${i}`, `invoke-${i}`, `convert-${i}`);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${fixture}-O${opt}`), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -375,7 +375,7 @@ try {
   await checkCheckedArms();
   await checkCarriedReferences();
   let compared = 0;
-  for (const api of [12, 24]) for (const opt of [0, 2]) {
+  for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
     const name = `api${api}-O${opt}`;
     const abc = join(directory, `${name}.abc`), out = join(directory, name);
     execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,

@@ -149,7 +149,7 @@ try {
     const original = `export class Derived extends Base { constructor(alternate) { ${body} } }\n`;
     const input = join(scratch, name + ".js");
     writeFileSync(input, original);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${name}-${opt}`);
       const abc = output + ".abc";
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -200,7 +200,7 @@ try {
     } }`;
     const input = join(scratch, `capture-${name}.js`);
     writeFileSync(input, original);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `capture-${name}-${opt}`), abc = output + ".abc";
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
         `--opt-level=${opt}`, `--output=${abc}`, input]);

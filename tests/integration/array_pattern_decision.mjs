@@ -216,7 +216,7 @@ async function compareReceiverPatterns(directory) {
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     const expected = complete && entry(await import('data:text/javascript,' + encodeURIComponent(source)));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(directory, `${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -260,7 +260,7 @@ try {
     const file = join(directory, name + '.js');
     writeFileSync(file, source);
     const expected = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const out = join(directory, `${name}-API${api}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${out}.abc`, file]);

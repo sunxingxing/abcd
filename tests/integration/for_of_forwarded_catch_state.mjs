@@ -18,10 +18,10 @@ const inner = `try {
 } catch (error) { throw error; }`;
 const cleanup = 'catch (error) { if (resource) api.close(resource); throw error; }';
 const variants = [
-  ['catch', inner, cleanup, [0, 2]],
-  ['finally', inner, 'finally { if (resource) api.close(resource); }', [0, 2]],
+  ['catch', inner, cleanup, [0, 1, 2]],
+  ['finally', inner, 'finally { if (resource) api.close(resource); }', [0, 1, 2]],
   ['relay', `try { ${inner} } catch (error) { throw error; }`, cleanup, [0]],
-  ['payload-only', inner, 'catch (error) { api.close(error); throw error; }', [0, 2]],
+  ['payload-only', inner, 'catch (error) { api.close(error); throw error; }', [0, 1, 2]],
 ];
 const cases = variants.map(([name, body, handler, levels]) => ({
   name, levels,
@@ -36,7 +36,7 @@ const cases = variants.map(([name, body, handler, levels]) => ({
 for (const conditional of [false, true]) for (const observeState of [false, true]) {
   cases.push({
     name: `relay-state-${conditional}-${observeState}`,
-    levels: [0, 2], apiVersion: 18,
+    levels: [0, 1, 2], apiVersion: 18,
     source: `export async function run(api, seq) {
       let resource = api.open(0);
       for (const item of seq) resource = api.open(item);
@@ -57,7 +57,7 @@ for (const conditional of [false, true]) for (const observeState of [false, true
 for (const pending of [false, true]) for (const copied of [false, true]) {
   cases.push({
     name: `completion-${pending ? 'pending' : 'normal'}-${copied ? 'copy' : 'direct'}`,
-    levels: [0, 2],
+    levels: [0, 1, 2],
     source: `export async function run(api, seq) {
       let resource = api.open(0);
       try { resource = ${pending ? 'api.open(1)' : '1'}; } finally {
@@ -195,7 +195,7 @@ async function checkDecisions() {
     const path = join(directory, `${name}.js`);
     writeFileSync(path, source);
     const {make: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const {make: recovered} = await recover(path, label, level);
       for (const failure of ['none', 'body', 'acquire', 'advance', 'condition', 'read', 'done']) {

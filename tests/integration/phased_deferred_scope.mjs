@@ -153,7 +153,7 @@ try {
   let comparisons = 0;
   for (const [name, text] of Object.entries(fixtures)) {
     const before = await load(text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`, output = join(directory, label);
       const input = `${output}.mjs`, abc = `${output}.abc`;
       writeFileSync(input, text);

@@ -63,7 +63,7 @@ try {
     const source = join(root, `${name}.js`);
     writeFileSync(source, text);
     const original = await asModule(text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const abc = join(root, `${label}.abc`);
       const destination = join(root, label);

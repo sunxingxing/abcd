@@ -54,7 +54,7 @@ try {
   ];
   for (const name of ['offset', 'offset_catch']) {
     const original = await load(readFileSync(join(fixture, `${name}.js`)));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const stem = `${name}-o${level}`;
       const {record, out} = recover(join(fixture, `${stem}.abc`), stem);
       assert.equal(record.source_status, 0, JSON.stringify(record));

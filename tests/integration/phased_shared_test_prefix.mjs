@@ -194,7 +194,7 @@ async function checkConditionalReference(scratch) {
         } catch (error) { return caught(error); }
       }`;
     writeFileSync(input, original);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, `composed-${name}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -283,7 +283,7 @@ async function checkCatchAnchors(scratch) {
     const original = `export ${form === 'async' ? 'async ' : ''}function run(arg, hooks) { ${body} }`;
     const input = join(scratch, `anchor-${form}.mjs`);
     writeFileSync(input, original);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, `anchor-${form}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -363,7 +363,7 @@ async function checkEarlierEagerArguments(scratch) {
     }
     const input = join(scratch, `earlier-eager-${form}.mjs`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, `earlier-eager-${form}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -439,7 +439,7 @@ async function checkImmediatePredicateArguments(scratch) {
       }`;
       const input = join(scratch, `immediate-predicate-${form}-${suspended}.mjs`);
       writeFileSync(input, original);
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const output = `${input}-O${level}`, abc = `${output}.abc`;
         execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
           `--opt-level=${level}`, `--output=${abc}`, input]);

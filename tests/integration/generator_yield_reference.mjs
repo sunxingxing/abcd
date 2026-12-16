@@ -153,7 +153,7 @@ try {
     }
     return log;
   }
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const file = join(root, 'counters.js'), output = join(root, 'counters-' + level);
     writeFileSync(file, loop);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -176,7 +176,7 @@ try {
     const source = join(root, name + '.js');
     writeFileSync(source, code);
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(root, name + '-O' + level);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module','--merge-abc','--extension=js','--target-api-version=18',

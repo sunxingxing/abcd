@@ -177,7 +177,7 @@ async function compareStaged(root) {
     const original = await stagedLoad(source);
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const api of snapshot ? [24] : [13, 24]) for (const level of [0, 2]) {
+    for (const api of snapshot ? [24] : [13, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -215,7 +215,7 @@ try {
     let value = 42;`;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const api of [13, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [13, 18, 24]) for (const level of [0, 1, 2]) {
       const output = join(root, `${name}-${api}-${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

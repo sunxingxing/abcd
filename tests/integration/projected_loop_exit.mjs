@@ -114,7 +114,7 @@ try {
   const input = join(scratch, 'projected_loop_exit.js');
   writeFileSync(input, source);
   const expected = await import('data:text/javascript,' + encodeURIComponent(source));
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(scratch, `O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${out}.abc`, input]);

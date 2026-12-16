@@ -156,7 +156,7 @@ if (!fail) assert.equal(captured().count, 7);
         js = original.with_suffix(".js")
         js.write_text(source)
         for api in (18, 24):
-            for level in (0, 2):
+            for level in (0, 1, 2):
                 name = f"{js.stem}_api{api}_o{level}"
                 abc = Path(scratch) / f"{name}.abc"
                 subprocess.run([compiler, "--module", "--merge-abc", "--extension=js",
@@ -200,7 +200,7 @@ assert.equal(C.holder.value, 3);
         js = original.with_suffix(".js")
         js.write_text(original.read_text())
         subprocess.run(["node", "--input-type=module", "-e", accessor_runner, str(original)], check=True)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = Path(scratch) / f"{name}_O{level}.abc"
             subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
                             "--extension=js", f"--record-name={name}", f"--output={abc}", str(js)], check=True)
@@ -249,7 +249,7 @@ assert.equal(home.after(), C);
   static instance = new C();
 }}
 """)
-            for level in (0, 2):
+            for level in (0, 1, 2):
                 abc = Path(scratch) / f"{name}_O{level}.abc"
                 subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
                                 "--extension=ts", "--target-api-version=18", f"--record-name={name}",
@@ -295,7 +295,7 @@ assert.throws(() => timer.coerce(3n), TypeError);
 assert.throws(() => timer.coerce(Symbol()), TypeError);
 '''
     subprocess.run(["node", "--input-type=module", "-e", numeric_runner, str(numeric_original)], check=True)
-    for level in (0, 2):
+    for level in (0, 1, 2):
         abc = Path(scratch) / f"parameter_numeric_O{level}.abc"
         subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
                         "--extension=js", "--record-name=parameter_numeric", f"--output={abc}",
@@ -336,7 +336,7 @@ assert.throws(() => Tracker.visit(item => { log.push(item); throw fail; }), erro
 assert.deepEqual(log, [7, 9, 'before', 7, 9, 'inside', 14, 'inside', 16,
   'before', 'acquire', 'next', 'inside', 'close', 'acquire', 'next', 11, 'close']);
 '''
-    for level in (0, 2):
+    for level in (0, 1, 2):
         abc = Path(scratch) / f"member_iterator_O{level}.abc"
         subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
                         "--extension=js", "--record-name=member_iterator", f"--output={abc}",
@@ -497,7 +497,7 @@ try {
         specimen.write_text(source)
         original = specimen.with_suffix(".mjs")
         original.write_text(source)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = Path(scratch) / f"nested_{name}_O{level}.abc"
             subprocess.run([compiler, "--module", "--merge-abc", f"--opt-level={level}",
                             "--extension=js", f"--record-name=nested_{name}", f"--output={abc}",
@@ -589,7 +589,7 @@ assert.deepEqual(events, variant === 'derived' ? ['base', 'field', 'base', 'fiel
         original.write_text(source)
         specimen = original.with_suffix('.ts')
         specimen.write_text(source)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = Path(scratch) / f"nested_field_{variant}_O{level}.abc"
             subprocess.run([compiler, '--module', '--merge-abc', '--extension=ts',
                             '--target-api-version=24', f'--opt-level={level}',

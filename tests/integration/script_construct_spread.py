@@ -152,7 +152,7 @@ def main():
     named_tdz = re.compile(r'throw\.undefinedifholewithname[^\n]*waiting')
     with tempfile.TemporaryDirectory(dir=args.output) as tmp:
         root = Path(tmp)
-        for optimization in (0, 2):
+        for optimization in (0, 1, 2):
             for label, source, extension, language, spread_count in (
                 ('spread', SPREAD, '.ts', 'arkts', 6),
                 ('spread-tdz', SPREAD + TDZ, '.ts', 'arkts', 6),

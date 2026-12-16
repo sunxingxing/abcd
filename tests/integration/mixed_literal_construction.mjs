@@ -81,7 +81,7 @@ export class Probe {
     }
   };
   let cases = 0;
-  for (const optimization of [0, 2]) {
+  for (const optimization of [0, 1, 2]) {
     const output = join(root, `sendable-class-reads-O${optimization}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
@@ -153,7 +153,7 @@ async function checkSpreadFields() {
     const input = join(root, `${name}.js`);
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const output = join(root, `${name}-API18-O${optimization}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
@@ -222,7 +222,7 @@ async function checkFallthrough() {
     const input = join(root, `fallthrough-${count}.js`);
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `fallthrough-${count}-API${api}-O${level}`;
       const output = join(root, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -377,7 +377,7 @@ try {
     const input = join(root, name + '.js');
     writeFileSync(input, source);
     const apis = independent || conditionalCall ? [18] : checked || name === 'initializedField' ? [12, 24] : [12];
-    for (const api of apis) for (const optimization of [0, 2]) {
+    for (const api of apis) for (const optimization of [0, 1, 2]) {
       const output = join(root, `${name}-API${api}-O${optimization}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,

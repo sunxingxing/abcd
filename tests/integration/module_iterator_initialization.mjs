@@ -72,7 +72,7 @@ try {
       ${body}`;
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`), label = `${name}/O${opt}`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${opt}`, `--output=${output}.abc`, input]);

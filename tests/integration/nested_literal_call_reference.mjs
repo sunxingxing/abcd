@@ -156,8 +156,8 @@ function observeConstruction(run, [left, right], fault) {
 async function compareConstruction() {
   let comparisons = 0;
   const cases = [
-    ['optional', 'args.left?.header', 'args.right?.timing', [0, 2]],
-    ['nullish', 'args.header ?? args.empty("left")', 'args.timing ?? args.empty("right")', [0, 2]],
+    ['optional', 'args.left?.header', 'args.right?.timing', [0, 1, 2]],
+    ['nullish', 'args.header ?? args.empty("left")', 'args.timing ?? args.empty("right")', [0, 1, 2]],
     ['nested-test', 'args.left?.header ?? args.empty("left")', 'args.right?.timing ?? args.empty("right")', [2]],
   ];
   for (const [name, left, right, levels] of cases) {
@@ -208,7 +208,7 @@ async function compareNestedConstructionOperands() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `nested-construction-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `nested-construction-${name}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -287,7 +287,7 @@ async function compareStagedCopyArms() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `staged-copy-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `staged-copy-${name}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -389,7 +389,7 @@ async function compareNestedStages() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `nested-stage-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `nested-stage-${name}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -482,7 +482,7 @@ async function compareModulePredicateSnapshots() {
     const original = await loadModulePredicate(fixture);
     assert.deepEqual(original.preInit[0].events, ['lookup', 'flag', 'invoke']);
     assert.deepEqual(original.preInit[1], {tdz: true, events: ['lookup', 'flag']});
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(folder, 'O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -575,7 +575,7 @@ async function compareInheritedLiteralPredicates() {
     const original = await load(input);
     if (name === 'inherited') inline = observe(original, true, true, false, true, 0, true);
     if (name === 'earlier-value') earlier = observe(original, true, true, false, true, 0, true);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `inherited-predicate-${name}-O${level}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -654,7 +654,7 @@ async function compareInlineReferencePrefixes() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `inline-reference-prefix-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `inline-reference-prefix-${name}-O${level}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
@@ -758,7 +758,7 @@ async function compareLiteralArms() {
       }`);
     const original = await loadArm(source, guarded);
     if (guarded) assert.deepEqual(original.beforeInitialization, [undefined, undefined, 'TDZ']);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const output = join(folder, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
@@ -872,7 +872,7 @@ async function compareNestedPhiProducerArms() {
     const input = join(directory, 'nested-phi-' + name + '.js');
     writeFileSync(input, source);
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
-    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const level of [0, 1, 2]) {
       const label = `nested-phi-${name}-API${api}-O${level}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -958,7 +958,7 @@ async function compareProjectedLiteralPhiArms() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).configure;
     const input = join(directory, `projected-literal-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const opt of [0, 1, 2]) {
       const label = `projected-literal-${name}-api${api}-O${opt}`;
       const output = join(directory, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -1093,7 +1093,7 @@ async function compareNestedReferencePrefixes() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `scoped-reference-fields-${count}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `scoped-reference-fields-${count}-O${opt}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -1187,7 +1187,7 @@ async function compareCompletedLiteralArguments() {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -1275,7 +1275,7 @@ async function comparePhasedLiteralChildren() {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -1368,7 +1368,7 @@ async function compareNestedAccessorArguments() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `nested-accessors-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `nested-accessors-${name}-O${opt}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -1468,7 +1468,7 @@ async function compareConditionalMemberArms() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `conditional-member-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `conditional-member-${name}-O${opt}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -1563,7 +1563,7 @@ async function compareRetainedNullishInputs() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `retained-nullish-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `retained-nullish-${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
@@ -1662,7 +1662,7 @@ async function compareReplayedFieldReferences() {
     const input = join(directory, `replayed-field-${name}.mjs`);
     writeFileSync(input, source);
     const {run: original} = await import(pathToFileURL(input));
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `replayed-field-${name}-O${opt}`;
       const output = join(directory, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1742,7 +1742,7 @@ async function compareLiteralWriteback() {
     const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     const input = join(directory, `writeback-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `writeback-${name}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -1804,7 +1804,7 @@ async function compareNestedLiteralReferences() {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
-    for (const api of [12, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;

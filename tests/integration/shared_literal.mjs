@@ -99,7 +99,7 @@ try {
     const reference = (await import(`data:text/javascript,${encodeURIComponent(original)}`)).share;
     const input = join(scratch, `${fixture}.js`);
     writeFileSync(input, original);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, `${fixture}-${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,

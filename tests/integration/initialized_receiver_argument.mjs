@@ -257,7 +257,7 @@ try {
     const input = join(work, name + '.js');
     writeFileSync(input, source);
     const {extend: original} = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const {record, output} = recover(name, opt);
       if (name === 'before_super') {
         class Base { constructor(callback) { callback(); } }
@@ -306,7 +306,7 @@ try {
     const input = join(work, name + '.js');
     writeFileSync(input, source);
     const {make: original} = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const {record, output} = recover(name, opt);
       assert.equal(record.source_complete, true, `${output}: ${JSON.stringify(record.source_failure)}`);
       const recoveredSource = readFileSync(join(output, record.source), 'utf8');
@@ -330,7 +330,7 @@ try {
     }`;
     writeFileSync(join(work, name + '.js'), source);
     const {extend: original} = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const {record, output} = recover(name, opt);
       assert.equal(record.source_complete, true, `${output}: ${JSON.stringify(record.source_failure)}`);
       const {extend: recovered} = await load(readFileSync(join(output, record.source), 'utf8'));
@@ -394,7 +394,7 @@ try {
       catch (error) { events.push('caught', error); }
       return events;
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const {record, output} = recover(name, opt);
       assert.ok(record.source_complete, JSON.stringify(record.source_failure));
       const {extend: recovered} = await load(readFileSync(join(output, record.source), 'utf8'));

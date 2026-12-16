@@ -95,7 +95,7 @@ async function checkAccessorFields() {
     const fixture = join(directory, 'accessor-' + index + '.js');
     writeFileSync(fixture, text);
     const original = (await load(text)).make;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, 'accessor-' + index + '-' + opt);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -200,7 +200,7 @@ async function checkLiveModuleFields() {
     };
     const expected = observe(await load(source));
     assert.deepEqual(expected.slice(0, 2), ['ReferenceError', 'ReferenceError']);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, 'module-' + index + '-' + opt);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -249,7 +249,7 @@ async function checkFieldReceivers() {
     const fixture = join(directory, 'receiver-' + index + '.js');
     writeFileSync(fixture, source);
     const original = (await load(source)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, 'receiver-' + index + '-' + opt);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -276,7 +276,7 @@ try {
     const fixture = join(directory, 'case-' + index + '.js');
     writeFileSync(fixture, text);
     const original = (await load(text)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = index + '-O' + opt;
       const abc = join(directory, stem + '.abc');
       const output = join(directory, stem);

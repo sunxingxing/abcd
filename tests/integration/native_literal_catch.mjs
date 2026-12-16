@@ -86,7 +86,7 @@ try {
   const oracle = await instantiate(readFileSync(join(fixtures, 'literal_catch.js'), 'utf8'));
   const scenarios = ['normal', 'split', 'file', 'path', 'directory 1', 'directory 2', 'getter',
     'noncallable', 'invoke', 'callback 1', 'callback 2', 'callback 3', 'report', 'serializer'];
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(temporary, `O${level}`);
     execFileSync(structure, [join(fixtures, `literal_catch-O${level}.abc`), output, '--value-source']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));

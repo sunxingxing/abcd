@@ -168,7 +168,7 @@ try {
     const expected = exercise((await importFile(input)).factory);
     const script = join(directory, `${name}.js`);
     writeFileSync(script, source);
-    for (const api of [12, 18]) for (const optimize of [0, 2]) {
+    for (const api of [12, 18]) for (const optimize of [0, 1, 2]) {
       const stem = `${name}-api${api}-O${optimize}`;
       const abc = join(directory, `${stem}.abc`);
       const output = join(directory, stem);

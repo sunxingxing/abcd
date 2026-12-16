@@ -96,7 +96,7 @@ async function checkNestedBreak() {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
     const input = join(root, 'nested.js');
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `nested-${copy}-${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -133,7 +133,7 @@ try {
     const {run: expected} = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, name + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -163,7 +163,7 @@ try {
       const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).Probe.run;
       const input = join(root, `${name}-${observed}.js`);
       writeFileSync(input, source);
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const label = `${name}-${observed}-O${level}`;
         const output = join(root, label);
         const abc = output + '.abc';

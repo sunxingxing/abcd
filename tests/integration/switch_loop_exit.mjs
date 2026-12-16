@@ -52,7 +52,7 @@ console.log(JSON.stringify(runs));
   assert.equal(expected.status, 0, expected.stderr);
   const cases = JSON.parse(expected.stdout);
   assert.equal(cases.length, 90);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const out = join(work, `o${opt}`);
     const exported = spawnSync(structure, [join(fixtures, `dispatch-o${opt}.abc`), out,
       '--workers', '8', '--debug-artifacts'], {encoding: 'utf8', timeout: 10000});

@@ -169,11 +169,11 @@ async function observe(run, limit, cutoff, fault) {
 try {
   let comparisons = 0, protectedRejections = 0;
   for (const [variant, asynchronous, completion, levels, defaultLimit] of [
-    ['break-sync', false, 'break', [0, 2]],
-    ['break-async', true, 'break', [0, 2]],
-    ['break-async-default', true, 'break', [0, 2], true],
-    ['continue-async', true, 'continue', [0, 2]],
-    ['return-async', true, 'return output', [0, 2]],
+    ['break-sync', false, 'break', [0, 1, 2]],
+    ['break-async', true, 'break', [0, 1, 2]],
+    ['break-async-default', true, 'break', [0, 1, 2], true],
+    ['continue-async', true, 'continue', [0, 1, 2]],
+    ['return-async', true, 'return output', [0, 1, 2]],
     ['masked-handler', true, 'break', [2]],
     ['observable-cleanup', false, 'break', [2]],
   ]) {

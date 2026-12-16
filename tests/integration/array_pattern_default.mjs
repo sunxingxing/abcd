@@ -91,7 +91,7 @@ try {
     const original = await load(source);
     const file = join(work, name + '.js');
     writeFileSync(file, source);
-    for (const api of [17, 24]) for (const opt of [0, 2]) {
+    for (const api of [17, 24]) for (const opt of [0, 1, 2]) {
       const output = join(work, `${name}-API${api}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=' + api,
@@ -143,7 +143,7 @@ try {
     const original = await load(source);
     const file = join(work, `${name}.js`);
     writeFileSync(file, source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const output = join(work, `${name}-API${api}-O${opt}`), abc = output + '.abc';
       const options = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${opt}`];
       execFileSync(compiler, [...options, `--output=${abc}`, file]);

@@ -7,7 +7,7 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-const [structure,compiler,input,probe,unit,target,metadataProbe] = process.argv.slice(2);
+const [structure,compiler,input,probe,unit,metadataProbe] = process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-sendable-source-'));
 function run(exe,args) { const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:16*1024*1024});assert.ifError(r.error);assert.equal(r.status,0,r.stderr);return r.stdout; }
 try {
@@ -48,7 +48,7 @@ try {
       }
     }
   }`);
-  for (const api of [12, 18]) for (const opt of [0, 2]) {
+  for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
     const label = `named-${api}-${opt}`;
     const binary = join(dir, label + '.abc');
     const options = ['--module', '--merge-abc', '--extension=ts',
@@ -148,7 +148,7 @@ export class Flags {
       'static left: number = 1; static right: number = 1 << 1;'}
   static mask: number = ${expression};
 }`;
-    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const opt of [0, 1, 2]) {
       const label = `static-receiver-${name}-${api}-O${opt}`;
       const input = join(dir, `${label}.ts`);
       const binary = join(dir, `${label}.abc`);
@@ -214,7 +214,7 @@ new Lookup(globalThis.publish);`,
     const input = join(dir, `${family}-slot.mjs`);
     writeFileSync(input, source);
     const expected = await observeModuleSlot(input);
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const label = `${family}-slot-${api}-O${opt}`;
       const options = ['--module', '--merge-abc', '--extension=ts', '--dump-assembly',
         `--target-api-version=${api}`, `--opt-level=${opt}`, `--record-name=${label}`];
@@ -316,7 +316,7 @@ export class Child extends Parent {
   }
 }
 `);
-  for (const api of [12,18]) for (const opt of [0,2]) {
+  for (const api of [12,18]) for (const opt of [0,1,2]) {
     const label=`derived-${api}-O${opt}`;
     const binary=join(dir,label+'.abc'), output=join(dir,label+'-out');
     const again=join(dir,label+'-roundtrip.abc');
@@ -352,7 +352,7 @@ export class Static {
   constructor() { "use sendable"; this.value = 7; }
 }
 `);
-  for (const api of [12,18]) for (const opt of [0,2]) {
+  for (const api of [12,18]) for (const opt of [0,1,2]) {
     const label=`static-${api}-O${opt}`;
     const binary=join(dir,label+'.abc'), output=join(dir,label+'-out');
     const again=join(dir,label+'-roundtrip.abc');
@@ -423,7 +423,7 @@ export class Static {
       ${genericFields.join('\n')}
       constructor() { "use sendable"; }
     }`);
-  for (const api of [12,18]) for (const level of [0,2]) {
+  for (const api of [12,18]) for (const level of [0,1,2]) {
     const options=['--module','--merge-abc','--extension=ts',`--target-api-version=${api}`,`--opt-level=${level}`];
     const output=`${genericOut}-${api}-${level}`;
     run(compiler,[...options,`--output=${genericAbc}`,generic]);
@@ -444,7 +444,7 @@ export class Static {
     export class Publisher {
       constructor(publish) { "use sendable"; publish(() => Captured); }
     }`);
-  for (const api of [12,18]) for (const level of [0,2]) {
+  for (const api of [12,18]) for (const level of [0,1,2]) {
     const output=join(dir,`cloned-storage-${api}-${level}`);
     const binary=output+'.abc';
     run(compiler,['--module','--merge-abc','--extension=ts',`--target-api-version=${api}`,`--opt-level=${level}`,`--output=${binary}`,cloned]);
@@ -466,7 +466,7 @@ export class Static {
       return function() { "use sendable"; return 7; };
     }`, module => module.factory(), '', 0],
   ];
-  for (const [form, source, select, name, length] of sendableFunctions) for (const level of [0, 2]) {
+  for (const [form, source, select, name, length] of sendableFunctions) for (const level of [0, 1, 2]) {
     const label = `sendable-function-${form}-${level}`;
     const input = join(dir, `${label}.ts`);
     const binary = join(dir, `${label}.abc`);
@@ -497,38 +497,50 @@ export class Static {
     assert.equal(fn.length, length);
     assert.equal(await fn(6), 7);
   }
-  if(target) {
-    const targetOut=join(dir,'target-out');run(structure,[target,targetOut,'--value-source','--language-source']);
-    const r=JSON.parse(readFileSync(join(targetOut,'manifest.json'))).records.find(r=>r.entity===28934);
-    assert.equal(r.source_complete,true);assert.equal(r.source_language,'arkts');assert.match(r.source,/\.ets$/);
+  for (const level of [0, 1, 2]) {
+    const base = join(dir, 'gauge-' + level);
+    const target = base + '.abc';
+    writeFileSync(base + '.ts', `export class Gauge {
+      reading: number = 0;
+      constructor(start: number) { "use sendable"; this.reading = start; }
+      read() { return this.reading; }
+    }`);
+    run(compiler,['--module','--merge-abc','--extension=ts','--opt-level='+level,
+      '--record-name=gauge','--output='+target,base+'.ts']);
+    const targetOut=base+'-out';
+    run(structure,[target,targetOut,'--value-source','--language-source']);
+    const r=JSON.parse(readFileSync(join(targetOut,'manifest.json'))).records.find(row=>row.source_language==='arkts');
+    assert.equal(r.source_complete,true);assert.match(r.source,/\.ets$/);
     const meta=JSON.parse(readFileSync(join(targetOut,r.metadata)));
-    const ets=join(dir,'target.ets'),abc=join(dir,'target.abc');writeFileSync(ets,readFileSync(join(targetOut,r.source)));
-    run(compiler,['--module','--merge-abc','--extension=ts','--opt-level=0','--record-name='+meta.descriptor.slice(1,-1),`--output=${abc}`,ets]);
-    const before=JSON.parse(run(probe,[target,'28934'])),after=JSON.parse(run(probe,[abc]));
-    assert.deepEqual(after,before,'real SendableTest round-trip');
+    const ets=base+'-round.ets',abc=base+'-round.abc';writeFileSync(ets,readFileSync(join(targetOut,r.source)));
+    run(compiler,['--module','--merge-abc','--extension=ts','--opt-level='+level,'--record-name='+meta.descriptor.slice(1,-1),`--output=${abc}`,ets]);
+    const before=JSON.parse(run(probe,[target,String(r.entity)])),after=JSON.parse(run(probe,[abc]));
+    assert.deepEqual(after,before,'authored Gauge round-trip');
     const c=before[0].classes[0];assert.equal(before[0].shared,false);assert.equal(before[0].sendable_environments,0);assert.equal(c.kind,1);assert.equal(c.length,1);
     assert.equal(c.heritage,false);assert.equal(c.constructor_sendable_flag,false);
-    assert.deepEqual(c.fields,[{name:'taskId',mask:1,placement:0}]);assert.equal(c.instance_count,1);
-    assert.equal(c.sendable_environments,0);assert.deepEqual(c.sets,['taskId','taskId']);
-    assert.deepEqual(c.members,[{name:'getTaskId',kind:0,length:0,placement:0}]);
-    assert.deepEqual(before[0].exports,[{slot:0,local:'SendableTest',export:'SendableTest'}]);
+    assert.deepEqual(c.fields,[{name:'reading',mask:1,placement:0}]);assert.equal(c.instance_count,1);
+    assert.equal(c.sendable_environments,0);assert.deepEqual(c.sets,['reading','reading']);
+    assert.deepEqual(c.members,[{name:'read',kind:0,length:0,placement:0}]);
+    assert.deepEqual(before[0].exports,[{slot:0,local:'Gauge',export:'Gauge'}]);
     if(metadataProbe) {
-      const location=JSON.parse(run(metadataProbe,[target,'29066','9']));
+      const creator=meta.methods.find(m=>m.class_sites?.some(s=>s.form==='sendable'));
+      const site=creator.class_sites.find(s=>s.form==='sendable');
+      const location=JSON.parse(run(metadataProbe,[target,String(creator.entity),String(site.pc)]));
       const bytes=readFileSync(target),mask=location.field_types+10;
       // Pinned literal wire format: count:u32, STRING:u8+entity:u32,
       // INTEGER:u8+mask:u32. Mutate only the mask in a temporary ABC copy.
       assert.equal(bytes.readUInt32LE(mask),1);bytes.writeUInt32LE(256,mask);
       const ADLER_MOD=65521;let a=1,b=0;for(let i=12;i<bytes.length;++i){a=(a+bytes[i])%ADLER_MOD;b=(b+a)%ADLER_MOD;}
       bytes.writeUInt32LE(((b<<16)|a)>>>0,8);
-      const broken=join(dir,'bad-mask.abc'),brokenOut=join(dir,'bad-mask-out');writeFileSync(broken,bytes);
+      const broken=base+'-bad.abc',brokenOut=base+'-bad-out';writeFileSync(broken,bytes);
       run(structure,[broken,brokenOut,'--value-source','--language-source']);
       const previous=JSON.parse(readFileSync(join(targetOut,'manifest.json'))),changed=JSON.parse(readFileSync(join(brokenOut,'manifest.json')));
-      const refusal=changed.records.find(r=>r.entity===28934);
+      const refusal=changed.records.find(row=>row.entity===r.entity);
       assert.equal(refusal.source_complete,false);assert.equal(refusal.source_sendable.kind,6);
       assert.equal(refusal.source_sendable.field,0);assert.equal(refusal.source_sendable.mask,256);
-      assert.equal(refusal.source_sendable.pc,9);assert.equal(refusal.source_sendable.working_pc,9);
+      assert.equal(refusal.source_sendable.pc,site.pc);assert.equal(refusal.source_sendable.working_pc,site.pc);
       assert(refusal.source_causes.some(c=>c.domain==='abcd::abc::SendableFieldError'&&c.value===2));
-      for(const old of previous.records)if(old.source_complete && old.entity!==28934) {
+      for(const old of previous.records)if(old.source_complete && old.entity!==r.entity) {
         const now=changed.records.find(r=>r.entity===old.entity);assert.equal(now.source_complete,true);
         assert.equal(now.source,old.source);assert.deepEqual(readFileSync(join(brokenOut,now.source)),readFileSync(join(targetOut,old.source)));
       }

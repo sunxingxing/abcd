@@ -164,7 +164,7 @@ try {
     const sourcePath = join(directory, `${shape.name}-${shape.route}.js`);
     writeFileSync(sourcePath, source);
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const name = `${shape.name}-${shape.route}-O${opt}`;
       const abc = join(directory, `${name}.abc`);
       const output = join(directory, name);

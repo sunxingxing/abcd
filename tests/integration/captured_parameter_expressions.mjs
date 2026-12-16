@@ -172,7 +172,7 @@ try {
     const input = join(scratch, name + '.js');
     writeFileSync(input, source);
     const receiverEntry = name.startsWith('receiverEntry');
-    for (const api of receiverEntry ? [12, 18, 24] : [18]) for (const level of [0, 2]) {
+    for (const api of receiverEntry ? [12, 18, 24] : [18]) for (const level of [0, 1, 2]) {
       const output = join(scratch, `${name}-API${api}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', `--target-api-version=${api}`,
@@ -218,7 +218,7 @@ try {
     }
   };
   let derivedChecks = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(scratch, `derived-receiver-default-O${level}`);
     const abc = output + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
@@ -295,7 +295,7 @@ try {
     const expected = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(scratch, name + '.js');
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=24',
@@ -319,7 +319,7 @@ try {
   const methodDefault = join(scratch, 'method-default.js');
   writeFileSync(methodDefault,
     'export function take(input = {id: 3, method() { return this.id; }}) { return input; }');
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(scratch, 'method-default-O' + level);
     const abc = output + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=24',
@@ -357,7 +357,7 @@ try {
       const fn = {[callableName]: (value = fn.audioDevice) => () => value}[callableName];
       return fn;
     };
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(scratch, `${name}-API${api}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`,

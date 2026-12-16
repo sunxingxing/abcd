@@ -72,7 +72,7 @@ async function checkPredicateArguments() {
       catch (error) { return error; }
     }`;
     const original = (await load(source)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const work = join(directory, `predicate-${index}-O${opt}`);
       mkdirSync(work);
       writeFileSync(join(work, 'source.js'), source);
@@ -129,7 +129,7 @@ async function checkForwardedFieldSnapshots() {
     return {trace, result: run(receiver, entry, 'left', 'right', prefix)};
   }
   const original = (await load(source)).run;
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const work = join(directory, `forwarded-fields-O${opt}`);
     mkdirSync(work);
     writeFileSync(join(work, 'source.js'), source);
@@ -162,7 +162,7 @@ async function checkSavedClassMembers() {
     ['complete', `run(${parameters}) { return receiver.send({ index: entry.index, left, right, prefix }); }`],
     ['standalone', ''],
   ];
-  for (const [label, member] of variants) for (const opt of [0, 2]) {
+  for (const [label, member] of variants) for (const opt of [0, 1, 2]) {
     const work = join(directory, `call-reference-${label}-O${opt}`);
     mkdirSync(work);
     const source = label === 'standalone'
@@ -298,7 +298,7 @@ async function checkNestedInvocationSnapshots() {
       catch (error) { return fail(error, saved); }
     }`;
     const original = (await load(source)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const work = join(directory, `nested-invocation-${name}-O${opt}`);
       mkdirSync(work);
       writeFileSync(join(work, 'source.js'), source);
@@ -443,7 +443,7 @@ async function checkOptionalCallCompletion() {
     const body = caught ? `try { receiver.${statement} } catch (error) { return fail(error, count); }` : `receiver.${statement}`;
     const source = `export function run(receiver, key, entry, report, fail) { let count = entry.initial; ${body} }`;
     const original = (await load(source)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const work = join(directory, `optional-completion-${name}-O${opt}`);
       mkdirSync(work);
       writeFileSync(join(work, 'source.js'), source);
@@ -483,7 +483,7 @@ try {
       return index;
     }`;
     const original = (await load(source)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const work = join(directory, `${siblingRead ? 'sibling' : 'update'}-O${opt}`);
       mkdirSync(work);
       writeFileSync(join(work, 'source.js'), source);

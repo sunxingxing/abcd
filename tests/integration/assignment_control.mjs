@@ -124,7 +124,7 @@ const scratch = mkdtempSync(join(tmpdir(), "abcd-assignment-control-"));
 try {
   const input = join(scratch, "assignment.js");
   writeFileSync(input, source);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(scratch, `result-${level}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,

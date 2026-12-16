@@ -24,7 +24,7 @@ async function recover(source, level, label, api = 18) {
 }
 
 try {
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     const events = [];
     globalThis.measure = key => { events.push(key); return 20; };
     globalThis.options = {get width() { events.push('read'); return 7; }};

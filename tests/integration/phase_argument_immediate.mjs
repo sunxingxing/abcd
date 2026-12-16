@@ -117,7 +117,7 @@ async function checkSelectedLiteralArms() {
       catch (e) { return p.fail(e); }
     }`);
     const original = (await import(pathToFileURL(input))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const recovered = await recover(input, `selected-arm-${kind}`, level);
       for (const enabled of [false, true]) for (const existing of [false, true]) {
         const {events} = observeSelectedArm(original, enabled, existing);
@@ -181,7 +181,7 @@ async function checkAwaitedArguments() {
     const input = join(work, name + '.mjs');
     writeFileSync(input, `export async function run(target, make, seed, n) { ${body} }`);
     const original = (await import(pathToFileURL(input))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const recovered = await recover(input, name, level);
       for (const n of [null, 0, 7]) for (const mode of ['normal', 'absent', 'getter', 'throw', 'reject']) {
         assert.deepEqual(await observeAwaited(recovered, n, mode), await observeAwaited(original, n, mode),

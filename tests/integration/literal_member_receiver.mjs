@@ -78,7 +78,7 @@ async function compareLiteralMemberReceivers() {
     const original = await load(source);
     const input = join(directory, `literal-receiver-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `literal-receiver-${name}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -177,7 +177,7 @@ async function compareCheckedReceivers() {
     const expected = await load(text);
     const path = join(directory, `checked-${name}.js`);
     writeFileSync(path, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(directory, `checked-${name}-O${opt}`);
       const abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
@@ -266,7 +266,7 @@ async function compareSpreadReceiverCursors() {
     writeFileSync(path, `export function run(input) { ${body} }`);
     const original = (await import(pathToFileURL(path))).run;
     if (name === 'explicitLength') assert.equal(observe(original, undefined, '').value[1], 2);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-${api}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

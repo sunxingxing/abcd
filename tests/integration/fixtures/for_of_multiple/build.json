@@ -255,6 +255,24 @@
     },
     {
       "source": "saved_iterable.js",
+      "abc": "saved_iterable-O1.abc",
+      "mode": "O1",
+      "source_sha256": "49702f1a1e2b0ec26324e45996608fd530927af58cb726b1fe99113839cc33ac",
+      "abc_sha256": "4f9fb3ca26a6f10d5e0c6e2ce3f37506b75fa787d0b77ba9193e966faf7e93e7",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--target-api-version=18",
+        "--record-name=for_of_saved_iterable",
+        "--source-file=saved_iterable.js",
+        "--output=tests/integration/fixtures/for_of_multiple/saved_iterable-O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/for_of_multiple/saved_iterable.js"
+      ]
+    },
+    {
+      "source": "saved_iterable.js",
       "abc": "saved_iterable-O2.abc",
       "mode": "O2",
       "source_sha256": "49702f1a1e2b0ec26324e45996608fd530927af58cb726b1fe99113839cc33ac",

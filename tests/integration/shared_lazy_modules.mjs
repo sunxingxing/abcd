@@ -69,7 +69,7 @@ try {
   for (const [index, fixture] of cases.entries()) {
     const input = join(work, `fixture-${index}.ts`);
     writeFileSync(input, fixture.source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `case-${index}-O${opt}`;
       const first = exported(compile(input, label, opt), label);
       const text = readFileSync(first.path, 'utf8');

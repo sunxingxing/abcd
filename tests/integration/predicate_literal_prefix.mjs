@@ -72,7 +72,7 @@ try {
     const {run: original} = await asModule(text);
     const input = join(directory, `${name}.js`);
     writeFileSync(input, text);
-    for (const api of [12, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-${api}-O${opt}`);
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
         `--opt-level=${opt}`, `--output=${output}.abc`, input]);

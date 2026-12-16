@@ -78,7 +78,7 @@ const cases = [
 ];
 try {
   writeFileSync(join(dir, 'callbacks.mjs'), 'export function invoke(add, subtract) { return [add(), subtract()]; }');
-  for (const [kind, code, observe] of cases) for (const level of [0, 2]) {
+  for (const [kind, code, observe] of cases) for (const level of [0, 1, 2]) {
     const label = `${kind}-O${level}`;
     const source = join(dir, label + '.ts');
     const abc = join(dir, label + '.abc');
@@ -96,7 +96,7 @@ try {
   }
   // A Sendable function can write an initialized ESM local. A lexical
   // capture has no such slot, even when its spelling is identical.
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     for (const [kind, body] of [
       ['direct', 'current = value; return value;'],
       ['readback', 'current = value; return current;'],
@@ -134,7 +134,7 @@ try {
   writeFileSync(collision, `export function factory() {
     return {globalThis: function() { "use sendable"; return globalThis; }}.globalThis;
   }`);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(dir, `realm-shadow-O${level}.abc`);
     compile(collision, abc, level);
     const result = decompile(abc, join(dir, `realm-shadow-O${level}-source`));
@@ -152,7 +152,7 @@ try {
   }`;
   const file = join(dir, 'shadow.ts');
   writeFileSync(file, shadow);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(dir, `shadow-O${level}.abc`);
     compile(file, abc, level);
     const result = decompile(abc, join(dir, `shadow-O${level}-source`));

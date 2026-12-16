@@ -79,7 +79,7 @@ try {
     const js = join(dir, `${name}.js`);
     const expected = await load(original);
     writeFileSync(js, original);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const abc = join(dir, `${label}.abc`);
       const out = join(dir, label);

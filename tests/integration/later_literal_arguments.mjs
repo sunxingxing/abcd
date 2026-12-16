@@ -237,7 +237,7 @@ import {code} from './nested-codes.mjs';
 export function run(state) { return ${expression}; }`;
     writeFileSync(source, original);
     const expected = await evaluate(original, join(root, `nested-${name}.mjs`));
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `nested-${name}-${api}-O${level}`;
       const output = join(root, label), abc = `${output}.abc`;
       compile(source, abc, api, level);
@@ -338,7 +338,7 @@ export function run(state) {
     const source = join(root, `optional-construction-${name}.ts`);
     writeFileSync(source, text);
     const expected = await load(root, text, name);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `optional-construction-${name}-${api}-O${level}`;
       const output = join(root, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
@@ -420,7 +420,7 @@ export function run(state) {
     const source = join(root, `field-continuation-${name}.js`);
     writeFileSync(source, text);
     const original = await load(root, name, text);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `field-continuation-${name}-${api}-O${level}`;
       const output = join(root, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
@@ -507,7 +507,7 @@ async function checkConstructedFallbackArms() {
     const input = join(root, `fallback-arm-${name}.js`);
     writeFileSync(input, original);
     const expected = await load(root, name, original);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `fallback-arm-${name}-${api}-O${level}`;
       const output = join(root, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,
@@ -605,7 +605,7 @@ async function checkAssignmentReferences() {
     const text = `export function run(api, state, previous) { ${body} }`;
     writeFileSync(input, text);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `assignment-${name}-${api}-O${level}`;
       const output = join(root, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
@@ -686,7 +686,7 @@ async function checkLinearLiteralReferences() {
     const text = `export function run(fs, file, off) { ${body} return off; }`;
     writeFileSync(input, text);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `linear-${name}-${api}-O${level}`;
       const output = join(root, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -775,7 +775,7 @@ async function checkIndependentSelectionBeforeFields() {
     const input = join(root, `independent-field-${name}.js`);
     writeFileSync(input, source);
     const original = await load(source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `independent-field-${name}-${api}-O${level}`;
       const output = join(root, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -869,7 +869,7 @@ async function checkNestedLaterFieldArguments() {
     const input = join(root, `nested-later-field-${name}.js`);
     writeFileSync(input, text);
     const original = await load(text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `nested-later-field-${name}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -956,7 +956,7 @@ async function checkEarlierComposedArguments() {
     const original = await load(source);
     if (name === 'await') inline = await observe(original, true, true);
     if (name === 'earlier-statement') separate = await observe(original, true, true);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `earlier-composed-${name}-O${level}`;
       const output = join(root, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1048,7 +1048,7 @@ async function checkNestedPredicateSnapshot() {
     const original = await load(source);
     if (name === 'catch') inline = await observe(original, true, 0, true);
     if (name === 'retained') retained = await observe(original, true, 0, true);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `nested-predicate-snapshot-${name}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1139,7 +1139,7 @@ async function checkComposedPredicateReferences() {
     const source = join(root, 'composed-predicate-' + name + '.mjs');
     writeFileSync(source, text);
     const original = await load(text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, 'composed-predicate-' + name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1254,7 +1254,7 @@ async function checkStagedLiteralPrefix() {
     const input = join(root, 'staged-prefix-' + name + '.mjs');
     writeFileSync(input, fixture);
     const original = await load(fixture);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, 'staged-prefix-' + name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1291,7 +1291,7 @@ try {
   await checkConstructedFallbackArms();
   await checkNestedReferences();
   await checkAssignmentReferences();
-  for (const {name, args, before = '', caught, async = true, levels = [0, 2], targets = [12, 18]} of cases) {
+  for (const {name, args, before = '', caught, async = true, levels = [0, 1, 2], targets = [12, 18]} of cases) {
     const input = join(root, `${name}.js`);
     const body = `${before} return ${async ? 'await ' : ''}api.nav(${args});`;
     const code = `export ${async ? 'async ' : ''}function run(api, model, route, value) {

@@ -87,7 +87,7 @@ try {
     [['next'], ['throw', 9], ['next', 10]],
     [['return', 11], ['next']],
   ];
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const {out, record} = recover(join(fixture, `delegate-o${opt}.abc`), `export-o${opt}`);
     assert.equal(record.source_status, 0, JSON.stringify(record));
     const text = readFileSync(join(out, record.source), 'utf8');

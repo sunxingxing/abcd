@@ -298,7 +298,7 @@ try {
   const input = join(scratch, 'await_selections.js');
   writeFileSync(input, source);
   const expected = await import('data:text/javascript,' + encodeURIComponent(source));
-  for (const api of [12, 18]) for (const level of [0, 2]) {
+  for (const api of [12, 18]) for (const level of [0, 1, 2]) {
     const label = `API${api}/O${level}`;
     const out = join(scratch, `api${api}-O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

@@ -187,7 +187,7 @@ async function checkFixedCloseFrames() {
         }
         intact(value) { return value + 1; }
       }`;
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const label = `fixed-close-${suspends}-${abrupt.startsWith('break')}-${readsReceiver}-O${level}`;
         const input = join(directory, label + '.js'), output = join(directory, label), binary = output + '.abc';
         writeFileSync(input, source);
@@ -285,7 +285,7 @@ async function checkClassEntryFrames() {
   let cases = 0;
   for (const nested of [false, true]) for (const staticMethod of [false, true]) {
     for (const suspends of [false, true]) for (const abrupt of ['return 5;', 'break;']) {
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const method = `${staticMethod ? 'static ' : ''}${suspends ? 'async ' : ''}probe(items, decide, log) {
           try {
             for (const item of items) {
@@ -343,7 +343,7 @@ export class Fixture {
   }
 }
 `);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const output = join(directory, `contextual-async-${api}-${level}`);
       const binary = output + '.abc';
       compile(input, binary, api, level);
@@ -413,7 +413,7 @@ export class Fixture {
     const nativeInput = join(directory, name + '-native.js');
     if (ark) writeFileSync(nativeInput, source + observe.toString() + '\n' + samples.toString() +
       `\nsamples(probe, ${suspends}).then(result => print(JSON.stringify(result)));\n`);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${name}-API${api}-O${level}`;
       const output = join(directory, label);
       compile(input, output + '.abc', api, level);

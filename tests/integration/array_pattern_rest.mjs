@@ -253,7 +253,7 @@ try {
     const input = join(scratch, `${name}.js`);
     const readsInput = name === 'discarded' || name === 'discardedAfterHead' || name === 'retainedAfterHead';
     writeFileSync(input, `export function run(values, capture${readsInput ? ', input' : ''}) { ${body} }\n`);
-    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${name}-api${api}-O${opt}`;
       const out = join(scratch, label);
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`,

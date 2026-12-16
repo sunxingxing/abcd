@@ -61,7 +61,7 @@ try {
     const exception = name === 'ambientPhased' ? 'try { value += 2; } catch (error) { value = error; }' : '';
     const read = name === 'ambientStraight' ? 'export function read() { return Extra; }' : '';
     writeFileSync(file, `${declaration}\nexport { Extra as Public, Extra as Alternate };\nexport let value = 1;\n${exception}\n${read}\n`);
-    for (const api of [12, 14, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 14, 18]) for (const level of [0, 1, 2]) {
       const prefix = join(work, `${name}-${api}-${level}`);
       compile(file, prefix + '.abc', api, level);
       const original = inspect(prefix + '.abc', prefix);

@@ -45,7 +45,7 @@ class PhaseNestedCallees(unittest.TestCase):
             earlier = (f'p.left(p.guard(v = {value}, null) || (p.observe, v === undefined) ? '
                        '(p.observe, undefined) : v[p.pick()](), null)')
             expression = outer.replace('EARLY', earlier)
-            for level in (0, 2):
+            for level in (0, 1, 2):
                 with self.subTest(value=value, outer=outer, level=level), tempfile.TemporaryDirectory() as temporary:
                     program = f'''export function run(p, q) {{
                         let v;
@@ -60,7 +60,7 @@ class PhaseNestedCallees(unittest.TestCase):
     @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
     def test_selected_argument(self):
         for callee in ('parameter', 'module', 'saved_getter', 'closure', 'late_plain', 'late_member'):
-            for level in (0, 2):
+            for level in (0, 1, 2):
                 with self.subTest(callee=callee, level=level), tempfile.TemporaryDirectory() as temporary:
                     binding = 'import { convert } from "./dependency.mjs";\n' if callee == 'module' else ''
                     arguments = 'base, input, lookup, unit' if binding else 'base, input, lookup, unit, convert'
@@ -82,13 +82,13 @@ class PhaseNestedCallees(unittest.TestCase):
                     '''
                     source, out, record = recover(Path(temporary), program, level, 18)
                     if callee == 'late_plain' and record['source_status'] != 0:
-                        # This form still needs a proof for an effectful plain callee
-                        # inside the member-call interval. Check its exact refusal.
-                        self.assertEqual(record['source_status'], 3)
-                        self.assertEqual(record['source_failure']['call_reference']['kind'], 1)
-                        continue
-                    self.assertEqual(record['source_status'], 0, record.get('source_failure'))
-                    subprocess.run(['node', HARNESS, source, out / record['source'], callee], check=True)
+                        self.assertEqual(record['source_status'], 5, record.get('source_failure'))
+                        emitted = out / record['approximate_source']
+                        self.assertIn('APPROXIMATE', emitted.read_text())
+                    else:
+                        self.assertEqual(record['source_status'], 0, record.get('source_failure'))
+                        emitted = out / record['source']
+                    subprocess.run(['node', HARNESS, source, emitted, callee], check=True)
 
 
 if __name__ == '__main__':

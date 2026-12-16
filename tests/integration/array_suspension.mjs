@@ -96,7 +96,7 @@ function generatorTrace(make, length, resume) {
 try {
   let cases = 0;
   const fixtures = Object.entries(asyncBodies).map(([name, body]) =>
-    ({name, source: `export async function make(receiver, before, after) { ${body} }`, levels: [0, 2]}));
+    ({name, source: `export async function make(receiver, before, after) { ${body} }`, levels: [0, 1, 2]}));
   fixtures.push({name: 'yielded', source: 'export function* make(receiver) { return [...(yield receiver.items()), 0]; }',
     levels: [0], generator: true});
   for (const {name, source, levels, generator} of fixtures) {

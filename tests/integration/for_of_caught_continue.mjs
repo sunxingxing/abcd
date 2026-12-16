@@ -80,7 +80,7 @@ try {
   const reference = await load(source);
   const input = join(directory, 'caught-continue.js');
   writeFileSync(input, source);
-  for (const api of [12, 18]) for (const level of [0, 2]) {
+  for (const api of [12, 18]) for (const level of [0, 1, 2]) {
     const label = `api${api}-O${level}`;
     const output = join(directory, label);
     const abc = output + '.abc';

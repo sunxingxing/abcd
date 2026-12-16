@@ -102,7 +102,7 @@ try {
       try { return [events, run(x, 7)]; }
       catch (error) { assert.equal(error, marker); return [events, 'thrown']; }
     };
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, 'saved-' + comparisons);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -122,7 +122,7 @@ try {
     const original = (await import('data:text/javascript,' + encodeURIComponent(originalText))).example;
     const source = join(root, name + '.js');
     writeFileSync(source, originalText);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';

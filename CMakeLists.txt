@@ -1026,7 +1026,7 @@ if(BUILD_TESTING)
   add_test(NAME completion_ports_test COMMAND completion_ports_test)
   add_test(NAME completion_ports_ordinary_try_test COMMAND completion_ports_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc caught)
-  foreach(optimization IN ITEMS 0 2)
+  foreach(optimization IN ITEMS 0 1 2)
     add_test(NAME completion_ports_retained_cleanup_O${optimization}_test COMMAND completion_ports_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/retained_cleanup-O${optimization}.abc
       run 0 retained-cleanup)
@@ -1239,7 +1239,7 @@ if(BUILD_TESTING)
     else()
       set(awaited_methods 412 440 468 496)
     endif()
-    foreach(opt IN ITEMS 0 2)
+    foreach(opt IN ITEMS 0 1 2)
       foreach(method IN LISTS awaited_methods)
         set(test_name "iterator_awaited_api${api}_o${opt}_${method}")
         add_test(NAME ${test_name} COMMAND close_completion_probe
@@ -4246,7 +4246,7 @@ if(BUILD_TESTING)
         endif()
       endif()
       foreach(suspension_case IN ITEMS await await_catch generator generator_finally async_generator_finally)
-        foreach(optimization IN ITEMS 0 2)
+        foreach(optimization IN ITEMS 0 1 2)
           set(suspension_test shared_suspension_${suspension_case}_O${optimization})
           set(suspension_oracle)
           if(suspension_case STREQUAL "async_generator_finally" AND TARGET ark_previewer_oracle)
@@ -5101,7 +5101,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_follow.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/shared_follow)
       foreach(scenario IN ITEMS loopRoutes taggedLoops iteratorFinally whenCallback iterationCapture)
-        foreach(optimization IN ITEMS 0 2)
+        foreach(optimization IN ITEMS 0 1 2)
           set(test_name "shared_continuation_${scenario}_O${optimization}_test")
           add_test(NAME ${test_name} COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_continuation_matrix.mjs
@@ -5375,13 +5375,15 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure> $<TARGET_FILE:concurrent_roundtrip_probe>
           "${ABCD_CONCURRENT_COMPILER}")
       endif()
-      if(EXISTS "${ABCD_CONCURRENT_INPUT}" AND EXISTS "${ABCD_CONCURRENT_COMPILER}")
+      if(EXISTS "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME sendable_source_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_source.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}"
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_source/closed.abc
           $<TARGET_FILE:sendable_roundtrip_probe> $<TARGET_FILE:sendable_class_test>
-          "${ABCD_CONCURRENT_INPUT}" $<TARGET_FILE:sendable_metadata_probe>)
+          $<TARGET_FILE:sendable_metadata_probe>)
+      endif()
+      if(EXISTS "${ABCD_CONCURRENT_INPUT}" AND EXISTS "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME sendable_metadata_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_metadata.mjs
           $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic> $<TARGET_FILE:sendable_metadata_test>

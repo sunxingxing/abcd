@@ -95,7 +95,7 @@ try {
     const original = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(scratch, name + '.js');
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const destination = join(scratch, name + '-O' + level);
       const abc = destination + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=14',

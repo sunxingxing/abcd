@@ -20,6 +20,11 @@
           "sha256": "c4d492f4373c18899a03680439d7758a12acd60712231952b96ea684cce0d654"
         },
         {
+          "opt_level": 1,
+          "path": "offset-o1.abc",
+          "sha256": "33d1b07f596df9c2ef24a2670acad8a0125e62a39f28175e4b0edf8156f05f91"
+        },
+        {
           "opt_level": 2,
           "path": "offset-o2.abc",
           "sha256": "95854b3ba8ba89525bfef26b4c618772f54a9ca93e4d924203aa2197281eb2eb"
@@ -36,6 +41,11 @@
           "opt_level": 0,
           "path": "offset_catch-o0.abc",
           "sha256": "48cbb21b4439ef5c76fd047e6b415926639dbb171ed1aab13dc7ead34c491b86"
+        },
+        {
+          "opt_level": 1,
+          "path": "offset_catch-o1.abc",
+          "sha256": "d69d1a639d5f6756dbad1d47fdd99de8a1fe6826761cc02eff3c997a3ac55a88"
         },
         {
           "opt_level": 2,

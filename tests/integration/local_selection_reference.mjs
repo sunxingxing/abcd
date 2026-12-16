@@ -79,7 +79,7 @@ try {
     const sourcePath = join(directory, `${name}.js`);
     writeFileSync(sourcePath, source);
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const abc = join(directory, `${name}-O${opt}.abc`);
       const output = join(directory, `${name}-O${opt}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

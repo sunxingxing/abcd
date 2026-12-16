@@ -71,7 +71,7 @@ try {
  }
  export async function member(object, ...args) { return object.method(...args); }
  `);
- for(const opt of [0,2]) {
+ for(const opt of [0,1,2]) {
    const abc=join(dir,'async-O'+opt+'.abc'),dest=join(dir,'async-O'+opt);
    run(metadata.compiler,['--module','--merge-abc','--target-api-version=12','--opt-level='+opt,'--output='+abc,asyncInput]);
    run(structure,[abc,dest,'--value-source','--language-source']);
@@ -199,7 +199,7 @@ try {
    const original = await loadRun(source);
    const js = join(dir, `${name}.js`);
    writeFileSync(js, source);
-   for (const api of [18, 24]) for (const opt of [0, 2]) {
+   for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
      const dest = join(dir, `${name}-${api}-O${opt}`), abc = dest + '.abc';
      const options = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${opt}`];
      run(metadata.compiler, [...options, `--output=${abc}`, js]);

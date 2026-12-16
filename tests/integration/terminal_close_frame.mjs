@@ -304,7 +304,7 @@ let observerComparisons = 0;
 let factoryComparisons = 0;
 try {
   const original = (await load(source)).Subject;
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     const {out, record} = exportRecord('terminal', source, api, level);
     assert.equal(record.source_complete, true, JSON.stringify(record));
     assert.equal(record.source_conditional_bindings, undefined);
@@ -441,7 +441,7 @@ try {
     }
   }
   const independent = (await load(independentHandlers)).Subject;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const name = 'independent-handlers';
     const {out, record} = exportRecord(name, independentHandlers, 18, level);
     assert.equal(record.source_complete, false);
@@ -492,7 +492,7 @@ try {
           if (mode === 'handler-getter') throw new RangeError();
         } };
       }), mode, mismatch);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const {out, record} = exportRecord(name, text, api, level);
       assert.equal(record.source_complete, true, `${name} API ${api} O${level}: ${JSON.stringify(record.source_conditional_bindings)}`);
       assert.equal(record.source_conditional_bindings, undefined);
@@ -508,13 +508,13 @@ try {
       }
     }
   }
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     const {record} = exportRecord('factory-observed-frame', observedFactory, api, level);
     assert.equal(record.source_complete, false, `API ${api} O${level}: observed frame identity`);
     assert.ok(record.source_conditional_bindings?.length);
   }
   let externalSlotComparisons = 0;
-  for (const nested of [false, true]) for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const nested of [false, true]) for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     for (const moduleSlots of [1, 4]) {
       const name = `external-slot-${Number(nested)}-${moduleSlots}`;
       const text = externalSlotFactory(moduleSlots, nested);

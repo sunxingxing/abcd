@@ -146,7 +146,7 @@ async function checkInstanceReceivers() {
     }
   };
   let comparisons = 0;
-  for (const [name, source] of Object.entries(cases)) for (const api of [18, 24]) for (const opt of [0, 2]) {
+  for (const [name, source] of Object.entries(cases)) for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
     const label = `instance-receiver-${name}-${api}-O${opt}`;
     const {record, output} = exportModule(label, source, opt, api);
     if (name === 'precedingEffect' && !record?.source_complete) {
@@ -168,7 +168,7 @@ async function checkInstanceReceivers() {
 try {
   console.log(`${await checkInstanceReceivers()} instance field receiver behavior comparisons`);
   for (const kind of ['static', 'instance', 'buffer-method']) for (const api of [18, 24])
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const name = `buffered-${kind}-API${api}-O${optimization}`;
       const source = bufferedFields(kind);
       const {record, output} = exportModule(name, source, optimization, api);
@@ -183,7 +183,7 @@ try {
       }
     }
 
-  for (const optimization of [0, 2]) {
+  for (const optimization of [0, 1, 2]) {
     const suffix = '-O' + optimization;
     const {Fields, values, set} = await read(exportModule('capture' + suffix, `
       class Local {}

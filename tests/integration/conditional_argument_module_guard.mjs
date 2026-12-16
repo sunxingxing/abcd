@@ -137,7 +137,7 @@ async function checkObjectPredicateOperands() {
       }`;
     const input = join(directory, `object-predicate-${name}.mjs`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `object-predicate-${name}-O${opt}`, output = join(directory, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${opt}`,
         `--output=${abc}`, input]);
@@ -231,7 +231,7 @@ async function checkRealmArgumentPrefixes() {
       }`;
     const input = join(directory, `realm-${name}.mjs`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `realm-${name}-O${opt}`, out = join(directory, label), abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -293,7 +293,7 @@ async function checkRetainedCallee() {
       }`;
     const input = join(directory, name + '.mjs');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, name + opt);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
@@ -318,7 +318,7 @@ try {
     const source = `${moduleImport}\n${body}`;
     const input = join(directory, `${name}.mjs`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`, output = join(directory, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${opt}`,
         `--output=${abc}`, input]);

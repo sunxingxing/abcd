@@ -286,7 +286,7 @@ async function checkObjectMemberReference() {
     const input = join(root, name + '.js');
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const out = join(root, `${name}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
@@ -374,7 +374,7 @@ async function checkPublishedSiblingOperands() {
     const label = `published-siblings-${count}-${remember}`;
     const input = join(root, label + '.js');
     writeFileSync(input, source);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const out = join(root, `${label}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
@@ -487,7 +487,7 @@ async function checkSiblingOperands() {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(text))).send;
     const input = join(root, name + '.js');
     writeFileSync(input, text);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const out = join(root, `${name}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
@@ -665,7 +665,7 @@ async function checkLateGuardedRead() {
       return run;
     }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(text));
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const stem = `late-read-${name}-api${api}-O${opt}`;
       const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
       writeFileSync(input, text);
@@ -709,7 +709,7 @@ async function checkSpreadOperands() {
     const expected = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(root, `spread-operand-${index}.js`);
     writeFileSync(input, source);
-    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const opt of [0, 1, 2]) {
       const name = `spread-operand-${index}-api${api}-O${opt}`;
       const output = join(root, name);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -909,7 +909,7 @@ async function checkComposedEarlierArguments() {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
     const input = join(root, `composed-argument-${name}.js`);
     writeFileSync(input, source);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const out = join(root, `composed-argument-${name}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
@@ -1009,7 +1009,7 @@ async function checkEarlierSelections() {
         }
       }`);
     const expected = await load(input);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(root, `earlier-selection-${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -1089,7 +1089,7 @@ async function checkCompletedSelectionSnapshots() {
     const text = `export function run(source, key) { ${body} }`;
     writeFileSync(input, text);
     const expected = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const label = `${name}-API${api}-O${opt}`;
       const output = join(root, `completion-${label}`);
       const bytecode = output + '.abc';
@@ -1166,7 +1166,7 @@ async function checkRestoredSnapshotPrefixes() {
     const expected = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(root, `${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${name}-API${api}-O${opt}`;
       const output = join(root, label);
       const abc = `${output}.abc`;
@@ -1272,7 +1272,7 @@ async function checkPriorJointOperands() {
     writeFileSync(input, source);
     const expected = (await import(pathToFileURL(original))).collect;
     const bindExpected = (await import(pathToFileURL(originalModule))).bind;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -1357,7 +1357,7 @@ async function checkDiscardedNestedArgument() {
     }
     const input = join(root, `discarded-nested-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, `discarded-nested-${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
@@ -1402,7 +1402,7 @@ try {
     }
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const output = join(root, `${name}-O${optimization}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',

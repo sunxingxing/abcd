@@ -173,7 +173,7 @@ async function observe(run, form, present, failure, actionFails) {
 
 try {
   const input = join(directory, 'input.js');
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(directory, 'O' + level);
     const reference = out + '-reference.mjs';
     const original = level === 2 ? source + optional : source;

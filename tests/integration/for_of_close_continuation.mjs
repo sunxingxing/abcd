@@ -201,7 +201,7 @@ async function checkRetainedFinallyWrite() {
     const input = join(work, `${name}.js`);
     writeFileSync(input, code);
     const {create: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`, out = join(work, label), abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
@@ -237,7 +237,7 @@ async function checkNestedSteps() {
     }`;
     const input = join(work, 'steps-' + suspend + '.js');
     writeFileSync(input, text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = input + '-' + level;
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         '--opt-level=' + level, '--output=' + out + '.abc', input]);
@@ -379,7 +379,7 @@ async function checkSharedCleanup() {
     // A per-item finally runs before close and belongs inside the catch.
     ['inner', '', 'for (const x of rows) { try { try { if (h.stop(x)) return x; } finally { h.done(); } } catch (e) { h.fail(e); } h.use(x); }', false],
   ]) {
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const input = join(work, name + level + '.js');
       const abc = input + '.abc';
       const out = join(work, name + level);
@@ -422,7 +422,7 @@ try {
   const input = join(work, 'continuation.js');
   writeFileSync(input, source);
   const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(work, `continuation-O${level}.abc`);
     const out = join(work, `O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

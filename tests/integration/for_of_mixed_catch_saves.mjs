@@ -201,7 +201,7 @@ async function compareCatchExits() {
     }`;
     writeFileSync(input, source);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const run = await recoverModule(input, name, level);
       for (const fail of [0, 1, 2, 3]) for (const closing of [false, true])
         assert.deepEqual(observeExit(run, fail, closing), observeExit(original, fail, closing),
@@ -219,7 +219,7 @@ async function compareCatchLifetimes() {
     const input = join(work, name + '.mjs');
     writeFileSync(input, source);
     const {run: original} = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const run = await recoverModule(input, name, level);
       for (const fault of ['none', 'make', 'acquire', 'next', 'first', 'second', 'both', 'recover'])
         for (const closing of ['normal', 'missing', 'getter', 'call', 'primitive'])
@@ -288,7 +288,7 @@ async function checkBreakRelays() {
     const original = await load(code);
     const input = join(work, `relay-${capture}.js`);
     writeFileSync(input, code);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(work, `relay-${capture}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -327,7 +327,7 @@ try {
       return [null, saved, carried];
     }`);
     const {run: original} = await import(pathToFileURL(input));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(work, `${name}-O${level}`);
       const abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

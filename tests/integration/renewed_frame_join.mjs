@@ -67,7 +67,7 @@ async function observeNested(Fixture, mode) {
 try {
   // After an abrupt exit restores the iteration environment, the ordinary
   // module read and the new closure must agree on the receiver's lifetime.
-  for (const level of [0, 2]) for (const asyncMethod of [false, true])
+  for (const level of [0, 1, 2]) for (const asyncMethod of [false, true])
     for (const capture of ['direct', 'deferred', 'local', 'iteration']) {
       const deferred = capture !== 'direct';
       const local = capture === 'local' || capture === 'iteration';
@@ -113,7 +113,7 @@ try {
 
   // A captured loop body can exit into cleanup with different frame tails.
   // Keep a direct loader read separate from a choice between ordinary cells.
-  for (const level of [0, 2]) for (const loop of ['while', 'for-of', 'nested']) {
+  for (const level of [0, 1, 2]) for (const loop of ['while', 'for-of', 'nested']) {
     for (const captured of [false, true]) {
       const label = 'closure-tail-' + [level, loop, captured].join('-');
       const single = 'const v = h.work(x); h.save(() => v); if (h.stop()) return v;';
@@ -162,7 +162,7 @@ try {
 
   // A deferred closure cannot use a selector designed for immediate reads.
   // Exercise ordinary source behavior separately from the physical frame claim.
-  for (const level of [0, 2]) for (const variant of ['outer', 'module', 'plain']) {
+  for (const level of [0, 1, 2]) for (const variant of ['outer', 'module', 'plain']) {
     const label = 'deferred-' + variant + level;
     const program = `let extra = 3;
       export class Fixture {
@@ -200,7 +200,7 @@ try {
     for (const fail of [false, true])
       assert.deepEqual(await observe(actual.Fixture, fail), await observe(expected.Fixture, fail), label);
   }
-  for (const level of [0, 2]) for (const variant of ['pair', 'tail', 'capture', 'await-read', 'await-throw', 'await-capture']) {
+  for (const level of [0, 1, 2]) for (const variant of ['pair', 'tail', 'capture', 'await-read', 'await-throw', 'await-capture']) {
     const body = `for (const row of rows) {
       visit(() => row);
       for (const item of row) {
@@ -235,7 +235,7 @@ try {
     for (const mode of ['exhaust', 'return', 'reject', 'resume-failure'])
       assert.deepEqual(await observeNested(emitted.Fixture, mode), await observeNested(original.Fixture, mode), label);
   }
-  for (const level of [0, 2]) for (const outerFinally of [true, false]) {
+  for (const level of [0, 1, 2]) for (const outerFinally of [true, false]) {
     const statements = `const read = () => i;
       consume(read);
       if (await decide(read)) return;`;
@@ -302,7 +302,7 @@ try {
   };
   const expected = {values: [0, 1, 2], handled: [[0, 'visit 0', 'root'], [2, 'visit 2', 'root']]};
   assert.deepEqual(trace(await load(repeated)), expected);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const label = `repeat-O${level}`;
     const {record, output} = recover(label, level, repeated);
     assert.equal(record.source_status, 0, label);
@@ -345,7 +345,7 @@ try {
     });
     return {result, errors, captures: reads.map(read => read())};
   };
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     for (const capture of ['register', 'lexical']) {
       const label = `number-${capture}-O${level}`;
       const program = numericProgram(capture, '++n;');
@@ -455,7 +455,7 @@ try {
   }
   let closureChecks = 0, arkChecks = 0;
   for (const nested of [false, true]) for (const capture of ['index', 'item'])
-    for (const rethrow of [false, true]) for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const rethrow of [false, true]) for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `closure-${nested ? 'nested' : 'export'}-${capture}-${rethrow}-${api}-O${level}`;
       const program = closureProgram(nested, capture, rethrow);
       const {record, output, abc} = recover(label, level, program, api);

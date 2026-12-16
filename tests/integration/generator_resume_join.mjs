@@ -105,7 +105,7 @@ try {
         }
       }}`;
       const {run: returnCopy} = await import('data:text/javascript,' + encodeURIComponent(returned));
-      for (const optimization of [0, 2]) {
+      for (const optimization of [0, 1, 2]) {
         const directory = mkdtempSync(join(output, 'cleanup-'));
         const input = directory + '.js', abc = directory + '.abc';
         writeFileSync(input, code);
@@ -126,7 +126,7 @@ try {
       }
     }
   }
-  for (const [name, body, optimizations = [0, 2]] of choices) {
+  for (const [name, body, optimizations = [0, 1, 2]] of choices) {
     const code = `export function* run(probe) { ${body} }`;
     const input = join(output, `${name}.js`);
     writeFileSync(input, code);

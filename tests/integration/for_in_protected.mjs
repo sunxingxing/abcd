@@ -175,7 +175,7 @@ async function compareAsyncEnumeration(scratch) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(code)}`)).run;
     const input = join(scratch, `async-${name}.js`);
     writeFileSync(input, code);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `async-${name}-API${api}-O${level}`;
       const output = join(scratch, label);
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
@@ -205,7 +205,7 @@ try {
   const original = await import(`data:text/javascript,${encodeURIComponent(source)}`);
   const input = join(scratch, "protected.js");
   writeFileSync(input, source);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const out = join(scratch, `protected_${opt}`);
     execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`, "--extension=js",
       "--record-name=protected_loop", `--output=${out}.abc`, input]);

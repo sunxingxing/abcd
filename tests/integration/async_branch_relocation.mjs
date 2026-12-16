@@ -147,7 +147,7 @@ async function checkAwaitInDormantCatch() {
 async function checkObservedComparison() {
   const input = join(directory, 'compare.js');
   writeFileSync(input, 'export async function run(value) { return await value; }');
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(directory, `compare-O${level}.abc`);
     const asm = abc + '.pa';
     execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
@@ -242,7 +242,7 @@ async function checkAwaitAfterProtectedAssignments() {
     }
     return effects;
   }
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(directory, `await-protected-assignments-O${level}`);
     const abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',

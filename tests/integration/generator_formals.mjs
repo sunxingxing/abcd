@@ -86,7 +86,7 @@ try {
   for (const [name, definition] of Object.entries(cases)) {
     const text = `export ${definition}\n`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const out = join(root, `${name}-${api}-O${level}`);
       const source = `${out}.js`, abc = `${out}.abc`;
       writeFileSync(source, text);

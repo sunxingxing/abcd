@@ -86,7 +86,7 @@ try {
   }
   const original = await load(readFileSync(join(fixtures, 'loops.js')));
   let count = 0;
-  for (const api of [12, 18]) for (const opt of [0, 2]) {
+  for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
     const variant = `api${api}-o${opt}`;
     const output = join(directory, variant);
     execFileSync(engine, [join(fixtures, `${variant}.abc`), output, '--value-source']);

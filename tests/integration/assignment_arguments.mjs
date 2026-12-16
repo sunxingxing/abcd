@@ -104,7 +104,7 @@ try {
       return events;
     };
 
-    for (const phased of [false, true]) for (const base of ['receiver', 'target']) for (const opt of [0, 2]) {
+    for (const phased of [false, true]) for (const base of ['receiver', 'target']) for (const opt of [0, 1, 2]) {
       const assignment = `return receiver.f(${base}.p = supplied);`;
       const body = phased ? `try { ${assignment} } catch (error) { report(error); }` : assignment;
       const text = `import { supplied } from './supplied.js';
@@ -182,7 +182,7 @@ try {
       const original = await import('data:text/javascript,' + encodeURIComponent(text));
       const input = join(directory, test + '.js');
       writeFileSync(input, text);
-      for (const api of [18, 24]) for (const opt of [0, 2]) {
+      for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
         const name = `${test}-api${api}-o${opt}`;
         const abc = join(directory, name + '.abc');
         const compiled = spawnSync(compiler, ['--module', '--merge-abc', '--extension=js',

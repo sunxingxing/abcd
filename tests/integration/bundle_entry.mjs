@@ -27,7 +27,7 @@ try {
     ['script', script, [], '_ESSlotNumberAnnotation'],
     ['common', common, ['--commonjs'], 'common'],
     ['module', moduleSource, ['--module'], 'module'],
-  ]) for (const level of [0, 2]) {
+  ]) for (const level of [0, 1, 2]) {
     const input = join(directory, stem + '.js');
     const abc = join(directory, name + level + '.abc');
     const output = join(directory, name + level);

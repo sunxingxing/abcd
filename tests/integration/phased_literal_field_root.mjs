@@ -147,7 +147,7 @@ async function compareLiteralRoots() {
     const input = join(directory, `root_${name}.js`);
     writeFileSync(input, source);
     const before = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `root_${name}-O${opt}`;
       const out = join(directory, label);
       const abc = `${out}.abc`;
@@ -249,7 +249,7 @@ async function compareAwaitedLiterals() {
     const source = awaitedLiteralSource(literal);
     const input = join(directory, `awaited_${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `awaited_${name}-O${opt}`;
       const out = join(directory, label);
       const abc = out + '.abc';
@@ -294,7 +294,7 @@ try {
     const source = fixture(receiver, observed);
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${name}-API${api}-O${opt}`;
       const out = join(directory, label);
       const abc = `${out}.abc`;

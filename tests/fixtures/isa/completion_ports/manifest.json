@@ -118,6 +118,24 @@
   },
   {
    "source": "tests/fixtures/isa/completion_ports/forwarded_close.js",
+   "path": "tests/fixtures/isa/completion_ports/forwarded_close-O1.abc",
+   "source_sha256": "4e0e4213a258d1831507d628d4f864dc9476571177cc6ebd591125c55e648cdf",
+   "sha256": "65720be3545e0b7b5c2387e9384ac3abb68af35e54f977962e2460abaa73802e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=completion_ports_forwarded_close",
+    "--source-file=forwarded_close.js",
+    "--output=tests/fixtures/isa/completion_ports/forwarded_close-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/forwarded_close.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/forwarded_close.js",
    "path": "tests/fixtures/isa/completion_ports/forwarded_close-O2.abc",
    "source_sha256": "4e0e4213a258d1831507d628d4f864dc9476571177cc6ebd591125c55e648cdf",
    "sha256": "65720be3545e0b7b5c2387e9384ac3abb68af35e54f977962e2460abaa73802e",
@@ -149,6 +167,26 @@
     "--source-file=caught_body_close.js",
     "--output=tests/fixtures/isa/completion_ports/caught_body_close-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/caught_body_close.js"
+   ],
+   "profile": 5,
+   "ark_recompile": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/caught_body_close.js",
+   "path": "tests/fixtures/isa/completion_ports/caught_body_close-O1.abc",
+   "source_sha256": "0de4daf110de9aa791ff77731d0da5d78adc3e83edf8722a1663121ce60e77a2",
+   "sha256": "e46ff21065552f37572fc3670582231fc1012540abe9537560044e3ae43665b3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_caught_body_close",
+    "--source-file=caught_body_close.js",
+    "--output=tests/fixtures/isa/completion_ports/caught_body_close-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/completion_ports/caught_body_close.js"
    ],
    "profile": 5,
@@ -189,6 +227,26 @@
     "--source-file=caught_close_exits.js",
     "--output=tests/fixtures/isa/completion_ports/caught_close_exits-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/caught_close_exits.js"
+   ],
+   "profile": 5,
+   "ark_recompile": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/caught_close_exits.js",
+   "path": "tests/fixtures/isa/completion_ports/caught_close_exits-O1.abc",
+   "source_sha256": "d429e08db6240d30782d295324430a9533dd080844ee341c41f1534bb0cf3f7a",
+   "sha256": "92fc836f25131d623dc064b6c1efa68a6f537aad9b48352d9eb558d8591c3ac8",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_caught_close_exits",
+    "--source-file=caught_close_exits.js",
+    "--output=tests/fixtures/isa/completion_ports/caught_close_exits-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/completion_ports/caught_close_exits.js"
    ],
    "profile": 5,
@@ -237,6 +295,26 @@
   },
   {
    "source": "tests/fixtures/isa/completion_ports/retained_cleanup.js",
+   "path": "tests/fixtures/isa/completion_ports/retained_cleanup-O1.abc",
+   "source_sha256": "682c98f539e4870c45d0f80ee9b0f8327420442045d7d910031747547c537fee",
+   "sha256": "4c59da85f00d2ff13b536588255f83e3fc19ef2afc2ba6da7a32466d7f924959",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=fixture",
+    "--source-file=retained_cleanup.js",
+    "--output=tests/fixtures/isa/completion_ports/retained_cleanup-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/retained_cleanup.js"
+   ],
+   "profile": 5,
+   "retained_cleanup": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/retained_cleanup.js",
    "path": "tests/fixtures/isa/completion_ports/retained_cleanup-O2.abc",
    "source_sha256": "682c98f539e4870c45d0f80ee9b0f8327420442045d7d910031747547c537fee",
    "sha256": "4c59da85f00d2ff13b536588255f83e3fc19ef2afc2ba6da7a32466d7f924959",
@@ -269,6 +347,25 @@
     "--source-file=closed_throw_snapshot.js",
     "--output=tests/fixtures/isa/completion_ports/closed_throw_snapshot-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/closed_throw_snapshot.js"
+   ],
+   "profile": 6,
+   "closed_throw_snapshot_sha256": "ee5a3fec495079e2bd894304c586a03f5d73e93b542debe865cff37dd5bd1ee5"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/closed_throw_snapshot.js",
+   "path": "tests/fixtures/isa/completion_ports/closed_throw_snapshot-O1.abc",
+   "source_sha256": "cdf22b22639a7cfa6c732b2b699726788bea2ee79c287069d3752e3a7c72f5aa",
+   "sha256": "e50f0d5fe0e405f902946d9142544741fac5c72116b474ba3759f21919743ec3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=snapshot",
+    "--source-file=closed_throw_snapshot.js",
+    "--output=tests/fixtures/isa/completion_ports/closed_throw_snapshot-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/completion_ports/closed_throw_snapshot.js"
    ],
    "profile": 6,
@@ -314,6 +411,25 @@
   },
   {
    "source": "tests/fixtures/isa/completion_ports/closed_throw_join.js",
+   "path": "tests/fixtures/isa/completion_ports/closed_throw_join-O1.abc",
+   "source_sha256": "0796678f01747a1323eba2a628d631e4af587aac252d010ad441909e48d15768",
+   "sha256": "cb5ec9f3386a3bb9cba58d658306ea5a811c648933bfe38c017dbd04c0b7281a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=snapshot",
+    "--source-file=closed_throw_join.js",
+    "--output=tests/fixtures/isa/completion_ports/closed_throw_join-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/closed_throw_join.js"
+   ],
+   "profile": 6,
+   "closed_throw_snapshot_sha256": "f4ceefb6330a914dcc1fda18d401fbdf393bd3910f028d421b220b73d7f62172"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/closed_throw_join.js",
    "path": "tests/fixtures/isa/completion_ports/closed_throw_join-O2.abc",
    "source_sha256": "0796678f01747a1323eba2a628d631e4af587aac252d010ad441909e48d15768",
    "sha256": "cb5ec9f3386a3bb9cba58d658306ea5a811c648933bfe38c017dbd04c0b7281a",
@@ -345,6 +461,25 @@
     "--source-file=selected_close_guard.js",
     "--output=tests/fixtures/isa/completion_ports/selected_close_guard-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/selected_close_guard.js"
+   ],
+   "profile": 6,
+   "selected_close_guard": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/selected_close_guard.js",
+   "path": "tests/fixtures/isa/completion_ports/selected_close_guard-O1.abc",
+   "source_sha256": "9f29d4aa7a0de9162fd5a03d3459e78c69737540e17aa050c702049935863dda",
+   "sha256": "dcba37bbbfac12c597ca6cfa0d7302b64e2a8b2af2a6698f48fa66d07d72a9ff",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=snapshot",
+    "--source-file=selected_close_guard.js",
+    "--output=tests/fixtures/isa/completion_ports/selected_close_guard-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/completion_ports/selected_close_guard.js"
    ],
    "profile": 6,
@@ -390,6 +525,25 @@
   },
   {
    "source": "tests/fixtures/isa/completion_ports/nested_close_anchor.js",
+   "path": "tests/fixtures/isa/completion_ports/nested_close_anchor-O1.abc",
+   "source_sha256": "f570d8f81f585ad88d2763de8858669c05b93d5ed708cc4526eec665e49ee40b",
+   "sha256": "95cba1362decf8cd37ec031fa9de6a3738cb042543dd8a359c4a12932bce6802",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_nested_close_anchor",
+    "--source-file=nested_close_anchor.js",
+    "--output=tests/fixtures/isa/completion_ports/nested_close_anchor-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/nested_close_anchor.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/nested_close_anchor.js",
    "path": "tests/fixtures/isa/completion_ports/nested_close_anchor-O2.abc",
    "source_sha256": "f570d8f81f585ad88d2763de8858669c05b93d5ed708cc4526eec665e49ee40b",
    "sha256": "95cba1362decf8cd37ec031fa9de6a3738cb042543dd8a359c4a12932bce6802",
@@ -422,6 +576,29 @@
     "--source-file=post_close_inner_catch.js",
     "--output=tests/fixtures/isa/completion_ports/post_close_inner_catch-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/post_close_inner_catch.js"
+   ],
+   "profile": 6,
+   "refusal": {
+    "domain": "abcd::source::CompletionError",
+    "value": 3
+   }
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/post_close_inner_catch.js",
+   "path": "tests/fixtures/isa/completion_ports/post_close_inner_catch-O1.abc",
+   "source_sha256": "8c9b3d1de267f271377b53df46e4bc80a2fa5852074def6647ccf736a4106270",
+   "sha256": "8d5ba4464966bb849b33713fb7235794d84c3ea01726eb1a3512e20bdd29712d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_post_close_inner_catch",
+    "--source-file=post_close_inner_catch.js",
+    "--output=tests/fixtures/isa/completion_ports/post_close_inner_catch-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/completion_ports/post_close_inner_catch.js"
    ],
    "profile": 6,
@@ -475,6 +652,26 @@
   },
   {
    "source": "tests/fixtures/isa/completion_ports/reanchored_close_cleanup.js",
+   "path": "tests/fixtures/isa/completion_ports/reanchored_close_cleanup-O1.abc",
+   "source_sha256": "46028906f247a8185ebe0137db695cf5badf640e59be133f932527deaed9ff5e",
+   "sha256": "1df136108c0876317eee6428271fcab3fecaca79cca5441790e985341c4acac1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_reanchored_close_cleanup",
+    "--source-file=reanchored_close_cleanup.js",
+    "--output=tests/fixtures/isa/completion_ports/reanchored_close_cleanup-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/reanchored_close_cleanup.js"
+   ],
+   "profile": 6,
+   "ark_reanchored_cleanup": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/reanchored_close_cleanup.js",
    "path": "tests/fixtures/isa/completion_ports/reanchored_close_cleanup-O2.abc",
    "source_sha256": "46028906f247a8185ebe0137db695cf5badf640e59be133f932527deaed9ff5e",
    "sha256": "1df136108c0876317eee6428271fcab3fecaca79cca5441790e985341c4acac1",
@@ -514,6 +711,25 @@
   },
   {
    "source": "tests/fixtures/isa/completion_ports/terminal_close_return.js",
+   "path": "tests/fixtures/isa/completion_ports/terminal_close_return-O1.abc",
+   "source_sha256": "a4041ce9066bbb5e89d975043031b528b6e5b006cfd1d992db85e59d5caabbd2",
+   "sha256": "7e3a21c99fc881a89245248ea860041c8b26c9e3c8cdf74152ddc71c6a223aa6",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_terminal_close_return",
+    "--source-file=terminal_close_return.js",
+    "--output=tests/fixtures/isa/completion_ports/terminal_close_return-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/terminal_close_return.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/terminal_close_return.js",
    "path": "tests/fixtures/isa/completion_ports/terminal_close_return-O2.abc",
    "source_sha256": "a4041ce9066bbb5e89d975043031b528b6e5b006cfd1d992db85e59d5caabbd2",
    "sha256": "7e3a21c99fc881a89245248ea860041c8b26c9e3c8cdf74152ddc71c6a223aa6",
@@ -546,6 +762,26 @@
     "--source-file=terminal_close_reentry.js",
     "--output=tests/fixtures/isa/completion_ports/terminal_close_reentry-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/terminal_close_reentry.js"
+   ],
+   "profile": 6,
+   "ark_terminal_reentry_trace_sha256": "8dfa6d55f7624cd801ba9e697532774a26299dcf970e347571398abc7cc921e6"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/terminal_close_reentry.js",
+   "path": "tests/fixtures/isa/completion_ports/terminal_close_reentry-O1.abc",
+   "source_sha256": "a7302428ab3f1e9b117b2509c554ebf426336565706ddad0a0e9241591919c28",
+   "sha256": "74b1a3ce398d4babe9c382533a72aaa27a5111dcccb561b310fd8b201da7fc17",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_terminal_close_reentry",
+    "--source-file=terminal_close_reentry.js",
+    "--output=tests/fixtures/isa/completion_ports/terminal_close_reentry-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/completion_ports/terminal_close_reentry.js"
    ],
    "profile": 6,
@@ -593,6 +829,26 @@
   },
   {
    "source": "tests/fixtures/isa/completion_ports/retained_close_return.js",
+   "path": "tests/fixtures/isa/completion_ports/retained_close_return-O1.abc",
+   "source_sha256": "adaa938b2f04ac8e215c3e19f7cae1bbbf2d3c6730de5407906c90133d1526b2",
+   "sha256": "afc6e4034e3fc16b2e911faf379e6c33b088091e90c5624baab076ec8986f513",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_retained_close_return",
+    "--source-file=retained_close_return.js",
+    "--output=tests/fixtures/isa/completion_ports/retained_close_return-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/retained_close_return.js"
+   ],
+   "profile": 6,
+   "ark_qualified_cleanup": true
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/retained_close_return.js",
    "path": "tests/fixtures/isa/completion_ports/retained_close_return-O2.abc",
    "source_sha256": "adaa938b2f04ac8e215c3e19f7cae1bbbf2d3c6730de5407906c90133d1526b2",
    "sha256": "afc6e4034e3fc16b2e911faf379e6c33b088091e90c5624baab076ec8986f513",
@@ -626,6 +882,29 @@
     "--source-file=replaced_close_return.js",
     "--output=tests/fixtures/isa/completion_ports/replaced_close_return-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/replaced_close_return.js"
+   ],
+   "profile": 6,
+   "refusal": {
+    "domain": "abcd::source::CompletionError",
+    "value": 3
+   }
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/replaced_close_return.js",
+   "path": "tests/fixtures/isa/completion_ports/replaced_close_return-O1.abc",
+   "source_sha256": "90b289f52a3efa7497bb33533a2010d8841138839eb5320b9d3c6159e1bdac16",
+   "sha256": "0a82240b58ce33433b658e1d8b8e2ae06f31f654ca1dd8112cf3bf692193691a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_replaced_close_return",
+    "--source-file=replaced_close_return.js",
+    "--output=tests/fixtures/isa/completion_ports/replaced_close_return-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/completion_ports/replaced_close_return.js"
    ],
    "profile": 6,
@@ -679,6 +958,26 @@
   },
   {
    "source": "tests/fixtures/isa/completion_ports/relay_closed_gate.js",
+   "path": "tests/fixtures/isa/completion_ports/relay_closed_gate-O1.abc",
+   "source_sha256": "2bad0f0394d275b0985889079971115f145777417a57bb2dc3d6d7520dd85ae4",
+   "sha256": "65d921280ca72bb9637111dcd54967dbc71f2efe3f8ff3cd3a4e7077d5f2435c",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_relay_closed_gate",
+    "--source-file=relay_closed_gate.js",
+    "--output=tests/fixtures/isa/completion_ports/relay_closed_gate-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/relay_closed_gate.js"
+   ],
+   "profile": 6,
+   "relay_closed_gate_sha256": "4b212b7c3ede5d718c34db63f3d088691406473a3095c3092c64b6d010ae3bd6"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/relay_closed_gate.js",
    "path": "tests/fixtures/isa/completion_ports/relay_closed_gate-O2.abc",
    "source_sha256": "2bad0f0394d275b0985889079971115f145777417a57bb2dc3d6d7520dd85ae4",
    "sha256": "65d921280ca72bb9637111dcd54967dbc71f2efe3f8ff3cd3a4e7077d5f2435c",
@@ -712,6 +1011,26 @@
     "--source-file=nested_relay_closed_gate.js",
     "--output=tests/fixtures/isa/completion_ports/nested_relay_closed_gate-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/completion_ports/nested_relay_closed_gate.js"
+   ],
+   "profile": 6,
+   "relay_closed_gate_sha256": "a9d3997e19e4ffd02c7bf72992ebf56ccb4a2ee88e2e8853f9e3cd11f8724d48"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/nested_relay_closed_gate.js",
+   "path": "tests/fixtures/isa/completion_ports/nested_relay_closed_gate-O1.abc",
+   "source_sha256": "af7c9e435daa2732dcd4f6e24232148d1e72de2268ea4673c9db93cff6ef8ec8",
+   "sha256": "0defe4a656469d22b40135d2b11b045ab55b3d528d9fc540983fe33b25da1fc5",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=completion_ports_nested_relay_closed_gate",
+    "--source-file=nested_relay_closed_gate.js",
+    "--output=tests/fixtures/isa/completion_ports/nested_relay_closed_gate-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/completion_ports/nested_relay_closed_gate.js"
    ],
    "profile": 6,

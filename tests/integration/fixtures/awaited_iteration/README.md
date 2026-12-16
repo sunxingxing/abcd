@@ -15,5 +15,5 @@ both the implicit iteration and explicit body awaits.
 
 Compile with `--module --merge-abc --extension=js --record-name=awaited_iteration
 --source-file=loops.js`, with either `--target-api-version=12 --target-api-sub-version=beta3`
-or `--target-api-version=18`, and with `--opt-level=0` or `--opt-level=2`.
-`manifest.json` pins the compiler, source, and four compiled inputs.
+or `--target-api-version=18`, and with `--opt-level=0`, `--opt-level=1` or `--opt-level=2`.
+`manifest.json` pins the compiler, source, and six compiled inputs.

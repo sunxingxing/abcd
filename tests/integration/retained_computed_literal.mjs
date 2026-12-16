@@ -119,7 +119,7 @@ async function checkNestedCatchSnapshots() {
       try { return ${literal}; } catch (error) { return [error, state]; }
     }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(reference));
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `${name}-O${opt}`;
       const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
       writeFileSync(input, reference);
@@ -207,7 +207,7 @@ async function checkRetainedObjectMutations() {
       const {events} = observe(original.create, 'proxy', null, true);
       assert.ok(events.indexOf('getter') < events.indexOf('tick'));
     }
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `${name}-O${opt}`;
       const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
       writeFileSync(input, reference);
@@ -297,7 +297,7 @@ async function checkRetainedFinalSelection() {
       ${body}
     }`;
     const original = await read(reference);
-    for (const api of [12, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
       const stem = `retained-final-selection-${name}-${api}-O${opt}`;
       const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
       writeFileSync(input, reference);
@@ -422,7 +422,7 @@ async function checkSelectedFieldCalls() {
         ${guarded ? `try { ${construct} } catch (error) { return state.fail(error); }` : construct}
       }`;
     const original = await load(source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const stem = `selected-field-${name}-${lazy}-${api}-O${opt}`;
       const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
       writeFileSync(input, source);
@@ -492,7 +492,7 @@ async function checkCrossBlockFieldValues() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(root, `cross-block-field-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `cross-block-field-${name}-O${opt}`;
       const output = join(root, stem), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -518,7 +518,7 @@ async function checkCrossBlockFieldValues() {
 try {
   console.log(`${await checkCrossBlockFieldValues()} cross-block field behavior comparisons`);
   for (const [name, body, kind] of cases) {
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `${name}-O${opt}`;
       const input = join(root, stem + '.js');
       const abc = join(root, stem + '.abc');
@@ -576,7 +576,7 @@ try {
       export const named = {[${key}]: function () { return entry; }};
     `;
     const expected = await import('data:text/javascript,' + encodeURIComponent(reference));
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       expected.setEntry(3);
       const stem = `${name}-O${opt}`;
       const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);

@@ -127,7 +127,7 @@ async function checkCrossRegionFieldImmediate() {
     const original = await load(source);
     const fixture = join(directory, `${name}.js`);
     writeFileSync(fixture, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(directory, `${name}-O${level}`);
       const abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -207,7 +207,7 @@ async function checkNestedPredicateOrder() {
     const original = await load(source);
     const fixture = join(directory, `${name}.js`);
     writeFileSync(fixture, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(directory, `${name}-O${level}`);
       const abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -297,7 +297,7 @@ async function checkWrappedLiteralArguments() {
     assert.notDeepEqual(observeWrappedLiteral(original, true, 0), observeWrappedLiteral(reordered, true, 0));
     const input = join(directory, `wrapped-${name}.mjs`);
     writeFileSync(input, text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(directory, `wrapped-${name}-O${level}`);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',

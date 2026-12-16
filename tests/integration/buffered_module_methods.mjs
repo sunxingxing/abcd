@@ -40,7 +40,7 @@ async function checkMany(engine, compiler) {
       writeFileSync(input, source);
       const original = await load(input);
       const expected = inspectMethods(factory ? original.make() : original.table, count);
-      for (const api of [18, 24]) for (const opt of [0, 2]) {
+      for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
         const output = join(scratch, `${label}-${api}-O${opt}`);
         const abc = output + '.abc';
         execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

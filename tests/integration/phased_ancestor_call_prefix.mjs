@@ -118,7 +118,7 @@ async function compareClassCases(scratch) {
   for (const finalizer of [false, true]) {
     const source = classSource(finalizer);
     const original = (await asModule(source)).Driver;
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `class-${Number(finalizer)}-api${api}-O${level}`;
       const input = join(scratch, `${label}.js`);
       const out = join(scratch, label);
@@ -206,7 +206,7 @@ try {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
     const original = (await asModule(source)).run;
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${name}-api${api}-O${level}`;
       const out = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

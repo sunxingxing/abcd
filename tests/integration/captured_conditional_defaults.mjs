@@ -71,7 +71,7 @@ try {
     const original = await load(js);
     const input = join(directory, `${form}.js`);
     writeFileSync(input, js);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const name = `${form}-O${level}`;
       const abc = join(directory, `${name}.abc`);
       const out = join(directory, name);

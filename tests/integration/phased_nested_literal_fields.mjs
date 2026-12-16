@@ -205,7 +205,7 @@ async function checkLiteralSnapshots(directory) {
     const input = join(directory, name + '.ts');
     writeFileSync(input, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
@@ -288,7 +288,7 @@ async function checkSeparateFieldSaves(directory) {
   const input = join(directory, 'separate-field-saves.ts');
   writeFileSync(input, source);
   let cases = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(directory, 'separate-field-saves-O' + level);
     const abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
@@ -381,7 +381,7 @@ async function checkCompletedArguments(directory) {
     const original = await load(source);
     const input = join(directory, `completed-arguments-${index}.js`);
     writeFileSync(input, source);
-    for (const api of [13, 24]) for (const level of [0, 2]) {
+    for (const api of [13, 24]) for (const level of [0, 1, 2]) {
       const output = join(directory, `completed-arguments-${index}-${api}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -467,7 +467,7 @@ function checkGuardedFieldSelections(directory) {
   };
   let cases = 0;
   for (const [label, fallback, levels] of [
-    ['checkedField', '7', [0, 2]],
+    ['checkedField', '7', [0, 1, 2]],
     ['sharedFallback', condition, [2]],
   ]) {
     const source = `import mode from "./mode.mjs";
@@ -594,7 +594,7 @@ async function checkRetainedLiteralFields(directory) {
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-O${level}`), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);
@@ -687,7 +687,7 @@ async function checkComposedCatchFieldPrefixes(directory) {
       const path = join(directory, `catch-prefix-${name}-${useFinally}.js`);
       writeFileSync(path, source);
       const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
-      for (const optimization of [0, 2]) {
+      for (const optimization of [0, 1, 2]) {
         const output = join(directory, `catch-prefix-${name}-${useFinally}-O${optimization}`);
         const abc = output + '.abc';
         execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
@@ -787,7 +787,7 @@ async function checkNativeFieldsBeforeReference(directory) {
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     const expected = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -894,7 +894,7 @@ async function checkRetainedIndexedSelections(directory) {
     const original = await load(source);
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -983,7 +983,7 @@ async function checkWrappedRetainedFields(directory) {
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).setup;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -1218,7 +1218,7 @@ async function checkNestedFieldCallArguments(directory) {
     const moved = await load(wrap(`const object = ${argument}; return ${emit}(object);`), 'moved');
     assert.notDeepEqual(observe(moved, setFormatters, capture, 'value', 0),
       observe(original, setFormatters, capture, 'value', 0), name);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `nested-field-call-${name}-O${opt}`;
       const out = join(directory, label), abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1252,10 +1252,10 @@ async function checkOptionalFieldCallResults(directory) {
   const protectedRun = body => 'export function run(list, map, row) { try { ' + body +
     ' } catch (error) { return error; } }';
   const variants = [
-    ['protected', protectedRun('return list.push(' + object + ');'), [0, 2]],
+    ['protected', protectedRun('return list.push(' + object + ');'), [0, 1, 2]],
     ['async', 'export async function run(list, input, row, debug) {' +
-      ' const map = await input(); debug(map?.size); return list.push(' + object + '); }', [0, 2]],
-    ['retained', protectedRun('const item = ' + object + '; return list.push(item);'), [0, 2]],
+      ' const map = await input(); debug(map?.size); return list.push(' + object + '); }', [0, 1, 2]],
+    ['retained', protectedRun('const item = ' + object + '; return list.push(item);'), [0, 1, 2]],
   ];
   const load = async text => (await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'))).run;
   const observe = async (run, name, state, fault) => {
@@ -1386,7 +1386,7 @@ async function checkRetainedConstructionReads(directory) {
     const input = join(directory, `retained-construction-${name}.js`);
     writeFileSync(input, source);
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `retained-construction-${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1478,7 +1478,7 @@ async function checkSelectedArrayFields(directory) {
     const kind = name === 'afterAwait' ? 'async ' : '';
     writeFileSync(input, `export ${kind}function run(hooks, items, take) { ${body} }`);
     const original = (await import(pathToFileURL(input))).run;
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const output = join(directory, `selected-array-${name}-${api}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -1511,7 +1511,7 @@ try {
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

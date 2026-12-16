@@ -98,7 +98,7 @@ export function noResult(input) {
 }
 """)
    for api in [12,18]:
-    for level in [0,2]:
+    for level in [0, 1, 2]:
      with self.subTest(api=api,level=level):
       out=root/f'api{api}-O{level}';abc=out.with_suffix('.abc')
       subprocess.run([COMPILER,'--module','--merge-abc','--extension=js',
@@ -152,7 +152,7 @@ export function run(o) {
 }
 ''')
    for api in [12, 18]:
-    for level in [0, 2]:
+    for level in [0, 1, 2]:
      published = {}
      for input_path in [source, effectful, handler]:
       with self.subTest(api=api, level=level, source=input_path.name):

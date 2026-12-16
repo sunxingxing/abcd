@@ -291,7 +291,7 @@ async function checkConditionalRepeat(directory) {
     const input = join(directory, `repeat-${name}.js`);
     writeFileSync(input, text);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `repeat-${name}-O${level}`, output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, '--output', abc, input]);
@@ -320,7 +320,7 @@ try {
   const expected = await import(pathToFileURL(oracle));
   console.log(`${await checkConditionalRepeat(temporary)} conditional repeat comparisons`);
   let comparisons = await checkOptionalLoop(temporary);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(temporary, `O${level}.abc`);
     const output = join(temporary, `O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--output', abc, source]);
@@ -379,7 +379,7 @@ try {
     writeFileSync(nested, text);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
     assert.deepEqual(observeNested(original, true, 'a:next:2', 'outer:return').outcome, [19, 2, 'primary']);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const output = join(temporary, label);
       const abc = output + '.abc';

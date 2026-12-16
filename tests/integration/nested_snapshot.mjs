@@ -105,7 +105,7 @@ const scratch = mkdtempSync(join(tmpdir(), "abcd-nested-snapshot-"));
 try {
   const input = join(scratch, "nested.js");
   writeFileSync(input, source);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(scratch, `result-${level}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,

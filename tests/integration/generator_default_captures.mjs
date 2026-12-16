@@ -206,7 +206,7 @@ try {
     const original = (await import('data:text/javascript,' + encodeURIComponent(source))).open;
     const input = join(root, `${shape}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `${shape}-api${api}-O${level}`;
       const out = join(root, label);
       const abc = `${out}.abc`;

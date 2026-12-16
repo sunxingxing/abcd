@@ -298,7 +298,7 @@ console.log(JSON.stringify(trace));
         # The SDK compiles JS source, while Node imports the unchanged source as ESM.
         source = original.with_suffix(".js")
         source.write_bytes(original.read_bytes())
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"{name}-observe-O{level}.abc"
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
                             f"--opt-level={level}", f"--output={abc}", source],
@@ -361,7 +361,7 @@ def check_method_signatures(work):
         original.write_text(f"export class Unit {{ {members} apply(x) {{ return {expression}; }} }}",
                             encoding="utf-8")
         require_partial_entry(original)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"{name}-{level}.abc"
             output = abc.with_suffix("")
             subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -488,7 +488,7 @@ for (const receiver of [peer, {}]) {
         original.write_text(source, encoding="utf-8")
         expected = observe(source)
         require_partial_entry(original)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"private_call{index}-{level}.abc"
             output = abc.with_suffix("")
             subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -545,7 +545,7 @@ def check_template_modules(work):
         original = work / f"{name}.js"
         original.write_text(source, encoding="utf-8")
         require_partial_entry(original)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"{name}-{level}.abc"
             output = abc.with_suffix("")
             subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -610,7 +610,7 @@ console.log(m.read(4), fn());
         original = work / f"member_{name}.js"
         original.write_text(prefix + members, encoding="utf-8")
         require_partial_entry(original)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"member_{name}-{level}.abc"
             output = abc.with_suffix("")
             subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -686,7 +686,7 @@ for (const failure of ["none", "lookup", "call"]) {
         partial = work / f"partial_receiver{index}.js"
         partial.write_text(source, encoding="utf-8")
         require_partial_entry(partial)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             def export(path):
                 abc = work / f"{path.stem}-{level}.abc"
                 output = abc.with_suffix("")
@@ -746,7 +746,7 @@ export class Gauge {
 }
 """, encoding="utf-8")
         require_partial_entry(original)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"{name}-{level}.abc"
             output = abc.with_suffix("")
             subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -801,7 +801,7 @@ def check_template_children(work):
   read() {{ return this.#n; }}
 }}""", encoding="utf-8")
         require_partial_entry(original)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"child_{name}-{level}.abc"
             output = abc.with_suffix("")
             subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -861,7 +861,7 @@ def check_private_strings(work):
   read() {{ return this.#pair(); }}
 }}""", encoding="utf-8")
         require_partial_entry(original)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"field_text{index}-{level}.abc"
             output = abc.with_suffix("")
             subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -895,7 +895,7 @@ def check_private_capture_slots(work):
   return new Writer();
 }
 """, encoding="utf-8")
-    for level in (0, 2):
+    for level in (0, 1, 2):
         abc = work / f"capture-{level}.abc"
         output = work / f"capture-{level}"
         subprocess.run([compiler, "--merge-abc", "--module", f"--opt-level={level}",
@@ -939,7 +939,7 @@ def check_method_installations(work):
   {members}
   run(x) {{ return {call}; }}
 }}""", encoding="utf-8")
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"method_install{index}-{level}.abc"
             output = abc.with_suffix("")
             subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -1001,7 +1001,7 @@ class Other {
 }
 export { Hidden, Other };
 """, encoding="utf-8")
-    for level in (0, 2):
+    for level in (0, 1, 2):
         abc = work / f"two-private-classes-{level}.abc"
         output = work / f"two-private-classes-{level}"
         subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1044,7 +1044,7 @@ try {
 }
 console.log(JSON.stringify(trace));
 '''
-    for level in (0, 2):
+    for level in (0, 1, 2):
         abc = work / f"native-private-fields-{level}.abc"
         output = work / f"native-private-fields-{level}"
         subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1098,7 +1098,7 @@ console.log(JSON.stringify([
   left.read(), left.has(left), left.has({}), left.guarded(right), left.guarded({})
 ]));
 """
-    for level in (0, 2):
+    for level in (0, 1, 2):
         abc = work / f"private-member-family-{level}.abc"
         output = work / f"private-member-family-{level}"
         subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1219,7 +1219,7 @@ console.log(JSON.stringify(traces));
             ["node", "--input-type=module", "-e", runner, str(path)], text=True, timeout=20))
 
     expected = observe(original)
-    for level in (0, 2):
+    for level in (0, 1, 2):
         abc = work / f"private-iteration-{level}.abc"
         output = work / f"private-iteration-{level}"
         subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1286,7 +1286,7 @@ console.log(JSON.stringify({observed, events, length: Widget.length}));
   read() {{ return this.#secret; }}
 }}
 """, encoding="utf-8")
-        for level in (0, 2):
+        for level in (0, 1, 2):
             output = work / f"default-order-{name}-{level}"
             abc = output.with_suffix(".abc")
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1391,7 +1391,7 @@ console.log(JSON.stringify(rows));
 """, encoding="utf-8")
         if name == "write-partial":
             require_partial_entry(original)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             target = work / f"private-reference-{name}-{level}"
             abc = target.with_suffix(".abc")
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1468,7 +1468,7 @@ console.log(JSON.stringify(await Promise.all(files.map(evaluate))));
         original.write_text(template.format(parameter=parameter, body=body), encoding="utf-8")
         source = original.with_suffix(".js")
         source.write_bytes(original.read_bytes())
-        for level in (0, 2):
+        for level in (0, 1, 2):
             out = work / f"{name}-captured-O{level}"
             abc = out.with_suffix(".abc")
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1548,7 +1548,7 @@ console.log(JSON.stringify(results));
         original = work / f"derived-{name}.mjs"
         original.write_text(template.replace("ASSIGN", body), encoding="utf-8")
         expected = subprocess.check_output(["node", "--input-type=module", "-e", runner, original], timeout=20)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             output = work / f"derived-{name}-O{level}"
             abc = output.with_suffix(".abc")
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic", f"--opt-level={level}",
@@ -1603,7 +1603,7 @@ export class Counter extends Parent {{
   {members}
 }}
 """, encoding="utf-8")
-        for level in (0, 2):
+        for level in (0, 1, 2):
             out = original.with_name(f"{original.stem}-O{level}")
             abc = out.with_suffix(".abc")
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1659,7 +1659,7 @@ console.log(JSON.stringify(trace));
         original = work / f"nested-private-{name}.mjs"
         source = template.replace("CLASS", definition.replace("EXTRA", extra))
         original.write_text(source, encoding="utf-8")
-        for level in (0, 2):
+        for level in (0, 1, 2):
             out = original.with_name(f"{original.stem}-O{level}")
             abc = out.with_suffix(".abc")
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1694,7 +1694,7 @@ console.log(JSON.stringify(trace));
   }
 }
 """, encoding="utf-8")
-    for level in (0, 2):
+    for level in (0, 1, 2):
         out = original.with_name(f"{original.stem}-O{level}")
         abc = out.with_suffix(".abc")
         subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1761,7 +1761,7 @@ console.log(JSON.stringify(trace));
         original = work / f"captured-initializer-slot-{name}.mjs"
         original.write_text(template.replace("OBSERVE", observe), encoding="utf-8")
         expected = subprocess.check_output(["node", "--input-type=module", "-e", runner, original], timeout=20)
-        for level in (0, 2):
+        for level in (0, 1, 2):
             out = original.with_name(f"{original.stem}-O{level}")
             abc = out.with_suffix(".abc")
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1818,7 +1818,7 @@ console.log(JSON.stringify([trace(first, second), trace(second, first)]));
         original = work / f"{name}.js"
         original.write_text((before + "\nclass Second { #data = 19; " + constructor +
                              " }\nexport { First, Second };\n").replace("ACCESS", access), encoding="utf-8")
-        for level in (0, 2):
+        for level in (0, 1, 2):
             target = work / f"{name}-O{level}"
             abc, pa = target.with_suffix(".abc"), target.with_suffix(".pa")
             subprocess.run([compiler, "--merge-abc", "--module", "--use-define-semantic",
@@ -1893,7 +1893,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     for name, source in sources.items():
         original = work / f"{name}.mjs"
         original.write_text(source, encoding="utf-8")
-        for level in (0, 2):
+        for level in (0, 1, 2):
             abc = work / f"{name}-{level}.abc"
             subprocess.run([
                 compiler, "--merge-abc", "--module", "--use-define-semantic",

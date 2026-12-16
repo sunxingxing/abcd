@@ -118,7 +118,7 @@ async function nestedComparisons() {
   ]) {
     const source = nestedSelection(options);
     const original = (await moduleOf(source)).capture;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `${name}-O${opt}`;
       const input = join(root, stem + '.js');
       const abc = join(root, stem + '.abc');
@@ -203,7 +203,7 @@ let comparisons = 0;
 try {
   for (const [name, source] of cases) {
     const original = await moduleOf(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `${name}-O${opt}`;
       const input = join(root, stem + '.js');
       const abc = join(root, stem + '.abc');

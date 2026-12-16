@@ -68,7 +68,7 @@ def main():
     )
     with tempfile.TemporaryDirectory(dir=args.output) as scratch:
         for label, source, expected in cases:
-            for optimization in (0, 2):
+            for optimization in (0, 1, 2):
                 for merged in (False, True):
                     directory = Path(scratch) / f'{label}-O{optimization}-{merged}'
                     directory.mkdir()

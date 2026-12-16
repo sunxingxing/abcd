@@ -102,7 +102,7 @@ console.log(JSON.stringify({cases,trace}));`);
 
   const lazyOriginal = await bindLazyConfig(readFileSync(join(fixtures, 'lazy_arguments.js'), 'utf8'));
   let lazyCases = 0;
-  for (const api of [12, 18]) for (const level of [0, 2]) {
+  for (const api of [12, 18]) for (const level of [0, 1, 2]) {
     const fixture = `lazy-api${api}-O${level}`;
     const output = join(temporary, fixture);
     run(engine, [join(fixtures, fixture + '.abc'), output, '--value-source']);

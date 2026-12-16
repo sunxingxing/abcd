@@ -181,7 +181,7 @@ try {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const expected = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`);
       const abc = output + '.abc';
       compile(input, abc, 'js', opt);
@@ -207,7 +207,7 @@ try {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const expected = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`);
       const abc = output + '.abc';
       compile(input, abc, 'js', opt);
@@ -237,7 +237,7 @@ try {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const expected = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`);
       const abc = output + '.abc';
       compile(input, abc, 'js', opt);

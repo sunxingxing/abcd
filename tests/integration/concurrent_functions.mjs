@@ -61,7 +61,7 @@ function capturedParameterCases() {
     assert.ok(notifications > 0);
     return {kind, annotation_present, requests};
   };
-  for (const extension of ['js', 'ts']) for (const level of [0, 2]) {
+  for (const extension of ['js', 'ts']) for (const level of [0, 1, 2]) {
     const base = join(dir, `concurrent-parameter-${extension}-O${level}`);
     const input = base + '.' + extension;
     const bytecode = base + '.abc';
@@ -156,7 +156,7 @@ function erasedRequestCases() {
       'const {f}=await import(process.argv[1]); console.log(f.length, f(), f(2), f(2,3));', file]);
     assert.equal(execute(emitted), execute(input));
   }
-  for (const variant of cases) for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const variant of cases) for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     const out = join(dir, `erased-${variant.name}-${api}-${level}`);
     const extension = variant.lazy ? 'ts' : 'js';
     const compile = (input, abc) => run(compiler, [`--extension=${extension}`, '--module', '--merge-abc',
@@ -272,7 +272,7 @@ export function f(log) {
   ${tail}
 }
 `);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const out = join(dir, name + '-' + api + '-' + level);
       const abc = out + '.abc';
       compile(input, abc, api, level, name);

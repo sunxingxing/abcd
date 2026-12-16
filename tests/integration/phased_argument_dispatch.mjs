@@ -114,7 +114,7 @@ try {
         assert(expected.some(row => row.result[0] === 'inner' && row.result[1] === 'call'));
         assert(expected.some(row => row.result[0] === 'outer' && row.result[1] === 'more'));
       }
-      for (const opt of [0, 2]) {
+      for (const opt of [0, 1, 2]) {
         const name = `${variant.name}-${Number(awaited)}-O${opt}`;
         const directory = join(root, name);
         mkdirSync(directory);

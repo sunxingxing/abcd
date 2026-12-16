@@ -141,7 +141,7 @@ async function checkRestThenArgument() {
     const original = await load(text);
     const input = join(work, label + '.js');
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(work, `${label}-O${opt}`);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -180,7 +180,7 @@ try {
     }
     const input = join(work, name + '.js');
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(work, `${name}-O${opt}`);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=17',
@@ -210,7 +210,7 @@ try {
   assert.equal(original({get tail() { throw 1; }}), 4);
   const input = join(work, 'staged.js');
   writeFileSync(input, staged);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const out = join(work, 'staged-O' + opt);
     const abc = out + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

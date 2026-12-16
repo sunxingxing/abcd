@@ -197,7 +197,7 @@ try {
     // undefined slot and runtime enum assignments in the JS oracle.
     const reference = source.replace(bindings, `export var Switch;
       (function(value) { value.OFF = "off"; value.ON = "on"; })(Switch || (Switch = {}));`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(scratch, `${name}-O${level}`);
       const abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
@@ -237,7 +237,7 @@ try {
       export class Consumer { static self = Consumer; ${member} }
     `;
     const expected = await load(source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const out = join(scratch, `sendable-${name}-API${api}-O${level}`);
       const compile = (file, abc) => execFileSync(compiler,
         ['--module', '--merge-abc', '--extension=ts', `--target-api-version=${api}`,
@@ -283,7 +283,7 @@ try {
   }
   // A named static self-read can use a private slot before publication.
   // Both consumers must subsequently see the same initialized constructor.
-  for (const receiver of ['Cell', 'this']) for (const level of [0, 2]) {
+  for (const receiver of ['Cell', 'this']) for (const level of [0, 1, 2]) {
     const out = join(scratch, `static-receiver-${receiver}-O${level}`);
     const source = `class Cell {
       constructor() { "use sendable"; }
@@ -314,7 +314,7 @@ try {
     export class Reader {
       constructor(publish) { "use sendable"; publish(() => Cell); }
     }`;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const stem = join(scratch, `saved-class-O${level}`);
     const input = stem + '.ts', abc = stem + '.abc';
     const compile = (file, output) => execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',

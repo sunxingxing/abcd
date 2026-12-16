@@ -59,7 +59,7 @@ assert.notDeepEqual(observe(hoisted, 'a', true, 0), observe(expected.check, 'a',
 const temp = mkdtempSync(join(tmpdir(), 'abcd-argument-prefix-snapshot-'));
 let comparisons = 0;
 try {
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const input = join(fixtures, `argument-prefix-snapshot-o${opt}.abc`);
     const output = join(temp, `o${opt}`);
     execFileSync(exporter, [input, output, '--debug-artifacts', '--workers', '8']);

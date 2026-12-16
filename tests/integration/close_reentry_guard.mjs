@@ -185,14 +185,14 @@ async function checkNested(directory, relay, level) {
 
 const directory = mkdtempSync(join(tmpdir(), 'abcd-close-reentry-guard-'));
 try {
-  for (const relay of [false, true]) for (const level of [0, 2]) await checkNested(directory, relay, level);
+  for (const relay of [false, true]) for (const level of [0, 1, 2]) await checkNested(directory, relay, level);
   writeFileSync(join(directory, 'fixture.mjs'), fixture);
   const {Client: Fixture} = await load(join(directory, 'fixture.mjs'));
   for (const [key, failure, mode] of scenarios)
     assert.deepEqual(await observe(Fixture, failure, mode), original[key], `fixture ${key}`);
 
   let published;
-  for (const [form, text] of forms) for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const [form, text] of forms) for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     const label = `${form}-API${api}-O${level}`;
     const input = join(directory, `fixture-${label}.js`), output = join(directory, label);
     const binary = output + '.abc';
@@ -269,9 +269,9 @@ ${observe.toString()}
     for (const [name, text, extension] of [['original', originalText, 'js'], ['recovered', recoveredText, 'ts']]) {
       const input = join(native, `${name}.${extension}`);
       writeFileSync(input, text);
-      for (const level of [0, 2]) compile(input, join(native, `${name}-O${level}.abc`), 24, level, extension);
+      for (const level of [0, 1, 2]) compile(input, join(native, `${name}-O${level}.abc`), 24, level, extension);
     }
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       execFileSync(compiler, ['--extension=js', '--target-api-version=24', `--opt-level=${level}`,
         `--output=${native}/driver-O${level}.abc`, driver]);
       for (const name of ['original', 'recovered']) {

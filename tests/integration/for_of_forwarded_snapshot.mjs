@@ -141,7 +141,7 @@ try {
       const expected = (await import('data:text/javascript,' + encodeURIComponent(code))).assess;
       const input = join(root, `${name}-${observation}.js`);
       writeFileSync(input, code);
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const label = `${name}-${observation}-O${level}`;
         const out = join(root, label);
         const abc = out + '.abc';

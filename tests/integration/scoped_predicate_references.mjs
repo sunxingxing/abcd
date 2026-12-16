@@ -26,7 +26,7 @@ const cases = [
   {label: 'scoped-compound', input: compound, savedAt: [0]},
   {label: 'captured-compound', input: compound, captured: true, savedAt: [0]},
   {label: 'previous-direct', input: 'host.a ? host.b || host.c : flag.first'},
-  {label: 'explicit-catch', input: compound, caught: true, savedAt: [0, 2]},
+  {label: 'explicit-catch', input: compound, caught: true, savedAt: [0, 1, 2]},
 ];
 const values = [undefined, null, false, 0, 2, -3, '', 'yes', NaN];
 const faults = ['none', 'callee', 'a', 'b', 'c', 'd', 'enabled', 'primary', 'setting',
@@ -109,7 +109,7 @@ async function checkNestedLiteralPredicate() {
   }`;
   const fixtures = [
     {name: 'member', expression: `target.show(${literal})`, levels: [2]},
-    {name: 'standalone', expression: literal, levels: [0, 2]},
+    {name: 'standalone', expression: literal, levels: [0, 1, 2]},
   ];
   function observeLiteral(run, flagsRead, a, b, fault) {
     const trace = [];
@@ -212,7 +212,7 @@ async function checkAssignedArguments() {
     catch (error) { assert.equal(error, target); events.push('caught'); }
     return events;
   }
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(root, 'writes' + level), abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, file]);
@@ -280,7 +280,7 @@ async function checkSavedUpdate() {
   const file = join(root, 'update.js');
   writeFileSync(file, code);
   const original = await import('data:text/javascript,' + encodeURIComponent(code));
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(root, 'update' + level), abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, file]);
@@ -371,7 +371,7 @@ async function checkConditionalReceiver() {
     const file = join(root, label + '.js');
     writeFileSync(file, source);
     const original = await import('data:text/javascript,' + encodeURIComponent(source));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, label + level), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         '--opt-level=' + level, '--output=' + abc, file]);
@@ -439,7 +439,7 @@ async function checkGuardedExits() {
     const file = join(root, 'exits-' + label + '.js');
     writeFileSync(file, code);
     const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, 'exits-' + label + level), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         '--opt-level=' + level, '--output=' + abc, file]);
@@ -474,7 +474,7 @@ try {
     const file = join(root, fixture.label + '.js');
     writeFileSync(file, code);
     const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${fixture.label}-O${level}`;
       const abc = join(root, label + '.abc');
       const output = join(root, label);

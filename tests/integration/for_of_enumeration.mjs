@@ -122,7 +122,7 @@ try {
     const expected = (await import('data:text/javascript;base64,' + Buffer.from(text).toString('base64'))).run;
     const fixture = join(directory, variant.name + '.js');
     writeFileSync(fixture, text);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const out = join(directory, `${variant.name}-API${api}-O${opt}`);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',

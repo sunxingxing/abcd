@@ -45,7 +45,7 @@ function members(abc) {
 try {
   const input = join(root, 'original.js');
   writeFileSync(input, source);
-  for (const api of [12, 18]) for (const optimization of [0, 2]) {
+  for (const api of [12, 18]) for (const optimization of [0, 1, 2]) {
     const output = join(root, `api${api}-O${optimization}`);
     const original = output + '.abc';
     compile(input, original, api, optimization, 'js');

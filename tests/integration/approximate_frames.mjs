@@ -87,7 +87,7 @@ async function observeNested(Fixture, outer, inner, mode) {
 
 let traces=0, approximateTraces=0;
 try {
- for (const [name,program] of variants) for (const opt of [0,2]) {
+ for (const [name,program] of variants) for (const opt of [0,1,2]) {
   const js = join(root,name+'.js'), abc = join(root,`${name}-${opt}.abc`);
   writeFileSync(js,program);
   execFileSync(compiler,['--module','--merge-abc','--extension=js','--target-api-version=24',

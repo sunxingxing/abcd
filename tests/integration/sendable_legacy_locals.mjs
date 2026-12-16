@@ -116,7 +116,7 @@ export class Lookup {
 export const early = new Lookup().read();
 class Item { constructor() { "use sendable"; } }
 `);
-  for (const api of [17, 24]) for (const opt of [0, 2]) {
+  for (const api of [17, 24]) for (const opt of [0, 1, 2]) {
     const tag = `guarded-${api}-O${opt}`;
     const abc = join(dir, `${tag}.abc`);
     const assembly = compile(guarded, abc, api, opt);
@@ -146,7 +146,7 @@ class Item { constructor() { "use sendable"; } }
       export const registered = ${form === 'direct' ? 'First' : '[Second, First, Second]'};
     `;
     writeFileSync(file, text);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const tag = `entry-${form}-${api}-O${opt}`;
       const abc = join(dir, `${tag}.abc`);
       const assembly = compile(file, abc, api, opt);
@@ -176,7 +176,7 @@ class Item { constructor() { "use sendable"; } }
   const original = join(dir, 'original.ts');
   writeFileSync(original, input);
   const expected = await load(input);
-  for (const api of [12, 17, 18, 24]) for (const opt of [0, 2]) {
+  for (const api of [12, 17, 18, 24]) for (const opt of [0, 1, 2]) {
     const tag = `api${api}-O${opt}`;
     const abc = join(dir, `${tag}.abc`);
     const originalAssembly = compile(original, abc, api, opt);
@@ -206,7 +206,7 @@ class Item { constructor() { "use sendable"; } }
       assert.equal([...assembly.matchAll(/\bthrow\.undefinedifholewithname Value\s*$/gm)].length, 3, tag);
     }
   }
-  for (const shared of [true, false]) for (const api of [18, 24]) for (const opt of [0, 2]) {
+  for (const shared of [true, false]) for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
     const fixture = shared ? '"use shared";\n' + input : input;
     const tag = `mixed-${shared ? 'shared' : 'isolated'}-${api}-O${opt}`;
     const source = join(dir, `${tag}.ts`);

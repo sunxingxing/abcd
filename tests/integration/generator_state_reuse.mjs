@@ -34,7 +34,7 @@ try {
   };
   const plans = [['next', 'next', 'next', 'next'], ['next', 'throw', 'next'],
     ['next', 'return', 'next'], ['return', 'next'], ['throw', 'next']];
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const {record, out} = recover(join(fixture, `reuse-o${opt}.abc`), `o${opt}`);
     assert.equal(record.source_status, 0, JSON.stringify(record));
     const recovered = await load(readFileSync(join(out, record.source)));

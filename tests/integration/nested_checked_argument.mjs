@@ -262,7 +262,7 @@ async function checkKeys() {
       return invoke;
     }`;
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const actual = await load(published(name, source, opt));
       for (const missing of ['none', 'head', 'item']) {
         for (const fault of [undefined, 'lookup', 'head', 'key', 'field', 'label', 'tail', 'call']) {
@@ -293,7 +293,7 @@ try {
       assert.deepEqual(observe(original, name, false, true, undefined, true).events,
         ['outer get', 'choice b', 'middle', 'inner get', 'inner call', 'outer call']);
     }
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt));
       const faults = [undefined, 'outer get', 'choice a', 'choice b', 'middle', 'inner get', 'inner call', 'outer call'];
       for (const take of [false, true]) for (const ready of [false, true]) {
@@ -339,7 +339,7 @@ try {
       assert.deepEqual(observeJoin(original, true, true, undefined, true),
         {events: ['alternate', 'lookup', 'caught TDZ'], value: null});
     }
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt, 24), 'create');
       const faults = [undefined, 'alternate', 'lookup', 'flag', 'scale',
         'coerce current', 'coerce alternate', 'coerce scale', 'invoke'];
@@ -382,7 +382,7 @@ try {
       assert.deepEqual(observePredicate(original, true, true, undefined, true),
         {trace: ['outer lookup', 'caught TDZ'], result: null});
     }
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt, 24), 'setup');
       const faults = [undefined, 'outer lookup', 'inner lookup', 'predicate call', 'outer call'];
       for (const early of [false, true]) for (const take of [false, true]) {
@@ -415,7 +415,7 @@ try {
       return run;
     }`;
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const actual = await load(published(name, source, opt));
       const faults = [undefined, 'ready', 'eligible', 'outer lookup', 'constructor lookup', 'pre', 'begin',
         'inner lookup', 'inner call', 'project', 'flag', 'other flag', 'value', 'construct', 'outer call'];
@@ -468,7 +468,7 @@ try {
       try { return [await run(o, take, flag), log]; }
       catch (error) { return [error, log]; }
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const actual = await bind(published(name, source, opt));
       for (const take of [false, true]) for (const flag of [false, true])
         for (const fault of [undefined, 'lookup', 'head', 'left', 'right', 'call']) {
@@ -514,7 +514,7 @@ try {
       try { return [run(o, x, n), events]; }
       catch (error) { return [error, events]; }
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const actual = await bind(published(name, source, opt));
       for (const take of [false, true]) for (const number of ['4', 6n])
         for (const fault of [undefined, 'get', 'convert', 'left', 'right', 'send']) {
@@ -557,7 +557,7 @@ try {
       try { return [run(out, x, left, right), events]; }
       catch (error) { return [error, events]; }
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const actual = await bind(published(imported ? 'checkedSiblings' : 'siblings', source, opt));
       for (const enabled of [false, true]) for (const a of [null, {n: 2}])
         for (const b of [undefined, {n: 3}]) for (const fault of [null, 'lookup', 'a', 'lookup2', 'b', 'read', 'fold']) {
@@ -594,7 +594,7 @@ try {
       const result = run(o, x, y, () => { hit('first'); return 42; });
       return [result, log];
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt), 'run');
       for (const x of [0, 1]) for (const v of [null, 0, 7])
         for (const fault of [null, 'lookup', 'first', 'value', 'call']) {
@@ -630,7 +630,7 @@ try {
       if (Array.isArray(result) && result[1] instanceof TypeError) result[1] = 'TypeError';
       return [result, calls];
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt), 'run');
       for (const value of [false, 0, '', 3, null, undefined]) for (const mode of ['normal', 'throw', 'missing', 'null']) {
         assert.deepEqual(observe(recovered, value, mode), observe(original, value, mode));
@@ -680,7 +680,7 @@ try {
       };
       return [fn(api, input), events];
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt), 'run');
       for (const enabled of [true, false]) for (const count of [0, null, undefined, 4]) {
         for (const fault of ['', 'store', 'test', 'build', 'count', 'label', 'next', 'call build', 'tail', 'call store']) {
@@ -730,7 +730,7 @@ try {
       };
       return [run(item, hooks), events];
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt), 'run');
       for (const limit of [0, null, undefined]) for (const fault of ['', 'prepare', 'limit', 'finish', 'send']) {
         assert.deepEqual(exercise(recovered, limit, fault), exercise(original, limit, fault));
@@ -772,7 +772,7 @@ try {
       try { return [run(obj, x), events]; }
       catch (error) { return [error, events]; }
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt), 'run');
       for (const value of [null, undefined, 0]) for (const fault of ['', 'lookup', 'value', 'fallback']) {
         assert.deepEqual(observeTag(recovered, value, fault), observeTag(original, value, fault));
@@ -812,7 +812,7 @@ try {
       });
       return [result, trace];
     };
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt), 'run');
       for (const fault of ['', 'lookup', 'spread', 'step', 'call']) {
         assert.deepEqual(exercise(recovered, fault), exercise(original, fault));
@@ -842,7 +842,7 @@ try {
         return pair;
       }`;
     const original = await load(source, 'run');
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt), 'run');
       for (const value of [undefined, null, false, 0, 7]) for (const key of [0, 1]) {
         const observePair = run => {
@@ -865,7 +865,7 @@ try {
   ]) {
     const source = `export function run(input, port) { ${expression} }`;
     const original = await load(source, 'run');
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const recovered = await load(published(name, source, opt), 'run');
       for (const initial of [true, false, null]) for (const fault of ['', 'read', 'lookup', 'call']) {
         const exercise = run => {

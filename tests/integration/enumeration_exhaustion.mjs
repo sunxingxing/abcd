@@ -179,7 +179,7 @@ try {
   copyFileSync(fixture, source);
   const expected = await import(pathToFileURL(source));
   let comparisons = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(directory, `O${level}.abc`);
     const output = join(directory, `O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--output', abc, fixture]);

@@ -369,7 +369,7 @@ try {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
     const expected = await import('data:text/javascript,' + encodeURIComponent(source));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(scratch, `${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -443,7 +443,7 @@ try {
     const input = join(scratch, `keep-${name}.js`);
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const out = join(scratch, `keep-${name}-api${api}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -464,7 +464,7 @@ try {
   const snapshotInput = join(scratch, 'snapshots.js');
   writeFileSync(snapshotInput, snapshots);
   const expected = await import('data:text/javascript,' + encodeURIComponent(snapshots));
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(scratch, `snapshots-O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${out}.abc`, snapshotInput]);

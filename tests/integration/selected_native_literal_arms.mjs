@@ -127,7 +127,7 @@ async function checkStagedNamedFields(directory) {
     const original = await load(source);
     const input = join(directory, `named-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `named-${name}-${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;
@@ -230,7 +230,7 @@ async function checkLoopArmTransports(directory) {
     const original = await load(source);
     const input = join(directory, `loop-arm-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `loop-arm-${name}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -239,7 +239,7 @@ async function checkLoopArmTransports(directory) {
       execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
-      if (name === 'independentEffect' && level === 2) assert.equal(record.source_approximate, true, label);
+      if (name === 'independentEffect' && level > 0) assert.equal(record.source_approximate, true, label);
       else assert.ok(record?.source_complete, `${label}: ${JSON.stringify(record?.source_failure)}`);
       const actual = await load(readFileSync(join(output, record.source ?? record.approximate_source), 'utf8'));
       for (const state of ['keep', 'button', 'fallback', 'missing']) {
@@ -268,7 +268,7 @@ try {
     const original = await load(source);
     const path = join(directory, `${name}.js`);
     writeFileSync(path, source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-${api}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

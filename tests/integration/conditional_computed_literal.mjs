@@ -124,7 +124,7 @@ async function checkUnbufferedFields() {
     const { select: original } = await asModule(source);
     const input = join(root, `${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-API${api}-O${opt}`);
       const abc = `${output}.abc`;
       compile(input, abc, api, opt, 'js');
@@ -207,7 +207,7 @@ async function checkDeferredObservations() {
     const {select: original} = await asModule(source);
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-API${api}-O${opt}`);
       const abc = output + '.abc';
       compile(input, abc, api, opt, 'js');
@@ -300,7 +300,7 @@ async function checkSpreadSelections() {
     const original = adapter((await asModule(source)).select, captures);
     const input = join(root, `${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-API${api}-O${opt}`);
       const abc = `${output}.abc`;
       compile(input, abc, api, opt, 'js');
@@ -392,7 +392,7 @@ async function checkScopedComputedFallbacks() {
     const {select: original} = await asModule(source);
     const input = join(root, `${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${name}-API${api}-O${opt}`;
       const output = join(root, label);
       const abc = `${output}.abc`;
@@ -434,7 +434,7 @@ try {
     const {select: original} = await asModule(source);
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const api of joint ? [18] : [12, 18]) for (const opt of [0, 2]) {
+    for (const api of joint ? [18] : [12, 18]) for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-API${api}-O${opt}`);
       const abc = output + '.abc';
       compile(input, abc, api, opt, 'js');

@@ -128,7 +128,7 @@ async function checkOptionalResultArguments(directory) {
     ["observed", `const saved = ${call}?.field; observe(saved); return sink.send(prefix, second, saved || 0);`],
   ];
   let comparisons = 0;
-  for (const [name, body] of cases) for (const api of [18, 24]) for (const opt of [0, 2]) {
+  for (const [name, body] of cases) for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
     const label = `optional-result-${name}-${api}-O${opt}`;
     const work = join(directory, label);
     mkdirSync(work);
@@ -219,9 +219,9 @@ async function checkConditionDependencies(directory) {
     ["boolean", "!!(item?.body || item?.summary)", [2]],
     ["infix", full, [2]],
     ["negated", full.replaceAll("!!", "!"), [2]],
-    ["conditional", full.replace("item?.body || item?.summary", "item?.body ? item.text : item?.summary"), [0, 2]],
+    ["conditional", full.replace("item?.body || item?.summary", "item?.body ? item.text : item?.summary"), [0, 1, 2]],
     ["nullish", full.replace("item?.body || item?.summary", "item?.body ?? item?.summary"), [2]],
-    ["single", full.replace("(item?.body || item?.summary)", "item?.body"), [0, 2]],
+    ["single", full.replace("(item?.body || item?.summary)", "item?.body"), [0, 1, 2]],
   ]) for (const explicitCatch of [false, true]) {
     const statements = `
       await owner.wait();
@@ -900,7 +900,7 @@ async function checkImmediateArgumentPrefixes(directory) {
     const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(text)}`);
     const input = join(directory, `immediate-argument-${name}.js`);
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `immediate-argument-${name}-O${opt}`);
       const abc = output + ".abc";
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=24",
@@ -940,7 +940,7 @@ try {
     const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     const input = join(scratch, `suspend_${name}.js`);
     writeFileSync(input, source);
-    for (const opt of options ?? [0, 2]) {
+    for (const opt of options ?? [0, 1, 2]) {
       const output = join(scratch, `suspend_${name}_${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -973,7 +973,7 @@ try {
     const name = `selections_${count}_${construct ? "construct" : "call"}`;
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${name}_${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`,
@@ -1004,7 +1004,7 @@ try {
     const {compute: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${name}_${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",
@@ -1061,7 +1061,7 @@ try {
     const {run: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${name}_${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
@@ -1243,7 +1243,7 @@ try {
     const label = `retained-${name}-${computed}`;
     const input = join(scratch, label + ".js");
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${label}-O${opt}`), abc = output + ".abc";
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
         "--target-api-version=18", `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -1279,7 +1279,7 @@ try {
     const label = `saved_test_${loop}_${computed}`;
     const input = join(scratch, label + ".js");
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${label}_${opt}`), abc = output + ".abc";
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
         "--target-api-version=18", `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -1323,7 +1323,7 @@ try {
       const input = join(scratch, label + ".js");
       writeFileSync(input, source);
       const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
-      for (const opt of [0, 2]) {
+      for (const opt of [0, 1, 2]) {
         const output = join(scratch, `${label}_${opt}`), abc = output + ".abc";
         execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
           "--target-api-version=18", `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -1352,7 +1352,7 @@ try {
     const original = loadArmFixture(source);
     const input = join(scratch, `arm-${lazy}.ts`);
     writeFileSync(input, source);
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const output = join(scratch, `arm-${lazy}-${api}-${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts",
@@ -1389,7 +1389,7 @@ try {
     const {tolerance: original} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${name}_${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", "--target-api-version=18",

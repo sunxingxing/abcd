@@ -77,7 +77,7 @@ try {
   writeFileSync(source, code);
   const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
   let comparisons = 0;
-  for (const api of [12, 18]) for (const opt of [0, 2]) {
+  for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
     const label = `api${api}-O${opt}`;
     const output = join(directory, label), abc = `${output}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

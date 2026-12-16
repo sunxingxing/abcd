@@ -145,7 +145,7 @@ try {
   const failures = [undefined, 'get read', 'call read', 'fallback', 'start', 'observe', 'flag', 'dark', 'light', 'caught'];
   const values = [null, undefined, false, true, '', 0, NaN, 17, Symbol('kept')];
   let comparisons = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const protos = [];
     for (const name of Object.keys(modules)) {
       const proto = join(directory, `${name}-O${level}.protoBin`);

@@ -143,7 +143,7 @@ try {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const spreadUpdate = name.startsWith('spread') && name !== 'spreadAgain';
-    for (const api of spreadUpdate ? [18, 24] : [18]) for (const level of [0, 2]) {
+    for (const api of spreadUpdate ? [18, 24] : [18]) for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-${api}-${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

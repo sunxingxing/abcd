@@ -68,7 +68,7 @@ assert.notDeepEqual(observe(omitCall, 'select', 'callable', [item], false, 0),
 const dir = mkdtempSync(join(tmpdir(), 'abcd-optional-abrupt-'));
 let comparisons = 0;
 try {
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(dir, `o${opt}`);
     const input = join(fixtures, `optional-abrupt-o${opt}.abc`);
     execFileSync(exporter, [input, output, '--debug-artifacts', '--workers', '8']);

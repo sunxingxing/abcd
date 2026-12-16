@@ -139,7 +139,7 @@ class ArrayPatterns(unittest.TestCase):
     }
   '''
   for name, body in fixtures.items():
-   for level in (0, 2):
+   for level in (0, 1, 2):
     with self.subTest(target=name, level=level), tempfile.TemporaryDirectory() as directory:
      root = Path(directory)
      source, abc, out = root/'entry.mjs', root/'entry.abc', root/'recovered'
@@ -184,7 +184,7 @@ class ArrayPatterns(unittest.TestCase):
                         ' return a+b;'),
   }
   for name, body in bodies.items():
-   for level in (0, 2):
+   for level in (0, 1, 2):
     with self.subTest(target=name, level=level), tempfile.TemporaryDirectory() as directory:
      root = Path(directory)
      source = root/'entry.mjs'
@@ -206,7 +206,7 @@ class ArrayPatterns(unittest.TestCase):
              'effectful': 'out[a()], out[b], out[c]',
              'rebind': 'out[(out = b, a())], out[b], out[c]'}
   for kind, target in targets.items():
-   for level in (0, 2):
+   for level in (0, 1, 2):
     with self.subTest(kind=kind, level=level), tempfile.TemporaryDirectory() as directory:
      root = Path(directory)
      source = root/'entry.mjs'

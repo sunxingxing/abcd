@@ -93,7 +93,7 @@ try {
     const {run: original} = await asModule(text);
     const input = join(directory, `${name}.js`);
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`);
       execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${opt}`, `--output=${output}.abc`, input]);
       execFileSync(engine, [`${output}.abc`, output, '--workers', '8', '--debug-artifacts']);
@@ -106,7 +106,7 @@ try {
           (domain === 'abcd::source::CallReferenceError' && value === 1)));
         continue;
       }
-      assert.ok(record?.source_complete || (name === 'differentCatchStates' && opt === 2 && record?.source_approximate), `${name} O${opt}: ${JSON.stringify(record?.source_failure)}`);
+      assert.ok(record?.source_complete || (name === 'differentCatchStates' && opt > 0 && record?.source_approximate), `${name} O${opt}: ${JSON.stringify(record?.source_failure)}`);
       const {run: recovered} = await asModule(readFileSync(join(output, record.source ?? record.approximate_source)));
       for (const flag of [false, true]) for (const noTimer of [false, true]) {
         const {events} = await observe(original, flag, undefined, noTimer);

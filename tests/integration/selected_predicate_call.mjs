@@ -97,7 +97,7 @@ try {
     const original = `export function run(target, item, flag, outer, first, fallback, caught) { ${body} }`;
     const js = join(dir, `${name}.js`);
     writeFileSync(js, original);
-    for (const api of [17, 24]) for (const opt of [0, 2]) {
+    for (const api of [17, 24]) for (const opt of [0, 1, 2]) {
       const label = `${name}-api${api}-O${opt}`;
       const abc = join(dir, `${label}.abc`);
       const output = join(dir, label);

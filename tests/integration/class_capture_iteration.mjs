@@ -79,7 +79,7 @@ try {
         return n;
       }`;
       const expected = (await import(`data:text/javascript,${encodeURIComponent(original)}`)).run;
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const base = join(root, `${name}-${op}-O${level}`);
         const source = `${base}.mjs`, abc = `${base}.abc`;
         writeFileSync(source, original);

@@ -99,7 +99,7 @@ async function trace(run, failure, enterLoop, length, asyncIteration) {
 let comparisons = 0;
 try {
   for (const {name, body, initialize = 'let result = null;', tail = 'result = finish(); visit(result);',
-    observation = 'result', asyncIteration = false, levels = [0, 2]} of cases) {
+    observation = 'result', asyncIteration = false, levels = [0, 1, 2]} of cases) {
     const code = `export ${asyncIteration ? 'async ' : ''}function run(iterable, visit, finish, enterLoop) {
       ${initialize}
       let last = null;

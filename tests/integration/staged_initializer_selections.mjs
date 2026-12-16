@@ -94,7 +94,7 @@ async function compare(originalText, recoveredText) {
 
 try {
   let comparisons = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const inputs = [];
     for (const [name, body] of Object.entries(fixtures)) {
       const input = join(root, `${name}.ts`);
@@ -130,7 +130,7 @@ try {
     }
     assert.equal(published.size, Object.keys(fixtures).length);
   }
-  assert.equal(comparisons, 6720);
+  assert.equal(comparisons, 10080);
 } finally {
   rmSync(root, {recursive: true, force: true});
 }

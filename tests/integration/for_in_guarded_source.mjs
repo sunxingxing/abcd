@@ -44,7 +44,7 @@ try {
     [['10', true], ['2', true]], [['last', false], ['first', false]],
   ];
   const modes = [null, 'prefer', 'inherited', 'getter throws', 'proxy throws'];
-  for (const optimization of [0, 2]) {
+  for (const optimization of [0, 1, 2]) {
     const abc = join(fixtures, 'guarded_source-O' + optimization + '.abc');
     const output = join(temporary, 'O' + optimization);
     const compiled = spawnSync(structure, [abc, output, '--value-source'], {encoding: 'utf8'});

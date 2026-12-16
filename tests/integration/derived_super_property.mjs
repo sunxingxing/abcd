@@ -184,7 +184,7 @@ async function receiverPrefixCases(directory) {
     `);
     const expected = await observe(original);
     const extension = delayed ? 'js' : 'ts';
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-O${level}`);
       const compile = (source, path) => execFileSync(compiler, ['--module', '--merge-abc',
         `--extension=${extension}`, `--opt-level=${level}`, `--output=${path}`, source]);
@@ -239,7 +239,7 @@ async function captureSnapshots(directory) {
     const expected = await observe(code);
     const input = join(directory, name + '.js');
     writeFileSync(input, code);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, name + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -262,7 +262,7 @@ try {
     writeFileSync(input, text);
     writeFileSync(original, text);
     const expected = refused || ark ? undefined : await evaluate(original, name);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(temp, `${name}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, [

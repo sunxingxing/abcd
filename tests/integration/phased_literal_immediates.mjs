@@ -108,7 +108,7 @@ try {
   const input = join(build, 'immediate.js');
   writeFileSync(input, source);
   let comparisons = 0;
-  for (const api of [18, 24]) for (const opt of [0, 2]) {
+  for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
     const { output, record } = decompile(input, 'immediate', api, opt);
     assert.ok(record.source_complete, `immediate/${api}/O${opt}: ${JSON.stringify(record.source_failure)}`);
     const { run } = await load(readFileSync(join(output, record.source), 'utf8'));
@@ -131,7 +131,7 @@ try {
   // event. It still lacks an owned field interval and cannot become a literal.
   const observed = join(build, 'observed.js');
   writeFileSync(observed, program(true));
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const { record } = decompile(observed, 'observed', 24, opt);
     assert.equal(record.source_status, 3);
     const leaf = record.source_failure.causes.at(-1);

@@ -74,7 +74,7 @@ function observe(run, sameKind, colorKind, overwrite, fault) {
 
 try {
   let comparisons = 0;
-  for (const level of [0, 2]) for (const [name, body] of Object.entries(fixtures)) {
+  for (const level of [0, 1, 2]) for (const [name, body] of Object.entries(fixtures)) {
     const path = join(directory, `O${level}-${name}`);
     const text = source(body);
     writeFileSync(path + '.js', text);
@@ -96,7 +96,7 @@ try {
       }
     }
   }
-  assert.equal(comparisons, 3072);
+  assert.equal(comparisons, 4608);
   console.log(`${comparisons} execution comparisons`);
 } finally {
   rmSync(directory, {recursive: true, force: true});

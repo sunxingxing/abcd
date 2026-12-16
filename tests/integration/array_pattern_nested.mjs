@@ -160,7 +160,7 @@ try {
     writeFileSync(path, source);
     // Exercise the changed save where the compiler's exception-control
     // lowering admits the pattern and reaches source projection.
-    for (const api of [formal ? 18 : 17, 24]) for (const opt of name === 'changed' ? [0] : [0, 2]) {
+    for (const api of [formal ? 18 : 17, 24]) for (const opt of name === 'changed' ? [0] : [0, 1, 2]) {
       const output = join(work, [name, api, opt].join('-'));
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--record-name=' + name,

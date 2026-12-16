@@ -130,7 +130,7 @@ async function checkDiscardedGetterArguments() {
   writeFileSync(input, getterSource);
   const expected = await import('data:text/javascript,' + encodeURIComponent(getterSource));
   let count = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(scratch, `getters-O${level}`);
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -165,7 +165,7 @@ try {
   writeFileSync(input, source);
   const expected = await import('data:text/javascript,' + encodeURIComponent(source));
   let comparisons = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(scratch, `O${level}`);
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${out}.abc`, input]);

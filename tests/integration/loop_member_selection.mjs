@@ -171,7 +171,7 @@ export async function run(items, make, call, change, onError) {
     const input = join(scratch, `guarded-${name}.js`);
     writeFileSync(input, source);
     const original = await loadGuardedLoop(source);
-    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const level of [0, 1, 2]) {
       const label = `guarded-${name}-API${api}-O${level}`;
       const out = join(scratch, label);
       const profile = api === 12 ? ['--target-api-sub-version=beta3'] : [];
@@ -260,7 +260,7 @@ async function checkForwardValueRegions() {
     writeFileSync(file, source);
     const load = text => import(`data:text/javascript,${encodeURIComponent(text)}`);
     const {make: original} = await load(source);
-    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-O${level}`, out = join(scratch, label);
       const profile = api === 12 ? ['--target-api-sub-version=beta3'] : [];
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -361,7 +361,7 @@ async function checkForwardLandingArguments() {
       const input = join(scratch, `landing-${receiver}-${layout}.js`);
       writeFileSync(input, source);
       const original = await load(source);
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const label = `landing-${receiver}-${layout}-O${level}`, out = join(scratch, label);
         execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
           `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -463,7 +463,7 @@ async function checkConstructionArmOperands() {
     const input = join(scratch, `arm-${name}.mjs`);
     writeFileSync(input, source);
     const original = await loadRun(source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `arm-${name}-${api}-O${level}`, out = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -548,7 +548,7 @@ async function checkArrayArmOperands() {
     const input = join(scratch, `array-arm-${name}.mjs`);
     writeFileSync(input, source);
     const original = await loadRun(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `array-arm-${name}-O${level}`, out = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -594,7 +594,7 @@ export function run(tag, sender, list) {
     const input = join(scratch, 'retained.js');
     writeFileSync(input, source);
     const oracle = await load(source);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${loading || 'eager'}API${api}-O${level}`;
       const out = join(scratch, `${loading.trim() || 'eager'}-${api}-${level}`);
       const profile = api === 12 ? ['--target-api-sub-version=beta3'] : [];

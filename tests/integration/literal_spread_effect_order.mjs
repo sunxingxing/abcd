@@ -198,7 +198,7 @@ try {
   writeFileSync(input, source);
   writeFileSync(reference, source);
   const expected = await import(pathToFileURL(reference));
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(directory, 'O' + level);
     const abc = out + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',

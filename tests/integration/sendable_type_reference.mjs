@@ -137,7 +137,7 @@ class Other {
 }
 `],
   ];
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     for (const [name, source] of cases) {
       const label = `${name}-O${opt}`;
       const file = join(dir, `${label}.ts`);
@@ -216,7 +216,7 @@ export class Slots {
 `, ({Slots}) => [Slots.value, new Slots().value.constructor.name,
       Object.hasOwn(Slots, 'value'), Object.hasOwn(new Slots(), 'value')]],
   ];
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     for (const [name, source, observe] of staticGenerics) {
       const label = `${name}-O${opt}`;
       const file = join(dir, `${label}.ts`);
@@ -297,7 +297,7 @@ export class Counter {
     assert.deepEqual([item.score, item.value, Counter.points, Counter.total], [7, 7, 9, 9]);
   };
   await verifyAccessors('accessors-original', accessors);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const file = join(dir, `accessors-O${opt}.ts`);
     const abc = join(dir, `accessors-O${opt}.abc`);
     const output = join(dir, `accessors-O${opt}`);
@@ -360,7 +360,7 @@ ${privateClass}`, ({snapshot, result}) => {
 export const result = Carrier.read();
 ${privateClass}`, null],
   ];
-  for (const api of [17, 24]) for (const opt of [0, 2]) {
+  for (const api of [17, 24]) for (const opt of [0, 1, 2]) {
     for (const [name, body, observe] of sharedReaders) {
       const label = `${name}-shared-${api}-O${opt}`;
       const source = `"use shared";\n${body}`;

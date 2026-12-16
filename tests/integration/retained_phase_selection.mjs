@@ -113,7 +113,7 @@ async function checkConditionPrefixes(root) {
       return {run, read() { return saved; }, replace(value) { saved = value; }};
     }`);
     const original = (await import(pathToFileURL(fixture))).make;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, name + '-O' + opt);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -192,7 +192,7 @@ async function checkRetainedOperands(root) {
       ? `export function make(host) { return ${implementation}; }`
       : `export ${implementation}`);
     const original = await import(pathToFileURL(fixture));
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, name + '-O' + opt);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -280,7 +280,7 @@ async function checkEagerArguments(root) {
     const fixture = join(root, `eager-argument-${name}.mjs`);
     writeFileSync(fixture, source);
     const original = (await import(pathToFileURL(fixture))).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, `eager-argument-${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -316,7 +316,7 @@ try {
     writeFileSync(fixture, source);
     writeFileSync(original, source);
     const expected = (await import(pathToFileURL(original))).load;
-    for (const opt of name === 'inside' ? [2] : [0, 2]) {
+    for (const opt of name === 'inside' ? [2] : [0, 1, 2]) {
       const output = join(root, name + '-O' + opt);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',

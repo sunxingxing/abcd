@@ -42,7 +42,7 @@ function observe(scan, mode) {
 }
 
 try {
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     for (const [i, body] of [
       'return 1;', 'return x;', 'return x.n;', 'return fn(x);', 'if (!x) continue; return fn(x);',
       'const saved = fn(x); return saved;',

@@ -108,7 +108,7 @@ try {
     if (!variant.local && !variant.reversed) {
       assert.deepEqual(expected[0], { result: 'ReferenceError', events: ['callee', 'left'] });
     }
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const name = `${variant.name}-O${opt}`;
       const work = join(temporary, name);
       mkdirSync(work);

@@ -119,7 +119,7 @@ async function compareConditionalPostfix(scratch) {
     const {run: original} = await asModule(source);
     const input = join(scratch, `selected-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [12, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
       const label = `selected-${name}-API${api}-O${opt}`;
       const output = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -211,7 +211,7 @@ async function compareConstructorPostfix(scratch) {
     const { create: original } = await asModule(text);
     const input = join(scratch, `constructor-postfix-${name}.js`);
     writeFileSync(input, text);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const output = join(scratch, `constructor-postfix-${name}-${api}-O${opt}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${opt}`, `--output=${output}.abc`, input]);
@@ -261,7 +261,7 @@ async function checkShortCircuitUpdates(scratch) {
     const original = await asModule(source);
     const input = join(scratch, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, name + opt);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${opt}`, `--output=${output}.abc`, input]);
@@ -287,7 +287,7 @@ try {
     const original = (await asModule(source)).run;
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    for (const version of [12, 18]) for (const opt of [0, 2]) {
+    for (const version of [12, 18]) for (const opt of [0, 1, 2]) {
       const label = `${name}-api${version}-O${opt}`;
       const output = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${version}`,

@@ -40,7 +40,7 @@ function observe(run, choice, failAt) {
 
 try {
   let comparisons = 0;
-  for (const api of [12, 24]) for (const level of [0, 2]) {
+  for (const api of [12, 24]) for (const level of [0, 1, 2]) {
     const name = `api${api}-O${level}`;
     const abc = join(temporary, `${name}.abc`);
     const out = join(temporary, name);

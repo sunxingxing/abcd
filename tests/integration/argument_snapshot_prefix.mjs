@@ -69,7 +69,7 @@ try {
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const abc = join(directory, `${label}.abc`);
       const out = join(directory, label);

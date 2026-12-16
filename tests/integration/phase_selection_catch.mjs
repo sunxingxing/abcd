@@ -96,7 +96,7 @@ try {
   const fixture = join(root, 'fixture.mjs');
   writeFileSync(fixture, source);
   const original = await import(pathToFileURL(fixture));
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const abc = join(root, `O${opt}.abc`);
     const out = join(root, `O${opt}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

@@ -109,7 +109,7 @@ def main():
             renamed = output / 'field-renamed.js'
             renamed.write_text(original_text.replace('#value', '#field0'))
             for label, script in (('field', original), ('field-renamed', renamed)):
-                for level in (0, 2):
+                for level in (0, 1, 2):
                     case = f'{label}-O{level}'
                     abc = compile_script(script, case, level)
                     verify(case, ark_trace([oracle, abc], lock), ARK_TRACE)

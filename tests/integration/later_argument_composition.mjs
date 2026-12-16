@@ -213,7 +213,7 @@ async function checkSelectedFallbackCall() {
     const input = join(root, `fallback-${name}.mjs`);
     writeFileSync(input, text);
     const original = await load(input, name);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `fallback-${name}-O${level}`;
       const abc = join(root, label + '.abc'), output = join(root, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
@@ -251,7 +251,7 @@ try {
     const input = join(root, name + '.mjs');
     writeFileSync(input, fixture(name));
     const original = await load(input, name);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const abc = join(root, label + '.abc');
       const output = join(root, label);

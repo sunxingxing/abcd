@@ -89,7 +89,7 @@ async function checkAccessorFallback(root) {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
@@ -234,7 +234,7 @@ async function checkRetainedCallCompletions(root) {
     writeFileSync(input, fixture);
     writeFileSync(original, fixture);
     const expected = (await import(pathToFileURL(original))).make;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -391,7 +391,7 @@ async function checkMemberArgumentPredicatePrefixes(root) {
     assert.notDeepEqual(observe(changed, fixture, 'value', 0), observe(original, fixture, 'value', 0));
     const input = join(root, fixture.name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${fixture.name}-O${opt}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -552,7 +552,7 @@ async function checkNestedPredicateKeeps(root) {
     }
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -646,7 +646,7 @@ async function checkConstructionConditionSnapshots(root) {
       }
       const input = join(root, `construction-${order}-${layout}.js`);
       writeFileSync(input, source);
-      for (const opt of [0, 2]) {
+      for (const opt of [0, 1, 2]) {
         const label = `construction-${order}-${layout}-O${opt}`;
         const output = join(root, label);
         const abc = output + '.abc';
@@ -679,7 +679,7 @@ async function checkNestedOperands(root) {
     ' + item.current?.format(2, step) + item.current?.format(item.current?.right');
   const variants = [
     ['nested-try', `try { return ${argument(choice)}; } catch (error) { return item.fail(error); }`, 'function', 0],
-    ...[0, 2].map(opt => ['nested-longer', `try { return ${argument(longer)}; } catch (error) { return item.fail(error); }`, 'function', opt]),
+    ...[0, 1, 2].map(opt => ['nested-longer', `try { return ${argument(longer)}; } catch (error) { return item.fail(error); }`, 'function', opt]),
     ['nested-shared-immediate', `try { return ${argument(choice)}; } catch (error) { return item.fail(error); }`, 'function', 2],
     ['nested-await', `return await ${argument(choice)};`, 'async function', 0],
     ['nested-distinct', `try { return ${argument(choice.replace('right - step', 'right - 7'))}; } catch (error) { return item.fail(error); }`, 'function', 2],
@@ -887,7 +887,7 @@ async function checkPredicateKeeps(root) {
     const input = join(root, `predicate-keep-${name}.js`);
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const out = join(root, `predicate-keep-${name}-${api}-${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -959,7 +959,7 @@ async function checkGuardedSelectionInputs(root) {
     const input = join(root, `guarded-selection-${name}.js`);
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const out = join(root, `guarded-selection-${name}-${api}-${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -1037,7 +1037,7 @@ async function checkGuardedSavedArguments(root) {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
     const input = join(root, `guarded-saved-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `guarded-saved-${name}-O${level}`;
       const out = join(root, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1131,7 +1131,7 @@ async function checkPendingInnerCallArguments(root) {
     assert.notDeepEqual(observe(dropped, generator, true, 'object'), observe(expected, generator, true, 'object'));
     const input = join(root, `pending-inner-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `pending-inner-${name}-O${opt}`;
       const out = join(root, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1234,7 +1234,7 @@ async function checkNestedImportedComparisons(root) {
     if (capture) assert.equal(observe(original, setData, capture, 'retain', 0).early.thrown, 'ReferenceError');
     const input = join(root, `nested-import-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `nested-import-${name}-O${opt}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -1473,7 +1473,7 @@ async function checkSavedArithmeticTest(root) {
     const original = (await import('data:text/javascript,' + encodeURIComponent(source))).prepare;
     const input = join(root, `saved-arithmetic-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `saved-arithmetic-${name}-O${opt}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -1565,7 +1565,7 @@ async function checkSavedPredicateArguments(root) {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
     const input = join(root, `saved-predicate-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(root, `saved-predicate-${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -1615,7 +1615,7 @@ async function checkCapturedArguments(root) {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).setup;
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const label = `${name}-API${api}-O${opt}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -1807,7 +1807,7 @@ async function checkNestedReferenceJointOperands(root) {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
     const input = join(root, 'joint-reference-' + name + '.js');
     writeFileSync(input, text);
-    for (const api of [12, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
       const label = `joint-reference-${name}-${api}-O${opt}`;
       const output = join(root, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -1910,7 +1910,7 @@ async function checkReferenceBeforeCyclicAncestry(root) {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
     const source = join(root, `reference-ancestry-${name}.js`);
     writeFileSync(source, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `reference-ancestry-${name}-O${opt}`;
       const output = join(root, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -1992,7 +1992,7 @@ async function checkSavedLiteralFieldArguments(root) {
     const {run: original} = await load(text);
     const input = join(root, `field-arguments-${name}.js`);
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `field-arguments-${name}-O${opt}`;
       const output = join(root, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -2112,7 +2112,7 @@ try {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).resize;
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-API${api}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -2145,7 +2145,7 @@ try {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).run;
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
-    const opts = name === 'sharedDefaults' || name === 'repeatedDefaults' ? [2] : [0, 2];
+    const opts = name === 'sharedDefaults' || name === 'repeatedDefaults' ? [2] : [0, 1, 2];
     for (const api of [12, 18]) for (const opt of opts) {
       const label = `${name}-API${api}-O${opt}`;
       const output = join(root, label);
@@ -2178,7 +2178,7 @@ try {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).resize;
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',

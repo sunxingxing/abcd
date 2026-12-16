@@ -131,7 +131,7 @@ try {
     return JSON.parse(lines[0].slice(prefix.length));
   }
   let comparisons = 0;
-  for (const {name, source, exports, ark, levels = [0, 2]} of cases) for (const level of levels) {
+  for (const {name, source, exports, ark, levels = [0, 1, 2]} of cases) for (const level of levels) {
     const base = join(root, `${name}-O${level}`), input = base + '.js', abc = base + '.abc';
     writeFileSync(input, source + `export function inspect() { return [${exports}]; }\n`);
     compile(input, abc, 'js', level, ['--module', '--merge-abc', '--record-name=original']);

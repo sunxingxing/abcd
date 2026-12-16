@@ -497,7 +497,7 @@ try {
   }
   // The predicate's member lookup precedes its optional argument. Neither
   // the argument nor the unselected arm may observe a replacement method.
-  for (const alternate of ['2', 'a.last?.m ?? 1']) for (const opt of [0, 2]) {
+  for (const alternate of ['2', 'a.last?.m ?? 1']) for (const opt of [0, 1, 2]) {
     const code = `export function run(a) {
       return {x: Check.ok(a.item?.x) ? a.next?.n ?? 0 : ${alternate}};
     }`;
@@ -537,7 +537,7 @@ try {
   }
   // A throw observes the last completed assignment. The method lookup
   // must precede the second item read even when that read replaces it.
-  for (const asyncMode of [false, true]) for (const opt of [0, 2]) {
+  for (const asyncMode of [false, true]) for (const opt of [0, 1, 2]) {
     const code = `export ${asyncMode ? 'async ' : ''}function run(o, k) {
       let y = k;
       try {
@@ -587,7 +587,7 @@ try {
     }
   }
   // Reading the argument can replace the binding after the callee was saved.
-  for (const callee of ['scale', 'f']) for (const opt of [0, 2]) {
+  for (const callee of ['scale', 'f']) for (const opt of [0, 1, 2]) {
     const code = `export function run(o, f, a) {
       try {
         Output.send({x: Flags.mode === "y" ? ${callee}((Store.read("x") || 0) / 2) : 0, y: 0});
@@ -632,7 +632,7 @@ try {
   }
   // A getter on the left of an enclosing arithmetic operation runs only
   // in the chosen arm, before the inner test and before numeric coercion.
-  for (const opt of [0, 2]) for (const reverse of [false, true]) {
+  for (const opt of [0, 1, 2]) for (const reverse of [false, true]) {
     const arm = reverse ? 'cfg.y - cfg.x * (gate.high() ? a : b) * 2' :
       'cfg.y - (gate.high() ? a : b) * 2 - c * 2';
     const code = `import {gate} from "./gate.mjs";
@@ -678,7 +678,7 @@ try {
   }
   // A super result can be stored in a captured binding before a callback.
   // A later construction can return that binding without calling super again.
-  for (const opt of [0, 2]) for (const spread of [false, true]) for (const separate of [false, true]) {
+  for (const opt of [0, 1, 2]) for (const spread of [false, true]) for (const separate of [false, true]) {
     const args = spread ? '...args' : 'x';
     const code = `export function make(Base, notify) {
       let cache;
@@ -723,7 +723,7 @@ try {
   }
   // A later literal's nested conditions share the predicate's catch state.
   // The earlier call still has to retain its lookup before testing the argument.
-  for (const opt of [0, 2]) for (const optional of [false, true]) {
+  for (const opt of [0, 1, 2]) for (const optional of [false, true]) {
     const code = `import {a, b} from "./ports.mjs";
       export async function run(x, cb) {
         let saved;
@@ -768,7 +768,7 @@ try {
   }
   // A selection after a chained call must preserve the earlier lookup
   // across suspension. Moving the lookup after await changes the method.
-  for (const opt of [0, 2]) for (const late of [false, true]) for (const optional of [false, true]) {
+  for (const opt of [0, 1, 2]) for (const late of [false, true]) for (const optional of [false, true]) {
     const code = `export async function run(b, a, x) {
       const c = b.set(${optional ? 'x?.k' : 'x.k ?? null'});
       ${late ? 'const v = await a?.fetch(); c.put(v)' : 'c.put(await a?.fetch())'}
@@ -805,7 +805,7 @@ try {
   }
   // Each branch needs its own method lookup before the optional argument.
   // A later getter can replace that method or throw before the invocation.
-  for (const branches of [2, 3]) for (const opt of [0, 2]) {
+  for (const branches of [2, 3]) for (const opt of [0, 1, 2]) {
     const third = branches === 3 ?
       'if (mode === 2) { o.open(o.id)?.put(o.key + o.child?.z, o.now()); return; }' : '';
     const code = `export async function run(o, mode) {
@@ -849,7 +849,7 @@ try {
   for (const [name, args] of [
     ['prefix', 'o.x, ++this.n'], ['postfix', 'o.x, this.n++'],
     ['extra', 'this, this.n++'],
-  ]) for (const opt of [0, 2]) {
+  ]) for (const opt of [0, 1, 2]) {
     const code = `export class Run extends Object {
       constructor(o) { super(); const go = () => { o.f(${args}); }; go(); }
     }`;
@@ -889,7 +889,7 @@ try {
   for (const [name, code] of [
     ['caught', 'export function run(o) { try { o.go(); } catch (e) { o.f(new ProbeBox(e?.x, "err" + e?.x + "!")); } }'],
     ['async', 'export async function run(o, e) { o.f(new o.Type(e?.x, "err" + e?.x + "!")); }'],
-  ]) for (const opt of [0, 2]) {
+  ]) for (const opt of [0, 1, 2]) {
     const {text, row} = compile(`construct-${name}-${opt}`, code, false,
       ['--merge-abc', '--target-api-version=12', '--opt-level=' + opt]);
     assert.ok(row.source_complete);
@@ -942,7 +942,7 @@ try {
   for (const [name, expression] of [
     ['pair', '"=" + (a.x ?? "") + (a.y ?? "")'],
     ['nested', '"=" + h.g(h.v) + (a.x ?? "") + "/" + (a.y ?? "") + ":" + (a.z ?? "") + "."'],
-  ]) for (const opt of [0, 2]) {
+  ]) for (const opt of [0, 1, 2]) {
     const code = `export function run(o, a, h) {
       try { return o.f(${expression}).finish(); } catch (error) { return error; }
     }`;

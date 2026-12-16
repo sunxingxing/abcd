@@ -149,7 +149,7 @@ class EnvironmentRenewal(unittest.TestCase):
    for mode, body in [('caller', loop), ('user', 'try {'+loop+'} catch (error) { keep(error); }')]:
     source = directory / (mode+'.mjs')
     source.write_text('export function run(values, keep, emit) {' + body + 'return -1; }')
-    for level in [0, 2]:
+    for level in [0, 1, 2]:
      with self.subTest(mode=mode, level=level):
       abc = directory / f'{mode}-{level}.abc'
       assembly = abc.with_suffix('.pa')
@@ -200,7 +200,7 @@ class EnvironmentRenewal(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    directory = Path(tmp)
    source = directory / 'loop.mjs'
-   for level in (0, 2):
+   for level in (0, 1, 2):
     with self.subTest(level=level):
      source.write_text('''
        export async function run(call, save, n = 4) {
@@ -319,7 +319,7 @@ class EnvironmentRenewal(unittest.TestCase):
     source = directory / (name + '.mjs')
     source.write_text('export async function run(n, o) {' + body + '}')
     for api in [12, 18, 24]:
-     for level in [0, 2]:
+     for level in [0, 1, 2]:
       with self.subTest(variant=name, api=api, level=level):
        abc = directory / f'{name}-{api}-{level}.abc'
        subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js', f'--target-api-version={api}',

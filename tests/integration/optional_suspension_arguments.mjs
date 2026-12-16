@@ -170,7 +170,7 @@ async function checkSavedOptionalResults() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(work, `saved-optional-${name}.mjs`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(work, `saved-optional-${name}-O${opt}`), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -204,7 +204,7 @@ try {
   ];
   let comparisons = 0;
   for (const [form, callable, body] of cases) for (const captured of [false, true])
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${form}-${captured}-${api}-O${opt}`;
       const statements = `const value = state.items.get(); ${body}`;
       const source = captured

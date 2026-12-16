@@ -88,7 +88,7 @@ try {
       const source = join(directory, `${name}-${form}.js`);
       writeFileSync(source, code);
       const original = (await import(`data:text/javascript,${encodeURIComponent(code)}`)).run;
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const label = `${name}-${form}-O${level}`;
         const abc = join(directory, `${label}.abc`);
         const output = join(directory, label);

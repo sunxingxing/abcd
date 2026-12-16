@@ -174,7 +174,7 @@ function capturedEffects(establish, early, key, failure) {
 try {
   const expected = await load(source);
   const expectedSpread = await load(spreadMethods);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     for (const [kind, name] of [['input', 'key'], ['builtin', 'Symbol.iterator']]) {
       const code = `export function make(key) {
         return [key, {[${name}]() { return this; }}];
