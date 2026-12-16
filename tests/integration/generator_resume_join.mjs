@@ -21,7 +21,7 @@ const choices = [
   ['yield-entry-in-catch', 'try { probe.offer(); } catch (error) { return yield (probe.flag ? error : probe.skip()); }'],
   ['yield-entry-loop', 'let value; while (probe.flag) { value = yield (probe.ready ? probe.skip() : probe.offer()); if (value) break; } return value;'],
   ['yield-entry-twice', 'yield (probe.flag ? probe.skip() : probe.offer()); return yield (probe.ready ? probe.yes() : probe.no());'],
-  ['yield-entry-finally', 'try { return yield (probe.flag ? probe.skip() : probe.offer()); } finally { probe.yes(); }', [2]],
+  ['yield-entry-finally', 'try { return yield (probe.flag ? probe.skip() : probe.offer()); } finally { probe.yes(); }', [1, 2]],
 ];
 
 function observe(run, skip, flag, request, value, fail) {

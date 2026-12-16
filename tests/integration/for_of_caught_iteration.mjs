@@ -200,7 +200,7 @@ async function checkOptionalLoop(directory) {
     ['shared-tail', `${access}(key, value ?? fallback()); model.finish();`],
   ];
   let comparisons = 0;
-  for (const [name, expression] of forms) {
+  for (const optimization of [1, 2]) for (const [name, expression] of forms) {
     const text = `export function run(items, model, target, fallback) {
       for (const key of items) {
         if (!model.has(key)) return false;
@@ -213,9 +213,9 @@ async function checkOptionalLoop(directory) {
     writeFileSync(input, text);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(text));
     for (const api of [12, 18]) {
-      const label = `optional-${name}-${api}`, output = join(directory, label), abc = output + '.abc';
+      const label = `optional-${name}-${api}`, output = join(directory, label + '-O' + optimization), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
-        '--opt-level=2', '--output', abc, input]);
+        `--opt-level=${optimization}`, '--output', abc, input]);
       execFileSync(engine, [abc, output, '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(entry => entry.source_status !== 2);

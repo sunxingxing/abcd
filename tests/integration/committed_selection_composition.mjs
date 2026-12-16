@@ -389,15 +389,15 @@ try {
   const dependency = join(scratch, 'dep.js');
   writeFileSync(dependency, 'export let sink; export function bind(value) { sink = value; }');
   const {bind} = await import(pathToFileURL(dependency));
-  for (const [name, body] of Object.entries(composedCalls)) {
+  for (const optimization of [1, 2]) for (const [name, body] of Object.entries(composedCalls)) {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, `import {sink} from './dep.js'; export function run(input, early) { ${body} }`);
     const expected = (await import(pathToFileURL(input))).run;
     for (const api of [12, 18]) {
-      const output = join(scratch, `${name}-api${api}`);
+      const output = join(scratch, `${name}-api${api}-O${optimization}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
-        '--opt-level=2', `--output=${abc}`, input]);
+        `--opt-level=${optimization}`, `--output=${abc}`, input]);
       execFileSync(engine, [abc, output, '--value-source']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
@@ -415,14 +415,14 @@ try {
       }
     }
   }
-  for (const [name, source] of Object.entries(nestedReferences)) {
+  for (const optimization of [1, 2]) for (const [name, source] of Object.entries(nestedReferences)) {
     const input = join(scratch, `nested-${name}.js`);
     writeFileSync(input, source);
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
     for (const api of [12, 18]) {
-      const out = join(scratch, `nested-${name}-api${api}`);
+      const out = join(scratch, `nested-${name}-api${api}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
-        '--opt-level=2', `--output=${out}.abc`, input]);
+        `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
       execFileSync(engine, [`${out}.abc`, out, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);

@@ -280,7 +280,7 @@ async function checkSelectionCallObservations(form) {
   const concat = form === 'concat';
   const retained = form === 'retained' || form === 'retained-nested';
   const nested = form === 'retained-nested' || concat;
-  for (const [callee, label] of [['target.use', 'named'], ['target[probe.method()]', 'computed']]) {
+  for (const optimization of [1, 2]) for (const [callee, label] of [['target.use', 'named'], ['target[probe.method()]', 'computed']]) {
     const first = concat ? 'item === null' : 'probe.same(item, null)';
     const saved = `(snapshot = (${first} || !probe.same(item, probe.other, undefined)
       ? ${concat ? '(probe.discard1, undefined)' : 'undefined'} : item[probe.first()]))`;
@@ -298,12 +298,12 @@ async function checkSelectionCallObservations(form) {
     }`;
     const name = `selection-call-observations-${label}-${form}`;
     const input = join(root, `${name}.js`);
-    const output = join(root, name);
+    const output = join(root, name + '-O' + optimization);
     const abc = `${output}.abc`;
     writeFileSync(input, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
-      '--target-api-version=18', '--opt-level=2', `--output=${abc}`, input]);
+      '--target-api-version=18', `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(structure, [abc, output, '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
     const record = records.find(entry => entry.source_status !== 2);
@@ -708,7 +708,7 @@ export function run(log, data, index) {
   const variants = [
     {name: 'direct', prefix: '""', deferred: false},
     {name: 'deferred', prefix: '"start:"', deferred: true},
-    {name: 'getter', prefix: 'data.prefix', deferred: false, apis: [18], levels: [2]},
+    {name: 'getter', prefix: 'data.prefix', deferred: false, apis: [18], levels: [1, 2]},
   ];
   for (const {name, prefix, deferred, apis = [12, 18, 24], levels = [2, 0]} of variants) {
     const source = join(root, `closed-argument-${name}.mjs`);
@@ -1054,7 +1054,7 @@ async function checkGuardedCallsInSelectedArguments() {
     ['no-fallback', 'return await pool.execute(task, item.toDataBean?.());', [0, 1, 2]],
   ];
   let comparisons = 0;
-  for (const [name, body, levels = [2]] of variants) {
+  for (const [name, body, levels = [1, 2]] of variants) {
     const code = `export function build(task) { return async function (pool, item, input) { ${body} }; }`;
     const {build: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     const input = join(root, `guarded-argument-${name}.js`);

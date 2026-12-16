@@ -412,11 +412,11 @@ try {
   const expected = await import(pathToFileURL(input));
   const {bind} = await import(pathToFileURL(dependency));
   let checkedCatches = 0;
-  for (const api of [12, 18]) {
-    const output = join(directory, `caught-api${api}-O2`);
+  for (const optimization of [1, 2]) for (const api of [12, 18]) {
+    const output = join(directory, `caught-api${api}-O${optimization}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     decompile(abc, output);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const record = records.find(row => row.source_status !== 2);

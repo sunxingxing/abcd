@@ -468,7 +468,7 @@ function checkGuardedFieldSelections(directory) {
   let cases = 0;
   for (const [label, fallback, levels] of [
     ['checkedField', '7', [0, 1, 2]],
-    ['sharedFallback', condition, [2]],
+    ['sharedFallback', condition, [1, 2]],
   ]) {
     const source = `import mode from "./mode.mjs";
       import { split } from "./screen.mjs";
@@ -1103,7 +1103,7 @@ async function checkSavedFieldReferences(directory) {
     }
   };
   let cases = 0;
-  for (const [name, nested, suffix] of tests) {
+  for (const optimization of [1, 2]) for (const [name, nested, suffix] of tests) {
     const choice = `api.eq((item = ${nested}), null)${suffix} ? ${empty} : item[api.key(data.result)]`;
     const calculation = `api.eq((saved = ${choice}), null) || api.eq(saved, ${empty}) ? ${empty} : saved`;
     const source = `export function run(api, source, data) { let item, saved;
@@ -1111,12 +1111,12 @@ async function checkSavedFieldReferences(directory) {
       catch (error) { return api.caught(error); }
     }`;
     const path = join(directory, `saved-field-${name}.js`);
-    const out = join(directory, `saved-field-${name}`);
+    const out = join(directory, `saved-field-${name}-O${optimization}`);
     const abc = out + '.abc';
     writeFileSync(path, source);
     const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-      '--opt-level=2', `--output=${abc}`, path]);
+      `--opt-level=${optimization}`, `--output=${abc}`, path]);
     execFileSync(engine, [abc, out, '--debug-artifacts', '--workers', '8']);
     const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
     const record = records.find(row => row.source_status !== 2);

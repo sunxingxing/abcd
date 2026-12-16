@@ -113,7 +113,7 @@ async function checkOperandStages() {
   const conversion = '"status: " + ' + select;
   const earlier = condition => `("state=" + !data.read + "; " + ${choice(condition)}) + ""`;
   const bothApis = {apis: [12, 18]};
-  const unoptimized = {apis: [12, 18], levels: [0]};
+  const unoptimized = {apis: [12, 18], levels: [0, 1]};
   for (const [name, argument, {apis = [18], levels = [0, 1, 2], snapshotChanges = false} = {}] of [
     ['reference-argument', select],
     ['reference-conversion', conversion],

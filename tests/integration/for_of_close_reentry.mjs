@@ -764,7 +764,7 @@ async function checkCloseBeforeLabel() {
     ['two-native-closes', 'continue outer;', 'after(saved);', true],
   ];
   let comparisons = 0;
-  for (const [name, completion, tail, nested] of forms) {
+  for (const optimization of [1, 2]) for (const [name, completion, tail, nested] of forms) {
     const inner = `for (const item of input) {
       if (pick(item)) {
         visit(item);
@@ -782,12 +782,12 @@ async function checkCloseBeforeLabel() {
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     // The unoptimized outer-continue lowering has a separate ownership
-    // gap before control projection. Exercise the labelled route at O2.
+    // gap before control projection. Exercise the labelled route at O1 and O2.
     for (const api of [12, 18, 24]) {
-      const label = `${name}-API${api}-O2`;
+      const label = `${name}-API${api}-O${optimization}`;
       const output = join(directory, label), abc = output + '.abc', assembly = output + '.pa';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
-        '--opt-level=2', `--output=${abc}`, input]);
+        `--opt-level=${optimization}`, `--output=${abc}`, input]);
       execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = manifest.records.find(entry => entry.source_status !== 2);

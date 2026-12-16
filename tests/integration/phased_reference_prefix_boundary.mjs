@@ -155,7 +155,7 @@ try {
     const input = join(scratch, form + '.js');
     writeFileSync(input, source);
     const original = await load(source);
-    for (const api of [18, 24]) for (const level of optimized.has(form) ? [2] : [0, 1, 2]) {
+    for (const api of [18, 24]) for (const level of optimized.has(form) ? [1, 2] : [0, 1, 2]) {
       const output = join(scratch, `${form}-API${api}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         `--target-api-version=${api}`, `--opt-level=${level}`, `--output=${output}.abc`, input]);

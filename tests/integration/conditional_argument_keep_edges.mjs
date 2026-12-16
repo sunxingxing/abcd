@@ -276,7 +276,7 @@ async function checkNestedPhasedKeepEdges() {
     }
   }
   let count = 0;
-  for (const [index, operand] of variants.entries()) {
+  for (const optimization of [1, 2]) for (const [index, operand] of variants.entries()) {
     const call = `return target.emit(box()?.first ?? spare,
       flag ? (box()?.positive ?? -1) : (box()?.negative ?? -1), ${operand}, flag, marker);`;
     for (const [route, body] of [
@@ -286,10 +286,10 @@ async function checkNestedPhasedKeepEdges() {
     ]) {
       const name = `nested-keep-${index}-${route}`;
       const text = `export ${route === 'try' ? '' : 'async '}function run(target, config, box, flag, spare, marker) { ${body} }`;
-      const input = join(directory, `${name}.js`), abc = `${input}.abc`, output = join(directory, name);
+      const input = join(directory, `${name}.js`), abc = `${input}.abc`, output = join(directory, name + '-O' + optimization);
       writeFileSync(input, text);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-        '--opt-level=2', `--output=${abc}`, input]);
+        `--opt-level=${optimization}`, `--output=${abc}`, input]);
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);

@@ -1334,7 +1334,7 @@ async function checkSavedPredicatePrefixExtension(root) {
     return {trace, value};
   }
   let checked = 0;
-  for (const {name, capture, computed, imported, effect} of cases) {
+  for (const optimization of [1, 2]) for (const {name, capture, computed, imported, effect} of cases) {
     const callee = computed ? 'logger[api.key(api.print)]' : 'logger.log';
     const empty = effect ? '(api.marker, undefined)' : 'undefined';
     const base = imported ? 'data' : 'input';
@@ -1352,7 +1352,7 @@ async function checkSavedPredicatePrefixExtension(root) {
     const source = wrap(`return ${callee}(${argument});`);
     const label = `saved-predicate-prefix-${name}`;
     const input = join(root, label + '.js'), abc = join(root, label + '.abc');
-    const output = join(root, label);
+    const output = join(root, label + '-O' + optimization);
     const load = async (text, filename) => {
       const path = join(root, filename);
       writeFileSync(path, text);
@@ -1364,7 +1364,7 @@ async function checkSavedPredicatePrefixExtension(root) {
       observe(original, setInputs, capture, 'present', 0), label);
     writeFileSync(input, source);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const record = records.find(row => row.source_status !== 2);
@@ -2145,7 +2145,7 @@ try {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(fixture))).run;
     const input = join(root, name + '.js');
     writeFileSync(input, fixture);
-    const opts = name === 'sharedDefaults' || name === 'repeatedDefaults' ? [2] : [0, 1, 2];
+    const opts = name === 'sharedDefaults' || name === 'repeatedDefaults' ? [1, 2] : [0, 1, 2];
     for (const api of [12, 18]) for (const opt of opts) {
       const label = `${name}-API${api}-O${opt}`;
       const output = join(root, label);

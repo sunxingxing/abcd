@@ -461,8 +461,8 @@ async function checkPendingReturnCopies() {
   }
 }
 
-async function checkIteratorInReturnCleanup(localCount) {
-  const label = `await-cleanup-iterator-${localCount}-O2`, input = join(root, `${label}.js`);
+async function checkIteratorInReturnCleanup(localCount, optimization) {
+  const label = `await-cleanup-iterator-${localCount}-O${optimization}`, input = join(root, `${label}.js`);
   const output = join(root, label), abc = `${output}.abc`;
   const locals = Array.from({length: localCount}, (_, i) => `value${i}`);
   const initialization = locals.map((name, i) => `const ${name} = hooks.value(${i});`).join('\n');
@@ -477,7 +477,7 @@ async function checkIteratorInReturnCleanup(localCount) {
     hooks.after(${args});
   }`);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
-    '--target-api-version=18', '--opt-level=2', `--output=${abc}`, input]);
+    '--target-api-version=18', `--opt-level=${optimization}`, `--output=${abc}`, input]);
   const published = record(abc, output);
   assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
   const {run} = await import(pathToFileURL(join(output, published.source)));
@@ -549,19 +549,19 @@ function rejectBareExitChanges(input, label, assembly) {
   }
 }
 
-async function checkProtectedAwaitEndpoint() {
+async function checkProtectedAwaitEndpoint(optimization) {
   const source = `export async function* run(hooks, pick) {
     if (pick) hooks.extra();
     try { await hooks.before(); }
     catch (error) { hooks.catch(error); }
     hooks.after();
   }`;
-  const label = 'protected-await-endpoint-O2';
+  const label = `protected-await-endpoint-O${optimization}`;
   const src = join(root, label + '.js'), abc = join(root, label + '.abc');
   const output = join(root, label), assembly = join(root, label + '.asm');
   writeFileSync(src, source);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
-    '--target-api-version=18', '--opt-level=2', `--output=${abc}`, src]);
+    '--target-api-version=18', `--opt-level=${optimization}`, `--output=${abc}`, src]);
   const published = record(abc, output);
   assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
   const original = await import('data:text/javascript,' + encodeURIComponent(source));
@@ -682,12 +682,12 @@ async function checkAsyncIteratorResumeReturn() {
       yield hooks.after();
     }`,
   };
-  for (const [name, body] of Object.entries(bodies)) {
-    const label = `yield-${name}-async-iterator-O2`;
+  for (const optimization of [1, 2]) for (const [name, body] of Object.entries(bodies)) {
+    const label = `yield-${name}-async-iterator-O${optimization}`;
     const src = join(root, label + '.js'), output = join(root, label), abc = output + '.abc';
     writeFileSync(src, body);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
-      '--target-api-version=18', '--opt-level=2', `--output=${abc}`, src]);
+      '--target-api-version=18', `--opt-level=${optimization}`, `--output=${abc}`, src]);
     const published = record(abc, output);
     assert.ok(published?.source_complete, JSON.stringify(published?.source_failure));
     if (name !== 'inside') {
@@ -776,14 +776,14 @@ async function checkIteratorReturnPayload() {
     async: 'for await (const item of items) { const value = yield item; hooks.read(value); if (select) break; } return hooks.done();',
     guarded: 'try { for await (const item of items) { if (select) yield item; } } catch (error) { hooks.fail(error); }',
   };
-  for (const [name, body] of Object.entries(cases)) {
+  for (const optimization of [1, 2]) for (const [name, body] of Object.entries(cases)) {
     const code = `export async function* run(items, hooks, select) { ${body} }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    const label = `yield-iterator-payload-${name}-O2`, input = join(root, `${label}.js`);
+    const label = `yield-iterator-payload-${name}-O${optimization}`, input = join(root, `${label}.js`);
     const output = join(root, label), abc = `${output}.abc`;
     writeFileSync(input, code);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     const published = record(abc, output);
     assert.ok(published?.source_complete, `${label} ${JSON.stringify(published?.source_failure)}`);
     const source = readFileSync(join(output, published.source), 'utf8');
@@ -831,17 +831,17 @@ function threadIteratorResume(input, assembly, output) {
 }
 
 async function checkThreadedIteratorResume() {
-  for (const asyncIterator of [false, true]) {
+  for (const optimization of [1, 2]) for (const asyncIterator of [false, true]) {
     const label = `yield-threaded-iterator-${asyncIterator ? 'async' : 'sync'}`;
     const code = `export async function* run(items, hooks, select) {
       for ${asyncIterator ? 'await ' : ''}(const item of items) { if (select) yield item; }
     }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     const input = join(root, `${label}.js`), abc = join(root, `${label}.abc`);
-    const assembly = `${abc}.asm`, edited = `${abc}.threaded.abc`, output = join(root, label);
+    const assembly = `${abc}.asm`, edited = `${abc}.threaded.abc`, output = join(root, label + '-O' + optimization);
     writeFileSync(input, code);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(disassemble, ['--verbose', abc, assembly]);
     threadIteratorResume(abc, assembly, edited);
     const published = record(edited, output);
@@ -989,7 +989,7 @@ try {
       }
     }
   }
-  console.log(`${comparisons} O0/O2 async generator entry traces and two erased accumulator witnesses`);
+  console.log(`${comparisons} O0/O1/O2 async generator entry traces and two erased accumulator witnesses`);
   let checkedSettlements = 0;
   for (const [name, body] of Object.entries(settlements)) {
     const code = `export async function* run(work, report) { ${body} }`;
@@ -1019,14 +1019,14 @@ try {
       }
     }
   }
-  console.log(`${checkedSettlements} O0/O2 async generator settlement traces and two retained-state witnesses`);
+  console.log(`${checkedSettlements} O0/O1/O2 async generator settlement traces and two retained-state witnesses`);
   let checkedYields = 0;
   for (const [name, body] of Object.entries(yieldBodies)) {
     const code = `export async function* run(hooks) { ${body} }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
     const src = join(root, `yield-${name}.js`);
     writeFileSync(src, code);
-    for (const opt of name === 'captured' ? [2] : [0, 1, 2]) {
+    for (const opt of name === 'captured' ? [1, 2] : [0, 1, 2]) {
       const label = `yield-${name}-O${opt}`;
       const output = join(root, label);
       const abc = `${output}.abc`;
@@ -1061,13 +1061,15 @@ try {
       }
     }
   }
-  console.log(`${checkedYields} O0/O2 async generator yield traces and three settlement witnesses`);
+  console.log(`${checkedYields} O0/O1/O2 async generator yield traces and three settlement witnesses`);
   await checkProtectedFinallyCompletion();
   await checkAwaitedReturnCleanup();
   await checkPendingReturnCopies();
-  for (const localCount of [0, 2, 10, 19, 33]) await checkIteratorInReturnCleanup(localCount);
-  await checkProtectedAwaitEndpoint();
-  console.log('four protected await traces and two rejected external branch targets');
+  for (const optimization of [1, 2]) {
+    for (const localCount of [0, 2, 10, 19, 33]) await checkIteratorInReturnCleanup(localCount, optimization);
+    await checkProtectedAwaitEndpoint(optimization);
+    console.log(`O${optimization}: four protected await traces and two rejected external branch targets`);
+  }
   await checkSharedYieldContinuation();
   console.log('four shared yield continuation traces and one rejected live mode result');
   await checkAsyncIteratorResumeReturn();

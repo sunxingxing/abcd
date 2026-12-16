@@ -57,11 +57,11 @@ console.log(JSON.stringify({
     writeFileSync(input, source);
     writeFileSync(original, source);
     const expected = run(process.execPath, [harness, original]);
-    for (const optimize of ['default', 'O0']) {
+    for (const optimize of ['default', 'O0', 'O1']) {
       const stem = `${name}-${optimize}`;
       const abc = join(directory, `${stem}.abc`);
       const output = join(directory, stem);
-      const flags = optimize === 'O0' ? ['--opt-level=0'] : [];
+      const flags = optimize === 'default' ? [] : [`--opt-level=${optimize.slice(1)}`];
       run(compiler, ['--module', '--merge-abc', '--extension=ts', '--record-name=static_closure',
         ...flags, `--output=${abc}`, input]);
       run(structure, [abc, output, '--value-source']);
@@ -127,12 +127,12 @@ console.log(JSON.stringify({events, result}));
     const original = join(directory, `${name}.mjs`);
     writeFileSync(input, source);
     writeFileSync(original, source);
-    for (const api of [12, 18]) {
+    for (const optimization of [1, 2]) for (const api of [12, 18]) {
       const stem = `${name}-API${api}`;
       const abc = join(directory, `${stem}.abc`);
-      const output = join(directory, stem);
+      const output = join(directory, stem + '-O' + optimization);
       run(compiler, ['--module', '--merge-abc', '--extension=ts', `--record-name=${name}`,
-        `--target-api-version=${api}`, '--opt-level=2', '--branch-elimination', `--output=${abc}`, input]);
+        `--target-api-version=${api}`, `--opt-level=${optimization}`, '--branch-elimination', `--output=${abc}`, input]);
       run(structure, [abc, output, '--value-source']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.planned_source === `sources/${name}.mjs`);
