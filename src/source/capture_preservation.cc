@@ -29,6 +29,82 @@
 
 namespace abcd::source {
 namespace {
+// A brand check produces an unused accumulator value. A later template
+// load can reuse that evaluation point only if all arrivals carry this
+// exact result and no use can observe its replacement. Reuse capture SSA
+// and the original graph, including exceptions, without a second solve.
+struct TemplateRead {
+  analysis::CapturedDepth depth;
+  analysis::PrivateMethodLoad load;
+};
+template<class Flow, class Ssa, class Environments, class OriginalSite>
+std::vector<std::optional<TemplateRead>> TemplateReads(const Flow& flow, const Ssa& ssa,
+    const Environments& environments, std::span<const analysis::SemanticInstruction> instructions,
+    OriginalSite original_site) {
+  using namespace analysis;
+  using Value = std::optional<SsaValueId>;
+  constexpr bool normal = std::is_same_v<Flow, NormalFlow>;
+  const auto& nodes = [&]() -> const auto& {
+    if constexpr (normal) return flow.blocks;
+    else return flow.nodes;
+  }();
+  struct Arrival { bool seen = false; Value value; };
+  std::vector<Arrival> entries(nodes.size());
+  std::vector<Value> before(environments.before.size());
+  std::vector<std::uint32_t> pending;
+  const auto join = [&](std::uint32_t id, Value value) {
+    auto& entry = entries[id];
+    if (entry.seen && (!entry.value || entry.value == value)) return;
+    entry.value = entry.seen ? Value{} : value;
+    entry.seen = true;
+    pending.push_back(id);
+  };
+  if (!nodes.empty()) join(0,{});
+  for (std::size_t n = 0; n < pending.size(); ++n) {
+    const auto id = pending[n];
+    const auto& node = nodes[id];
+    auto value = entries[id].value;
+    const auto transfer = [&](std::uint32_t site) {
+      before[site] = value;
+      if (const auto write = ssa.Write({site});
+          write && std::holds_alternative<Accumulator>(ssa.Values()[write->value].slot))
+        value = write;
+    };
+    if constexpr (normal) {
+      for (std::uint32_t j = 0; j < node.instruction_count; ++j) transfer(node.first_instruction + j);
+    } else {
+      transfer(id);
+    }
+    for (const auto& edge : std::span(node.successors).first(node.successor_count)) {
+      if constexpr (normal) join(edge.target.value, edge.kind == FlowEdgeKind::kResume ? Value{} : value);
+      else join(edge.target.value, edge.kind == ExceptionArcKind::kException ? Value{} : value);
+    }
+  }
+  std::vector<bool> observed(ssa.Values().size());
+  for (const auto& read : ssa.AllReads()) observed[read.value.value] = true;
+  for (std::uint32_t i = 0; i < ssa.Values().size(); ++i)
+    if (std::holds_alternative<PhiValue>(ssa.Values()[i].origin))
+      for (const auto& input : ssa.Inputs({i})) observed[input.value.value] = true;
+  std::vector<std::optional<TemplateRead>> result(ssa.Values().size());
+  for (const auto& binding : environments.bindings) {
+    const auto at = binding.instruction;
+    const auto value = before[at];
+    if (!value || observed[value->value]) continue;
+    const auto site = original_site(InstructionId{at});
+    if (!site) continue;
+    const auto& instruction = instructions[site->value];
+    const auto* load = std::get_if<LexicalLoad>(&instruction.operation);
+    const auto* depth = std::get_if<CapturedDepth>(&binding.binding.environment);
+    if (!load || !depth) continue;
+    auto& selected = result[value->value];
+    if (selected) {
+      observed[value->value] = true;
+      selected.reset();
+    } else selected = TemplateRead{*depth,{instruction.pc,load->address}};
+  }
+  return result;
+}
+
 enum class State : std::uint8_t { kQueued, kQueuedConstructor, kKnown, kUnknown };
 struct Dependency {
   abc::MethodPosition parent, child;
@@ -472,7 +548,7 @@ class CaptureProof {
       return flags && !flags->sendable &&
           (flags->kind == abc::FunctionKind::kBaseConstructor || flags->kind == abc::FunctionKind::kNone);
     }();
-    const auto known = InspectCaptures(target, method->instructions, *bound, method->ssa,
+    const auto known = InspectCaptures(target, method->flow, method->instructions, *bound, method->ssa,
         identity, identity, [&](auto site) { return method->ssa.Reads(site); },
         [&](auto site) { return method->ssa.Write(site); }, base_initializer ? &constructor_frame : nullptr);
     if (known && constructor_frame && constructor_frame->this_value) {
@@ -530,7 +606,7 @@ class CaptureProof {
     // SSA/environment indices belong to phase nodes, not ABC instructions.
     // Catch defines a pending exception, never a NEWLEXENV result; bindings
     // occur at Before and allocation results at Commit. Keep every catch edge.
-    return InspectCaptures(target, flow->instructions, *environments, *ssa,
+    return InspectCaptures(target, *flow, flow->instructions, *environments, *ssa,
         [&](analysis::InstructionId site) -> std::optional<analysis::InstructionId> {
           const auto& node = flow->nodes.at(site.value);
           if (node.phase == analysis::ExceptionPhase::kCatch) return {};
@@ -547,9 +623,9 @@ class CaptureProof {
           return {};
         });
   }
-  template <typename Ssa, typename Environments, typename OriginalSite, typename BeforeSite,
+  template <typename Flow, typename Ssa, typename Environments, typename OriginalSite, typename BeforeSite,
       typename ReadAt, typename WriteAfter>
-  bool InspectCaptures(abc::MethodPosition target,
+  bool InspectCaptures(abc::MethodPosition target, const Flow& flow,
       std::span<const analysis::SemanticInstruction> instructions,
       const Environments& environments, const Ssa& ssa,
       OriginalSite original_site, BeforeSite before_site, ReadAt read_at, WriteAfter write_after,
@@ -557,6 +633,7 @@ class CaptureProof {
     const auto& info = constants_.index.methods[target.value];
     std::optional<abc::FrameLayout> frame;
     std::vector<std::optional<analysis::SsaValueId>> roots;
+    std::optional<std::vector<std::optional<TemplateRead>>> templates;
     bool read_abi = false;
     bool attempted_identities = false;
     const auto frame_layout = [&]() -> const std::optional<abc::FrameLayout>& {
@@ -660,9 +737,18 @@ class CaptureProof {
           else if (std::holds_alternative<analysis::PrivateHas>(*private_name)) action = PrivateFieldAction::kHas;
           const auto resolved = environments.environments.Resolve(*environments.before[i],use.address);
           if (const auto* binding = std::get_if<analysis::LexicalBinding>(&resolved))
-            if (const auto* depth = std::get_if<analysis::CapturedDepth>(&binding->environment))
+            if (const auto* depth = std::get_if<analysis::CapturedDepth>(&binding->environment)) {
+              std::optional<analysis::PrivateMethodLoad> load;
+              if (action == PrivateFieldAction::kRead && !environments.bindings.empty()) {
+                if (!templates) templates.emplace(TemplateReads(flow,ssa,environments,instructions,original_site));
+                if (const auto write = write_after(analysis::InstructionId{i})) {
+                  const auto& candidate = (*templates)[write->value];
+                  if (candidate && candidate->depth == *depth) load = candidate->load;
+                }
+              }
               private_accesses_.push_back(CapturedPrivateAccess{target,site.pc,{*depth,binding->slot},
-                  observes_receiver({i}),use.address,action});
+                  observes_receiver({i}),use.address,action,load});
+            }
         }
         // Other private operations use a lexical key but mutate only heap
         // state. Ordinary lexical stores were accounted for above.

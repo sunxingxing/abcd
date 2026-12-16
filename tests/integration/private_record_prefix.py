@@ -431,6 +431,86 @@ def check_method_signatures(work):
 
 
 
+def check_private_calls(work):
+    probe = """
+const owner = new Unit();
+const peer = new Unit();
+peer.seed(8);
+for (const receiver of [peer, {}]) {
+  for (const fail of [false, true]) {
+    const trace = [];
+    Object.defineProperty(receiver, "value", {configurable: true, get() {
+      trace.push("arg");
+      if (fail) throw RangeError();
+      return 5;
+    }});
+    try { trace.push(owner.run(receiver)); } catch (e) { trace.push(e.name); }
+    console.log(JSON.stringify(trace));
+  }
+}
+"""
+    def observe(source):
+        return subprocess.check_output(["node", "--input-type=module", "-e", source + probe],
+                                       text=True, timeout=10)
+
+    for index, expression in enumerate(("this.#calc(x.value)", "x.#calc(x.value)",
+                                        "this.#calc(x.value, x.value, x.value, x.value)",
+                                        "(0, this.#calc)(x.value)", "this.#calc.call(x, x.value)")):
+        original = work / f"private_call{index}.js"
+        source = f"""export class Unit {{
+  #n = 1;
+  seed(n) {{ this.#n = n; }}
+  #calc(n) {{ return this.#n + n; }}
+  #read(x) {{ return {expression}; }}
+  run(x) {{ return this.#read(x); }}
+}}"""
+        original.write_text(source, encoding="utf-8")
+        expected = observe(source)
+        for level in (0, 2):
+            abc = work / f"private_call{index}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           capture_output=True, check=True, timeout=30)
+            record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
+            helper = re.findall(r"^// (function invokeWithReceiver.*)$", text, re.MULTILINE)
+            header = "// Recovered Ark class member bodies\n"
+            assert header in text, text
+            body = "\n".join(line[3:] for line in text.split(header, 1)[1].splitlines() if line.startswith("// "))
+            keys = re.findall(r"^(#method[0-9]+)\(arg0\) \{", body, re.MULTILINE)
+            assert len(keys) == 2 and "." + keys[0] in body, text
+            declarations = "\n".join(re.findall(r"^  #field.*;$", text, re.MULTILINE))
+            restored = "".join(helper) + f"""
+class Unit {{
+  {declarations}
+  {body}
+  seed(n) {{ this.#field0 = n; }}
+  run(x) {{ return this.{keys[1]}(x); }}
+}}"""
+            assert observe(restored) == expected, text
+            assert not helper, text
+            if index == 0:
+                # A method slot alone cannot authorize an instance check.
+                # Remove only the check on the callee and keep its load.
+                image = bytearray(abc.read_bytes())
+                checked = bytes.fromhex("d800000003003c10")
+                assert image.count(checked) == 1
+                at = image.index(checked)
+                image[at:at + 6] = bytes([0xd5]) * 6
+                image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+                changed = abc.with_stem(abc.stem + "-unchecked")
+                changed.write_bytes(image)
+                target = changed.with_suffix("")
+                subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "8"],
+                               capture_output=True, check=True, timeout=30)
+                row = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+                partial = (target / row["incomplete_source"]).read_text(encoding="utf-8")
+                assert f"// {keys[0]}(arg0)" in partial and f"// {keys[1]}(arg0)" not in partial, partial
+
+
+
 def check_template_modules(work):
     members = """export class Meter {
   #base = 1;
@@ -1492,6 +1572,7 @@ console.log(JSON.stringify([trace(first, second), trace(second, first)]));
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_method_signatures(work)
+    check_private_calls(work)
     check_template_modules(work)
     check_template_receiver(work)
     check_template_captures(work)

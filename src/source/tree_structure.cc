@@ -662,9 +662,13 @@ class StructureCheck {
         if (expression.reference == CallReference::kGuardedMember)
           RequireTree(expression.callee.value < tree_.expressions.size() &&
               std::holds_alternative<SymbolExpr>(tree_.expressions[expression.callee.value].expression), Error::kUnsupportedSyntax);
-        if (expression.reference == CallReference::kMember)
-          RequireTree(expression.callee.value < tree_.expressions.size() &&
-              std::holds_alternative<MemberExpr>(tree_.expressions[expression.callee.value].expression), Error::kUnsupportedSyntax);
+        if (expression.reference == CallReference::kMember) {
+          RequireTree(expression.callee.value < tree_.expressions.size(), Error::kUnsupportedSyntax);
+          const auto& callee = tree_.expressions[expression.callee.value].expression;
+          const auto* access = std::get_if<PrivateFieldExpr>(&callee);
+          RequireTree(std::holds_alternative<MemberExpr>(callee) ||
+              (access && access->action == analysis::PrivateFieldAction::kRead), Error::kUnsupportedSyntax);
+        }
       } else if constexpr (std::is_same_v<T, ArrayExpr>) {
         RequireTree(IsSourceContract(tree_.identity.contract), Error::kUnsupportedSyntax);
         RequireTree(expression.elements.first <= tree_.arguments.size() &&

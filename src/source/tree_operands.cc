@@ -2247,12 +2247,15 @@ class OperandCheck {
     RequireMeaning(result != nullptr, Error::kOperand);
     const auto& property = graph_.ops[result->op.value];
     const auto& placement = evaluation_.operations[result->op.value];
-    RequireMeaning((analysis::IsValueOperation<analysis::ValueNamedRead>(property.operation) ||
+    const auto* access = std::get_if<analysis::ValuePrivateField>(&property.operation);
+    RequireMeaning(((access && access->action == analysis::PrivateFieldAction::kRead) ||
+        analysis::IsValueOperation<analysis::ValueNamedRead>(property.operation) ||
         analysis::IsValueOperation<analysis::ValuePropertyRead>(property.operation)) &&
         property.life == analysis::ValueLife::kLive &&
         (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kNestedLiteral) &&
         placement.consumer == op.first_use, Error::kOperand);
-    const auto& member = Node<MemberExpr>(call.callee);
+    const auto member_base = access ? Node<PrivateFieldExpr>(call.callee).receiver :
+                                      Node<MemberExpr>(call.callee).base;
     // Availability belongs to the actual base occurrence. The explicit
     // receiver wire can name another SSA copy of the same selected value.
     const auto& base_operand = graph_.uses[property.first_use.value].operand;
@@ -2297,15 +2300,15 @@ class OperandCheck {
       const auto* b = std::get_if<analysis::ValueId>(&resolved_receiver);
       RequireMeaning(b != nullptr, Error::kOperand);
       SameReceiver(*a, *b);
-      Input(base_operand, member.base, property.first_use);
+      Input(base_operand, member_base, property.first_use);
     } else {
       // Literal receiver correspondence is checked against the actual subtree.
-      Input(receiver, member.base, property.first_use);
+      Input(receiver, member_base, property.first_use);
     }
     // A member Reference retains this single evaluated base as its receiver.
     // Preserve the suppressed raw receiver occurrence too; it is not a second
     // source read and must not borrow the invocation's later Before point.
-    inputs_.Record(receiver, resolved_receiver, member.base,
+    inputs_.Record(receiver, resolved_receiver, member_base,
                    analysis::UseId{op.first_use.value + 1});
     origin_ = saved_origin;
     current_ = saved_current;

@@ -19,6 +19,7 @@ struct CapturedPrivateAccess {
   PrivateReceiver receiver = PrivateReceiver::kUnproved;
   analysis::LexicalAddress address;
   std::optional<analysis::PrivateFieldAction> action;
+  std::optional<analysis::PrivateMethodLoad> method_load = {};
 };
 struct PrivateCaptureTarget {
   abc::CodeOffset creation;

@@ -45,6 +45,14 @@ bool HasUndefinedApplyReceiver(const analysis::ValueProgram& graph,
 }
 
 namespace {
+// Private reads form a Reference with the same single evaluated receiver
+// as public property reads. Assignments and membership tests do not.
+bool ReferenceRead(const analysis::ValueOperation& operation) {
+  if (const auto* member = std::get_if<analysis::ValuePrivateField>(&operation))
+    return member->action == analysis::PrivateFieldAction::kRead;
+  return analysis::IsValueOperation<analysis::ValueNamedRead>(operation) ||
+      analysis::IsValueOperation<analysis::ValuePropertyRead>(operation);
+}
 std::optional<analysis::OpId> FindMemberProperty(const analysis::ValueProgram& graph,
     const EvaluationPlan* plan, analysis::OpId call) {
   const auto& op = graph.ops[call.value];
@@ -64,8 +72,7 @@ std::optional<analysis::OpId> FindMemberProperty(const analysis::ValueProgram& g
   const auto& property = graph.ops[result->op.value];
   if (property.life != analysis::ValueLife::kLive || !property.result ||
       (!plan && *property.result != *value) ||
-      (!analysis::IsValueOperation<analysis::ValueNamedRead>(property.operation) &&
-       !analysis::IsValueOperation<analysis::ValuePropertyRead>(property.operation))) return {};
+      !ReferenceRead(property.operation)) return {};
   return result->op;
 }
 }  // namespace
@@ -604,12 +611,12 @@ std::variant<CallPlan, CallPlanFailure> BuildCalls(const analysis::ValueProgram&
       const auto* result = value ? std::get_if<OpResult>(&graph.values[value->value].origin) : nullptr;
       const OpId call{static_cast<std::uint32_t>(i)};
       if (CanHost(graph, evaluation, call, *invoke, host) &&
-          (!result || !Property(graph.ops[result->op.value].operation))) {
+          (!result || !ReferenceRead(graph.ops[result->op.value].operation))) {
         plan.operations[i] = HostedReceiverCall{};
         continue;
       }
       Require(value != nullptr, Error::kCallee);
-      if (!result || !Property(graph.ops[result->op.value].operation)) {
+      if (!result || !ReferenceRead(graph.ops[result->op.value].operation)) {
         const auto joined = JoinedReferenceProperty(graph, evaluation, op, joined_inputs);
         if (joined && invoke->form == CallArgumentForm::kRegisters) {
           plan.operations[i] = JoinedReceiverCall{*joined};
@@ -704,7 +711,7 @@ std::variant<std::uint64_t, CallPlanFailure> VerifyCalls(const analysis::ValuePr
       // Fresh evaluation verification owns availability and total effect order,
       // including selected regions and phases. CFG block placement is not a
       // Reference semantic: retain the original property result/base instead.
-      if (!(property.life == ValueLife::kLive && Property(property.operation) && property.result))
+      if (!(property.life == ValueLife::kLive && ReferenceRead(property.operation) && property.result))
         ReferenceFailure(graph, evaluation, {static_cast<std::uint32_t>(i)}, {},
             CallReferenceError::kNotPropertyResult);
       const bool inline_read = MemberReferenceInline(graph, evaluation, {static_cast<std::uint32_t>(i)}, member->property);
