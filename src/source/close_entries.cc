@@ -3,6 +3,7 @@
 
 #include <memory_resource>
 #include "close_entries.h"
+#include "close_flow_index.h"
 
 #include "close_guard_edges.h"
 #include "loop_forest.h"
@@ -125,6 +126,10 @@ class Derivation {
 
     Index();Dominance();Loops();Dependencies();BranchAliases();
     if(!verify_)Guards();else guards_.resize(in_.flow.nodes.size());
+  }
+  CloseFlowIndex ReleaseIndex() && {
+    return {std::move(identities_), std::move(dom_), std::move(before_),
+            std::move(commit_), std::move(pred_offsets_), std::move(preds_)};
   }
   CloseEntries Run(bool reverse = false, const CloseEntries* known_relations = nullptr) {
     if (std::ranges::any_of(scan_.candidates, [&](const auto& candidate) {
@@ -1941,13 +1946,16 @@ class Derivation {
 };
 std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
-    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,bool reverse,CompletionReplay replay,const CloseEntries* known_relations = nullptr) {
+    const ExceptionPlan& regions,const IteratorKeys& keys,const IteratorProtocolScan& scan,bool reverse,CompletionReplay replay,const CloseEntries* known_relations = nullptr,
+    std::optional<CloseFlowIndex>* index = nullptr) {
   MethodPerformanceScope performance(MethodPhase::kCloseEntries);
   if (performance) performance.Analysis(ProtocolPerformanceInput(graph, input, replay), reverse);
   try {
     Derivation proof(body,profile,graph,input,regions,keys,scan,reverse,replay);
     try {
-      return proof.Run(reverse, known_relations);
+      auto entries = proof.Run(reverse, known_relations);
+      if (index) index->emplace(std::move(proof).ReleaseIndex());
+      return entries;
     } catch(CloseEntryFailure f) {
       // A partial raw analysis can still establish why native projection is
       // unavailable. Preserve that receipt while propagating real limits.
@@ -2022,6 +2030,15 @@ std::variant<std::uint64_t, CloseEntryFailure> CheckEntries(const CloseEntries& 
   }
   return std::uint64_t{};
 }
+
+std::variant<CloseEntries, CloseEntryFailure> CheckReverseEntries(
+    std::variant<CloseEntries, CloseEntryFailure> rebuilt, const CloseEntries& supplied) {
+  if (const auto* entries = std::get_if<CloseEntries>(&rebuilt)) {
+    const auto checked = CheckEntries(*entries, supplied, false);
+    if (const auto* failure = std::get_if<CloseEntryFailure>(&checked)) return *failure;
+  }
+  return rebuilt;
+}
 }  // namespace
 std::variant<std::uint64_t,CloseEntryFailure> VerifyCloseEntries(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& graph,const PhasedControlInput& input,
@@ -2036,11 +2053,18 @@ std::variant<CloseEntries, CloseEntryFailure> RebuildCloseEntries(const abc::Met
     abc::ProfileId profile, const ValueProgram& graph, const PhasedControlInput& input,
     const ExceptionPlan& regions, const IteratorKeys& keys, const IteratorProtocolScan& scan,
     const CloseEntries& supplied, CompletionReplay replay) {
-  auto rebuilt = Build(body, profile, graph, input, regions, keys, scan, true, replay);
-  if (const auto* failure = std::get_if<CloseEntryFailure>(&rebuilt)) return *failure;
-  const auto checked = CheckEntries(std::get<CloseEntries>(rebuilt), supplied, false);
-  if (const auto* failure = std::get_if<CloseEntryFailure>(&checked)) return *failure;
-  return rebuilt;
+  return CheckReverseEntries(Build(body, profile, graph, input, regions, keys, scan, true, replay), supplied);
+}
+
+std::variant<CloseEntries, CloseEntryFailure> DiscoverNativeCloseEntries(
+    const abc::MethodBody& body, abc::ProfileId profile, const ValueProgram& graph,
+    const PhasedControlInput& input, const ExceptionPlan& regions, const IteratorKeys& keys,
+    const IteratorProtocolScan& scan, const CloseEntries* forward, std::optional<CloseFlowIndex>& index) {
+  // No producer relation or index participates in reverse discovery.
+  auto entries = Build(body, profile, graph, input, regions, keys, scan, forward != nullptr,
+                       CompletionReplay::kAwaits, nullptr, &index);
+  if (forward) return CheckReverseEntries(std::move(entries), *forward);
+  return entries;
 }
 
 std::variant<CloseEntries,CloseEntryFailure> DeriveCheckedCloseEntries(const abc::MethodBody& body,

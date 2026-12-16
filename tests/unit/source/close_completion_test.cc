@@ -376,6 +376,10 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       return VerifyCloseCompletion(body, file.header.profile, graph, input, regions, keys, scan,
           candidate, contract, nullptr, &forward);
     };
+    // Cross-check each handoff against a direction that reconstructs its
+    // own identities, phase locations, predecessors and dominance tree.
+    Check(std::holds_alternative<std::uint64_t>(verify(fresh)));
+    Check(std::holds_alternative<std::uint64_t>(replay(summary)));
     Check(std::holds_alternative<std::uint64_t>(replay(fresh)));
     Check(std::holds_alternative<CloseCompletionFailure>(replay(stale_iteration)));
     // Even matching changes to both producer artifacts cannot authorize a
