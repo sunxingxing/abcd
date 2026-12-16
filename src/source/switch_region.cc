@@ -361,6 +361,21 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       at = *next;
     }
   };
+  // A discriminant can itself carry a pending method reference. Moving
+  // its tests into case labels hides the guard from optional-call recovery,
+  // even for a discarded invocation with no value join. Index each value
+  // once across disjoint dispatch candidates using the call planner's origin.
+  std::vector<bool> member_callees;
+  const auto pending_callee = [&](ValueId value) {
+    if (member_callees.empty()) {
+      member_callees.resize(g.values.size());
+      for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+        if (const auto read = MemberProperty(g, OpId{i}))
+          member_callees[g.ops[read->value].result->value] = true;
+      }
+    }
+    return member_callees[value.value];
+  };
   bool uses_indexed = false;
   const auto has_selection_use = [&](std::uint32_t root, WorkBlockId join) {
     if (!uses_indexed) {
@@ -404,6 +419,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // Keep selections that contribute to a later predicate or saved member
     // Reference in ordinary control. A dispatch that owns the original
     // conflict still needs switch planning, even when a case produces a value.
+    if (!owns_conflict && pending_callee(*disc)) continue;
     if (!owns_conflict && exit && feeds_value_join(root, *disc, *exit) &&
         has_selection_use(root, *exit)) continue;
     if (!exit && owns_conflict) {
