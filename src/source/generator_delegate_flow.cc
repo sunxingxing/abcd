@@ -145,6 +145,7 @@ class DelegateFlow {
   std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
   std::pmr::set<std::size_t> visited_, initial_prefix_;
   std::pmr::set<RegisterId> entry_reads_;
+  std::pmr::map<std::size_t, std::optional<ExceptionArcKind>> decisions_{&memory_};
   std::pmr::map<abc::PoolIndex, Name> names_cache_;
   std::pmr::set<CompletionExit> tail_rejections_;
   bool reads_entry_accumulator_ = false;
@@ -397,6 +398,8 @@ void DelegateFlow::NextEffect(Path& path, WalkTo boundary) {
       Visit(path);
       const bool taken = (value == Value::kTrue) == (predicate == UnaryOperator::kTrueOrNonzeroNumber);
       path.arrival = taken ? ExceptionArcKind::kTaken : ExceptionArcKind::kFallthrough;
+      const auto [decision, inserted] = decisions_.try_emplace(at, path.arrival);
+      if (!inserted && decision->second != path.arrival) decision->second.reset();
       path.at = taken ? At(branch->target) : at + 1;
       if (boundary == WalkTo::kReturn) return_dispatch_ = DelegateReturnPort::Dispatch{at, path.at};
       continue;
@@ -933,18 +936,54 @@ DelegateProofResult DelegateFlow::Prove() {
   origin.execution = execution_;
   origin.private_registers = DelegateErasedDefinitions{};
   const GeneratorDelegate delegate{origin, begin_, *continuation_, region.offset, close_end, caught.offset, catch_end};
+  if (!without_method_ && !completed_method_ && visited_.size() == *continuation_ - begin_) return delegate;
+  std::vector<DelegateDecision> decisions;
+  for (const auto& [site, outcome] : decisions_)
+    if (outcome) decisions.push_back({site, *outcome});
   if (without_method_ || completed_method_) {
     Require((!without_method_ || without_method_->entry < continuation_pc) &&
         (!completed_method_ || completed_method_->entry < continuation_pc));
     if (without_method_) ProveReturnTransport(*without_method_, *continuation_);
     if (completed_method_) ProveReturnTransport(*completed_method_, *continuation_);
     return DelegateOpenReturns{delegate, std::move(without_method_), std::move(completed_method_),
-        {visited_.begin(), visited_.end()}};
+        {visited_.begin(), visited_.end()}, std::move(decisions)};
   }
-  Require(visited_.size() == *continuation_ - begin_);
+  std::vector<std::uint8_t> covered(*continuation_ - begin_);
+  for (auto site : visited_) covered[site - begin_] = 1;
+  Require(DelegateCoverageClosed(flow_, begin_, covered, decisions));
   return delegate;
 }
 }  // namespace
+
+bool DelegateCoverageClosed(const analysis::ExceptionFlow& flow, std::size_t begin,
+    std::span<const std::uint8_t> covered, std::span<const DelegateDecision> decisions) {
+  using namespace analysis;
+  if (covered.empty() || !covered.front() || begin > flow.instructions.size() ||
+      covered.size() > flow.instructions.size() - begin) return false;
+  if (std::ranges::find(covered, 0) == covered.end()) return true;
+  // Any path to an uncovered instruction must cross a first edge from
+  // the proved set. MarkDelegateDefinitions independently seals external
+  // entries. Never suppress a Before exception or a source branch.
+  auto decision = decisions.begin();
+  for (std::size_t i = 0; i < covered.size(); ++i) {
+    if (!covered[i]) continue;
+    const auto site = begin + i;
+    while (decision != decisions.end() && decision->site < site) ++decision;
+    for (auto phase : {ExceptionPhase::kBefore, ExceptionPhase::kCommit}) {
+      const auto& node = flow.nodes[OriginalNode(flow, site, phase).value];
+      for (std::uint8_t j = 0; j < node.successor_count; ++j) {
+        const auto& edge = node.successors[j];
+        const auto target = flow.nodes[edge.target.value].instruction.value;
+        if (target < begin || target - begin >= covered.size() || covered[target - begin]) continue;
+        if (phase != ExceptionPhase::kCommit || decision == decisions.end() || decision->site != site ||
+            !((decision->selected == ExceptionArcKind::kTaken && edge.kind == ExceptionArcKind::kFallthrough) ||
+              (decision->selected == ExceptionArcKind::kFallthrough && edge.kind == ExceptionArcKind::kTaken)))
+          return false;
+      }
+    }
+  }
+  return true;
+}
 
 DelegateExitKind DelegateReturnPort::Classify(const ExceptionFlow& flow, CompletionExit exit) const {
   if (const auto* edge = std::get_if<CompletionEdge>(&exit)) {
