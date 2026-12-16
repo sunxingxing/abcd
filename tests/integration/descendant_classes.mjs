@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
-import {join, resolve} from 'node:path';
+import {basename, dirname, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 const [structure, semantic, fixture]=process.argv.slice(2);
@@ -29,8 +29,8 @@ try{
  const runner=join(dir,'runner.mjs');writeFileSync(runner,harness);
  const oracle=join(dir,'oracle.mjs');writeFileSync(oracle,readFileSync(fixture.replace(/\.abc$/,'.js')));
  const expected=run(process.execPath,[runner,pathToFileURL(oracle).href]);
- for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
-  const out=join(dir,name);run(structure,[fixture,out,'--value-source',...flags]);
+ for(const abc of [fixture,join(dirname(fixture),'O1',basename(fixture))]) for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
+  const out=join(dir,name+(abc===fixture?'':'-O1'));run(structure,[abc,out,'--workers','8','--value-source',...flags]);
   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
   const output=join(out,records[0].source);run(process.execPath,['--check',output]);
@@ -39,7 +39,7 @@ try{
   let localClasses=0;
   for(const method of metadata.methods){
    if(!['factory','other','repeated','variant'].includes(method.runtime_name))continue;
-   const instructions=run(semantic,[fixture,String(method.entity),'--instructions']).trim().split('\n').map(JSON.parse);
+   const instructions=run(semantic,[abc,String(method.entity),'--instructions']).trim().split('\n').map(JSON.parse);
    localClasses+=instructions.filter(i=>i.class_creation).length;
   }
   assert.equal(localClasses,5,'actual local DEFINECLASS occurrences');

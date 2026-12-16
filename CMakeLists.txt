@@ -2384,6 +2384,9 @@ if(BUILD_TESTING)
   add_test(NAME phased_classes_o1_test COMMAND phased_classes_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_classes/classes-O1.abc"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes")
+  add_test(NAME phased_classes_o1_width_test COMMAND phased_classes_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_classes/classes-O1.abc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes/O1")
   add_executable(descendant_classes_test tests/unit/source/descendant_classes_test.cc)
   target_link_libraries(descendant_classes_test PRIVATE abcd_source)
   add_test(NAME descendant_classes_test COMMAND descendant_classes_test
@@ -2392,6 +2395,10 @@ if(BUILD_TESTING)
   target_link_libraries(creator_classes_test PRIVATE abcd_source)
   add_test(NAME creator_classes_test COMMAND creator_classes_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes)
+  foreach(creator_suite IN ITEMS creator_requirements descendant_classes creator_classes)
+    add_test(NAME ${creator_suite}_o1_test COMMAND ${creator_suite}_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes/O1")
+  endforeach()
   add_executable(class_deferred_test tests/unit/source/class_deferred_test.cc)
   target_include_directories(class_deferred_test PRIVATE tests/support)
   target_link_libraries(class_deferred_test PRIVATE abcd_source)

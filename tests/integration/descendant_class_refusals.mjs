@@ -11,14 +11,14 @@ const run=(tool,args)=>{const p=spawnSync(tool,args,{encoding:'utf8',timeout:120
 const dir=mkdtempSync(join(tmpdir(),'abcd-class-refusals-'));
 try{
  // Exercise recovered descendant classes and the implicit derived constructor.
- for(const [label,flags] of [['default',[]],['source',['--language-source']]]){
+ for(const level of ['', 'O1']) for(const [label,flags] of [['default',[]],['source',['--language-source']]]){
   for(const [name,body,expected] of [
    ['deferred','const C=m.factory();console.log(new C().read());','1'],
    ['nested','const C=m.factory();console.log(typeof new (new C().factory())());','object'],
    ['heritage','const C=m.factory(class {constructor(value){this.value=value;}});console.log(new C(19).value);','19'],
   ]){
-   const out=join(dir,name+'-'+label);
-   run(structure,[join(fixtures,name+'.abc'),out,'--value-source',...flags]);
+   const out=join(dir,name+'-'+label+level);
+   run(structure,[join(fixtures,level,name+'.abc'),out,'--workers','8','--value-source',...flags]);
    const row=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status!==2);
    assert.equal(row.source_status,0,JSON.stringify(row));
    const probe=run(process.execPath,['--input-type=module','-e',`const m=await import(${JSON.stringify(join(out,row.source))});${body}`]);
