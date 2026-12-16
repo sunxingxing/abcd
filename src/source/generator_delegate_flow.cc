@@ -325,7 +325,11 @@ void DelegateFlow::Write(Path& path, const ScalarSlot& dest, Value value) {
   if (const auto* reg = std::get_if<RegisterId>(&dest)) {
     // A terminal sync path can recycle the state slot. Track the new
     // binding, so every later coroutine use must still prove kState.
-    Require(reg->value < frame_.locals && (!Asynchronous() || *reg != state_));
+    // Synchronous delegation uses definition-level privacy. The allocator
+    // can reuse dead incoming slots too. Retained reads still require the
+    // original SSA version, including reads reached via a handler.
+    Require(reg->value < frame_.registers &&
+        (!Asynchronous() || (reg->value < frame_.locals && *reg != state_)));
     if (path.track_entry) path.writes.insert(*reg);
     path.registers.insert_or_assign(*reg, value);
     if (value == Value::kPayload && resume_ && path.at > *resume_ && !result_store_) {

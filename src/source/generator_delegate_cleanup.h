@@ -11,10 +11,12 @@ namespace abcd::source {
 struct DelegateFinalizer {
   std::size_t save, predicate, branch, cleanup, completion, reload;
   std::vector<std::size_t> pending_copies;
+  std::vector<GeneratorDelegate> nested;
 };
 
 [[nodiscard]] bool MatchDelegateReturnEffects(const abc::MethodBody&, const abc::FrameLayout&,
     const GeneratorNames&, const analysis::ExceptionFlow&, const analysis::ExceptionSsa&, const DelegateOpenReturns&,
+    const analysis::ExceptionDispatch&, std::span<DelegateModeFact>, DelegateOrigins&,
     std::optional<DelegateFinalizer>* = nullptr);
 
 struct DelegateCleanup {

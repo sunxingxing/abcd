@@ -38,6 +38,13 @@
 #include "method_timing.h"
 
 namespace abcd::source {
+const GeneratorDelegate* GeneratorDelegate::NestedAt(abc::CodeOffset pc) const {
+  if (nested.empty()) return nullptr;
+  const auto next = std::ranges::upper_bound(nested, pc, {}, [](const auto& item) { return item.origin.create; });
+  if (next == nested.begin()) return nullptr;
+  const auto& child = *std::prev(next);
+  return pc < child.origin.continuation ? &child : nullptr;
+}
 namespace {
 using abc::Opcode;
 using Error = FunctionEmitError;
@@ -621,6 +628,7 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
           [](auto pc, const auto& item) { return pc < item.origin.create; });
       if (after == delegates.begin()) return nullptr;
       const auto& item = *std::prev(after);
+      if (const auto* nested = item.NestedAt(target); nested && nested->origin.create < target) return nested;
       // A retained NEXT reload is still private in the raw interval.
       return item.origin.create < target && target < body.instructions[item.end].offset ? &item : nullptr;
     };
@@ -656,7 +664,10 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
       if (const auto id = ssa.Write(node(i, ExceptionPhase::kCommit))) {
         // Native yield supplies the same completed value in acc. Every
         // other definition removed by delegation has to be unobservable.
-        if (i + 1 == delegate.end && std::holds_alternative<Accumulator>(values[id->value].slot)) continue;
+        if (std::holds_alternative<Accumulator>(values[id->value].slot)) {
+          const auto* nested = delegate.NestedAt(body.instructions[i].offset);
+          if (i + 1 == delegate.end || (nested && i + 1 == nested->end)) continue;
+        }
         visited[id->value] |= erased;
       }
     }
@@ -790,7 +801,9 @@ DelegateHandlers FindDelegateHandlers(const abc::MethodBody& body,
     });
     if (after == delegates.begin()) continue;
     const auto& delegate = *std::prev(after);
-    const bool inner = region.offset == delegate.close_begin;
+    const auto* nested = delegate.NestedAt(region.offset);
+    const auto& owner = nested ? *nested : delegate;
+    const bool inner = region.offset == owner.close_begin;
     const auto& route = delegate.origin.return_route;
     const bool contained = (delegate.origin.return_iterator || route) && delegate.origin.create < region.offset &&
         region.offset < delegate.origin.continuation;
@@ -802,6 +815,7 @@ DelegateHandlers FindDelegateHandlers(const abc::MethodBody& body,
     const auto catch_end = std::uint64_t(caught.offset.value) + caught.length;
     Require(!caught.type && !result.catches[region.first_handler]);
     if (route && !inner) {
+      Require(!nested);
       // The paired RETURN proof includes both local exceptional paths.
       // Retain a whole handler with its protected range, or drop both
       // with the other copy. A range crossing the partition is unsafe.
@@ -818,8 +832,8 @@ DelegateHandlers FindDelegateHandlers(const abc::MethodBody& body,
       Require(outside(region.offset, try_end) && outside(caught.offset, catch_end));
     }
     if (inner) {
-      Require(try_end == delegate.close_end.value &&
-          caught.offset == delegate.close_catch && catch_end == delegate.close_catch_end.value);
+      Require(try_end == owner.close_end.value &&
+          caught.offset == owner.close_catch && catch_end == owner.close_catch_end.value);
       ++inner_catches;
     } else {
       // A protected range and its handler may be erased only as a unit.
@@ -829,7 +843,9 @@ DelegateHandlers FindDelegateHandlers(const abc::MethodBody& body,
     }
     result.tries[i] = result.catches[region.first_handler] = 1;
   }
-  Require(inner_catches == delegates.size());
+  std::size_t expected = delegates.size();
+  for (const auto& item : delegates) expected += item.nested.size();
+  Require(inner_catches == expected);
   return result;
 }
 
@@ -842,7 +858,8 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     std::size_t& source_entry, GeneratorCompletionFailure& failure,
     const analysis::ExceptionSsa* shared,
     const analysis::NormalFlow* original_normal, std::span<const analysis::CompletionEdge> replaced_exceptions,
-    std::vector<std::uint8_t>& private_transports, std::vector<GeneratorOrigin> origins) {
+    std::vector<std::uint8_t>& private_transports, std::vector<GeneratorOrigin> origins,
+    std::vector<std::uint8_t>& covered) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
   const auto* flow = &original;
@@ -1017,7 +1034,9 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     const auto reads = ssa->Reads(node(site, ExceptionPhase::kBefore));
     if (!target || reads.size() != 1) return false;
     const auto* source = std::get_if<abc::RegisterId>(&values[reads.front().value.value].slot);
-    if (!source || *target == state || *source == state) return false;
+    // A recycled state slot can hold a source value. The retained-use walk
+    // follows every replay input back to its definition, including state_store.
+    if (!source) return false;
     const auto next = std::ranges::upper_bound(delegates, site, {}, &GeneratorDelegate::begin);
     if (next == delegates.begin()) return false;
     const auto& item = *std::prev(next);
@@ -1078,6 +1097,20 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
             !(protocol[instruction] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(values[use.value.value].slot));
       }, [&](SsaValueId value) { return visited[value.value] & kErased; }, failure, preserve, replaced_exceptions);
+  // Only a committed private definition with no retained observer kills
+  // a catch probe. Its Before edge still carries the incoming register.
+  if (!yields.empty()) {
+    for (const auto& item : delegates) {
+      if (!std::holds_alternative<DelegateErasedDefinitions>(*item.origin.private_registers)) continue;
+      for (auto i = item.begin; i < item.end; ++i) {
+        const auto id = ssa->Write(node(i, ExceptionPhase::kCommit));
+        if (!id || (visited[id->value] & (kErased | kRetainedUse)) != kErased ||
+            !std::holds_alternative<abc::RegisterId>(values[id->value].slot)) continue;
+        if (covered.empty()) covered.resize(retained.size());
+        covered[i] = 1;
+      }
+    }
+  }
   if (!carried) return;
   // Compare projected register versions with the original SSA before each
   // demanded copy. A later scratch reuse need not invalidate a saved value.
@@ -1773,10 +1806,12 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           parsed = std::move(delegate);
         } else {
           if (!asynchronous) {
-            if (!MatchDelegateReturnEffects(body, frame, *names, *original_flow, *registers, *open, &arm))
+            if (!MatchDelegateReturnEffects(body, frame, *names, *original_flow, *registers, *open,
+                    original_dispatch, delegate_constants, delegate_origins, &arm))
               return failure;
             if (!arm) { failure.cause = Check::kReturnCleanup; return failure; }
             auto delegate = open->delegate;
+            delegate.nested = std::move(arm->nested);
             delegate.origin.continuation = code[arm->reload].offset;
             const auto terminal = code[arm->completion].offset;
             delegate.origin.return_route = analysis::YieldReturnRoute{
@@ -1803,6 +1838,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         std::fill(protocol.begin() + arm->cleanup, protocol.begin() + arm->completion, ProtocolPart::kSource);
         for (auto copy : arm->pending_copies) protocol[copy] = ProtocolPart::kPayloadCopy;
         protocol[arm->completion] = ProtocolPart::kDelegateTerminal;
+        for (const auto& nested : delegate.nested) {
+          std::fill(retained.begin() + nested.begin + 1, retained.begin() + nested.end, 0);
+          std::fill(protocol.begin() + nested.begin, protocol.begin() + nested.end, ProtocolPart::kResume);
+        }
       }
       delegates.push_back(std::move(delegate)); i = delegates.back().end - 1;
     }
@@ -2197,6 +2236,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     for (const auto& delegate : delegates) {
       Require(retained[delegate.begin]);
       result.yields.push_back({delegate.origin.create, {}, delegate.origin});
+      for (const auto& nested : delegate.nested)
+        result.yields.push_back({nested.origin.create, {}, nested.origin});
     }
     std::sort(result.yields.begin(), result.yields.end(), [](const auto& a, const auto& b) { return a.origin.create < b.origin.create; });
     const auto await_continuation = [&](abc::CodeOffset pc) -> const analysis::AwaitRegion* {
@@ -2255,6 +2296,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     }
     auto source_entry = prepared ? enter + 2 : first;
     bool verified_resume_registers = false;
+    std::vector<std::uint8_t> covered;
     const auto verify_resume_registers = [&] {
       failure = {Error::kKind, Check::kOriginalRegisters, entry_resume->origin.suspend};
       const auto& graph = original();
@@ -2263,7 +2305,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         VerifyResumeRegisters(body, frame, graph, enter + 1,
             {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol,
             source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr,
-            replaced_exceptions, pending_transport, std::move(delegate_origins.values));
+            replaced_exceptions, pending_transport, std::move(delegate_origins.values), covered);
       } catch (Error error) {
         // Reuse the failed check's original SSA. Only a proved private state
         // transfer changes the premise for a single fresh layout verification.
@@ -2497,14 +2539,13 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         // the retained result/mode stores also replace older values. Injected
         // THROW bypasses them, but its handler starts independent probes for
         // both slots at every yield, including a re-entry into the same loop.
-        std::vector<std::uint8_t> covered;
         if (!yields.empty() || !delegates.empty()) {
           covered.resize(code.size());
           // Interior seals control entry, not ordinary writes within RETURN
           // cleanup. Their retained Commit kills the old value on that path
           // only. Before and injected THROW still follow their own edges.
           for (auto i = first; i < code.size(); ++i)
-            covered[i] = retained[i] && interior[i] && protocol[i] == ProtocolPart::kSource &&
+            covered[i] |= retained[i] && interior[i] && protocol[i] == ProtocolPart::kSource &&
                 (pending_transport.empty() || !pending_transport[i]);
         }
         for (const auto& item : yields) {
@@ -2616,6 +2657,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       Require(original != code.end() && original->offset == target &&
           (owned_entry || owned_return || (owned_cleanup && (protocol[original - code.begin()] == ProtocolPart::kSource ||
               protocol[original - code.begin()] == ProtocolPart::kPayloadCopy ||
+              (protocol[original - code.begin()] == ProtocolPart::kResume &&
+                  std::ranges::binary_search(result.yields, target, {}, [](const auto& y) { return y.origin.create; })) ||
               target == route->payload || is_await_boundary(target))) ||
            (!cleanup_owner(target) && std::ranges::binary_search(await_joins, source)) ||
            !interior[original - code.begin()]));
