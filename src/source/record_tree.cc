@@ -216,8 +216,9 @@ void AppendPrefixCaptureBindings(std::string& output, std::vector<PrefixCaptureB
   const auto klass = gap.class_signature->ClassSite();
   const auto members = cleanup.PrivateMemberCreationsAt(klass);
   std::vector<abc::CodeOffset> creations;
-  creations.reserve(members.size()+1);
+  creations.reserve(members.size()+2);
   creations.push_back(klass);
+  if (!gap.private_methods.empty()) creations.push_back(gap.failed_pc);
   for (const auto& member : members) creations.push_back(member.creation);
   std::ranges::sort(creations);
   const auto duplicate = std::ranges::unique(creations);

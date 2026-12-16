@@ -431,6 +431,40 @@ def check_method_signatures(work):
 
 
 
+def check_template_captures(work):
+    variants = {
+        "outer_value": "const scale = globalThis.scale;",
+        "outer_namespace": 'import * as scale from "./ref";',
+        "outer_join": "let scale; if (globalThis.flag) scale = globalThis.a; else scale = globalThis.b;",
+    }
+    for name, prefix_source in variants.items():
+        original = work / f"{name}.js"
+        original.write_text(prefix_source + """
+export class Gauge {
+  #shift(n) { return n + scale.value; }
+  run(x) { return this.#shift(x); }
+}
+""", encoding="utf-8")
+        for level in (0, 2):
+            abc = work / f"{name}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           capture_output=True, check=True, timeout=30)
+            record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
+            assert "Recovered private method signatures" in text, text
+            if name == "outer_join":
+                assert "Recovered Ark class member bodies" not in text, text
+                continue
+            binding, = re.findall(r"source binding (\w+)\)", text)
+            source = "scale" if name == "outer_namespace" else "globalThis.scale"
+            assert f"let {binding} = {source};" in text, text
+            assert f"return arg0 + {binding}.value;" in text, text
+            assert re.search(r"// #method[0-9]+\(arg0\) \{", text), text
+
+
 def check_private_capture_slots(work):
     original = work / "capture.mjs"
     original.write_text("""export function writer() {
@@ -1342,6 +1376,7 @@ console.log(JSON.stringify([trace(first, second), trace(second, first)]));
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_method_signatures(work)
+    check_template_captures(work)
     check_private_capture_slots(work)
     check_private_initialization_observers(work)
     check_entry_installations(work)

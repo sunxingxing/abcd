@@ -573,13 +573,22 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
     previous_check = check;
     const auto& instruction = flow.instructions[flow.nodes[use.phase.value].instruction.value];
     if (PrivateInstallation(instruction.operation)) {
-      if (!use.fresh_private_state && !use.slot.value)
-        direct_effects.reinstalled_frames.push_back(FrameAllocationSite(flow,frames,use.frame));
+      // Installation writes only the current frame. The same observation
+      // can also read outer slots captured by the materialized methods.
+      const auto allocation = frames.AllocationBefore(use.phase);
+      if (!allocation) continue;
+      if (frames.After(*allocation) == use.frame) {
+        if (!use.fresh_private_state && !use.slot.value)
+          direct_effects.reinstalled_frames.push_back(FrameAllocationSite(flow,frames,use.frame));
+        continue;
+      }
     } else if (std::holds_alternative<LexicalLoad>(instruction.operation) ||
                std::holds_alternative<LexicalStore>(instruction.operation)) {
       if (!use.fresh_private_state)
         direct_effects.accesses.push_back(PrivateSlotUse{FrameAllocationSite(flow,frames,use.frame),use.slot.value});
-    } else if (use.fresh_private_state && use.unique_write) {
+      continue;
+    }
+    if (use.fresh_private_state && use.unique_write) {
       const auto allocation = FrameAllocationSite(flow,frames,use.frame);
       const auto same_slot = std::ranges::equal_range(captures,
           std::pair{PrivateSlotUse{allocation,use.slot.value},instruction.pc},ordered,

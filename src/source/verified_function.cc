@@ -130,9 +130,10 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       throw Error::kContext;
     if (!prefix_captures.empty()) {
       const auto* defined = context.DefinedMember();
-      if (!defined && !context.Occurrence()) throw Error::kContext;
-      const auto creator = defined ? defined->function.creator : context.Site().creator;
-      const auto creation = defined ? defined->function.pc : context.Site().pc;
+      const auto* method = context.TemplateSite();
+      if (!defined && !method && !context.Occurrence()) throw Error::kContext;
+      const auto creator = method ? method->creator : defined ? defined->function.creator : context.Site().creator;
+      const auto creation = method ? method->installation : defined ? defined->function.pc : context.Site().pc;
       const auto* prefix = prefix_captures.front().prefix;
       if (!prefix || prefix->identity != context.Identity() || prefix->method != creator) throw Error::kContext;
       std::optional<decltype(PrefixCaptureKey({}))> previous;

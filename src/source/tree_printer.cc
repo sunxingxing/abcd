@@ -343,7 +343,7 @@ class TreePrinter {
     if (!member || (private_fields_.empty() && !method_template ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
         (!native_generator && Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod)) ||
         Tree().strictness != Strictness::kStrict || Tree().self ||
-        (private_fields_.empty() && (Tree().capture_scope || !Tree().captures.empty())))
+        (!method_template && private_fields_.empty() && (Tree().capture_scope || !Tree().captures.empty())))
       throw Error::kUnsupportedContext;
     if (raw_generator) {
       if (private_fields_.empty() || !member->MayHavePrivateGeneratorBody() || !Original())
