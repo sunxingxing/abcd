@@ -60,7 +60,66 @@ function observe(run, fault, value) {
   }
 }
 
+async function checkNestedSelections() {
+  const make = async (run, present, fault) => {
+    const trace = [];
+    const sentinel = {};
+    const event = (key, value) => {
+      trace.push(key);
+      if (key === fault) throw sentinel;
+      return value;
+    };
+    const base = {valueOf() { return event('convert', 2); }};
+    const receiver = {
+      get amount() { return event('amount', 3); },
+      get code() { return event('code', 4); },
+      get fallback() { return event('fallback', 5); },
+      call(value) { assert.equal(this, receiver); return event('call', value); },
+      send(...values) { assert.equal(this, receiver); return event('send', values); },
+      prefix() { return event('prefix', 1); },
+    };
+    try {
+      return {trace, result: await run(base, receiver, present ? receiver : null)()};
+    } catch (error) {
+      assert.equal(error, sentinel);
+      return {trace, threw: true};
+    }
+  };
+  for (const [name, prefix, select] of [
+    ['nested', '', 'base + input?.amount || 0'],
+    ['leading', 'port.prefix(),', 'base + input?.amount || 0'],
+    ['guarded', '', 'input ? base + input.amount : 0'],
+  ]) {
+    const source = join(root, name + '-selections.js');
+    const code = `export function run(a, port, item) {
+      let base = a, input = item;
+      return async function () {
+        return port.send(${prefix}{rows: [{
+          total: ${select},
+          tag: port.call(input?.code || 0) ?? port.fallback
+        }]});
+      };
+    }`;
+    writeFileSync(source, code);
+    const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
+    for (const level of [0, 1, 2]) {
+      const out = join(root, name + '-selections-' + level);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + level, '--output=' + out + '.abc', source]);
+      execFileSync(decompiler, [out + '.abc', out, '--debug-artifacts', '--workers', '8']);
+      const record = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.equal(record.source_status, 0, name + level + JSON.stringify(record.source_failure));
+      const recovered = (await import(pathToFileURL(join(out, record.source)))).run;
+      for (const present of [false, true]) for (const fault of ['', 'prefix', 'amount', 'convert', 'code', 'call', 'send']) {
+        assert.deepEqual(await make(recovered, present, fault), await make(original, present, fault),
+          JSON.stringify({name, level, present, fault}));
+      }
+    }
+  }
+}
+
 try {
+  await checkNestedSelections();
   for (const [name, body] of Object.entries(cases)) {
     for (const handled of [false, true]) {
       const statements = `let shared; ${body} return [first, second, shared];`;
@@ -70,7 +129,7 @@ try {
       const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
       const source = join(root, `${name}-${handled}.js`);
       writeFileSync(source, code);
-      for (const api of [18, 24]) for (const level of [0, 2]) {
+      for (const api of [18, 24]) for (const level of [0, 1, 2]) {
         const label = `${name}-${handled}-${api}-O${level}`;
         const output = join(root, label);
         const abc = output + '.abc';
