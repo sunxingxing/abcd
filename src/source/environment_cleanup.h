@@ -136,7 +136,9 @@ class EnvironmentCleanup {
   bool CapturesPreserve(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   // Ordinary reads must not reveal private symbols or give another closure
   // access to the retained initializer outside the checked class creation.
-  bool CapturesKeepNamesPrivate(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
+  enum class PrivateReadPurpose { kInstallation, kSignature };
+  bool CapturesKeepNamesPrivate(const PrivateNamePreparation&, const analysis::PrivateNameWindow&,
+      PrivateReadPurpose = PrivateReadPurpose::kInstallation) const;
   bool EntryPreserves(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   std::span<const PrivateMemberCreation> PrivateMemberCreationsAt(abc::CodeOffset class_site) const;
   std::span<const PrivateMemberCreation> PrivateMemberInstallationAt(abc::CodeOffset class_site,

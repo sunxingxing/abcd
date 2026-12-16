@@ -14,6 +14,7 @@
 #include "abcd/abc/method_attributes.h"
 #include "abcd/source/method_context.h"
 #include "class_creator.h"
+#include "class_tree_context.h"
 #include "class_prototype.h"
 #include "recovery_scratch.h"
 #include "tree_checks.h"
@@ -55,7 +56,7 @@ struct PrivateClassSignatureAccess {
 namespace {
 std::optional<analysis::PrivateNameWindow> ReadPrivateNameWindow(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, abc::EntityOffset method,
-    const PrivateNamePreparation& site) {
+    const PrivateNamePreparation& site, abc::PrivateClassBuffer* templates = nullptr) {
   const auto reference = abc::ResolvePoolReference(file,header,index,method,
       site.creation.methods,abc::PoolEntityKind::kLiteralArray);
   const auto* pool = std::get_if<abc::PoolReference>(&reference);
@@ -63,11 +64,12 @@ std::optional<analysis::PrivateNameWindow> ReadPrivateNameWindow(const corpus::A
   const auto literal = abc::ReadLiteralArray(file,header,pool->offset);
   const auto* array = std::get_if<abc::LiteralArray>(&literal);
   if (!array) return {};
-  const auto layout = abc::DecodePrivateClassBuffer(*array);
-  const auto* buffer = std::get_if<abc::PrivateClassBuffer>(&layout);
+  auto layout = abc::DecodePrivateClassBuffer(*array);
+  auto* buffer = std::get_if<abc::PrivateClassBuffer>(&layout);
   if (!buffer) return {};
   const auto proof = analysis::ProvePrivateNameWindow(site.creation,*buffer,site.allocation,site.direct_domains);
   const auto* window = std::get_if<analysis::PrivateNameWindow>(&proof);
+  if (templates && window) *templates = std::move(*buffer);
   return window ? std::optional{*window} : std::nullopt;
 }
 
@@ -127,6 +129,41 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
     // Failure to retain optional field evidence cannot invalidate the prefix.
     return {};
   }
+}
+
+// Bind template ordinals to the runtime method interval, not the field
+// ordinals. A reflected length alone cannot establish default/rest parameters.
+std::vector<PrivateMethodSignature> PrivateSignatures(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const abc::MethodInfo& creator, const abc::PrivateClassBuffer& templates,
+    const analysis::PrivateNameWindow& window) {
+  std::vector<PrivateMethodSignature> result;
+  result.reserve(templates.methods.size());
+  for (std::size_t ordinal = 0; ordinal < templates.methods.size(); ++ordinal) {
+    const auto& member = templates.methods[ordinal];
+    const auto target = lookup.Find(member.target);
+    if (!target || target->value >= index.methods.size()) continue;
+    const auto& method = index.methods[target->value];
+    if (!method.code || method.owner_offset != creator.owner_offset) continue;
+    const auto frame = ReadPrivateMethodFrame(file,header,index,method);
+    if (!frame || frame->frame.parameters != member.length) continue;
+    const auto arity = ClassAccessorArity(member.kind);
+    if (arity && (*arity != member.length || frame->kind != abc::FunctionKind::kNone)) continue;
+    if (member.kind == abc::ClassMethodKind::kAsyncGenerator) continue;
+    switch (frame->kind) {
+      case abc::FunctionKind::kNone:
+      case abc::FunctionKind::kGenerator: break;
+      case abc::FunctionKind::kAsync:
+        if (member.kind != abc::ClassMethodKind::kOrdinary) continue;
+        break;
+      default: continue;
+    }
+    const auto slot = std::size_t{window.first.value} + window.fields + ordinal;
+    result.push_back({*target, {static_cast<std::uint16_t>(slot)},
+        ordinal < templates.instance_methods ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic,
+        member.kind, frame->kind, member.length});
+  }
+  return result;
 }
 
 std::optional<PrivateFieldInitialization> ReadPrivateFieldInitialization(const corpus::AbcFile& file,
@@ -566,7 +603,8 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
           module_cleanup && !private_class_entry && (!private_entry || !private_entry->selected) &&
           failure && failure->kind == analysis::SemanticError::kUnprovedPrivateName) {
         const auto* site = cleanup->Proof().PrivateNamesAt(error->working_pc.value_or(failure->pc));
-        const auto window = site ? ReadPrivateNameWindow(file,header,index,method.offset,*site)
+        abc::PrivateClassBuffer templates;
+        const auto window = site ? ReadPrivateNameWindow(file,header,index,method.offset,*site,&templates)
                                  : std::nullopt;
         if (window) {
           failure->kind = analysis::SemanticError::kUnprovedPrivateNameLifetime;
@@ -603,6 +641,13 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
             if (prefix->private_slots_preserved_by_captures && prefix->private_slots_preserved_by_entry &&
                 cleanup->Proof().CapturesKeepNamesPrivate(*site,*window))
               prefix->private_installation = analysis::PrivateInstallationSite{site->installation, site->creation};
+            // Template placement and arity do not depend on the constructor
+            // being printable. Publish them separately from executable bodies.
+            if (lookup && window->methods && prefix->private_slots_preserved_by_captures &&
+                prefix->private_slots_preserved_by_entry &&
+                cleanup->Proof().CapturesKeepNamesPrivate(*site,*window,
+                    EnvironmentCleanup::PrivateReadPurpose::kSignature))
+              prefix->private_methods = PrivateSignatures(file,header,index,*lookup,method,templates,*window);
           }
           if (prefix && lookup && site->retained_member &&
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
@@ -614,7 +659,8 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
               fields.reset();
               if (auto call = ReadPrivateInitializerCall(file, header, index, *lookup, method, *site, identity)) {
                 prefix->verified_private_initializer_call = call->pc;
-                if (prefix->private_installation) prefix->class_signature = std::move(call->signature);
+                if (prefix->private_installation || !prefix->private_methods.empty())
+                  prefix->class_signature = std::move(call->signature);
               }
               if (prefix->private_installation && prefix->verified_private_initializer_call && !declarations.empty()) {
                 prefix->private_field_declarations = std::move(declarations);

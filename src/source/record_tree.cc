@@ -240,6 +240,30 @@ void AppendPrefixCaptureBindings(std::string& output, std::vector<PrefixCaptureB
   }
 }
 
+void AppendPrivateMethodSignatures(std::string& output, std::span<const PrivateMethodSignature> methods) {
+  if (methods.empty()) return;
+  const auto append = [&](std::string_view text) { output.append(text); };
+  append("\nRecovered private method signatures (names synthesized from lexical slots)\n");
+  for (const auto& member : methods) {
+    append("  ");
+    if (member.placement == abc::ClassPlacement::kStatic) append("static ");
+    if (member.function == abc::FunctionKind::kAsync) append("async ");
+    if (member.kind == abc::ClassMethodKind::kGenerator || member.function == abc::FunctionKind::kGenerator)
+      append("*");
+    if (member.kind == abc::ClassMethodKind::kGetter) append("get ");
+    if (member.kind == abc::ClassMethodKind::kSetter) append("set ");
+    append("#method");
+    append(std::to_string(member.slot.value));
+    append("(");
+    for (std::uint32_t i = 0; i < member.parameters; ++i) {
+      if (i) append(", ");
+      append("arg");
+      append(std::to_string(i));
+    }
+    append(");\n");
+  }
+}
+
 void AppendPrivateClassSignatures(std::string& output, std::string& bodies, const RecordPrefixGap& gap,
     const EnvironmentCleanup& cleanup, const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
@@ -1154,6 +1178,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
         AppendPrivateKeyInput(key_inputs,file,header,index,entry,identity,*function,key_scope,elapsed);
       }
       std::string bodies;
+      AppendPrivateMethodSignatures(gap_notice,record_gap->private_methods);
       if (record_gap->class_signature && classes && functions && function->cleanup)
         AppendPrivateClassSignatures(gap_notice,bodies,*record_gap,function->cleanup->Proof(),
             file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,

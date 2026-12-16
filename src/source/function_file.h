@@ -5,6 +5,8 @@
 #define ABCD_SOURCE_FUNCTION_FILE_H_
 
 #include "instance_initialization.h"
+#include "abcd/abc/method_attributes.h"
+#include "abcd/abc/class_buffer.h"
 #include <memory>
 
 #include "abcd/source/record_module_context.h"
@@ -51,6 +53,14 @@ class PrivateClassSignature {
   PrivateConstructorInitialization initializer_;
 };
 enum class PrefixGapKind : std::uint8_t { kPrivateName, kCaptureSlot };
+struct PrivateMethodSignature {
+  abc::MethodPosition target;
+  analysis::LexicalSlot slot;
+  abc::ClassPlacement placement;
+  abc::ClassMethodKind kind;
+  abc::FunctionKind function;
+  std::uint16_t parameters;
+};
 struct RecordPrefixGap {
   abc::CodeOffset begin;
   abc::CodeOffset end;
@@ -65,6 +75,7 @@ struct RecordPrefixGap {
   std::optional<analysis::PrivateInstallationSite> private_installation;
   std::vector<BoundPrivateFieldUse> private_field_uses;
   std::optional<PrivateClassSignature> class_signature;
+  std::vector<PrivateMethodSignature> private_methods;
   // The member itself ends at an original access outside its captured frame.
   // The working exit checks a prefix only and must never become source code.
   PrefixGapKind kind = PrefixGapKind::kPrivateName;

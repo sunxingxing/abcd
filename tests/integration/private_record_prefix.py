@@ -336,6 +336,56 @@ console.log(JSON.stringify(trace));
                 assert values[0] == values[1] == expected, (name, level, mode, values, expected)
 
 
+def check_method_signatures(work):
+    variants = {
+        "transform": ("#scale(n) { return n * 3; }", "this.#scale(x)", ["arg0"]),
+        "forward": ("#bias = 4; #add(n) { return this.#bias + n; }",
+                    "this.#add(x)", ["arg0"]),
+        "combine": ("static #sum(a,b) { return a + b; } #next(n) { return n + 1; }",
+                    "Gauge.#sum(x, this.#next(x))", ["arg0", "arg0, arg1"]),
+    }
+    for name, (members, expression, arguments) in variants.items():
+        original = work / f"{name}.js"
+        original.write_text(f"export class Gauge {{ {members} apply(x) {{ return {expression}; }} }}",
+                            encoding="utf-8")
+        for level in (0, 2):
+            abc = work / f"{name}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           capture_output=True, check=True, timeout=30)
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            record = manifest["records"][-1]
+            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
+            if name != "combine":
+                assert "Recovered class signatures for Gauge" in text and "apply(arg0);" in text, text
+            methods = re.findall(r"  (static )?#method([0-9]+)\(([^)]*)\);", text)
+            assert [args for _, _, args in methods] == arguments, text
+            assert len({slot for _, slot, _ in methods}) == len(arguments), text
+            assert [bool(static) for static, _, _ in methods] == ([False, True] if name == "combine" else [False]), text
+            assert "Recovered Ark class member bodies" not in text, text
+            if name == "forward":
+                # A method load is expected. An ordinary read of the field
+                # symbol in that same class must still invalidate the proof.
+                image = bytearray(abc.read_bytes())
+                field_read = bytes.fromhex("d80000000000")
+                assert image.count(field_read) == 1
+                at = image.index(field_read)
+                image[at:at + len(field_read)] = bytes.fromhex("3c00d5d5d5d5")
+                image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+                changed = abc.with_stem(abc.stem + "-observed")
+                changed.write_bytes(image)
+                target = changed.with_suffix("")
+                subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "8"],
+                               capture_output=True, check=True, timeout=30)
+                records = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"]
+                partial = (target / records[-1]["incomplete_source"]).read_text(encoding="utf-8")
+                assert "Recovered private method signatures" not in partial, partial
+                assert "Recovered class signatures" not in partial, partial
+
+
+
 def check_private_capture_slots(work):
     original = work / "capture.mjs"
     original.write_text("""export function writer() {
@@ -1246,6 +1296,7 @@ console.log(JSON.stringify([trace(first, second), trace(second, first)]));
 
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
+    check_method_signatures(work)
     check_private_capture_slots(work)
     check_private_initialization_observers(work)
     check_entry_installations(work)
