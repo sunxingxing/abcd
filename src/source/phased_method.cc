@@ -500,6 +500,20 @@ bool PreservesFrameSelection(const analysis::FramedValueInput& framed,
 // ordinary binding view. Identify local alternatives by their original
 // allocations so a later source proof can check their actual lifetimes.
 enum class FrameReplayGap { kSlotRange, kClosureSelection };
+struct FrameClosureReplay {
+  bool captured = false;
+  std::optional<PhasedCaptureGap> differing_read;
+
+  void Observe(const analysis::ExceptionFlow& flow, analysis::ExceptionNodeId phase,
+      analysis::LexicalAddress address) {
+    if (differing_read) return;
+    const auto& insn = flow.instructions[flow.nodes[phase.value].instruction.value];
+    differing_read = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, address,
+        PhasedCaptureGapKind::kFrameSelection};
+    differing_read->approximate_from_join = true;
+  }
+};
+
 bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodConstants& constants,
     const analysis::ExceptionBindingView& view, std::span<const analysis::EnvironmentFrameEdge> alternatives,
     FrameReadArrivals& selection, std::optional<PhasedCaptureGap>* capture_gap,
@@ -542,8 +556,7 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodCons
   });
   reads.reserve(reached);
   bool exact_reads = true;
-  bool deferred_capture = false;
-  std::optional<PhasedCaptureGap> differing_read;
+  FrameClosureReplay closure;
   // A frame allocated by this invocation has a known slot capacity even
   // when the method's inherited frame chain reaches the module.
   const bool check_slot_range = capture_gap && mode == FrameReplayGap::kSlotRange;
@@ -561,7 +574,7 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodCons
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
     if (!cell || cell->kind != EnvironmentFrameAccessKind::kRead) {
       if (observer && *observer == EnvironmentFrameObserver::kCreateFunction && check_closure) {
-        deferred_capture = true;
+        closure.captured = true;
         continue;
       }
       exact_reads = false;
@@ -600,20 +613,16 @@ bool ReplayFrameReads(const analysis::FramedValueInput& framed, const MethodCons
       exact_reads = false;
       if (!check_slot_range) return false;
     }
-    if (check_closure && ordinary && alternate && !differing_read &&
-        ordinary->storage.environment != alternate->storage.environment) {
-      const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
-      differing_read = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
-          PhasedCaptureGapKind::kFrameSelection};
-      differing_read->approximate_from_join = true;
-    }
+    if (check_closure && ordinary && alternate &&
+        ordinary->storage.environment != alternate->storage.environment)
+      closure.Observe(framed.flow, site.phase, cell->address);
     if (exact_reads) reads.push_back({site.phase, *ordinary, *alternate});
   }
   // A read selector cannot redirect the environment captured by a new
   // function. Only a complete replay with a concrete binding difference
   // can anchor the ordinary-frame approximation at the original join.
-  if (deferred_capture) {
-    if (exact_reads && differing_read) *capture_gap = differing_read;
+  if (closure.captured) {
+    if (exact_reads && closure.differing_read) *capture_gap = closure.differing_read;
     return false;
   }
   if (!exact_reads || reads.empty()) return false;
@@ -705,6 +714,7 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
     }
   }
   FrameReadArrivals result;
+  FrameClosureReplay closure;
   const auto count = std::ranges::count_if(paths->sites, [&](const auto& site) {
     return site.after_transition.Witness() != nullptr;
   });
@@ -718,6 +728,11 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
     const auto& site = paths->sites[i];
     if (!site.after_transition.Witness()) continue;
     if (PreservesFrameSelection(framed, observations[i], constants)) continue;
+    if (const auto* observer = std::get_if<EnvironmentFrameObserver>(&observations[i].operation);
+        observer && *observer == EnvironmentFrameObserver::kCreateFunction) {
+      closure.captured = true;
+      continue;
+    }
     const auto* before = site.before_transition.Fixed();
     const auto* after = site.after_transition.Fixed();
     const auto* cell = std::get_if<EnvironmentFrameCellAccess>(&observations[i].operation);
@@ -731,7 +746,7 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
       // A varying physical selection supplies no value proof. A verified
       // ordinary binding can still mark the boundary of an approximation.
       const auto* captured = std::get_if<CapturedDepth>(&binding->environment);
-      if (before && !after && (!captured || captured->value < entry_frames.value)) {
+      if (!closure.captured && before && !after && (!captured || captured->value < entry_frames.value)) {
         const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
         gap = PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, cell->address,
             PhasedCaptureGapKind::kFrameSelection};
@@ -766,8 +781,13 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
       if (!captured || captured->value != depth(*before) || captured->value >= entry_frames.value) return {};
       if (shifted == captured->value) continue;
     }
+    closure.Observe(framed.flow, site.phase, cell->address);
     result.reads.push_back({site.phase, original,
           {{CapturedDepth{static_cast<std::uint32_t>(shifted)}, cell->address.slot}, {}}});
+  }
+  if (closure.captured) {
+    gap = closure.differing_read;
+    return {};
   }
   // No differing reads is a successful observation census. The physical
   // pop sequence still needs its own proof before claiming exact recovery.

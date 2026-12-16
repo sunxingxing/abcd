@@ -68,8 +68,10 @@ try {
   // After an abrupt exit restores the iteration environment, the ordinary
   // module read and the new closure must agree on the receiver's lifetime.
   for (const level of [0, 2]) for (const asyncMethod of [false, true])
-    for (const deferred of [false, true]) {
-      const label = 'renewed-capture-' + [level, asyncMethod, deferred].join('-');
+    for (const capture of ['direct', 'deferred', 'local', 'iteration']) {
+      const deferred = capture !== 'direct';
+      const local = capture === 'local' || capture === 'iteration';
+      const label = 'renewed-capture-' + [level, asyncMethod, capture].join('-');
       const program = `const marker = 9;
         export function keep() { return marker; }
         export class Task {
@@ -80,10 +82,10 @@ try {
               for (let i = 0; i < 2; ++i) {
                 if (h.stop(i)) return owner;
                 const sample = h.work(i);
-                h.save(() => sample);
+                h.save(() => ${capture === 'iteration' ? 'sample + i' : 'sample'});
               }
             } finally { h.done(); }
-            return h.finish(marker, ${deferred ? '() => owner' : 'owner'});
+            return h.finish(${local ? 'owner' : 'marker'}, ${deferred ? '() => owner' : 'owner'});
           }
         }`;
       const {record, output} = recover(label, level, program, 24);
@@ -98,7 +100,7 @@ try {
           stop(i) { return i === 1 && mode === 'stop'; },
           work(i) { if (mode === 'work') throw Error('work'); return i + 3; },
           done() { log.push('done'); if (mode === 'done') throw Error('done'); },
-          finish(n, target) { log.push(n); return deferred ? target() : target; },
+          finish(n, target) { log.push(n === owner ? 'owner' : n); return deferred ? target() : target; },
         };
         try { log.push(await owner.run(hooks) === owner); }
         catch (error) { log.push(error.message); }
