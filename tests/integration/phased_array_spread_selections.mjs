@@ -1047,6 +1047,50 @@ async function checkLoopConstructSpread() {
 }
 
 try {
+  // A retained producer and the array operand can observe distinct catch
+  // states even when no other throwing operation separates them.
+  for (const guarded of [false, true]) for (const after of [false, true]) {
+    const name = 'awaitSpread' + Number(guarded) + Number(after);
+    const source = join(directory, name + '.mjs');
+    writeFileSync(source, `export async function run(h) {
+      let step = 0;
+      try {
+        ${guarded ? 'if (!h.ready) {' : ''}
+        const arg = h.source();
+        step = 1;
+        const result = await h.fetch(arg);
+        ${after ? 'step = 2;' : ''}
+        h.values = [...(result ?? [])];
+        ${guarded ? '} else { h.values = []; }' : ''}
+        h.ready = true;
+      } catch (error) { h.report(step, error); }
+    }`);
+    const expected = (await import(pathToFileURL(source))).run;
+    const observe = async (run, mode) => {
+      const events = [], fault = {};
+      const visit = key => { events.push(key); if (key === mode) throw fault; };
+      const h = {
+        ready: mode === 'skip',
+        source() { visit('source'); return 7; },
+        fetch(n) {
+          visit('fetch'); events.push(n);
+          if (mode === 'reject') return Promise.reject(fault);
+          if (mode === 'empty') return null;
+          return { *[Symbol.iterator]() { visit('spread'); yield n; } };
+        },
+        set values(items) { visit('store'); events.push(items); },
+        report(step, error) { events.push([step, error === fault]); },
+      };
+      await run(h);
+      return [events, h.ready];
+    };
+    for (const level of [0, 2]) {
+      const actual = await decompile(source, name, level, 18);
+      for (const mode of ['source', 'fetch', 'reject', 'empty', 'spread', 'store', 'skip', 'normal'])
+        assert.deepEqual(await observe(actual, mode), await observe(expected, mode), name + mode);
+    }
+  }
+
   await checkLoopConstructSpread();
   console.log(`spread construction arm behavior comparisons ${JSON.stringify(await checkSpreadConstructionArms())}`);
   const firstSelection = '(v = p.scan(p.key(), null)) === null || (p.observe, v === undefined) ? p.read(p.slot, null) : v';

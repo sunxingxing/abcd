@@ -1689,8 +1689,14 @@ class OperandSelections {
           break;
         }
       }
+      // A private array starts at its allocation, just as an argument
+      // interval starts at its member lookup. Producers already saved
+      // before that boundary keep their original exception state.
+      auto boundary = enclosing_lookup;
+      if (!boundary && SelectedArrayInput(plan_, input) == region.merged && IsArrayInitialization(plan_, consumer))
+        boundary = ArrayInitializations(plan_)->owners[consumer.value];
       auto count = PredicatePrefix(first, execution, Placement::kConsumer, dispatch, &inline_calls,
-                                   enclosing_lookup, lexical_anchor);
+                                   boundary, lexical_anchor);
       if (!count) return {};
       // Several proved short-circuit tests can enter the same arm. Permit
       // their shared landing, while still checking each later corridor block,
@@ -1706,7 +1712,7 @@ class OperandSelections {
       if (begin && !interval(*begin, first)) return {};
       if (&first != &region) {
         count = PredicatePrefix(region, execution, Placement::kConsumer, dispatch, &inline_calls,
-                                enclosing_lookup, lexical_anchor);
+                                boundary, lexical_anchor);
         if (!count) return {};
       }
       if (arm.previous_join) {
