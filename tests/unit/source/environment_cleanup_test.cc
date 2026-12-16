@@ -200,6 +200,28 @@ void CheckPrivateInitializerTargets() {
   AppendPrivateFieldFragment(fragment, declarations);
   test::Check(fragment.ends_with("  #field0 = 7;\n"));
 
+  // Preserve the initializer's pool identity through register transport.
+  // A slot without file-owned text cannot publish even a partial group.
+  for (const bool copy : {false, true}) {
+    std::vector<std::uint8_t> input{byte(Op::kLDA_STR_ID16), 7, 1};
+    if (copy) input.insert(input.end(), {byte(Op::kSTA_V8), 0, byte(Op::kLDA_V8), 0});
+    const auto start = input.size();
+    field(input, 0, 1, 2);
+    input.erase(input.begin() + start);
+    input.push_back(byte(Op::kRETURNUNDEFINED));
+    const auto strings = prove(input);
+    const auto& items = std::get<PrivateFieldInitialization>(strings).declarations;
+    test::Check(items.size() == 1);
+    const auto& text = std::get<PrivateFieldString>(items.front().value);
+    test::Check(text.value == abc::PoolIndex{0x107} && !text.text);
+    std::string incomplete = "prior";
+    AppendPrivateFieldFragment(incomplete, items);
+    test::Check(incomplete == "prior");
+    input.front() = byte(Op::kLDBIGINT_ID16);
+    const auto other_literal = prove(input);
+    test::Check(std::get<PrivateFieldInitialization>(other_literal).declarations.empty());
+  }
+
   for (const bool defines_on_catch : {true, false}) {
     std::vector<std::uint8_t> protected_field;
     field(protected_field, 0, 1, 2);

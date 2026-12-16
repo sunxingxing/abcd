@@ -65,6 +65,8 @@ const analysis::DefinePrivateProperty* PrivateDefinition(const analysis::Semanti
 
 std::optional<PrivateFieldLiteral> FieldLiteral(const analysis::SemanticOperation& operation) {
   using namespace analysis;
+  if (const auto* load = std::get_if<StringLoad>(&operation); load && load->kind == PoolTextKind::kString)
+    return PrivateFieldString{load->value, {}};
   const auto* assignment = std::get_if<ScalarAssignment>(&operation);
   const auto* scalar = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
   if (!scalar || assignment->completion != CompletionEffect::kNormal) return {};

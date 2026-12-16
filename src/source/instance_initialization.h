@@ -4,6 +4,8 @@
 #ifndef ABCD_SOURCE_INSTANCE_INITIALIZATION_H_
 #define ABCD_SOURCE_INSTANCE_INITIALIZATION_H_
 
+#include <memory>
+#include <string>
 #include <variant>
 
 #include "abcd/abc/frame_layout.h"
@@ -23,7 +25,14 @@ struct PrivateFieldInitializationSite {
   abc::CodeOffset pc;
   analysis::LexicalAddress address;
 };
-using PrivateFieldLiteral = std::variant<analysis::SpecialValue, analysis::IntegerLiteral, analysis::Float64Bits>;
+// The proof compares method-relative pool slots. Only the file owner can
+// supply their UTF-16 values before printing a declaration.
+struct PrivateFieldString {
+  abc::PoolIndex value;
+  std::shared_ptr<const std::u16string> text;
+};
+using PrivateFieldLiteral = std::variant<analysis::SpecialValue, analysis::IntegerLiteral,
+    analysis::Float64Bits, PrivateFieldString>;
 struct PrivateFieldDeclaration {
   std::uint16_t ordinal;
   PrivateFieldLiteral value;

@@ -5378,6 +5378,19 @@ void AppendPrivateFieldFragment(std::string& output, std::span<const PrivateFiel
             WriteIntegerLiteral(value.value, append);
           } else if constexpr (std::is_same_v<T, analysis::Float64Bits>) {
             WriteNumberLiteral(value.value, append);
+          } else if constexpr (std::is_same_v<T, PrivateFieldString>) {
+            std::ostringstream quoted;
+            if (!value.text || std::holds_alternative<EmitError>(WriteStringLiteral(*value.text, quoted)))
+              throw Error::kWrite;
+            // This fragment lives inside a block comment. Escape the slash
+            // without changing the value when copied into a class body.
+            auto text = quoted.view();
+            for (auto end = text.find("*/"); end != std::string_view::npos; end = text.find("*/")) {
+              append(text.substr(0, end + 1));
+              append("\\/");
+              text.remove_prefix(end + 2);
+            }
+            append(text);
           } else {
             switch (value) {
               case analysis::SpecialValue::kUndefined: break;
