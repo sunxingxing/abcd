@@ -312,7 +312,6 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
         !(method_template && context->Callable() == CallableKind::kAsyncMethod))) return;
     const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{creation, method.offset}, {},
         [](const auto& use) { return std::pair{use.creation, use.method}; });
-    if (uses.empty() && context && !method_template) return;
     std::vector<analysis::PrivateFieldSite> fields;
     fields.reserve(uses.size());
     for (const auto& use : uses) if (use.action) {
@@ -321,7 +320,8 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       fields.push_back({use.pc, use.address, {creator, installation->class_site, use.field, kind},
                         *use.action, use.method_load});
     }
-    if (fields.empty() && context && !method_template) return;
+    if (fields.empty() && context && !method_template &&
+        (gap.private_methods.empty() || !functions.HasCreations(method.offset))) return;
     try {
       MethodElapsed elapsed;
       MethodTiming timer(method.offset,elapsed);
@@ -344,7 +344,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
         ClassPrivateFieldSites evidence{std::move(fields), {}};
         if (gap.template_window)
           evidence.scope = ClassPrivateFieldScope{&cleanup, &*gap.template_window, creator,
-              installation->class_site, {}};
+              installation->class_site, {}, gap.private_methods};
         auto input = FamilyPreparation::Read(file, header, index, lookup, roles, functions,
             FunctionContext(std::move(*context)), destination, RecoveryMode::kCompleteOnly,
             nullptr, nullptr, nullptr, nullptr, ClassRootBinding::kBind, {}, FamilyClassMode::kReject,

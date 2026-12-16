@@ -899,7 +899,8 @@ def check_private_capture_slots(work):
 
 
 def check_method_installations(work):
-    variants = ["this.#add(x)", "this.#add(x) + this.#add(x)", "() => this.#add(x)"]
+    variants = ["this.#add(x)", "this.#add(x) + this.#add(x)", "() => this.#add(x)",
+                "() => () => this.#add(x)", "() => this.#add(this.#n)"]
     for index, call in enumerate(variants):
         original = work / f"method_install{index}.js"
         original.write_text(f"""export class Counter {{
@@ -921,11 +922,31 @@ def check_method_installations(work):
                                               text=True, timeout=30)
             assert witness.endswith("; 1 private installations in the full entry\n"), witness
 
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            record = manifest["records"][-1]
+            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
+            declarations = "\n".join(re.findall(r"^  #field.*;$", text, re.MULTILINE))
+            fragments = text.split("// Recovered Ark class member bodies\n", 1)[1]
+            body = "\n".join(line.removeprefix("// ") for line in fragments.splitlines())
+            assert "run(arg0) {" in body, text
+            restored = f"class Counter {{ {declarations}\n{body} }}"
+
+            def evaluate(source):
+                script = source + """
+const result = new Counter().run(5);
+const read = value => typeof value === "function" ? [read(value()), read(value())] : value;
+console.log(read(result));
+"""
+                return subprocess.check_output(["node", "--input-type=module", "-e", script],
+                                               text=True, timeout=10)
+
+            assert evaluate(restored) == evaluate(original.read_text(encoding="utf-8")), text
+
             if level == 0:
                 # Keep the lexical read. A missing check or a read of an
                 # ordinary field cannot authorize a method load, even if
                 # another occurrence of the same slot was checked.
-                depth = int(index == 2)
+                depth = int(index >= 2)
                 checked = bytes((0xd8, 0, depth, 0, 2, 0, 0x3c, 0x10 + depth))
                 for label, replacement in (("raw", bytes([0xd5]) * 6), ("field", checked[:4] + bytes(2))):
                     image = bytearray(abc.read_bytes())
