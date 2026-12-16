@@ -155,6 +155,158 @@
    "source_sha256": "dca80d543c663591a83e03db194265331dcca474955226a1d8d54fcf6e104d1b",
    "sha256": "89f1f1d1e28200258e519ce9fe201f8eeded4a23135f90cea24bf51753111694",
    "profile": 6
+  },
+  {
+   "kind": "defaults",
+   "source": "tests/fixtures/isa/phased_defaults/defaults.js",
+   "path": "tests/fixtures/isa/phased_defaults/defaults-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_defaults_defaults",
+    "--source-file=defaults.js",
+    "--output=tests/fixtures/isa/phased_defaults/defaults-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_defaults/defaults.js"
+   ],
+   "source_sha256": "bc04a9f8678a16ce81d07148512fdcbdf1d76fb411422987e10489eb090d8ec5",
+   "sha256": "730f133c1d46426c0597c918361a4211f843d5dcf698fc55c4a7f88b363d9843",
+   "profile": 6
+  },
+  {
+   "kind": "generators",
+   "source": "tests/fixtures/isa/phased_defaults/generators.js",
+   "path": "tests/fixtures/isa/phased_defaults/generators-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_defaults_generators",
+    "--source-file=generators.js",
+    "--output=tests/fixtures/isa/phased_defaults/generators-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_defaults/generators.js"
+   ],
+   "source_sha256": "5845363d399dc43d2893f6e68cc96d1c8d285ac32b57cf46b101b665e2dd029b",
+   "sha256": "64448d3ee7567d81cfb49c59cf05bdce09d89229f191bed95086f0d7b22ed6b5",
+   "profile": 6
+  },
+  {
+   "kind": "effectful",
+   "source": "tests/fixtures/isa/phased_defaults/effectful.js",
+   "path": "tests/fixtures/isa/phased_defaults/effectful-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_defaults_effectful",
+    "--source-file=effectful.js",
+    "--output=tests/fixtures/isa/phased_defaults/effectful-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_defaults/effectful.js"
+   ],
+   "source_sha256": "dd67f4b3760c4acb9895aaf2bc1579615de219b2b750d3347e5c1bc544a00af7",
+   "sha256": "08f937832f68e929f00599091354780880b3e914edccf3b6a1ec8072a35a9c6d",
+   "profile": 6
+  },
+  {
+   "kind": "scale",
+   "source": "tests/fixtures/isa/phased_defaults/scale200.js",
+   "path": "tests/fixtures/isa/phased_defaults/scale200-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_defaults_scale200",
+    "--source-file=scale200.js",
+    "--output=tests/fixtures/isa/phased_defaults/scale200-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_defaults/scale200.js"
+   ],
+   "source_sha256": "1bb5a78242f33cfe5bdf5d79a42dbb7b886f8f9a4ce694c4d9e6d4aa57c0865a",
+   "sha256": "3af723213aea1cc8d7c7b5bf63a603bbeba1ae7ca27fc44b63d8ee447a437bc2",
+   "profile": 6
+  },
+  {
+   "kind": "scale",
+   "source": "tests/fixtures/isa/phased_defaults/scale201.js",
+   "path": "tests/fixtures/isa/phased_defaults/scale201-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_defaults_scale201",
+    "--source-file=scale201.js",
+    "--output=tests/fixtures/isa/phased_defaults/scale201-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_defaults/scale201.js"
+   ],
+   "source_sha256": "76424cd35cb30d408277559790ca9c07e6cfe770dbdb359c33f8b68ba0851995",
+   "sha256": "691918045f97451723d370f00115cd8c99d8733cc1e227be07e66e52ffbdbf76",
+   "profile": 6
+  },
+  {
+   "kind": "scale",
+   "source": "tests/fixtures/isa/phased_defaults/scale400.js",
+   "path": "tests/fixtures/isa/phased_defaults/scale400-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_defaults_scale400",
+    "--source-file=scale400.js",
+    "--output=tests/fixtures/isa/phased_defaults/scale400-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_defaults/scale400.js"
+   ],
+   "source_sha256": "52e931926ddcf4ae8989c47ae33adceb104f6cf8ab7f08b86cf64609eddb5ead",
+   "sha256": "c1eee8ca8515d27459aa62d257517315f51a04b696a857f4c0adf8aa3ad2ea54",
+   "profile": 6
+  },
+  {
+   "kind": "scale",
+   "source": "tests/fixtures/isa/phased_defaults/scale800.js",
+   "path": "tests/fixtures/isa/phased_defaults/scale800-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_defaults_scale800",
+    "--source-file=scale800.js",
+    "--output=tests/fixtures/isa/phased_defaults/scale800-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_defaults/scale800.js"
+   ],
+   "source_sha256": "0f740aea8fbed73082c97f2bf063c01843e9cfbb46c9189fd1ec97638f12a0ed",
+   "sha256": "664f9a22e57915a13938552c450d368c79f7508c941d5b9f54d7b79a18cea19e",
+   "profile": 6
+  },
+  {
+   "kind": "rest",
+   "source": "tests/fixtures/isa/phased_defaults/rest.js",
+   "path": "tests/fixtures/isa/phased_defaults/rest-O1.abc",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_defaults_rest",
+    "--source-file=rest.js",
+    "--output=tests/fixtures/isa/phased_defaults/rest-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_defaults/rest.js"
+   ],
+   "source_sha256": "dca80d543c663591a83e03db194265331dcca474955226a1d8d54fcf6e104d1b",
+   "sha256": "69f142ff95611e6428b6376e7f26b0158a5af7212cb20ac7a26762194cfbdf2a",
+   "profile": 6
   }
  ],
  "note": "O0. Nonthrowing phased defaults, rest parameters, and an effectful initializer kept in the body."

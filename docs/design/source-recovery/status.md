@@ -1,5 +1,10 @@
 # 当前状态
 
+## 默认参数 O1 验证
+
+- 使用原有清单中的编译器和自建源码生成 9 个 O1 输入，记录命令及哈希。保留原始优化级别并扩展 [证书校验](../../../tests/unit/source/phased_defaults_test.cc)，包括捕获、空字面量和 200、201、400、800 参数。
+- 重建 phased_defaults_test 与 abc_structure 后，14/14 个相关 CTest 通过。[源码行为验证](../../../tests/isa/phased_defaults_test.py) 遍历清单，另以 CompiledSources.check_sources 核对 phased_empty_defaults 的 default、O0 和 O1。未运行全量回归。
+
 ## O1 调用与生成器行为对照
 
 - [调用参数快照](../../../tests/integration/invocation_catch_state.mjs) 增加 O1/O2，八组优化后输入均保留 APPROXIMATE。对照属性读取、调用接收者、转换异常和 catch 观测值，尚未证明所有路径等价。
