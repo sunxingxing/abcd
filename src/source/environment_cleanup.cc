@@ -1003,14 +1003,22 @@ bool EnvironmentCleanup::CapturesPreserve(const PrivateNamePreparation& site, co
 }
 
 bool EnvironmentCleanup::CapturesKeepNamesPrivate(const PrivateNamePreparation& site,
-    const PrivateNameWindow& window) const {
+    const PrivateNameWindow& window, PrivateReadPurpose purpose) const {
   if (!captured_writes_ || PrivateNamesAt(site.installation) != &site) return false;
   const auto end = std::size_t{window.first.value} + window.fields + window.methods + window.instance_brand.has_value();
   const auto can_observe = [&](std::optional<abc::CodeOffset> allocation) {
-    const auto private_key = std::ranges::lower_bound(captured_reads_,PrivateSlotUse{allocation,window.first.value},
-        {},&ResolvedCaptureRead::storage);
-    if (private_key != captured_reads_.end() && private_key->storage.first == allocation &&
-        private_key->storage.second < end) return true;
+    const auto observed = [&](std::uint16_t first, std::size_t limit) {
+      const auto read = std::ranges::lower_bound(captured_reads_,PrivateSlotUse{allocation,first},
+          {},&ResolvedCaptureRead::storage);
+      return read != captured_reads_.end() && read->storage.first == allocation &&
+          read->storage.second < limit;
+    };
+    // Reading a materialized method does not disclose a field or brand
+    // symbol. This permits signatures only, never erasure of a slot load.
+    if (purpose == PrivateReadPurpose::kSignature && allocation) {
+      if (observed(window.first.value, std::size_t{window.first.value} + window.fields) ||
+          (window.instance_brand && observed(window.instance_brand->value, end))) return true;
+    } else if (observed(window.first.value, end)) return true;
     if (!site.retained_member) return false;
     const auto initializer = std::ranges::equal_range(captured_reads_,
         PrivateSlotUse{allocation,site.retained_member->slot.value},{},&ResolvedCaptureRead::storage);
