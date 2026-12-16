@@ -3,13 +3,13 @@
  "compiler_sha256": "4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca",
  "disassembler": "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm",
  "disassembler_sha256": "a82e0c92a6726eb5c515f96c1731984e2a3938a6ce98dc540c7b5e7c08860676",
- "note": "O0; logical conditions in protected regions (user try / async), throwing operands under non-throwing comparisons, single-pass for-of with array pattern inside a user try.",
+ "note": "O0 and O1 protected logical conditions, native exhaustion, and observable loop continuations.",
  "fixtures": [
   {
    "source": "tests/fixtures/isa/protected_conditions/conditions.js",
    "path": "tests/fixtures/isa/protected_conditions/conditions-O0.abc",
-   "sha256": "9a164da664e054a64497f2e4c056294ec52736701bc1781d613e2bd1c060b2d7",
-   "source_sha256": "c918eb371cff6c67f5da4b1d318d7ddee67d4d6d778fc0838d3e1c7c238d5e2c",
+   "sha256": "266e5f70ce3ec12b326e0ba3acbe7d90c791c410374e9cb05fd3201c717a4100",
+   "source_sha256": "5f93263c3050351e2a0b7586d45d5d1e3ea0f7b77f283813fdc472752a2a71ba",
    "command": [
     "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
     "--module",
@@ -19,6 +19,24 @@
     "--source-file=conditions.js",
     "--output=tests/fixtures/isa/protected_conditions/conditions-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/protected_conditions/conditions.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/protected_conditions/conditions.js",
+   "path": "tests/fixtures/isa/protected_conditions/conditions-O1.abc",
+   "sha256": "a5fb96b75bbacf4d97b4039b4f0f97e5cd347ea4aec6e77f1884a9a157c4ea13",
+   "source_sha256": "5f93263c3050351e2a0b7586d45d5d1e3ea0f7b77f283813fdc472752a2a71ba",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=protected_conditions",
+    "--source-file=conditions.js",
+    "--output=tests/fixtures/isa/protected_conditions/conditions-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/protected_conditions/conditions.js"
    ],
    "profile": 6

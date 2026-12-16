@@ -74,4 +74,13 @@ for (const map of maps) for (const description of ['p', 'z']) for (const mode of
     const callback = async k => { note('fn', k); if (mode === 'reject') throw failure; };
     return {call: () => f(specs, map, callback, m => note('log', m.split('\n')[0]))};
   });
+for (const name of ['consume', 'consumeWithTail']) {
+  for (const reject of [true, false]) await same(name, (f, note) => {
+    const rows = [[], [2, 3], null, [], [4]];
+    return {call: () => f(rows, async item => {
+      note('visit', item);
+      if (reject && item === 2) throw failure;
+    }, note)};
+  });
+}
 console.log(JSON.stringify({cases}));
