@@ -14,7 +14,16 @@ const image = Symbol('image');
 const source = `export function run(value, image, title, sink, C) {
   return sink.push({image, content: JSON.stringify(new C(
     Number(value[1]) || 0, Number(value[0]) || 0, title?.[0] ?? '', title?.[1] ?? ''))});
-}`;
+}
+export function choose(input, fallback, sink) {
+  const item = input ? input.current : fallback;
+  if (item) return sink.send({id: item.id, next: input?.next});
+}
+export function lookup(input, fallback, sink) {
+  const item = input.bucket?.list?.get(x => x === fallback);
+  if (item) return sink.send({id: item.id, next: sink.convert(input?.next)});
+}
+`;
 
 function observe(run, numeric, title, failAt) {
   const effects = [];
@@ -68,6 +77,28 @@ function observe(run, numeric, title, failAt) {
   }
 }
 
+function trace(fn, selected, fail) {
+  const events = [];
+  function step(key, value) {
+    events.push(key);
+    if (key === fail) throw key;
+    return value;
+  }
+  const item = selected && {get id() { return step('id', 17); }};
+  const list = {get(test) { return step('lookup', this === list && test(item) && item); }};
+  const input = {
+    get current() { return step('current', item); },
+    get bucket() { return step('bucket', {list}); },
+    get next() { return step('next', 4); },
+  };
+  const sink = {
+    get send() { return step('read', function (value) { return step('send', this === sink && value); }); },
+    convert(x) { return step('convert', x + 1); },
+  };
+  try { return {events, result: fn(input, item, sink)}; }
+  catch (error) { return {events, error}; }
+}
+
 try {
   const input = join(root, 'joint.mjs');
   writeFileSync(input, source);
@@ -81,7 +112,14 @@ try {
     const {records} = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
     const record = records.find(row => row.source_status !== 2);
     assert.equal(record?.source_status, 0, `O${opt} ${JSON.stringify(record)}`);
-    const {run} = await import(pathToFileURL(join(out, record.source)));
+    const output = await import(pathToFileURL(join(out, record.source)));
+    const {run} = output;
+    const expected = await import(pathToFileURL(input));
+    for (const key of ['choose', 'lookup']) for (const selected of [false, true]) {
+      for (const fail of [null, 'current', 'bucket', 'lookup', 'read', 'id', 'next', 'convert', 'send']) {
+        assert.deepEqual(trace(output[key], selected, fail), trace(expected[key], selected, fail));
+      }
+    }
     for (const numeric of [false, true]) for (const title of [null, ['', false], [undefined, null], ['a', 'b']]) {
       for (const fault of [null, 'push-get', 'stringify-get', 'value-0', 'value-1', 'numeric-0', 'numeric-1',
         'title-0', 'title-1', 'construct', 'stringify-call', 'push-call']) {

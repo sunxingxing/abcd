@@ -95,7 +95,19 @@ EvaluationPlan Plan(const ValueProgram& graph,unsigned expected) {
   auto plan=std::get<EvaluationPlan>(std::move(result));
   unsigned found=0;
   for(std::size_t i=0;i<plan.logical_objects.size();++i)if(plan.logical_objects[i]) {
-    ++found;const auto& placement=plan.operations[i];
+    const auto& placement=plan.operations[i];
+    // A barrier after the final field still allows a local object literal.
+    // It must stay a statement root and never become a phi operand.
+    if (placement.kind == EvaluationKind::kRoot) {
+      test::Check(!expected && !placement.consumer && plan.construction_selections.empty());
+      const auto last = *plan.logical_objects[i];
+      test::Check(plan.operations[last.value].kind == EvaluationKind::kInitializer);
+      auto missing = plan;
+      missing.logical_objects[i].reset();
+      test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, missing)));
+      continue;
+    }
+    ++found;
     test::Check(placement.kind==EvaluationKind::kPhiInput && placement.consumer);
     test::Check(std::holds_alternative<ValueId>(graph.uses[placement.consumer->value].owner));
   }
