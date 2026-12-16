@@ -1210,10 +1210,9 @@ class Derivation {
     for(auto i=first;i<last;++i) {
       const auto owner=ExitingLoop(preds_[i],target);
       if(!owner)continue;
-      // A normal exit witnesses an outward break only for strict descendants
-      // of its owner. Each predecessor contributes one half-open interval.
-      const auto begin=loop_begin_[owner->value]+1,end=loop_end_[owner->value];
-      if(begin==end)continue;
+      // Query the enclosing loop, so a direct exit and an exit of any
+      // ancestor both witness the landing. Keep one interval per predecessor.
+      const auto begin=loop_begin_[owner->value],end=loop_end_[owner->value];
       exit_witnesses_.push_back({begin,1});
       exit_witnesses_.push_back({end,-1});
     }
@@ -1224,22 +1223,28 @@ class Derivation {
     range->second.count=witnesses.size();
     return range->second;
   }
-  bool EnclosingBreakTarget(LoopId loop, ExceptionNodeId target, CompletionEdge arriving) {
-    if(!loops_.loops[loop.value].parent || pred_offsets_[target.value+1]-pred_offsets_[target.value]<2 ||
-        Inside(loop,target))return false;
+  bool EnclosingBreakTarget(LoopId enclosing, std::optional<LoopId> loop, ExceptionNodeId target, CompletionEdge arriving) {
+    if(pred_offsets_[target.value+1]-pred_offsets_[target.value]<2 || (loop && Inside(*loop,target)))return false;
     // Index a shared landing once. Several closes, or several nested loops,
     // may query it. A valid witness must be independent of this arrival.
     const auto range=ExitWitnesses(target);
     const auto witnesses=std::span(exit_witnesses_).subspan(range.first,range.count);
-    const auto position=loop_begin_[loop.value];
+    const auto position=loop_begin_[enclosing.value];
     const auto after=std::upper_bound(witnesses.begin(),witnesses.end(),position,
         [&](auto at,auto witness){return at<witness.position;});
     if(after==witnesses.begin() || std::prev(after)->count==0)return false;
     if(std::prev(after)->count>1)return true;
     const auto owner=ExitingLoop(arriving,target);
-    return !owner || position<=loop_begin_[owner->value] || position>=loop_end_[owner->value];
+    return !owner || position<loop_begin_[owner->value] || position>=loop_end_[owner->value];
   }
   Continuation Continue(const Guard& start,std::optional<LoopId> loop,ExceptionNodeId exhausted,CompletionEdge incoming) {
+    // A single-pass iterator has no backedge. Its acquisition still
+    // executes in the enclosing loop even on terminal body paths.
+    auto enclosing = loop ? loops_.loops[loop->value].parent : std::nullopt;
+    if (!loop && current_protocol_) {
+      const auto acquisition = scan_.candidates[current_protocol_->value].acquisition.before;
+      if (const auto block = normal_[acquisition.value]) enclosing = loops_.owners[block->value];
+    }
     auto n=start.bypass;
     const auto stamp=Stamp();
     std::optional<ExceptionNodeId> continuation;
@@ -1293,7 +1298,7 @@ class Derivation {
       // A local handler can rejoin an outer loop on a close failure. Its
       // normal close exits still share the guard, so their join cannot
       // witness a transfer independent of this close.
-      if(loop && !Dominates(start.first,n) && EnclosingBreakTarget(*loop,n,incoming))
+      if(enclosing && !Dominates(start.first,n) && EnclosingBreakTarget(*enclosing,loop,n,incoming))
         return {{PendingCompletionKind::kBreak,{},n},incoming.source,incoming,continuation};
       if(node.phase==ExceptionPhase::kBefore) {
         if(const auto* ret=std::get_if<ReturnOperation>(&instruction.operation)) {

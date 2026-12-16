@@ -1279,16 +1279,16 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     const bool breaking = jump->kind == LoopTransferKind::kBreak;
     if (breaking && view.wrappers[jump->loop.value] == last.value &&
         entry.pending.kind == PendingCompletionKind::kBreak) return Transfer{*transfer, {}};
-    const auto closing = view.loops[last.value].loop;
-    if (!closing || nearest.empty() ||
+    if (nearest.empty() ||
         (breaking && entry.pending.kind == PendingCompletionKind::kContinue))
       return {};
     // The verified control plan owns the lexical jump. Its destination must
     // preserve exactly the native scopes active after this close so the
     // copied state cannot be observed before another iterator's return.
     const auto parent = loop.parent ? nearest[loop.parent->value] : std::nullopt;
-    const auto closing_parent = control.skeleton.loops[closing->value].parent;
-    const auto enclosing = closing_parent ? nearest[closing_parent->value] : std::nullopt;
+    // The closing scope can be single-pass. Its proved enclosing protocol
+    // survives even when no natural-loop header exists for the iterator.
+    const auto enclosing = view.loops[last.value].enclosing;
     if ((breaking ? parent : nearest[jump->loop.value]) != enclosing)
       return {};
     const auto destination = breaking ? loop.exit : std::optional{loop.header};
@@ -1815,7 +1815,8 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
   if(out.single_pass) {
     q.Require(out.single_pass->parents.size()==out.loops.size());
     for(auto& loop:out.loops){loop.enclosing=out.single_pass->parents[loop.protocol.value];}
-  } else if(out.NeedsEnclosure() || (evaluation && evaluation->phis)) {
+  }
+  if ((!out.single_pass && out.NeedsEnclosure()) || (evaluation && evaluation->phis)) {
     std::pmr::vector<std::uint8_t> ready(control.skeleton.loops.size(),0,&q.memory);
     nearest.resize(control.skeleton.loops.size());
     std::pmr::vector<LoopId> path(&q.memory);
@@ -1833,7 +1834,7 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
         nearest[id]=parent;ready[id]=1;
       }
     }
-    if (out.NeedsEnclosure()) for(auto& loop:out.loops) {
+    if (!out.single_pass && out.NeedsEnclosure()) for(auto& loop:out.loops) {
       const auto parent=control.skeleton.loops[loop.loop->value].parent;
       loop.enclosing=parent?nearest[parent->value]:std::nullopt;
     }

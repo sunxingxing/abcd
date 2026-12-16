@@ -113,7 +113,12 @@ iterations, body throws and receiver identity. `liveout` publishes the latest
 value following exhaustion and early break. `several_breaks` publishes distinct
 live-out values following each of two breaks and exhaustion. Its loop-carried
 rotation also checks that the selected exit program preserves parallel values.
-The labelled and nested completion fixtures retain their typed refusals.
+The labelled and nested completion fixtures compare execution traces.
+For an iterator without a backedge, close derivation queries the enclosing
+loop at acquisition. An independent normal exit must witness the landing
+outside the guard before the continuation can stop there. Exit copies
+also require the planned destination to preserve the enclosing iterator
+identified by the single-pass scope analysis.
 
 `for_of_multiple_test`, `_scale_test`, `_variants_test` exercise the production
 identity/iteration/events/evaluation proof and verifier mutations (wrong port,
