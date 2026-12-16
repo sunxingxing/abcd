@@ -11,6 +11,15 @@ from enum import Enum
 ES2ABC='/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc'
 DISASM='/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm'
 
+COMPILER_MODES = ('default', 'O0', 'O1')
+
+
+def optimization_flags(mode):
+    if mode not in COMPILER_MODES:
+        raise ValueError('unknown compiler mode')
+    return [] if mode == 'default' else ['--opt-level=' + mode[1:]]
+
+
 def sha(path):
     h=hashlib.sha256()
     with open(path,'rb') as f:
@@ -73,7 +82,7 @@ def changed_methods(old, new, classes):
     return [{'method':name,'approved_rewrite_classes':[k for k,v in classes.items() if v]}
             for name in sorted(a.keys()|b.keys()) if a.get(name)!=b.get(name)]
 
-def compare_abc_source(original, source, destination, record_name, source_file, script=False, modes=('default','O0')):
+def compare_abc_source(original, source, destination, record_name, source_file, script=False, modes=COMPILER_MODES):
     """Original ABC versus emitted syntax. No source is fed to the engine and
     no registers, edges, handler ranges, or literal metadata are normalized.
     This mode reports differences; a caller must explain them semantically.
@@ -86,11 +95,9 @@ def compare_abc_source(original, source, destination, record_name, source_file, 
     result={'original_sha256':sha(original),'source_sha256':sha(source),
             'compiler_sha256':sha(ES2ABC),'disassembler_sha256':sha(DISASM),'modes':{}}
     for mode in modes:
-        if mode not in ('default','O0'):raise ValueError('unknown compiler mode')
         abc=destination/(mode+'.abc');pa=destination/(mode+'.pa')
         command=[ES2ABC]+([] if script else ['--module'])+['--merge-abc','--extension=js',
-            '--record-name='+record_name,'--source-file='+source_file,'--output='+str(abc),str(source)]
-        if mode=='O0':command+=['--opt-level=0']
+            '--record-name='+record_name,'--source-file='+source_file,'--output='+str(abc),*optimization_flags(mode),str(source)]
         code=run(command,destination/(mode+'.compile.log'))
         if not code:code=run([DISASM,str(abc),str(pa)],destination/(mode+'.disasm.log'))
         row={'command':command,'exit':code,'status':'unverified'}
@@ -139,7 +146,7 @@ def main():
     result['removed_pairs']=sum(x['removed'] for x in token_results)
     if a.braces:result['brace_counts']={k:sum(x.get(k,0) for x in token_results) for k in ('elseIf','flattened')}
     result['text_counts']={k:sum(x[k] for x in token_results) for k in ('oldDouble','newDouble','oldObject','newObject')}
-    result['bytecode']={mode:{'pass':0,'allowed':0,'differ':0,'unverified':0} for mode in ('default','O0')}
+    result['bytecode']={mode:{'pass':0,'allowed':0,'differ':0,'unverified':0} for mode in COMPILER_MODES}
     result['node']={'pass':0,'fail':0,'unverified':0}
     examples=[]
     for index,pair in enumerate(pairs):
@@ -151,14 +158,14 @@ def main():
         if len(examples)<10:
             for x,y in zip(before.splitlines(),after.splitlines()):
                 if x!=y:examples.append({'id':pair['id'],'before':x,'after':y});break
-        for mode in ('default','O0'):
+        for mode in COMPILER_MODES:
             rc={};cmds={}
             for side in ('old','new'):
                 source=pathlib.Path(pair['adapted_'+side]);abc=dest/side/(mode+'.abc');pa=dest/side/(mode+'.pa')
                 # Explicit record/source identity is identical on both sides.
                 cmd=[a.es2abc]+([] if a.script else ['--module'])+['--merge-abc','--record-name=grouping_acceptance','--source-file=input'+source.suffix,
                      '--extension='+('ts' if source.suffix=='.ts' else 'js'),'--output='+str(abc)]
-                if mode=='O0':cmd+=['--opt-level=0']
+                cmd+=optimization_flags(mode)
                 cmd+=[str(source)];cmds[side]=cmd
                 rc[side]=run(cmd,dest/side/(mode+'.compile.log'))
                 if rc[side]==0:rc[side]=run([a.disasm,str(abc),str(pa)],dest/side/(mode+'.disasm.log'))

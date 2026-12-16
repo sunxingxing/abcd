@@ -6,7 +6,7 @@ import unittest
 import json, pathlib, subprocess, tempfile
 import sys
 sys.dont_write_bytecode = True
-from grouping_bytecode import wrapper_load_difference, ES2ABC
+from grouping_bytecode import wrapper_load_difference, ES2ABC, compare_abc_source
 
 class WrapperLoads(unittest.TestCase):
     def test_overwritten_zero(self):
@@ -64,6 +64,17 @@ class ReadableStatementWitness(unittest.TestCase):
                 return p,json.loads((root/name/'report.json').read_text())
             p,r=check('approved','--readable-statements')
             self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            self.assertEqual(set(r['bytecode']), {'default', 'O0', 'O1'})
+            self.assertEqual(r['bytecode']['O1']['allowed'], 1)
+            witness = r['records'][0]['readable_witness']['O1']
+            self.assertTrue(witness['exact_assembly_match'])
+            command = witness['command']
+            self.assertIn('--opt-level=1', command)
+            abc = next(arg.removeprefix('--output=') for arg in command if arg.startswith('--output='))
+            identity = next(arg.removeprefix('--source-file=') for arg in command if arg.startswith('--source-file='))
+            comparison = compare_abc_source(pathlib.Path(abc), pathlib.Path(command[-1]),
+                                            root/'comparison', 'grouping_acceptance', identity)
+            self.assertEqual(comparison['modes']['O1']['status'], 'pass')
             self.assertEqual(r['tokens']['pass'],1)
             self.assertEqual(r['readable_counts']['tdzGuard'],1)
             self.assertEqual(r['readable_counts']['invertedEmpty'],1)
