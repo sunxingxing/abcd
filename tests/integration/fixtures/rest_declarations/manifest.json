@@ -10,6 +10,13 @@
     "rest.js": "494129b01e90184ba4e6ffb1d784cb0c501bcbafb798b327a0fb58f37cd79d11",
     "rest.abc": "83c7e288b40217a1892ab8f5a587f2de5e1ff6c7c070cf9ef51315254c5783db",
     "captured_rest.js": "4c5bf471d4928f2bb6ad8ea8b3349ff5c39572b9efca1d57b40edfa7f7461bfa",
-    "captured_rest.abc": "122de97fa1c63e2197e5c25bb9584f443443d89ef9194572e7ccac4e94544fb8"
-  }
+    "captured_rest.abc": "122de97fa1c63e2197e5c25bb9584f443443d89ef9194572e7ccac4e94544fb8",
+    "rest-O1.abc": "30f4f736d152057d272f8c15d3d52ff1a987c99c962b4d63a370226e18f1aba4",
+    "captured_rest-O1.abc": "a53df7bf1036d267988fe66e6497bd18ea6bd5890cf5d04608cf84b495632cf3"
+  },
+  "o1_options": [
+    "--module",
+    "--merge-abc",
+    "--opt-level=1"
+  ]
 }

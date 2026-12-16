@@ -1,6 +1,6 @@
 # Cross-plan lexical stores
 
-`cells.js` is an independent source oracle. The engine receives only `cells.abc`.
+`cells.js` is an independent source oracle. The engine receives `cells.abc` and `cells-O1.abc`.
 The pinned compiler identity, SHA-256, options and input hashes are recorded in
 `manifest.json`. Rebuild from this directory:
 
@@ -23,3 +23,5 @@ TDZ ordering and distinct activation cells. A wrong-store mutation must change
 observable results. At d233bd54 this fixture refuses FamilyWriteError::kStore
 (method 648, PC37); it must now complete without changing the printed binding
 plan or dropping a guard.
+
+For each O1 input run the pinned compiler here with `o1_options` from `manifest.json`, followed by `--output NAME-O1.abc NAME.js`.
