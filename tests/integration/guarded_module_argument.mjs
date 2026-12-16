@@ -63,9 +63,9 @@ async function observe(text) {
 const root = mkdtempSync(join(tmpdir(), "abcd-guarded-module-argument-"));
 try {
   const expected = await observe(readFileSync(join(fixtures, "main.ts"), "utf8"));
-  for (const name of ["lazy", "eager"]) {
-    const out = join(root, name);
-    execFileSync(structure, [join(fixtures, name + "-O2.abc"), out, "--value-source"]);
+  for (const level of [1,2]) for (const name of ["lazy", "eager"]) {
+    const out = join(root, name+level);
+    execFileSync(structure, [join(fixtures, name + "-O"+level+".abc"), out, "--workers", "8", "--value-source"]);
     const records = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")).records;
     const record = records.find(row => row.source_status !== 2);
     assert.equal(record.source_status, 0, JSON.stringify(record));

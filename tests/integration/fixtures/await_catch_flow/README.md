@@ -31,3 +31,11 @@ ABC-handler-derived oracle, never the original source's Node behaviour. The
 production proof preserves every original dispatch edge and does not simplify
 finally or authorize effectful IteratorClose. The read-only test probe assumes
 this fixture's checked trailing reject wrapper; it supplies no production gate.
+
+Rebuild O1 from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=await_catch_flow --source-file=flow.js --output=tests/integration/fixtures/await_catch_flow/flow-O1.abc tests/integration/fixtures/await_catch_flow/flow.js
+```
+
+SHA-256 `19f6bafaeab003800a304a47cde0f8ac218fa19171380821de674400d941481b`

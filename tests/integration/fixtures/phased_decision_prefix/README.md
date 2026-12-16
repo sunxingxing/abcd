@@ -27,3 +27,11 @@ and exact byte/work boundaries under the existing 128 MiB record allowance.
 No finally-throw scenario is present. Such scenarios require ABC handler-range
 expectations rather than the original JS oracle. Node execution is source-level
 differential evidence, not execution on the pinned Ark VM.
+
+Rebuild O1 from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=phasedprefix --source-file=prefix.js --output=tests/integration/fixtures/phased_decision_prefix/prefix-O1.abc tests/integration/fixtures/phased_decision_prefix/prefix.js
+```
+
+SHA-256 `2e867646c128ff54ffd21e9484f8bb432dbf56831019563d291d3c09cb50229c`
