@@ -1,5 +1,10 @@
 # 当前状态
 
+### O1 类创建与嵌套捕获
+
+- [生成器](../../../tests/integration/fixtures/creator_classes/generate.py)共用编译入口，默认保留 O0，显式选择 O1 时在独立目录生成 22 个输入。[CTest](../../../CMakeLists.txt)增加 4 项独立检查，保留原有混合配置。宽度、深度与跨层捕获覆盖 200、201、400、800 四档。
+- [成员创建](../../../tests/integration/creator_classes.mjs)、[后代类](../../../tests/integration/descendant_classes.mjs)与[延迟、嵌套、继承](../../../tests/integration/descendant_class_refusals.mjs)在两级输入和两个导出配置下验证。重新配置并构建后 12 项定向 CTest 通过。规模分析检查不代表全部用例均经过运行时等价验证，外部回归仍暂停。
+
 ### O1 循环闭包与类初始化
 
 - [捕获激活](../../../tests/integration/capture_activation.mjs)和[循环绑定](../../../tests/integration/cyclic_cells.mjs)增加 4 个 O1 输入，48 与 200 次行为对照通过，分别检出 16 与 12 个变异。

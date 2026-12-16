@@ -4,7 +4,7 @@ Generated locally from the adjacent JS by `generate.py`, using DevEco es2abc,
 `--module --merge-abc --opt-level=0 --record-name=NAME --source-file=NAME.js`.
 The generator records the full compiler path and passes `--output NAME.abc`.
 Run `python3 tests/integration/fixtures/creator_classes/generate.py` from the
-repository root. No paired source is read by the engine or the C++ test.
+repository root. Repeat with `--opt-level=1` to generate the O1 directory. No paired source is read by the engine or the C++ test.
 
 - `widthN`: one normal descendant creates N distinct local classes. Discovery
   resolves every actual class pool/constructor occurrence before the gate.
