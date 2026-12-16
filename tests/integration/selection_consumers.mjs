@@ -45,9 +45,10 @@ try {
  const memberRun=file=>{const r=spawnSync(process.execPath,[memberRunner,file],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout;};
  const memberExpected=memberRun(memberOracle);
 
- for(const [label,flags] of [['default',[]],['source',['--language-source']]]){
-  const output=join(dir,label),abc=join(fixtures,'consumers.abc');
-  const r=spawnSync(structure,[abc,output,'--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(r.status,0,r.stderr);
+ for (const suffix of ['', '-O1']) for(const [contract,flags] of [['default',[]],['source',['--language-source']]]){
+   const label=contract+suffix;
+  const output=join(dir,label),abc=join(fixtures,'consumers'+suffix+'.abc');
+  const r=spawnSync(structure,[abc,output,'--workers','8','--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(r.status,0,r.stderr);
   const records=JSON.parse(readFileSync(join(output,'manifest.json'))).records.filter(r=>r.source_status!==2);assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
   const file=join(output,records[0].source),text=readFileSync(file,'utf8');
   const metadata=JSON.parse(readFileSync(join(output,records[0].metadata)));
@@ -64,12 +65,12 @@ try {
   for(const mode of modes){const actual=run(file,mode);assert.equal(actual.status,0,actual.stderr);assert.equal(actual.stdout,expected.get(mode),label+'/'+mode);}
   const mutations=[text.replaceAll('.p','.wrong'),text.replaceAll('"default"','"wrong"'),text.replaceAll(' && ',' || '),text.replace(/(\b[A-Za-z_]\w*\.p)/g,'($1, $1)')];
   for(const [i,mutant] of mutations.entries()) {assert.notEqual(mutant,text);const file=join(dir,label+'-mutant'+i+'.mjs');writeFileSync(file,mutant);assert.ok(modes.some(mode=>{const actual=run(file,mode);return actual.status!==0||actual.stdout!==expected.get(mode);}));}
-  const memberOutput=join(dir,label+'-member');const b=spawnSync(structure,[join(fixtures,'member.abc'),memberOutput,'--value-source',...flags],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
+  const memberOutput=join(dir,label+'-member');const b=spawnSync(structure,[join(fixtures,'member'+suffix+'.abc'),memberOutput,'--workers','8','--value-source',...flags],{encoding:'utf8'});assert.equal(b.status,0,b.stderr);
   const member=JSON.parse(readFileSync(join(memberOutput,'manifest.json'))).records.find(r=>r.source_status!==2);assert.equal(member.source_status,0,JSON.stringify(member));
   const memberFile=join(memberOutput,member.source);assert.equal(memberRun(memberFile),memberExpected);
   const memberText=readFileSync(memberFile,'utf8');assert.match(memberText,/arg0\.send\(/);assert.ok(memberText.includes(' && '));
   const wrong=join(dir,label+'-member-wrong.mjs');writeFileSync(wrong,memberText.replaceAll('arg0.send(','(0, arg0.send)('));assert.notEqual(memberRun(wrong),memberExpected);
   writeFileSync(wrong,memberText.replace(' && ',' || '));assert.notEqual(memberRun(wrong),memberExpected);
  }
- console.log('selection_consumers_cli_test: 42 original differential executions, 22 new member scenarios, 12 detected mutants; joint member calls complete under both contracts');
+ console.log('selection_consumers_cli_test: 84 differential executions, 44 member scenarios, 24 detected mutants; joint member calls complete under both contracts');
 }finally{rmSync(dir,{recursive:true,force:true});}

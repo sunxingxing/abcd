@@ -35,3 +35,17 @@ No finally-throw case is included: those require an ABC-handler-derived oracle.
 `member.js` retains the separate member-reference gap. Both flags must report
 CallReferenceError::kNotInline, rather than the removed missing-consumer error.
 This refusal is not counted as a differential completion.
+
+Rebuild O1 inputs from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=consumers --source-file=consumers.js --output=tests/integration/fixtures/selection_consumers/consumers-O1.abc tests/integration/fixtures/selection_consumers/consumers.js
+```
+
+SHA-256 `a1bb8ff8c2d87659bf4d4e8376415f283d71d43661b23ae1b210f1ea78d75eb0`
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=member --source-file=member.js --output=tests/integration/fixtures/selection_consumers/member-O1.abc tests/integration/fixtures/selection_consumers/member.js
+```
+
+SHA-256 `8819acc63eb3e333fe521f57ae26d9423b98823d57a03e5cf83dfa457bba375b`

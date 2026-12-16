@@ -22,15 +22,15 @@ function observations(m) {
 }
 try {
   const expected=observations(await load('oracle',readFileSync(join(fixtures,'inactive.ts'),'utf8')));
-  for(const mode of ['o0','default']) {
+  for(const mode of ['o0','o1','default']) {
     const abc=join(fixtures,`inactive-${mode}.abc`);
-    // Decode actual try tables and lift the actual instructions. Both compiler
+    // Decode actual try tables and lift the actual instructions.
     // O0 has two inactive regions and one reachable handler. The default
     // optimizer records zero-size handler ranges; their extent is inferred
-    // from the normal join, so both builds run the same differential oracle.
+    // from the normal join, so all builds run the same differential oracle.
     run(proof,[abc]);
     for(const flags of [[], ['--language-source']]) {
-      const out=join(root,mode+flags[0]);run(structure,[abc,out,'--value-source',...flags]);
+      const out=join(root,mode+flags[0]);run(structure,[abc,out,'--workers','8','--value-source',...flags]);
       const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
       assert.equal(records.length,1);
       assert.equal(records[0].source_status,0,JSON.stringify(records));

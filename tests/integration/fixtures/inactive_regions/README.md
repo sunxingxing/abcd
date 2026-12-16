@@ -28,3 +28,11 @@ production opcode templates. Node compares primitive return values, both
 branch outcomes, getter effects, and recovery of a thrown TypeError. Removing
 the real catch's recovery must fail. No finally-throw or Ark/Node message
 identity equivalence is claimed.
+
+Rebuild O1 inputs from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=inactive --output=tests/integration/fixtures/inactive_regions/inactive-o1.abc tests/integration/fixtures/inactive_regions/inactive.ts
+```
+
+SHA-256 `c12e253ff1dffc9691c88383939989f533dc01d6a307040c7643cf0ead40d940`
