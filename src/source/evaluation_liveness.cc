@@ -6,6 +6,7 @@
 #include "evaluation_aliases.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
+#include "logical_evaluation.h"
 #include "phi_copy_checks.h"
 
 #include <new>
@@ -58,6 +59,12 @@ std::optional<EvaluationStorageLifetime> StorageLifetime(const analysis::ValuePr
       static_assert(std::is_same_v<T, OpResult>);
       if (origin.op.value >= plan.operations.size()) return {};
       const auto& placement = plan.operations[origin.op.value];
+      // The paired inline conversion leaves the updated value in its own
+      // scratch binding. A later selection reads it without replaying the
+      // update. Original control and dominance still govern availability.
+      if (const auto conversion = InlinePostfixOwner(graph, plan, origin.op);
+          conversion && NumericScratch(graph, plan, *conversion))
+        return EvaluationStorageLifetime::kInvocation;
       if ((placement.kind == EvaluationKind::kRoot || placement.kind == EvaluationKind::kPredicateSnapshot) &&
           placement.temporary) return EvaluationStorageLifetime::kInvocation;
     }
