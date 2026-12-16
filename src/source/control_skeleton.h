@@ -42,6 +42,9 @@ struct ControlLoopLayout {
   // cleanup, but can remain inside a loop containing the suspension.
   struct YieldExit { ControlNodeId terminal, suspension; };
   std::vector<YieldExit> yield_exits = {};
+  // Only the protocol owner can prove that every native loop header
+  // has a mapped exhaustion. Partial constraints cannot identify ordinary loops.
+  bool complete_iterator_exhaustions = false;
 };
 enum class ControlFallback : std::uint8_t { kNone, kForward };
 // A nested exit orders its continuation at the enclosing statement. The

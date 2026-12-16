@@ -153,6 +153,23 @@ class LoopControlBuilder {
     // verified lexical ports. Native iterators also have an implicit
     // exhaustion path, which must retain its own continuation.
     if (graph_.Kind() == ControlViewKind::kProjection && !forward_exits_.empty()) {
+      // Protocol ownership is local to an activation. An unrelated
+      // ordinary loop has no implicit exhaustion to retain. Index the
+      // innermost active iterator once for the explicit exits below.
+      if (forest_.complete_iterator_exhaustions && !constraints_.empty()) {
+        active_iterator_.resize(forest_.loops.size());
+        const auto mark = [&](ControlNodeId header) {
+          Require(header.value < headers_.size() && headers_[header.value], Error::kInvalidGraph);
+          const auto loop = *headers_[header.value];
+          active_iterator_[loop.value] = loop;
+        };
+        for (const auto& cut : constraints_) mark(cut.header);
+        for (auto i = forest_.loops.size(); i-- > 0;) {
+          const auto parent = forest_.loops[i].parent;
+          if (parent && !active_iterator_[i]) active_iterator_[i] = active_iterator_[parent->value];
+        }
+        return;
+      }
       // Lexical try ports with normal completion use wrapper.next.
       // Other nested completions still require separate cleanup ownership.
       // IndexLoops checked child-before-parent order.
@@ -672,6 +689,20 @@ class LoopControlBuilder {
     if (scope && !Inside(*scope, block)) {
       const auto owner = ExitOwner(*scope, block);
       if (!forward_exits_.empty() && forward_exits_[owner.value] && exits_[owner.value] != block) {
+        if (!active_iterator_.empty() &&
+            (retained_exhaustions_.empty() || !retained_exhaustions_[owner.value])) {
+          // An ordinary label cannot replace a close. A completed inner
+          // wrapper already executes in its parent's scope. A raw edge
+          // also has to be free of any pending abrupt completion.
+          const auto parent = forest_.loops[owner.value].parent;
+          const auto enclosing = parent ? active_iterator_[parent->value] : std::nullopt;
+          Require(active_iterator_[scope->value] == enclosing, Error::kLoopExits);
+          if (edge) {
+            const auto& node = graph_.Node(graph_.Arc({edge->value}).source);
+            Require(node.termination == ControlTermination::kNormal &&
+                    node.completion == ControlCompletion::kOrdinary, Error::kLoopExits);
+          }
+        }
         return ForwardExit(owner, block, source);
       }
       Require(exits_[owner.value] == block, Error::kLoopExits);
@@ -751,6 +782,7 @@ class LoopControlBuilder {
   std::size_t levels_ = 0;
   std::vector<LoopVisit> visits_;
   std::vector<std::optional<ControlNodeId>> exits_;
+  std::vector<std::optional<LoopId>> active_iterator_;
   std::vector<std::uint8_t> forward_exits_;
   std::vector<NestedForwardTransfer> exit_ports_;
   std::vector<std::optional<ControlArcId>> retained_exhaustions_;

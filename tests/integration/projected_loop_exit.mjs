@@ -21,7 +21,16 @@ const search = `found: {
   work.other();
 }`;
 const recoveredStep = 'try { work.third(); } catch (error) { work.other(error); } work.step();';
+const iterate = `for (const value of work.values()) {
+  if (value.done) break;
+  work.visit(value);
+}`;
 const variants = {
+  beforeSearch: ['function', iterate + search + ' return work.finish();'],
+  afterSearch: ['function', search + iterate + ' return work.finish();'],
+  insideSearch: ['function', search.replace('work.step();', iterate + ' work.step();') + ' return work.finish();'],
+  protectedSearch: ['function', search.replace('work.step();',
+    'try {' + iterate + '} catch (error) { work.other(error); } work.step();') + ' return work.finish();'],
   returnHandler: ['function', search.replace('work.step();', caught('work.third();') + ' work.step();') + ' return work.finish();'],
   throwHandler: ['function', search.replace('work.step();',
     'try { work.third(); } catch (error) { work.other(error); throw error; } work.step();') + ' return work.finish();'],
@@ -51,6 +60,16 @@ async function observe(run, route, failure) {
   let count = 0;
   let status = 'exhausted';
   const work = {
+    *values() {
+      visit('start');
+      try {
+        yield {done: false};
+        yield {done: route === 'late'};
+      } finally {
+        visit('closed');
+      }
+    },
+    visit(value) { assert.equal(value.done, false); visit('visit'); },
     enter() { visit('enter'); return route !== 'bypass'; },
     stop() { visit('stop'); return route === 'stop'; },
     secondary() { visit('secondary'); return route === 'secondary' || (route === 'late' && count === 1); },
@@ -107,7 +126,7 @@ try {
     for (const name of Object.keys(variants)) {
       for (const route of ['bypass', 'stop', 'secondary', 'third', 'late', 'exhausted']) {
         for (const failure of [undefined, 'enter', 'stop', 'secondary', 'third', 'exit', 'other', 'step',
-          'then getter', 'then call', 'reject', 'caught step', 'more', 'finish']) {
+          'then getter', 'then call', 'reject', 'caught step', 'more', 'finish', 'start', 'visit', 'closed']) {
           assert.deepEqual(await observe(actual[name], route, failure), await observe(expected[name], route, failure),
             `${name}/O${level} ${route}, ${failure}`);
           compared++;

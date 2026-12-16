@@ -431,8 +431,10 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
     // the next loop. Ordinary try composition preserves these phase IDs.
     t.loop_exit_constraints.resize(summary.iterations.size());
     std::size_t cuts = 0;
+    std::size_t native_loops = 0;
     for (const auto& iteration : summary.iterations) {
       if (!iteration.loop_header) continue;
+      ++native_loops;
       Require(iteration.loop_header->value < raw.size() && iteration.exhausted.source.value < raw.size());
       const auto header = raw[iteration.loop_header->value];
       const auto source = raw[iteration.exhausted.source.value];
@@ -447,6 +449,7 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
       }
     }
     t.loop_exit_constraints.resize(cuts);
+    t.loops.complete_iterator_exhaustions = cuts == native_loops;
   }
   return {std::move(t), compose_enclosures, std::move(protected_entries)};
 }

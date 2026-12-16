@@ -115,6 +115,23 @@ void ForwardNestedIteratorExhaustion() {
     refused = error == ControlError::kLoopExits;
   }
   test::Check(refused);
+  // With the same arcs, a complete protocol census identifying only
+  // the inner iterator proves that the outer loop is ordinary. Its two
+  // labels can use the raw branch and the completed inner wrapper.
+  auto mixed = loops;
+  mixed.complete_iterator_exhaustions = true;
+  const auto inner_only = std::span{constraints}.first(1);
+  const auto ordinary = BuildLoopControl(graph, {&root, 1}, mixed, ControlFallback::kForward, {}, inner_only);
+  VerifyLoopForwardControl(graph, {&root, 1}, mixed, ordinary, {}, inner_only);
+  test::Check(ordinary.forward_regions && ordinary.loops[0].exit == analysis::WorkBlockId{inner_exit.value} &&
+              !ordinary.loops[1].exit);
+  refused = false;
+  try {
+    VerifyLoopForwardControl(graph, {&root, 1}, loops, ordinary, {}, inner_only);
+  } catch (ControlError error) {
+    refused = error == ControlError::kLoopExits;
+  }
+  test::Check(refused);
   const auto plan = BuildLoopControl(graph, {&root, 1}, loops, ControlFallback::kForward, {}, constraints);
   VerifyLoopForwardControl(graph, {&root, 1}, loops, plan, {}, constraints);
   test::Check(plan.forward_regions && plan.loops[0].exit == analysis::WorkBlockId{inner_exit.value} &&
