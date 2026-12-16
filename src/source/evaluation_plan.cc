@@ -52,6 +52,9 @@ struct EvaluationSyntaxCensus {
   bool cells = false;
   bool writes = false;
   bool calls_with_arguments = false;
+  bool explicit_receiver = false;
+  bool member_write = false;
+  bool float_copy = false;
   bool conversions = false;
   bool numeric_updates = false;
 };
@@ -338,6 +341,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     };
     std::vector<EvaluationUses> visible;
     const auto& syntax = *facts.syntax;
+    // MemberProperty requires a live explicit receiver and Candidate needs
+    // a named or computed write. Placement and aliases remain attempt-local.
+    const bool member_updates = syntax.explicit_receiver && syntax.member_write;
     const bool has_spread = syntax.array_spread;
     const bool has_object_rest = syntax.object_rest;
     bool has_definitions = false;
@@ -1236,7 +1242,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (flow == EvaluationFlow::kNormal) {
       // Establish native updates before provisional snapshots can borrow
       // their operands. Snapshot intervals then see the final Set owner.
-      BuildMemberUpdates(graph, plan);
+      if (member_updates) BuildMemberUpdates(graph, plan);
       // Use-site assignments are independent of phi/predicate syntax. A later
       // logical LHS proof may supersede the provisional snapshot using the
       // original forest, without losing any other retained observation.
@@ -1297,7 +1303,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         witness.Reset(); witness.Obligation(EvaluationObligation::kProjection);
         // A guarded suffix of an eager argument needs the checked composer
         // to replay the whole call, including the original earlier mutation.
-        const bool checked_suffix = !plan.phase_references.empty() &&
+        const bool checked_suffix = member_updates && !plan.phase_references.empty() &&
             std::any_of(plan.guarded_reads.begin(), plan.guarded_reads.end(), [&](const auto& pair) {
               const auto use = plan.phase_references[pair.read.value];
               if (!use) return false;
@@ -1308,7 +1314,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             });
         if (checked_suffix) BuildMemberUpdates(graph, plan);
         ComposeCheckedCalls(graph, plan);
-        if (!checked_suffix) BuildMemberUpdates(graph, plan);
+        if (member_updates && !checked_suffix) BuildMemberUpdates(graph, plan);
         if (!MemberUpdates(plan).updates.empty()) {
           // A native update can supply an earlier operand of a selection
           // that could not consume its raw Get/Set during initial discovery.
@@ -1376,8 +1382,10 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       }
       phased_dominators = {};
     }
-    const auto normalized = BuildIntegerNaNs(graph, plan);
-    if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
+    if (syntax.float_copy) {
+      const auto normalized = BuildIntegerNaNs(graph, plan);
+      if (const auto* error = std::get_if<EvaluationFailure>(&normalized)) return *error;
+    }
     // VerifyAssignmentValues independently repeats this placement obligation.
     const auto assignment_placed = [&](std::size_t store, analysis::UseId consumer) {
       const auto& placement = plan.operations[store];
@@ -1625,6 +1633,12 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
       if (!census.cells) census.cells = NeedsCellEvaluation(op.operation);
       const auto* call = std::get_if<analysis::ValueInvoke>(&op.operation);
       census.calls_with_arguments |= call && call->arguments != 0;
+      census.explicit_receiver |= call && call->receiver == analysis::InvokeReceiver::kExplicit;
+      census.member_write |= std::holds_alternative<analysis::ValueNamedWrite>(op.operation) ||
+                             std::holds_alternative<analysis::ValuePropertyWrite>(op.operation);
+      if (!census.float_copy && std::holds_alternative<analysis::ValueCopy>(op.operation) &&
+          op.use_count == 1 && op.first_use.value < graph.uses.size())
+        census.float_copy = std::holds_alternative<analysis::Float64Bits>(graph.uses[op.first_use.value].operand);
       // The attempt proves the actual alias-resolved numeric update pairs.
       if (const auto* unary = std::get_if<analysis::ValueUnary>(&op.operation)) {
         census.conversions |= unary->op == analysis::UnaryOperator::kToNumeric;
