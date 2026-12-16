@@ -337,9 +337,10 @@ class TreePrinter {
   PrintedFunction Print() {
     const auto* member = function_->ClassContext();
     const bool constructor = member && member->Constructor();
+    const auto* method_template = member ? member->TemplateSite() : nullptr;
     const bool native_generator = !private_fields_.empty() && Tree().callable == CallableKind::kGeneratorMethod;
     const bool raw_generator = Tree().generator_invocation_end && !IsGeneratorCallable(Tree().callable);
-    if (!member || (private_fields_.empty() ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
+    if (!member || (private_fields_.empty() && !method_template ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
         (!native_generator && Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod)) ||
         Tree().strictness != Strictness::kStrict || Tree().self ||
         (private_fields_.empty() && (Tree().capture_scope || !Tree().captures.empty())))
@@ -392,7 +393,10 @@ class TreePrinter {
       }
       AccessorPrefix(member->MemberKind());
       if (native_generator) Append("*");
-      if (const auto key = member->UnresolvedMemberKey()) {
+      if (method_template) {
+        Append("#method");
+        Append(std::to_string(method_template->slot.value));
+      } else if (const auto key = member->UnresolvedMemberKey()) {
         if (private_fields_.empty()) throw Error::kUnsupportedContext;
         Append("["); Append(UnresolvedMemberKeyName(*key)); Append("]");
       } else Key(function_->Name());
@@ -429,8 +433,8 @@ class TreePrinter {
     }
     Append("\n");
     result_.bytes = written_;
-    Result().incomplete = !private_fields_.empty();
-    Result().arkts = !private_fields_.empty() || NeedsArkSuperKeys();
+    Result().incomplete = method_template || !private_fields_.empty();
+    Result().arkts = method_template || !private_fields_.empty() || NeedsArkSuperKeys();
     return std::move(result_);
   }
   PrintedFunction Direct(bool module = false, bool fields = false, std::size_t indent = 0,
@@ -5533,7 +5537,8 @@ std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
 
 std::variant<PrintedFunction, TreePrintFailure> PrintPrivateClassMember(
     const VerifiedFunction& function, std::span<const std::uint16_t> fields, std::ostream& output) {
-  if (fields.empty()) return Error::kUnsupportedContext;
+  if (fields.empty() && !(function.ClassContext() && function.ClassContext()->TemplateSite()))
+    return Error::kUnsupportedContext;
   return PrintVerifiedMember(function, output, nullptr, fields);
 }
 }  // namespace abcd::source

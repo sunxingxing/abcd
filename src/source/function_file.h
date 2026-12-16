@@ -55,11 +55,12 @@ class PrivateClassSignature {
 enum class PrefixGapKind : std::uint8_t { kPrivateName, kCaptureSlot };
 struct PrivateMethodSignature {
   abc::MethodPosition target;
+  std::uint16_t ordinal;
   analysis::LexicalSlot slot;
   abc::ClassPlacement placement;
   abc::ClassMethodKind kind;
   abc::FunctionKind function;
-  std::uint16_t parameters;
+  abc::FrameLayout frame;
 };
 struct RecordPrefixGap {
   abc::CodeOffset begin;

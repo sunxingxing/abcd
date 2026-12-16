@@ -341,6 +341,8 @@ def check_method_signatures(work):
         "transform": ("#scale(n) { return n * 3; }", "this.#scale(x)", ["arg0"]),
         "forward": ("#bias = 4; #add(n) { return this.#bias + n; }",
                     "this.#add(x)", ["arg0"]),
+        "computed": ("#offset = Math.max(2, 7); #shift(n) { return n - this.#offset; }",
+                     "this.#shift(x)", ["arg0"]),
         "combine": ("static #sum(a,b) { return a + b; } #next(n) { return n + 1; }",
                     "Gauge.#sum(x, this.#next(x))", ["arg0", "arg0, arg1"]),
     }
@@ -364,7 +366,31 @@ def check_method_signatures(work):
             assert [args for _, _, args in methods] == arguments, text
             assert len({slot for _, slot, _ in methods}) == len(arguments), text
             assert [bool(static) for static, _, _ in methods] == ([False, True] if name == "combine" else [False]), text
-            assert "Recovered Ark class member bodies" not in text, text
+            header = "// Recovered Ark class member bodies\n"
+            assert header in text, text
+            body = "\n".join(line.removeprefix("// ") for line in text.split(header, 1)[1].splitlines())
+            key = "#method" + methods[0][1]
+            assert key + "(arg0)" in body, text
+            declarations = "\n".join(re.findall(r"^  #field.*;$", text, re.MULTILINE))
+            # Only the private members come from the decompiler. The harness
+            # supplies the enclosing class and the public call site.
+            if name == "computed":
+                assert not declarations and "this.#field0" in body, text
+                # Supply the missing initializer only in the test shell.
+                declarations = "#field0 = Math.max(2, 7);"
+            call = f"this.{key}(x)"
+            if name == "combine":
+                other = "#method" + methods[1][1]
+                assert f"static {other}(arg0, arg1)" in body, text
+                call = f"Gauge.{other}(x, {call})"
+            restored = f"class Gauge {{ {declarations}\n{body}\napply(x) {{ return {call}; }} }}"
+
+            def evaluate(source):
+                script = source + "\nconsole.log(JSON.stringify([-5, 0, 6].map(x => new Gauge().apply(x))))"
+                return subprocess.check_output(["node", "--input-type=module", "-e", script],
+                                               text=True, timeout=10)
+
+            assert evaluate(original.read_text(encoding="utf-8")) == evaluate(restored), text
             if name == "forward":
                 # A method load is expected. An ordinary read of the field
                 # symbol in that same class must still invalidate the proof.
@@ -381,6 +407,7 @@ def check_method_signatures(work):
                                capture_output=True, check=True, timeout=30)
                 records = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"]
                 partial = (target / records[-1]["incomplete_source"]).read_text(encoding="utf-8")
+                assert "Recovered Ark class member bodies" not in partial, partial
                 assert "Recovered private method signatures" not in partial, partial
                 assert "Recovered class signatures" not in partial, partial
 

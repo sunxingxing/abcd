@@ -7,8 +7,24 @@
 #include <new>
 #include <stdexcept>
 #include "function_file.h"
+#include "environment_cleanup.h"
 #include "abcd/abc/profile_capabilities.h"
 namespace abcd::source {
+std::optional<ClassTreeContext> ClassTreeContext::PrivateTemplate(
+    RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
+    const PrivateNamePreparation& owner, const PrivateMethodSignature& method) {
+  if (method.function != abc::FunctionKind::kNone || method.kind != abc::ClassMethodKind::kOrdinary)
+    return {};
+  ClassTreeContext context;
+  context.identity_ = identity;
+  context.position_ = method.target;
+  context.site_ = PrivateTemplateSite{creator, target, owner.class_site, owner.installation,
+      owner.creation, method.ordinal, method.slot, method.kind, method.placement};
+  context.frame_ = method.frame;
+  context.callable_ = CallableKind::kMethod;
+  return context;
+}
+
 ClassTreeContext ClassTreeContext::PrivateConstructor(
     RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
     const PrivateClassSignature& signature) {

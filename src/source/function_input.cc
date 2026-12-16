@@ -78,6 +78,11 @@ bool FunctionOccurrence::MatchesCreation(const analysis::SemanticInstruction& in
   return std::visit([&](const auto& expected) {
     using T = std::decay_t<decltype(expected)>;
     if constexpr (std::is_same_v<T, RecordEntryKind>) return false;
+    else if constexpr (std::is_same_v<T, analysis::CreatePrivateNames>) {
+      const auto* op = std::get_if<analysis::PrivateNameOperation>(&instruction.operation);
+      const auto* actual = op ? std::get_if<T>(op) : nullptr;
+      return actual && *actual == expected;
+    }
     else {
       const auto* actual = std::get_if<T>(&instruction.operation);
       return actual && *actual == expected;
@@ -93,6 +98,11 @@ std::optional<SendableDirective> FunctionOccurrence::SendableFunction(abc::Entit
 }
 
 FunctionOccurrence FunctionContext::Occurrence() const {
+  if (const auto* member = ClassContext(); member && member->TemplateSite()) {
+    const auto& site = *member->TemplateSite();
+    return {site.creator, site.installation, site.ordinal, Callable(), Mode(), Frame(), Length(),
+        site.creation, ModuleDomain(), false, PrivateFieldOwner()};
+  }
   if (const auto* site = ClassSite())
     return {site->creator, site->pc, site->property, Callable(), Mode(), Frame(), Length(),
         site->creation, ModuleDomain()};

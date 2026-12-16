@@ -25,7 +25,7 @@ struct FunctionOccurrence {
   abc::FrameLayout frame;
   std::uint32_t length;
   std::variant<RecordEntryKind, analysis::FunctionCreation, analysis::ClassCreation,
-               analysis::BufferedObjectCreation> creation;
+               analysis::BufferedObjectCreation, analysis::CreatePrivateNames> creation;
   analysis::ModuleDomain module_domain = analysis::ModuleDomain::kOrdinary;
   bool sendable_function = false;
   std::optional<PrivateClassOwner> private_field_owner{};
@@ -96,7 +96,7 @@ class FunctionContext {
   bool HasClassCaptureRoot() const { return ClassContext() || InitializerSite(); }
   const analysis::ClassMethodSite* ClassSite() const {
     const auto* context = std::get_if<ClassTreeContext>(&context_);
-    return context && !context->Constructor() && !context->DefinedMember() ? &context->Site() : nullptr;
+    return context && !context->TemplateSite() && !context->Constructor() && !context->DefinedMember() ? &context->Site() : nullptr;
   }
   const analysis::FunctionCreationSite* CreationSite() const {
     if (const auto* owner = ClassContext(); owner && owner->DefinedMember()) return &owner->DefinedMember()->function;
