@@ -31,8 +31,8 @@ struct ArrayStepInput {
   // Copies omitted from the retained target preparation carry the current
   // completion flag at the original protected step entry.
   std::span<const abc::RegisterId> prepared_done = {};
-  // Acquiring and consuming a nested iterator can throw at the binding.
-  bool nested_binding = false;
+  // Bindings without member inputs can still throw, including module stores.
+  bool throwing_binding = false;
   // A copy across a join can still restore its incoming version.
   std::function<bool(abc::RegisterId, abc::RegisterId)> same_entry = {};
   // Primitive definitions established on every normal route of an earlier

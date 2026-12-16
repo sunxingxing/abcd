@@ -181,9 +181,12 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
         At(bindings.declaration_values, s) || At(bindings.declaration_completions, s)) return {};
     if (const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[s].statement)) {
       const auto storage = bindings.Storage(declaration->symbol);
-      // Module-owned declarations may also own the record's export syntax.
-      // Only a yielded language value can initialize a lexical declaration.
-      if (!declaration->initializer || bound[storage.value].module_declaration) return {};
+      // Direct module bindings keep their declaration at the Step. Export
+      // aliases remain owned by the record, never by a temporary transport.
+      if (!declaration->initializer) return {};
+      if (bound[storage.value].module_declaration &&
+          (storage != declaration->symbol || object_field ||
+           tree.symbols[storage.value].scope != tree.body_scope)) return {};
       const auto value = retained_value(*declaration->initializer, transferred);
       if (!value) return {};
       const auto* step = Pattern(tree, *value);
