@@ -15,6 +15,7 @@
 #include <limits>
 #include <map>
 #include <new>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -1655,21 +1656,42 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       if (asynchronous) return Op(code[i], Opcode::kGETASYNCITERATOR_IMM8);
       return Op(code[i], Opcode::kGETITERATOR_IMM8) || Op(code[i], Opcode::kGETITERATOR_IMM16);
     };
-    // A delegate acquires one iterator. The next acquisition
-    // bounds the proof interval, so unsuccessful candidates cannot each
-    // traverse a shared suffix of the method.
+    // A synchronous return can enter a source finalizer that acquires
+    // another iterator. The ordinary protocol jumps over that cleanup.
+    // Bound the extended walk by the first entry from before the candidate:
+    // MarkDelegateDefinitions forbids any such target in a projected interior.
+    // A failed walk that jumps past another acquisition thus also bounds
+    // the later candidate before it can replay the same suffix.
     auto next_acquire = first;
     auto next_suspend = first;
-    const auto limit = [&](std::size_t from) {
-      next_acquire = std::max(next_acquire, from);
+    std::size_t indexed = 0;
+    std::set<abc::CodeOffset> forward_entries;
+    const auto limit = [&](std::size_t begin) {
+      next_acquire = std::max(next_acquire, begin + 1);
+      std::optional<abc::CodeOffset> furthest;
       while (next_acquire < handler && !acquisition(next_acquire)) {
-        ++next_acquire;
+        const auto target = code[next_acquire++].branch_target;
+        if (!asynchronous && target && (!furthest || *furthest < *target)) furthest = target;
       }
-      next_suspend = std::max(next_suspend, from);
-      while (next_suspend < next_acquire && !Op(code[next_suspend], Opcode::kSUSPENDGENERATOR_V8)) {
+      auto end = next_acquire;
+      if (furthest && next_acquire < handler && *furthest > code[next_acquire].offset) {
+        while (indexed < begin) {
+          const auto& site = code[indexed++];
+          if (site.branch_target && *site.branch_target > code[begin].offset)
+            forward_entries.insert(*site.branch_target);
+        }
+        const auto entry = forward_entries.upper_bound(code[begin].offset);
+        if (entry == forward_entries.end()) end = handler;
+        else if (*entry > code[next_acquire].offset) {
+          end = std::ranges::lower_bound(code.begin() + next_acquire, code.begin() + handler,
+              *entry, {}, &abc::BodyInstruction::offset) - code.begin();
+        }
+      }
+      next_suspend = std::max(next_suspend, begin + 1);
+      while (next_suspend < end && !Op(code[next_suspend], Opcode::kSUSPENDGENERATOR_V8)) {
         ++next_suspend;
       }
-      return next_acquire;
+      return end;
     };
     struct DeferredDelegate {
       abc::CodeOffset begin, continuation, port;
@@ -1682,7 +1704,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           std::visit([](auto item) -> DelegateProofResult { return item; },
               ParseGeneratorDelegate(body, i, state, frame, *names));
       if (const auto* error = std::get_if<Error>(&parsed); error && *error == Error::kKind) {
-        const auto end = limit(i + 1);
+        const auto end = limit(i);
         if (const auto* ssa = next_suspend < end ? original_delegate_registers() : nullptr) {
           parsed = ProveGeneratorDelegateFlow(body, i, end, state, frame, *names,
               *original_flow, original_dispatch, *ssa, delegate_constants,
@@ -1734,6 +1756,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       std::fill(protocol.begin() + i, protocol.begin() + delegate.end, ProtocolPart::kResume);
       delegates.push_back(std::move(delegate)); i = delegates.back().end - 1;
     }
+    forward_entries.clear();
     std::vector<DelegateModeFact>().swap(delegate_constants);
     const auto delegate_handlers = FindDelegateHandlers(body, delegates, failure);
     // Each appended group is sorted by its physical sources in a disjoint,

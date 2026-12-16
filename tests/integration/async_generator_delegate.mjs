@@ -248,6 +248,7 @@ function checkSyncPorts(abc, preserves) {
     assert.equal(port.pending_await, false);
     assert.equal(port.uses.length, preserves ? 1 : 0, abc);
   }
+  return Math.min(route.without_method.entry, route.completed_method.entry);
 }
 
 try {
@@ -265,7 +266,15 @@ try {
       }`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${base}.abc`, base + '.js']);
-      checkSyncPorts(base + '.abc', preserves);
+      const entry = checkSyncPorts(base + '.abc', preserves);
+      const record = exportRecord(base + '.abc', base);
+      if (!record.source_complete) {
+        // Until the finalizer is projected, normalization must still prove
+        // the outer delegate and reach its original pending return edge.
+        assert.equal(record.source_failure?.pc, entry, base);
+        assert.ok(record.source_failure.causes.some(cause =>
+          cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 16), base);
+      }
     }
     const custom = join(temporary, 'sync-finally-' + opt);
     writeFileSync(custom + '.js',
