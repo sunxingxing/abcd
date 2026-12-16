@@ -1528,7 +1528,9 @@ class ForestBuilder {
     if (std::holds_alternative<ConstructCall>(binding))
       return Add(ConstructExpr{callee, arguments}, origin);
     if (receiver) return Add(ExplicitReceiverCallExpr{callee, *receiver, arguments,
-        joined ? ReceiverCallSurface::kGroupedOptional : ReceiverCallSurface::kHost}, origin);
+        joined ? ReceiverCallSurface::kGroupedOptional :
+        std::get<analysis::ValueInvoke>(op.operation).form == analysis::CallArgumentForm::kApplyArray ?
+            ReceiverCallSurface::kHostApply : ReceiverCallSurface::kHost}, origin);
     return Add(CallExpr{callee, arguments, reference}, origin);
   }
   ExprId PrefixExpression(analysis::OpId root) {

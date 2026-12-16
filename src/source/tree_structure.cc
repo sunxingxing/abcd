@@ -577,6 +577,7 @@ class StructureCheck {
         RequireTree(HostOperationOf(node.expression).has_value(), Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, ExplicitReceiverCallExpr>) {
         RequireTree(expression.surface == ReceiverCallSurface::kHost ||
+            (expression.surface == ReceiverCallSurface::kHostApply && expression.arguments.count == 1) ||
             expression.surface == ReceiverCallSurface::kGroupedOptional, Error::kUnsupportedSyntax);
         RequireTree(expression.arguments.first <= tree_.arguments.size() &&
             expression.arguments.count <= tree_.arguments.size() - expression.arguments.first, Error::kRange);
