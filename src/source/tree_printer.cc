@@ -2449,8 +2449,10 @@ class TreePrinter {
           throw Error::kUnsupportedContext;
         Append("#method");
         Append(std::to_string(site->slot.value));
-        Result().incomplete = true;
-        Result().arkts = true;
+        if (!private_scope_->installed_methods) {
+          Result().incomplete = true;
+          Result().arkts = true;
+        }
       } else if (class_key_) {
         written_ += class_key_->write(class_key_->context, written_);
       } else if (class_root_->ArkLiteralName()) {
@@ -5575,8 +5577,8 @@ std::variant<PrintedFunction, TreePrintFailure> PrintPrivateClassMember(
 
 namespace abcd::source {
 namespace {
-// Only direct field declarations contribute names. Users of this table still
-// verify the constructor, actual receiver, declaration order and field value.
+// Check the field declarations before appending the disjoint method slots.
+// A missing field must never be covered by an installed method.
 std::optional<PrivateFieldPrintScope> ClassPrivatePrintScope(const ClassTree& tree,
     std::vector<std::uint16_t>& ordinals) {
   if (!tree.instance_fields) return {};
@@ -5621,7 +5623,13 @@ std::optional<PrivateFieldPrintScope> ClassPrivatePrintScope(const ClassTree& tr
   if (std::ranges::adjacent_find(ordinals,
       [&](auto left, auto right) { return left == right; }) != ordinals.end())
     throw Error::kUnsupportedContext;
-  return PrivateFieldPrintScope{owner, ordinals};
+  if (tree.installed_methods) {
+    for (const auto& method : tree.installed_methods->table->methods) {
+      if (method.slot.value <= ordinals.back()) throw Error::kUnsupportedContext;
+      ordinals.push_back(method.slot.value);
+    }
+  }
+  return PrivateFieldPrintScope{owner, ordinals, tree.installed_methods.has_value()};
 }
 
 std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClassPart(
@@ -5858,7 +5866,14 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         omitted_member(omitted);
         continue;
       }
-      const auto& family = *tree.members[i]; const auto* site = family.ClassCreation();
+      const auto& family = *tree.members[i];
+      if (i >= tree.member_sites.size()) {
+        // DraftPrepared has checked every installed template against its slot.
+        if (!tree.installed_methods || withheld(family)) throw Failure::kUnsupportedContext;
+        member(family);
+        continue;
+      }
+      const auto* site = family.ClassCreation();
       if (!site || family.Identity() != tree.identity ||
           site->creator != tree.creation.creator ||
           site->pc != tree.creation.original_pc.value_or(tree.creation.pc) ||

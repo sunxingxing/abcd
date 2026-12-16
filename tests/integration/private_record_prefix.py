@@ -336,6 +336,13 @@ console.log(JSON.stringify(trace));
                 assert values[0] == values[1] == expected, (name, level, mode, values, expected)
 
 
+def require_partial_entry(original):
+    # Exercise the fragment route even when the first class is recoverable.
+    # A second installation with only a static method needs a distinct proof.
+    with original.open("a", encoding="utf-8") as source:
+        source.write("\nexport class OtherScope { static #f() { return 1; } static call() { return this.#f(); } }\n")
+
+
 def check_method_signatures(work):
     variants = {
         "transform": ("#scale(n) { return n * 3; }", "this.#scale(x)", ["arg0"]),
@@ -353,6 +360,7 @@ def check_method_signatures(work):
         original = work / f"{name}.js"
         original.write_text(f"export class Unit {{ {members} apply(x) {{ return {expression}; }} }}",
                             encoding="utf-8")
+        require_partial_entry(original)
         for level in (0, 2):
             abc = work / f"{name}-{level}.abc"
             output = abc.with_suffix("")
@@ -479,6 +487,7 @@ for (const receiver of [peer, {}]) {
 }}"""
         original.write_text(source, encoding="utf-8")
         expected = observe(source)
+        require_partial_entry(original)
         for level in (0, 2):
             abc = work / f"private_call{index}-{level}.abc"
             output = abc.with_suffix("")
@@ -535,6 +544,7 @@ def check_template_modules(work):
                          ("import_read", external + members)):
         original = work / f"{name}.js"
         original.write_text(source, encoding="utf-8")
+        require_partial_entry(original)
         for level in (0, 2):
             abc = work / f"{name}-{level}.abc"
             output = abc.with_suffix("")
@@ -599,6 +609,7 @@ console.log(m.read(4), fn());
     for name, prefix in (("local", local), ("external", external)):
         original = work / f"member_{name}.js"
         original.write_text(prefix + members, encoding="utf-8")
+        require_partial_entry(original)
         for level in (0, 2):
             abc = work / f"member_{name}-{level}.abc"
             output = abc.with_suffix("")
@@ -672,14 +683,27 @@ for (const failure of ["none", "lookup", "call"]) {
 }}"""
         original.write_text(source, encoding="utf-8")
         expected = observe(source)
+        partial = work / f"partial_receiver{index}.js"
+        partial.write_text(source, encoding="utf-8")
+        require_partial_entry(partial)
         for level in (0, 2):
-            abc = work / f"receiver{index}-{level}.abc"
-            output = abc.with_suffix("")
-            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
-                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
-            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
-                           capture_output=True, check=True, timeout=30)
-            record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+            def export(path):
+                abc = work / f"{path.stem}-{level}.abc"
+                output = abc.with_suffix("")
+                subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                                f"--opt-level={level}", f"--output={abc}", str(path)], check=True, timeout=30)
+                subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                               capture_output=True, check=True, timeout=30)
+                record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+                return output, record
+
+            output, record = export(original)
+            projected = args != "x"
+            assert record["source_status"] == (5 if projected else 0), record
+            native = (output / record["approximate_source" if projected else "source"]).read_text(encoding="utf-8")
+            assert ("APPROXIMATE: saved receiver" in native) == projected, native
+            assert observe(native) == expected, native
+            output, record = export(partial)
             text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
             helper = re.findall(r"^// (function invokeWithReceiver.*)$", text, re.MULTILINE)
             assert len(helper) == int(args != "x"), text
@@ -721,6 +745,7 @@ export class Gauge {
   run(x) { return this.#shift(x); }
 }
 """, encoding="utf-8")
+        require_partial_entry(original)
         for level in (0, 2):
             abc = work / f"{name}-{level}.abc"
             output = abc.with_suffix("")
@@ -775,6 +800,7 @@ def check_template_children(work):
   run(x) {{ return this.#apply(x); }}
   read() {{ return this.#n; }}
 }}""", encoding="utf-8")
+        require_partial_entry(original)
         for level in (0, 2):
             abc = work / f"child_{name}-{level}.abc"
             output = abc.with_suffix("")
@@ -834,6 +860,7 @@ def check_private_strings(work):
   #pair() {{ return [this.#pending, this.#label, this.#other]; }}
   read() {{ return this.#pair(); }}
 }}""", encoding="utf-8")
+        require_partial_entry(original)
         for level in (0, 2):
             abc = work / f"field_text{index}-{level}.abc"
             output = abc.with_suffix("")
@@ -928,12 +955,11 @@ def check_method_installations(work):
 
             manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
             record = manifest["records"][-1]
-            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
-            declarations = "\n".join(re.findall(r"^  #field.*;$", text, re.MULTILINE))
-            fragments = text.split("// Recovered Ark class member bodies\n", 1)[1]
-            body = "\n".join(line.removeprefix("// ") for line in fragments.splitlines())
-            assert "run(arg0) {" in body, text
-            restored = f"class Counter {{ {declarations}\n{body} }}"
+            assert record["source_status"] == 0 and record["source_language"] == "arkts", record
+            restored = (output / record["source"]).read_text(encoding="utf-8")
+            assert "run(arg0) {" in restored and "this.#method" in restored, restored
+            native = subprocess.check_output([capture_probe, str(abc), str(entry), "private-field-class"],
+                                             text=True, timeout=30)
 
             def evaluate(source):
                 script = source + """
@@ -944,7 +970,9 @@ console.log(read(result));
                 return subprocess.check_output(["node", "--input-type=module", "-e", script],
                                                text=True, timeout=10)
 
-            assert evaluate(restored) == evaluate(original.read_text(encoding="utf-8")), text
+            expected = evaluate(original.read_text(encoding="utf-8"))
+            assert evaluate(restored) == expected, restored
+            assert evaluate(f"const Counter = {native};") == expected, native
 
             if level == 0 and not chained:
                 # Keep the lexical read. A missing check or a read of an
@@ -1296,6 +1324,7 @@ def check_private_reference_arguments(work):
         "linear-brand": "api.parse(#payload in input)",
         "write": "api.parse((this.#payload = api.source)?.data)",
     }
+    cases["write-partial"] = cases["write"]
     runner = """import {pathToFileURL} from 'node:url';
 const {default: Widget} = await import(pathToFileURL(process.argv[1]));
 const previousJSON = globalThis.JSON;
@@ -1339,6 +1368,7 @@ for (let fail = 0; fail <= 13; ++fail) for (const mutate of [false, true]) {
   const object = {get data() { return select(); }, get parse() { return select(); }};
   const input = privateReceiver ? [null, undefined, owned, Object.create(owned), {}, new Proxy(owned, {})][payload]
     : [null, undefined, object, object, false, 0][payload];
+  if (mode === 'write') Object.defineProperty(api, 'source', {get() { hit('source'); return input; }});
   const key = {[Symbol.toPrimitive]() { hit('key'); return 'parse'; }};
   if (mode === 'global') globalThis.JSON = api;
   try { rows.push([events, encode(new Widget(input, api, key).message())]); }
@@ -1359,6 +1389,8 @@ console.log(JSON.stringify(rows));
   message() {{ return this.#message; }}
 }}
 """, encoding="utf-8")
+        if name == "write-partial":
+            require_partial_entry(original)
         for level in (0, 2):
             target = work / f"private-reference-{name}-{level}"
             abc = target.with_suffix(".abc")
@@ -1369,13 +1401,15 @@ console.log(JSON.stringify(rows));
                            check=True, capture_output=True, timeout=30)
             records = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"]
             record, = [row for row in records if row["source_status"] != 2]
-            if name == "write":
+            if name == "write-partial":
                 assert record["source_status"] == 4 and "source" not in record, record
                 assert observe_module(target / record["incomplete_source"]) == {"prior": 6, "keys": ["prior"]}
                 continue
-            assert record["source_status"] == 0 and record["source_language"] == "arkts", (name, record)
+            projected = name == "write"
+            assert record["source_status"] == (5 if projected else 0), (name, record)
+            assert record["source_language"] == "arkts", record
             restored = target.with_name(target.name + "-restored").with_suffix(".mjs")
-            restored.write_bytes((target / record["source"]).read_bytes())
+            restored.write_bytes((target / record["approximate_source" if projected else "source"]).read_bytes())
             observed = [subprocess.check_output(
                 ["node", "--input-type=module", "-e", runner, str(module), name], text=True, timeout=20)
                 for module in (original, restored)]

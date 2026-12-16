@@ -1585,8 +1585,10 @@ class OperandCheck {
       const auto event = installation.Installation();
       const auto& owners = evaluation_.class_projection.owners;
       const auto& window = installation.FieldWindow();
-      RequireMeaning(installation.Matches(graph_) && window && !window->methods &&
-          !window->instance_brand && window->fields &&
+      const auto* templates = installation.Templates();
+      RequireMeaning(installation.Matches(graph_) && window && window->fields &&
+          window->methods == (templates ? templates->methods.size() : 0) &&
+          window->instance_brand.has_value() == (templates != nullptr) &&
           creation.value < flow_.expressions.size() && flow_.expressions[creation.value] &&
           store.value < owners.size() && owners[store.value] == creation &&
           event.value < owners.size() && owners[event.value] == creation,
@@ -1596,6 +1598,9 @@ class OperandCheck {
       RequireMeaning(definition && *definition && klass.definition == *definition &&
           (*definition)->operation == creation, Error::kConstant);
       const auto& tree = **definition;
+      RequireMeaning(tree.installed_methods.has_value() == (templates != nullptr) &&
+          (!templates || (tree.installed_methods->table.get() == templates &&
+                          tree.installed_methods->operation == event)), Error::kConstant);
       // The unchanged layout can construct the parent's capture destinations.
       // Its members become executable only after the record fills this object
       // and checks the completed instance initializer against the same event.
