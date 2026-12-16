@@ -92,6 +92,50 @@ async function compare(published, output, source, name) {
 }
 
 try {
+  // An earlier selected result is saved before the method lookup. Only
+  // the second selection runs during construction of the argument.
+  for (const opt of [0, 2]) for (const tail of ['', ', make(2, obj.z)']) {
+    const text = `export function run(obj, make, wrap) {
+      const x = obj.x;
+      const saved = make(0, x == null ? "" : x);
+      const b = obj.b;
+      obj.put(wrap([saved, make(1, b == null ? "" : b)${tail}]));
+    }`;
+    const label = `saved-selection-${opt}-${tail.length}`;
+    const {published, output} = record(label, text, opt);
+    assert.equal(published.source_status, 0, label);
+    const original = await load(text);
+    const actual = await load(readFileSync(join(output, published.source), 'utf8'));
+    const observeCall = (run, x, b, fault) => {
+      const events = [];
+      const mark = (...event) => {
+        events.push(event);
+        if (events.length === fault) throw events;
+      };
+      const obj = {
+        get x() { mark('x'); return x; },
+        get b() { mark('b'); return b; },
+        get z() { mark('z'); return 7; },
+        get put() {
+          mark('lookup');
+          return function (values) { mark('call', this === obj, values); };
+        },
+      };
+      try {
+        run(obj, (i, v) => { mark('make', i, v); return v; },
+          values => { mark('wrap', values); return values; });
+        return ['ok', events];
+      } catch (error) {
+        if (error !== events) throw error;
+        return ['throw', events];
+      }
+    };
+    for (const x of [null, 0]) for (const b of [undefined, false]) {
+      const count = observeCall(original, x, b, 0)[1].length;
+      for (let fault = 0; fault <= count; ++fault)
+        assert.deepEqual(observeCall(actual, x, b, fault), observeCall(original, x, b, fault), label);
+    }
+  }
   // The selected argument seals the callee after the checked lookup has
   // already been composed. Both calls must keep their own reference.
   for (const opt of [0, 2]) for (const construct of [false, true]) {

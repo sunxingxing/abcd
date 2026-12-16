@@ -1326,7 +1326,8 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     std::span<const SelectionRegion> regions, const SelectionIndex& index,
     const std::vector<SelectionBlock>& used, std::vector<const SelectionRegion*>& route,
     const DomainIndex& domain_index,
-    ObjectRouteExtent extent = ObjectRouteExtent::kGroup) {
+    ObjectRouteExtent extent = ObjectRouteExtent::kGroup,
+    std::span<const std::uint8_t> verified_objects = {}) {
   const auto first_use = index.consumers[route.front()->branch.value].InlineUse();
   if (!first_use || !plan.literals) return {};
   if (!index.selection_fields[route.front()->branch.value]) return {};
@@ -1342,6 +1343,10 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
   if (independent && (root == owner || !literal.requires_native ||
       index.first_selections[owner.value] != route.front()->branch)) return {};
   const auto allocation = independent ? owner : root;
+  // A saved selection can feed a field of a construction already verified
+  // in a call or arm. Replay that selection at its own use. Extending its
+  // route here would claim the same definitions and later branches twice.
+  if (!verified_objects.empty() && verified_objects[allocation.value]) return {};
   // The retained array owns only its indexed definitions at the final
   // commit. Its element expressions keep their independently proved
   // selections. A later retained commit cannot publish an object route.
@@ -5241,7 +5246,8 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
       Require(!SelectedArrayInput(plan, *index.consumers[region.branch.value].InlineUse()));
       route.assign(1, &region);
     }
-    auto object = array ? std::nullopt : ObjectRoute(graph, plan, regions, index, used, route, domain_index);
+    auto object = array ? std::nullopt : ObjectRoute(graph, plan, regions, index, used, route,
+        domain_index, ObjectRouteExtent::kGroup, objects);
     if (object && (plan.logical_objects.empty() || !plan.logical_objects[object->allocation.value])) object.reset();
     if (object && object->consumer && plan.operations[object->allocation.value].kind == EvaluationKind::kRoot)
       object = OwnDefinitionRoute(graph, plan, *object);
