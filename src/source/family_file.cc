@@ -501,6 +501,8 @@ class FamilyReader {
     if (const auto* site = owner->CreationSite()) pc_ = site->pc;
     else if (const auto* site = owner->ConstructorSite()) pc_ = site->pc;
     else if (const auto* site = owner->ClassSite()) pc_ = site->pc;
+    else if (const auto* klass = owner->ClassContext(); klass && klass->TemplateSite())
+      pc_ = klass->TemplateSite()->installation;
     const auto child = result_.members.front().function.Capture();
     auto bound =
         BindClassRootCaptureCells(file_, header_, index_, lookup_, creator,
@@ -935,6 +937,13 @@ class FamilyReader {
       const auto* creation = std::get_if<analysis::FunctionCreation>(&instruction.operation);
       if (!creation || *creation != function.creation ||
           instruction.origin.value_or(instruction.pc) != function.pc) return {};
+      return site;
+    }
+    // A private method captures the chain at name installation, independently
+    // of the earlier class buffer. The installation table checks its ordinal.
+    if (context->TemplateSite()) {
+      const auto* normal = creator.Normal();
+      if (!normal || !normal->input.IsCreatorOf(owner, record, *site)) return {};
       return site;
     }
     const auto occurrence = owner.Occurrence();

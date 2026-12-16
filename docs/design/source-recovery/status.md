@@ -1,5 +1,12 @@
 # 当前状态
 
+## 私有方法的创建位置和环境绑定
+
+- 根因。[创建位置](../../../src/source/class_creator.cc)未覆盖名称安装。补齐后，直接、重复和闭包变体在模块归属检查均失败。[出现位置验证](../../../src/source/function_input.cc)原先只识别未投影的操作，现共用语义层的安装查询。
+- 范围。[自建变体](../../../tests/integration/private_record_prefix.py)增加两个方法互相调用的单向依赖，其中被调用方法不读取任何私有名称。捕获索引只收录实际访问，不能用来枚举全部方法。
+- 条件。[绑定](../../../src/source/class_initializer_file.cc)按稠密安装表核对目标、序号、槽、调用类型和帧，并在有访问时核对捕获索引。[测试](../../../tests/unit/source/environment_cleanup_test.cc)在真实创建环境下完成方法族构建并拒绝篡改槽位。
+- 交接。[函数族](../../../src/source/family_file.cc)、[作用域](../../../src/source/scope_facts.cc)和[捕获单元](../../../src/source/capture_cells.cc)复用安装位置、环境和已有操作。每个方法按序号常数时间查询签名，按 PC 二分定位。构建及 22 项定向测试通过。两条八线程定向导出逐行未变，仍不完整。此处显式验证普通入口的方法族，完整类尚需接入成员列表、捕获树和输出验证，未做全量回归。
+
 ## 闭包中的私有方法调用
 
 - 根因。[成员输出](../../../src/source/record_tree.cc)按外层直接访问过滤，且[捕获绑定](../../../src/source/class_initializer_file.cc)仅传递字段区间。原版本直接与重复调用可见，改用箭头函数后整个外层成员缺失。

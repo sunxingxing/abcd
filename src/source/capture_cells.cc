@@ -150,8 +150,9 @@ void ClassOwner(const CaptureParent& parent, CaptureChild child, const CaptureSi
   const auto& context = creation->owner;
   const auto* constructor = context.ConstructorSite();
   const auto* member = context.ClassSite();
-  Require((constructor != nullptr) != (member != nullptr), Error::kOwner);
-  const auto creator = constructor ? constructor->creator : member->creator;
+  const auto* klass = context.ClassContext();
+  Require(constructor || member || (klass && klass->TemplateSite()), Error::kOwner);
+  const auto creator = context.Occurrence().creator;
   Require(context.Identity() == parent.identity && creator == parent.method &&
       context.Target() == child.Input().Method() && child.Input().MatchesOwner(context), Error::kOwner);
 }
@@ -252,6 +253,10 @@ analysis::OpId Creation(const CaptureParent& parent, analysis::InstructionId sit
           operation->length == function->creation.length.value && operation->home_object == function->creation.home_object &&
           operation->cache_slot == function->creation.cache_slot, Error::kCreation);
     }
+  } else if (const auto* klass = std::get<ClassCaptureSite>(creation).owner.ClassContext();
+             klass && klass->TemplateSite()) {
+    const auto* installed = std::get_if<analysis::CreatePrivateNames>(&graph.ops[id.value].operation);
+    Require(installed && *installed == klass->TemplateSite()->creation, Error::kCreation);
   } else {
     const auto* expected = CaptureClassCreation(std::get<ClassCaptureSite>(creation));
     const auto* operation = std::get_if<analysis::ValueClassCreation>(&graph.ops[id.value].operation);

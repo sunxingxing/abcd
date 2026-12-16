@@ -69,11 +69,11 @@ bool NormalScopeFacts::Matches(analysis::InstructionId site,
       (!ordinary || *environments_.before[site.value] == ordinary->environment);
 }
 bool NormalScopeFacts::Matches(analysis::InstructionId site, const ClassCaptureSite& creation) const {
-  const auto* expected = CaptureClassCreation(creation);
-  if (!expected || site.value >= method_.instructions.size()) return false;
+  if (site.value >= method_.instructions.size()) return false;
   const auto& instruction = method_.instructions[site.value];
-  const auto* operation = std::get_if<analysis::ClassCreation>(&instruction.operation);
-  return operation && *operation == *expected && instruction.pc == CapturePc(creation) &&
+  const auto* klass = creation.owner.ClassContext();
+  if (!klass || (!klass->TemplateSite() && !CaptureClassCreation(creation))) return false;
+  return creation.owner.Occurrence().MatchesCreation(instruction) && instruction.pc == CapturePc(creation) &&
       site.value < environments_.before.size() && environments_.before[site.value] &&
       *environments_.before[site.value] == creation.environment;
 }
@@ -243,6 +243,8 @@ std::optional<abc::CodeOffset> CapturePc(const CaptureSite& site) {
       if (creation.working_pc) return creation.working_pc;
       if (const auto* ctor = creation.owner.ConstructorSite()) return ctor->pc;
       if (const auto* member = creation.owner.ClassSite()) return member->pc;
+      if (const auto* klass = creation.owner.ClassContext(); klass && klass->TemplateSite())
+        return klass->TemplateSite()->installation;
       return std::nullopt;
     }
   }, site);

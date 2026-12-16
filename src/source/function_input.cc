@@ -79,8 +79,7 @@ bool FunctionOccurrence::MatchesCreation(const analysis::SemanticInstruction& in
     using T = std::decay_t<decltype(expected)>;
     if constexpr (std::is_same_v<T, RecordEntryKind>) return false;
     else if constexpr (std::is_same_v<T, analysis::CreatePrivateNames>) {
-      const auto* op = std::get_if<analysis::PrivateNameOperation>(&instruction.operation);
-      const auto* actual = op ? std::get_if<T>(op) : nullptr;
+      const auto* actual = analysis::PrivateInstallation(instruction.operation);
       return actual && *actual == expected;
     }
     else {

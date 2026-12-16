@@ -46,6 +46,42 @@ void CheckPrivateInitializerTree(const corpus::AbcFile& file, const abc::Header&
   const auto roles = std::get<MethodRoleIndex>(MethodRoleIndex::Build(file, header, index, lookup));
   const auto sites = std::get<FunctionCreationSites>(FunctionCreationSites::Build(file, header, index, lookup));
   for (const auto& installation : installations.sites) {
+    if (const auto* templates = installation.Templates()) {
+      const ClassCreator creator{parent};
+      const auto& graph = parent.values.graph;
+      const auto& origin = graph.origins[graph.ops[installation.Installation().value].origin.value];
+      const auto* owner = parent.cleanup->Proof().PrivateNamesAt(origin.original.value_or(origin.pc));
+      test::Check(owner != nullptr);
+      for (const auto& signature : templates->methods) {
+        const auto context = [&](const PrivateMethodSignature& candidate) {
+          auto member = ClassTreeContext::PrivateTemplate(parent.input.Identity(), parent.input.Method(),
+              index.methods[candidate.target.value].offset, *owner, candidate);
+          test::Check(member.has_value());
+          return FunctionContext(std::move(*member), creator.ModuleDomain());
+        };
+        auto wrong = signature;
+        ++wrong.slot.value;
+        test::Check(std::holds_alternative<ClassInitializerError>(
+            ReadClassPrivateFieldSites(parent, context(wrong), installation)));
+        auto root = context(signature);
+        const auto site = creator.Site(root);
+        test::Check(site && site->value == origin.site.value);
+        const ParentModuleInput modules{parent.input, *site};
+        const GlobalScope globals{};
+        const FamilyDestination destination{Strictness::kStrict, &globals, FunctionFragment::kClassMember};
+        auto prepared = FamilyPreparation::Read(file, header, index, lookup, roles, sites, std::move(root),
+            destination, RecoveryMode::kCompleteOnly, &modules, creator, nullptr, nullptr,
+            ClassRootBinding::kBind, {}, FamilyClassMode::kReject, &installation);
+        if (const auto* failure = std::get_if<FamilyPrepareFailure>(&prepared)) {
+          const auto detail = FamilyRouteFailure(*failure);
+          for (const auto& cause : detail.causes.View()) std::cerr << cause.domain << " " << cause.value << "\n";
+        }
+        test::Check(std::holds_alternative<FamilyPreparation>(prepared));
+        auto finished = PreparedFamily::Finish(file, header, index, lookup,
+            std::get<FamilyPreparation>(std::move(prepared)), destination, nullptr);
+        test::Check(std::holds_alternative<PreparedFamily>(finished));
+      }
+    }
     const auto instances = InstanceInitializersAt(parent.values.initializers.instances, installation.Creation());
     const auto instance = std::ranges::find(instances, installation.Store(), &ClassInstanceInitializer::store);
     test::Check(instance != instances.end());
