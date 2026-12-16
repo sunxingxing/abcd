@@ -370,7 +370,8 @@ async function checkLiteralArgumentSnapshots() {
     });
     return {events, result};
   }
-  for (const [name, args, status] of cases) {
+  for (const [name, args, unoptimizedStatus] of cases) for (const opt of [0, 1, 2]) {
+    const status = opt === 0 ? unoptimizedStatus : 5;
     const source = `export function run(receiver, entry, left, right, prefix, report) {
       let leftState = 0, rightState = 0;
       if (entry.flag) ++leftState; else ++rightState;
@@ -378,10 +379,10 @@ async function checkLiteralArgumentSnapshots() {
       try { return receiver.send(${args}); }
       catch (error) { return report(error, saved); }
     }`;
-    const work = join(directory, `literal-argument-${name}`);
+    const work = join(directory, `literal-argument-${name}-O${opt}`);
     mkdirSync(work);
     writeFileSync(join(work, 'source.js'), source);
-    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18', '--opt-level=0',
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18', `--opt-level=${opt}`,
       '--extension=js', '--record-name=source', '--output=source.abc', 'source.js'], {cwd: work});
     const output = join(work, 'out');
     execFileSync(engine, [join(work, 'source.abc'), output, '--debug-artifacts', '--workers', '8']);

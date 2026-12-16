@@ -1,5 +1,11 @@
 # 当前状态
 
+## O1 调用与生成器行为对照
+
+- [调用参数快照](../../../tests/integration/invocation_catch_state.mjs) 增加 O1/O2，八组优化后输入均保留 APPROXIMATE。对照属性读取、调用接收者、转换异常和 catch 观测值，尚未证明所有路径等价。
+- [异步生成器](../../../tests/integration/async_generator_initial_resume.mjs) 新增 O1 原始输入。注入 return 时受保护清理的 await 被拒绝，反汇编显示异常处理路径再次进入清理，按该语义检查两次调用与拒绝结果。其余路径对照 Node。保留 O0 字节码变异及覆盖反例。
+- 两项 CTest 通过。未运行设备验证或全量回归。
+
 ## 迭代器关闭后继续外层循环
 
 - 共同原因。[外层循环用例](../../../tests/integration/for_of_close_continuation.mjs) 在 API 18、24 的 O1 下，for-in 和 while 均将回边交给前向布局，入口有入边而拒绝。保留回边后，原协议的 break 又与源码 continue 不一致。

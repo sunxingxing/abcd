@@ -412,8 +412,34 @@ async function checkPendingReturnCopies() {
     }
     hooks.after();
   }`);
-  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-    '--opt-level=0', `--output=${abc}`, source]);
+  const reference = (await import(`data:text/javascript,${encodeURIComponent(readFileSync(source, 'utf8'))}`)).run;
+  let original;
+  // O1 can eliminate the unused literals. Check the original behavior at
+  // both levels, then use the O0 spill slots for the bytecode mutations.
+  for (const level of [0, 1]) {
+    const output = `${base}-O${level}`;
+    const input = level === 0 ? abc : `${output}.abc`;
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${level}`, `--output=${input}`, source]);
+    const baseline = record(input, output);
+    assert.ok(baseline.source_complete, JSON.stringify(baseline.source_failure));
+    const {run} = await import(pathToFileURL(join(output, baseline.source)));
+    if (level === 0) original = run;
+    for (const action of ['next', 'throw', 'return', 'reject-return']) {
+      for (const failure of [undefined, 'first', 'before']) {
+        const actual = await yieldTrace(run, action, failure);
+        // An injected return runs the protected cleanup. Its rejection
+        // reaches the exceptional copy in Ark, unlike a JS finally.
+        if (action === 'return' && failure === 'before') {
+          assert.equal(actual.events.filter(([event, op]) => event === 'call' && op === 'before').length, 2);
+          assert.deepEqual(actual.results[1], [true, 'rejected', 'hook error']);
+        } else {
+          assert.deepEqual(actual, await yieldTrace(reference, action, failure));
+        }
+        if (level !== 0) assert.deepEqual(actual, await yieldTrace(original, action, failure));
+      }
+    }
+  }
   execFileSync(disassemble, ['--verbose', abc, assembly]);
   const lines = readFileSync(assembly, 'utf8').split('\n');
   const head = lines.findIndex(line => /^\s*ldai 0x29\s/.test(line));
@@ -425,9 +451,6 @@ async function checkPendingReturnCopies() {
   const [headAt, tailAt] = [offset(lines[head]), offset(lines[tail])];
   assert.equal(offset(lines[head + 2]) - headAt, 7);
   assert.equal(offset(lines[tail + 2]) - tailAt, 7);
-  const baseline = record(abc, base);
-  assert.ok(baseline.source_complete, JSON.stringify(baseline.source_failure));
-  const original = (await import(pathToFileURL(join(base, baseline.source)))).run;
   const move = 0x44, load = 0x60, store = 0x61, truth = 0x02, nop = 0xd5;
   // Replace two unused initializers with a spill and reload around the await.
   // Reuse the original slot in between so that omitting either copy changes
