@@ -2057,7 +2057,6 @@ class FamilyTrees {
     const auto* phase = member.function.Phase();
     const bool base = callable == CallableKind::kBaseConstructor;
     if (callable == CallableKind::kDerivedConstructor && phase) return {};
-    if (!cells && !base) return {};
     auto& receivers = receiver_cells_[owner];
     if (cells) {
       Reserve(receivers, cells->cells.size()); receivers.resize(cells->cells.size());
@@ -2181,6 +2180,7 @@ class FamilyTrees {
               member.function.Normal().input.Input().instructions};
     std::size_t count = 0;
     for (const auto& op : graph.ops) { count += analysis::IsValueOperation<analysis::ValueSuperCheck>(op.operation); }
+    if (!count) return {};
     std::vector<analysis::OpId> guards; Reserve(guards, count);
     std::optional<EffectOrder> order;
     std::vector<LexicalReceiverCheck> checks;
@@ -2194,7 +2194,7 @@ class FamilyTrees {
       if (!value) continue;
       const auto& definition = graph.values[value->value];
       std::optional<analysis::OpId> lexical_read;
-      if (!IsBaseReceiverEntry(callable, definition)) {
+      if (!IsInitializedGuardEntry(callable, definition)) {
         const auto load = CapturedReceiverLoad(graph, *value);
         if (!cells || !load || load->value >= cells->operations.size()) continue;
         const auto cell = cells->operations[load->value];

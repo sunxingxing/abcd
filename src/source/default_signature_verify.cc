@@ -40,8 +40,10 @@ class SignatureCheck {
     const bool constructor = tree_.callable == CallableKind::kBaseConstructor ||
         tree_.callable == CallableKind::kDerivedConstructor;
     // Literal and outer-cell initializers do not read the current receiver.
+    // An arrow's creation binding is outside the parameter environment.
     // Owner/ABI and incoming capture binding remain separate obligations.
-    Require((ordinary || constructor) && tree_.strictness == Strictness::kStrict && !tree_.self,
+    Require((ordinary || constructor) && tree_.strictness == Strictness::kStrict &&
+            (!tree_.self || (IsArrowCallable(tree_.callable) && tree_.self_form == SelfForm::kCreationBinding)),
             Error::kContext);
     std::optional<SymbolId> expected_capture;
     if (const auto* binding = body_.Capture()) {
