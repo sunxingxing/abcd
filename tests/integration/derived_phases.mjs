@@ -173,8 +173,14 @@ try {
       }
     }
   }
-  {
-    const fixture = manifest.explicit_result;
+  // The pinned compiler currently emits identical bodies, including the
+  // comparison registers and branch offsets used by the mutation probes.
+  for (const key of ['explicit_result', 'loop_result', 'capture_store']) {
+    const optimized = manifest[key + '_o1'];
+    assert.deepEqual(fs.readFileSync(new URL(optimized.path, root)),
+      fs.readFileSync(new URL(manifest[key].path, root)), key);
+  }
+  for (const fixture of [manifest.explicit_result, manifest.explicit_result_o1]) {
     const input = fileURLToPath(new URL(fixture.path, root));
     const source = fs.readFileSync(new URL(fixture.source, root));
     const bytes = fs.readFileSync(input);
@@ -195,11 +201,10 @@ try {
       }
     }
   }
-  {
-    const fixture = manifest.loop_result;
+  for (const fixture of [manifest.loop_result, manifest.loop_result_o1]) {
     const source = fs.readFileSync(new URL(fixture.source, root));
     const original = await import('data:text/javascript;base64,' + source.toString('base64'));
-    const output = path.join(temporary, 'loop-result');
+    const output = path.join(temporary, path.basename(fixture.path));
     const record = exportRecord(fileURLToPath(new URL(fixture.path, root)), output);
     const factories = [original.choose];
     if (record.source_complete) {
@@ -242,7 +247,7 @@ try {
       }
     }
   }
-  for (const fixture of [manifest.explicit_result, manifest.loop_result]) {
+  for (const fixture of [manifest.explicit_result, manifest.loop_result, manifest.explicit_result_o1, manifest.loop_result_o1]) {
     const input = fileURLToPath(new URL(fixture.path, root));
     const bytes = fs.readFileSync(input);
     assert.equal(digest(bytes), fixture.sha256);
@@ -293,25 +298,26 @@ try {
     { domain: 'abcd::source::DerivedProjectionError', value: 3 }, // kOperand
   ]);
 
-  const store = manifest.capture_store;
-  const storeInput = fileURLToPath(new URL(store.path, root));
-  const storeBytes = fs.readFileSync(storeInput);
-  assert.equal(digest(storeBytes), store.sha256);
-  assert.equal(digest(fs.readFileSync(new URL(store.source, root))), store.source_sha256);
-  const originalStore = exportRecord(storeInput, path.join(temporary, 'original-store'));
-  assert.equal(originalStore.source_complete, true, JSON.stringify(originalStore.source_failure));
-  // The original writes the adjacent local after creating both closures.
-  // Redirect that write to the captured receiver. Creation-time equality
-  // alone would incorrectly discharge the child's guard.
-  const overwritePath = path.join(temporary, 'overwrite.abc');
-  fs.writeFileSync(overwritePath, rewriteInstruction(storeBytes, 0x393, [0x3d, 0x00], [0x3d, 0x10]));
-  const overwritten = exportRecord(overwritePath, path.join(temporary, 'overwrite'));
-  assert.equal(overwritten.source_complete, false);
-  assert.deepEqual(overwritten.source_failure.causes, [
-    { domain: 'abcd::source::FunctionTreeError', value: 1 },
-    { domain: 'abcd::source::ExpressionError', value: 4 },
-  ]);
+  for (const store of [manifest.capture_store, manifest.capture_store_o1]) {
+    const storeInput = fileURLToPath(new URL(store.path, root));
+    const storeBytes = fs.readFileSync(storeInput);
+    assert.equal(digest(storeBytes), store.sha256);
+    assert.equal(digest(fs.readFileSync(new URL(store.source, root))), store.source_sha256);
+    const originalStore = exportRecord(storeInput, path.join(temporary, path.basename(storeInput)));
+    assert.equal(originalStore.source_complete, true, JSON.stringify(originalStore.source_failure));
+    // The original writes the adjacent local after creating both closures.
+    // Redirect that write to the captured receiver. Creation-time equality
+    // alone would incorrectly discharge the child's guard.
+    const overwritePath = path.join(temporary, path.basename(storeInput) + '-overwrite.abc');
+    fs.writeFileSync(overwritePath, rewriteInstruction(storeBytes, 0x393, [0x3d, 0x00], [0x3d, 0x10]));
+    const overwritten = exportRecord(overwritePath, overwritePath + '-out');
+    assert.equal(overwritten.source_complete, false);
+    assert.deepEqual(overwritten.source_failure.causes, [
+      { domain: 'abcd::source::FunctionTreeError', value: 1 },
+      { domain: 'abcd::source::ExpressionError', value: 4 },
+    ]);
+  }
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }
-console.log(JSON.stringify({ cases, bytecodeMutations: 10 }));
+console.log(JSON.stringify({ cases, bytecodeMutations: 17 }));
