@@ -53,3 +53,15 @@ be fully decompiled: the compiler's lowering of the inferred-name wrapper adds
 an independently unsupported operation. This is metadata/bytecode round-trip
 acceptance plus Node execution of the first engine output, not a second-output
 semantic claim.
+
+Rebuild `defaults-O1.abc` from the repository root (SHA-256 `8e636d3ff1a5ba4707a34278895d9015f1b5b4a8839a16cb3745be1f2a2532ec`).
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --output=tests/integration/fixtures/cell_parameter_defaults/defaults-O1.abc tests/integration/fixtures/cell_parameter_defaults/defaults.js
+```
+
+Rebuild `behavior-O1.abc` from the repository root (SHA-256 `eba365e7758d86cc8a2d6016413eccb4bcb2368b9b093c97372388496bbefaec`).
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --output=tests/integration/fixtures/cell_parameter_defaults/behavior-O1.abc tests/integration/fixtures/cell_parameter_defaults/behavior.js
+```

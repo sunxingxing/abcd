@@ -40,10 +40,11 @@ console.log(JSON.stringify(results));
     assert.equal(group[0].value,group[1].value);
     assert.equal(group[1].value,group[2].value);
   }
-  let mutations=0;
-  for(const [label,flags] of [['default',[]],['source',['--language-source']]]) {
-    const abc=join(fixtures,'defaults.abc'),out=join(dir,label);
-    invoke(structure,[abc,out,'--value-source',...flags]);
+  let mutations=0, comparisons=0;
+  for(const suffix of ['', '-O1']) for(const [mode,flags] of [['default',[]],['source',['--language-source']]]) {
+    const label=mode+suffix;
+    const abc=join(fixtures,'defaults'+suffix+'.abc'),out=join(dir,label);
+    invoke(structure,[abc,out,'--workers','8','--value-source',...flags]);
     const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
     assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
     const metadata=JSON.parse(readFileSync(join(out,records[0].metadata)));
@@ -58,14 +59,14 @@ console.log(JSON.stringify(results));
       assert.ok(dis.filter(i=>i.opcode===0x4f).length>=2);
     }
     const file=join(out,records[0].source),text=readFileSync(file,'utf8');
-    invoke(process.execPath,['--check',file]);assert.equal(run(file),expected);
+    invoke(process.execPath,['--check',file]);assert.equal(run(file),expected); comparisons+=values.length;
     const mutants=[text.replace('"LOG"','"WRONG"'),text.replaceAll('65280','65281'),
-      text.replace('arg0 = "LOG", arg1 = 65280','arg0 = 65280, arg1 = "LOG"'),
-      text.replace('arg0 = "LOG"','arg0')];
+      text.replace(/(= )"LOG"(, [^,=]+ = )65280/, (_, first, second) => first + '65280' + second + '"LOG"'),
+      text.replace(' = "LOG"','')];
     for(const [i,mutant] of mutants.entries()) {
       assert.notEqual(mutant,text);const path=join(dir,`${label}-${i}.mjs`);writeFileSync(path,mutant);
       assert.notEqual(run(path),expected,'undetected mutation '+i);mutations++;
     }
   }
-  console.log(`string_defaults_cli_test: 88 differential cases, ${mutations} detected mutants`);
+  console.log(`string_defaults_cli_test: ${comparisons} differential cases, ${mutations} detected mutants`);
 } finally {rmSync(dir,{recursive:true,force:true});}

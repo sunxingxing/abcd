@@ -7,13 +7,13 @@ import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
 import {join, dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-const [structure, semantic, abc] = process.argv.slice(2);
+const [structure, semantic, originalAbc] = process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-cell-parameter-defaults-'));
 const run=(exe,args,status=0)=>{const p=spawnSync(exe,args,{encoding:'utf8',timeout:30000});assert.equal(p.status,status,p.stderr+'\n'+p.stdout);return p.stdout;};
 const instructions=(file,method)=>run(semantic,[file,String(method),'--instructions']).trim().split('\n').map(JSON.parse).filter(x=>x.opcode!==undefined);
 const compile='/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';
 function exported(file,out,flags) {
-  run(structure,[file,out,'--value-source',...flags]);
+  run(structure,[file,out,'--workers','8','--value-source',...flags]);
   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   assert.equal(records.length,1);const r=records[0];assert.equal(r.source_status,0,JSON.stringify(r));
   const path=join(out,r.source);run(process.execPath,['--check',path]);
@@ -98,9 +98,11 @@ async function checkOuterDefault(file) {
   assert.equal(make(undefined)[0](), value);
 }
 try {
-  const fixture=dirname(abc);const oracle=join(dir,'oracle.mjs');writeFileSync(oracle,readFileSync(join(fixture,'behavior.js')));
+  const fixture=dirname(originalAbc);const oracle=join(dir,'oracle.mjs');writeFileSync(oracle,readFileSync(join(fixture,'behavior.js')));
   const expected=await trace(oracle);
-  for(const [label,flags] of [['default',[]],['source',['--language-source']]]) {
+  for(const suffix of ['', '-O1']) for(const [mode,flags] of [['default',[]],['source',['--language-source']]]) {
+    const label=mode+suffix;
+    const abc=suffix ? join(fixture,'defaults-O1.abc') : originalAbc;
     const out=exported(abc,join(dir,label),flags);
     const f=out.meta.methods.find(m=>m.runtime_name==='f');assert.ok(f);
     const ins=instructions(abc,f.entity);
@@ -111,7 +113,7 @@ try {
     assert.equal(report.source_complete,true);assert.equal(report.source,out.source);
     const mod=await import(pathToFileURL(out.path));const fn=mod.make(11);assert.equal(fn.length,2);
     assert.equal(fn(0,0)(),11);assert.equal(fn(0,0,undefined)(),11);assert.equal(fn(0,0,0)(),0);
-    const behavior=exported(join(fixture,'behavior.abc'),join(dir,label+'-behavior'),flags);
+    const behavior=exported(join(fixture,'behavior'+suffix+'.abc'),join(dir,label+'-behavior'),flags);
     assert.deepEqual(await trace(behavior.path),expected);
     const erasedGuard=behavior.source.replace(/(arg\d+) = (local\d+)/g,'$1 = undefined');
     assert.notEqual(erasedGuard,behavior.source);
@@ -180,7 +182,7 @@ try {
     const compiled=join(dir,`hoisted-o${optimization}.abc`);
     run(compile,['--module','--merge-abc','--extension=js','--target-api-version=18',
       `--opt-level=${optimization}`,'--output='+compiled,hoistedInput]);
-    const output=exported(compiled,join(dir,`hoisted-o${optimization}`),['--workers','8']);
+    const output=exported(compiled,join(dir,`hoisted-o${optimization}`),[]);
     await traceHoistedInitializers(output.path);
   }
   // The frontend lowers truth conversion to a decision and a value merge.
@@ -203,7 +205,7 @@ try {
       const compiled = output + '.abc';
       run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${optimization}`, '--output=' + compiled, input]);
-      const result = exported(compiled, output, ['--workers', '8']);
+      const result = exported(compiled, output, []);
       const { create } = await import(pathToFileURL(result.path));
       assert.equal(create.length, 1);
       const marker = {};
@@ -244,7 +246,7 @@ try {
       const compiled = output + '.abc';
       run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${optimization}`, '--output=' + compiled, input]);
-      const result = exported(compiled, output, ['--workers', '8']);
+      const result = exported(compiled, output, []);
       await check(result.path);
     }
   }
@@ -287,7 +289,7 @@ try {
       const compiled = out + '.abc';
       run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${optimization}`, '--output=' + compiled, input]);
-      const recovered = exported(compiled, out, ['--workers', '8']);
+      const recovered = exported(compiled, out, []);
       assert.deepEqual(await sparseSignatureTrace(recovered.path), expected, `${name}/O${optimization}`);
     }
   }
