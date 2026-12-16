@@ -33,6 +33,7 @@
 #include "syntax_resolution.h"
 #include "phased_method.h"
 #include "prefix_capture.h"
+#include "private_method_load.h"
 #include "tree_semantics.h"
 #include "tree_globals.h"
 
@@ -292,30 +293,10 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
               ? Error::kFileChanged : Error::kBody;
       return FunctionPrepareFailure{kind, {}, failure.offset};
     }
-    // Preserve the original throwing brand check. The capture proof
-    // established an unobserved accumulator carried to this exact load.
-    // Its verified, immutable template value now comes from that check.
-    for (const auto& field : private_fields) {
-      if (!field.method_load) {
-        if (field.field.kind != analysis::PrivateMemberKind::kField) throw Error::kContext;
-        continue;
-      }
-      const auto& load = *field.method_load;
-      if (!context->ClassContext() || !context->ClassContext()->TemplateSite() ||
-          field.field.kind != analysis::PrivateMemberKind::kInstanceMethod ||
-          field.action != analysis::PrivateFieldAction::kRead ||
-          field.field.ordinal != load.address.slot.value) throw Error::kContext;
-      auto site = std::ranges::lower_bound(body->instructions,load.pc,
-          [](auto left, auto right) { return left < right; },&abc::BodyInstruction::offset);
-      if (site == body->instructions.end() || site->offset != load.pc) throw Error::kBody;
-      const auto decoded_load = analysis::LiftLexicalInstruction(site->decoded,context->Frame().registers);
-      const auto* lexical = std::get_if<analysis::LexicalLoad>(&decoded_load);
-      if (!lexical || lexical->address.depth != load.address.depth || lexical->address.slot != load.address.slot)
-        throw Error::kBody;
-      const auto size = site->decoded.size;
-      site->decoded = {};
-      site->decoded.opcode = abc::Opcode::kNOP;
-      site->decoded.size = size;
+    switch (ProjectPrivateMethodLoads(*body, context, private_fields)) {
+      case TemplateProjection::kBody: throw Error::kBody;
+      case TemplateProjection::kContext: throw Error::kContext;
+      case TemplateProjection::kApplied: break;
     }
     if (private_constructor) {
       const auto* initializer = std::get_if<BaseInitializationCall>(&private_constructor->Initializer());

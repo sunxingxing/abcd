@@ -67,6 +67,7 @@ struct RecordPrefixGap {
   abc::CodeOffset begin;
   abc::CodeOffset end;
   abc::CodeOffset failed_pc;
+  std::optional<analysis::PrivateNameWindow> template_window;
   std::optional<std::size_t> verified_private_fields;
   std::optional<abc::CodeOffset> verified_private_initializer_call;
   std::vector<PrivateFieldDeclaration> private_field_declarations;

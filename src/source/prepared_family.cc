@@ -157,7 +157,8 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     RecoveryMode recovery, const ParentModuleInput* root_modules,
     ClassCreator creator, const analysis::ClassMethodSites* class_sites,
     const CaptureStorage* creator_storage, ClassRootBinding root_binding,
-    FamilyModuleInput record_modules, FamilyClassMode class_mode, const ClassPrivateInstallation* private_class) {
+    FamilyModuleInput record_modules, FamilyClassMode class_mode, const ClassPrivateInstallation* private_class,
+    const ClassPrivateFieldSites* template_fields) {
   try {
     Require(destination.strictness == Strictness::kStrict, Error::kStrictness);
     Require(class_mode != FamilyClassMode::kRetainDescendants || root_binding == ClassRootBinding::kRequirements,
@@ -185,7 +186,7 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
         read_input.destination, read_input.iterator_surface, read_input.lexical_bindings,
-        read_input.sendable_slots ? &*read_input.sendable_slots : nullptr, private_class);
+        read_input.sendable_slots ? &*read_input.sendable_slots : nullptr, private_class, nullptr, {}, template_fields);
     auto input = Take<FileFamily, FamilyFileFailure>(std::move(read));
     auto prepared = Take<FamilyTreeInput, FamilyTreeFailure>(FamilyTreeInput::Prepare(
         file, header, index, std::move(input), root, modules, module_owner, &lookup, recovery,

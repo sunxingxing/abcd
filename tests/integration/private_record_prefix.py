@@ -461,7 +461,9 @@ for (const receiver of [peer, {}]) {
                                         "this.#calc(x.value, x.value, x.value, x.value)",
                                         "(0, this.#calc)(x.value)", "this.#calc.call(x, x.value)",
                                         "await this.#calc(x.value)", "x.#calc(await x.value)",
-                                        "await this.#calc(await x.value)")):
+                                        "await this.#calc(await x.value)",
+                                        "this.#calc((() => x.value)())",
+                                        "await this.#calc((() => x.value)())")):
         prefix = "async " if "await" in expression else ""
         original = work / f"private_call{index}.js"
         source = f"""export class Unit {{
@@ -694,6 +696,70 @@ try { await g.run(Promise.reject(new RangeError())); } catch (error) { console.l
                 continue
             assert f"return arg0 + {binding}.value;" in text, text
             assert re.search(r"// #method[0-9]+\(arg0\) \{", text), text
+
+
+def check_template_children(work):
+    cases = {
+        "copy": "const n = this.#n; return () => n + x;",
+        "alias": "const n = this.#n; const f = () => x + n; return f;",
+        "write": "let n; const put = () => { n = x; }; put(); this.#n = n; return n;",
+        "nested": "return () => this.#n + x;",
+        "deeper": "return () => { const n = x + 1; return () => this.#n + n; };",
+    }
+    for name, statements in cases.items():
+        original = work / f"child_{name}.js"
+        original.write_text(f"""export class Box {{
+  #n = 4;
+  #apply(x) {{ {statements} }}
+  run(x) {{ return this.#apply(x); }}
+  read() {{ return this.#n; }}
+}}""", encoding="utf-8")
+        for level in (0, 2):
+            abc = work / f"child_{name}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           capture_output=True, check=True, timeout=30)
+            record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
+            header = "// Recovered Ark class member bodies\n"
+            assert header in text, text
+            body = "\n".join(line[3:] for line in text.split(header, 1)[1].splitlines() if line.startswith("// "))
+            key, = re.findall(r"^(#method[0-9]+)\(", body, re.MULTILINE)
+            shell = f"""class Box {{
+  #field0 = 4;
+  {body}
+  run(x) {{ return this.{key}(x); }}
+  read() {{ return this.#field0; }}
+}}"""
+            probe = """
+const box = new Box();
+const first = box.run(5);
+const second = box.run(8);
+const read = v => typeof v === "function" ? read(v()) : v;
+console.log(JSON.stringify([read(first), read(second), box.read()]));
+"""
+            def observe(program):
+                return subprocess.check_output(["node", "--input-type=module", "-e", program + probe],
+                                               text=True, timeout=10)
+            assert observe(shell) == observe(original.read_text(encoding="utf-8")), text
+            if name == "nested" and level == 0:
+                # LDPRIVATEPROPERTY in the child originally crosses one
+                # local frame. A different depth cannot borrow its owner.
+                image = bytearray(abc.read_bytes())
+                child_read = bytes.fromhex("d80001000000")
+                assert image.count(child_read) == 1
+                image[image.index(child_read) + 2] = 2
+                image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+                changed = abc.with_stem(abc.stem + "-depth")
+                changed.write_bytes(image)
+                target = changed.with_suffix("")
+                subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "8"],
+                               capture_output=True, check=True, timeout=30)
+                altered = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+                partial = (target / altered["incomplete_source"]).read_text(encoding="utf-8")
+                assert header not in partial and "Recovered private method signatures" in partial, partial
 
 
 def check_private_capture_slots(work):
@@ -1611,6 +1677,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_template_modules(work)
     check_template_receiver(work)
     check_template_captures(work)
+    check_template_children(work)
     check_private_capture_slots(work)
     check_private_initialization_observers(work)
     check_entry_installations(work)

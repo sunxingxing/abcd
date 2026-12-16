@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "function_file.h"
+#include "private_method_load.h"
 #include "record_module_reads.h"
 #include "abcd/analysis/transparent_rethrow.h"
 
@@ -496,6 +497,7 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint);
     if (const auto* error = std::get_if<abc::BodyFailure>(&decoded)) return FunctionFileFailure{*error};
     auto body = std::get<abc::MethodBody>(std::move(decoded));
+    if (ProjectPrivateMethodLoads(body, owner, private_fields) != TemplateProjection::kApplied) throw Error::kIdentity;
     // Exception-transparent rethrow regions are semantically absent; the
     // method then takes the normal route (analysis/transparent_rethrow.h).
     static_cast<void>(analysis::EraseTransparentRethrowRegions(body));
@@ -686,6 +688,8 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
             auto bound = BindPrivateFields(file,header,index,method,cleanup->Proof(),*site,*window,
                 prefix->private_methods);
+            if (!prefix->private_methods.empty() && prefix->verified_private_fields)
+              prefix->template_window = *window;
             prefix->private_field_uses = std::move(bound);
           }
         }
