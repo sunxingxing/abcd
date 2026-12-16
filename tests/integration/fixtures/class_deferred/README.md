@@ -57,3 +57,13 @@ bac74421a021301806f51cd150e3a776739f2a4981f0c9ca071cf4154a7540dd  reentrant.abc
 34dd3b38d3831d066fb92692463cb4982d8538d6fb8eeba4f8fa8d91da76934f  self.abc
 8a4716890a290b7414f0d448a5ee54ccec4cfa9de95f9a8d52b46ac68c95ea9f  static_early.abc
 ```
+
+Rebuild the O1 variants in this directory with the pinned SDK
+(SHA-256 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`).
+
+```sh
+for source in *.js; do
+  name=${source%.js}
+  es2abc --module --merge-abc --opt-level=1 --record-name="$name" --source-file="$source" --output="$name-O1.abc" "$source"
+done
+```

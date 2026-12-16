@@ -24,9 +24,10 @@ try {
  `);
  const observed=file=>JSON.parse(run(process.execPath,[runner,file]));
  const expected=observed(oracle);let comparisons=0,mutants=0;
- for(const [label,flags] of [['default',[]],['source',['--language-source']]]) {
-  const out=join(dir,label),abc=join(fixtures,'cells.abc');
-  run(structure,[abc,out,'--value-source',...flags]);
+ for(const suffix of ["", "-O1"]) for(const [contract,flags] of [['default',[]],['source',['--language-source']]]) {
+  const label=contract+suffix;
+  const out=join(dir,label),abc=join(fixtures,'cells'+suffix+'.abc');
+  run(structure,[abc,out,'--workers','8','--value-source',...flags]);
   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
   const file=join(out,records[0].source),text=readFileSync(file,'utf8');

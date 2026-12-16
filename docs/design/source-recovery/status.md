@@ -1,5 +1,11 @@
 # 当前状态
 
+### O1 循环闭包与类初始化
+
+- [捕获激活](../../../tests/integration/capture_activation.mjs)和[循环绑定](../../../tests/integration/cyclic_cells.mjs)增加 4 个 O1 输入，48 与 200 次行为对照通过，分别检出 16 与 12 个变异。
+- [类初始化](../../../tests/integration/class_deferred.mjs)增加 8 个 O1 输入。旧反例仅替换 local 加数字的返回值，无法覆盖已命名的类引用。现在从静态读取方法获取绑定，验证其独立于内部类名且指向同一类，再篡改返回值以确认测试可见差异。保留初始化和继承表达式抛错、重入和延迟声明验证。
+- 结合两项捕获测试，5 项定向 CTest 通过。未运行外部回归。
+
 ### O1 闭包捕获和初始化前访问
 
 - [捕获测试](../../../tests/integration/guarded_captures.mjs)的 16 个独立模块增加 O1，比较初始化前的 ReferenceError、后续读写和返回结果，并验证提前声明会改变行为。

@@ -27,3 +27,13 @@ exception messages or stacks. No throwing-finally source oracle is used.
 Mutations change the initializer, the written value and the effect kind. Raw-IR
 tests separately reject missing initialization and a fresh allocation bypassing
 the store, and independently reject forged cell-initialization witnesses.
+
+Rebuild the O1 variants in this directory with the pinned SDK
+(SHA-256 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`).
+
+```sh
+for source in *.js; do
+  name=${source%.js}
+  es2abc --module --merge-abc --opt-level=1 --record-name="cyclic_cells" --source-file="$source" --output="$name-O1.abc" "$source"
+done
+```
