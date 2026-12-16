@@ -263,6 +263,9 @@ async function checkConditionalCleanup() {
     ['successive', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['forward', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['captured', 'if (actions.enabled) actions.done(actions.detail.value); if (actions.extra) actions.other();'],
+    ['nullable', 'if (token !== null) actions.done();'],
+    ['nullableElse', 'if (token === null) actions.done(); else actions.other();'],
+    ['twoChecks', 'if (token !== null) actions.done(); if (token != null) actions.other();'],
     ['abrupt', 'if (actions.enabled) actions.done(); else throw actions.error;'],
     // A closure allocation needs a separate environment correspondence proof.
     ['closure', 'if (actions.enabled) actions.done(() => 1);'],
@@ -287,16 +290,17 @@ async function checkConditionalCleanup() {
       done() { visit('done'); },
       other() { visit('other'); },
     };
-    try { events.push(await new Worker().scan(items(), actions)); }
+    try { events.push(await new Worker().scan(items(), actions, enabled ? 0 : extra ? null : undefined)); }
     catch (e) { events.push('throw', e.message); }
     return events;
   }
   for (const [name, cleanup] of cases) {
     const input = join(work, name + '.js');
     const forwarded = name === 'forward' || name === 'captured';
+    const nullable = ['nullable', 'nullableElse', 'twoChecks'].includes(name);
     const code = `export class Worker {
       ready() { return true; }
-      ${forwarded ? 'async ' : ''}scan(items, actions) {
+      ${forwarded || nullable ? 'async ' : ''}scan(items, actions${nullable ? ', token' : ''}) {
         ${name === 'captured' ? 'actions.read = () => actions;' : ''}
         ${forwarded ? 'try {' : ''}
         try {
