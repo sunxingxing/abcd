@@ -74,7 +74,11 @@ std::variant<ResolvedSyntax, SyntaxResolutionFailure> ResolveFunctionSyntax(
           const analysis::InstructionId site{graph.origins[op.origin.value].site.value};
           const auto initialized = phases ? phases->Phases().InitializedSendableLoads()
                                           : std::span<const analysis::InstructionId>{};
-          Require(std::ranges::binary_search(initialized, site), Error::kContext);
+          // FilePhasedFunction verified guard identity and dispatch against
+          // this graph. A class binding still performs its TDZ check at use.
+          Require(std::ranges::binary_search(initialized, site) ||
+              (phases && std::ranges::binary_search(phases->Phases().GuardedSendableSlots(),
+                  site, {}, &analysis::GuardedSendableSlot::load)), Error::kContext);
           continue;
         }
         // STMODULEVAR writes an ESM slot, distinct from SendableStore.

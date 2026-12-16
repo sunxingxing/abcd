@@ -682,22 +682,24 @@ class FamilyReader {
   bool SupportsModuleSendableSlots(abc::EntityOffset record) const {
     return modules_ && modules_->SupportsSendableSlots(file_, record);
   }
-  bool SharesModuleHead(const FilePhasedFunction& entry, analysis::OpId head, analysis::OpId site) const {
+  bool SharesModuleHead(const FilePhasedFunction& entry, std::optional<analysis::OpId> head, analysis::OpId site) const {
     const auto& topology = entry.Phases().SendableEnvironments();
     return topology && topology->flow.allocations.size() == 1 &&
-        topology->flow.allocations.front().instruction == head.value &&
+        (!head || topology->flow.allocations.front().instruction == head->value) &&
         site.value < topology->flow.before.size() &&
         topology->flow.before[site.value] == analysis::EnvironmentRef{topology->flow.allocations.front().environment};
   }
   bool SharesModuleHeadAt(const FilePhasedFunction& entry, analysis::InstructionId site) const {
-    const auto* initialized = entry.SendableInitialization();
+    // A clone captures the installed environment even if a later class
+    // store has not initialized its slot yet. Slot and TDZ proofs remain
+    // with QualifyModuleSlots and the guarded-read analysis.
     const auto& sites = entry.Phases().Graph().input.sites;
-    return initialized && site.value < sites.size() && sites[site.value] &&
-        SharesModuleHead(entry, initialized->head, *sites[site.value]);
+    return site.value < sites.size() && sites[site.value] &&
+        SharesModuleHead(entry, std::nullopt, *sites[site.value]);
   }
   const SendableModuleSlots* ModuleSlots(const FunctionContext& owner, bool sendable_head) {
     const auto& method = index_.methods[owner.Position().value];
-    if (owner.IsModuleEntry()) return nullptr;
+    if (owner.IsModuleEntry() || (owner.IsSendableFunction() && !sendable_head)) return nullptr;
     const auto* entry = result_.members.empty() ? nullptr : result_.members.front().function.Phase();
     if (result_.sendable_slots) {
       const auto& slots = *result_.sendable_slots;

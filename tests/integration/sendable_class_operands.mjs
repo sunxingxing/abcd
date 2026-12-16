@@ -111,6 +111,54 @@ async function observe({ Owner, Other }, form, fault, size) {
 
 try {
   let comparisons = 0;
+  // The function is hoisted. Its clone retains the environment before the
+  // class store and must check that slot at each actual invocation.
+  for (const [form, body] of [
+    ['direct', 'return Box;'],
+    ['guarded', 'try { return accept(Box); } catch (error) { return error; }'],
+    ['copied', 'try { const saved = Box; return accept(saved); } catch (error) { return error; }'],
+  ]) {
+    const early = form === 'direct' ? '' : 'export const early = read();';
+    const input = `${early} class Box { constructor() { "use sendable"; } }
+      export function read(accept) { "use sendable"; ${body} }`;
+    const src = join(root, form + '-clone.js');
+    writeFileSync(src, input);
+    for (const opt of [0, 2]) {
+      const out = join(root, form + '-clone-' + opt);
+      const options = ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + opt];
+      run(compiler, [...options, '--output=' + out + '.abc', src]);
+      run(structure, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+      const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.ok(row.source_complete, JSON.stringify(row.source_failure));
+      const path = join(out, row.source);
+      run(compiler, [...options, '--output=' + out + '-roundtrip.abc', path]);
+      for (const text of [input, readFileSync(path, 'utf8')]) {
+        const {read, early} = await load(text);
+        if (form !== 'direct') assert.ok(early instanceof ReferenceError);
+        const box = read(value => value);
+        assert.equal(typeof box, 'function');
+        assert.equal(read(value => value), box);
+        if (form !== 'direct') {
+          const marker = {};
+          assert.equal(read(() => { throw marker; }), marker);
+        }
+      }
+    }
+  }
+  // A forward reference compiled as an ordinary lexical capture has no
+  // clone slot proof, even though the class itself is Sendable.
+  for (const opt of [0, 2]) {
+    const out = join(root, 'lexical-' + opt);
+    writeFileSync(out + '.js', `export function read() { "use sendable"; return Box; }
+      class Box { constructor() { "use sendable"; } }`);
+    const assembly = run(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      '--opt-level=' + opt, '--dump-assembly', '--output=' + out + '.abc', out + '.js']);
+    assert.match(assembly, /\bldlexvar\b/);
+    run(structure, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+    const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+    assert.ok(row.source_failure?.capture, JSON.stringify(row));
+  }
   for (const [form, body] of Object.entries(cases)) {
     const input = fixture(body);
     const original = await load(input);
