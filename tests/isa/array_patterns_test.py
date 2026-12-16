@@ -38,7 +38,9 @@ class ArrayPatterns(unittest.TestCase):
 
  def test_optimized_iterator_loop(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
-  self.check_iterator_loop(manifest['optimized_loop'], 1152)
+  for fixture in manifest['optimized_loop']:
+   with self.subTest(fixture=fixture['path']):
+    self.check_iterator_loop(fixture, 1152)
 
  def test_async_iterator_loop(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
@@ -53,7 +55,11 @@ class ArrayPatterns(unittest.TestCase):
     self.check_iterator_loop(fixture, 1728, '--projected')
 
  def test_captured_targets(self):
-  fixture=json.loads((FIX/'manifest.json').read_text())['captured']
+  for fixture in json.loads((FIX/'manifest.json').read_text())['captured']:
+   with self.subTest(fixture=fixture['path']):
+    self.check_captured_targets(fixture)
+
+ def check_captured_targets(self, fixture):
   abc,source=(ROOT/fixture[key] for key in ('path','source'))
   self.assertEqual(sha(abc),fixture['sha256'])
   self.assertEqual(sha(source),fixture['source_sha256'])

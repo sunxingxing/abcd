@@ -21,6 +21,24 @@
     "tests/fixtures/isa/phased_classes/classes.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/phased_classes/classes.js",
+   "path": "tests/fixtures/isa/phased_classes/classes-O1.abc",
+   "sha256": "2491c52e6465e6f7fdb3d1f4f9e16cbafb2771a90d3bd0347d04c6c45f9be787",
+   "source_sha256": "66f4aa292048d42814ab222b18483e2660d695d584f98fbb388371fe5bc89ba9",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_classes",
+    "--source-file=classes.js",
+    "--output=tests/fixtures/isa/phased_classes/classes-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_classes/classes.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only."

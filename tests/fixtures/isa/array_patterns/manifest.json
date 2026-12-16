@@ -21,26 +21,64 @@
     "tests/fixtures/isa/array_patterns/patterns.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/array_patterns/patterns.js",
+   "path": "tests/fixtures/isa/array_patterns/patterns-O1.abc",
+   "sha256": "9c838aeb8b0840c9cd312beb95e7b90be2a5e7ee5ee7174c55791ff4bbed903d",
+   "source_sha256": "42b48960fbd1897c919f0562673a73947f3c63962d9b798c4fee783a8cadb2ec",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_patterns",
+    "--source-file=patterns.js",
+    "--output=tests/fixtures/isa/array_patterns/patterns-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/array_patterns/patterns.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 cases cover register and hole targets. The default-optimized loop covers nested iterator step and close with register reuse.",
- "optimized_loop": {
-  "source": "tests/fixtures/isa/array_patterns/optimized-loop.js",
-  "path": "tests/fixtures/isa/array_patterns/optimized-loop.abc",
-  "sha256": "3858c56dda6a9cdf703a31939dbb45dc3cac7e4f8d9c0bd358130538fc5644f1",
-  "source_sha256": "ce1372e2169311e419a7e42bf78f37ec76ff176d908154834acd7a777a071ad9",
-  "command": [
-   "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
-   "--module",
-   "--merge-abc",
-   "--extension=js",
-   "--record-name=iterator_probe",
-   "--source-file=optimized-loop.js",
-   "--output=tests/fixtures/isa/array_patterns/optimized-loop.abc",
-   "tests/fixtures/isa/array_patterns/optimized-loop.js"
-  ],
-  "profile": 6
- },
+ "optimized_loop": [
+  {
+   "source": "tests/fixtures/isa/array_patterns/optimized-loop.js",
+   "path": "tests/fixtures/isa/array_patterns/optimized-loop.abc",
+   "sha256": "3858c56dda6a9cdf703a31939dbb45dc3cac7e4f8d9c0bd358130538fc5644f1",
+   "source_sha256": "ce1372e2169311e419a7e42bf78f37ec76ff176d908154834acd7a777a071ad9",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=iterator_probe",
+    "--source-file=optimized-loop.js",
+    "--output=tests/fixtures/isa/array_patterns/optimized-loop.abc",
+    "tests/fixtures/isa/array_patterns/optimized-loop.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/array_patterns/optimized-loop.js",
+   "path": "tests/fixtures/isa/array_patterns/optimized-loop-O1.abc",
+   "sha256": "3858c56dda6a9cdf703a31939dbb45dc3cac7e4f8d9c0bd358130538fc5644f1",
+   "source_sha256": "ce1372e2169311e419a7e42bf78f37ec76ff176d908154834acd7a777a071ad9",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=iterator_probe",
+    "--source-file=optimized-loop.js",
+    "--output=tests/fixtures/isa/array_patterns/optimized-loop-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/array_patterns/optimized-loop.js"
+   ],
+   "profile": 6
+  }
+ ],
  "async_loop": [
   {
    "source": "tests/fixtures/isa/array_patterns/async-loop.js",
@@ -74,6 +112,24 @@
     "--source-file=async-loop.js",
     "--output=tests/fixtures/isa/array_patterns/async-loop-O2.abc",
     "--opt-level=2",
+    "tests/fixtures/isa/array_patterns/async-loop.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/array_patterns/async-loop.js",
+   "path": "tests/fixtures/isa/array_patterns/async-loop-O1.abc",
+   "sha256": "513bb90ee7ad8487ddfda7c160eb1a5c5e1322337647d0164d640e098c6d8178",
+   "source_sha256": "e98073e02042b530e23cd12190afca70bb5e088226acbe8d595e957132204d5a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_async",
+    "--source-file=async-loop.js",
+    "--output=tests/fixtures/isa/array_patterns/async-loop-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/array_patterns/async-loop.js"
    ],
    "profile": 6
@@ -117,26 +173,65 @@
     "tests/fixtures/isa/array_patterns/projected-loop.js"
    ],
    "profile": 5
+  },
+  {
+   "source": "tests/fixtures/isa/array_patterns/projected-loop.js",
+   "path": "tests/fixtures/isa/array_patterns/projected-loop-O1.abc",
+   "sha256": "db689bad055ccb3504d76255a137d92f396d8298bd984d96643b1e1c90dd6221",
+   "source_sha256": "ff8bea31214f0cdfb10639c27fb27db81a66bd3d41249483d7408b940cc1bdc1",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_projected",
+    "--source-file=projected-loop.js",
+    "--target-api-version=18",
+    "--output=tests/fixtures/isa/array_patterns/projected-loop-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/array_patterns/projected-loop.js"
+   ],
+   "profile": 5
   }
  ],
- "captured": {
-  "source": "tests/fixtures/isa/array_patterns/captured.js",
-  "path": "tests/fixtures/isa/array_patterns/captured-O2.abc",
-  "sha256": "3bb83b5706d43059d49bb69053009b53ed0d5576b62e6c3e58a1568fa22498f3",
-  "source_sha256": "03defc481f4f4c29bbee71e45f510a9399755f8f7ac51c1e903d87f5e19f38c2",
-  "command": [
-   "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
-   "--module",
-   "--merge-abc",
-   "--extension=js",
-   "--record-name=array_pattern_captured",
-   "--source-file=captured.js",
-   "--opt-level=2",
-   "--output=tests/fixtures/isa/array_patterns/captured-O2.abc",
-   "tests/fixtures/isa/array_patterns/captured.js"
-  ],
-  "profile": 6
- },
+ "captured": [
+  {
+   "source": "tests/fixtures/isa/array_patterns/captured.js",
+   "path": "tests/fixtures/isa/array_patterns/captured-O2.abc",
+   "sha256": "3bb83b5706d43059d49bb69053009b53ed0d5576b62e6c3e58a1568fa22498f3",
+   "source_sha256": "03defc481f4f4c29bbee71e45f510a9399755f8f7ac51c1e903d87f5e19f38c2",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_captured",
+    "--source-file=captured.js",
+    "--opt-level=2",
+    "--output=tests/fixtures/isa/array_patterns/captured-O2.abc",
+    "tests/fixtures/isa/array_patterns/captured.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/array_patterns/captured.js",
+   "path": "tests/fixtures/isa/array_patterns/captured-O1.abc",
+   "sha256": "3bb83b5706d43059d49bb69053009b53ed0d5576b62e6c3e58a1568fa22498f3",
+   "source_sha256": "03defc481f4f4c29bbee71e45f510a9399755f8f7ac51c1e903d87f5e19f38c2",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_captured",
+    "--source-file=captured.js",
+    "--output=tests/fixtures/isa/array_patterns/captured-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/array_patterns/captured.js"
+   ],
+   "profile": 6
+  }
+ ],
  "parameters": [
   {
    "source": "tests/fixtures/isa/array_patterns/parameters.js",
@@ -172,6 +267,25 @@
     "--target-api-version=18",
     "--opt-level=2",
     "--output=tests/fixtures/isa/array_patterns/parameters-O2.abc",
+    "tests/fixtures/isa/array_patterns/parameters.js"
+   ],
+   "profile": 5
+  },
+  {
+   "source": "tests/fixtures/isa/array_patterns/parameters.js",
+   "path": "tests/fixtures/isa/array_patterns/parameters-O1.abc",
+   "sha256": "967155756a72648099a585ed28b36227c713be81b6859f7c370b1c6c372ac859",
+   "source_sha256": "058577422e1faeb1b508a3c99a83377623e18be0c27e4baf44debe8cc25ac3ba",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=array_pattern_parameters",
+    "--source-file=parameters.js",
+    "--target-api-version=18",
+    "--output=tests/fixtures/isa/array_patterns/parameters-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/array_patterns/parameters.js"
    ],
    "profile": 5
