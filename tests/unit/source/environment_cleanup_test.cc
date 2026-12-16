@@ -104,6 +104,39 @@ void CheckPrivateInitializerTargets() {
   const auto prove = [&](const auto& bytes, CapturedDepth depth = {}) {
     return ProvePrivateFieldInitialization(test::Body(bytes), abc::ProfileId::kDynamic1301, frame, names, depth);
   };
+  const auto branded = [&](const auto& bytes, PrivateNameWindow window = {{1}, 3, 1, LexicalSlot{5}}) {
+    return ProvePrivateFieldInitialization(test::Body(bytes), abc::ProfileId::kDynamic1301, frame, window, {});
+  };
+  std::vector<std::uint8_t> mark;
+  field(mark, 0, 5, 2);
+  auto mixed = mark;
+  field(mixed, 0, 1, 2);
+  mixed.push_back(byte(Op::kRETURNUNDEFINED));
+  const auto check_mark = [&](const auto& bytes) {
+    const auto result = branded(bytes);
+    const auto* fields = std::get_if<PrivateFieldInitialization>(&result);
+    test::Check(fields && fields->order == std::vector<LexicalSlot>{{1}} &&
+        fields->sites.size() == 1 && fields->declarations.size() == 1);
+  };
+  check_mark(mixed);
+  auto copied = mixed;
+  copied.insert(copied.begin() + 1, {byte(Op::kSTA_V8), 0, byte(Op::kLDA_V8), 0});
+  check_mark(copied);
+  auto invalid = mixed;
+  invalid.front() = byte(Op::kLDNULL);
+  test::Check(std::holds_alternative<PrivateFieldInitializationError>(branded(invalid)));
+  invalid = mixed;
+  invalid.insert(invalid.begin(), mark.begin(), mark.end());
+  test::Check(std::holds_alternative<PrivateFieldInitializationError>(branded(invalid)));
+  invalid = mixed;
+  invalid.erase(invalid.begin(), invalid.begin() + mark.size());
+  test::Check(std::holds_alternative<PrivateFieldInitializationError>(branded(invalid)));
+  invalid.insert(invalid.end() - 1, mark.begin(), mark.end());
+  test::Check(std::holds_alternative<PrivateFieldInitializationError>(branded(invalid)));
+  mark.push_back(byte(Op::kRETURNUNDEFINED));
+  const auto only = branded(mark, {{4}, 0, 1, LexicalSlot{5}});
+  test::Check(std::get<PrivateFieldInitialization>(only).order.empty());
+
   std::vector<std::uint8_t> normal{byte(Op::kMOV_V8_V8), 1, 2};
   field(normal, 0, 3, 1);
   field(normal, 0, 1, 2);

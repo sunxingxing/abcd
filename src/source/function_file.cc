@@ -133,7 +133,7 @@ std::optional<PrivateFieldInitialization> ReadPrivateFieldInitialization(const c
     const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
     const abc::MethodInfo& creator, const RetainedPrivateClassMember& member,
     const analysis::PrivateNameWindow& window) {
-  if (!window.fields) return {};
+  if (!window.fields && !window.instance_brand) return {};
   const auto target = ResolvePrivateMethod(file, header, index, lookup, creator, member.method);
   if (!target) return {};
   const auto method = ReadPrivateMethodBody(file, header, index, *target);
