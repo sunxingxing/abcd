@@ -453,6 +453,11 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       need(read.has_value());
       RetainOriginalEvaluation(flow, read->expression);
       action = flow.original_actions[guard->load.value];
+    } else if (action && operation.intrinsic_expression) {
+      // The save and its enclosing expression do not identify every
+      // throwing operand. Keep the actual observation for the next
+      // projection even when truth analysis can prune its arm.
+      RetainOriginalEvaluation(flow, *operation.intrinsic_expression);
     }
     const auto handler = FindOriginalPhase(flow, stage.handler, analysis::ExceptionPhase::kCatch);
     need(handler.has_value());
