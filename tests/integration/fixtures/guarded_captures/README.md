@@ -3,7 +3,7 @@
 Small ES modules compiled once to dynamic ABC so that `guarded_captures.mjs` can
 compare the engine's output against the original source under Node. The test does
 not need a compiler. Each `.abc` file is the compiled form of the `.js` file with
-the same name.
+the same base name, ignoring the optimization suffix.
 
 Provenance: DevEco Studio's bundled es2abc
 (`sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc`,
@@ -51,4 +51,16 @@ d8ae22c060c8a1c48628d014663fd6b9febab4307f672a0edd2fb0a6eee4ec64  recursion.abc
 e5ad97e5f50e3018b9ecfed0fe8464ea0af827617bb205524b02beab35629ad1  fnowner.abc
 3cbe1ba8c7deac9128349493f90da12adee0b599ecacd69d680045dd223cad53  ownwrite.abc
 1f81a0db74973a5db0d040fbf2503b2a723006af7e3c0dadc2fa4b74963612ed  ownread.abc
+```
+
+
+Rebuild the O1 variants in this directory with the same SDK compiler
+(SHA-256 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`).
+
+```sh
+for source in *.js; do
+  name=${source%.js}
+  set -- --module --merge-abc --opt-level=1 --record-name="$name" --source-file="$source"
+  es2abc "$@" --output="$name-O1.abc" "$source"
+done
 ```

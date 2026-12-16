@@ -1,5 +1,11 @@
 # 当前状态
 
+### O1 闭包捕获和初始化前访问
+
+- [捕获测试](../../../tests/integration/guarded_captures.mjs)的 16 个独立模块增加 O1，比较初始化前的 ReferenceError、后续读写和返回结果，并验证提前声明会改变行为。
+- [异常路径](../../../tests/integration/phased_guarded_captures.mjs)的 4 个源模块增加 O1。按源码身份选择写入和 catch 状态变异，避免优化后文件名导致跳过反例。保留原始 O0/O2 汇合路径。
+- 两项 CLI CTest 均通过，使用 8 个工作线程。仅验证自建输入和 Node 行为，未运行外部回归或 Ark VM。
+
 ### O1 引用与调用接收者
 
 - [分支引用](../../../tests/integration/guarded_reference_arms.mjs)、[保护区中的引用传递](../../../tests/integration/guarded_reference_transports.mjs)和[保留调用](../../../tests/integration/retained_call_selection.mjs)新增 5 个自建 O1 输入，复用异常、初始化前访问、接收者绑定和重复求值检查。

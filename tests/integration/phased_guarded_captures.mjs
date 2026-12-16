@@ -18,9 +18,10 @@ console.log(JSON.stringify({early:m.early,late:m.late,trace:globalThis.trace}));
   const run = path => spawnSync(process.execPath, [runner, path], {encoding:'utf8'});
   for (const [flags, label] of [[[], 'default'], [['--language-source'], 'source']]) {
     for (const [name, sourceName] of [['read', 'read'], ['forward', 'forward'],
-      ['write', 'write'], ['join-O0', 'join'], ['join-O2', 'join']]) {
+      ['write', 'write'], ['join-O0', 'join'], ['join-O2', 'join'],
+      ...['read', 'forward', 'write', 'join'].map(source => [source + '-O1', source])]) {
       const output = join(dir, label + '-' + name);
-      const exported = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--value-source', ...flags], {encoding:'utf8'});
+      const exported = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--workers', '8', '--value-source', ...flags], {encoding:'utf8'});
       assert.equal(exported.status, 0, exported.stderr);
       const records = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.filter(r => r.source_status !== 2);
       assert.equal(records.length, 1);
@@ -42,12 +43,12 @@ console.log(JSON.stringify({early:m.early,late:m.late,trace:globalThis.trace}));
         // Remove the native checked read, preserving the declaration/store.
         text.replaceAll(`= ${cell};`, '= void 0;').replaceAll(`return ${cell};`, 'return void 0;'),
       ];
-      if (name === 'write') {
+      if (sourceName === 'write') {
         const changed = text.replace(new RegExp(`${cell.replaceAll('$', '\\$')} = 7;`), `${cell} = 8;`);
         assert.notEqual(changed, text, 'guarded store mutation must change the program');
         mutations.push(changed);
       }
-      if (name === 'read') {
+      if (sourceName === 'read') {
         assert.ok(/exception\d+ = 7;/.test(text), 'catch state staging is exercised');
         mutations.push(text.replace(/(exception\d+ = )7(;)/, '$19$2'));
       }
