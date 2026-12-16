@@ -39,6 +39,24 @@
     "tests/fixtures/isa/phased_selections/selections.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/phased_selections/selections.js",
+   "path": "tests/fixtures/isa/phased_selections/selections-O1.abc",
+   "sha256": "fb0ce63b87e9fbf50d91f558c3f13de730823be8d7d2b7c833bb0dc307b79cca",
+   "source_sha256": "117956164305ad2bf917846dda9051937c79c508c3940afb4fbdd90c40d04c8e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_selections",
+    "--source-file=selections.js",
+    "--output=tests/fixtures/isa/phased_selections/selections-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_selections/selections.js"
+   ],
+   "profile": 6
   }
  ]
 }

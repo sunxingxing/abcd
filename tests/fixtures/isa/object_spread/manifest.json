@@ -129,6 +129,45 @@
       "opcodes": [
         6652
       ]
+    },
+    {
+      "path": "spread-o1.abc",
+      "sha256": "3c7aa5ff70a09331c8156cb5af52e939f88d7582f5b2a211b56c4c7f358d040e",
+      "source": "spread.js",
+      "source_sha256": "7b39e63f2d3fd6a38ee20280d741061d227a99de4d89cd7ea50ec1c78c5b46cc",
+      "origin": "es2abc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaSpread",
+        "--source-file=spread.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/object_spread/spread-o1.abc",
+        "tests/fixtures/isa/object_spread/spread.js"
+      ],
+      "opcodes": [
+        4,
+        7,
+        41,
+        45,
+        46,
+        51,
+        66,
+        77,
+        81,
+        96,
+        97,
+        98,
+        100,
+        101,
+        124,
+        197,
+        220,
+        5115,
+        5371
+      ]
     }
   ]
 }

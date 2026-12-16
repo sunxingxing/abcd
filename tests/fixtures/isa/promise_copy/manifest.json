@@ -39,6 +39,24 @@
     "tests/fixtures/isa/promise_copy/promises.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/promise_copy/promises.js",
+   "path": "tests/fixtures/isa/promise_copy/promises-O1.abc",
+   "sha256": "11ba7e02c290adde9a02bcb12c623f3e5d6b6d30472fbf213d8cce3a8dd3b30d",
+   "source_sha256": "08e6a904ec8b58ced1d717c890e830665d6b069f34526f956e1ef178da72cb7c",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=promise_copy",
+    "--source-file=promises.js",
+    "--output=tests/fixtures/isa/promise_copy/promises-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/promise_copy/promises.js"
+   ],
+   "profile": 6
   }
  ]
 }

@@ -56,6 +56,20 @@ for (const module of [original, recovered]) {
 }
 """,source.as_uri(),emitted.as_uri()],check=True,capture_output=True)
       record_node(abc,out,source,__file__,2,tool(BUILD, "abcd"));continue
+     if source.stem=='super_errors':
+      self.assertEqual(record['source_status'],0,record)
+      emitted=out/record['source']
+      subprocess.run(['node','--input-type=module','-e',r"""
+import assert from 'node:assert/strict';
+for (const path of process.argv.slice(1)) {
+  const {Twice, Missing} = await import(path);
+  for (const Constructor of [Twice, Missing]) {
+    assert.equal(typeof Constructor, 'function');
+    assert.throws(() => new Constructor(), ReferenceError);
+  }
+}
+""",source.as_uri(),emitted.as_uri()],check=True,capture_output=True)
+      record_node(abc,out,source,__file__,2,tool(BUILD, "abcd"));continue
      if source.stem not in ['super','delete_super']:
       self.assertNotEqual(record['source_status'],0,record);self.assertTrue(record.get('source_failure'),record);continue
      # Default builds complete since 2026-10-23 (copy-separated module guards

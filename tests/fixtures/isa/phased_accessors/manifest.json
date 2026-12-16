@@ -39,6 +39,24 @@
     "tests/fixtures/isa/phased_accessors/accessors.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/phased_accessors/accessors.js",
+   "path": "tests/fixtures/isa/phased_accessors/accessors-O1.abc",
+   "sha256": "e278ccd4ece3883074ae6a5760fe14889a7a8858a8e8eaf59ecc02515d657d6e",
+   "source_sha256": "e37ba891bc4daa0853f00134b7860715c94de0d7da2a5af023ec378b812f4dfd",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_accessors",
+    "--source-file=accessors.js",
+    "--output=tests/fixtures/isa/phased_accessors/accessors-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_accessors/accessors.js"
+   ],
+   "profile": 6
   }
  ]
 }

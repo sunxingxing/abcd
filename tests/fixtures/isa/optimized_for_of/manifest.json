@@ -39,6 +39,24 @@
     "tests/fixtures/isa/optimized_for_of/loops.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/optimized_for_of/loops.js",
+   "path": "tests/fixtures/isa/optimized_for_of/loops-O1.abc",
+   "sha256": "d66db67927616817625b8cbb9114c8fefb074ae0337c85511185069523ba85af",
+   "source_sha256": "5e8797ec95b70f62fd3e8e4ecc5f8fca2f124d4be1490371f9e9d57365b414ff",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=optimized_for_of",
+    "--source-file=loops.js",
+    "--output=tests/fixtures/isa/optimized_for_of/loops-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/optimized_for_of/loops.js"
+   ],
+   "profile": 6
   }
  ]
 }

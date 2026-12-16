@@ -21,6 +21,24 @@
     "tests/fixtures/isa/control_shapes/shapes.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/control_shapes/shapes.js",
+   "path": "tests/fixtures/isa/control_shapes/shapes-O1.abc",
+   "sha256": "9b23e394978f28ea751af9fe60f2dbac0e793469fbaaafaf0d67922582f1357e",
+   "source_sha256": "d3bc6c27045a39cc6a82cab1212551370a370ffc6939d30b1bb01f38244b4fa4",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=control_shapes",
+    "--source-file=shapes.js",
+    "--output=tests/fixtures/isa/control_shapes/shapes-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/control_shapes/shapes.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only; the default-optimized build refuses earlier (CatchRegionError::kHandlerShape)."

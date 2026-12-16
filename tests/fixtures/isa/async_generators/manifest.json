@@ -21,6 +21,24 @@
     "tests/fixtures/isa/async_generators/basic.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/async_generators/basic.js",
+   "path": "tests/fixtures/isa/async_generators/basic-O1.abc",
+   "sha256": "329dded4a1df1863faa55c2e8bed7cf7272efdaa53518ef6942f7db1393858df",
+   "source_sha256": "25a9773bf5652d1f101c6451c14668338521bf91e798d8c5f04d83f3f4481e9d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=asyncGenerators",
+    "--source-file=basic.js",
+    "--output=tests/fixtures/isa/async_generators/basic-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/async_generators/basic.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "Async generators whose yield return-route reuses resume registers (yield in loops) are not yet admitted."

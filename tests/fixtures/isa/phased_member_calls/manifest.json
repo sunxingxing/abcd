@@ -60,6 +60,63 @@
    ],
    "profile": 6,
    "minimum_cases": 52
+  },
+  {
+   "source": "tests/fixtures/isa/phased_member_calls/calls.js",
+   "path": "tests/fixtures/isa/phased_member_calls/calls-O1.abc",
+   "sha256": "47659ac4ae80ac3ea61110b6684efa66987a7eb38daecb46d72b18e42c739353",
+   "source_sha256": "b2d8a6bdc74ea5f118839df843ccbe43ab0693b2acdfe62415937816e54e25ac",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_member_calls",
+    "--source-file=calls.js",
+    "--output=tests/fixtures/isa/phased_member_calls/calls-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_member_calls/calls.js"
+   ],
+   "profile": 6,
+   "minimum_cases": 114
+  },
+  {
+   "source": "tests/fixtures/isa/phased_member_calls/staged.js",
+   "path": "tests/fixtures/isa/phased_member_calls/staged-O1.abc",
+   "sha256": "637df3cd2bd52219b52e399a7bdb1a1a5c0207bbb21c3514753f40f193263261",
+   "source_sha256": "c26f7172da13fafb398e0b2c56f826dd8ea969ccf6f4ba1cf0baa1a40467d1b6",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_member_calls_staged",
+    "--source-file=staged.js",
+    "--output=tests/fixtures/isa/phased_member_calls/staged-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_member_calls/staged.js"
+   ],
+   "profile": 6,
+   "minimum_cases": 52
+  },
+  {
+   "source": "tests/fixtures/isa/phased_member_calls/guarded.js",
+   "path": "tests/fixtures/isa/phased_member_calls/guarded-O1.abc",
+   "sha256": "1d5cdb8bfee91e445bd41f524785c75cf58af9b28bf6eff7aa8af2f6ea1386fa",
+   "source_sha256": "beb75c8f9784a967c6c162f4d3ab4204492af4d35e817569ab875b2cd098a853",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_member_calls_guarded",
+    "--source-file=guarded.js",
+    "--output=tests/fixtures/isa/phased_member_calls/guarded-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_member_calls/guarded.js"
+   ],
+   "profile": 6,
+   "minimum_cases": 52
   }
  ],
  "note": "O0 only."

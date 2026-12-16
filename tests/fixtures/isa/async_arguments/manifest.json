@@ -21,6 +21,24 @@
     "tests/fixtures/isa/async_arguments/arguments.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/async_arguments/arguments.js",
+   "path": "tests/fixtures/isa/async_arguments/arguments-O1.abc",
+   "sha256": "8475b11562f3e866bea5ef927fc0db00551eff43c7338744eaf238ee0f284cfa",
+   "source_sha256": "4e896e97ef3d4320e1c2f33b72b2cf67044e41e899a54dd01f3187037297342f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=async_arguments",
+    "--source-file=arguments.js",
+    "--output=tests/fixtures/isa/async_arguments/arguments-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/async_arguments/arguments.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only."

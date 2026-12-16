@@ -39,6 +39,24 @@
     "tests/fixtures/isa/await_continuation/awaits.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/await_continuation/awaits.js",
+   "path": "tests/fixtures/isa/await_continuation/awaits-O1.abc",
+   "sha256": "8f51ebddfcdb0a5c375d2842c0883a07bd964dba278b454476dc24669526b26c",
+   "source_sha256": "b50121064df505c1b0bfc8837470dd9955a5928336b2c47c2de5f8227396f2ae",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=await_continuation",
+    "--source-file=awaits.js",
+    "--output=tests/fixtures/isa/await_continuation/awaits-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/await_continuation/awaits.js"
+   ],
+   "profile": 6
   }
  ]
 }

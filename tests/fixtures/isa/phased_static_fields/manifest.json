@@ -39,6 +39,24 @@
     "tests/fixtures/isa/phased_static_fields/fields.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/phased_static_fields/fields.js",
+   "path": "tests/fixtures/isa/phased_static_fields/fields-O1.abc",
+   "sha256": "eb3ba23e4f5f5fc35f573fbc79cf3a01a3f9f93e1265854cf4eabca50ca1786d",
+   "source_sha256": "82155e46f6ea464fa0e1147d7a4b9b13a1d4443e19dc56f07f51b1c9534b8b90",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=phased_static_fields",
+    "--source-file=fields.js",
+    "--output=tests/fixtures/isa/phased_static_fields/fields-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/phased_static_fields/fields.js"
+   ],
+   "profile": 6
   }
  ]
 }

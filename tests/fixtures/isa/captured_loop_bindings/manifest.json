@@ -21,7 +21,25 @@
     "tests/fixtures/isa/captured_loop_bindings/bindings.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/captured_loop_bindings/bindings.js",
+   "path": "tests/fixtures/isa/captured_loop_bindings/bindings-O1.abc",
+   "sha256": "c3b60f68d69640c6f258902e62eb4e80e258f9b0dafa43c41ab7440e5e4e5db9",
+   "source_sha256": "9f134c8017ee3be06391c76663c55d2a79109bf653a170fbb3f7a2c9ab1c9f29",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=captured_loop_bindings",
+    "--source-file=bindings.js",
+    "--output=tests/fixtures/isa/captured_loop_bindings/bindings-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/captured_loop_bindings/bindings.js"
+   ],
+   "profile": 6
   }
  ],
- "note": "O0 only. A captured `let` loop variable reassigned in the body still refuses at variable projection (TreePrintError::kUnsupportedContext); for (let i\u2026) per-iteration copies refuse at environment flow."
+ "note": "O0 only. A captured `let` loop variable reassigned in the body still refuses at variable projection (TreePrintError::kUnsupportedContext); for (let i…) per-iteration copies refuse at environment flow."
 }

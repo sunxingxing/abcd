@@ -21,6 +21,24 @@
     "tests/fixtures/isa/for_in_rhs/rhs.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/for_in_rhs/rhs.js",
+   "path": "tests/fixtures/isa/for_in_rhs/rhs-O1.abc",
+   "sha256": "73f69d65b988a1b91e831a2052c79bafa765cb84cbb250dedabbc4e05a38fb7a",
+   "source_sha256": "87291fb4dd1a1cfc85e67a7300298627ac45ddbb6afd1be1e61df2e23d52ff96",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=for_in_rhs",
+    "--source-file=rhs.js",
+    "--output=tests/fixtures/isa/for_in_rhs/rhs-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/for_in_rhs/rhs.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only. A for-in whose advance is itself inside a user try still refuses (ForInError::kCatchState)."

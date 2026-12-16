@@ -39,6 +39,24 @@
     "tests/fixtures/isa/selection_arguments/arguments.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/selection_arguments/arguments.js",
+   "path": "tests/fixtures/isa/selection_arguments/arguments-O1.abc",
+   "sha256": "54057426be5fd24f5fb17e754b5579e01da43745783e6ad7ff2347d75e61d43b",
+   "source_sha256": "6c4152390effe85953d4b499384acca4a61c48d2f9e361762dfe23f352b30cea",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=selection_arguments",
+    "--source-file=arguments.js",
+    "--output=tests/fixtures/isa/selection_arguments/arguments-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/selection_arguments/arguments.js"
+   ],
+   "profile": 6
   }
  ]
 }

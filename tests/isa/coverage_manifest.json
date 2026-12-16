@@ -4086,6 +4086,34 @@
       "note": "V7 descriptor-copy premise; only occurrence evidence promotes this row."
     },
     {
+      "path": "tests/fixtures/isa/object_spread/spread-o1.abc",
+      "sha256": "3c7aa5ff70a09331c8156cb5af52e939f88d7582f5b2a211b56c4c7f358d040e",
+      "opcodes": [
+        4,
+        7,
+        41,
+        45,
+        46,
+        51,
+        66,
+        77,
+        81,
+        96,
+        97,
+        98,
+        100,
+        101,
+        124,
+        197,
+        220,
+        5115,
+        5371
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "V7 descriptor-copy premise; only occurrence evidence promotes this row."
+    },
+    {
       "path": "tests/fixtures/isa/object_spread/copydataproperties_v8-dynamic1206.abc",
       "sha256": "e70344bcb1e3ec526a37e50bf2675cc376aac654f7774664ab433a51bc032f04",
       "opcodes": [
@@ -7822,6 +7850,23 @@
       "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
     },
     {
+      "path": "tests/fixtures/isa/throws/const-o1.abc",
+      "sha256": "30651977edb0dda102ab70b53acad476fd89835532adddaa293e0c3b725858ad",
+      "opcodes": [
+        41,
+        51,
+        62,
+        96,
+        97,
+        101,
+        124,
+        1278
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
+    },
+    {
       "path": "tests/fixtures/isa/throws/delegate-default.abc",
       "sha256": "c4684760337d468270599bad370750f49ae34569addc91fdf4047b1a3aa51b95",
       "opcodes": [
@@ -7907,6 +7952,49 @@
       "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
     },
     {
+      "path": "tests/fixtures/isa/throws/delegate-o1.abc",
+      "sha256": "c4684760337d468270599bad370750f49ae34569addc91fdf4047b1a3aa51b95",
+      "opcodes": [
+        0,
+        2,
+        3,
+        15,
+        16,
+        40,
+        45,
+        46,
+        51,
+        66,
+        68,
+        77,
+        78,
+        79,
+        81,
+        96,
+        97,
+        98,
+        100,
+        101,
+        103,
+        112,
+        124,
+        155,
+        177,
+        191,
+        192,
+        195,
+        213,
+        254,
+        510,
+        1534,
+        5115,
+        5371
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
+    },
+    {
       "path": "tests/fixtures/isa/throws/delete_super-default.abc",
       "sha256": "bd4fc57fd45c5918e96e0b545968e347e2c76896bc5363e0f3c3fc19b2cf47d4",
       "opcodes": [
@@ -7953,6 +8041,33 @@
         101,
         124,
         194,
+        254,
+        2046
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
+    },
+    {
+      "path": "tests/fixtures/isa/throws/delete_super-o1.abc",
+      "sha256": "bd4fc57fd45c5918e96e0b545968e347e2c76896bc5363e0f3c3fc19b2cf47d4",
+      "opcodes": [
+        0,
+        40,
+        50,
+        53,
+        62,
+        63,
+        66,
+        68,
+        79,
+        96,
+        97,
+        100,
+        101,
+        124,
+        194,
+        213,
         254,
         2046
       ],
@@ -8013,6 +8128,32 @@
       "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
     },
     {
+      "path": "tests/fixtures/isa/throws/super-o1.abc",
+      "sha256": "de7e0c2cf67c90e0471af3a6de0c62ef7673c92a0301aa2c8f3e6821f592fb8b",
+      "opcodes": [
+        0,
+        40,
+        50,
+        53,
+        66,
+        67,
+        68,
+        79,
+        96,
+        97,
+        100,
+        101,
+        112,
+        124,
+        213,
+        254,
+        2046
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
+    },
+    {
       "path": "tests/fixtures/isa/throws/super_errors-default.abc",
       "sha256": "9f0f96dced99a7f79b86c2d2816da3bbb02f34aca44d53ef47525ad8ad25a7c0",
       "opcodes": [
@@ -8050,6 +8191,29 @@
         101,
         112,
         124,
+        254,
+        2046
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
+    },
+    {
+      "path": "tests/fixtures/isa/throws/super_errors-o1.abc",
+      "sha256": "9f0f96dced99a7f79b86c2d2816da3bbb02f34aca44d53ef47525ad8ad25a7c0",
+      "opcodes": [
+        0,
+        50,
+        53,
+        66,
+        68,
+        96,
+        97,
+        100,
+        101,
+        112,
+        124,
+        213,
         254,
         2046
       ],
@@ -8106,6 +8270,29 @@
       "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
     },
     {
+      "path": "tests/fixtures/isa/throws/tdz-o1.abc",
+      "sha256": "0d4432c0759c12bd1d9fed8c312d0fddb47e5c0703b9e83a41c390797f3d12f0",
+      "opcodes": [
+        9,
+        41,
+        51,
+        60,
+        61,
+        81,
+        96,
+        97,
+        98,
+        100,
+        101,
+        124,
+        2558,
+        5371
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "SDK runtime/source throw evidence; only passing registered occurrence evidence counts."
+    },
+    {
       "path": "tests/fixtures/isa/object_proto/computed_data-default.abc",
       "sha256": "dfe590a0cb43f13e9d9fd7180b02cdd7f303b3c81da1c45acb307f0638777279",
       "opcodes": [
@@ -8134,6 +8321,26 @@
         51,
         62,
         68,
+        96,
+        97,
+        98,
+        100,
+        101,
+        119,
+        124,
+        507
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "Private object prototype mutation; only executed occurrence evidence promotes."
+    },
+    {
+      "path": "tests/fixtures/isa/object_proto/computed_data-o1.abc",
+      "sha256": "dfe590a0cb43f13e9d9fd7180b02cdd7f303b3c81da1c45acb307f0638777279",
+      "opcodes": [
+        4,
+        51,
+        62,
         96,
         97,
         98,
@@ -8194,6 +8401,28 @@
       "note": "Private object prototype mutation; only executed occurrence evidence promotes."
     },
     {
+      "path": "tests/fixtures/isa/object_proto/proto-o1.abc",
+      "sha256": "c4d63a1ec250e3cfb8bf267ea7220a405008c2a7da22c5ffa0054398346a1f5c",
+      "opcodes": [
+        1,
+        4,
+        7,
+        41,
+        51,
+        96,
+        97,
+        98,
+        100,
+        101,
+        119,
+        124,
+        220
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "Private object prototype mutation; only executed occurrence evidence promotes."
+    },
+    {
       "path": "tests/fixtures/isa/object_proto/wide-default.abc",
       "sha256": "cd2d3bce6515595b9506a1e8c4e0b882e2c9193081c0423ef7ffa3ec034c254a",
       "opcodes": [
@@ -8222,6 +8451,27 @@
         51,
         66,
         68,
+        96,
+        97,
+        98,
+        100,
+        101,
+        124,
+        130,
+        144,
+        199,
+        220
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "Private object prototype mutation; only executed occurrence evidence promotes."
+    },
+    {
+      "path": "tests/fixtures/isa/object_proto/wide-o1.abc",
+      "sha256": "cd2d3bce6515595b9506a1e8c4e0b882e2c9193081c0423ef7ffa3ec034c254a",
+      "opcodes": [
+        51,
+        66,
         96,
         97,
         98,
@@ -8280,6 +8530,26 @@
       "note": "Script emission only; native global lexical TDZ and strictness differ. Not a completion oracle."
     },
     {
+      "path": "tests/fixtures/isa/globals/const-o1.abc",
+      "sha256": "66012c69912cbdf123cc545389a77886778576c1d914221427802f66e71feebf",
+      "opcodes": [
+        64,
+        66,
+        67,
+        71,
+        77,
+        96,
+        97,
+        98,
+        101,
+        109,
+        213
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "Script emission only; native global lexical TDZ and strictness differ. Not a completion oracle."
+    },
+    {
       "path": "tests/fixtures/isa/globals/script-default.abc",
       "sha256": "90d6ec522c3a62f0837f982893de4643427f5cd979a334564bb3948f73065033",
       "opcodes": [
@@ -8332,6 +8602,31 @@
       "note": "Script emission only; native global lexical TDZ and strictness differ. Not a completion oracle."
     },
     {
+      "path": "tests/fixtures/isa/globals/script-o1.abc",
+      "sha256": "90d6ec522c3a62f0837f982893de4643427f5cd979a334564bb3948f73065033",
+      "opcodes": [
+        0,
+        10,
+        53,
+        63,
+        64,
+        65,
+        66,
+        71,
+        72,
+        96,
+        97,
+        98,
+        100,
+        101,
+        112,
+        127
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "Script emission only; native global lexical TDZ and strictness differ. Not a completion oracle."
+    },
+    {
       "path": "tests/fixtures/isa/globals/sloppy-default.abc",
       "sha256": "cdd94b3a72894eafb04757068e4face2fdf5f0e54e76d01a58ec362c57e9902c",
       "opcodes": [
@@ -8350,6 +8645,18 @@
         0,
         64,
         68,
+        98,
+        101
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "Script emission only; native global lexical TDZ and strictness differ. Not a completion oracle."
+    },
+    {
+      "path": "tests/fixtures/isa/globals/sloppy-o1.abc",
+      "sha256": "cdd94b3a72894eafb04757068e4face2fdf5f0e54e76d01a58ec362c57e9902c",
+      "opcodes": [
+        64,
         98,
         101
       ],
@@ -8401,6 +8708,27 @@
       "note": "Script emission only; native global lexical TDZ and strictness differ. Not a completion oracle."
     },
     {
+      "path": "tests/fixtures/isa/globals/tdz-o1.abc",
+      "sha256": "77d0d7d40a84afa93e90ad88e19ad3d77d040c656c06f577a47ec247f2734756",
+      "opcodes": [
+        28,
+        63,
+        66,
+        67,
+        72,
+        77,
+        96,
+        97,
+        98,
+        101,
+        109,
+        213
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "Script emission only; native global lexical TDZ and strictness differ. Not a completion oracle."
+    },
+    {
       "path": "tests/fixtures/isa/globals/wide-default.abc",
       "sha256": "b377e4ad0a4cac552e4fef910ec2804bf146f49ee7a887c342835858196461da",
       "opcodes": [
@@ -8430,6 +8758,26 @@
         65,
         68,
         72,
+        97,
+        98,
+        101,
+        127,
+        140,
+        141
+      ],
+      "classification": "Unmeasured",
+      "oracles": {},
+      "note": "Script emission only; native global lexical TDZ and strictness differ. Not a completion oracle."
+    },
+    {
+      "path": "tests/fixtures/isa/globals/wide-o1.abc",
+      "sha256": "b377e4ad0a4cac552e4fef910ec2804bf146f49ee7a887c342835858196461da",
+      "opcodes": [
+        0,
+        10,
+        65,
+        72,
+        96,
         97,
         98,
         101,
@@ -8533,6 +8881,41 @@
       "oracles": {}
     },
     {
+      "path": "tests/fixtures/isa/global_scripts/bindings-O1.abc",
+      "sha256": "36168c10938f48de91d234df4000c48e54e5eac2820950d3d41b9b59252a653f",
+      "profile": 6,
+      "opcodes": [
+        0,
+        5,
+        8,
+        9,
+        10,
+        12,
+        42,
+        45,
+        51,
+        53,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        71,
+        72,
+        96,
+        97,
+        98,
+        100,
+        101,
+        109,
+        112,
+        121,
+        127
+      ],
+      "oracles": {}
+    },
+    {
       "path": "tests/fixtures/isa/global_scripts/closures-default.abc",
       "sha256": "b76da253484a6e8581c9deac4e954fb83ce7e7ddb1e5d811ee29e9344c282fbe",
       "profile": 6,
@@ -8576,6 +8959,33 @@
         65,
         67,
         68,
+        71,
+        72,
+        96,
+        97,
+        98,
+        100,
+        101,
+        109,
+        121,
+        127
+      ],
+      "oracles": {}
+    },
+    {
+      "path": "tests/fixtures/isa/global_scripts/closures-O1.abc",
+      "sha256": "b76da253484a6e8581c9deac4e954fb83ce7e7ddb1e5d811ee29e9344c282fbe",
+      "profile": 6,
+      "opcodes": [
+        5,
+        9,
+        40,
+        41,
+        51,
+        63,
+        64,
+        65,
+        67,
         71,
         72,
         96,
@@ -8635,6 +9045,27 @@
       "oracles": {}
     },
     {
+      "path": "tests/fixtures/isa/global_scripts/errors-O1.abc",
+      "sha256": "8a9f2eea6044042f9b2c551970381b01f6bcebd09f446fdb5997c6e81e9a815c",
+      "profile": 6,
+      "opcodes": [
+        9,
+        51,
+        63,
+        64,
+        67,
+        71,
+        96,
+        97,
+        98,
+        100,
+        101,
+        109,
+        127
+      ],
+      "oracles": {}
+    },
+    {
       "path": "tests/fixtures/isa/global_scripts/sloppy-default.abc",
       "sha256": "e4a9e366cb530b089a5aa071cb1c4a12447a44b6aea80339d91aefac6cc499dd",
       "profile": 6,
@@ -8653,6 +9084,17 @@
         0,
         64,
         68,
+        98,
+        101
+      ],
+      "oracles": {}
+    },
+    {
+      "path": "tests/fixtures/isa/global_scripts/sloppy-O1.abc",
+      "sha256": "e4a9e366cb530b089a5aa071cb1c4a12447a44b6aea80339d91aefac6cc499dd",
+      "profile": 6,
+      "opcodes": [
+        64,
         98,
         101
       ],
@@ -8691,6 +9133,29 @@
         62,
         65,
         68,
+        72,
+        96,
+        97,
+        98,
+        101,
+        109,
+        127,
+        128,
+        140,
+        141,
+        145,
+        203
+      ],
+      "oracles": {}
+    },
+    {
+      "path": "tests/fixtures/isa/global_scripts/wide-O1.abc",
+      "sha256": "c0138bd2ce84e848929ac2e0e6e9fbb507f40a218480a16748d78a1a16579101",
+      "profile": 6,
+      "opcodes": [
+        0,
+        10,
+        65,
         72,
         96,
         97,
@@ -8760,6 +9225,31 @@
       "oracles": {}
     },
     {
+      "path": "tests/fixtures/isa/global_scripts/lexical_closures-O1.abc",
+      "sha256": "73f557b6bc66452d7bc239f695f077660c5fe34bbbe915d1cbc1d46262fb6041",
+      "profile": 6,
+      "opcodes": [
+        5,
+        9,
+        40,
+        41,
+        51,
+        63,
+        64,
+        67,
+        71,
+        72,
+        96,
+        97,
+        98,
+        100,
+        101,
+        109,
+        121
+      ],
+      "oracles": {}
+    },
+    {
       "path": "tests/fixtures/isa/global_scripts/lexical_errors-default.abc",
       "sha256": "1974df41491c272491aae2da67169ec24ec1f55ec23adda56371d42a418af3a6",
       "profile": 6,
@@ -8803,6 +9293,26 @@
       "oracles": {}
     },
     {
+      "path": "tests/fixtures/isa/global_scripts/lexical_errors-O1.abc",
+      "sha256": "1974df41491c272491aae2da67169ec24ec1f55ec23adda56371d42a418af3a6",
+      "profile": 6,
+      "opcodes": [
+        9,
+        51,
+        63,
+        64,
+        67,
+        71,
+        96,
+        97,
+        98,
+        100,
+        101,
+        109
+      ],
+      "oracles": {}
+    },
+    {
       "path": "tests/fixtures/isa/global_scripts/lexical_wide-default.abc",
       "sha256": "fe7584ee3c2af8cc92078f0a046398caef9d7d2d4e9c6cac062d35a32b2cdc18",
       "profile": 6,
@@ -8830,6 +9340,24 @@
         62,
         68,
         72,
+        97,
+        98,
+        101,
+        109,
+        140,
+        141,
+        145
+      ],
+      "oracles": {}
+    },
+    {
+      "path": "tests/fixtures/isa/global_scripts/lexical_wide-O1.abc",
+      "sha256": "fe7584ee3c2af8cc92078f0a046398caef9d7d2d4e9c6cac062d35a32b2cdc18",
+      "profile": 6,
+      "opcodes": [
+        10,
+        72,
+        96,
         97,
         98,
         101,
@@ -8907,6 +9435,38 @@
       "oracles": {}
     },
     {
+      "path": "tests/fixtures/isa/global_scripts/lexicals-O1.abc",
+      "sha256": "8143816ab8955825600946937e39802193b1e7c2f660e4429926bfc47a4b8313",
+      "profile": 6,
+      "opcodes": [
+        5,
+        8,
+        9,
+        10,
+        12,
+        42,
+        45,
+        51,
+        53,
+        63,
+        64,
+        66,
+        67,
+        68,
+        71,
+        72,
+        96,
+        97,
+        98,
+        100,
+        101,
+        109,
+        112,
+        121
+      ],
+      "oracles": {}
+    },
+    {
       "path": "tests/fixtures/isa/construct_spread/basic-default.abc",
       "sha256": "498f7d48b8c67b15a1c7d871f221cdfbcb6c1b94ec8ec988369a2767d4d50bf1",
       "profile": 6,
@@ -8961,6 +9521,32 @@
       ]
     },
     {
+      "path": "tests/fixtures/isa/construct_spread/basic-O1.abc",
+      "sha256": "498f7d48b8c67b15a1c7d871f221cdfbcb6c1b94ec8ec988369a2767d4d50bf1",
+      "profile": 6,
+      "opcodes": [
+        5,
+        6,
+        33,
+        51,
+        53,
+        66,
+        67,
+        96,
+        97,
+        98,
+        100,
+        101,
+        112,
+        120,
+        124,
+        180,
+        198,
+        207,
+        254
+      ]
+    },
+    {
       "path": "tests/fixtures/isa/construct_spread/refusal-default.abc",
       "sha256": "bbfdcd610e3a06f5ba5c65b1230a21f0a3de2ac3f5242d9204db8109489acf9b",
       "profile": 6,
@@ -8988,6 +9574,24 @@
         51,
         66,
         68,
+        96,
+        97,
+        98,
+        100,
+        101,
+        124,
+        180,
+        198
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/construct_spread/refusal-O1.abc",
+      "sha256": "bbfdcd610e3a06f5ba5c65b1230a21f0a3de2ac3f5242d9204db8109489acf9b",
+      "profile": 6,
+      "opcodes": [
+        5,
+        51,
+        66,
         96,
         97,
         98,
@@ -9051,6 +9655,31 @@
       ]
     },
     {
+      "path": "tests/fixtures/isa/construct_spread/wide-O1.abc",
+      "sha256": "e96d465075c150fc0c6565de3bee028a969f264faeb269749691481378291ee4",
+      "profile": 6,
+      "opcodes": [
+        33,
+        51,
+        66,
+        67,
+        96,
+        97,
+        98,
+        100,
+        101,
+        112,
+        117,
+        124,
+        129,
+        144,
+        181,
+        198,
+        200,
+        207
+      ]
+    },
+    {
       "path": "tests/fixtures/isa/misc_evidence/namespace-default.abc",
       "sha256": "6f08342222dea73639d732027725c5f0b7f00308a495f31ccd502245c9149b3e",
       "profile": 6,
@@ -9091,6 +9720,25 @@
       ]
     },
     {
+      "path": "tests/fixtures/isa/misc_evidence/namespace-O1.abc",
+      "sha256": "6f08342222dea73639d732027725c5f0b7f00308a495f31ccd502245c9149b3e",
+      "profile": 6,
+      "opcodes": [
+        9,
+        51,
+        60,
+        61,
+        66,
+        96,
+        97,
+        100,
+        101,
+        123,
+        124,
+        2558
+      ]
+    },
+    {
       "path": "tests/fixtures/isa/misc_evidence/dynamic-default.abc",
       "sha256": "2b17dfd54d2d849ef6890502a54dad1d27bc939eddebe60d8955b4078702ddf3",
       "profile": 6,
@@ -9111,6 +9759,19 @@
         0,
         51,
         68,
+        96,
+        100,
+        101,
+        124,
+        189
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/misc_evidence/dynamic-O1.abc",
+      "sha256": "2b17dfd54d2d849ef6890502a54dad1d27bc939eddebe60d8955b4078702ddf3",
+      "profile": 6,
+      "opcodes": [
+        51,
         96,
         100,
         101,
@@ -9183,6 +9844,38 @@
       ]
     },
     {
+      "path": "tests/fixtures/isa/misc_evidence/array_pattern-O1.abc",
+      "sha256": "e0dfe32f258b8d98f3cf0e8afe1397317e4171d15a5a12edfc693f0755771bc5",
+      "profile": 6,
+      "opcodes": [
+        0,
+        2,
+        3,
+        15,
+        16,
+        45,
+        51,
+        66,
+        68,
+        77,
+        79,
+        81,
+        96,
+        97,
+        100,
+        101,
+        103,
+        112,
+        124,
+        155,
+        213,
+        254,
+        1534,
+        5115,
+        5371
+      ]
+    },
+    {
       "path": "tests/fixtures/isa/misc_evidence/symbol-default.abc",
       "sha256": "59980255da0807762cfe8532f3bc9916c99a8aaa345dfd7f291832cd27a3b64e",
       "profile": 6,
@@ -9203,6 +9896,18 @@
         51,
         63,
         68,
+        100,
+        101,
+        124
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/misc_evidence/symbol-O1.abc",
+      "sha256": "59980255da0807762cfe8532f3bc9916c99a8aaa345dfd7f291832cd27a3b64e",
+      "profile": 6,
+      "opcodes": [
+        51,
+        63,
         100,
         101,
         124
@@ -9232,6 +9937,21 @@
         4,
         51,
         68,
+        96,
+        97,
+        100,
+        101,
+        124,
+        153
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/misc_evidence/nameset-O1.abc",
+      "sha256": "1d98137413e5d175ee61b66bc23787e9080eb649b312f5ec79c5aef15cd48245",
+      "profile": 6,
+      "opcodes": [
+        4,
+        51,
         96,
         97,
         100,
@@ -9271,6 +9991,26 @@
         53,
         66,
         68,
+        96,
+        97,
+        98,
+        100,
+        101,
+        112,
+        124,
+        153,
+        1019
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/misc_evidence/property_key-O1.abc",
+      "sha256": "468d82461a7e778a7c5337541a20a5a6e3e4661c16c72cb20024e63ae11cd706",
+      "profile": 6,
+      "opcodes": [
+        51,
+        52,
+        53,
+        66,
         96,
         97,
         98,
@@ -9325,6 +10065,26 @@
       "oracles": {}
     },
     {
+      "path": "tests/fixtures/isa/computed_names/basic-O1.abc",
+      "sha256": "e531e4f2029b74d89240ece78d47835375e72669cbb8b4c1083a5d46e47337aa",
+      "profile": 6,
+      "opcodes": [
+        4,
+        7,
+        51,
+        66,
+        96,
+        97,
+        98,
+        100,
+        101,
+        124,
+        153,
+        220
+      ],
+      "oracles": {}
+    },
+    {
       "path": "tests/fixtures/isa/computed_names/wide-default.abc",
       "sha256": "4759a1360090a1d235b62f8179ed70cb1ae5458d1ee4517bf623fd40e49692be",
       "profile": 6,
@@ -9367,6 +10127,26 @@
       "oracles": {}
     },
     {
+      "path": "tests/fixtures/isa/computed_names/wide-O1.abc",
+      "sha256": "4759a1360090a1d235b62f8179ed70cb1ae5458d1ee4517bf623fd40e49692be",
+      "profile": 6,
+      "opcodes": [
+        4,
+        51,
+        66,
+        96,
+        97,
+        98,
+        100,
+        101,
+        116,
+        124,
+        144,
+        210
+      ],
+      "oracles": {}
+    },
+    {
       "path": "tests/fixtures/isa/dynamic_import/basic-default.abc",
       "sha256": "5b069a39bb5cff3c54db3969a1528357fd7e1177013fb0fddaa056a12cb5b31e",
       "profile": 6,
@@ -9393,6 +10173,23 @@
         51,
         66,
         68,
+        96,
+        97,
+        100,
+        101,
+        124,
+        189
+      ],
+      "oracles": {}
+    },
+    {
+      "path": "tests/fixtures/isa/dynamic_import/basic-O1.abc",
+      "sha256": "5b069a39bb5cff3c54db3969a1528357fd7e1177013fb0fddaa056a12cb5b31e",
+      "profile": 6,
+      "opcodes": [
+        45,
+        51,
+        66,
         96,
         97,
         100,

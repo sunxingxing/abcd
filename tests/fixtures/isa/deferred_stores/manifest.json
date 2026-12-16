@@ -21,6 +21,24 @@
     "tests/fixtures/isa/deferred_stores/deferred.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/deferred_stores/deferred.js",
+   "path": "tests/fixtures/isa/deferred_stores/deferred-O1.abc",
+   "sha256": "147f94f4447d0d803e464eac65f1ab4d3a258d29e3f5a70fba4815f4ad38c76c",
+   "source_sha256": "dfb78ac881fa599589bf51089908539d438c261c5628aeae1f27fedbd3ab0dbe",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=deferred_stores",
+    "--source-file=deferred.js",
+    "--output=tests/fixtures/isa/deferred_stores/deferred-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/deferred_stores/deferred.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only."

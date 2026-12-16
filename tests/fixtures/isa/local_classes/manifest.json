@@ -21,6 +21,24 @@
     "tests/fixtures/isa/local_classes/classes.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/local_classes/classes.js",
+   "path": "tests/fixtures/isa/local_classes/classes-O1.abc",
+   "sha256": "fee58e00858ff5135e59165ac8b779968b8252c3d8d62ac6739ad6b4ee0df47a",
+   "source_sha256": "123a148f07e1299668c713ed3517ebad2a185a51327e9db70b81ed9e5059d5fb",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=local_classes",
+    "--source-file=classes.js",
+    "--output=tests/fixtures/isa/local_classes/classes-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/local_classes/classes.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "O0 only. A class reading a later-declared let (deferred declaration) and a class in an inner function capturing an outer function's binding still refuse."

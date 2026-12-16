@@ -22,6 +22,24 @@
     "tests/fixtures/isa/module_entry_try/entry.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/module_entry_try/entry.js",
+   "path": "tests/fixtures/isa/module_entry_try/entry-O1.abc",
+   "sha256": "8597bd486a0d2385d51f3f8200b8d436304bf8bacdde7d4c69fbd11c1b59dbc5",
+   "source_sha256": "16be9a629b5f419d511b8d639061948c0fbf009a36f6e407898fc007db8da20b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=module_entry_try",
+    "--source-file=entry.js",
+    "--output=tests/fixtures/isa/module_entry_try/entry-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/module_entry_try/entry.js"
+   ],
+   "profile": 6
   }
  ]
 }

@@ -72,6 +72,24 @@
     "tests/fixtures/isa/wide_ops/else.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/wide_ops/typeof.js",
+   "path": "tests/fixtures/isa/wide_ops/typeof-O1.abc",
+   "sha256": "82f48697b408eb6ebcb1dc937cc862d1b6c795ea6875fe428e440d5bf09ba002",
+   "source_sha256": "397d87ade2e42f9fbbaaa62afbe92bf8c1d556d773e9cb01474d484f3cf869ee",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=wideOps",
+    "--source-file=typeof.js",
+    "--output=tests/fixtures/isa/wide_ops/typeof-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/wide_ops/typeof.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "if/else O0 builds exceed the existing per-function printer budget at 2000 statements and are omitted; JMP_IMM32 appears only there."
