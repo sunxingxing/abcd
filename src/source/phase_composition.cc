@@ -92,7 +92,8 @@ class Composition {
  public:
   Composition(const ValueProgram& graph, const EvaluationPlan& plan, bool checked = false, bool transitive = false, const ExceptionResultStages* normal = nullptr,
       bool propose_native_fields = false, bool checked_staged_arguments = false,
-      std::optional<ReferenceArguments>* argument_ancestry = nullptr)
+      std::optional<ReferenceArguments>* argument_ancestry = nullptr,
+      std::vector<NestedLiteralMember>* staged_members = nullptr)
       : graph_(graph), plan_(plan),
         corridors_(normal ? PhaseCorridors(graph, plan, *normal, normal->entry,
             PhaseLiteralIntervals::kInclude, checked ? CheckedReadFusion::kCompose : CheckedReadFusion::kStandalone) :
@@ -119,7 +120,7 @@ class Composition {
       const auto domain = checked && !normal ? (checked_staged_arguments ?
           LiteralReferenceDomain::kNativeWithStagedArguments : LiteralReferenceDomain::kNativeExpressions) :
           transitive ? LiteralReferenceDomain::kEagerArguments : LiteralReferenceDomain::kMemberCalls;
-      literal_atoms_ = IndexLiteralReferences(graph, plan, &literal_members_, domain, &nested_literal_intervals_);
+      literal_atoms_ = IndexLiteralReferences(graph, plan, &literal_members_, domain, &nested_literal_intervals_, staged_members);
     }
     const auto roots = IndexPhaseInlineRoots(graph, plan);
     region_of_.resize(graph.ops.size()); join_of_.resize(graph.blocks.size());
@@ -978,16 +979,14 @@ class Composition {
       output.push_back(failure);
     }
   }
-  void MaskLiteralMembers(std::vector<std::uint8_t>& mask) {
+  void MaskLiteralMembers(std::vector<std::uint8_t>& mask, std::span<const NestedLiteralMember> staged) {
     // Only forests reached from independently verified composition roots may
     // replace interval equations. Include their full original event membership,
     // especially implicit definition-base uses, not just the allocation token.
     std::vector<OpId> inline_roots;
-    for (std::size_t i = 0; i < literal_members_.size(); ++i) {
-      const auto owner = literal_members_[i];
-      if (!owner || !mask[owner->value]) continue;
+    const auto cover = [&](std::size_t i, OpId owner) {
       const bool verified_member = !verified_literal_arm_members_.empty() && verified_literal_arm_members_[i];
-      if (mask[i] && i != owner->value && !verified_member &&
+      if (mask[i] && i != owner.value && !verified_member &&
           !(i < plan_.literal_fields.members.size() && plan_.literal_fields.members[i] == owner)) {
         if (inline_roots.empty()) inline_roots = IndexPhaseInlineRoots(graph_, plan_);
         auto field = inline_roots[i];
@@ -1007,6 +1006,17 @@ class Composition {
             (IsStagedLiteral(plan_.literals ? &*plan_.literals : nullptr, field) || verified_arm));
       }
       mask[i] = 1;
+    };
+    for (std::size_t i = 0; i < literal_members_.size(); ++i) {
+      const auto owner = literal_members_[i];
+      if (owner && mask[owner->value]) cover(i, *owner);
+    }
+    // A composition can end inside an enclosing object. Propagate only
+    // down the verified construction tree, never to a sibling or parent.
+    for (const auto [allocation, member] : staged) {
+      const auto outer = LiteralOwner(allocation);
+      if (outer && !mask[outer->value] && mask[allocation.value] && LiteralOwner(member) == outer)
+        cover(member.value, *outer);
     }
   }
   std::optional<OpId> LiteralOwner(OpId id) const {
@@ -1851,7 +1861,9 @@ ResultSavedComposition PlanResultSavedExpressions(const ValueProgram& graph, con
 std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph, const EvaluationPlan& plan,
     const ExceptionResultStages& normal, const ResultSavedComposition& proposal) {
   Require(plan.flow == EvaluationFlow::kPhased);
-  Composition proof(graph, plan, !plan.guarded_reads.empty(), true, &normal); proof.Load(proposal.operands);
+  std::vector<NestedLiteralMember> staged;
+  Composition proof(graph, plan, !plan.guarded_reads.empty(), true, &normal, false, false, nullptr, &staged);
+  proof.Load(proposal.operands);
   std::vector<std::uint8_t> covered; covered.resize(graph.ops.size());
   for (std::size_t i = 0; i < proposal.roots.size(); ++i) {
     Require(!i || proposal.roots[i - 1] < proposal.roots[i]);
@@ -1869,7 +1881,7 @@ std::vector<std::uint8_t> VerifyResultSavedExpressions(const ValueProgram& graph
   // The saved-call replay can consume the same complete literal interval as
   // regular composition. Keep its separately verified members in the mask.
   MaskMemberUpdates(plan, covered);
-  proof.MaskLiteralMembers(covered);
+  proof.MaskLiteralMembers(covered, staged);
   return covered;
 }
 static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, EvaluationPlan& plan,
@@ -2367,7 +2379,8 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
     Require(!input || input->value < graph.uses.size());
     return input ? ReferenceProof::kEarlierOperand : ReferenceProof::kComplete;
   };
-  Composition proof(graph, plan, false, true);
+  std::vector<NestedLiteralMember> staged;
+  Composition proof(graph, plan, false, true, nullptr, false, false, nullptr, &staged);
   proof.BorrowVerifiedEmission(verified_emission);
   auto replay = plan.phase_reference_replays.begin();
   for (const auto root : plan.phase_compositions) {
@@ -2388,7 +2401,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   }
   proof.VerifyArraySpans();
   if (!plan.phase_compositions.empty()) MaskMemberUpdates(plan, mask);
-  proof.MaskLiteralMembers(mask);
+  proof.MaskLiteralMembers(mask, staged);
   verify_earlier_arguments([&](const PhaseArgumentOperand& argument) {
     proof.VerifyEarlierArgument(argument, prefix_ends, reference_prefixes);
   });

@@ -287,7 +287,8 @@ class FieldEffectOrder {
 ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, ObjectMode mode = ObjectMode::kDiscover,
                        std::span<const std::uint32_t> member_arguments = {},
                        std::span<const std::pair<OpId, OpId>> native_projections = {},
-                       std::pmr::vector<OpId>* immediate_leaves = nullptr) {
+                       std::pmr::vector<OpId>* immediate_leaves = nullptr,
+                       std::vector<NestedLiteralMember>* staged_members = nullptr) {
   const bool index_members = mode == ObjectMode::kIndexEagerInputs;
   ObjectOperands result;
   auto& selected = result.ends;
@@ -654,7 +655,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
       if (!selected[id.value]) continue;
       if (result.operands[id.value] && child_fields[id.value]) {
         const auto definition = *child_fields[id.value];
-        enclosing[id.value] = enclosing[allocations[definition.value]->value];
+        const auto parent = *allocations[definition.value];
+        enclosing[id.value] = enclosing[parent.value];
+        if (staged_members && enclosing[id.value] && enclosing[id.value] != parent)
+          staged_members->push_back({parent, id});
       }
       if (result.eager_inputs[id.value]) {
         if (catches[id.value] && phases.NeedsLocalStage(*catches[id.value])) result.eager_inputs[id.value].reset();
@@ -668,7 +672,10 @@ ObjectOperands Objects(const ValueProgram& graph, const EvaluationPlan& plan, Ob
     }
     for (std::size_t i = 0; i < roots.size(); ++i) {
       const auto root = roots[i];
-      result.members[i] = enclosing[allocations[root.value].value_or(root).value];
+      const auto allocation = allocations[root.value].value_or(root);
+      result.members[i] = enclosing[allocation.value];
+      if (staged_members && result.members[i] && result.members[i] != allocation && i != allocation.value)
+        staged_members->push_back({allocation, OpId{static_cast<std::uint32_t>(i)}});
     }
   }
   for(const auto& object:plan.literal_fields.objects){selected[object.allocation.value]=object.last;}
@@ -912,7 +919,7 @@ static bool LiteralExpressionInput(const ValueProgram& graph, const EvaluationPl
 // original position relative to member lookup, other operands and invocation.
 static void IndexStagedLiteralReferences(
     const ValueProgram& graph, const EvaluationPlan& plan, std::vector<std::optional<LiteralReferenceView>>& result,
-    std::vector<std::optional<OpId>>& owned) {
+    std::vector<std::optional<OpId>>& owned, std::vector<NestedLiteralMember>* staged_members) {
   if (plan.logical_objects.empty() || !plan.literals) return;
   bool has_candidate = false;
   for (std::size_t u = 0; u < graph.uses.size(); ++u) {
@@ -929,7 +936,7 @@ static void IndexStagedLiteralReferences(
     }
   }
   if (!has_candidate) return;
-  const auto objects = Objects(graph, plan, ObjectMode::kIndexEagerInputs);
+  const auto objects = Objects(graph, plan, ObjectMode::kIndexEagerInputs, {}, {}, nullptr, staged_members);
   if (objects.members.empty()) return;
   std::vector<std::uint8_t> blocked;
   blocked.resize(graph.ops.size());
@@ -954,6 +961,12 @@ static void IndexStagedLiteralReferences(
   for (std::size_t i = 0; i < objects.members.size(); ++i) {
     const auto owner = objects.members[i];
     if (owner && !blocked[owner->value]) owned[i] = owner;
+  }
+  if (staged_members) {
+    std::erase_if(*staged_members, [&](const NestedLiteralMember& row) {
+      const auto owner = objects.members[row.allocation.value];
+      return !owner || blocked[owner->value] || objects.members[row.member.value] != owner;
+    });
   }
 }
 
@@ -1066,7 +1079,8 @@ static void IndexExpressionLiteralReferences(const ValueProgram& graph, const Ev
 std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
     const ValueProgram& graph, const EvaluationPlan& plan,
     std::vector<std::optional<OpId>>* members,
-    LiteralReferenceDomain domain, std::vector<std::optional<OpId>>* nested_intervals) {
+    LiteralReferenceDomain domain, std::vector<std::optional<OpId>>* nested_intervals,
+    std::vector<NestedLiteralMember>* staged_members) {
   std::vector<std::optional<OpId>> local;
   auto& owned=members?*members:local;
   if (domain == LiteralReferenceDomain::kNativeExpressions ||
@@ -1074,7 +1088,7 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
     std::vector<std::optional<LiteralReferenceView>> result;
     IndexExpressionLiteralReferences(graph, plan, result, owned);
     if (domain == LiteralReferenceDomain::kNativeWithStagedArguments)
-      IndexStagedLiteralReferences(graph, plan, result, owned);
+      IndexStagedLiteralReferences(graph, plan, result, owned, staged_members);
     return result;
   }
   auto result=IndexLegacyLiteralReferences(graph,plan,&owned);
@@ -1091,7 +1105,7 @@ std::vector<std::optional<LiteralReferenceView>> IndexLiteralReferences(
       result[owner->value]->thrower=OpId{static_cast<std::uint32_t>(i)};
   }
   if (domain == LiteralReferenceDomain::kEagerArguments) {
-    IndexStagedLiteralReferences(graph, plan, result, owned);
+    IndexStagedLiteralReferences(graph, plan, result, owned, staged_members);
     IndexExpressionLiteralReferences(graph, plan, result, owned, true, nested_intervals);
   } else if (HasArraySelections(plan))
     IndexExpressionLiteralReferences(graph, plan, result, owned, false);
