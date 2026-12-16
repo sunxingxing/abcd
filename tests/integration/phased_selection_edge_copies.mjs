@@ -114,7 +114,7 @@ async function checkOperandStages() {
   const earlier = condition => `("state=" + !data.read + "; " + ${choice(condition)}) + ""`;
   const bothApis = {apis: [12, 18]};
   const unoptimized = {apis: [12, 18], levels: [0]};
-  for (const [name, argument, {apis = [18], levels = [0, 2], snapshotChanges = false} = {}] of [
+  for (const [name, argument, {apis = [18], levels = [0, 1, 2], snapshotChanges = false} = {}] of [
     ['reference-argument', select],
     ['reference-conversion', conversion],
     ['reference-suffix', `(${conversion}) + ""`],
@@ -184,7 +184,7 @@ async function checkSharedNestedArm() {
     const original = (await load(source)).run;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const prefix = join(root, `${name}-O${opt}`);
       compile(input, prefix + '.abc', 18, opt);
       execFileSync(structure, [prefix + '.abc', prefix, '--debug-artifacts']);
@@ -277,7 +277,7 @@ async function checkEarlierArmOperand() {
     const original = (await load(source)).run;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const api of [12, 18, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${name}-${api}-O${opt}`;
       const output = join(root, label);
       compile(input, output + '.abc', api, opt);
@@ -385,7 +385,7 @@ try {
     const original = (await load(source)).probe;
     const input = join(root, name + '.js');
     writeFileSync(input, source);
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const prefix = join(root, `${name}-API${api}-O${opt}`);
       compile(input, prefix + '.abc', api, opt);
       execFileSync(structure, [prefix + '.abc', prefix, '--value-source']);

@@ -17,11 +17,11 @@ const cases = {
   distinct: [`return target.consume([flag ? input.other : tag, ${selected}]);`, [2], true],
   flat: [`return target.consume(${selected});`, [2], true],
   separate: [`const inner = ${selected}; return target.consume([tag, inner]);`, [2], true],
-  unconditional: [`return target.consume([tag, ${bare}]);`, [0, 2], false],
-  element: [`return target.consume(${selectedElement});`, [0, 2], false],
+  unconditional: [`return target.consume([tag, ${bare}]);`, [0, 1, 2], false],
+  element: [`return target.consume(${selectedElement});`, [0, 1, 2], false],
   elementFields: [`return target.consume({title: input.field,
-    rows: [...list.map(x => x.id), {n: flag || tag, m: flag && input.other}]});`, [0, 2], false],
-  savedElement: [`const saved = ${selectedElement}; return target.consume(saved);`, [0, 2], false],
+    rows: [...list.map(x => x.id), {n: flag || tag, m: flag && input.other}]});`, [0, 1, 2], false],
+  savedElement: [`const saved = ${selectedElement}; return target.consume(saved);`, [0, 1, 2], false],
 };
 
 function fixture(body) {
@@ -149,7 +149,7 @@ async function checkImportedCallees(directory) {
     observeImportedCallees(original, setOriginal, true, 'duplicate'));
 
   let compared = 0;
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(directory, `imported-callees-O${opt}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
       `--opt-level=${opt}`, `--output=${output}.abc`, source]);
@@ -238,7 +238,7 @@ async function checkNestedImportedCall(directory) {
   assert.notDeepEqual(await observeNestedImportedCall(delayed, setOriginal, true, true), originalOrder);
 
   let compared = 0;
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(directory, `nested-imported-call-O${opt}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
       `--opt-level=${opt}`, `--output=${output}.abc`, source]);

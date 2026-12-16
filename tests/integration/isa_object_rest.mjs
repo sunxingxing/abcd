@@ -73,7 +73,7 @@ async function checkPrivateRestStores(engine, compiler, build) {
     assert.deepEqual(result.events[3], ['captured', false], name);
     if (name === 'caught') assert.equal(result.caught, false);
    }
-   for (const level of [0, 2]) {
+   for (const level of [0, 1, 2]) {
     const output = join(directory, `${name}-O${level}`);
     const abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',

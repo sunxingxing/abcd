@@ -317,7 +317,7 @@ async function checkReceiverInSelectedLiteral() {
       }
     }`;
     const {Example: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `receiver-in-literal-${name}-api${api}`;
       const {row, output} = compile(label, level, code, api);
       assert.ok(row.source_complete, `${label}/O${level} ${JSON.stringify(row.source_failure)}`);
@@ -385,7 +385,7 @@ async function checkRenewedCaptureFrames() {
       }`;
     const {Collector: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
     const name = `renewed-frame-${suspend ? 'async' : 'sync'}-${rethrow ? 'rethrow' : 'catch'}`;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const {row, output} = compile(name, level, code, 24);
       assert.ok(row.source_complete, `${name}/O${level} ${JSON.stringify(row.source_failure)}`);
       const {Collector: recovered} = await import(pathToFileURL(join(output, row.source)));
@@ -458,7 +458,7 @@ async function checkCleanupCaptures() {
       }
     }`;
     const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `cleanup-${name}-api${api}`;
       const {row, output} = compile(label, level, code, api);
       assert.ok(row.source_complete, `${label}/O${level} ${JSON.stringify(row.source_failure)}`);
@@ -517,7 +517,7 @@ async function checkCapturedFieldInitialization() {
       }
     `;
     const {Child: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const {row, output} = compile(name, level, code, 24);
       if (name === 'published-before-super') {
         assert.equal(row.source_status, 3, JSON.stringify(row));
@@ -555,7 +555,7 @@ async function checkExplicitResults() {
     const code = `export class Base {}
       export class Derived extends Base { constructor(input) { ${body} } }`;
     const original = (await load(code)).Derived;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const {row, output} = compile('result-' + name, level, code, 18);
       assert.equal(row.source_status, 0, JSON.stringify({name, level, failure: row.source_failure}));
       const restored = (await load(readFileSync(join(output, row.source), 'utf8'))).Derived;
@@ -630,7 +630,7 @@ async function checkBareReceiverReturns() {
       }`;
     const load = text => import('data:text/javascript,' + encodeURIComponent(text));
     const {Derived: original} = await load(code);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `bare-receiver-${name}-O${level}`;
       const {row, output} = compile(`bare-receiver-${name}`, level, code, 24);
       assert.ok(row.source_complete, `${label} ${JSON.stringify(row.source_failure ?? row.source_printing)}`);
@@ -666,7 +666,7 @@ try {
           ${route === 'caught' ? 'try {' + steps + '} catch (error) { throw error; }' : steps}
         }
       }`;
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const {row, output} = compile('early-' + route + '-' + name, level, code, 18);
         assert.ok(row.source_complete, JSON.stringify(row.source_failure));
         const {Derived} = await import(pathToFileURL(join(output, row.source)));
@@ -716,7 +716,7 @@ try {
   ]) {
     const code = source(body, state);
     const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const {row, output} = compile(name, level, code);
       assert.ok(row.source_complete, `${name}-O${level} ${JSON.stringify(row.source_failure)}`);
       const {Derived: recovered} = await import(pathToFileURL(join(output, row.source)));
@@ -738,7 +738,7 @@ try {
   ]) {
     const code = referenceSource(argument, caught, suspend);
     const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const {row, output} = compile(name, level, code);
       assert.ok(row.source_complete, `${name}-O${level} ${JSON.stringify(row.source_failure)}`);
       const {Derived: recovered} = await import(pathToFileURL(join(output, row.source)));
@@ -766,7 +766,7 @@ try {
         constructor(receiver, publish) { super(receiver); publish(${callback}); }
       }`;
     const {Derived: original} = await import(`data:text/javascript,${encodeURIComponent(code)}`);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const variant = `spread-${name}-api${api}`;
       const {row, output} = compile(variant, level, code, api);
       assert.ok(row.source_complete, `${variant}-O${level} ${JSON.stringify(row.source_failure)}`);

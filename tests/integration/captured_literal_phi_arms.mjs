@@ -75,7 +75,7 @@ async function compareCapturedLiteralPhiArms() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).take;
     const input = join(directory, `captured-phi-literal-${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `captured-phi-literal-${name}-O${opt}`;
       const output = join(directory, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

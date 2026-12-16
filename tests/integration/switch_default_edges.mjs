@@ -64,7 +64,7 @@ console.log(JSON.stringify(runs, (_key,value) => value === undefined ? {$undefin
   assert.equal(expected.status, 0, expected.stderr);
   const scenarios = JSON.parse(expected.stdout).length;
   assert.equal(scenarios, 2600);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     for (const language of [false, true]) {
       const out = join(work, `o${opt}-${language}`);
       const abc = join(fixtures, `implicit_default-o${opt}.abc`);

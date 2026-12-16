@@ -61,7 +61,7 @@ const temporary = mkdtempSync(join(tmpdir(), 'abcd-literal-phi-'));
 try {
   for (const type of ['array', 'object']) {
     const original = await load(join(fixtures, `try-${type}.js`));
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(temporary, `${type}-o${opt}`);
       execFileSync(engine, [join(fixtures, `try-${type}-O${opt}.abc`), output,
         '--workers', '8', '--debug-artifacts']);

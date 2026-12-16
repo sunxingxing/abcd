@@ -77,7 +77,7 @@ async function checkLiteralUpdates() {
     const original = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(root, `literal-update-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `literal-update-${name}-API${api}-O${level}`;
       const out = join(root, label), abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -155,7 +155,7 @@ async function checkSharedArguments() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(root, `shared-argument-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `shared-argument-${name}-O${level}`), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${abc}`, input]);

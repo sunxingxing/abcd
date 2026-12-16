@@ -158,7 +158,7 @@ try {
     writeFileSync(input, code);
     writeFileSync(original, code);
     const expected = await import(pathToFileURL(original));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';

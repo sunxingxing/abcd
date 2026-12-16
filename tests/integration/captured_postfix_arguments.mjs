@@ -58,7 +58,7 @@ try {
   }
   const original = await load(readFileSync(join(fixtures, 'source.js')));
   let count = 0;
-  for (const api of [12, 18]) for (const opt of [0, 2]) {
+  for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
     const variant = `postfix-api${api}-o${opt}`;
     const target = join(output, variant);
     execFileSync(engine, [join(fixtures, `${variant}.abc`), target, '--value-source']);

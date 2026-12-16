@@ -167,7 +167,7 @@ try {
   verify(await import(`data:text/javascript,${encodeURIComponent(source)}`));
   const input = join(scratch, "defaults.js");
   writeFileSync(input, source);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(scratch, `result-${level}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,

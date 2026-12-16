@@ -53,7 +53,7 @@ const dir = mkdtempSync(join(tmpdir(), 'abcd-object-proto-members-'));
 try {
   const input = join(dir, 'proto.js');
   writeFileSync(input, source);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(dir, `proto-O${level}.abc`);
     const output = join(dir, `out-O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

@@ -168,7 +168,7 @@ async function delayedHead(opt, reader) {
 }
 
 try {
-  for (const opt of [0, 2]) for (const reader of ['none', 'class', 'hoisted']) await delayedHead(opt, reader);
+  for (const opt of [0, 1, 2]) for (const reader of ['none', 'class', 'hoisted']) await delayedHead(opt, reader);
   let comparisons = 0;
   // The function is hoisted. Its clone retains the environment before the
   // class store and must check that slot at each actual invocation.
@@ -182,7 +182,7 @@ try {
       export function read(accept) { "use sendable"; ${body} }`;
     const src = join(root, form + '-clone.js');
     writeFileSync(src, input);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(root, form + '-clone-' + opt);
       const options = ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         '--opt-level=' + opt];
@@ -207,7 +207,7 @@ try {
   }
   // A forward reference compiled as an ordinary lexical capture has no
   // clone slot proof, even though the class itself is Sendable.
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const out = join(root, 'lexical-' + opt);
     writeFileSync(out + '.js', `export function read() { "use sendable"; return Box; }
       class Box { constructor() { "use sendable"; } }`);
@@ -223,7 +223,7 @@ try {
     const original = await load(input);
     const src = join(root, `${form}.ts`);
     writeFileSync(src, input);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${form}-${api}-${opt}`;
       const abc = join(root, `${label}.abc`);
       const out = join(root, label);

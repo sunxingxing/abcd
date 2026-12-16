@@ -86,7 +86,7 @@ try {
       writeFileSync(input, source);
       writeFileSync(original, source);
       const oracle = await execute((await import(pathToFileURL(original))).run, name, suspends);
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const output = join(scratch, `${label}-O${level}`);
         const abc = output + '.abc';
         execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${level}`,

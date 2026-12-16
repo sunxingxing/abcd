@@ -348,7 +348,7 @@ async function checkSpreadConstructionArms() {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export function run(owner, input, opts, binding) { ${code} }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, api);
       for (const enabled of [0, 1, 2, 3]) for (const replace of [false, true]) {
         for (const kind of ['iterable', 'nullish', 'invalid']) {
@@ -689,7 +689,7 @@ async function checkArrayPredicateContinuations() {
       };
       assert.notDeepEqual(await observeOrdinary(moved, null, null), await observeOrdinary(original, null, null));
     }
-    for (const api of [12, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, api);
       for (const absent of [null, 'state', 'first', 'second']) {
         for (const fault of [null, 'callee', 'call', 'replacement', 'prefix', 'key', 'coerce key',
@@ -771,7 +771,7 @@ async function testLiteralReferences() {
       try { return ${expression}; } catch (error) { return report(error); }
     }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, 18);
       for (const value of [null, undefined, false, 'present']) {
         for (const fault of [null, 'outer lookup', 'inner lookup', 'first', 'second',
@@ -802,7 +802,7 @@ async function checkBufferedMemberSpread() {
     const source = join(directory, `${label}.mjs`);
     writeFileSync(source, `export function run(items, tail, host) { return ${expression}; }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const api of [17, 24]) for (const level of [0, 2]) {
+    for (const api of [17, 24]) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, label, level, api);
       for (const mode of ['iterable', 'undefined', 'null']) {
         const supply = run => (items, tail, host) =>
@@ -876,7 +876,7 @@ async function checkDecisionCursors() {
       try { if (${condition}) return 1; return 0; } catch (error) { return error; }
     }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, 18);
       for (const gate of [false, true]) for (const threshold of [0, 3, 4]) for (const fault of faults) {
         const expected = await observeDecision(original, gate, threshold, fault);
@@ -923,7 +923,7 @@ async function checkCapturedSpread() {
       return tasks;
     }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, api);
       for (const fault of [null, Symbol('iterator')]) {
         assert.deepEqual(observe(emitted, fault), observe(original, fault), `${name}-${api}-O${level}`);
@@ -988,7 +988,7 @@ async function checkForwardedArrayCatch() {
       return prior;
     }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, 24);
       for (const select of [false, true]) for (const before of [null, 'prepare', 'other', 'await']) {
         for (const after of [null, 'items', 'iterator', 'tail']) {
@@ -1043,7 +1043,7 @@ async function checkLoopConstructSpread() {
     }`);
     const original = (await import(pathToFileURL(source))).run;
     const steps = observe(original, 0)[0].length;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name + 'Loop', level, 18);
       for (let fault = 0; fault <= steps; ++fault)
         assert.deepEqual(observe(emitted, fault), observe(original, fault), `${name}/${level}/${fault}`);
@@ -1105,7 +1105,7 @@ async function checkSavedCalls() {
       });
     }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const {record, label, output} = exportRecord(source, name, level, 18);
       assert.ok(record?.source_complete || record?.approximate_source, label);
       const emitted = join(output, record.source ?? record.approximate_source);
@@ -1160,7 +1160,7 @@ try {
       await run(h);
       return [events, h.ready];
     };
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const actual = await decompile(source, name, level, 18);
       for (const mode of ['source', 'fetch', 'reject', 'empty', 'spread', 'store', 'skip', 'normal'])
         assert.deepEqual(await observe(actual, mode), await observe(expected, mode), name + mode);
@@ -1181,7 +1181,7 @@ try {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export function run(p) { let v, w; while (p.keep()) { p.before(); ${body} } }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, 24);
       const faults = [null, 'keep', 'before', 'get original', 'get replacement', 'key', 'scan',
         'observe', 'slot', 'read', 'follow', 'fallback', 'first iterator', 'second iterator',
@@ -1240,7 +1240,7 @@ try {
     const original = (await import(pathToFileURL(source))).run;
     const conversions = Object.hasOwn(lateConversions, name);
     const apis = conversions || Object.hasOwn(lateSpreads, name) ? [12, 18] : [12];
-    for (const api of apis) for (const level of [0, 2]) {
+    for (const api of apis) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, api);
       const faults = [null, 'callee', 'prefix', 'key', 'coerce key', 'state', 'first',
         'second', 'label', 'list', 'first iterator', 'get map', 'map', 'iterator', 'next', 'value', 'finish', 'call'];
@@ -1259,7 +1259,7 @@ try {
       try { return ${expression}; } catch (error) { return error; }
     }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level);
       for (const value of [null, undefined, false, 0, '', 19]) {
         for (const failure of [null, 'callee', 'first', 'second', 'third', 'fallback', 'construct',
@@ -1283,7 +1283,7 @@ try {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export function run(receiver, input, value, items, keys, fallback) { ${body} }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const api of [17, 24]) for (const level of [0, 2]) {
+    for (const api of [17, 24]) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, api);
       for (const value of [undefined, null, false, 0]) {
         for (const fault of [null, 'member', 'first', 'fallback', 'observe', 'items acquire', 'items next',
@@ -1319,7 +1319,7 @@ try {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export function run(items, tail, host, Entry, Group) { ${body} }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, 18);
       const states = name === 'nestedNullishFallback' ? [false, true, 'both'] : [false, true];
       const faults = [null, 'first iterator', 'first next', 'first done', 'first value',
@@ -1357,7 +1357,7 @@ try {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export function run(items, tail, host, Entry) { ${body} }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, 18);
       for (const absent of [false, true, 'both']) {
         for (const replace of [false, true]) {
@@ -1386,7 +1386,7 @@ try {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export ${async ? 'async ' : ''}function run(out, source, box, select, tail) { ${body} }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, api);
       for (const select of [false, true]) for (const fault of [null, 'out', 'source', 'last', 'make',
         'iterator', 'next', 'call', 'left', 'right', 'replace']) {
@@ -1438,7 +1438,7 @@ try {
       }};
       return [run(out, input), events];
     };
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, 18);
       for (const missing of [true, false])
         for (const fault of [null, 'outer', 'items', 'lookup', 'key', 'project', 'map', 'consume'])
@@ -1457,7 +1457,7 @@ try {
     const source = join(directory, `${name}.mjs`);
     writeFileSync(source, `export ${modifier}function run(out, input, state, absent, start) { ${body} }`);
     const original = (await import(pathToFileURL(source))).run;
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, api);
       for (const absent of [false, true]) for (const replace of [false, true]) {
         for (const fault of [null, 'await', 'send lookup', 'first', 'item', 'left', 'right',
@@ -1498,7 +1498,7 @@ try {
       }
     `);
     const original = (await import(pathToFileURL(source))).run;
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const emitted = await decompile(source, name, level, api, dependency);
       for (const select of [false, true]) for (const replace of [false, true]) {
         for (const fault of [null, 'spread', 'callee', 'options', 'code', 'key conversion',
@@ -1538,7 +1538,7 @@ try {
     writeFileSync(source, `export async function run(value, fallback, rest) {
       try { return [${elements}, ...rest]; } catch (error) { return error; }
     }`);
-    for (const level of count === 800 ? [2] : [0, 2]) {
+    for (const level of count === 800 ? [2] : [0, 1, 2]) {
       const emitted = await decompile(source, name, level);
       let next = 0;
       assert.deepEqual(await emitted(null, () => ++next, [-1]),

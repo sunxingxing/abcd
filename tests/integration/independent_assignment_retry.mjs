@@ -81,7 +81,7 @@ try {
     assert.notDeepEqual(observe(reordered, 1, 0), observe(original, 1, 0));
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${name}-O${opt}`);
       execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${opt}`, `--output=${output}.abc`, input]);
       execFileSync(engine, [`${output}.abc`, output, '--workers', '8', '--debug-artifacts']);

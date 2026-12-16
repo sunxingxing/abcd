@@ -76,7 +76,7 @@ try {
   const expected = new Map();
   for (const scenario of scenarios) expected.set(scenario, await evaluate(oracle, scenario));
   let comparisons = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(directory, `O${level}.abc`);
     const output = join(directory, `O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--output', abc, fixture]);

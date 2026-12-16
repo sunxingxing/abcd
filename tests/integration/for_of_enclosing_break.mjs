@@ -163,7 +163,7 @@ if (process.argv[2] === '--compile') {
       const source = `export ${loop.includes('await ') ? 'async ' : ''}function run(xs, o) { ${loop} return o.end(); }`;
       const file = join(root, name + '.js');
       fs.writeFileSync(file, source);
-      for (const api of [17, 24]) for (const level of [0, 2]) {
+      for (const api of [17, 24]) for (const level of [0, 1, 2]) {
         const label = `${name}-${api}-O${level}`;
         const output = join(root, label);
         const abc = output + '.abc';

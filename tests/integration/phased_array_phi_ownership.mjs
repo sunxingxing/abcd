@@ -222,7 +222,7 @@ try {
       try {${body}} catch (error) { return host.fail(error); }
     }`;
     const original = await load(source);
-    for (const api of [9, 10, 11, 13, 18, 24]) for (const level of [0, 2]) {
+    for (const api of [9, 10, 11, 13, 18, 24]) for (const level of [0, 1, 2]) {
       const recovered = await recover(name, source, api, level);
       const failures = [undefined, 'flag', 'left', 'right', 'a', 'b', 'observe', 'c', 'd', 'convert'];
       for (const flag of [false, true]) for (const left of [undefined, null, false, 0, 'left']) {
@@ -257,7 +257,7 @@ try {
   }
   console.log(`${staged} buffered array comparisons preserve own writes and catch snapshots`);
   let nested = 0;
-  for (const level of [0, 2]) for (const [name, wrapper] of [
+  for (const level of [0, 1, 2]) for (const [name, wrapper] of [
     ['direct', ''], ['call', 'wrap('], ['construct', 'new wrap('],
   ]) for (const dynamic of [false, true]) {
     const source = nestedSource(wrapper, dynamic);
@@ -287,7 +287,7 @@ try {
       input.output(result);
     }`;
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const name = `statement-arm-${Boolean(awaited)}-${elements.replaceAll(/\W/g, '')}`;
       const recovered = await recover(name, source, 18, level);
       for (const flag of [true, false]) for (const status of [0, 1, null, '0']) {

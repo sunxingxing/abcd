@@ -99,7 +99,7 @@ function compareLateKeys() {
         static headers = { [${key}]: hooks.probeValue() };
         ${member ?? ''}
       }`);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const target = join(directory, `${name}-O${opt}`);
       const options = ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
         `--opt-level=${opt}`, '--dump-assembly'];
@@ -149,7 +149,7 @@ async function compareFieldOperands() {
       }`;
     const input = join(directory, name + '.ts');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const target = join(directory, `${name}-O${opt}`);
       const options = ['--module', '--merge-abc', '--extension=ts', `--opt-level=${opt}`];
       execFileSync(compiler, [...options, `--output=${target}.abc`, input]);
@@ -200,7 +200,7 @@ try {
     }
     export const complete = C;`;
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(directory, `${fixture.name}-O${opt}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${opt}`, `--output=${out}.abc`, input]);

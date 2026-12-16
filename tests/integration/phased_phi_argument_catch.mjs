@@ -117,7 +117,7 @@ async function checkAssignedChoices() {
     const name = discarded ? 'assigned-choice-observed' : 'assigned-choice';
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -345,7 +345,7 @@ async function checkNestedResultSaves() {
     const name = `nested-result-${context}${observed ? '-observed' : ''}`;
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -480,7 +480,7 @@ try {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

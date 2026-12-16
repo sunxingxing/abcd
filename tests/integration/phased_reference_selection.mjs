@@ -94,7 +94,7 @@ async function compare(published, output, source, name) {
 try {
   // An earlier selected result is saved before the method lookup. Only
   // the second selection runs during construction of the argument.
-  for (const opt of [0, 2]) for (const tail of ['', ', make(2, obj.z)']) {
+  for (const opt of [0, 1, 2]) for (const tail of ['', ', make(2, obj.z)']) {
     const text = `export function run(obj, make, wrap) {
       const x = obj.x;
       const saved = make(0, x == null ? "" : x);
@@ -138,7 +138,7 @@ try {
   }
   // The selected argument seals the callee after the checked lookup has
   // already been composed. Both calls must keep their own reference.
-  for (const opt of [0, 2]) for (const construct of [false, true]) {
+  for (const opt of [0, 1, 2]) for (const construct of [false, true]) {
     const earlier = construct ? 'new Box(key)' : 'make(key)';
     const text = `let key = "seed";
       export function get() { return key; }

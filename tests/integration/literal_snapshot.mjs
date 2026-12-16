@@ -83,7 +83,7 @@ try {
     const reference = (await import(`data:text/javascript,${encodeURIComponent(original)}`)).create;
     const input = join(scratch, `${form}.js`);
     writeFileSync(input, original);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, `${form}-${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,

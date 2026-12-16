@@ -123,7 +123,7 @@ try {
     return {...row, trace: [...row.trace, ['cleanup', undefined]]};
   });
   let comparisons = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(temporary, `O${level}.abc`);
     const output = join(temporary, `O${level}`);
     run(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--output', abc, fixture]);

@@ -46,7 +46,7 @@ assert.notDeepEqual(run(bypassAll, false, 'finish', 1, 0), run(expected.run, fal
 const dir = mkdtempSync(join(tmpdir(), 'abcd-shared-loop-landings-'));
 let comparisons = 0;
 try {
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(dir, `o${opt}`);
     execFileSync(exporter, [join(fixtures, `shared-loop-landings-o${opt}.abc`), output,
       '--debug-artifacts', '--workers', '8']);

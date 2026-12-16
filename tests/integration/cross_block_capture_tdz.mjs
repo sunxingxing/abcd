@@ -211,7 +211,7 @@ async function checkIterationReads() {
     const {scan: original} = await import('data:text/javascript,' + encodeURIComponent(text));
     if (name === 'early') assert.ok(observeIteration(original, 1, true).some(
       event => event[0] === 'prelude error' && event[1] === 'ReferenceError'));
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `iteration-${name}-${api}-O${level}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', `--target-api-version=${api}`,
@@ -276,7 +276,7 @@ async function checkConditionalStaticFields() {
     const input = join(directory, `phi-fields-${name}.js`);
     writeFileSync(input, code);
     const {define: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(directory, `phi-fields-${name}-${api}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc',
@@ -305,7 +305,7 @@ try {
   writeFileSync(input, source);
   writeFileSync(reference, source);
   const expected = (await import(pathToFileURL(reference))).define;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(directory, 'O' + level);
     const abc = out + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
@@ -336,7 +336,7 @@ try {
     const {setup: original} = await import('data:text/javascript,' + encodeURIComponent(text));
     if (name === 'escaped' || name === 'loopNestedEscape') assert.ok(observeEarly(original, false, false).some(
       entry => Array.isArray(entry) && entry[0] === 'result:read' && entry[1] === 'ReferenceError'));
-    for (const api of [17, 24]) for (const level of [0, 2]) {
+    for (const api of [17, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-O${level}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', `--record-name=${name}`,

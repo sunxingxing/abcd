@@ -87,7 +87,7 @@ try {
   for (const fixture of fixtures) {
     const input = join(scratch, fixture.label + '.js');
     writeFileSync(input, fixture.source);
-    for (const api of [13, 24]) for (const opt of [0, 2]) {
+    for (const api of [13, 24]) for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${fixture.label}-${api}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',

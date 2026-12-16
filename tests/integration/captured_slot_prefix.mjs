@@ -189,7 +189,7 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
   const input = join(directory, 'phased-frame-' + variant + '.js');
   writeFileSync(input, source);
   let retained = 0, gaps = 0;
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const stem = join(directory, 'phased-frame-' + variant + '-O' + opt);
     const abc = stem + '.abc', listing = stem + '.pa', edited = stem + '-missing-pop.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -264,8 +264,8 @@ async function checkPhasedCaptureGap(directory, variant = 'plain') {
     }
   }
   if (inRange) return {retained, gaps};
-  assert.equal(retained, (defaults ? 26 : 16) + 6 * (Number(writes) + Number(captures)));
-  assert.equal(gaps, defaults ? 10 : 6);
+  assert.equal(retained, (defaults ? 39 : 24) + 9 * (Number(writes) + Number(captures)));
+  assert.equal(gaps, defaults ? 15 : 9);
   return {retained, gaps};
 }
 
@@ -305,7 +305,7 @@ async function checkModuleClassSlots(directory) {
       }
     }`;
     const original = await loadClass(code);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = join(directory, `module-class-${Number(inRange)}-O${opt}`);
       const js = stem + '.js', abc = stem + '.abc', listing = stem + '.pa';
       const edited = stem + '-retained-frame.abc', out = stem + '-draft';
@@ -341,7 +341,7 @@ async function checkModuleClassSlots(directory) {
         }
     }
   }
-  assert.equal(comparisons, 20);
+  assert.equal(comparisons, 30);
 }
 
 const directory = mkdtempSync(join(build, 'captured-slot-prefix-'));
@@ -350,7 +350,7 @@ try {
   for (const [name, body, partial, canReturn] of variants) {
     const original = source(body);
     const ref = await load(original);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const pattern = join(directory, name + '-O' + opt);
       const js = pattern + '.js', abc = pattern + '.abc', listing = pattern + '.pa';
       const edited = pattern + '-absent-slot.abc';
@@ -405,8 +405,8 @@ try {
       }
     }
   }
-  assert.equal(retained, 68);
-  assert.equal(gaps, 8);
+  assert.equal(retained, 102);
+  assert.equal(gaps, 12);
   const phased = await checkPhasedCaptureGap(directory);
   const carried = await checkPhasedCaptureGap(directory, 'carried');
   const defaults = await checkPhasedCaptureGap(directory, 'default');

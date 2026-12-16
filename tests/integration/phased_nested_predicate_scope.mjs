@@ -75,7 +75,7 @@ async function checkTransitiveCompletion(dir) {
     const input = join(dir, `${name}-completion.js`);
     writeFileSync(input, source);
     const original = (await load(source)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(dir, `${name}-completion-O${opt}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--opt-level=${opt}`,
         `--output=${out}.abc`, input]);

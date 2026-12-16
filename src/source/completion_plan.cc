@@ -1200,6 +1200,11 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         Append(path.operations, op);
       }
       if (node.arms) {
+        // A later dispatch can end the whole-handler walk. Keep the outer
+        // conditional just as for a labelled region. RetainedHandler still
+        // checks both arms and pairs the single effect interval independently.
+        if (retained && handler && !path.handler_boundary && branches.empty() && labels.empty())
+          path.handler_boundary = id;
         if (path.operations.empty()) return false;
         const auto predicate = path.operations.back();
         if (!std::holds_alternative<ValueBranch>(graph_.ops[predicate.value].operation)) return false;

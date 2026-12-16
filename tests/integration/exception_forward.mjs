@@ -119,7 +119,7 @@ try {
     const { convert: original } = await import(`data:text/javascript,${encodeURIComponent(fixture)}`);
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, fixture);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(scratch, `${name}-${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`,

@@ -20,6 +20,11 @@
       "sha256": "524c96bddb139d9b885fdaf718de74828b59213b93960befc065a69c74678b96"
     },
     {
+      "opt_level": 1,
+      "path": "implicit_default-o1.abc",
+      "sha256": "aa49ccb17524114237ea8a580f540f0447c55a5708a3d931b7cfb476d87e4715"
+    },
+    {
       "opt_level": 2,
       "path": "implicit_default-o2.abc",
       "sha256": "00b36dfaa9f00b79a3b9187986f785c33970e32ea91350c021dd407f11a30ba0"

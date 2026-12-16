@@ -35,13 +35,13 @@ accepted by the contract.
 initializers. Its load of `Progress` needs the Sendable slot proof, so the
 constructor uses the phased source route. The forwarding argument window and
 the success/failure distinction are observable in the same body. The CLI
-test runs both O0 and O2 through a substitute parent in Node after erasing the
+test runs O0, O1 and O2 through a substitute parent in Node after erasing the
 fixture's typed field declaration. It checks 0/1/200/201 arguments, both
 `new.target` forms, receiver replacement, fresh fields and a thrown sentinel.
 The C++ test also compares the phase and normal frame proofs for identity
 copies, changed slots and explicit observations of the original frame.
 
-From the repository root, run the same compiler with `LEVEL` set to `0` and `2`:
+From the repository root, run the same compiler with `LEVEL` set to `0`, `1` and `2`:
 
 ```sh
 /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc \
@@ -57,5 +57,6 @@ SHA-256:
 349a651241dfd86cbdaca715b21a346701ece94349958288e6c5d8954d7c6ce8  fields.abc
 f6ce96ab3d73db92859a69508cf1ded86b317321a86caa079b95f938b8eac284  pure.abc
 0395cff7677a103d5d6626908d8a5c5afe158f18fa1ef8e796fd75efb21d9cda  sendable-O0.abc
+80878fc0ac4ef44f0553d3342f614f1ab43e06b4bb81ec4463049b769c3d6932  sendable-O1.abc
 80878fc0ac4ef44f0553d3342f614f1ab43e06b4bb81ec4463049b769c3d6932  sendable-O2.abc
 ```

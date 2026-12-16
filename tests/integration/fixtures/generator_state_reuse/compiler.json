@@ -19,6 +19,11 @@
       "sha256": "a61fb695900360be5d12a79f0b67e7d3e8670b0969f77350212a99152b4c83a4"
     },
     {
+      "opt_level": 1,
+      "path": "reuse-o1.abc",
+      "sha256": "8a73e721bc6115692daa980fc9bdd8163bf0007870f60b15fd6f65121640e251"
+    },
+    {
       "opt_level": 2,
       "path": "reuse-o2.abc",
       "sha256": "0f6422500a3d733aff5b89f24cc4f258d8e4dbdb70c41c0f4408eeca562fdebe"

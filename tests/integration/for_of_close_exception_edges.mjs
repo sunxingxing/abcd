@@ -75,7 +75,7 @@ try {
     }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     writeFileSync(input, code);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${fixture}-${api}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';

@@ -103,7 +103,7 @@ try {
       const abc = join(directory, 'fixture.abc');
       const original = program.join('\n');
       writeFileSync(source, original);
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const options = ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
           '--dump-assembly', `--opt-level=${level}`];
         const assembly = run(compiler, [...options, `--output=${abc}`, source]);
@@ -144,7 +144,7 @@ try {
     const source = join(directory, 'class-reader.ts');
     const abc = join(directory, 'class-reader.abc');
     writeFileSync(source, original);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const options = ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
         '--dump-assembly', `--opt-level=${level}`];
       const assembly = run(compiler, [...options, `--output=${abc}`, source]);
@@ -170,7 +170,7 @@ try {
     ['shared', [...sharedFunctions, sharedReaders[0][1]]],
   ]) {
     writeFileSync(rewritten, [...program, 'export function replace() { first = second; }'].join('\n'));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const abc = join(directory, 'mutable-reader.abc');
       const assembly = run(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
         '--dump-assembly', `--opt-level=${level}`, `--output=${abc}`, rewritten]);

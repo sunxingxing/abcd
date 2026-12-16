@@ -121,7 +121,7 @@ try {
     assert.notEqual(mutants[i], source, 'mutation not applied ' + i);
     assert.notDeepEqual(await observe(mutants[i]), await observe(oracle), 'mutation escaped ' + i);
   }
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const {record, output} = exportRecord([], `sendable-O${level}`);
     assert.equal(record.source_complete, true, JSON.stringify(record));
     const source = readFileSync(join(output, record.source), 'utf8');

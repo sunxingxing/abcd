@@ -95,7 +95,7 @@ async function checkSinglePass() {
     const original = await load(text);
     const input = join(directory, `${name}.mjs`);
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -178,7 +178,7 @@ async function checkModuleEnumeration() {
     const original = `const fixture = globalThis.__moduleEnumerationFixture; export const readers = []; ${body}`;
     const input = join(directory, `module-${name}.mjs`);
     writeFileSync(input, original);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `module-${name}-API${api}-O${opt}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -207,7 +207,7 @@ try {
   const input = join(directory, 'fixture.mjs');
   writeFileSync(input, source);
   let comparisons = 0;
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(directory, `O${opt}`);
     const abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

@@ -84,7 +84,7 @@ try {
     const expected = await load(original);
     const path = join(root, `${name}.js`);
     writeFileSync(path, original);
-    for (const api of [12, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-api${api}-O${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`,

@@ -16,7 +16,7 @@ try {
  const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).choose;
  for (const [variant, defaults] of Object.entries({
    single: 'a = low', distinct: 'a = low, b = high', shared: 'a = low, b = low',
- })) for (const level of [0, 2]) {
+ })) for (const level of [0, 1, 2]) {
    const base = join(dir, variant + level);
    const program = `const low = 5, high = 8;
      export async function choose(x, ${defaults}) {
@@ -55,7 +55,7 @@ try {
    direct: 'x, y = provider', named: 'x, y = provider.key',
    marker: 'x, a = undefined, y = provider.key', earlier: 'x, a = 1, y = provider.key',
    body: 'x, a = 1, y',
- })) for (const level of [0, 2]) {
+ })) for (const level of [0, 1, 2]) {
    const base = join(dir, variant + level);
    const body = variant === 'body' ? 'if (y === undefined) y = provider.key;' : '';
    const program = `import {provider} from "./defaults";
@@ -105,7 +105,7 @@ try {
   const input = join(dir, `copies-${count}.js`);
   writeFileSync(input, 'export async function copied(value) {\n  "use concurrent";\n' +
       '  let result = await value;\n' + '  result = result;\n'.repeat(count) + '  return result;\n}\n');
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
    const abc = join(dir, `copies-${count}-o${level}.abc`);
    run(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--record-name=copies',
        `--output=${abc}`, input]);

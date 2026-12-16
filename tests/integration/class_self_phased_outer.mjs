@@ -172,7 +172,7 @@ try {
     const source = lateCaptureSource(kind);
     const input = join(directory, `late-${kind}.js`);
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const name = `late-${kind}-O${opt}`;
       const output = join(directory, name), abc = output + '.abc';
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
@@ -192,7 +192,7 @@ try {
     }
   }
   const reference = readFileSync(fixture, 'utf8');
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(directory, `O${level}`), abc = output + '.abc';
     execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, fixture]);
@@ -212,7 +212,7 @@ try {
   const nameCollision = join(directory, 'captured-local.js');
   writeFileSync(nameCollision, capturedLocalSource);
   const oracle = await import('data:text/javascript,' + encodeURIComponent(capturedLocalSource));
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(directory, `captured-local-O${level}`), abc = output + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, nameCollision]);
@@ -229,7 +229,7 @@ try {
   const classStoreFile = join(directory, 'class-store.js');
   writeFileSync(classStoreFile, classStoreSource);
   const classStoreOracle = await import('data:text/javascript,' + encodeURIComponent(classStoreSource));
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(directory, `class-store-O${level}`), abc = output + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, classStoreFile]);

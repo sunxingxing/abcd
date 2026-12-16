@@ -21,18 +21,18 @@ the handler, and close errors whose original priority must be preserved.
 
 `forwarded_close.js` exercises shared ordinary and iterator-close failures
 through one or two transparent handlers, including two independently addressed
-rethrow edges and an outer labelled break. The O0 and O2 builds each pass 2,392
+rethrow edges and an outer labelled break. The O0, O1 and O2 builds each pass 2,392
 Node comparisons. The native tests also check the closed state and the fresh
 entry on each physical rethrow edge.
 
 `relay_closed_gate.js` supplies the same earlier catch selection to two
-physical rethrows. The O0 and O2 port tests verify the bypass for a proven
+physical rethrows. The O0, O1 and O2 port tests verify the bypass for a proven
 closed incoming arm, preserve the ordinary close root, and reject an added
 unproved arm or a different selector owner. `post_close_inner_catch.js` keeps an observable handler
 and cannot publish a transparent relay gate.
 
 `nested_relay_closed_gate.js` forwards the same exception through two catches.
-The second catch also receives fresh exceptions directly. O0 and O2 exercise
+The second catch also receives fresh exceptions directly. O0, O1 and O2 exercise
 the composed closed route through both rethrow exits, retain ordinary close
 roots, and reject a certificate that turns a conditional input into an
 unconditional one.
@@ -47,7 +47,7 @@ would give the wrong expected event order.
 
 `caught_body_close.js` catches a close failure from a return inside the inner
 loop body. On success, the same return continues through the outer iterator's
-close. O0 and O2 exercise the shared qualified tail and require an ArkTS output.
+close. O0, O1 and O2 exercise the shared qualified tail and require an ArkTS output.
 The Node oracle exercises the emitted syntax, and the pinned Ark compiler and
 VM were also used to compare the original and recovered source behavior.
 
@@ -68,7 +68,7 @@ must be refused because the closed-only proof no longer applies.
 `closed_throw_snapshot.js` updates a local in cleanup, then calls an operation
 that can throw into an outer catch after the iterator has closed.
 `closed_throw_join.js` supplies either of two reaching values before cleanup.
-The O0 and O2 fixtures each check 66 cases covering early exit, exhaustion,
+The O0, O1 and O2 fixtures each check 66 cases covering early exit, exhaustion,
 close getter and call failures, throws before and after the store, and caught
 payload identity. The Node harness checks the recovered behavior against a
 trace digest recorded by executing the original bytecode with DevEco's Ark
@@ -77,7 +77,7 @@ preview runtime (`libark_jsruntime.dylib` SHA-256
 
 `selected_close_guard.js` returns a selected captured value or a literal
 from nested iterators under an ordinary catch. The catch observes the last
-saved local if either iterator's getter or close call throws. The O0 and O2
+saved local if either iterator's getter or close call throws. The O0, O1 and O2
 builds each compare 252 Node executions, including both selection arms,
 empty steps, a saved local from the preceding iteration, and missing or invalid
 return results. Both builds exposed a selected guard snapshot that was

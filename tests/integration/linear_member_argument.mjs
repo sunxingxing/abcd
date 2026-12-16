@@ -201,7 +201,7 @@ async function checkSavedArgumentOperands() {
   let count = 0;
   for (const [name, text] of fixtures) {
     const original = await moduleOf(text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `snapshot-${name}-O${opt}`;
       const source = join(root, stem + '.js');
       const abc = join(root, stem + '.abc');
@@ -289,7 +289,7 @@ async function checkDiscardedFieldEffects() {
     const text = `export function run(sink, state) { ${body} }`;
     const original = await moduleOf(text);
     for (const api of [18, 24]) {
-      for (const opt of [0, 2]) {
+      for (const opt of [0, 1, 2]) {
         const stem = `discarded-field-${name}-api${api}-O${opt}`;
         const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
         writeFileSync(input, text);
@@ -370,7 +370,7 @@ async function checkIndexedArgumentSelections() {
       ${body}
     }`;
     const {run: original} = await moduleOf(text);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const stem = `indexed-argument-${name}-${api}-O${opt}`;
       const input = join(root, stem + '.js'), abc = join(root, stem + '.abc'), output = join(root, stem);
       writeFileSync(input, text);
@@ -401,7 +401,7 @@ try {
   for (const [name, body, conditional] of cases) {
     const text = `export function run(sink, key, input, factory) { let slot; ${body} }`;
     const original = await moduleOf(text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `${name}-O${opt}`;
       const source = join(root, stem + '.js');
       const abc = join(root, stem + '.abc');

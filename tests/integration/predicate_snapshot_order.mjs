@@ -164,7 +164,7 @@ async function verifyDeferredSnapshots() {
         return run;
       }`);
     const original = await import(pathToFileURL(input));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const file = recover(name, input, level);
       const recoveredLog = join(dirname(file), "log.mjs");
       copyFileSync(dependency, recoveredLog);
@@ -238,7 +238,7 @@ async function verifyPostfixSnapshots() {
       return run;
     }`);
     const original = await import(pathToFileURL(input));
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const recovered = await import(pathToFileURL(recover(`${name}-api${api}`, input, level, api)));
       assert.deepEqual(observePostfix(recovered.make, "number", true, null).slice(0, 2),
         [["lookup"], ["ReferenceError"]]);
@@ -271,7 +271,7 @@ async function verifyNestedSnapshots() {
       ${test ? "return result === undefined ? saved : result;" : "return [saved, result];"}
     }`);
     const original = await import(pathToFileURL(input));
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const recovered = await import(pathToFileURL(recover(name + "-api" + api, input, level, api)));
       for (const empty of [false, true]) for (const replace of [false, true]) {
         for (const failure of [null, "read", "lookup", "later", "inner", "more", "call", "replacement"]) {
@@ -323,7 +323,7 @@ try {
     const input = join(scratch, `${name}.mjs`);
     writeFileSync(input, source);
     const original = await import(pathToFileURL(input));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const file = recover(name, input, level);
       const recovered = await import(pathToFileURL(file));
       if (name === "argument") {

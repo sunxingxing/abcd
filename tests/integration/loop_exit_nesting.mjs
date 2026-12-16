@@ -101,7 +101,7 @@ async function compareNestedTerminals(directory) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `private-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [12, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;
@@ -157,7 +157,7 @@ async function compareNestedExitPrefixes(directory) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `exit-prefix-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [12, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 24]) for (const level of [0, 1, 2]) {
       const label = `exit-prefix-${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;
@@ -243,7 +243,7 @@ async function compareSiblingContinuations(directory) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
     const input = join(directory, `sibling-${name}.js`);
     writeFileSync(input, text);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-sibling-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -339,7 +339,7 @@ async function compareIteratorEntries(directory) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
     const input = join(directory, `iterator-entry-${name}.js`);
     writeFileSync(input, text);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `iterator-entry-${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -402,7 +402,7 @@ async function compareExhaustionLeavingOuterLoop(directory) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).run;
     const input = join(directory, `exhaustion-leaves-outer-${name}.js`);
     writeFileSync(input, text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `exhaustion-leaves-outer-${name}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;
@@ -425,7 +425,7 @@ async function compareExhaustionLeavingOuterLoop(directory) {
       }
     }
   }
-  assert.equal(comparisons, 440);
+  assert.equal(comparisons, 660);
   return comparisons;
 }
 
@@ -480,7 +480,7 @@ async function compareProtectedExits(directory) {
       const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
       const input = join(directory, `protected-exit-${kind}-${name}.js`);
       writeFileSync(input, source);
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const label = `protected-exit-${kind}-${name}-O${level}`;
         const output = join(directory, label);
         const abc = `${output}.abc`;
@@ -602,7 +602,7 @@ async function compareProtectedDestructuring(directory) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `destructuring-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `destructuring-${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;
@@ -708,7 +708,7 @@ async function compareGeneratorCloseChains(directory) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `generator-close-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `generator-close-${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;
@@ -820,7 +820,7 @@ async function compareNestedIteratorReturns(directory) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `nested-return-${name}-${concurrent}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `nested-return-${name}-${concurrent}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;
@@ -861,7 +861,7 @@ try {
   const destructuringComparisons = await compareProtectedDestructuring(directory);
   const generatorComparisons = await compareGeneratorCloseChains(directory);
   const nestedReturnComparisons = await compareNestedIteratorReturns(directory);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(directory, `O${level}.abc`);
     const output = join(directory, `O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${level}`, '--output', abc, fixture]);

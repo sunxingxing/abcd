@@ -113,7 +113,7 @@ try {
     ...Object.fromEntries(Object.entries(refused).map(([key, [text]]) => [key, text]))})) {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    for (const api of [12, 18]) for (const opt of [0, 2]) {
+    for (const api of [12, 18]) for (const opt of [0, 1, 2]) {
       const label = `${name}-api${api}-O${opt}`;
       const out = join(scratch, label);
       execFileSync(compiler, ['--extension=js', `--target-api-version=${api}`,
@@ -142,7 +142,7 @@ try {
     const source = `"use strict"; const beforeFence = probe.before();\n${body}\nconst afterFence = probe.after();\nvoid 0;`;
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `${name}-api${api}-O${opt}`;
       const out = join(scratch, label);
       execFileSync(compiler, ['--extension=js', '--merge-abc', `--record-name=${name}`,

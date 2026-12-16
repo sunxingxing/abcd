@@ -45,7 +45,7 @@ try {
     const input = join(root, `${name}.js`);
     writeFileSync(input, source);
     const expected = callable(await import('data:text/javascript,' + encodeURIComponent(source)));
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const output = join(root, `${name}-O${optimization}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

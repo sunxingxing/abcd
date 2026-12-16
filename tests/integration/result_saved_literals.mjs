@@ -56,7 +56,7 @@ function observe(fn, old, next, mode, replace) {
 const temporary = mkdtempSync(join(tmpdir(), 'abcd-result-saved-literals-'));
 let checks = 0;
 try {
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(temporary, `opt-${opt}`);
     execFileSync(engine, [join(fixture, `calls-o${opt}.abc`), output, '--value-source']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));

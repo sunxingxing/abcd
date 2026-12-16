@@ -413,7 +413,7 @@ try {
   for (const [kind, body] of Object.entries(fixtures)) {
     const input = join(scratch, `${kind}.js`);
     writeFileSync(input, `"use strict";\n${body}\n`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, `${kind}-${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--commonjs", "--merge-abc", `--opt-level=${level}`,

@@ -45,7 +45,7 @@ try {
     const code = `export async function* run(flag, input) { ${body} }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
     writeFileSync(source, code);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(dir, `case-${index}-O${opt}`);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',

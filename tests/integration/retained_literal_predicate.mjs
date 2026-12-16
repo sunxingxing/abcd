@@ -204,7 +204,7 @@ async function compareSavedArguments(root) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(root, `saved-${name}.js`);
     writeFileSync(input, source);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `saved-${name}-API${api}-O${opt}`;
       const output = join(root, label);
       const abc = `${output}.abc`;
@@ -238,7 +238,7 @@ try {
   const expected = await load(join(root, 'original.mjs'));
   const reference = await load(join(root, 'codec.mjs'));
   let compared = 0;
-  for (const api of [12, 18]) for (const level of [0, 2]) {
+  for (const api of [12, 18]) for (const level of [0, 1, 2]) {
     const out = join(root, `api${api}-O${level}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
       `--opt-level=${level}`, `--output=${out}.abc`, fixture]);
@@ -278,7 +278,7 @@ try {
     const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).construct;
     const file = join(root, name + '.js');
     writeFileSync(file, text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(root, `${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, file]);

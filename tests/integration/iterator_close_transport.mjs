@@ -532,7 +532,7 @@ try {
       return false;
     }`;
     const {select: expected} = await import('data:text/javascript,' + encodeURIComponent(source));
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const actual = await recover(`exit-only-child-${name}`, source, optimization, 24);
       for (const [size, innerSize, decisions] of [[0, 0, []], [1, 1, []], [3, 0, []], [3, 2, []], [3, 2, [0]], [3, 2, [1]]])
         for (const fail of [undefined, 'outer.1:child', 'outer.1:next:0', 'outer.1.0:mark', 'outer.1.0:take'])
@@ -547,7 +547,7 @@ try {
   }
   for (const [name, source] of Object.entries(variants)) {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const actual = await recover(name, source, optimization);
       for (const length of [0, 1, 3])
         for (const at of [-1, 0, 1, 2])
@@ -576,7 +576,7 @@ try {
     const first = {initial: 'left'}, second = {initial: 'right'};
     const route = (select, active, mode) => (values, check) =>
       select(values, item => check(item) ? mode : 0, first, second, active);
-    for (const api of [12, 18]) for (const optimization of [0, 2]) {
+    for (const api of [12, 18]) for (const optimization of [0, 1, 2]) {
       const actual = await recover(`exhaustion-${name}`, source, optimization, api);
       for (const active of [false, true]) for (const mode of [1, 2]) {
         const recovered = route(actual, active, mode), original = route(expected, active, mode);
@@ -593,7 +593,7 @@ try {
   const faults = [undefined, 'outer:acquire', 'outer:next-1', 'body:3'];
   for (const tag of ['first', 'second']) for (const event of ['acquire', 'next-get', 'next-0',
     'result-0', 'done-0', 'value-0', 'next-1', 'done-1', 'value-1', 'next-2']) faults.push(`${tag}:${event}`);
-  for (const api of [12, 18]) for (const optimization of [0, 2]) {
+  for (const api of [12, 18]) for (const optimization of [0, 1, 2]) {
     const actual = await recover('nested', nested, optimization, api);
     for (const fault of faults) for (const close of [undefined, 'outer:close-get', 'outer:close', 'second:close']) {
       assert.deepEqual(nestedTrace(actual, fault, close), nestedTrace(expected, fault, close),
@@ -604,7 +604,7 @@ try {
   for (const [index, [nestedLoop, body]] of cyclicTransport.entries()) {
     const source = `export function select(items, count, visit) {\n${body}\n}`;
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
-    for (const api of [12, 18]) for (const optimization of [0, 2]) {
+    for (const api of [12, 18]) for (const optimization of [0, 1, 2]) {
       const actual = await recover(`cyclic${index}`, source, optimization, api);
       for (const size of [0, 1, 3]) for (const count of [0, 1, 3])
         for (const throwAt of [-1, 0, 2, 5]) for (const closeFails of [false, true]) {
@@ -622,7 +622,7 @@ try {
       return [saved, earlier];
     }`;
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
-    for (const api of [12, 18, 24]) for (const optimization of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const optimization of [0, 1, 2]) {
       const actual = await recover(`nested-break-${name}`, source, optimization, api, true);
       for (const size of [0, 1, 3]) for (const innerSize of [0, 1, 3])
         for (const decisions of [[], [0], [1], [0, 1], [0, 2], [0, 1, 2]])
@@ -657,7 +657,7 @@ try {
       }`;
       const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
       const name = `flat-close-${asynchronous ? 'async' : 'sync'}-${kind}`;
-      for (const optimization of [0, 2]) {
+      for (const optimization of [0, 1, 2]) {
         const actual = await recover(name, source, optimization, 18, true);
         for (const length of [0, 1, 3]) for (const fault of [-1, 0, 1, 2, 3, 4, 5])
           for (const closeFails of [false, true]) {
@@ -687,7 +687,7 @@ try {
       return ${remembers ? 'result' : "''"};
     }`;
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).select;
-    for (const api of [12, 18, 24]) for (const optimization of [0, 2]) {
+    for (const api of [12, 18, 24]) for (const optimization of [0, 1, 2]) {
       const actual = await recover(`forwarded-snapshot-${name}`, source, optimization, api, true);
       for (const size of [0, 1, 3]) for (const match of [-1, 0, 1]) for (const stop of [-1, 0, 1])
         for (const fault of [undefined, 'metadataArray', 'row:0:metadata', 'row:2:metadata', 'row:2:other',

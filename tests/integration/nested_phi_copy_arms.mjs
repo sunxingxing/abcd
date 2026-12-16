@@ -170,7 +170,7 @@ async function stagedReferences() {
     const source = join(root, 'staged-' + name + '.js');
     writeFileSync(source, stagedFixture(optionsForCase));
     const {action: original} = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `staged-${name}-O${level}`;
       const abc = join(root, label + '.abc');
       const output = join(root, label);
@@ -394,7 +394,7 @@ async function composedReferences() {
       return row;
     }`;
     const {query: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `composed-reference-${assignedBeforeComparison}-O${level}`;
       const source = join(root, label + '.mjs');
       const abc = join(root, label + '.abc');
@@ -497,7 +497,7 @@ async function alternateCatchBindings() {
     }` : core;
     const code = `export async function run(io, log, tag) { let first = -1, second = -1; ${body} }`;
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `alternate-catch-${wrapped}-O${level}`;
       const source = join(root, label + '.mjs');
       const abc = join(root, label + '.abc');
@@ -530,7 +530,7 @@ try {
     const source = join(root, test.name + '.js');
     writeFileSync(source, code);
     const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${test.name}-O${level}`;
       const abc = join(root, label + '.abc');
       const output = join(root, label);

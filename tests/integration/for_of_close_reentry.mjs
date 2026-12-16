@@ -45,7 +45,7 @@ async function checkForwardedClose() {
     const input = join(directory, name + '-forward.js');
     writeFileSync(input, source);
 
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = input + level;
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
@@ -162,7 +162,7 @@ async function checkProtectedCloseEntry() {
       return ops.done(saved);
     }`;
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `protected-${name}-O${opt}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -197,7 +197,7 @@ async function checkProtectedCloseEntry() {
 }
 
 function checkArkSource(file, output, run, name) {
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = `${output}-roundtrip-O${level}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
       '--target-api-version=18', `--opt-level=${level}`, `--output=${abc}`, file]);
@@ -307,7 +307,7 @@ function checkStagedLoopExit() {
       }
       return count;
     }`);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = input + '-O' + opt;
       const flags = ['--module', '--merge-abc', '--target-api-version=18', '--opt-level=' + opt];
       const abc = output + '.abc', roundtrip = output + '-restored.abc';
@@ -341,7 +341,7 @@ function checkTerminalTryCorridors() {
       }
       return recover();
     }`);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${variant}-API${api}-O${level}`;
       const output = join(directory, label), abc = output + '.abc';
       const flags = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`];
@@ -389,7 +389,7 @@ async function checkCapturedTerminalTry() {
   }`;
   const input = join(directory, 'captured-terminal-try.js');
   writeFileSync(input, code);
-  for (const api of [12, 18]) for (const level of [0, 2]) {
+  for (const api of [12, 18]) for (const level of [0, 1, 2]) {
     const label = `captured-terminal-try-API${api}-O${level}`;
     const output = join(directory, label), abc = output + '.abc';
     const flags = ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${level}`];
@@ -483,7 +483,7 @@ function checkComposedReentry() {
       }
       return null;
     }`);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -584,7 +584,7 @@ async function checkManyIterators() {
     const {run: expected} = await import('data:text/javascript,' + encodeURIComponent(code));
     const input = join(directory, name + '.js');
     writeFileSync(input, code);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -679,7 +679,7 @@ async function checkCloseAcrossLoops() {
     }`;
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = name + '-O' + level;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -874,7 +874,7 @@ async function checkImportsInsideIterators() {
     const {run: expected} = await import('data:text/javascript,' + encodeURIComponent(code));
     const input = join(directory, name + '.js');
     writeFileSync(input, code);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const label = `${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = output + '.abc';
@@ -915,7 +915,7 @@ try {
       }
       return false;
     }`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -945,7 +945,7 @@ try {
     const input = join(directory, name + '.js');
     writeFileSync(input, code);
     const source = disassembler && (await import('data:text/javascript,' + encodeURIComponent(code))).Example;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -1008,7 +1008,7 @@ try {
       }
       static intact(value) { return value + 1; }
     }`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, `separate-handlers-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -1031,7 +1031,7 @@ try {
         static run(a, b, choose, report, saved) { ${loops} return null; }
         static intact(value) { return value + 1; }
       }`);
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const output = join(directory, `sibling-iterators-${count}-O${level}`);
         const abc = output + '.abc';
         execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',

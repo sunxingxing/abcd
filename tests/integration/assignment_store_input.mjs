@@ -118,7 +118,7 @@ async function compareInvocationStores() {
     const input = join(directory, `invocation-store-${name}.mjs`);
     writeFileSync(input, source);
     const {probe: original} = await import(pathToFileURL(input));
-    for (const api of [12, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
       const output = join(directory, `invocation-store-${name}-API${api}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -193,7 +193,7 @@ async function compareSelectedCallAssignments() {
     const input = join(directory, `selected-call-assignment-${name}.js`);
     writeFileSync(input, source);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `selected-call-assignment-${name}-O${opt}`;
       const output = join(directory, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -234,7 +234,7 @@ try {
     const {probe: original} = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

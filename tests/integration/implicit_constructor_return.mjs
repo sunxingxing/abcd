@@ -73,7 +73,7 @@ try {
   const {run: original} = await asModule(source);
   const input = join(directory, 'return.js');
   writeFileSync(input, source);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(directory, `O${opt}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -117,7 +117,7 @@ try {
     const original = (await asModule(code)).Choice;
     const file = join(directory, 'choice.js');
     writeFileSync(file, code);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(mkdtempSync(join(directory, 'choice-')), 'out');
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',

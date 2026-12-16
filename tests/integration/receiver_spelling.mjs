@@ -180,7 +180,7 @@ try {
   const original = await load(source);
   const input = join(dir, 'probe.js');
   writeFileSync(input, source);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const abc = join(dir, 'probe.abc');
     const out = join(dir, 'out-' + level);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

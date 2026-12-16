@@ -462,7 +462,7 @@ async function checkGuardedContinuations() {
       try { ${body} } catch (error) { return hooks.caught(error); }
     }`;
     const {run: expected} = await load(original);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `guarded-continuation-${name}-${api}-${level}`;
       const output = recoverText(label, original, level, [`--target-api-version=${api}`]);
       const path = join(directory, `${label}-recovered.mjs`);
@@ -654,7 +654,7 @@ try {
   }
   console.log(`${cases} staged object comparisons preserve field order, receiver, effects and rejection identity`);
   let checked = 0;
-  for (const level of [0, 2]) for (const member of [false, true]) {
+  for (const level of [0, 1, 2]) for (const member of [false, true]) {
     const name = `competing-literal-${level}-${member}`;
     const original = successiveLiteralSource(member);
     const {go: baseline} = await load(original);
@@ -668,7 +668,7 @@ try {
   }
   console.log(`${checked} object and argument selection comparisons`);
   let constructed = 0;
-  for (const level of [0, 2]) for (const [count, store] of [[1, true], [2, false]]) {
+  for (const level of [0, 1, 2]) for (const [count, store] of [[1, true], [2, false]]) {
     const name = `constructor-fields-${level}-${count}`;
     const original = constructorSource(count, store);
     const recovered = recoverText(name, original, level, ['--target-api-version=18']);
@@ -773,7 +773,7 @@ try {
       return [a, b];
     }`;
     const {run: baseline} = await load(original);
-    for (const api of [12, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
       const {run: recovered} = await recover(`protected-empty-${name}-${api}-${opt}`, original, opt,
         [`--target-api-version=${api}`]);
       for (const kinds of [['nil receiver'], ['method', 'method'], ['missing', 'method'], ['method', 'missing'],

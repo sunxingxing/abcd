@@ -160,7 +160,7 @@ try {
   writeFileSync(localInput,localSource);
   writeFileSync(localOracle,localSource);
   await traceLocalInitializer(localOracle);
-  for (const optimization of [0,2]) {
+  for (const optimization of [0,1,2]) {
     const compiled=join(dir,`local-initializer-o${optimization}.abc`);
     run(compile,['--module','--merge-abc','--target-api-version=18',`--opt-level=${optimization}`,'--output='+compiled,localInput]);
     const output=exported(compiled,join(dir,`local-initializer-o${optimization}`),[]);
@@ -174,7 +174,7 @@ try {
   const hoistedInput=join(dir,'hoisted.mjs');
   writeFileSync(hoistedInput,hoistedSource);
   await traceHoistedInitializers(hoistedInput);
-  for (const optimization of [0,2]) {
+  for (const optimization of [0,1,2]) {
     const compiled=join(dir,`hoisted-o${optimization}.abc`);
     run(compile,['--module','--merge-abc','--extension=js','--target-api-version=18',
       `--opt-level=${optimization}`,'--output='+compiled,hoistedInput]);
@@ -196,7 +196,7 @@ try {
     }`;
     const input = join(dir, name + '.js');
     writeFileSync(input, source);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const output = join(dir, `${name}-o${optimization}`);
       const compiled = output + '.abc';
       run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -237,7 +237,7 @@ try {
     const input = join(dir, name + '.mjs');
     writeFileSync(input, source);
     await check(input);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const output = join(dir, `${name}-o${optimization}`);
       const compiled = output + '.abc';
       run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -280,7 +280,7 @@ try {
     const input = join(dir, name + '.mjs');
     writeFileSync(input, text);
     const expected = await sparseSignatureTrace(input);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const out = join(dir, `${name}-o${optimization}`);
       const compiled = out + '.abc';
       run(compile, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

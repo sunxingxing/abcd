@@ -207,7 +207,7 @@ async function checkSelectedFieldReferences() {
     const original = await load(source);
     const input = join(work, name + '.js');
     writeFileSync(input, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = await recoverSavedPredicate(input, name, opt);
       for (const guard of [false, true]) for (const value of [undefined, '6']) {
         const normal = observe(original, guard, value);
@@ -225,7 +225,7 @@ async function checkSelectedFieldReferences() {
 async function checkNormalParallelCopies() {
   const variants = [
     ['saved', [2], '(!(config !== null && config !== void 0) || !((saved = config.child) !== null) || !(saved !== void 0) ? void 0 : saved.value) || no'],
-    ['optional', [0, 2], 'config?.child?.value || no'],
+    ['optional', [0, 1, 2], 'config?.child?.value || no'],
   ];
   let comparisons = 0;
   for (const [name, levels, value] of variants) {
@@ -314,7 +314,7 @@ async function checkConstructionArmCopies() {
     const input = join(work, name + '.js');
     writeFileSync(input, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const recovered = await recoverSavedPredicate(input, name, level);
       for (const scenario of ['no outer', 'no outer child', 'guard false', 'no inner', 'no inner child', 'present']) {
         for (const replace of [false, true]) {
@@ -399,7 +399,7 @@ async function checkRetainedObjects() {
     const input = join(work, name + '.js');
     writeFileSync(input, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const recovered = await recoverSavedPredicate(input, name, level, complete);
       const keys = name === 'partial-time' ? ['first', 'choice'] : ['first', 'choice', 'done'];
       for (const outerPresent of [false, true]) {
@@ -477,7 +477,7 @@ async function checkChildConstruction() {
   const variants = [
     ['saved-nested', [2], saved, `before: effects.before, value: ${later}`],
     ['saved-member', [2], saved, 'before: holder.first(effects.before), part: holder.next(effects.mid), value: b.build(holder.format(inner?.child?.value || no), effects.tail)'],
-    ['native-nested', [0, 2], native, `before: effects.before, value: ${later}`],
+    ['native-nested', [0, 1, 2], native, `before: effects.before, value: ${later}`],
   ];
   let comparisons = 0;
   for (const [name, levels, head, fields] of variants) {
@@ -564,7 +564,7 @@ async function checkParallelCopySuffix() {
     const input = join(work, name + '.js');
     writeFileSync(input, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const recovered = await recoverSavedPredicate(input, name, level);
       for (const scenario of ['no data', 'no key base', 'no key child', 'no property', 'zero', 'present']) {
         for (const replace of [false, true]) {
@@ -674,7 +674,7 @@ async function checkSavedArguments() {
     const file = join(work, `saved-${name}.js`);
     writeFileSync(file, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const recovered = await recoverSavedPredicate(file, `saved-${name}`, level);
       for (const enabled of [false, true]) for (const flag of [false, true]) {
         const expected = enabled ? order : [];
@@ -708,7 +708,7 @@ async function checkEnclosingReferences() {
     const file = join(work, name + '.js');
     writeFileSync(file, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const recovered = await recoverSavedPredicate(file, name, level);
       for (const input of ['absent', 'null-child', 'undefined-child', 'present']) {
         for (const replace of [false, true]) {
@@ -792,7 +792,7 @@ async function checkForwardedChains() {
     const input = join(work, name + '.js');
     writeFileSync(input, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const recovered = await recoverSavedPredicate(input, name, level);
       for (const choose of [false, true]) {
         for (const values of [[0, 1, 2], [1, '', 3], [1, 2, {}], [null, false, 0]]) {
@@ -854,7 +854,7 @@ async function checkSavedPredicates() {
   const present = '(config !== null && config !== void 0)';
   const save = '((saved = config.child) !== null)';
   const variants = [
-    ['compared', [0, 2], `(((${present} && ${save}) === false) || (saved === void 0) ? no : (saved.value ? yes : no))`],
+    ['compared', [0, 1, 2], `(((${present} && ${save}) === false) || (saved === void 0) ? no : (saved.value ? yes : no))`],
     ['saved', [2], `(ok = ${present}, ok = ok && ${save}, ok = ok && (saved !== void 0), ok && saved.value ? yes : no)`],
   ];
   let comparisons = 0;
@@ -897,7 +897,7 @@ async function checkLiteralPredicates() {
     const file = join(work, name + '.js');
     writeFileSync(file, source);
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(work, `${name}-O${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=17',

@@ -142,7 +142,7 @@ async function checkSequentialSelections() {
       const feature = state.feature; ${variant}
     }`);
     const {run: original} = await import(pathToFileURL(input));
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(root, `nested-${name}-O${opt}`);
       const abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -180,7 +180,7 @@ try {
       const failure = original(null, '', null, null, error => error, true);
       assert.ok(failure instanceof ReferenceError);
     }
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(root, `${name}-O${opt}`);
       const abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=14',

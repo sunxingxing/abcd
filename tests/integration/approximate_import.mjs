@@ -91,7 +91,7 @@ async function observe({reader, exporter}) {
 }
 
 try {
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const fixture = join(fixtures, 'import-O' + opt + '.abc');
     const raw = join(root, 'raw-O' + opt + '.abc');
     writeFileSync(raw, withoutImportGuards(readFileSync(fixture)));

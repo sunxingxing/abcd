@@ -185,7 +185,7 @@ async function checkJoinedPayloads(directory) {
     const input = join(directory, label + '.ts');
     writeFileSync(input, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(directory, `${label}-${api}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', `--target-api-version=${api}`,
@@ -217,7 +217,7 @@ try {
     }`;
     writeFileSync(input, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const output = join(root, label);
       const abc = `${output}.abc`;

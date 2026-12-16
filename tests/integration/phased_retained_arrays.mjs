@@ -148,7 +148,7 @@ async function checkSavedElements(work) {
     const original = await import('data:text/javascript,' + encodeURIComponent(source));
     const path = join(work, name + '.js');
     writeFileSync(path, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(work, name + '-saved-' + level);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         '--opt-level=' + level, '--output=' + out + '.abc', path]);
@@ -224,7 +224,7 @@ async function checkProtectedBuffer(work) {
     const path = join(work, name + '.js');
     writeFileSync(path, source);
     const original = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(work, name + '-O' + level);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -260,7 +260,7 @@ try {
     const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
     // O0 preserves extra callee/receiver snapshots in the optional-call
     // lowering. These cases exercise the O2 predicate save in a private field.
-    for (const level of name in optimizedVariants ? [2] : [0, 2]) {
+    for (const level of name in optimizedVariants ? [2] : [0, 1, 2]) {
       const output = join(work, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',

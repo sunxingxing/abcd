@@ -143,7 +143,7 @@ console.log(JSON.stringify({cases,trace}));`);
       return [error === originalError ? 'original exception' : error.constructor.name, trace];
     }
   };
-  for (const optimization of [0, 2]) {
+  for (const optimization of [0, 1, 2]) {
     const target = join(temporary, 'postfix-O' + optimization);
     run(engine, [join(fixture, 'postfix_index-O' + optimization + '.abc'), target, '--value-source']);
     const record = JSON.parse(readFileSync(join(target, 'manifest.json'))).records

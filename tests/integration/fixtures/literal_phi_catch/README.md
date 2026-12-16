@@ -10,7 +10,7 @@ Regenerate from this directory with the pinned DevEco compiler.
 ```sh
 compiler=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc
 for type in array object; do
-  for opt in 0 2; do
+  for opt in 0 1 2; do
     "$compiler" --module --merge-abc --opt-level="$opt" \
       --record-name="try_$type" --source-file="try-$type.js" \
       --output="try-$type-O$opt.abc" "try-$type.js"

@@ -87,7 +87,7 @@ try {
     const stem = awaitCall ? 'awaited' : 'retained';
     const input = join(directory, stem + '.js');
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `${stem}-O${opt}`);
       execFileSync(compiler, ['--module', '--merge-abc', `--opt-level=${opt}`, `--output=${output}.abc`, input]);
       execFileSync(engine, [`${output}.abc`, output, '--workers', '8', '--debug-artifacts']);

@@ -208,7 +208,7 @@ try {
   const marker = {};
   for (const [label, source, length] of cases) {
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const {output, record} = exportRecord(label, source, opt);
       assert.ok(record.source_complete, `${label} O${opt} ${JSON.stringify(record.source_failure)}`);
       const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
@@ -220,7 +220,7 @@ try {
       }
     }
   }
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     for (const [label, source, async, canSkipInitialization] of [
       ['guarded-async', guardedFactory(true), true, true],
       ['guarded-sync', guardedFactory(false), false, true],

@@ -73,7 +73,7 @@ try {
   const {Sample} = await import(`data:text/javascript,${encodeURIComponent(text)}`);
   assert.deepEqual([...new Sample().iterate()], [3]);
   const moduleText = [];
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const label = `queue-O${level}`;
     const {row, output} = exportRecord(join(fixtures, `${label}.abc`), label);
     assert.equal(row.source_status, 0, JSON.stringify(row));

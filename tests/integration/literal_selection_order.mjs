@@ -170,7 +170,7 @@ async function checkRetainedSpreadPredicates() {
         }
       }`;
       const before = await load(text);
-      for (const opt of [0, 2]) {
+      for (const opt of [0, 1, 2]) {
         const label = `retained-${name}-${async ? 'async' : 'sync'}-O${opt}`;
         const after = await recover(label, text, opt);
         for (const left of [0, 1]) for (const right of [0, 2]) for (const other of [0, 3]) {
@@ -230,7 +230,7 @@ async function checkLinearFieldPrefixes() {
     const prior = name === 'retained' ? 'const prior = left.before;' : '';
     const text = `export function run(target, left, right) { ${prior} return target.move(${argument}); }`;
     const before = await load(text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `linear-field-${name}-O${opt}`;
       const after = await recover(label, text, opt);
       for (const matches of [false, true]) {
@@ -253,7 +253,7 @@ try {
   ];
   for (const [name, text, trace, faults] of cases) {
     const before = await load(text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`;
       const after = await recover(label, text, opt);
       for (const available of ['absent', 'falsy', 'truthy']) {

@@ -93,7 +93,7 @@ try {
     const file = join(directory, variant + '.js');
     writeFileSync(file, source);
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const name = variant + '-O' + opt;
       const abc = join(directory, name + '.abc');
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -113,7 +113,7 @@ try {
     const sourcePath = join(directory, `${shape.name}.js`);
     writeFileSync(sourcePath, source);
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const name = `${shape.name}-O${opt}`;
       const abc = join(directory, `${name}.abc`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

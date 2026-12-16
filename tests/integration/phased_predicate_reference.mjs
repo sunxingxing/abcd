@@ -228,7 +228,7 @@ async function checkLazyComparison() {
         }
     }
     let scenarios = 0;
-    for (const [variant, condition, levels = [0, 2]] of [
+    for (const [variant, condition, levels = [0, 1, 2]] of [
         ['lazyAnd', '!!item && item.key !== target.current?.key'],
         ['lazyOr', '!item || item.key === target.current?.key'],
         ['lazyTernary', 'item ? item.key !== target.current?.key : false'],
@@ -268,7 +268,7 @@ async function checkNestedOptional() {
     const input = join(compiled, variant + '.js');
     writeFileSync(input, code);
     let scenarios = 0;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
         const restored = await recover(variant, 18, level, input);
         for (const initial of ['absent', 'empty', 'present'])
             for (const later of ['empty', 'present'])
@@ -630,7 +630,7 @@ async function checkGuardedPredicateComposition() {
         const original = await import('data:text/javascript,' + encodeURIComponent(code));
         const input = join(compiled, name + '.js');
         writeFileSync(input, code);
-        for (const level of [0, 2]) {
+        for (const level of [0, 1, 2]) {
             const recovered = await recover(name, 18, level, input);
             for (const accepts of [false, true]) {
                 const expected = observe(original, accepts, 0);
@@ -792,7 +792,7 @@ async function checkSelectionInSharedArm() {
         const original = await import('data:text/javascript,' + encodeURIComponent(code));
         const input = join(compiled, variant + '.js');
         writeFileSync(input, code);
-        for (const level of [0, 2]) {
+        for (const level of [0, 1, 2]) {
             const recovered = await recover(variant, 18, level, input);
             for (const test of [-1, 1]) for (const second of [false, true]) for (const inner of [false, true]) {
                 const expected = observe(original, joined, test, second, inner);
@@ -854,7 +854,7 @@ async function checkRetainedConditionInput() {
         const original = await import('data:text/javascript,' + encodeURIComponent(text));
         const input = join(compiled, name + '.js');
         writeFileSync(input, text);
-        for (const level of [0, 2]) {
+        for (const level of [0, 1, 2]) {
             const output = await recover(name, 18, level, input);
             for (const test of [-1, 1]) for (const limit of [-1, 1]) for (const flag of [false, true]) {
                 const normal = observe(original, test, limit, flag);
@@ -933,7 +933,7 @@ async function checkReferencesAfterFieldRecovery() {
         const original = await import('data:text/javascript,' + encodeURIComponent(text));
         const input = join(compiled, name + '.js');
         writeFileSync(input, text);
-        for (const level of [0, 2]) {
+        for (const level of [0, 1, 2]) {
             const output = await recover(name, 18, level, input);
             for (const choose of [false, true]) for (const missing of [false, true]) for (const flag of [false, true]) {
                 const expected = observe(original, choose, missing, flag);
@@ -963,7 +963,7 @@ async function checkPhasedPredicates() {
         const original = await import('data:text/javascript,' + encodeURIComponent(code));
         const input = join(compiled, variant + '.js');
         writeFileSync(input, code);
-        for (const level of [0, 2]) {
+        for (const level of [0, 1, 2]) {
             const recovered = await recover(variant, 14, level, input);
             for (const argument of ['present', 'null', 'undefined']) for (const bound of [2, 8]) {
                 const normal = await observe(original, argument, bound, 0, false);
@@ -994,7 +994,7 @@ async function checkPhasedPredicates() {
         const original = await import('data:text/javascript,' + encodeURIComponent(code));
         const input = join(compiled, variant + '.js');
         writeFileSync(input, code);
-        for (const level of [0, 2]) {
+        for (const level of [0, 1, 2]) {
             const recovered = await recover(variant, 18, level, input);
             for (const response of ['null', 'undefined', 'success', 'failure']) {
                 for (const result of [undefined, null, '', 0, false, 'present']) {

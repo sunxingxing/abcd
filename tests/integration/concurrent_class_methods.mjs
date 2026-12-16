@@ -74,7 +74,7 @@ try {
   writeFileSync(join(dir, 'dependency.mjs'), 'export function transform(value) { return value * 2; }');
   for (const entry of cases) {
     for (const api of [18, 24]) {
-      for (const level of [0, 2]) {
+      for (const level of [0, 1, 2]) {
         const stem = join(dir, `${entry.name}-${api}-${level}`);
         const original = stem + '.mjs';
         const abc = stem + '.abc';

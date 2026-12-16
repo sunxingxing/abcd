@@ -19,6 +19,11 @@
       "sha256": "3ea4f95427b2c18914dffd4d5f15fb809e665ee890fdcfbefec8b6086825b43a"
     },
     {
+      "opt_level": 1,
+      "path": "delegate-o1.abc",
+      "sha256": "5d669401c2d5b155f655ac960ab88ce5d3b4071c298d54fff9ced732e04e3382"
+    },
+    {
       "opt_level": 2,
       "path": "delegate-o2.abc",
       "sha256": "ba15f8ce6a2116b0c605685afd1d8c1d999721b6f791bb4c6e58fbade7c0b3fb"

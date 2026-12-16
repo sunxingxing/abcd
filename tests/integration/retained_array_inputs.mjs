@@ -235,7 +235,7 @@ async function checkEarlySelectionInputs() {
   for (const [name, body] of Object.entries(variants)) {
     const source = `export function run(table, item, points, floor, ceiling) { ${body} }`;
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const {run} = await decompile(source, name, opt);
       for (const enabled of [false, true]) for (const rows of [
         [true, true, true, true], [false, true, false, true], [true, false, true, false],
@@ -297,7 +297,7 @@ async function checkAssignmentInputs() {
       }};
     }`;
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).open;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const {open} = await decompile(source, name, opt);
       for (const initial of [false, true]) for (const last of [false, true]) {
         for (const fault of [null, "before", "property", "buffer", "call"]) {
@@ -382,7 +382,7 @@ async function checkMixedArrayBindings() {
       return shared;
     }`;
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const { run } = await decompile(source, `mixed_${name}_${suspended}`, opt);
       for (const enters of [false, true]) for (const count of [0, 1, 2, 3]) {
         for (const fault of [undefined, "iterator getter", "iterator", "next getter", "next", "done",
@@ -406,7 +406,7 @@ try {
   for (const consumer of ["statement", "argument", "member", "multiple", "nested"]) {
     const source = fixture(consumer);
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).make;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const { make } = await decompile(source, consumer, opt);
       for (const [count, inheritedSetter] of [[0, false], [1, false], [3, false], [1, true]]) {
         const replacePush = consumer !== "statement" && consumer !== "argument";
@@ -436,7 +436,7 @@ try {
   let sharedCases = 0;
   for (const [name, source] of Object.entries(sharedInputs)) {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).read;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const { read } = await decompile(source, name, opt);
       for (const index of name === "bufferedTail" ? [0, 1, 2, 3] : [0, 1, 2]) for (const count of [1, 3]) {
         for (const failure of [undefined, "leading", "first-1", "second-1", "key-1", "first-2"]) {

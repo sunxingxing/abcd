@@ -131,7 +131,7 @@ async function checkNestedEarlierOperands(dir) {
     const original = wrap(expression);
     writeFileSync(input, original);
     const expected = await load(original);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(dir, `${name}-${api}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -216,7 +216,7 @@ async function checkGuardedCallPrefixes(dir) {
     writeFileSync(input, code);
     const original = await factory(code);
     assert.deepEqual(observe(original, true, true, 6, true, 0).events, ['read method', 'catch ReferenceError']);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(dir, `guarded-${name}-${api}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -304,7 +304,7 @@ async function checkLiteralPredicateArguments(dir) {
     const input = join(dir, `${name}.js`);
     writeFileSync(input, code);
     const original = await load(code);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(dir, `${name}-${api}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -403,7 +403,7 @@ async function checkNestedPredicateArguments(dir) {
     const original = await load(code);
     const file = join(dir, `nested-predicate-${name}.js`);
     writeFileSync(file, code);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-O${level}`;
       const output = join(dir, `nested-predicate-${label}`);
       const abc = `${output}.abc`;
@@ -483,7 +483,7 @@ async function checkNestedGuardedReceivers(dir) {
     const original = await loadClass(text);
     const input = join(dir, `receiver-${form}.js`);
     writeFileSync(input, text);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const out = join(dir, `receiver-${form}-${api}-${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
@@ -513,7 +513,7 @@ try {
     const loop = name !== 'plain' && name !== 'caught';
     const file = join(dir, `${name}.js`);
     writeFileSync(file, code);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const output = join(dir, `${name}-${api}-O${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

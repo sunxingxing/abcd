@@ -123,7 +123,7 @@ try {
     const file = join(work, name + '.js');
     writeFileSync(file, source);
     const baseline = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(work, `${name}-${opt}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -161,7 +161,7 @@ try {
   ];
   let memberChecks = 0;
   for (const [name, args] of memberArguments) for (const protectedCall of [false, true])
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `member-${name}-${protectedCall}-${api}-O${opt}`;
       const call = `return hooks.send(${args});`;
       const body = protectedCall ? `try { ${call} } catch (error) { return hooks.failure(error); }` : call;

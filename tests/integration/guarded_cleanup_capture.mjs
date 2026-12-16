@@ -122,7 +122,7 @@ try {
     {name: 'owner-read', observeWrite: true},
   ];
   for (const scenario of cases) {
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       for (const api of [18, 24]) {
         const stem = join(dir, `cleanup-${scenario.name}-${level}-${api}`);
         const input = stem + '.js', abc = stem + '.abc';

@@ -118,7 +118,7 @@ export async function trailing(state) {
     }
   }
   let comparisons = 0;
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     const label = `${api}-O${level}`;
     const output = join(directory, `settlements-${label}`);
     const abc = `${output}.abc`;
@@ -152,7 +152,7 @@ try {
   const faults = ['', ...[1, 2, 3].flatMap(id =>
     ['first', 'second'].flatMap(label => ['throw', 'reject'].map(kind => `${label}-${id}-${kind}`)))];
   let comparisons = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(directory, `O${level}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=12',

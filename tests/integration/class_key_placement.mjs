@@ -155,7 +155,7 @@ async function checkClassNearHandler() {
     const input = join(root, kind + '.js');
     writeFileSync(input, text);
     const expected = (await asModule(text)).make;
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const destination = join(root, `${kind}-O${optimization}`);
       const abc = destination + '.abc';
       const assembly = compile(input, abc, optimization);
@@ -196,7 +196,7 @@ try {
     }`;
     const input = join(root, `${label}.js`);
     writeFileSync(input, text);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const name = `${label}-O${optimization}`;
       const abc = join(root, `${name}.abc`);
       const destination = join(root, name);
@@ -216,7 +216,7 @@ try {
           'defineclasswithbuffer', installation, 'definegettersetterbyvalue'] :
           ['callruntime.topropertykey', 'defineclasswithbuffer', installation];
         assert.deepEqual(keyOperations(original), expected, name);
-        for (const emittedLevel of [0, 2]) {
+        for (const emittedLevel of [0, 1, 2]) {
           const assembly = compile(restored, join(root, 'restored.abc'), emittedLevel);
           assert.deepEqual(keyOperations(assembly), expected, `${name} recompiled O${emittedLevel}`);
         }
@@ -238,7 +238,7 @@ try {
     };`;
     const input = join(root, kind + '.js');
     writeFileSync(input, text);
-    for (const optimization of [0, 2]) {
+    for (const optimization of [0, 1, 2]) {
       const name = `${kind}-O${optimization}`;
       const destination = join(root, name);
       const abc = destination + '.abc';
@@ -260,7 +260,7 @@ try {
   }
   const script = join(root, 'script.js');
   writeFileSync(script, 'class ScriptKey extends base() { constructor() { super(); } static get [key()]() { return this; } }');
-  for (const optimization of [0, 2]) {
+  for (const optimization of [0, 1, 2]) {
     const destination = join(root, `script-O${optimization}`);
     const abc = `${destination}.abc`;
     const original = compile(script, abc, optimization, false);

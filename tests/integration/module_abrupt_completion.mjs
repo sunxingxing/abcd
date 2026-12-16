@@ -81,7 +81,7 @@ async function observe(source, branch, failingEffect) {
 
 try {
   let comparisons = 0;
-  for (const [name, original] of Object.entries(cases)) for (const opt of [0, 2]) {
+  for (const [name, original] of Object.entries(cases)) for (const opt of [0, 1, 2]) {
     const tag = `${name}-O${opt}`;
     const path = join(dir, `${tag}.js`);
     const abc = join(dir, `${tag}.abc`);

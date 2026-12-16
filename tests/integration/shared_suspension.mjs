@@ -227,7 +227,7 @@ function verifyArkGenerator(abc, source, directory) {
   }
   const input = join(directory, record + '.js');
   writeFileSync(input, source);
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const recompiled = join(directory, `recovered-O${level}.abc`);
     compile(['--module', '--merge-abc', `--opt-level=${level}`, `--record-name=${record}`,
       `--source-file=${record}.js`], recompiled, input);

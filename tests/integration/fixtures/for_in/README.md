@@ -75,13 +75,14 @@ renderer before entering the loop. The loop's original lexical load and
 TDZ guard share one source GetValue. The raw guard and property enumerator
 acquisition enter the compiler's transparent rethrow handler.
 
-The same pinned compiler used above produced both ABC files with
+The same pinned compiler used above produced these ABC files with
 `--module --merge-abc --extension=js --record-name=guarded_source
---source-file=guarded_source.js`, using `--opt-level=0` and
-`--opt-level=2` respectively.
+--source-file=guarded_source.js`, using `--opt-level=0`, `--opt-level=1` and
+`--opt-level=2`.
 
 - guarded_source.js `983fc21c56742e8bae91d1441826e0aea156510361e6a8a0ff6d3071826ee7d5`
 - guarded_source-O0.abc `eb986ececd3dad94ec0cfece3dbc32a75a0938981e65e460d4c929c585165084`
+- guarded_source-O1.abc `5fa6cbcf66aa362ec3617c657887833ed77c7987bd9b0e99d7c2ee2287cfcf7b`
 - guarded_source-O2.abc `5fa6cbcf66aa362ec3617c657887833ed77c7987bd9b0e99d7c2ee2287cfcf7b`
 
 `for_in_guarded_source_test` checks 50 Node behavior comparisons across

@@ -273,7 +273,7 @@ console.log(JSON.stringify({events, result}));
   ]) {
     const original = join(directory, `prelude-${name}.mjs`);
     writeFileSync(original, `export class Example { ${fields} }`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(directory, `prelude-${name}-O${level}`);
       const abc = out + '.abc';
       run(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

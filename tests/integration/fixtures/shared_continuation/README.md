@@ -2,7 +2,7 @@
 
 The cases are compiled separately so a refusal in one case never prevents
 observing the output of another. Run `ctest -R '^shared_continuation_'`.
-Each registered O0/O2 case verifies the source and ABC hashes. The test compares
+Each registered O0/O1/O2 case verifies the source and ABC hashes. The test compares
 emitted JavaScript with the paired source, including effect traces, results and
 throw identity. A confirmed typed refusal uses CTest skip 77. A newly complete
 record must pass the behavior checks to pass that test.

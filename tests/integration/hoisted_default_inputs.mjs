@@ -50,7 +50,7 @@ try {
   const input = join(dir, 'inputs.mjs');
   writeFileSync(input, source);
   const expected = observe(await import(pathToFileURL(input)));
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(dir, 'O' + level);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--record-name=inputs',
       '--target-api-version=18', '--opt-level=' + level, '--output=' + out + '.abc', input]);

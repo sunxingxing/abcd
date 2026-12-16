@@ -97,7 +97,7 @@ async function checkConditionalSnapshot() {
   const input = join(scratch, 'conditional-snapshot.ts');
   writeFileSync(input, source);
   let comparisons = 0;
-  for (const api of [12, 18]) for (const level of [0, 2]) {
+  for (const api of [12, 18]) for (const level of [0, 1, 2]) {
     const output = join(scratch, `conditional-snapshot-${api}-O${level}`);
     const abc = `${output}.abc`;
     compile(input, abc, level, api);
@@ -124,7 +124,7 @@ try {
     writeFileSync(input, "import lazy { token } from './dependency.mjs';\n" +
       'export function checkImport() { return token; }\n' +
       readFileSync(paired, 'utf8').replace(/\bresult\b/g, name));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, `${stem}-O${level}`);
       const abc = output + '.abc';
       compile(input, abc, level);

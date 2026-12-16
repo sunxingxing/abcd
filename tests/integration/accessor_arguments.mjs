@@ -57,7 +57,7 @@ async function observe(fn, mode, replace) {
 
 const temporary = mkdtempSync(join(tmpdir(), 'abcd-accessor-arguments-'));
 try {
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(temporary, `o${opt}`);
     execFileSync(engine, [join(fixture, `accessor-arguments-o${opt}.abc`), output,
       '--workers', '8', '--debug-artifacts']);

@@ -21,7 +21,7 @@ oracles. Only ABC paths go to the engine.
 - `async`: await in the body with rejection and close priority checks.
 - `catch`: a surrounding effectful user catch. Now publishes after sealed
   statement/ordinary-try composition;162 independent trace cases cover it.
-- `saved_iterable` (O0 and O2): the producer runs inside a try, the catch
+- `saved_iterable` (O0, O1 and O2): the producer runs inside a try, the catch
   returns early, and iteration begins afterward. The oracle checks receiver
   identity, producer and acquisition failures, and successful exhaustion.
 

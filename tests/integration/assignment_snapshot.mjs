@@ -163,7 +163,7 @@ try {
   const input = join(scratch, "assignment.js");
   writeFileSync(input, source);
   let protectedComparisons = 0;
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     const output = join(scratch, `result-${api}-${level}`);
     const abc = `${output}.abc`;
     execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${level}`,

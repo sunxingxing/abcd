@@ -178,7 +178,7 @@ async function checkRetainedIterationArrays() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     const source = join(root, `retained-${name}.js`);
     writeFileSync(source, code);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `retained-${name}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';
@@ -235,7 +235,7 @@ try {
     const {run: expected} = await import(pathToFileURL(original));
     const input = join(root, name + '.js');
     writeFileSync(input, code);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';

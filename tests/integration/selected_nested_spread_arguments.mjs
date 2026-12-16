@@ -197,7 +197,7 @@ function observeSelectedArguments(run, receiverForm, configure, state, fault) {
 try {
   let cases = 0;
   for (const variant of variants) {
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const name = `${variant.name}-O${opt}`;
       const work = join(directory, name);
       mkdirSync(work);
@@ -227,7 +227,7 @@ try {
       cases += expected.length;
     }
   }
-  for (const member of [false, true]) for (const opt of [0, 2]) {
+  for (const member of [false, true]) for (const opt of [0, 1, 2]) {
     const name = `literal-${member ? 'member' : 'value'}-spread-O${opt}`;
     const input = join(directory, name + '.mjs');
     const source = `export function make(invoke, Entry, hooks, first, second, expose) {
@@ -265,7 +265,7 @@ try {
     ['imported', 'sink'], ['member', 'callee.consume']];
   let selectedCases = 0;
   for (const [form, callee] of callees) for (const [selection, args] of selectedArguments)
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const name = `selected-call-${form}-${selection}-${api}-O${opt}`;
       const work = join(directory, name);
       mkdirSync(work);

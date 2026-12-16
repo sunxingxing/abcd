@@ -352,7 +352,7 @@ try {
   const input = join(directory, 'probe.js');
   writeFileSync(input, source);
   const original = await load(source);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const abc = join(directory, 'O' + opt + '.abc');
     const output = join(directory, 'O' + opt);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',

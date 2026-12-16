@@ -173,7 +173,7 @@ async function compareSavedBranchInputs() {
     const original = await module(text);
     const input = join(directory, `saved-branch-${name}.js`);
     writeFileSync(input, text);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `saved-branch-${name}-${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;
@@ -216,7 +216,7 @@ try {
     }
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-${level}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

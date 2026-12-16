@@ -52,7 +52,7 @@ function trace(name, fn, choose, branchValue, failAt) {
 
 try {
   let compared = 0;
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const output = join(directory, `O${level}`), abc = output + '.abc';
     execFileSync(compiler, ['--extension=ts', '--module', '--merge-abc', '--target-api-version=18',
       `--opt-level=${level}`, `--output=${abc}`, fixture]);

@@ -94,7 +94,7 @@ try {
   for (const kind of ["close", "forward"]) {
     const text = readFileSync(join(fixtures, kind + ".ts"));
     const expected = (await import("data:text/javascript;base64," + text.toString("base64"))).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const name = `${kind}-O${opt}`;
       const out = join(root, name);
       execFileSync(engine, [join(fixtures, name + ".abc"), out, "--value-source"]);

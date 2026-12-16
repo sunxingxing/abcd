@@ -241,24 +241,24 @@ async function checkSavedSpread(level, computed, independent) {
 }
 
 try {
-  for (const level of [0, 2]) for (const computed of [false, true])
+  for (const level of [0, 1, 2]) for (const computed of [false, true])
     for (const independent of [false, true]) await checkSavedSpread(level, computed, independent);
   for (const [entry, prefix] of Object.entries({
     normal: '',
     caught: 'try { globalThis.Math.abs(-1); } catch (e) { throw new Error(); }',
     enumeration: 'for (const key in {x: 1}) { String(key); }',
   })) {
-    for (const level of [0, 2]) for (const operator of ['||', '&&'])
+    for (const level of [0, 1, 2]) for (const operator of ['||', '&&'])
       await checkDiscardedPredicate(level, operator, entry, prefix);
   }
-  for (const level of [0, 2]) for (const alias of [false, true]) await checkMixed(level, alias);
+  for (const level of [0, 1, 2]) for (const alias of [false, true]) await checkMixed(level, alias);
   let comparisons = 0;
   for (const [name, body] of Object.entries(cases)) {
     const source = `export function run(make,source,tail,report) { ${body} }`;
     const path = join(directory, `${name}.js`);
     writeFileSync(path, source);
     const original = await load(source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const abc = join(directory, `${name}-O${level}.abc`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${level}`, `--output=${abc}`, path]);

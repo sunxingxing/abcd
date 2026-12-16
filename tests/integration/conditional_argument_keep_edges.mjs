@@ -122,7 +122,7 @@ async function checkComputedSnapshotOperands() {
     const before = await load(text);
     const input = join(directory, `snapshot-${name}.js`);
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `snapshot-${name}-O${opt}`, output = join(directory, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -201,7 +201,7 @@ async function checkStagedObjectSnapshots() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(text)}`)).Sample;
     const input = join(directory, `staged-object-${name}.js`);
     writeFileSync(input, text);
-    for (const api of [18, 24]) for (const opt of [0, 2]) {
+    for (const api of [18, 24]) for (const opt of [0, 1, 2]) {
       const label = `staged-object-${name}-API${api}-O${opt}`;
       const output = join(directory, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', `--target-api-version=${api}`, `--opt-level=${opt}`,
@@ -454,7 +454,7 @@ async function checkConstructionPrefixes() {
     const text = source(body);
     writeFileSync(input, text);
     const original = await load(text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `construction-prefix-${name}-O${opt}`;
       const output = join(directory, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -556,7 +556,7 @@ async function checkOptionalReferencesInNullishArguments() {
     const input = join(directory, `lookup-${name}.mjs`);
     writeFileSync(input, source);
     const original = await load(source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `lookup-${name}-O${opt}`, out = join(directory, label), abc = `${out}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -587,7 +587,7 @@ try {
     const before = await load(text);
     const input = join(directory, `${name}.mjs`);
     writeFileSync(input, text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`, output = join(directory, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${opt}`,
         `--output=${abc}`, input]);

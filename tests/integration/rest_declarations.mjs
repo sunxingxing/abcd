@@ -69,7 +69,7 @@ async function checkIndependentInvocationObjects(compiler) {
   const input = join(dir, `combined-${label}.js`);
   writeFileSync(input, source);
   const expected = await import('data:text/javascript,' + encodeURIComponent(source));
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
    const output = join(dir, `combined-${label}-${api}-O${level}`);
    const abc = output + '.abc';
    run(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -136,7 +136,7 @@ async function checkCompoundRestPredicates(compiler) {
   const rest = parameters.startsWith('...');
   const packed = [marker, undefined, false];
   const inputs = rest ? [[], [marker], packed] : [[null], [[]], [packed]];
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
    const out = join(dir, `${name}-${api}-O${level}`);
    const abc = out + '.abc';
    run(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -206,8 +206,8 @@ console.log(JSON.stringify(results));`);
  // Compare the signature against the pinned compiler, using identical real
  // exports. String export aliases are adapted to identifier aliases only.
  if(mode==='--round-trip') {
- assert.equal(await checkIndependentInvocationObjects(manifest.compiler), 120);
- assert.equal(await checkCompoundRestPredicates(manifest.compiler), 300);
+ assert.equal(await checkIndependentInvocationObjects(manifest.compiler), 180);
+ assert.equal(await checkCompoundRestPredicates(manifest.compiler), 450);
  assert.equal(createHash('sha256').update(readFileSync(manifest.compiler)).digest('hex'),manifest.compiler_sha256);
  const recompiled=join(dir,'recompiled.abc'),input=join(dir,'rest.js');
  writeFileSync(input,source.replace(/as "([A-Za-z_$][\w$]*)"/g,'as $1'));
@@ -224,5 +224,5 @@ console.log(JSON.stringify(results));`);
   assert.deepEqual(rest(instructions(abc,before)),[1]);assert.deepEqual(rest(instructions(recompiled,after)),[1]);
  }
  }
- console.log('48 engine/original rest scenarios; freshness, length 1, helpers, captures, getters/throws and signature mutation; captured-rest retains the private overwrite'+(mode==='--round-trip'?'; 3 signature round-trips keep COPYRESTARGS(1) / 2 formal slots; 120 arguments-and-rest comparisons; 300 compound predicate comparisons':''));
+ console.log('48 engine/original rest scenarios; freshness, length 1, helpers, captures, getters/throws and signature mutation; captured-rest retains the private overwrite'+(mode==='--round-trip'?'; 3 signature round-trips keep COPYRESTARGS(1) / 2 formal slots; 180 arguments-and-rest comparisons; 450 compound predicate comparisons':''));
 } finally {rmSync(dir,{recursive:true,force:true});}

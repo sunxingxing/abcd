@@ -49,7 +49,7 @@ async function checkCompletedClassSlots() {
   ];
   const load = (text, tag) =>
     import(`data:text/javascript,${encodeURIComponent(text.replaceAll('value: number', 'value'))}#${tag}`);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const label = `completed-slots-O${opt}`;
     const abc = join(dir, label + '.abc');
     const output = join(dir, label);
@@ -134,7 +134,7 @@ export class Bridge {
     const sourcePath = join(dir, `pair-${name}.ts`);
     writeFileSync(sourcePath, source);
     const {Bridge: expected} = await import(`data:text/javascript,${encodeURIComponent(eraseTypes(source))}`);
-    for (const api of [12, 24]) for (const opt of [0, 2]) {
+    for (const api of [12, 24]) for (const opt of [0, 1, 2]) {
       const label = `pair-${name}-${api}-O${opt}`;
       const pack = (path, abc) => run(compiler, ['--module', '--merge-abc', '--extension=ts',
         '--dump-assembly', `--target-api-version=${api}`,
@@ -258,7 +258,7 @@ export function replace() {
   };
 }
 `);
-  for (const api of [12,18]) for (const opt of [0,2]) {
+  for (const api of [12,18]) for (const opt of [0,1,2]) {
     const label=`nested-${api}-O${opt}`;
     const emitted=join(dir,label+'.ets');
     const pack=(path,output)=> {

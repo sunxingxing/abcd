@@ -99,7 +99,7 @@ async function checkSpreadOrder() {
     const text = `export function run(input, items) { ${body} }`;
     writeFileSync(source, text);
     const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = source + '-O' + opt;
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -124,7 +124,7 @@ try {
       try { ${body} } catch (error) { return error; }
     }`);
     const original = (await import('data:text/javascript,' + encodeURIComponent(readFileSync(source, 'utf8')))).run;
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-O${level}`;
       const output = join(root, label);
       const abc = output + '.abc';

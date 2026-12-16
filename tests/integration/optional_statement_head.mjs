@@ -34,7 +34,7 @@ function observe(fn, args, failAt) {
 
 const temporary = mkdtempSync(join(tmpdir(), 'abcd-optional-statement-head-'));
 try {
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(temporary, `o${opt}`);
     execFileSync(engine, [join(fixture, `optional-statement-head-o${opt}.abc`), output,
       '--workers', '8', '--debug-artifacts']);

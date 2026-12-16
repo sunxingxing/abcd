@@ -97,7 +97,7 @@ try {
     const { make: original } = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     const file = join(scratch, `${name}.js`);
     writeFileSync(file, source);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(scratch, `${name}_${opt}`);
       execFileSync(compiler, ["--module", "--merge-abc", `--opt-level=${opt}`, "--extension=js",
         `--record-name=${name}`, `--output=${out}.abc`, file]);
@@ -147,7 +147,7 @@ try {
           };
         }
       }`);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(scratch, `member-${form}-O${opt}`);
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js", `--opt-level=${opt}`,
         "--record-name=member", `--output=${out}.abc`, input]);
@@ -197,7 +197,7 @@ try {
       assert.deepEqual(observed.splice(0), name === "phased" ? [original.entry] : []);
       const input = join(scratch, `${name}.ts`);
       writeFileSync(input, source);
-      for (const opt of [0, 2]) {
+      for (const opt of [0, 1, 2]) {
         const out = join(scratch, `${name}_${opt}`);
         execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts", "--target-api-version=18",
           `--opt-level=${opt}`, `--output=${out}.abc`, input]);
@@ -237,7 +237,7 @@ try {
   try {
     const input = join(scratch, "sendable-observed.ts");
     writeFileSync(input, observedEarly);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const out = join(scratch, `sendable-observed-${opt}`);
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=ts", "--target-api-version=18",
         `--opt-level=${opt}`, `--output=${out}.abc`, input]);

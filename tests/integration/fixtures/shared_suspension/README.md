@@ -12,7 +12,7 @@ Every fixture must produce complete source with the original method and
 creator entities recorded in `compiler.json`. The recovered functions also
 run in Node to check control flow, callback effects, and resume order.
 
-| Fixture | Original method entity | O0 suspension PCs → tail call PC | O2 suspension PCs → tail call PC |
+| Fixture | Original method entity | O0 suspension PCs → tail call PC | O1/O2 suspension PCs → tail call PC |
 | --- | ---: | --- | --- |
 | `await` | 372 | 39, 81 → 121 | 24, 53 → 78 |
 | `await_catch` | 378 | 39, 81 → 129 | 26, 55 → 94 |
@@ -35,7 +35,7 @@ ctest --test-dir build -V -R '^shared_suspension_'
 The DevEco Studio `es2abc` binary and source/bytecode hashes are recorded in
 `compiler.json`. The compiler reports bytecode version `24.0.0.0`. To
 regenerate an artifact in the repository root, set `fixture` to the name
-from the table, `optimization` to 0 or 2, and `compiler` to the recorded
+from the table, `optimization` to 0, 1 or 2, and `compiler` to the recorded
 compiler path.
 
 ```sh
@@ -46,7 +46,7 @@ root=tests/integration/fixtures/shared_suspension
 ```
 
 The tests verify both await fixtures and both synchronous generator fixtures
-at O0 and O2. In the pinned synchronous finally ABCs, a throw from
+at O0, O1 and O2. In the pinned synchronous finally ABCs, a throw from
 `return()` cleanup reaches the enclosing handler and runs cleanup again.
 Ark Previewer confirms that a successful second call preserves the first
 exception, and a throwing second call replaces it. The source reference
@@ -61,7 +61,7 @@ property. A synchronous throw while evaluating the return expression, or
 a rejected value passed to the iterator's `return()`, still rejects.
 Complete output for these fixtures is an `.ets` module. When the DevEco
 Previewer and compiler are available, the tests compare Ark traces from
-the pinned ABC with traces from the emitted module recompiled at O0 and O2.
+the pinned ABC with traces from the emitted module recompiled at O0, O1 and O2.
 Each input runs 32 Ark scenarios per recompile, including rejection identity
 and cleanup reentry. Without Previewer, CTest still runs the source and Node
 checks, including the `.ets` output requirement.

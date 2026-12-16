@@ -103,7 +103,7 @@ try {
   const input = join(root, 'joint.mjs');
   writeFileSync(input, source);
   const {run: original} = await import(pathToFileURL(input));
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const abc = join(root, `joint-O${opt}.abc`);
     const out = join(root, `joint-O${opt}`);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=14',

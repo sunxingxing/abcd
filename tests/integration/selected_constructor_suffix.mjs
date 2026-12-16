@@ -86,7 +86,7 @@ try {
   const conditional = 'value ? value.get() : undefined';
   for (const [index, mutation] of fixtures.entries()) {
     const original = sourceFor(mutation, conditional);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(directory, `variant-${index}-O${opt}`);
       const input = `${output}.mjs`;
       const abc = `${output}.abc`;

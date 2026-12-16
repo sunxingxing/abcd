@@ -51,7 +51,7 @@ try {
     const source = join(directory, name + '.js');
     writeFileSync(source, program);
     const original = entry(await import('data:text/javascript,' + encodeURIComponent(program)));
-    for (const subversion of ['beta1', 'beta3']) for (const optimization of [0, 2]) {
+    for (const subversion of ['beta1', 'beta3']) for (const optimization of [0, 1, 2]) {
       const label = `${name}-${subversion}-O${optimization}`;
       const output = join(directory, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
@@ -61,7 +61,7 @@ try {
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = records.find(record => record.source_status !== 2);
-      if (name === 'generator' && optimization === 2 && !row?.source_complete) {
+      if (name === 'generator' && optimization > 0 && !row?.source_complete) {
         // Older generator entries can lack a provable invocation initializer.
         // The exporter must report the refusal without publishing a body.
         assert.equal(row?.source_status, 3, label);

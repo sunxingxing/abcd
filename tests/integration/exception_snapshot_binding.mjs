@@ -56,7 +56,7 @@ try {
     const input = join(work, `${shape}.mjs`);
     writeFileSync(input, source);
     const original = await import(pathToFileURL(input));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const abc = join(work, `${shape}-O${level}.abc`);
       const out = join(work, `${shape}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',

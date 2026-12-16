@@ -141,7 +141,7 @@ try {
     };
     return fn(receiver, error => visit(['caught', error.message]));
   };
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const name = `saved_iterable-O${opt}`;
     const saved = await liveout(name, 'read', 'saved_iterable.js');
     let savedCases = 0;

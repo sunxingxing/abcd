@@ -70,7 +70,7 @@ try {
       return owner.resolve(${expression});
     }`;
     const original = await moduleOf(text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`;
       const input = join(root, `${label}.js`), abc = join(root, `${label}.abc`), output = join(root, label);
       writeFileSync(input, text);

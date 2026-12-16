@@ -73,7 +73,7 @@ try {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     const input = join(directory, `${name}.js`);
     writeFileSync(input, source);
-    for (const api of [12, 24]) for (const level of [0, 2]) {
+    for (const api of [12, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-API${api}-O${level}`;
       const output = join(directory, label);
       const abc = `${output}.abc`;

@@ -106,7 +106,7 @@ try {
   for (const [name, text] of Object.entries({...cases, externalStore, externalOptionalStore})) {
     const input = join(scratch, `${name}.js`);
     writeFileSync(input, text);
-    for (const version of [12, 18]) for (const opt of [0, 2]) {
+    for (const version of [12, 18]) for (const opt of [0, 1, 2]) {
       const label = `${name}-api${version}-O${opt}`;
       const output = join(scratch, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${version}`,

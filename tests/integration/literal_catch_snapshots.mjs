@@ -386,7 +386,7 @@ try {
   const importedKeysOracle = await loadImportedKeys(join(directory, 'keys-oracle.mjs'), importedKeysSource);
   let comparisons = 0, spreadComparisons = 0, objectComparisons = 0, prunedComparisons = 0;
   let computedKeyComparisons = 0;
-  for (const api of [12, 18]) for (const optimize of [0, 2]) {
+  for (const api of [12, 18]) for (const optimize of [0, 1, 2]) {
     const importedKeys = decompile('imported-keys', importedKeysSource, api, optimize);
     assert.ok(importedKeys.row?.source_complete, JSON.stringify(importedKeys.row));
     const importedSource = join(importedKeys.output, importedKeys.row.source);

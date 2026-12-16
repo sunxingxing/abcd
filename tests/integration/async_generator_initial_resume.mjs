@@ -272,7 +272,7 @@ async function checkProtectedFinallyCompletion() {
     finally { hooks.cleanup(); }
     hooks.after();
   }`);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(root, `protected-finally-O${opt}`), abc = `${output}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
       '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, source]);
@@ -308,7 +308,7 @@ async function checkAwaitedReturnCleanup() {
     const input = join(root, `await-cleanup-${name}.js`);
     writeFileSync(input, source);
     const original = (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `await-cleanup-${name}-O${opt}`, output = join(root, label), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -612,7 +612,7 @@ async function checkSharedYieldContinuation() {
   const label = 'shared-yield-continuation';
   const src = join(root, label + '.js');
   writeFileSync(src, source);
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(root, `${label}-O${opt}`), abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
       '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, src]);
@@ -712,7 +712,7 @@ async function checkAsyncIteratorResumeReturn() {
       assert.match(published.source, /\.ets$/);
       const recovered = join(output, published.source);
       assert.match(readFileSync(recovered, 'utf8'), /export \{ run as run \};/);
-      for (const opt of [0, 2]) {
+      for (const opt of [0, 1, 2]) {
         const compiled = `${output}-roundtrip-O${opt}.abc`;
         execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts',
           '--target-api-version=24', `--opt-level=${opt}`, `--output=${compiled}`, recovered]);
@@ -901,7 +901,7 @@ async function checkHoistedGeneratorClosures() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     const input = join(root, `${name}.js`);
     writeFileSync(input, code);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-O${opt}`), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -942,7 +942,7 @@ async function checkRecycledAwaitCleanupSlots() {
     }
     return {first, result, queued: await queued, history};
   }
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
     const output = join(root, `recycled-await-cleanup-O${opt}`), abc = `${output}.abc`;
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
       `--opt-level=${opt}`, `--output=${abc}`, input]);
@@ -967,7 +967,7 @@ try {
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
     const src = join(root, `${name}.js`);
     writeFileSync(src, code);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const label = `${name}-O${opt}`;
       const output = join(root, label);
       const abc = `${output}.abc`;
@@ -996,7 +996,7 @@ try {
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
     const src = join(root, `${name}.js`);
     writeFileSync(src, code);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(root, `${name}-O${opt}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
@@ -1026,7 +1026,7 @@ try {
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
     const src = join(root, `yield-${name}.js`);
     writeFileSync(src, code);
-    for (const opt of name === 'captured' ? [2] : [0, 2]) {
+    for (const opt of name === 'captured' ? [2] : [0, 1, 2]) {
       const label = `yield-${name}-O${opt}`;
       const output = join(root, label);
       const abc = `${output}.abc`;

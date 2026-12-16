@@ -9,7 +9,7 @@ Regenerate from this directory with the pinned DevEco compiler.
 
 ```sh
 compiler=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc
-for opt in 0 2; do
+for opt in 0 1 2; do
   "$compiler" --module --merge-abc --opt-level="$opt" \
     --record-name=accessor_arguments --source-file=accessor_arguments.js \
     --output="accessor-arguments-o$opt.abc" accessor_arguments.js

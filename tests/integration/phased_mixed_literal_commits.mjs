@@ -87,7 +87,7 @@ try {
     const input = join(directory, name + '.js');
     writeFileSync(input, text);
     const original = await load(text);
-    for (const api of [12, 18]) for (const level of [0, 2]) {
+    for (const api of [12, 18]) for (const level of [0, 1, 2]) {
       const out = join(directory, `${name}-${api}-O${level}`);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,

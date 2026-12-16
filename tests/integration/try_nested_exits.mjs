@@ -143,7 +143,7 @@ try {
     const script = `export function run(route, emit, repeat) { ${body} }`;
     writeFileSync(input, script);
     const source = await import(`data:text/javascript,${encodeURIComponent(script)}`);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name} O${level}`;
       const output = join(directory, `${name}-O${level}`);
       const abc = `${output}.abc`;

@@ -92,7 +92,7 @@ try {
       return run;
     }`);
     const original = (await import(pathToFileURL(source))).make;
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const abc = join(directory, `${name}-O${level}.abc`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',
         `--record-name=${name}`, `--opt-level=${level}`, `--output=${abc}`, source]);

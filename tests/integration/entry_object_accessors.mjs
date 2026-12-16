@@ -493,7 +493,7 @@ async function verifyNestedOperands(scratch) {
     const source = join(scratch, `${name}.js`);
     writeFileSync(source, text);
     const { make: expected } = await import(`data:text/javascript,${encodeURIComponent(text)}`);
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-${api}-${level}`;
       const output = join(scratch, label);
       const abc = `${output}.abc`;
@@ -521,7 +521,7 @@ try {
   for (const [kind, source] of [["module", moduleSource], ["script", scriptSource]]) {
     const input = join(scratch, `${kind}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(scratch, `${kind}-${level}`);
       const abc = `${output}.abc`;
       const mode = kind === "module" ? ["--module"] : [];

@@ -187,7 +187,7 @@ async function checkUpdateReceivers() {
     const original = (await load(text)).run;
     const input = join(root, `update-receiver-${name}.js`);
     writeFileSync(input, text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `update-receiver-${name}-O${level}`;
       const out = join(root, label), abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -281,7 +281,7 @@ async function checkSelectedUpdateOperands() {
     const original = (await load(source)).run;
     const input = join(root, `selected-update-operands-${name}.js`);
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(root, `selected-update-operands-${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
         `--opt-level=${level}`, `--output=${output}.abc`, input]);
@@ -308,7 +308,7 @@ try {
     const path = join(root, name + '.js');
     writeFileSync(path, code);
     const original = await import('data:text/javascript,' + encodeURIComponent(code));
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const label = `${name}-O${level}`;
       const abc = join(root, label + '.abc');
       const output = join(root, label);

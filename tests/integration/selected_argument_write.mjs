@@ -76,7 +76,7 @@ try {
       }, () => progress];
     }`;
     const original = await moduleOf(text);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const stem = `${name}-O${opt}`;
       const source = join(root, stem + '.js');
       const abc = join(root, stem + '.abc');
