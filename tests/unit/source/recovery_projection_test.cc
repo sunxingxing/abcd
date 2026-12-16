@@ -1966,7 +1966,7 @@ void CallbackTransport() {
   std::vector<ExpressionEvaluation> evaluations(2,ExpressionEvaluation::kRequired);
   std::vector<std::uint8_t> stores(2);
   const FlowEffectInput input{evaluations,stores,{},{},{}};
-  for(unsigned length : {200U,201U,1000U}) {
+  for(unsigned length : {64U,65U,128U,129U,200U,201U,400U,1000U}) {
     RecoveryFlow flow;
     flow.events.resize(length);
     flow.bindings.resize(2);
@@ -1989,7 +1989,8 @@ void CallbackTransport() {
     const auto live=std::get<FlowLiveness>(AnalyzeInitializerLiveness(flow));
     Check(live.reachable==dense.reachable && live.live_definitions==dense.live_definitions);
     for(unsigned b:{0U,1U})Check(live.live_in.Contains({flow.entry,{b}}));
-    Check(live.live_in.Contains({{1},{1}}) && !live.live_in.Contains({{1},{0}}));
+    Check(live.live_in.Contains({{1},{1}}));
+    Check(live.live_in.Contains({{1},{0}}) == (length <= 128));
     for(bool refined:{false,true}) {
       if(refined)flow.original_effects={std::nullopt,SourceEffects{}};
       const auto states=std::get<FlowValueStates>(BuildFlowValueStates(flow,nullptr,&tree,&input));

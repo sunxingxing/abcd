@@ -37,7 +37,8 @@ bool VerifiedProtocolRegionOwnership::MatchesCheckedControl(const abc::MethodBod
 std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
     const abc::MethodBody& body, abc::ProfileId profile, const analysis::ValueProgram& graph,
     const analysis::PhasedValueInput& input, const ExceptionPlan& plan, IteratorKeys keys,
-    IteratorProtocolScan scan, CloseCompletionSummary summary, SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
+    IteratorProtocolScan scan, CloseCompletionSummary summary, SourceContract contract, const VerifiedCompletionPorts* verified_ports,
+    const CloseEntries* native_entries) {
   using namespace analysis;
   try {
     // This stage intentionally requires the external-Hole premise. Earlier
@@ -106,7 +107,7 @@ std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProt
     }
     // The forwarding projection may share a protected range with separately
     // owned close code. Admit that claim only after replaying all boundaries.
-    auto checked = VerifyCloseCompletion(body, profile, graph, input, plan, keys, scan, summary, contract, verified_ports);
+    auto checked = VerifyCloseCompletion(body, profile, graph, input, plan, keys, scan, summary, contract, verified_ports, native_entries);
     if (const auto* failure = std::get_if<CloseCompletionFailure>(&checked)) return *failure;
     ProtocolForwarding forwarding;
     bool ordinary=false;for(std::size_t r=0;r<owned.size();++r){ordinary|=!excluded[r] && !plan.layout.regions[r].inactive;}

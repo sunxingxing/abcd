@@ -98,10 +98,20 @@ ParameterProjection PlanParameterProjection(const FunctionTree& tree, const Bind
   if (tree.parameters.empty() && definitions == names.instance_definitions.end()) return out;
   const auto statements = std::span(tree.children).subspan(body->first_child, body->child_count);
   const auto count = tree.symbols.size();
-  std::vector<std::size_t> reads(count), writes(count), ordinal(count, tree.parameters.size());
-  std::vector<std::optional<StmtId>> declarations(count);
-  std::vector<bool> shared(count);
-  for (std::size_t i = 0; i < count; ++i) {
+  std::vector<std::size_t> writes(count), ordinal(count, tree.parameters.size());
+  std::size_t next = tree.parameters.size();
+  for (std::size_t i = 0; i < tree.parameters.size(); ++i) {
+    const auto& p = tree.parameters[i];
+    if (p.initializer) next = i + 1;
+    if (!p.rest) ordinal[p.symbol.value] = i;
+  }
+  // Only a preceding default or a concurrent length marker can admit a
+  // moved initializer. Ordinary field-based renaming needs no read census.
+  const bool defaults = next < tree.parameters.size() || tree.concurrent;
+  std::vector<std::size_t> reads(defaults ? count : 0);
+  std::vector<std::optional<StmtId>> declarations(defaults ? count : 0);
+  std::vector<bool> shared(defaults ? count : 0);
+  if (defaults) for (std::size_t i = 0; i < count; ++i) {
     const auto symbol = SymbolId{static_cast<std::uint32_t>(i)};
     const auto storage = bindings.Storage(symbol);
     if (storage != symbol) shared[storage.value] = shared[i] = true;
@@ -115,7 +125,7 @@ ParameterProjection PlanParameterProjection(const FunctionTree& tree, const Bind
   for (const auto& symbol : tree.symbols) reserved.insert(names.BindingName(tree.names[symbol.name.value]));
   for (const auto& item : tree.expressions) {
     const auto& node = item.expression;
-    if (const auto* read = std::get_if<SymbolExpr>(&node)) ++reads[read->symbol.value];
+    if (const auto* read = std::get_if<SymbolExpr>(&node); defaults && read) ++reads[read->symbol.value];
     if (const auto* update = std::get_if<UpdateExpr>(&node)) ++writes[update->symbol.value];
     if (const auto* assign = std::get_if<AssignmentExpr>(&node))
       if (const auto* target = std::get_if<SymbolTarget>(&assign->target)) ++writes[target->symbol.value];
@@ -125,15 +135,11 @@ ParameterProjection PlanParameterProjection(const FunctionTree& tree, const Bind
   }
   out.names.resize(count);
   out.parameters.resize(count);
-  out.defaults.resize(tree.parameters.size());
-  out.omitted.resize(tree.statements.size());
-  out.retained.resize(tree.statements.size());
-  std::size_t next = tree.parameters.size();
-  for (std::size_t i = 0; i < tree.parameters.size(); ++i) {
-    const auto& p = tree.parameters[i];
-    if (p.initializer) next = i + 1;
-    if (!p.rest) ordinal[p.symbol.value] = i;
+  if (defaults) {
+    out.defaults.resize(tree.parameters.size());
+    out.retained.resize(tree.statements.size());
   }
+  if (defaults || definitions != names.instance_definitions.end()) out.omitted.resize(tree.statements.size());
   // Concurrent request metadata excludes parameter evaluation. An imported
   // read absent from the body requests can anchor a default at entry.
   std::set<SymbolId> imports;
@@ -166,12 +172,12 @@ ParameterProjection PlanParameterProjection(const FunctionTree& tree, const Bind
   // Keep Function.length and parameter scope unchanged. A result replaces
   // its formal only when the two observed reads are the test and present arm.
   for (const auto id : statements) {
+    if (next >= tree.parameters.size()) break;
     const auto& node = tree.statements[id.value].statement;
     if (const auto* decl = std::get_if<DeclarationStmt>(&node); decl && !decl->initializer) {
       declarations[decl->symbol.value] = id;
       continue;
     }
-    if (next >= tree.parameters.size()) break;
     const auto choice = Selection(tree, id);
     if (!choice) break;
     auto condition = choice->condition;
