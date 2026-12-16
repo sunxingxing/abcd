@@ -1,5 +1,10 @@
 # 当前状态
 
+### O1 调用引用、循环捕获与参数初始化
+
+- 新增 39 份独立源码的 O1 编译结果。[调用引用](../../../tests/integration/call_references.mjs)按原始源码合并同一接收者用例的两个优化配置，保留 27 份基线并加入 26 份 O1。两组分别检出 14 次接收者解绑和 18 次重复读取。[循环捕获](../../../tests/integration/for_of_cells.mjs)每组对照 304 个场景，独立加载各组导出及变异模块。
+- [参数初始化](../../../tests/integration/parameter_expressions.py)共导出 14 份，12 份进行 Node 对照和 36 组回编译。另两份读取后置参数，默认值保留在函数体内并验证返回值和函数长度，修正原先误报为拒绝的汇总。3 项定向 CTest 通过，汇编比较结果不代表语义等价。
+
 ### O1 类自引用固定输入与回编译
 
 - [生成脚本](../../../tests/integration/fixtures/class_self_initialization/build_o1.py)补齐 17 份 O1 输入。新增 15 项原始证明检查。[初始化行为](../../../tests/integration/class_self_consumption.py)和[完成路径](../../../tests/integration/class_completed.py)中每级 16 份导出并对照 Node 行为，初始化中提前暴露类的反例仍明确拒绝。

@@ -9,6 +9,7 @@ All differing disassembly is retained without register/branch normalization.
 """
 import difflib
 import importlib.util
+from itertools import product
 import json
 from pathlib import Path
 import re
@@ -38,11 +39,11 @@ cases = {
     "updates": "const a=m.make(input),b=m.make({x:91});const v=[a.length,a(1),b(1)];globalThis.replacement={get x(){log.push('updated.x');return 43;}};v.push(a(99),a(2),a(3,0),b(2));",
 }
 report = {"compiler":grouping.ES2ABC,"compiler_sha256":grouping.sha(grouping.ES2ABC),"disassembler_sha256":grouping.sha(grouping.DISASM),"fixtures":[]}
-for name in (*cases, "later"):
-    dest = root/name
+for level, name in product(("", "O1"), (*cases, "later")):
+    dest = root/(level+name)
     dest.mkdir()
     exported = dest/"export"
-    subprocess.run([engine,str(fixtures/f"{name}.abc"),str(exported),"--value-source","--language-source"],check=True,capture_output=True)
+    subprocess.run([engine,str(fixtures/level/f"{name}.abc"),str(exported),"--workers","8","--value-source","--language-source"],check=True,capture_output=True)
     rows = [r for r in json.loads((exported/"manifest.json").read_text())["records"] if r.get("source_status") in (0,3)]
     assert len(rows)==1, rows
     row=rows[0]
@@ -59,7 +60,7 @@ for name in (*cases, "later"):
         run.write_text("import {f} from './later.mjs';console.log(JSON.stringify([f.length,f(),f(1),f(1,2),f(1,undefined,3),f(1,null,3)]));")
         observed=json.loads(subprocess.run(["node",str(run)],check=True,text=True,capture_output=True).stdout)
         assert observed==[1,[None,None,1],[1,None,1],[1,2,1],[1,3,3],[1,None,3]],observed
-        report["fixtures"].append({"fixture":name,"retained_in_body":True})
+        report["fixtures"].append({"fixture":level+name,"retained_in_body":True})
         continue
     assert row["source_complete"],row
     emitted=(exported/row["source"]).read_text()
@@ -76,7 +77,7 @@ for name in (*cases, "later"):
         p=subprocess.run(["node",str(harness)],check=True,text=True,capture_output=True)
         node.append(json.loads(p.stdout))
     assert node[0]==node[1],(name,node)
-    for mode in ("default","O0"):
+    for mode in grouping.COMPILER_MODES:
         texts=[];commands=[]
         for side,text in (("original",(fixtures/f"{name}.js").read_text()),("emitted",emitted)):
             directory=dest/side
@@ -84,7 +85,7 @@ for name in (*cases, "later"):
             js.write_text(re.sub(r' as "([A-Za-z_$][\w$]*)"',r' as \1',text))
             abc=directory/f"{mode}.abc";pa=abc.with_suffix(".pa")
             cmd=[grouping.ES2ABC,"--module","--merge-abc",f"--record-name={name}","--source-file=input.js","--extension=js",f"--output={abc}"]
-            if mode=="O0":cmd.append("--opt-level=0")
+            cmd.extend(grouping.optimization_flags(mode))
             cmd.append(str(js));commands.append(cmd)
             assert grouping.run(cmd,abc.with_suffix(".compile.log"))==0,(name,side,mode)
             assert grouping.run([grouping.DISASM,str(abc),str(pa)],abc.with_suffix(".disasm.log"))==0
@@ -94,6 +95,8 @@ for name in (*cases, "later"):
         # exports/names/register allocation. Keep all changes for review.
         methods=[dict(re.findall(r"^(\.function [^\n]+)\n(.*?^})",t,re.M|re.S)) for t in texts]
         comparisons.append({"mode":mode,"identical":texts[0]==texts[1],"commands":commands,"methods":[{"method":key,"identical":key in methods[1] and methods[0][key]==methods[1][key]} for key in methods[0]],"added_methods":sorted(methods[1].keys()-methods[0].keys())})
-    report["fixtures"].append({"fixture":name,"published":True,"node":"pass","trace":node[1],"comparisons":comparisons})
+    report["fixtures"].append({"fixture":level+name,"published":True,"node":"pass","trace":node[1],"comparisons":comparisons})
 (root/"summary.json").write_text(json.dumps(report,indent=2)+"\n")
-print(json.dumps({"published":len(cases),"refused":1,"node_differentials":len(cases),"roundtrips":2*len(cases),"report":str(root/"summary.json")}))
+print(json.dumps({"published":len(report["fixtures"]), "retained_in_body":sum(bool(row.get("retained_in_body")) for row in report["fixtures"]),
+                  "node_differentials":sum(row.get("node")=="pass" for row in report["fixtures"]),
+                  "roundtrips":sum(len(row.get("comparisons",[])) for row in report["fixtures"]), "report":str(root/"summary.json")}))

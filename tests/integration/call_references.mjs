@@ -29,7 +29,7 @@ const throwsBeforeCall = new Set(['throwing', 'phthrow', 'phprimthrow', 'phthrow
 const directory = mkdtempSync(join(tmpdir(), 'abcd-call-references-'));
 try {
   const exportRecord = name => {
-    const output = join(directory, 'out-' + name);
+    const output = join(directory, 'out', name);
     const run = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--workers', '8', '--debug-artifacts'],
       {encoding: 'utf8'});
     assert.equal(run.status, 0, run.stderr);
@@ -45,34 +45,40 @@ try {
     assert.equal(run.status, 0, run.stderr);
     return run.stdout.trim();
   };
-  const mutations = {detach: 0, reread: 0};
-  for (const name of complete) {
-    const {output, record} = exportRecord(name);
-    assert.equal(record.source_status, 0, name + ' ' + JSON.stringify(record));
-    const original = join(directory, name + '.orig.mjs');
-    copyFileSync(join(fixtures, name.replace(/-o[02]$/, '') + '.js'), original);
-    const decompiled = join(output, record.source);
-    const expected = evaluate(original);
-    assert.equal(evaluate(decompiled), expected, name);
-    if (name === 'phcomma') {
-      for (const mode of ['lookup-throw', 'argument-throw', 'rewrite', 'replace-receiver',
-        'predicate-false', 'predicate-throw', 'arm-throw']) {
-        assert.equal(evaluate(decompiled, mode), evaluate(original, mode), mode);
+  const optimized = [...new Set(complete.map(name => name.replace(/-o[02]$/, '')))];
+  function checkInputs(level, inputs) {
+    const mutations = {detach: 0, reread: 0};
+    for (const name of inputs) {
+      const {output, record} = exportRecord(join(level, name));
+      assert.equal(record.source_status, 0, name + ' ' + JSON.stringify(record));
+      const original = join(directory, name + '.orig.mjs');
+      copyFileSync(join(fixtures, name.replace(/-o[02]$/, '') + '.js'), original);
+      const decompiled = join(output, record.source);
+      const expected = evaluate(original);
+      assert.equal(evaluate(decompiled), expected, name);
+      if (name === 'phcomma') {
+        for (const mode of ['lookup-throw', 'argument-throw', 'rewrite', 'replace-receiver',
+          'predicate-false', 'predicate-throw', 'arm-throw']) {
+          assert.equal(evaluate(decompiled, mode), evaluate(original, mode), mode);
+        }
+      }
+      const text = readFileSync(decompiled, 'utf8');
+      for (const [kind, replace] of [
+          ['detach', member => `(0, ${member})(`],
+          ['reread', member => `(${member}, ${member.replace(/\.f$/, '')}).f(`]]) {
+        // The receiver is unobservable when the argument throws before the call.
+        if (!text.includes('globalThis.obj.f(') || (kind === 'detach' && throwsBeforeCall.has(name))) continue;
+        const mutated = join(directory, `${name}.${kind}.mjs`);
+        writeFileSync(mutated, text.replace('globalThis.obj.f(', replace('globalThis.obj.f')));
+        assert.notEqual(evaluate(mutated), expected, `${name} ${kind} mutation must be detected`);
+        ++mutations[kind];
       }
     }
-    const text = readFileSync(decompiled, 'utf8');
-    for (const [kind, replace] of [
-        ['detach', member => `(0, ${member})(`],
-        ['reread', member => `(${member}, ${member.replace(/\.f$/, '')}).f(`]]) {
-      // The receiver is unobservable when the argument throws before the call.
-      if (!text.includes('globalThis.obj.f(') || (kind === 'detach' && throwsBeforeCall.has(name))) continue;
-      const mutated = join(directory, `${name}.${kind}.mjs`);
-      writeFileSync(mutated, text.replace('globalThis.obj.f(', replace('globalThis.obj.f')));
-      assert.notEqual(evaluate(mutated), expected, `${name} ${kind} mutation must be detected`);
-      ++mutations[kind];
-    }
+    assert.ok(mutations.detach > 0 && mutations.reread > 0, JSON.stringify(mutations));
+    console.log(level || 'baseline', inputs.length, mutations);
   }
-  assert.ok(mutations.detach > 0 && mutations.reread > 0, JSON.stringify(mutations));
+  checkInputs('', complete);
+  checkInputs('O1', optimized);
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }
