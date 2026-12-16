@@ -1055,6 +1055,100 @@
    ],
    "profile": 6,
    "relay_closed_gate_sha256": "a9d3997e19e4ffd02c7bf72992ebf56ccb4a2ee88e2e8853f9e3cd11f8724d48"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/ports.js",
+   "path": "tests/fixtures/isa/completion_ports/ports-O1.abc",
+   "source_sha256": "1accf6986401ac3ddc0d94d0cf07da03ace3389264bf58ff0a020f671371d2d9",
+   "sha256": "7624dc1c7e8d7b12077283f3f335d82801620e37e373560243bfefc42ec698b5",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=completion_ports",
+    "--source-file=ports.js",
+    "--output=tests/fixtures/isa/completion_ports/ports-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/ports.js"
+   ],
+   "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/outer_continue.js",
+   "path": "tests/fixtures/isa/completion_ports/outer_continue-O1.abc",
+   "source_sha256": "6785b913a2042c3ff666530f3532f355ae370d82f2c1e7b40ac074da63eab7fd",
+   "sha256": "4dbd91128b20c8f29dc5521024f31ceeed886cd81d48e2e986d2c7234623b225",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=completion_ports_outer_continue",
+    "--source-file=outer_continue.js",
+    "--output=tests/fixtures/isa/completion_ports/outer_continue-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/outer_continue.js"
+   ],
+   "profile": 6,
+   "refusal": {
+    "domain": "abcd::source::CloseEntryError",
+    "value": 11
+   }
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/single_iteration.js",
+   "path": "tests/fixtures/isa/completion_ports/single_iteration-O1.abc",
+   "profile": 6,
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=completion_ports_single_iteration",
+    "--source-file=single_iteration.js",
+    "--output=tests/fixtures/isa/completion_ports/single_iteration-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/single_iteration.js"
+   ],
+   "source_sha256": "4fb84c634cd7807057f3fd2bf901b6d51eff67251c00cfcda11e829adedb59de",
+   "sha256": "598eef3b95b5a192cceeba232ec70c18e3030fbfce400fcc55647ed4a0789ed9"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/user_try_ports.js",
+   "path": "tests/fixtures/isa/completion_ports/user_try_ports-O1.abc",
+   "profile": 6,
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=completion_ports_user_try_ports",
+    "--source-file=user_try_ports.js",
+    "--output=tests/fixtures/isa/completion_ports/user_try_ports-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/completion_ports/user_try_ports.js"
+   ],
+   "source_sha256": "6cc63e52d9313814156ae154fedb1fb1e15482bca82a0325ef9954580348ac2b",
+   "sha256": "c44812b7f33efb0e5706313d1a9f27ae19945a50e4815febd9a11e03b3cc7106"
+  },
+  {
+   "source": "tests/fixtures/isa/completion_ports/ordinary_siblings.js",
+   "path": "tests/fixtures/isa/completion_ports/ordinary_siblings-O1.abc",
+   "profile": 6,
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=ordinary_siblings",
+    "--source-file=ordinary_siblings.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/completion_ports/ordinary_siblings-O1.abc",
+    "tests/fixtures/isa/completion_ports/ordinary_siblings.js"
+   ],
+   "source_sha256": "d9681c67af0e49ec0bb5b7d6840d7abf4d8614c3d2e5d95b6761f2f5a567a400",
+   "sha256": "be881d6792cd718a461bc10102660678470ba4f0204a426eee4feae69c8cbafc"
   }
  ],
  "note": "Synchronous nested completion ports; async bodies retain synchronous iteration."

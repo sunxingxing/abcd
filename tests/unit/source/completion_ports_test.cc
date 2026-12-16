@@ -619,7 +619,7 @@ int main(int argc, char** argv) {
       const auto branch = method.name.ends_with("#forwardedBranch");
       Check(rethrows.size() == (branch ? 2 : 1));
     }
-    if (argc == 1) {
+    if (argc <= 2) {
       // The first fixture's abrupt close can call return normally and
       // immediately rethrow the incoming error without checking the result.
       bool executed = false;

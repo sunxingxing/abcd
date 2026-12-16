@@ -376,6 +376,82 @@
    ],
    "profile": 6,
    "kind": "header-update"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/renewal.js",
+   "path": "tests/fixtures/isa/environment_renewal/renewal-O1.abc",
+   "sha256": "30de13a20175ccae2a0f55456a118144dacc645cd9ed94b7e9874f139e907c43",
+   "source_sha256": "2b96c97210dd298d3f8898df29586936db04e22bc0e7824836f1975c061ee96b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=renewal.js",
+    "--output=tests/fixtures/isa/environment_renewal/renewal-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/environment_renewal/renewal.js"
+   ],
+   "profile": 6,
+   "kind": "renewal"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/header.js",
+   "path": "tests/fixtures/isa/environment_renewal/header-O1.abc",
+   "sha256": "5263189d8dafd66f83bdf6ffaa181466dd498537d488d7e91f3d365c13dd0b3f",
+   "source_sha256": "6562e268df936b2c2f33a512cd98b9954229bc239458bfba10a15acccc10994c",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=header.js",
+    "--output=tests/fixtures/isa/environment_renewal/header-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/environment_renewal/header.js"
+   ],
+   "profile": 6,
+   "kind": "header"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/fresh.js",
+   "path": "tests/fixtures/isa/environment_renewal/fresh-O1.abc",
+   "sha256": "984ce301dd1489c69af9b3d20f4bbfbd5aa23adbc1a20e3b953b431469e72d23",
+   "source_sha256": "5acd5e844b1cc72bd92f9ab934c277fda3cba196ecb37ff37e0eee4e9b6173cb",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=fresh.js",
+    "--output=tests/fixtures/isa/environment_renewal/fresh-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/environment_renewal/fresh.js"
+   ],
+   "profile": 6,
+   "kind": "fresh"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/finally.js",
+   "path": "tests/fixtures/isa/environment_renewal/finally-O1.abc",
+   "sha256": "216e52b96a962690c1067bab124a5cbdfe49b98bad92620f257796d85ddc5449",
+   "source_sha256": "156611db2c89acdef8ea9533db67ac9e2feb1ae179ee51b63f94dbacddf0b1fe",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=finally.js",
+    "--output=tests/fixtures/isa/environment_renewal/finally-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/environment_renewal/finally.js"
+   ],
+   "profile": 6,
+   "kind": "finally"
   }
  ],
  "note": "Body-reset and fresh-entry positives and typed refusals for captured header copies and observable carried cells."

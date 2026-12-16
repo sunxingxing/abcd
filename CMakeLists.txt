@@ -822,6 +822,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/iterator_continuation_scale_test.py)
     add_test(NAME environment_renewal_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py)
+    add_test(NAME isa_environment_renewal_scale_o1_test COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/environment_renewal_scale.py --opt-level 1)
     add_test(NAME isa_derived_control_source_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/derived_control_test.py)
     add_test(NAME isa_derived_phases_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
@@ -1024,8 +1026,12 @@ if(BUILD_TESTING)
   target_link_libraries(completion_ports_test PRIVATE abcd_source abcd_corpus)
   target_compile_definitions(completion_ports_test PRIVATE ABCD_COMPLETION_PORTS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc")
   add_test(NAME completion_ports_test COMMAND completion_ports_test)
+  add_test(NAME completion_ports_o1_test COMMAND completion_ports_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O1.abc)
   add_test(NAME completion_ports_ordinary_try_test COMMAND completion_ports_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O0.abc caught)
+  add_test(NAME completion_ports_ordinary_try_o1_test COMMAND completion_ports_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/ports-O1.abc caught)
   foreach(optimization IN ITEMS 0 1 2)
     add_test(NAME completion_ports_retained_cleanup_O${optimization}_test COMMAND completion_ports_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/completion_ports/retained_cleanup-O${optimization}.abc
@@ -1066,6 +1072,8 @@ if(BUILD_TESTING)
   target_link_libraries(environment_renewal_test PRIVATE abcd_source abcd_corpus)
   target_compile_definitions(environment_renewal_test PRIVATE ABCD_ENVIRONMENT_RENEWAL_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/environment_renewal/renewal-O0.abc")
   add_test(NAME environment_renewal_test COMMAND environment_renewal_test)
+  add_test(NAME environment_renewal_o1_test COMMAND environment_renewal_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/environment_renewal/renewal-O1.abc)
   add_executable(phased_carry_topology_test tests/unit/source/phased_carry_topology_test.cc)
   target_include_directories(phased_carry_topology_test PRIVATE tests/support)
   target_link_libraries(phased_carry_topology_test PRIVATE abcd_source abcd_corpus)

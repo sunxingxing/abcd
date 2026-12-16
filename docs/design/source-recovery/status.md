@@ -1,5 +1,10 @@
 # 当前状态
 
+## 异常退出与循环环境 O1
+
+- 对照自建源码和原有编译命令，增加 5 个 [退出路径](../../../tests/isa/completion_ports_test.py) 和 4 个 [循环环境](../../../tests/isa/environment_renewal_test.py) O1 输入。默认方法与普通 try 的 C++ 检查均运行 O1，保留错误调用目标身份的拒绝断言。通过测试不代表拒绝路径已完整恢复。
+- [环境更新规模测试](../../../tests/isa/environment_renewal_scale.py) 在 O0、O1 下验证 100、200、201、400、800 个捕获变量的转移与重置。重新配置并构建后，11/11 项定向 CTest 通过。未进行全量或性能验收。
+
 ## 单次迭代耗尽后进入外层关闭动作
 
 - **共同原因**。[作用域放置](../../../src/source/for_of_scope_control.cc) 只按物理阶段查找后继。投影已将耗尽边上的外层关闭动作收成 ProtocolCloseUnit，原阶段没有独立控制节点。[variants](../../../tests/fixtures/isa/single_pass/variants.js) O1 和 [exhaustion](../../../tests/fixtures/isa/single_pass/exhaustion.js) O1/O2 修复前均报 SinglePassError::kCorrespondence。跟踪确认前者在放置阶段丢失落点。
