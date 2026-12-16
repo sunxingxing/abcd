@@ -24,6 +24,16 @@ const withFallthrough = arm => `switch (mode) {
 }
 return hooks.finish(input.tag);`;
 const cases = {
+  optionalTailFallthrough: `${dispatch} hooks.notify?.(input.tag);`,
+  optionalSelectedFallthrough: `${dispatch}
+    const receiver = hooks;
+    receiver.notify?.(input.key?.name !== undefined ? input.tag : input.fallback);`,
+  independentDispatch: `${dispatch}
+    switch (input.tag) {
+      case null: hooks.first(); break;
+      case undefined: hooks.second(); break;
+      default: hooks.third();
+    }`,
   optionalWithinFallthrough: withFallthrough('hooks.notify?.();'),
   optionalConditionalFallthrough: withFallthrough('if (input.pick) hooks.notify?.(input.tag);'),
   optionalExitFromCase: withFallthrough('hooks.notify?.(); if (input.pick) break;'),
@@ -138,10 +148,11 @@ try {
         assert.match(recovered, /\?\.detail/);
       } else {
         assert.match(recovered, /switch\s*\(/);
+        if (name === 'independentDispatch') assert.equal([...recovered.matchAll(/\bswitch\s*\(/g)].length, 2);
         if (optionalCase) assert.equal([...recovered.matchAll(/\bswitch\s*\(/g)].length, 1, name);
       }
       const actual = await import(pathToFileURL(path));
-      for (const mode of [0, 1, 2, 3]) for (const tag of [0, 1, 2])
+      for (const mode of [0, 1, 2, 3]) for (const tag of (name === 'independentDispatch' ? [null, undefined, 1] : [0, 1, 2]))
         for (const value of [undefined, null, 0, false, '', ...(optionalCase ? ['present'] : []),
           ...(nested ? ['innerMissing', 'innerNull'] : [])]) for (const fail of
           ['', 'first', 'second', 'third', 'lookup finish', 'key', 'fallback', 'call original finish',
