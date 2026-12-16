@@ -339,7 +339,6 @@ static bool MemberReceiverMatches(const ValueProgram& graph, const EvaluationPla
   // A native member call consumes its base once; the explicit VM receiver
   // supplies that same reference, not a second source evaluation. Mismatches
   // and other uses remain visible; CallPlan and TreeOperands check the syntax.
-  if (plan.receiver_uses == ReceiverUses::kExplicit) return false;
   const auto* owner = std::get_if<OpId>(&use.owner);
   if (!owner || use.role != OperandRole::kReceiver) return false;
   const auto& operation = graph.ops[owner->value];
@@ -367,9 +366,11 @@ static bool MemberReceiverMatches(const ValueProgram& graph, const EvaluationPla
 }
 bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan,
     const OperandUse& use, bool follow_copies) {
+  const auto* owner = std::get_if<OpId>(&use.owner);
+  if (!owner || UsesExplicitReceiver(plan, *owner)) return false;
   return MemberReceiverMatches(graph, plan, use, follow_copies, {});
 }
-bool IsMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan,
+bool IsArrayMemberReceiver(const ValueProgram& graph, const EvaluationPlan& plan,
     const OperandUse& use, std::span<const ValueId> identities) {
   return MemberReceiverMatches(graph, plan, use, false, identities);
 }

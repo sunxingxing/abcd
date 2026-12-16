@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "phase_evaluation.h"
 #include "phase_snapshot_reads.h"
 #include "selection_scope.h"
 #include <algorithm>
@@ -280,7 +281,7 @@ class OperandSelections {
   bool ReferenceReceiver(const OperandUse& use, ValueId receiver,
       std::optional<ValueIdentities>& identities) {
     const auto* call = std::get_if<OpId>(&use.owner);
-    if (!call || plan_.receiver_uses == ReceiverUses::kExplicit) return false;
+    if (!call || UsesExplicitReceiver(plan_, *call)) return false;
     const auto property = MemberProperty(graph_, plan_, *call);
     if (!property || !MemberReferenceInline(graph_, plan_, *call, *property)) return false;
     const auto& read = graph_.ops[property->value];

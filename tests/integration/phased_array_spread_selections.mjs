@@ -229,7 +229,7 @@ function observeArrayCallPrefix(run, select, fault, replace) {
   };
 }
 
-async function decompile(source, name, level, api = 12, dependency) {
+function exportRecord(source, name, level, api) {
   const label = `${name}-${api}-O${level}`;
   const abc = join(directory, `${label}.abc`);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -238,6 +238,11 @@ async function decompile(source, name, level, api = 12, dependency) {
   execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
   const records = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records;
   const [record] = records.filter(record => record.source_status !== 2);
+  return {record, label, output};
+}
+
+async function decompile(source, name, level, api = 12, dependency) {
+  const {record, label, output} = exportRecord(source, name, level, api);
   assert.equal(record?.source_complete, true, `${label}: ${JSON.stringify(record?.source_failure)}`);
   const emitted = join(output, record.source);
   // Ark construct-spread output needs the pinned frontend. Run its JS
@@ -1046,7 +1051,78 @@ async function checkLoopConstructSpread() {
   }
 }
 
+// The outer getter must run before the spreads. Each inner getter supplies
+// one receiver, including when an earlier call replaces the outer method.
+function observeSavedCall(run, enabled, fault) {
+  const trace = [];
+  function event(name) {
+    trace.push(name);
+    if (name === fault) throw new RangeError(name);
+  }
+  const client = {
+    get send() {
+      event('lookup');
+      return function (key, options) {
+        event(this === client ? 'send' : 'wrong receiver');
+        return [key, options];
+      };
+    }
+  };
+  function group(name) {
+    const owner = {
+      get map() {
+        event(name);
+        Object.defineProperty(client, 'send', {value: () => event('replacement'), configurable: true});
+        return function (f) {
+          event(this === owner ? name + ' call' : 'wrong owner');
+          return [f(name)];
+        };
+      }
+    };
+    return owner;
+  }
+  const root = {get client() { event('client'); return client; }};
+  const input = {
+    flag: enabled,
+    get x() { event('x'); return fault === 'missing' ? null : {y: group('first')}; },
+    get y() { event('y'); return group('second'); }
+  };
+  try {
+    return [trace, run(root, input, value => value.toUpperCase())];
+  } catch (error) {
+    return [trace, error.name];
+  }
+}
+
+async function checkSavedCalls() {
+  for (const extra of [false, true]) {
+    const name = extra ? 'withField' : 'direct';
+    const source = join(directory, name + '.mjs');
+    writeFileSync(source, `export function run(root, input, f) {
+      return root.client.send(1, {
+        ${extra ? 'prior: input.x != null,' : ''}
+        items: input.flag ? [...input.x?.y?.map(f), ...input.y.map(f)] : []
+      });
+    }`);
+    const original = (await import(pathToFileURL(source))).run;
+    for (const level of [0, 2]) {
+      const {record, label, output} = exportRecord(source, name, level, 18);
+      assert.ok(record?.source_complete || record?.approximate_source, label);
+      const emitted = join(output, record.source ?? record.approximate_source);
+      const recovered = (await import(pathToFileURL(emitted))).run;
+      for (const enabled of [false, true]) {
+        for (const fault of [null, 'client', 'lookup', 'x', 'missing', 'first', 'first call',
+                             'y', 'second', 'second call', 'send']) {
+          assert.deepEqual(observeSavedCall(recovered, enabled, fault),
+            observeSavedCall(original, enabled, fault), `${label} ${enabled} ${fault}`);
+        }
+      }
+    }
+  }
+}
+
 try {
+  await checkSavedCalls();
   // A retained producer and the array operand can observe distinct catch
   // states even when no other throwing operation separates them.
   for (const guarded of [false, true]) for (const after of [false, true]) {
