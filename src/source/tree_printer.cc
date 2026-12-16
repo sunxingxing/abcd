@@ -1033,26 +1033,37 @@ class TreePrinter {
     Push(Statement{Tree().body, depth});
   }
   void CheckProgramBody() {
+    const bool async_module = !script_body_ && Tree().callable == CallableKind::kAsyncFunction;
     const auto* body = std::get_if<BlockStmt>(&Tree().statements[Tree().body.value].statement);
     if (!body || !body->child_count || !Tree().parameters.empty() || !Tree().captures.empty() ||
         (Tree().self && (script_body_ || Tree().self_form != SelfForm::kModuleEntryInput)) ||
-        Tree().callable != CallableKind::kFunction || Tree().strictness != Strictness::kStrict)
+        (!async_module && Tree().callable != CallableKind::kFunction) ||
+        (async_module && Tree().self) || Tree().strictness != Strictness::kStrict)
       throw Error::kUnsupportedContext;
-    if (script_body_) {
+    if (script_body_ || async_module) {
       const auto last = Tree().children[body->first_child + body->child_count - 1];
       for (std::size_t i = 0; i < Tree().statements.size(); ++i) {
-        if (std::holds_alternative<ReturnStmt>(Tree().statements[i].statement) && i != last.value)
-          throw Error::kUnsupportedContext;
+        const auto* returned = std::get_if<ReturnStmt>(&Tree().statements[i].statement);
+        if (!returned) continue;
+        if (i != last.value) throw Error::kUnsupportedContext;
+        // Dropping an async result could also drop thenable assimilation.
+        if (async_module && returned->value) {
+          const auto* literal = std::get_if<TreeLiteral>(&Tree().expressions[returned->value->value].expression);
+          if (!literal || !std::holds_alternative<UndefinedLiteral>(*literal)) throw Error::kUnsupportedContext;
+        }
       }
     }
+    bool awaits = false;
     for (const auto& node : Tree().expressions) {
       // Script and module entries both preserve native top-level `this`.
       // CommonInvokeEcmaEntrypoint passes the script's realm object, while
       // SourceTextModule::Evaluate passes undefined for modules.
-      if (std::holds_alternative<AwaitExpr>(node.expression) ||
-          std::holds_alternative<YieldExpr>(node.expression) ||
+      awaits |= std::holds_alternative<AwaitExpr>(node.expression);
+      if (std::holds_alternative<YieldExpr>(node.expression) ||
           std::holds_alternative<ArgumentSnapshotExpr>(node.expression)) throw Error::kUnsupportedContext;
     }
+    // A module without a suspension would be recompiled as synchronous.
+    if (async_module != awaits) throw Error::kUnsupportedContext;
   }
   void WriteModuleEntryInput() {
     const auto& name = Result().module_entry_binding;

@@ -180,7 +180,7 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
                                      std::vector<abc::CodeOffset>* source_pcs,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
-                                     ResourceFailureScope resources, bool has_await) {
+                                     ResourceFailureScope resources, bool has_await, AsyncEntry entry) {
   using abc::Opcode;
   const auto& sites = body.instructions;
   using Check = AsyncCompletionCheck;
@@ -193,7 +193,8 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
   std::size_t enter = 0;
   // NOPs carry no semantics; leading ones stay in the normalized prefix.
   while (enter < sites.size() && sites[enter].decoded.opcode == Opcode::kNOP) ++enter;
-  // Function instantiation before ASYNCFUNCTIONENTER is retained verbatim in
+  // Module namespace imports are retained separately below. Ordinary
+  // function instantiation before ASYNCFUNCTIONENTER is retained verbatim in
   // the normalized prefix. Admit it by its typed semantics, not by opcode
   // layout: every instruction must lift through the common lifter, cannot
   // throw or transfer control, and is either an effect-free no-op/scalar
@@ -237,6 +238,17 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
         (static_cast<std::uint16_t>(instruction->effects.before_throw) & ~static_cast<std::uint16_t>(kSnapshotReads)) == 0 &&
         control == abc::ControlTransfer::kFallthrough;
     if (arguments) { ++enter; continue; }
+    // es2panda initializes namespace imports before the async entry. Keep
+    // the read in the prefix. Module binding must still prove the exact
+    // namespace request. Ordinary calls cannot move a throw before entry.
+    if (entry == AsyncEntry::kModule && instruction && control == abc::ControlTransfer::kFallthrough) {
+      const auto* load = std::get_if<analysis::ModuleLoad>(&instruction->operation);
+      if (load && load->request_namespace && load->loading == analysis::ModuleLoading::kOrdinary &&
+          load->domain == analysis::ModuleDomain::kOrdinary) {
+        ++enter;
+        continue;
+      }
+    }
     if (!instruction || instruction->effects.exceptional != analysis::ExceptionalCompletion::kImpossible ||
         control != abc::ControlTransfer::kFallthrough)
       return fail(Check::kPreludeEffects, enter);
@@ -1092,7 +1104,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
                                      std::vector<abc::CodeOffset>* source_pcs,
                                      std::vector<analysis::AwaitSite>* awaits,
                                      abc::ProfileId profile,
-                                     ResourceFailureScope resources) {
+                                     ResourceFailureScope resources, AsyncEntry entry) {
   // Discover terminal copies in the same scan that checks promise-register
   // transport. A copy after resolution can be dead without moving the promise.
   const auto& sites = body.instructions;
@@ -1116,7 +1128,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
   const bool waits = HasAwait(body, frame.registers);
   const bool empty_try = std::any_of(body.tries.begin(), body.tries.end(), [](const auto& region) { return region.length == 0; });
   if (!moves && !resolve_spills && !waits && !empty_try)
-    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources, waits);
+    return ProveCompletionLayout(body, frame, source_pcs, awaits, profile, resources, waits, entry);
   // Compact only the applicable protocol changes. Each rebase composes with
   // the already retained original offsets.
   std::optional<CoroutineLayout> compacted;
@@ -1136,7 +1148,7 @@ AsyncCompletion ProveAsyncCompletion(const abc::MethodBody& body,
     // Compaction can drop an unreachable await or change its state register.
     const bool has_await = compacted ? awaits && HasAwait(working(), frame.registers) : waits;
     return ProveCompletionLayout(working(), frame,
-        compacted ? &pcs : source_pcs, awaits, profile, resources, has_await);
+        compacted ? &pcs : source_pcs, awaits, profile, resources, has_await, entry);
   };
   AsyncCompletion result;
   try {

@@ -54,7 +54,8 @@ RecordSourceResult BuildRecordSource(
         result.shared_module = *failure;return result;
       }
     }
-    if (flags->top_level_await.value_or(false)) return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
+    if (flags->top_level_await.value_or(false) && (!module || common_js))
+      return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
     if (flags->json_content) return fail_with(Error::kModule, RecordModuleKindError::kJson);
     if (record.first_method > index.methods.size() ||
         record.method_count > index.methods.size() - record.first_method)

@@ -213,7 +213,7 @@ bool FilePhasedFunction::MatchesModuleCreation(const FunctionInput& parent, anal
 }
 bool FilePhasedFunction::IsModuleEntry() const {
   const auto* entry = std::get_if<RecordEntryKind>(&storage_->owner.creation);
-  return entry && *entry == RecordEntryKind::kModule;
+  return entry && IsModuleKind(*entry);
 }
 abc::EntityOffset FilePhasedFunction::Record() const { return storage_->record; }
 namespace {
@@ -337,7 +337,8 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         source_pcs = std::move(normalized.origins); awaits = std::move(normalized.awaits);
         completion = std::move(normalized.body);
       } else completion = ProveAsyncCompletion(body, frame, &source_pcs, &awaits,
-          header.profile, ResourceFailureScope::kExcluded);
+          header.profile, ResourceFailureScope::kExcluded,
+          context.IsModuleEntry() ? AsyncEntry::kModule : AsyncEntry::kFunction);
       if (auto* failure = std::get_if<AsyncCompletionFailure>(&completion)) {
         failure->async.location.method = method.offset;
         throw PhasedFileFailure{*failure};

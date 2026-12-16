@@ -9,7 +9,10 @@
 
 namespace abcd::analysis { struct SemanticInstruction; }
 namespace abcd::source {
-enum class RecordEntryKind : std::uint8_t { kModule, kCommonJs };
+enum class RecordEntryKind : std::uint8_t { kModule, kCommonJs, kAsyncModule };
+constexpr bool IsModuleKind(RecordEntryKind kind) {
+  return kind == RecordEntryKind::kModule || kind == RecordEntryKind::kAsyncModule;
+}
 using PrivateClassOwner = std::pair<abc::EntityOffset, abc::CodeOffset>;
 // Snapshot the actual occurrence or loader ABI before proving body inputs.
 // A loader entry can match an owner, but cannot match a creation instruction.
@@ -44,7 +47,9 @@ class EntryTreeContext {
   const abc::FrameLayout& Frame() const { return frame_; }
   RecordEntryKind Kind() const { return kind_; }
   std::u16string_view Name() const { return {}; }
-  CallableKind Callable() const { return CallableKind::kFunction; }
+  CallableKind Callable() const {
+    return kind_ == RecordEntryKind::kAsyncModule ? CallableKind::kAsyncFunction : CallableKind::kFunction;
+  }
   Strictness Mode() const { return Strictness::kStrict; }
   std::size_t AllocatedBytes() const { return sizeof(*this); }
  private:
@@ -76,7 +81,7 @@ class FunctionContext {
   const EntryTreeContext* EntryContext() const { return std::get_if<EntryTreeContext>(&context_); }
   bool IsModuleEntry() const {
     const auto* entry = EntryContext();
-    return entry && entry->Kind() == RecordEntryKind::kModule;
+    return entry && IsModuleKind(entry->Kind());
   }
   const ClassTreeContext* ClassContext() const { return std::get_if<ClassTreeContext>(&context_); }
   const std::optional<ClassInitializerOccurrence>& InitializerSite() const { return initializer_; }
@@ -113,7 +118,7 @@ class FunctionContext {
   std::uint32_t Length() const {
     if (const auto* context = ClassContext()) return context->Length();
     if (const auto* entry = EntryContext())
-      return entry->Kind() == RecordEntryKind::kModule ? 0 : entry->Frame().parameters;
+      return IsModuleKind(entry->Kind()) ? 0 : entry->Frame().parameters;
     return CreationSite()->creation.length.value;
   }
   const RouteInputIdentity& Identity() const {
