@@ -756,7 +756,16 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
     Require(yielded && branch && (!route.completion || completion) &&
         yield_positions[yielded->value] && yield_positions[branch->value]);
     const auto location = *yield_positions[yielded->value], guard_location = *yield_positions[branch->value];
-    Require(location.block == guard_location.block && location.index < guard_location.index);
+    // A forward label may begin between the yield and its dispatch.
+    // Climb only ordinary block children, never a try or selection arm.
+    // The protocol owner already sealed the control edge and all entries.
+    auto dispatch = guard_location;
+    while (dispatch.block != location.block) {
+      const auto& parent = yield_positions[dispatch.block.value];
+      Require(parent.has_value());
+      dispatch = *parent;
+    }
+    Require(location.index < dispatch.index);
     const auto* guard = std::get_if<IfStmt>(&tree.statements[branch->value].statement);
     Require(guard != nullptr);
     // The pinned resume adapter identifies RETURN as the original fallthrough

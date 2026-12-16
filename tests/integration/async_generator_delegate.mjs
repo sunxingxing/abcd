@@ -403,6 +403,37 @@ try {
         assert.deepEqual(events, expected, mode);
       }
     }
+    // A normal break and a protected RETURN cleanup may both introduce
+    // forward labels. The NEXT and RETURN continuations stay independent.
+    for (const guarded of [false, true]) {
+      const base = join(temporary, `sync-labelled-${opt}-${guarded}`);
+      const abc = base + '.abc';
+      const body = 'if (i || stop) log(stop);';
+      writeFileSync(base + '.js', `export function* run(items, stop, log) {
+        for (let i = 0; i < 3; ++i) {
+          try { yield* items; if (stop) break; }
+          catch (error) { log(error); }
+          finally { ${guarded ? 'try {' + body + '} catch (error) { log(error); }' : body} }
+        }
+      }`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, base + '.js']);
+      const record = exportRecord(abc, base);
+      assert.ok(record.source_complete, JSON.stringify(record.source_failure));
+      const text = readFileSync(join(base, record.source), 'utf8');
+      const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+      for (const stop of [true, false]) {
+        const events = [];
+        const start = () => run([6, 9], stop, value => events.push(value));
+        const early = start();
+        assert.deepEqual(early.next(), {value: 6, done: false});
+        assert.deepEqual(early.return(42), {value: 42, done: true});
+        assert.deepEqual(events, stop ? [true] : []);
+        events.length = 0;
+        assert.deepEqual([...start()], stop ? [6, 9] : [6, 9, 6, 9, 6, 9]);
+        assert.deepEqual(events, stop ? [true] : [false, false]);
+      }
+    }
     const used = join(temporary, 'sync-result-' + opt);
     writeFileSync(used + '.js',
       'export function* run(input, cleanup) { try { return yield* input; } finally { cleanup(); } }');

@@ -27,12 +27,21 @@ class LoopControlBuilder {
                     ControlFallback fallback = ControlFallback::kNone,
                     std::optional<std::span<const analysis::ValueDefinition>> normal_values = {},
                     std::span<const ControlScopeDemand> scopes = {},
-                    std::optional<ForwardCaptureScopeDemand> capture = {}) {
+                    std::optional<ForwardCaptureScopeDemand> capture = {}, ForwardOrderGroupIndex* groups = nullptr) {
     forward = forward || !transfers_.empty() || capture.has_value();
     ResolveLoopExits(backedges, graph_.Kind() == ControlViewKind::kNormal ||
         forward || fallback == ControlFallback::kForward);
     forward |= !forward_exits_.empty();
     Units(forward);
+    // Original nodes retain their indices. Synthetic loop wrappers and
+    // transfers have no independent source-region membership.
+    const auto order = [&]() -> ForwardOrderGroups {
+      if (!groups || groups->offsets.empty()) return {};
+      Require(groups->offsets.size() == graph_.NodeCount() + 1 && View().NodeCount() >= graph_.NodeCount(),
+          Error::kInvalidGraph);
+      groups->offsets.resize(View().NodeCount() + 1, static_cast<std::uint32_t>(groups->groups.size()));
+      return groups->View();
+    };
     auto plan = [&] {
       if(forward) {
         const auto roots=ForwardEntries();
@@ -41,7 +50,7 @@ class LoopControlBuilder {
         // Preserve closed decisions in this loop projection before a forward
         // label can split their expression-valued arms. Original value joins
         // are still at their original block IDs in normal flow.
-        return BuildScopedForwardControl(View(), roots, transfers, normal_values, capture);
+        return BuildScopedForwardControl(View(), roots, transfers, normal_values, capture, {}, order());
       }
       // The projection preserves original block IDs. Keep the declaration and
       // capture hints when structuring its regions; lifetime verification still
@@ -57,7 +66,7 @@ class LoopControlBuilder {
           }
           try {
             const auto roots = ForwardEntries();
-            return BuildScopedForwardControl(View(), roots, {});
+            return BuildScopedForwardControl(View(), roots, {}, std::nullopt, {}, {}, order());
           } catch (Error error) {
             if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
           }
@@ -866,10 +875,10 @@ ControlPlan BuildLoopControl(ControlGraphView graph,
 ControlPlan BuildLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, ControlFallback fallback,
     std::span<const NestedForwardTransfer> transfers, std::span<const LoopExitConstraint> constraints,
-    std::optional<ForwardCaptureScopeDemand> capture) {
+    std::optional<ForwardCaptureScopeDemand> capture, ForwardOrderGroupIndex* groups) {
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   return LoopControlBuilder(graph, entries, std::move(loops), transfers, constraints)
-      .Build(false, {}, fallback, {}, {}, capture);
+      .Build(false, {}, fallback, {}, {}, capture, groups);
 }
 void VerifyScopedLoopControl(ControlGraphView graph, std::span<const ScopedControlEntry> entries,
     ControlLoopLayout loops, const ControlPlan& plan, std::span<const LoopExitConstraint> constraints) {
