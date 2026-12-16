@@ -325,8 +325,10 @@ class CompletionBuilder {
       ++stamp_;
       if (!owner.ambiguous && owner.finalizer &&
           MatchesRetainedCleanup(route, plan.retained_handlers[*owner.finalizer].cleanup,
-              handlers_stamp))
+              handlers_stamp)) {
         route.finalizer = owner.finalizer;
+        route.shared_rethrow = owner.shared_rethrow;
+      }
     }
   }
   std::optional<CatchScope> Scope(WorkBlockId block) const {
@@ -339,6 +341,7 @@ class CompletionBuilder {
     std::optional<std::uint32_t> finalizer;
     bool ambiguous = false;
     bool required = false;
+    bool shared_rethrow = false;
   };
   std::size_t ScopeIndex(CatchScope scope) const {
     return 2 * std::size_t(scope.region.value) + (scope.part == CatchPart::kHandler);
@@ -378,6 +381,16 @@ class CompletionBuilder {
       auto& owner = rethrows[ScopeIndex({binding->region, CatchPart::kProtected})];
       owner.ambiguous |= owner.rethrow.has_value();
       owner.rethrow = OpId{i};
+    }
+    // SharedGuards already verified the unique caught-value/Hole join,
+    // comparison and rethrow. Retain that same operation across the join
+    // instead of requiring the throw operand to be the raw catch value.
+    for (std::size_t i = 0; i < shared_rethrows_.size(); ++i) {
+      if (!shared_guards_[i] || !shared_rethrows_[i]) continue;
+      auto& owner = rethrows[ScopeIndex({TryId{static_cast<std::uint32_t>(i)}, CatchPart::kProtected})];
+      if (!owner.required || owner.rethrow) continue;
+      owner.rethrow = shared_rethrows_[i];
+      owner.shared_rethrow = true;
     }
     // The handler is outside its own protection. Resolve both incoming
     // contexts in lexical order, without walking ancestors for every arm.
@@ -574,6 +587,12 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     }
     for (const auto& rethrow : evaluation_.holes->rethrows)
       rethrows[rethrow.comparison.value] = 1;
+    std::vector<HoleRethrow> by_comparison;
+    if (evaluation_.for_of) {
+      const auto& throws = evaluation_.holes->rethrows;
+      by_comparison.assign(throws.begin(), throws.end());
+      std::ranges::sort(by_comparison, {}, &HoleRethrow::comparison);
+    }
     for (const auto& comparison : evaluation_.holes->comparisons) {
       const auto o = comparison.operation.value;
       const auto& input = inputs[comparison.payload.value];
@@ -592,6 +611,13 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
       }
       candidates[region.value] = 1;
       shared_guards_[region.value] = guards[o];
+      if (!by_comparison.empty()) {
+        const auto matches = std::ranges::equal_range(by_comparison, comparison.operation, {},
+            &HoleRethrow::comparison);
+        if (matches.size() != 1) continue;
+        if (shared_rethrows_.empty()) shared_rethrows_.resize(exceptions_.regions.size());
+        shared_rethrows_[region.value] = matches.front().operation;
+      }
     }
   }
   void Merge(SharedCompletion& result, const SharedCompletion& other) {
@@ -905,6 +931,17 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     if (const auto* value = std::get_if<ValueId>(&input)) return graph_.values[value->value].domain.IsLanguage();
     return true;
   }
+  bool SameModuleRead(OpId a, OpId b) const {
+    // Module evaluation is ordered by read ID. Match the resolved binding,
+    // not just the encoded slots. Both physical reads remain in the tree.
+    const auto& modules = evaluation_.modules;
+    const auto find = [&](OpId id) {
+      return std::ranges::lower_bound(modules, id, {}, [](const auto& entry) { return entry.pair.read; });
+    };
+    const auto left = find(a), right = find(b);
+    return left != modules.end() && right != modules.end() && left->pair.read == a &&
+        right->pair.read == b && left->target == right->target;
+  }
   bool PairOperation(OpId a, OpId b, CleanupComparison comparison, std::size_t handler_stamp = 0) {
     const auto& left = graph_.ops[a.value]; const auto& right = graph_.ops[b.value];
     const bool retained = comparison == CleanupComparison::kRetainedClose;
@@ -915,7 +952,9 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         std::holds_alternative<ValueLexicalLoad>(right.operation) && SameIncomingRead(a, b);
     const bool guard = retained && evaluation_.cells &&
         IsInitializedCellGuard(graph_, *evaluation_.cells, a) && IsInitializedCellGuard(graph_, *evaluation_.cells, b);
-    if ((!direct && !incoming && !guard) ||
+    const bool module = retained && std::holds_alternative<ValueModuleRead>(left.operation) &&
+        SameModuleRead(a, b);
+    if ((!direct && !incoming && !guard && !module) ||
         (!incoming && !SameCleanupOperation(left.operation, right.operation)) ||
         left.normal != right.normal || left.before_throw != right.before_throw ||
         left.exceptional != right.exceptional || left.exception_cause != right.exception_cause ||
@@ -957,7 +996,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
   std::vector<Peer> peers_;
   std::vector<std::optional<ValueOperand>> canonical_;
   std::vector<std::optional<std::size_t>> exits_;
-  std::vector<std::optional<OpId>> shared_guards_;
+  std::vector<std::optional<OpId>> shared_guards_, shared_rethrows_;
   std::vector<std::uint8_t> shared_visits_;
   std::vector<std::optional<ControlId>> shared_loops_;
   std::vector<std::size_t> loop_depths_;

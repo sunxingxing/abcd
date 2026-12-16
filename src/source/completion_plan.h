@@ -71,6 +71,7 @@ struct CompletionPlan {
     analysis::ValueOperand payload;
     analysis::CatchScope protection;
     std::optional<std::uint32_t> finalizer;  // Index in retained_handlers.
+    bool shared_rethrow = false;
     std::vector<ControlId> path;
     // Original effects from the close-success cut up to its terminal.
     // This interval needs an independently matched source finalizer owner.

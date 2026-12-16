@@ -108,7 +108,7 @@ class Derivation {
         close_guards_(&q_.memory),protected_iterations_(&q_.memory),branch_aliases_(&q_.memory),alias_slots_(&q_.memory),boundaries_(&q_.memory),
         continuation_arrivals_(&q_.memory),exit_witnesses_(&q_.memory),exit_witness_ranges_(&q_.memory),
         writes_(&q_.memory),read_offsets_(&q_.memory),phi_offsets_(&q_.memory),phi_values_(&q_.memory),
-        mixed_advances_(&q_.memory),verify_(verify),replay_(replay) {
+        mixed_advances_(&q_.memory),mixed_protocols_(&q_.memory),verify_(verify),replay_(replay) {
     const auto count=std::uint64_t(in_.flow.nodes.size())+g_.uses.size()+g_.values.size()+scan.regions.size()+in_.frame.registers+1;
     q_.Require(count<=UINT32_MAX,CloseEntryError::kResourceLimit);
     const auto checked=VerifyIteratorCandidates(g_,in_,regions_,keys,scan_);
@@ -684,6 +684,15 @@ class Derivation {
           IteratorOccurrence{{i},before,site.origin,site.pc},*callee,*receiver,
           fact.unproved?AdvanceCalleeSources::kUnproved:AdvanceCalleeSources::kProtocolReads});
     }
+    // All advance sites for this protocol must have verified callees.
+    if (!mixed_advances_.empty()) {
+      mixed_protocols_.resize(scan_.candidates.size());
+      for (const auto& advance : mixed_advances_) mixed_protocols_[advance.protocol.value] = true;
+      for (const auto& advance : mixed_advances_) {
+        if (advance.sources != AdvanceCalleeSources::kProtocolReads)
+          mixed_protocols_[advance.protocol.value] = false;
+      }
+    }
     std::sort(mixed_advances_.begin(),mixed_advances_.end(),[&](const auto& a,const auto& b){
       return a.protocol<b.protocol;
     });
@@ -871,10 +880,6 @@ class Derivation {
   void VerifyArkClosedState() {
     if(mixed_advances_.empty())return;
     std::pmr::vector<std::optional<IteratorProtocolId>> writes(in_.flow.nodes.size(),{},&q_.memory);
-    std::pmr::vector<bool> mixed(scan_.candidates.size(),false,&q_.memory);
-    for(const auto& advance:mixed_advances_) {
-      mixed[advance.protocol.value]=advance.sources==AdvanceCalleeSources::kProtocolReads;
-    }
     struct Query {
       IteratorProtocolId protocol;
       // No operand means trace a false initializer to the fresh acquisition.
@@ -890,7 +895,7 @@ class Derivation {
       if(seen.insert(query).second)pending.push_back(query);
     };
     for(const auto& region:scan_.regions) {
-      if(region.role!=IteratorRegionRole::kReturnProtection || !mixed[region.protocol.value])continue;
+      if(region.role!=IteratorRegionRole::kReturnProtection || !mixed_protocols_[region.protocol.value])continue;
       const auto guard=GuardFor(region.read.before);
       // A constant predicate supplies no flag version for the mixed advance
       // re-entry proof. That proof must still check live state.
@@ -1184,6 +1189,11 @@ class Derivation {
     const auto stamp=Stamp();
     std::optional<ExceptionNodeId> continuation;
     auto completion_exit=exhausted;
+    // A close failure caught by the body can resume iteration, making
+    // return-path cleanup a natural loop member too. Only a proved mix of
+    // protocol reads permits this cut. The enclosing completion must still
+    // match the retained effects to a checked finalizer before publication.
+    const bool resumes = !mixed_protocols_.empty() && mixed_protocols_[current_protocol_->value];
     if(continuation_arrivals_.empty()) {
       continuation_arrivals_.resize(in_.flow.nodes.size());
     }
@@ -1265,7 +1275,8 @@ class Derivation {
       const bool scope_exit = replay_ == CompletionReplay::kAllProtocols &&
           in_.Bound() && IsLexicalScopeExit(instruction);
       if (!scope_exit && replay_ == CompletionReplay::kAllProtocols &&
-          node.phase == ExceptionPhase::kBefore && (!loop || !Inside(*loop,n)) && !BoundaryTransport(n)) {
+          node.phase == ExceptionPhase::kBefore && (!loop || !Inside(*loop,n) || (resumes && !pure)) &&
+          !BoundaryTransport(n)) {
         // A headerless iteration can still have an ordinary continuation
         // after close. Its lexical placement is verified separately from
         // the close outcome and original operand producers.
@@ -1853,6 +1864,7 @@ class Derivation {
   std::pmr::vector<std::uint32_t> read_offsets_,phi_offsets_;
   std::pmr::vector<SsaValueId> phi_values_;
   std::pmr::vector<MixedIteratorAdvance> mixed_advances_;
+  std::pmr::vector<bool> mixed_protocols_;
   bool verify_;
   CompletionReplay replay_;
   bool protected_iterations_indexed_ = false;

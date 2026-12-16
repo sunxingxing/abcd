@@ -2354,6 +2354,13 @@ class TreePrinter {
       for (auto& at : Result().anchors) at = begin;
       Run(EndFunction{start.grouped}); return;
     }
+    if (const auto* original = Original(); original && original->iterations &&
+        std::ranges::any_of(original->iterations->retained_returns,
+            [](const auto& route) { return route.shared_rethrow; })) {
+      Result().approximate = true;
+      Append("/* 近似恢复 (APPROXIMATE): if return-path cleanup throws, Ark may resume "
+             "the loop through its inner catch. JavaScript exits through finally. */ ");
+    }
     if (Tree().approximate_async_prelude) {
       Result().approximate = true;
       Append("/* 近似恢复 (APPROXIMATE): an exception before async entry can escape synchronously "

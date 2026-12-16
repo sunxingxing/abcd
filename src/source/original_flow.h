@@ -412,6 +412,7 @@ struct OriginalRetainedCloseReturn {
   ControlId close;
   StmtId wrapper, statement, guard, cleanup;
   analysis::OpId terminal;
+  bool shared_rethrow = false;
 };
 struct OriginalYieldClose {
   ExprId expression;

@@ -1358,7 +1358,8 @@ void CompletionTreeView::Finish(const analysis::ValueProgram& graph, const Evalu
       }
       Require(Child(origin.first_child + site->boundary.index + cleanup.child_count) == route.terminal);
       flow.for_of->closes[close.value] = route.terminal;
-      returns[i] = {close, route.wrapper, route.terminal, route.guard, route.cleanup, route.plan->terminal};
+      returns[i] = {close, route.wrapper, route.terminal, route.guard, route.cleanup, route.plan->terminal,
+                    route.plan->shared_rethrow};
     }
     std::sort(returns.begin(), returns.end(), [&](const auto& a, const auto& b) {
       return a.close < b.close;
