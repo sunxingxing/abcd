@@ -453,6 +453,29 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
             operands};
         body.instructions[site].decoded = Take<abc::DecodedInstruction>(
             abc::DecodeInstruction(bytes, header.profile));
+        // An optimized initializer may read self at entry, before any
+        // accumulator definition. Seed the mutated store with this, shifting
+        // every original PC equally so relative branch distances survive.
+        if (site == 0) {
+          test::Check(root.frame.this_value && root.frame.this_value->value <= UINT8_MAX);
+          const std::array<std::uint8_t, 2> load{
+              static_cast<std::uint8_t>(abc::Opcode::kLDA_V8),
+              static_cast<std::uint8_t>(root.frame.this_value->value)};
+          const auto receiver = Take<abc::DecodedInstruction>(
+              abc::DecodeInstruction(load, header.profile));
+          const auto shift = [&](abc::CodeOffset& pc) {
+            test::Check(pc.value <= UINT32_MAX - receiver.size);
+            pc.value += receiver.size;
+          };
+          for (auto& instruction : body.instructions) {
+            shift(instruction.offset);
+            if (instruction.branch_target) shift(*instruction.branch_target);
+          }
+          for (auto& region : body.tries) shift(region.offset);
+          for (auto& handler : body.handlers) shift(handler.offset);
+          body.instructions.insert(body.instructions.begin(),
+                                   abc::BodyInstruction{{0}, receiver, {}});
+        }
         auto writer_input = Take<FunctionInput>(FunctionInput::Build(
             identity, root.input.Method(), root.input.Record(), body,
             root.frame, InputCaptureMode::kConditional, &initializer,
