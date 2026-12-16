@@ -60,23 +60,6 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
     array(pending, std::max(graph.values.size(), graph.blocks.size()));
     for (std::uint32_t v = 0; v < graph.values.size(); ++v) {
       roots[v] = {v};
-      const auto& value = graph.values[v];
-      EvaluationInputScope site(failure, {EvaluationInputCheck::kHoleTransport,
-          std::get_if<OpResult>(&value.origin) ? std::optional{std::get<OpResult>(value.origin).op} : std::nullopt,
-          {}, ValueId{v}});
-      if (!owned_value(v) && value.first_use && value.domain.Contains(VmValueKind::kHole)) {
-        Require(IsHoleTransportDomain(value.domain), Error::kEscape);
-        if (const auto* produced = std::get_if<OpResult>(&value.origin)) {
-          Require(produced->op.value < graph.ops.size());
-          const auto& operation = graph.ops[produced->op.value].operation;
-          Require(std::holds_alternative<ValueHole>(operation) ||
-                      std::holds_alternative<ValueCopy>(operation) ||
-                      CarriedTransferRole(graph, produced->op) == EnvironmentRenewalRole::kTransferRead,
-                  Error::kEscape);
-        } else
-          Require(std::holds_alternative<PhiDefinition>(value.origin),
-                  Error::kEscape);
-      }
       if (const auto* result = std::get_if<OpResult>(&graph.values[v].origin)) {
         Require(result->op.value < graph.ops.size());
         const auto& op = graph.ops[result->op.value];
@@ -110,6 +93,36 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
         const auto id = pending[--size];
         roots[id] = roots[cursor];
         visits[id] = Visit::kDone;
+      }
+    }
+    // EntryAccumulatorOrigin permits unobserved register transport. Reuse
+    // the effect-free copy roots above without narrowing the VM domain.
+    // Every live use of this identity must itself be a copy, including
+    // branches of a fan-out. A phi or any observation still escapes.
+    const auto accumulator = [&](ValueId id) {
+      const auto& root = graph.values[roots[id.value].value];
+      const auto* entry = std::get_if<EntryDefinition>(&root.origin);
+      const auto* unknown = entry ? std::get_if<UnknownEntry>(entry) : nullptr;
+      return unknown && std::holds_alternative<Accumulator>(unknown->slot);
+    };
+    for (std::uint32_t v = 0; v < roots.size(); ++v) {
+      const auto& value = graph.values[v];
+      EvaluationInputScope site(failure, {EvaluationInputCheck::kHoleTransport,
+          std::get_if<OpResult>(&value.origin) ? std::optional{std::get<OpResult>(value.origin).op} : std::nullopt,
+          {}, ValueId{v}});
+      if (!owned_value(v) && value.first_use && value.domain.Contains(VmValueKind::kHole)) {
+        if (accumulator({v})) continue;
+        Require(IsHoleTransportDomain(value.domain), Error::kEscape);
+        if (const auto* produced = std::get_if<OpResult>(&value.origin)) {
+          Require(produced->op.value < graph.ops.size());
+          const auto& operation = graph.ops[produced->op.value].operation;
+          Require(std::holds_alternative<ValueHole>(operation) ||
+                      std::holds_alternative<ValueCopy>(operation) ||
+                      CarriedTransferRole(graph, produced->op) == EnvironmentRenewalRole::kTransferRead,
+                  Error::kEscape);
+        } else
+          Require(std::holds_alternative<PhiDefinition>(value.origin),
+                  Error::kEscape);
       }
     }
     const auto operand = [&](const ValueOp& op,
@@ -233,6 +246,16 @@ std::variant<HoleProtocol, HoleProtocolError> AnalyzeHoleProtocol(
       }
       const auto kinds = graph.values[value->value].domain;
       if (!kinds.Contains(VmValueKind::kHole)) continue;
+      if (accumulator(*value)) {
+        const auto* owner = std::get_if<OpId>(&use.owner);
+        Require(owner && owner->value < graph.ops.size(), Error::kEscape);
+        const auto& copy = graph.ops[owner->value];
+        Require(copy.life == ValueLife::kLive && std::holds_alternative<ValueCopy>(copy.operation) && copy.result &&
+                copy.result->value < roots.size() && roots[copy.result->value] == roots[value->value] &&
+                graph.values[copy.result->value].domain == kinds,
+            Error::kEscape);
+        continue;
+      }
       Require(IsHoleTransportDomain(kinds), Error::kEscape);
       if (const auto* phi = std::get_if<ValueId>(&use.owner)) {
         Require(!graph.phases.empty(), Error::kEscape);

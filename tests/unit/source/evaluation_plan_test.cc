@@ -462,6 +462,34 @@ void DecodedClassCreation() {
     }
   }
 }
+void UnobservedAccumulator(unsigned count) {
+  Fixture fixture;
+  auto& graph = fixture.graph;
+  graph.values[0].origin = analysis::EntryDefinition{analysis::UnknownEntry{analysis::Accumulator{}}};
+  graph.values[0].domain = analysis::ValueKinds::Unknown();
+  auto value = analysis::ValueId{0};
+  for (unsigned i = 0; i < count; ++i) {
+    const auto copy = fixture.Add(analysis::ValueCopy{}, true, {{analysis::OperandRole::kInput, value}});
+    value = *graph.ops[copy.value].result;
+    graph.values[value.value].domain = graph.values[0].domain;
+  }
+  const auto hole = fixture.Add(analysis::ValueHole{}, true, {});
+  const auto sentinel = *graph.ops[hole.value].result;
+  graph.values[sentinel.value].domain = analysis::ValueKinds::Hole();
+  const auto cls = fixture.Add(analysis::ValueClassCreation{{7}, {9}, 2, 0}, true,
+      {{analysis::OperandRole::kHeritage, sentinel}},
+      analysis::LanguageEffect::kAllocation | analysis::LanguageEffect::kUserCode);
+  graph.uses[graph.ops[cls.value].first_use.value].purpose = analysis::ReadPurpose::kProtocol;
+  graph.blocks = {{{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0}};
+  Check(std::holds_alternative<HoleProtocol>(AnalyzeHoleProtocol(graph)));
+  graph.values.front().origin = analysis::EntryDefinition{analysis::UnknownEntry{abc::RegisterId{0}}};
+  Check(std::get<HoleProtocolError>(AnalyzeHoleProtocol(graph)) == HoleProtocolError::kEscape);
+  graph.values.front().origin = analysis::EntryDefinition{analysis::UnknownEntry{analysis::Accumulator{}}};
+  fixture.Return(value);
+  graph.blocks.front().op_count++;
+  Check(std::get<HoleProtocolError>(AnalyzeHoleProtocol(graph)) == HoleProtocolError::kEscape);
+}
+
 void ClassCreation(unsigned count, bool absent, bool barrier) {
   Fixture fixture;
   if (absent) {
@@ -523,6 +551,7 @@ int main() {
   Check(OrderedEvaluation(accessor));
 
   DecodedClassCreation();
+  for (const auto count : {1U, 2U, 200U, 201U, 402U}) UnobservedAccumulator(count);
   for (const auto count : {1U, 200U, 201U, 402U})
     for (const bool absent : {false, true})
       for (const bool barrier : {false, true}) ClassCreation(count, absent, barrier);
