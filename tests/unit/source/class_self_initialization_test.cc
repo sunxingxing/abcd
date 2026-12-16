@@ -343,7 +343,7 @@ void DraftMutations(const ClassSelfInitializationInput& input,
                                 draft.initializer)));
 }
 void Run(const char* path, std::optional<abc::EntityOffset> requested,
-         bool expect_tdz_gate, bool certificate_only) {
+         bool expect_tdz_gate, bool certificate_only, SourceContract contract) {
   auto file =
       Take<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto fingerprint = Take<corpus::FileFingerprint>(file->Fingerprint());
@@ -351,7 +351,7 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
       std::span(fingerprint.prefix).first(fingerprint.prefix_size),
       fingerprint.size));
   auto identity = MakeRouteInputIdentity(fingerprint, header);
-  identity.contract = SourceContract::kLanguageSourceV5;
+  identity.contract = contract;
   const auto index =
       Take<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
   const auto lookup =
@@ -652,6 +652,10 @@ void Run(const char* path, std::optional<abc::EntityOffset> requested,
 }  // namespace
 int main(int argc, char** argv) {
   static_assert(!std::is_default_constructible_v<ClassSelfInitializationProof>);
+  // Round trips must use the same source contract as the exporter.
+  // Keep the historical fixture suite on its original V5 contract.
+  const bool current = argc >= 3 && std::string_view{argv[argc - 1]} == "--current-contract";
+  if (current) --argc;
   test::Check(argc == 2 || argc == 3);
   const bool tdz = argc == 3 && std::string_view{argv[2]} == "--tdz-gate";
   const bool certificate_only =
@@ -660,5 +664,5 @@ int main(int argc, char** argv) {
       argc == 3 && !tdz && !certificate_only ? std::optional{abc::EntityOffset{
                               static_cast<std::uint32_t>(std::stoul(argv[2]))}}
                         : std::nullopt,
-      tdz, certificate_only);
+      tdz, certificate_only, current ? kSourceContract : SourceContract::kLanguageSourceV5);
 }

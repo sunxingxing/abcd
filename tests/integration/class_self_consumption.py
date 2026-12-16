@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Real exporter, native class-inner semantics and conservative family gates."""
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -63,9 +64,9 @@ try {
 console.log(JSON.stringify({value,log:globalThis.log}));
 '''
 with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
-    for name in published:
-        destination = Path(scratch) / name
-        subprocess.run([engine, str(fixtures / f"{name}.abc"), str(destination),
+    for name, suffix in product(published, ("", "-O1")):
+        destination = Path(scratch) / (name + suffix)
+        subprocess.run([engine, str(fixtures / f"{name}{suffix}.abc"), str(destination),
                         "--workers", "8", "--debug-artifacts"], check=True,
                        capture_output=True, text=True)
         manifest = json.loads((destination / "manifest.json").read_text())
@@ -105,7 +106,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
                 assert result["log"] == ["prototype-set:C"] and not result["value"]["own"]
             else:
                 assert not result["log"] and result["value"]["own"]
-        print(name, "published, node --check, 4 engine-output differentials", flush=True)
+        print(name + suffix, "published, node --check, 4 engine-output differentials", flush=True)
 
     # Static initialization retains its effects even when the creator never
     # reads the class value. Capture receiver identity before the field commits.

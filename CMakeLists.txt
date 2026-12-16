@@ -1908,19 +1908,26 @@ if(BUILD_TESTING)
   add_executable(class_self_initialization_test tests/unit/source/class_self_initialization_test.cc tests/unit/source/class_self_enclosure_checks.cc tools/record_failure_json.cc)
   target_include_directories(class_self_initialization_test PRIVATE tests/support)
   target_link_libraries(class_self_initialization_test PRIVATE abcd_source abcd_json)
-  add_test(NAME class_self_initialization_test COMMAND class_self_initialization_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/self.abc")
-  foreach(class_self_case outer throwing reentry branches copies accessors constructor_throw completed completed_throw member_nested member_throwing initializer_nested)
-    add_test(NAME class_self_initialization_${class_self_case}_test COMMAND class_self_initialization_test
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/${class_self_case}.abc")
+  set(class_self_inputs "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization")
+  foreach(class_self_level IN ITEMS O0 O1)
+    set(test_suffix "")
+    set(input_suffix "")
+    if(class_self_level STREQUAL "O1")
+      set(test_suffix "_o1")
+      set(input_suffix "-O1")
+    endif()
+    add_test(NAME class_self_initialization${test_suffix}_test COMMAND class_self_initialization_test
+      "${class_self_inputs}/self${input_suffix}.abc")
+    foreach(class_self_case outer throwing reentry branches copies accessors constructor_throw completed completed_throw member_nested member_throwing initializer_nested)
+      add_test(NAME class_self_initialization_${class_self_case}${test_suffix}_test COMMAND class_self_initialization_test
+        "${class_self_inputs}/${class_self_case}${input_suffix}.abc")
+    endforeach()
+    # The synthetic enclosure lacks module-load projection. class_completed_source_test checks the exporter.
+    add_test(NAME class_self_initialization_completed_self${test_suffix}_test COMMAND class_self_initialization_test
+      "${class_self_inputs}/completed_self${input_suffix}.abc" --certificate-only)
+    add_test(NAME class_self_outer_tdz${test_suffix}_test COMMAND class_self_initialization_test
+      "${class_self_inputs}/outer_tdz${input_suffix}.abc" --tdz-gate)
   endforeach()
-  # Its full exporter gate is asserted by class_completed_source_test; the
-  # synthetic enclosure adapter intentionally has no module-load projection.
-  add_test(NAME class_self_initialization_completed_self_test COMMAND class_self_initialization_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/completed_self.abc"
-    --certificate-only)
-  add_test(NAME class_self_outer_tdz_test COMMAND class_self_initialization_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/outer_tdz.abc" --tdz-gate)
   if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     if(ABCD_BUILD_TOOLS)
       if(ABCD_NODE_EXECUTABLE)
