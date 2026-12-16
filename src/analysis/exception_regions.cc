@@ -728,50 +728,77 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         else result.scopes[i] = region.parent;
       }
     }
-    for (const auto& node : flow.nodes) {
-      const auto source = node.instruction.value;
-      if (source >= count || node.successor_count > node.successors.size())
-        return fail(Error::kInvalidFlow);
-      // Layout/provenance remains complete. Only executable arcs impose
-      // lexical entry and dispatch obligations; dead predecessors do not.
-      if (!reachable[&node - flow.nodes.data()]) continue;
-      const auto pc = body.instructions[source].offset;
-      if (node.phase == ExceptionPhase::kBefore && node.exception) {
-        std::optional<TryId> selected;
-        if (const auto scope = result.scopes[source])
-          selected = scope->part == CatchPart::kProtected
-              ? std::optional<TryId>{scope->region}
-              : result.regions[scope->region.value].outer_dispatch;
-        const auto& actual = node.exception->target;
-        if (selected.has_value() != actual.has_value()) return fail(Error::kDispatchMismatch, pc, selected);
-        if (selected && actual->region != *selected) {
-          const auto& owner = result.regions[selected->value];
-          if (!owner.forwarding_tail || source < owner.forwarding_tail->value ||
-              source >= owner.body.end.value || owner.outer_dispatch != actual->region)
+    // Collect the earliest required cut per region before changing ownership.
+    // Recheck every original arc once if any protected boundary moved.
+    std::vector<std::optional<InstructionId>> cuts;
+    for (bool replay = false;; replay = true) {
+      for (const auto& node : flow.nodes) {
+        const auto source = node.instruction.value;
+        if (source >= count || node.successor_count > node.successors.size())
+          return fail(Error::kInvalidFlow);
+        // Layout/provenance remains complete. Only executable arcs impose
+        // lexical entry and dispatch obligations; dead predecessors do not.
+        if (!reachable[&node - flow.nodes.data()]) continue;
+        const auto pc = body.instructions[source].offset;
+        if (node.phase == ExceptionPhase::kBefore && node.exception) {
+          std::optional<TryId> selected;
+          if (const auto scope = result.scopes[source])
+            selected = scope->part == CatchPart::kProtected
+                ? std::optional<TryId>{scope->region}
+                : result.regions[scope->region.value].outer_dispatch;
+          const auto& actual = node.exception->target;
+          if (selected.has_value() != actual.has_value()) return fail(Error::kDispatchMismatch, pc, selected);
+          if (selected && actual->region != *selected) {
+            const auto& owner = result.regions[selected->value];
+            if (!owner.forwarding_tail || source < owner.forwarding_tail->value ||
+                source >= owner.body.end.value || owner.outer_dispatch != actual->region)
+              return fail(Error::kDispatchMismatch, pc, selected);
+            // Every actual handler ID and PC was validated against its raw
+            // protection earlier. Still check this instruction's normal arcs.
+          } else if (selected && (actual->handler != result.regions[selected->value].handler_id ||
+              actual->handler_pc != body.instructions[
+                  result.regions[selected->value].handler.begin.value].offset)) {
             return fail(Error::kDispatchMismatch, pc, selected);
-          // Every actual handler ID and PC was validated against its raw
-          // protection earlier. Still check this instruction's normal arcs.
-        } else if (selected && (actual->handler != result.regions[selected->value].handler_id ||
-            actual->handler_pc != body.instructions[
-                result.regions[selected->value].handler.begin.value].offset)) {
-          return fail(Error::kDispatchMismatch, pc, selected);
+          }
+        }
+        for (std::size_t e = 0; e < node.successor_count; ++e) {
+          const auto& arc = node.successors[e];
+          if (arc.target.value >= flow.nodes.size()) return fail(Error::kInvalidFlow, pc);
+          const auto target = flow.nodes[arc.target.value].instruction.value;
+          if (target >= count) return fail(Error::kInvalidFlow, pc);
+          if (node.phase != ExceptionPhase::kCommit) continue;
+          if (flow.nodes[arc.target.value].phase != ExceptionPhase::kBefore ||
+              arc.kind == ExceptionArcKind::kException) return fail(Error::kInvalidFlow, pc);
+          const auto scope = result.scopes[target];
+          if (!scope || contains(*scope, source)) continue;
+          const auto& region = result.regions[scope->region.value];
+          const auto entry_parent = entry_parents[scope->region.value];
+          if (scope->part == CatchPart::kProtected && target == region.body.begin.value &&
+              (!entry_parent || contains(*entry_parent, source))) continue;
+          // An external normal predecessor can enter a physical trailer
+          // that only transports values back to the protected entry. Its
+          // instructions still execute, but need no exception dispatch.
+          if (replay || scope->part != CatchPart::kProtected || region.forwarding_tail ||
+              target <= region.body.begin.value || !inert({target}, region.body.end))
+            return fail(Error::kNormalEntry, pc, scope->region, result.scopes[source]);
+          if (cuts.empty()) cuts.resize(result.regions.size());
+          auto& cut = cuts[scope->region.value];
+          if (!cut || target < cut->value) cut = InstructionId{target};
         }
       }
-      for (std::size_t e = 0; e < node.successor_count; ++e) {
-        const auto& arc = node.successors[e];
-        if (arc.target.value >= flow.nodes.size()) return fail(Error::kInvalidFlow, pc);
-        const auto target = flow.nodes[arc.target.value].instruction.value;
-        if (target >= count) return fail(Error::kInvalidFlow, pc);
-        if (node.phase != ExceptionPhase::kCommit) continue;
-        if (flow.nodes[arc.target.value].phase != ExceptionPhase::kBefore ||
-            arc.kind == ExceptionArcKind::kException) return fail(Error::kInvalidFlow, pc);
-        const auto scope = result.scopes[target];
-        if (!scope || contains(*scope, source)) continue;
-        const auto& region = result.regions[scope->region.value];
-        const auto entry_parent = entry_parents[scope->region.value];
-        if (scope->part == CatchPart::kProtected && target == region.body.begin.value &&
-            (!entry_parent || contains(*entry_parent, source))) continue;
-        return fail(Error::kNormalEntry, pc, scope->region, result.scopes[source]);
+      if (replay || cuts.empty()) break;
+      for (const auto id : order) {
+        const auto cut = cuts[id.value];
+        if (!cut) continue;
+        auto& region = result.regions[id.value];
+        // Only a directly owned suffix can move. A nested handler or
+        // protected child would require a new parent/dispatch proof.
+        for (auto i = cut->value; i < region.body.end.value; ++i) {
+          if (result.scopes[i] != CatchScope{id, CatchPart::kProtected})
+            return fail(Error::kNormalEntry, body.instructions[i].offset, id, result.scopes[i]);
+          result.scopes[i] = region.parent;
+        }
+        region.body.end = *cut;
       }
     }
     return result;
