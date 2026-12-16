@@ -510,7 +510,13 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
           return site && site->creation.kind == analysis::CreationKind::kFunction &&
               site->resolved.attributes.sendable;
         }));
-    bool phased_entry = functions && functions->HasPropertyEnumeration(entry);
+    // es2panda emits hasTopLevelAwait on the record. Preserve the module
+    // ABI and prove suspension, resolution and rejection with the async
+    // body normalizer before printing the entry directly at module scope.
+    const auto* attributes = context.Attributes(file, record.offset);
+    const bool async_entry = attributes && attributes->top_level_await.value_or(false);
+    if (async_entry && !functions) return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
+    bool phased_entry = async_entry || (functions && functions->HasPropertyEnumeration(entry));
     if (!phased_entry && functions && entry_method.code && (entry_method.code->try_count || sendable_creator)) {
       const auto& method = entry_method;
       auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
@@ -533,7 +539,8 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
           abc::DecodeCallFlags(type->value));
       const auto* frame = std::get_if<abc::FrameLayout>(&framed);
       if (!frame) return fail(Error::kFrame);
-      entry_context.emplace(EntryTreeContext{identity, entry, entry_method.offset, *frame});
+      entry_context.emplace(EntryTreeContext{identity, entry, entry_method.offset, *frame,
+          async_entry ? RecordEntryKind::kAsyncModule : RecordEntryKind::kModule});
     }
     std::optional<ConstructedFunction> entry_result;
     ConstructedFunction* result = nullptr;

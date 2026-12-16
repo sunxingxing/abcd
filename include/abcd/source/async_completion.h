@@ -21,12 +21,14 @@ namespace abcd::source {
 // it to the caller.  A leading lexical allocation is retained only under an explicit exclusion of VM
 // resource-exhaustion differences. Named-scope metadata and all lexical uses still require the shared
 // source owner's independent validation.
+enum class AsyncEntry : std::uint8_t { kFunction, kModule };
 using AsyncCompletion = std::variant<abc::MethodBody, AsyncCompletionFailure>;
 [[nodiscard]] AsyncCompletion ProveAsyncCompletion(
     const abc::MethodBody& body, const abc::FrameLayout& frame, std::vector<abc::CodeOffset>* source_pcs = nullptr,
     std::vector<analysis::AwaitSite>* awaits = nullptr,
     abc::ProfileId profile = abc::ProfileId::kUnknown,
-    ResourceFailureScope resources = ResourceFailureScope::kObservable);
+    ResourceFailureScope resources = ResourceFailureScope::kObservable,
+    AsyncEntry entry = AsyncEntry::kFunction);
 }  // namespace abcd::source
 
 #endif  // ABCD_SOURCE_ASYNC_COMPLETION_H_

@@ -1238,6 +1238,16 @@ int main() {
   test::Check(std::holds_alternative<abc::MethodBody>(Run(Body())));
   {
     const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+    const auto module = [&](const abc::MethodBody& input) {
+      return ProveAsyncCompletion(input, frame, nullptr, nullptr, abc::ProfileId::kDynamic1206,
+          ResourceFailureScope::kExcluded, AsyncEntry::kModule);
+    };
+    const auto binding = WithPrelude({op(abc::Opcode::kGETMODULENAMESPACE_IMM8), 0,
+        op(abc::Opcode::kSTA_V8), 2});
+    test::Check(std::holds_alternative<abc::MethodBody>(module(binding)));
+    test::Check(std::get<AsyncCompletionFailure>(Run(binding)).async.check == AsyncCompletionCheck::kPreludeEffects);
+    const auto external = WithPrelude({op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0});
+    test::Check(std::get<AsyncCompletionFailure>(module(external)).async.check == AsyncCompletionCheck::kPreludeEffects);
     const auto body = WithPrelude({op(abc::Opcode::kLDAI_IMM32), 7, 0, 0, 0,
         op(abc::Opcode::kSTA_V8), 2, op(abc::Opcode::kNEWLEXENV_IMM8), 1,
         op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kSTLEXVAR_IMM4_IMM4), 0});
