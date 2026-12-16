@@ -23,6 +23,15 @@ export function ${name}(owner) {
     return sink.log('value=' + (${update}) + '');
   };
 }`).join('\n') + `
+export function choose(sink, state, obj) {
+  return sink.send(state.n++, obj.item.value || 2);
+}
+export function nullish(sink, state, obj) {
+  return sink.send(state.n++, (obj.item.value ?? 2) + 3);
+}
+export function reread(sink, state, obj) {
+  return sink.send(state.n++, obj.item.value ? obj.item.value : 2);
+}
 export function early(owner, publish) {
   function update(sink) { return sink.log('value=' + (++active.count) + ''); }
   publish(update);
@@ -147,6 +156,25 @@ function observeEarly(make) {
   return events;
 }
 
+function observeChoice(run, value, fault) {
+  const trace = [];
+  const record = event => {
+    trace.push(event);
+    if (event === fault) throw event;
+  };
+  const state = {get n() { record('read'); return 5; }, set n(v) { record('write'); trace.push(v); }};
+  const obj = {get item() {
+    record('item');
+    return {get value() { record('value'); return value; }};
+  }};
+  const sink = {get send() {
+    record('lookup');
+    return function(...args) { trace.push(this === sink, ...args); };
+  }};
+  try { run(sink, state, obj); } catch (error) { trace.push('caught', error); }
+  return trace;
+}
+
 function observeRetained(make) {
   const events = [];
   let count = 2;
@@ -163,7 +191,7 @@ try {
   writeFileSync(input, source);
   const dependency = await load('export let live; export function set(value) { live = value; }', 'dependency.mjs');
   const original = await load(source, 'original.mjs');
-  for (const level of [0, 2]) {
+  for (const level of [0, 1, 2]) {
     const out = join(directory, 'O' + level), abc = out + '.abc';
     execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
       '--opt-level=' + level, '--output=' + abc, input]);
@@ -171,6 +199,14 @@ try {
     const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(row?.source_complete, true, JSON.stringify(row?.source_failure));
     const actual = await load(readFileSync(join(out, row.source), 'utf8'), 'emitted-O' + level + '.mjs');
+    for (const name of ['choose', 'nullish', 'reread']) {
+      for (const value of [0, null, 7]) {
+        for (const fault of [undefined, 'lookup', 'write', 'item', 'value']) {
+          assert.deepEqual(observeChoice(actual[name], value, fault),
+            observeChoice(original[name], value, fault), `O${level}/${name}/${value}/${fault}`);
+        }
+      }
+    }
     assert.match(actual.walk.toString(), /for \(\n(?:[^;]+;\n){2}[^;]+,\n\s+\+\+\w+\n\s*\)/);
     const decision = actual.decide.toString();
     assert.doesNotMatch(decision, /\(\{\}\);/);
