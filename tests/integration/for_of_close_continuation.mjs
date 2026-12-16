@@ -263,6 +263,8 @@ async function checkConditionalCleanup() {
     ['successive', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['forward', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['captured', 'if (actions.enabled) actions.done(actions.detail.value); if (actions.extra) actions.other();'],
+    ['twoReturns', 'try { actions.done(); } finally { actions.other(); }'],
+    ['pairedConditions', 'try { if (token !== null && token !== undefined) actions.done(); } finally { if (actions.extra) actions.other(); }'],
     ['cleanupFinally', 'try { actions.done(); } finally { actions.other(); }'],
     ['conditionalFinally', 'try { if (token !== null) actions.done(); } finally { if (actions.extra) actions.other(); }'],
     ['handled', 'try { actions.done(); } catch (e) { actions.fail(e); }'],
@@ -290,6 +292,7 @@ async function checkConditionalCleanup() {
     }
     const actions = {
       stop(x) { visit('stop'); return x === stop; },
+      test(x) { visit('test'); return stop === 0 && x === 2; },
       use(x) { visit('use' + x); },
       fail(e) { events.push(e.message); },
       get enabled() { visit('enabled'); return enabled; },
@@ -305,7 +308,8 @@ async function checkConditionalCleanup() {
   for (const [name, cleanup] of cases) {
     const input = join(work, name + '.js');
     const forwarded = name === 'forward' || name === 'captured';
-    const nullable = ['nullable', 'nullableElse', 'twoChecks', 'handled', 'handledCondition', 'conditionalHandler',
+    const secondReturn = name === 'twoReturns' || name === 'pairedConditions';
+    const nullable = secondReturn || ['nullable', 'nullableElse', 'twoChecks', 'handled', 'handledCondition', 'conditionalHandler',
       'innerHandler', 'siblings', 'rethrow', 'cleanupFinally', 'conditionalFinally'].includes(name);
     const code = `export class Worker {
       ready() { return true; }
@@ -314,7 +318,7 @@ async function checkConditionalCleanup() {
         ${forwarded ? 'try {' : ''}
         try {
           for (const item of items) {
-            try { if (actions.stop(item)) return item; }
+            try { if (actions.stop(item)) return item; ${secondReturn ? 'if (actions.test(item)) return token;' : ''} }
             catch (error) { actions.fail(error); }
             actions.use(item);
           }
@@ -323,7 +327,7 @@ async function checkConditionalCleanup() {
       }
     }`;
     writeFileSync(input, code);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const out = join(work, 'conditional-' + name + level);
       const abc = out + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
@@ -331,11 +335,10 @@ async function checkConditionalCleanup() {
       execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
       const record = records.find(row => row.source_status !== 2);
-      const forwardedFinally = level === 2 && (name === 'cleanupFinally' || name === 'conditionalFinally');
-      if (name === 'abrupt' || name === 'closure' || name === 'rethrow' || forwardedFinally) {
+      if (name === 'abrupt' || name === 'closure' || name === 'rethrow') {
         assert.equal(record.source_status, 4);
         assert.equal(record.source_omitted_members.length, 1);
-        if (name === 'closure' || forwardedFinally) {
+        if (name === 'closure') {
           const [{causes}] = record.source_omitted_members;
           assert.ok(causes.some(cause => cause.domain === 'abcd::source::CompletionError'));
         }
@@ -349,7 +352,7 @@ async function checkConditionalCleanup() {
       assert.match(source, /APPROXIMATE/);
       const original = await load(code), recovered = await load(source);
       for (const stop of [0, 1, 2]) for (const enabled of [false, true]) for (const extra of [false, true])
-        for (const fault of ['', 'stop', 'use1', 'enabled', 'extra', 'detail', 'close', 'done', 'other']) {
+        for (const fault of ['', 'stop', 'test', 'use1', 'enabled', 'extra', 'detail', 'close', 'done', 'other']) {
           assert.deepEqual(await observe(recovered, stop, enabled, extra, fault),
             await observe(original, stop, enabled, extra, fault), JSON.stringify({name, level, stop, enabled, extra, fault}));
         }
