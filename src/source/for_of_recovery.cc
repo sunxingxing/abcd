@@ -1155,8 +1155,38 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     auto owner=handlers[exit.handler->entry.value];
     const bool relay=certificate && !native.view.forwarding.exits.empty() && native.view.forwarding.exits[e];
     const auto* close = member && (owner || relay) ? raw.CloseMemberAt(block) : nullptr;
+    // An inner iterator step may already have a verified source action
+    // when the outer iterator's closed guard forwards its failure. Validate
+    // that destination against the same qualified route as ordinary actions.
+    const auto closed_target = [&]() -> std::optional<FlowPoint> {
+      if (!owner || !has_closed_dispatch) return {};
+      std::optional<FlowPoint> bypass;
+      const auto& source = raw.blocks[block.value];
+      for (std::uint32_t i = 0; i < source.edge_count; ++i) {
+        const auto& edge = raw.edges[source.first_edge.value + i];
+        if (edge.kind != FlowEdgeKind::kException || edge.target != exit.handler->entry) continue;
+        const CompletionEdge key{raw.phases[block.value].input, edge.successor};
+        const auto entry = std::lower_bound(certificate->entries.begin(), certificate->entries.end(), key,
+            [&](const auto& item, CompletionEdge value) { return item.original.edge < value; });
+        if (entry == certificate->entries.end() || entry->original.edge != key ||
+            entry->disposition != CompletionPortDisposition::kClosedThrow) continue;
+        const auto index = static_cast<std::size_t>(entry - certificate->entries.begin());
+        Need(!bypass && entry->protocol == *owner && index < certificate->roots.size());
+        const auto root = certificate->roots[index];
+        Need(root && *root < routes.size() && routes[*root] && !certificate->qualified[*root].executes);
+        bypass = routes[*root];
+      }
+      return bypass;
+    };
     if (!rethrow && member && (owner || (relay && close))) {
-      if(f.original_exceptions[e])continue;
+      if (f.original_exceptions[e]) {
+        if (const auto bypass = closed_target()) {
+          const auto* step = std::get_if<FlowIterationException>(&*f.original_exceptions[e]);
+          Need(step && step->kind == FlowIterationFailureKind::kStep && step->protocol == member->protocol &&
+              step->original_exit == e && step->before && step->thrown == *bypass);
+        }
+        continue;
+      }
       Need(close);
       const auto source_owner = close->protocol;
       if(!certificate)Need(source_owner==owner);
@@ -1177,24 +1207,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     } else if(owner) {
       const auto statement=native.statements[owner->value];
       const auto& p=*f.iterations[statement.value];const auto& close=f.iteration_closes[p.throw_close];
-      std::optional<FlowPoint> bypass;
-      if (has_closed_dispatch) {
-        const auto& source = raw.blocks[block.value];
-        for (std::uint32_t i = 0; i < source.edge_count; ++i) {
-          const auto& edge = raw.edges[source.first_edge.value + i];
-          if (edge.kind != FlowEdgeKind::kException || edge.target != exit.handler->entry) continue;
-          const CompletionEdge key{raw.phases[block.value].input, edge.successor};
-          const auto entry = std::lower_bound(certificate->entries.begin(), certificate->entries.end(), key,
-              [&](const auto& item, CompletionEdge value) { return item.original.edge < value; });
-          if (entry == certificate->entries.end() || entry->original.edge != key ||
-              entry->disposition != CompletionPortDisposition::kClosedThrow) continue;
-          const auto index = static_cast<std::size_t>(entry - certificate->entries.begin());
-          Need(!bypass && entry->protocol == *owner && index < certificate->roots.size());
-          const auto root = certificate->roots[index];
-          Need(root && *root < routes.size() && routes[*root] && !certificate->qualified[*root].executes);
-          bypass = routes[*root];
-        }
-      }
+      const auto bypass = closed_target();
       const auto thrown = bypass.value_or(close.entry);
       if (rethrow) {
         Need(!forwarding_targets[e]);
