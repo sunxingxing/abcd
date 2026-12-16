@@ -422,6 +422,20 @@ function observeNested(make, fault) {
   };
   try {
     const result = make({
+      get provider() {
+        step("provider");
+        const provider = {
+          get item() { return {seed: step("child")}; },
+          get read() {
+            step("lookup");
+            return function() {
+              assert.equal(this, provider);
+              return {seed: step("child")};
+            };
+          }
+        };
+        return provider;
+      },
       step,
       wrap(child, other) {
         step("wrap");
@@ -450,6 +464,14 @@ function observeNested(make, fault) {
 async function verifyNestedOperands(scratch) {
   const child = '{ seed: h.step("child"), get value() { return this.seed * 2; } }';
   const variants = {
+    memberRead: `return {child: h.provider.item, get summary() { return this.child.seed; }};`,
+    memberCall: `return {child: h.provider.read(), get summary() { return this.child.seed; }};`,
+    shortCircuit: `return {child: {seed: 1}, flag: h.step("other") || h.step("outer"),
+      get summary() { return this.child.seed; }};`,
+    selected: `return {child: h.provider.read(), flag: h.step("other") || false,
+      get summary() { return this.child.seed; }};`,
+    separate: `return {child: h.provider.read(), other: h.provider.item,
+      get summary() { return this.child.seed + this.other.seed; }};`,
     leading: `return {child: ${child}, get summary() { return this.child.value; }};`,
     between: `return {get first() { return this.child.seed; }, child: ${child}, get summary() { return this.child.value; }};`,
     siblings: `return {other: {get value() { return this.seed; }, seed: h.step("other")},
@@ -482,7 +504,7 @@ async function verifyNestedOperands(scratch) {
       const row = records.find(record => record.source_status !== 2);
       assert.equal(row?.source_complete, true, `${label} ${JSON.stringify(row?.source_failure)}`);
       const { make: actual } = await import(pathToFileURL(join(output, row.source)));
-      for (const fault of [null, "child", "other", "outer", "wrap", "observe"]) {
+      for (const fault of [null, "provider", "lookup", "child", "other", "outer", "wrap", "observe"]) {
         assert.deepEqual(observeNested(actual, fault), observeNested(expected, fault), `${label}/${fault}`);
         ++comparisons;
       }
