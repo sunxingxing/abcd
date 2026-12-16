@@ -367,6 +367,23 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   auto stale_iteration=summary;
   stale_iteration.iterations.front().exhausted.successor^=1;
   reject(stale_iteration);
+  if (!padding && mutation == Mutation::kNone && contract == kSourceContract) {
+    CloseEntries forward;
+    auto native = AnalyzeNativeCloseCompletion(body, file.header.profile, graph, input, regions,
+        keys, scan, contract, forward);
+    const auto& fresh = std::get<CloseCompletionSummary>(native);
+    const auto replay = [&](const CloseCompletionSummary& candidate) {
+      return VerifyCloseCompletion(body, file.header.profile, graph, input, regions, keys, scan,
+          candidate, contract, nullptr, &forward);
+    };
+    Check(std::holds_alternative<std::uint64_t>(replay(fresh)));
+    Check(std::holds_alternative<CloseCompletionFailure>(replay(stale_iteration)));
+    // Even matching changes to both producer artifacts cannot authorize a
+    // different exit. Verification rediscovers it from the original flow.
+    forward.iterations.front().exhausted.successor ^= 1;
+    Check(std::holds_alternative<CloseCompletionFailure>(replay(fresh)));
+    Check(std::holds_alternative<CloseCompletionFailure>(replay(stale_iteration)));
+  }
   if(ExternalExceptionNoHole(contract)==ExternalExceptionPolicy::kNoHoleV1) {
     Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,SourceContract::kLanguageSourceV3)));
     auto forged=summary;

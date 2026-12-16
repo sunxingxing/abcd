@@ -95,11 +95,12 @@ class VerifiedProtocolRegionOwnership {
   friend std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
       const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
       const analysis::PhasedValueInput&, const ExceptionPlan&, IteratorKeys,
-      IteratorProtocolScan, CloseCompletionSummary, SourceContract, const VerifiedCompletionPorts*);
+      IteratorProtocolScan, CloseCompletionSummary, SourceContract, const VerifiedCompletionPorts*, const CloseEntries*);
 };
 [[nodiscard]] std::variant<VerifiedProtocolRegionOwnership, CloseCompletionFailure> VerifyProtocolRegionOwnership(
     const abc::MethodBody&, abc::ProfileId, const analysis::ValueProgram&,
     const analysis::PhasedValueInput&, const ExceptionPlan&, IteratorKeys,
-    IteratorProtocolScan, CloseCompletionSummary, SourceContract = kSourceContract, const VerifiedCompletionPorts* = nullptr);
+    IteratorProtocolScan, CloseCompletionSummary, SourceContract = kSourceContract, const VerifiedCompletionPorts* = nullptr,
+    const CloseEntries* native_entries = nullptr);
 }
 #endif

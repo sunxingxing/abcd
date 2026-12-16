@@ -254,6 +254,7 @@ struct RecoveredProgram {
   std::unique_ptr<PhaseTotals> phases;
   bool from_cache = false;
   std::int64_t recovery_ns = 0;
+  std::string prefix;
 };
 using PreparedRecord = std::variant<std::monostate, source::RecordModuleFailure, RecoveredProgram>;
 
@@ -618,7 +619,7 @@ int Export(const std::filesystem::path& input,
                                                    : source_cache->Load(i, record.offset)) {
         source::PrintedSource printed;
         printed.text = source::SourceText(std::move(cached->text));
-        return RecoveredProgram{cached->language, std::move(printed), {}, nullptr, true};
+        return RecoveredProgram{cached->language, std::move(printed), {}, nullptr, true, 0, {}};
       }
     }
     abc::MetadataReadWindow metadata(file);
@@ -660,16 +661,20 @@ int Export(const std::filesystem::path& input,
         host, source::RecordSourceMode::kVerified, positions);
     const auto recovery_ns = performance_summary ? ElapsedNs(recovering) : 0;
     session.reset();
+    std::string prefix;
     if (auto* printed = std::get_if<source::PrintedSource>(&result)) {
       if (conditional_module) printed->approximate = true;
       if (printed->arkts) language = SourceLanguage::kArkTs;
-      // Cache the complete file so a hit never needs a second header.
-      tools::PrependSourceHeader(*printed, header->version, structure::SourceProvenance(
+      const auto provenance = structure::SourceProvenance(
           file, *header, record, std::get<structure::RecordPath>(source_paths[i]),
-          attributes ? std::u16string_view{attributes->package_name} : std::u16string_view{}));
+          attributes ? std::u16string_view{attributes->package_name} : std::u16string_view{});
+      // Only maps need a contiguous file and shifted positions. On the
+      // source-only path move the body unchanged through both queues.
+      if (debug_artifacts) tools::PrependSourceHeader(*printed, header->version, provenance);
+      else prefix = tools::FormatSourceHeader(header->version, provenance);
       if (source_cache && slots.Owns(i) && !printed->incomplete && !printed->approximate &&
           !tools::AllocationFailureObserved() && !file.ReadFailed() && !file.CheckUnchanged())
-        source_cache->Store(i, record.offset, language, printed->text.View());
+        source_cache->Store(i, record.offset, language, prefix, printed->text.View());
       if (!debug_artifacts) {
         // The production writer owns only the payload and its completion status.
         // Position maps and recovery evidence have no consumer in this mode.
@@ -681,13 +686,14 @@ int Export(const std::filesystem::path& input,
       }
     }
     return RecoveredProgram{language, std::move(result), std::move(performance), std::move(record_phases),
-                            false, recovery_ns};
+                            false, recovery_ns, std::move(prefix)};
   };
   auto charge = [&](const PreparedRecord& prepared) -> tools::RecordCharge {
     const auto* program = std::get_if<RecoveredProgram>(&prepared);
     if (!program) return {};
     const auto* printed = std::get_if<source::PrintedSource>(&program->result);
-    const auto capacity = printed ? printed->text.AllocatedBytes() : 0;
+    const auto capacity = printed ? printed->text.AllocatedBytes() +
+        (program->prefix.empty() ? 0 : program->prefix.capacity() + 1) : 0;
 #if defined(__GLIBC__)
     // The record tree is gone. Return unused arena pages at an oversized
     // source handoff, before taking the pipeline mutex. Diagnostic charges
@@ -914,7 +920,7 @@ int Export(const std::filesystem::path& input,
         if (auto* artifact = std::get_if<source::PrintedSource>(&built)) {
           if (debug_artifacts) tools::DescribeRecordFailure(built, record_manifest);
           const auto suffix = conditional_module ? kBundleModuleNote : std::string_view{};
-          source_bytes += artifact->text.size() + suffix.size();
+          source_bytes += program->prefix.size() + artifact->text.size() + suffix.size();
           if (debug_artifacts && conditional_module) record_manifest["bundle_descriptor_required"] = true;
           const auto status = artifact->incomplete ? SourceStatus::kIncomplete :
               artifact->approximate ? SourceStatus::kApproximate : SourceStatus::kWritten;
@@ -951,7 +957,7 @@ int Export(const std::filesystem::path& input,
           }
           // Maps borrow the text. Transfer ownership once their last read completes.
           if (const auto failed = writer.Submit(record.offset.value, output / source_path,
-                                                std::move(artifact->text), suffix))
+                                                std::move(artifact->text), suffix, std::move(program->prefix)))
             return Fail(ExportError::kOutput, *failed);
         } else {
           record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kProgram);

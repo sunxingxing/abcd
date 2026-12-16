@@ -10,6 +10,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 
 #include "abcd/source/source_text.h"
@@ -30,7 +31,7 @@ class SourceWriter {
 
   static bool Write(const std::filesystem::path& path, const source::SourceText& text,
                     std::string_view suffix,
-                    std::filesystem::path* last_directory = nullptr) {
+                    std::filesystem::path* last_directory = nullptr, std::string_view prefix = {}) {
     const auto parent = path.parent_path();
     const auto ensure = [&] {
       std::error_code error;
@@ -43,6 +44,7 @@ class SourceWriter {
     std::ofstream file(path, std::ios::binary);
     // An external removal can invalidate the per-writer hint.
     if (!file && known && ensure()) file.open(path, std::ios::binary);
+    if (!prefix.empty()) file << prefix;
     file << text;
     if (!suffix.empty()) file << suffix;
     file.close();
@@ -50,10 +52,10 @@ class SourceWriter {
   }
 
   std::optional<std::uint32_t> Submit(std::uint32_t entity, std::filesystem::path path,
-                                       source::SourceText text, std::string_view suffix) {
+                                       source::SourceText text, std::string_view suffix, std::string prefix = {}) {
     if (closing_) return entity;
     if (!thread_.joinable()) return entity;
-    const auto bytes = text.AllocatedBytes();
+    const auto bytes = text.AllocatedBytes() + (prefix.empty() ? 0 : prefix.capacity() + 1);
     std::unique_lock lock(mutex_);
     const auto ready = [&] {
       return failure_ || !pending_ || (pending_ < 32 && bytes <= kQueuedSourceBytes &&
@@ -69,7 +71,7 @@ class SourceWriter {
       }
     }
     if (failure_) return failure_;
-    queue_.push_back({entity, std::move(path), std::move(text), suffix, bytes});
+    queue_.push_back({entity, std::move(path), std::move(text), suffix, bytes, std::move(prefix)});
     retained_ += bytes;
     ++pending_;
     changed_.notify_all();
@@ -93,6 +95,7 @@ class SourceWriter {
     source::SourceText text;
     std::string_view suffix;  // Static bundle note, or empty.
     std::size_t bytes;
+    std::string prefix;
   };
   void Run() {
     std::filesystem::path last_directory;
@@ -105,7 +108,7 @@ class SourceWriter {
       lock.unlock();
       bool ok = false;
       try {
-        ok = Write(job.path, job.text, job.suffix, &last_directory);
+        ok = Write(job.path, job.text, job.suffix, &last_directory, job.prefix);
       } catch (...) {
         // Preserve the entity on filesystem and stream exceptions.
       }

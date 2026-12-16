@@ -28,6 +28,11 @@ struct Checks {
     v.reserve(count);
   }
 };
+CloseCompletionFailure EntryFailure(const CloseEntryFailure& entry) {
+  const auto kind = entry.kind == CloseEntryError::kResourceLimit ? CloseCompletionError::kResourceLimit :
+      entry.kind == CloseEntryError::kWorkLimit ? CloseCompletionError::kWorkLimit : CloseCompletionError::kCompletion;
+  return CloseCompletionFailure{kind, entry.protocol, entry.read, {}, entry.node, {}, entry};
+}
 class Proof {
  public:
   Proof(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,
@@ -357,9 +362,7 @@ class Proof {
     return result;
   }
   [[noreturn]] void Fail(const CloseEntryFailure& f) {
-    throw CloseCompletionFailure{f.kind==CloseEntryError::kResourceLimit?CloseCompletionError::kResourceLimit:
-        f.kind==CloseEntryError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCompletion,
-        f.protocol,f.read,{},f.node,{},f};
+    throw EntryFailure(f);
   }
   static CloseObligationResult& At(CloseCompletionEntry& e,CloseObligation o) {return e.obligations[static_cast<std::size_t>(o)];}
   CloseObligationResult Missing(const DerivedClose& c,CloseCompletionError reason,
@@ -845,6 +848,16 @@ std::optional<ClosePriorityReason> ClosePriorityMismatch(const analysis::Pending
   }
   std::terminate();
 }
+std::variant<CloseCompletionSummary, CloseCompletionFailure> AnalyzeNativeCloseCompletion(
+    const abc::MethodBody& body, abc::ProfileId profile, const ValueProgram& graph,
+    const PhasedControlInput& input, const ExceptionPlan& plan, const IteratorKeys& keys,
+    const IteratorProtocolScan& scan, SourceContract contract, CloseEntries& entries) {
+  constexpr auto replay = CompletionReplay::kAwaits;
+  auto derived = DeriveCloseEntries(body, profile, graph, input, plan, keys, scan, replay);
+  if (const auto* error = std::get_if<CloseEntryFailure>(&derived)) return EntryFailure(*error);
+  entries = std::get<CloseEntries>(std::move(derived));
+  return Build(body, profile, graph, input, plan, keys, scan, false, contract, {}, replay, nullptr, &entries);
+}
 std::variant<CloseCompletionSummary,CloseCompletionFailure> AnalyzeCloseCompletion(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,
     const IteratorKeys& keys,const IteratorProtocolScan& scan,SourceContract contract,
@@ -948,8 +961,18 @@ std::variant<std::uint64_t, CloseCompletionFailure> CheckSummary(
 
 std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,
-    const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& supplied,SourceContract contract, const VerifiedCompletionPorts* verified_ports) {
-  auto rebuilt=Build(body,profile,g,in,plan,keys,scan,true,contract,supplied.completion_ports,supplied.replay,verified_ports);
+    const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& supplied,SourceContract contract, const VerifiedCompletionPorts* verified_ports,
+    const CloseEntries* native_entries) {
+  std::optional<CloseEntries> checked;
+  if (native_entries) {
+    if (supplied.completion_ports || verified_ports || supplied.replay != CompletionReplay::kAwaits)
+      return CloseCompletionFailure{CloseCompletionError::kInput};
+    auto reverse = RebuildCloseEntries(body, profile, g, in, plan, keys, scan, *native_entries, supplied.replay);
+    if (const auto* error = std::get_if<CloseEntryFailure>(&reverse)) return EntryFailure(*error);
+    checked.emplace(std::get<CloseEntries>(std::move(reverse)));
+  }
+  auto rebuilt=Build(body,profile,g,in,plan,keys,scan,true,contract,supplied.completion_ports,supplied.replay,verified_ports,
+      checked ? &*checked : nullptr);
   if(const auto* f=std::get_if<CloseCompletionFailure>(&rebuilt))return *f;
   return CheckSummary(std::get<CloseCompletionSummary>(rebuilt), supplied);
 }
@@ -959,13 +982,8 @@ std::variant<OriginalCloseCompletion, CloseCompletionFailure> BuildOriginalClose
     const PhasedControlInput& input, const ExceptionPlan& plan, const IteratorKeys& keys,
     const IteratorProtocolScan& scan, SourceContract contract) {
   constexpr auto replay = CompletionReplay::kAllProtocols;
-  const auto failure = [](const CloseEntryFailure& entry) {
-    const auto kind = entry.kind == CloseEntryError::kResourceLimit ? CloseCompletionError::kResourceLimit :
-        entry.kind == CloseEntryError::kWorkLimit ? CloseCompletionError::kWorkLimit : CloseCompletionError::kCompletion;
-    return CloseCompletionFailure{kind, entry.protocol, entry.read, {}, entry.node, {}, entry};
-  };
   auto derived = DeriveCheckedCloseEntries(body, profile, graph, input, plan, keys, scan, replay);
-  if (const auto* error = std::get_if<CloseEntryFailure>(&derived)) return failure(*error);
+  if (const auto* error = std::get_if<CloseEntryFailure>(&derived)) return EntryFailure(*error);
   auto& entries = std::get<CloseEntries>(derived);
 
   // The raw projection has no supplied summary. Build it once and
