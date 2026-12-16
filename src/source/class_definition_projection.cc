@@ -11,6 +11,7 @@
 #include "../analysis/guarded_reads.h"
 #include "../analysis/value_phi.h"
 #include <tuple>
+#include "call_plan.h"
 #include "cell_evaluation.h"
 #include "class_definitions.h"
 #include "class_key_evaluations.h"
@@ -358,7 +359,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       // Keep these mutations and their inputs in LiteralPlan so it still owns
       // their operand, allocation, effect order and exception verification.
       std::size_t fields = 0;
-      bool joined_operands = false;
+      bool joined_operands = false, deferred_join = false;
       std::vector<std::optional<OpId>> data_receivers;
       const auto data_receiver = [&](OpId id) -> std::optional<OpId> {
         const auto& field = graph.ops[id.value];
@@ -455,7 +456,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
               pending_guards.insert(*predecessor);
             }
           } else {
-            std::optional<OpId> consumer;
+            std::optional<OpId> consumer, receiver_property;
+            bool base = false, phi_input = false, outside = false;
             observe(*op.result, [&](UseId id, const OperandUse& use) {
               const auto* target = std::get_if<OpId>(&use.owner);
               // Match the actual read through copies. A check alone never
@@ -473,12 +475,36 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
               }
               const bool key = id == computed_key && use.role == OperandRole::kKey;
               const bool operand = target && !private_stores.empty() && private_stores[target->value] == allocation &&
-                  (use.role != OperandRole::kBase || key_expression) && use.role != OperandRole::kHomeObject;
-              require(!consumer && target && (key || operand), Error::kFlow);
+                  (use.role != OperandRole::kBase || key_expression || !data_definition(graph.ops[target->value])) &&
+                  use.role != OperandRole::kHomeObject;
+              if (!target || !(key || operand)) {
+                phi_input |= std::holds_alternative<ValueId>(use.owner);
+                outside = true;
+                return;
+              }
+              // A method reference observes the same value as lookup base
+              // and invocation receiver. Require both observations to belong
+              // to that reference, independently of their visitation order.
+              if (use.role == OperandRole::kReceiver) {
+                require(!receiver_property, Error::kFlow);
+                receiver_property = MemberProperty(graph, *target);
+                require(receiver_property.has_value(), Error::kFlow);
+                return;
+              }
+              require(!consumer, Error::kFlow);
               consumer = *target;
+              base = use.role == OperandRole::kBase;
               key_expression |= key;
             });
-            require(consumer.has_value(), Error::kFlow);
+            // A short-circuit field can join values without joining effects.
+            // Its read may feed both the predicate and a phi edge. Defer to
+            // the same field dependency projection as an effect join, then
+            // require a fresh corridor proof under the projected order.
+            if (phi_input && predecessors == &order->before) {
+              deferred_join = joined_operands = true;
+              return;
+            }
+            require(!outside && consumer && (!receiver_property || (base && receiver_property == consumer)), Error::kFlow);
           }
           record_store(*predecessor, allocation);
           current = *predecessor;
@@ -583,6 +609,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             }
           });
         }
+        require(!deferred_join || projected, Error::kFlow);
         if (projected) {
           auto built = BuildEffectOrder(graph, operand_destinations);
           if (const auto* error = std::get_if<ValueAvailabilityError>(&built)) {
