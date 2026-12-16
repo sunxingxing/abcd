@@ -263,6 +263,8 @@ async function checkConditionalCleanup() {
     ['successive', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['forward', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['captured', 'if (actions.enabled) actions.done(actions.detail.value); if (actions.extra) actions.other();'],
+    ['throwAfterLoop', 'try { actions.done(); } finally { actions.other(); }'],
+    ['throwWithGuards', 'try { if (token !== null) actions.done(); } finally { if (actions.extra) actions.other(); }'],
     ['twoReturns', 'try { actions.done(); } finally { actions.other(); }'],
     ['pairedConditions', 'try { if (token !== null && token !== undefined) actions.done(); } finally { if (actions.extra) actions.other(); }'],
     ['cleanupFinally', 'try { actions.done(); } finally { actions.other(); }'],
@@ -308,7 +310,8 @@ async function checkConditionalCleanup() {
   for (const [name, cleanup] of cases) {
     const input = join(work, name + '.js');
     const forwarded = name === 'forward' || name === 'captured';
-    const secondReturn = name === 'twoReturns' || name === 'pairedConditions';
+    const throwsAfterLoop = name === 'throwAfterLoop' || name === 'throwWithGuards';
+    const secondReturn = throwsAfterLoop || name === 'twoReturns' || name === 'pairedConditions';
     const nullable = secondReturn || ['nullable', 'nullableElse', 'twoChecks', 'handled', 'handledCondition', 'conditionalHandler',
       'innerHandler', 'siblings', 'rethrow', 'cleanupFinally', 'conditionalFinally'].includes(name);
     const code = `export class Worker {
@@ -322,6 +325,7 @@ async function checkConditionalCleanup() {
             catch (error) { actions.fail(error); }
             actions.use(item);
           }
+          ${throwsAfterLoop ? "throw new Error('exhausted');" : ''}
         } finally { ${cleanup} }
         ${forwarded ? '} catch (e) { actions.fail(e); }' : ''}
       }
@@ -347,11 +351,11 @@ async function checkConditionalCleanup() {
         assert.doesNotMatch(source, /\bscan\s*\([^)]*\)\s*\{/);
         continue;
       }
-      assert.equal(record.source_status, 5, name + level + JSON.stringify(record.source_failure));
-      const source = readFileSync(join(out, record.approximate_source), 'utf8');
-      assert.match(source, /APPROXIMATE/);
+      assert.equal(record.source_status, throwsAfterLoop ? 0 : 5, name + level + JSON.stringify(record.source_failure));
+      const source = readFileSync(join(out, throwsAfterLoop ? record.source : record.approximate_source), 'utf8');
+      if (!throwsAfterLoop) assert.match(source, /APPROXIMATE/);
       const original = await load(code), recovered = await load(source);
-      for (const stop of [0, 1, 2]) for (const enabled of [false, true]) for (const extra of [false, true])
+      for (const stop of [0, 1, 2, 3]) for (const enabled of [false, true]) for (const extra of [false, true])
         for (const fault of ['', 'stop', 'test', 'use1', 'enabled', 'extra', 'detail', 'close', 'done', 'other']) {
           assert.deepEqual(await observe(recovered, stop, enabled, extra, fault),
             await observe(original, stop, enabled, extra, fault), JSON.stringify({name, level, stop, enabled, extra, fault}));
