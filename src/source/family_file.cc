@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "family_file.h"
+#include "module_head.h"
 #include "abcd/source/module_enclosure.h"
 
 #include <algorithm>
@@ -633,12 +634,12 @@ class FamilyReader {
     auto* phase = member.function.Phase();
     const auto creator = phase ? ClassCreator{*phase} : ClassCreator{member.function.Normal()};
     const auto storage = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot &&
-        phase && phase->IsModuleEntry() ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
+        phase && phase->IsModuleEntry() ? ClassStorageSource::kRecord : ClassStorageSource::kExplicit;
     const auto* sendable = creator.SendableEnvironments();
     std::optional<ScopedEffectOrder> order;
     std::optional<NativeModuleClassStorage> module_storage;
     std::optional<MethodTiming> timing;
-    if (storage == ClassStorageSource::kModulePrologue && sendable && !sendable->flow.allocations.empty() &&
+    if (storage == ClassStorageSource::kRecord && sendable && !sendable->flow.allocations.empty() &&
         IsModuleFamilyDestination(result_.destination) &&
         !creator.Initializers().empty() && creator.Cells() && creator.Environments() &&
         !sendable_slots_checked_ && SupportsModuleSendableSlots(creator.Record())) {
@@ -651,9 +652,9 @@ class FamilyReader {
           creator.Graph(), *sendable, creator.Initializers());
       if (const auto* error = std::get_if<ClassInitializerError>(&read)) Fail(*error);
       module_storage.emplace(std::get<NativeModuleClassStorage>(std::move(read)));
-      QualifyModuleSlots(member, module_storage->Allocation());
+      QualifyModuleSlots(member, module_storage->Allocation(storage));
     }
-    if (storage == ClassStorageSource::kModulePrologue && phase->SendableInitialization() &&
+    if (storage == ClassStorageSource::kRecord && phase->SendableInitialization() &&
         !creator.Initializers().empty() && !sendable_slots_checked_ &&
         IsModuleFamilyDestination(result_.destination) && SupportsModuleSendableSlots(creator.Record())) {
       timing.emplace(member.function.Method(), member.function.Elapsed());
@@ -681,13 +682,6 @@ class FamilyReader {
   }
   bool SupportsModuleSendableSlots(abc::EntityOffset record) const {
     return modules_ && modules_->SupportsSendableSlots(file_, record);
-  }
-  bool SharesModuleHead(const FilePhasedFunction& entry, std::optional<analysis::OpId> head, analysis::OpId site) const {
-    const auto& topology = entry.Phases().SendableEnvironments();
-    return topology && topology->flow.allocations.size() == 1 &&
-        (!head || topology->flow.allocations.front().instruction == head->value) &&
-        site.value < topology->flow.before.size() &&
-        topology->flow.before[site.value] == analysis::EnvironmentRef{topology->flow.allocations.front().environment};
   }
   bool SharesModuleHeadAt(const FilePhasedFunction& entry, analysis::InstructionId site) const {
     // A clone captures the installed environment even if a later class

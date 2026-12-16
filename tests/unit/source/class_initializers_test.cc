@@ -370,6 +370,17 @@ std::uint64_t SendableClassStoreScale(std::uint16_t count, bool early_read = fal
   test::Check(reused.owners == projection.owners && reused.sendable_stores == projection.sendable_stores &&
       reused.sendable_allocation == projection.sendable_allocation);
   test::Check(projection.sendable_stores.size() == count);
+  // A standalone projection cannot discharge the record's reader census.
+  // Both fresh and retained storage must carry that same pending obligation.
+  const auto record = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, nullptr, {},
+      &topology, ClassStorageSource::kRecord));
+  auto retained = std::get<NativeModuleClassStorage>(NativeModuleClassStorage::Build(graph, topology, {}));
+  const auto cached = std::get<ClassProjection>(ProjectClassMembers(graph, {}, {}, nullptr, {},
+      &topology, ClassStorageSource::kRecord, nullptr, {}, &retained));
+  test::Check(record.sendable_allocation == OpId{topology.flow.allocations.front().instruction});
+  test::Check(record.requires_unobserved_head == early_read &&
+      cached.requires_unobserved_head == record.requires_unobserved_head &&
+      cached.sendable_allocation == record.sendable_allocation && cached.owners == record.owners);
   if (early_read) test::Check(!projection.sendable_allocation);
   else test::Check(projection.sendable_allocation == OpId{topology.flow.allocations.front().instruction});
   for (std::uint16_t slot = 0; slot < count; ++slot) {

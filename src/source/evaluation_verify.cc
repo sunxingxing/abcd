@@ -262,6 +262,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     }
     auto projected = ProjectClassMembers(graph, plan.class_initializers, plan.class_definitions,
         plan.self_order ? &*plan.self_order : nullptr, plan.class_prototype_reads, plan.sendable_environments.get(),
+        plan.class_projection.requires_unobserved_head ? ClassStorageSource::kRecord :
         plan.class_projection.sendable_allocation ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit,
         nullptr, PrivateInstallations(plan));
     if (const auto* error = std::get_if<ClassInitializerError>(&projected))
@@ -275,6 +276,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes &&
             projection.key_evaluations == plan.class_projection.key_evaluations &&
             projection.sendable_stores == plan.class_projection.sendable_stores &&
+            projection.requires_unobserved_head == plan.class_projection.requires_unobserved_head &&
             projection.sendable_allocation == plan.class_projection.sendable_allocation,
         Error::kOwnership);
     const ClassKeyOperands class_keys(graph, plan);

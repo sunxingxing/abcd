@@ -6,6 +6,7 @@
 #include "default_functions.h"
 #include "cell_parameter_default.h"
 #include "family_tree.h"
+#include "module_head.h"
 #include "renewed_class_depth.h"
 #include "admitted_tree_environments.h"
 #include "original_flow.h"
@@ -836,7 +837,7 @@ class FamilyTrees {
           ? EvaluationPlan::CellCoverage::kFamily : EvaluationPlan::CellCoverage::kAccesses;
       const auto class_storage = i == 0 && context.IsModuleEntry() && globals &&
           IsModuleFamilyDestination(globals->family_destination)
-          ? ClassStorageSource::kModulePrologue : ClassStorageSource::kExplicit;
+          ? ClassStorageSource::kRecord : ClassStorageSource::kExplicit;
       auto host_operations = AvailableHostOperations(globals);
       const auto required_receivers = phase ? phase->Phases().InvocationReceiverUses() : ReceiverUses::kMemberReference;
       auto receiver_uses = SelectReceiverUses(host_operations, required_receivers);
@@ -1108,6 +1109,22 @@ class FamilyTrees {
           }
           const auto& stores = evaluation.class_projection.sendable_stores;
           const auto* census = family.sendable_slots ? family.sendable_slots->readers.get() : nullptr;
+          if (evaluation.class_projection.requires_unobserved_head) {
+            Require(census && family.sendable_slots->class_storage && phase, FamilyTreeError::kContext);
+            // A method can observe the head only after its callable exists.
+            // With a closed writer census and no entry escape, proving every
+            // root creation inherits this head covers descendants as well.
+            if (!census->methods.empty()) {
+              Require(!constructed.tree.self, FamilyTreeError::kContext);
+              const auto installed = [&](analysis::OpId site) {
+                return SharesModuleHead(*phase, evaluation.class_projection.sendable_allocation, site);
+              };
+              for (const auto& binding : member.children)
+                Require(installed(binding.creation), FamilyTreeError::kContext);
+              for (const auto& task : class_plans.creators[i]->tasks)
+                Require(installed(task.operation), FamilyTreeError::kContext);
+            }
+          }
           std::size_t native_classes = 0;
           std::optional<analysis::OpId> current;
           bool observed = false;
