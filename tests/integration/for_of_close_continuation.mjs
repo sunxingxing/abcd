@@ -263,6 +263,8 @@ async function checkConditionalCleanup() {
     ['successive', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['forward', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['captured', 'if (actions.enabled) actions.done(actions.detail.value); if (actions.extra) actions.other();'],
+    ['cleanupFinally', 'try { actions.done(); } finally { actions.other(); }'],
+    ['conditionalFinally', 'try { if (token !== null) actions.done(); } finally { if (actions.extra) actions.other(); }'],
     ['handled', 'try { actions.done(); } catch (e) { actions.fail(e); }'],
     ['handledCondition', 'try { if (token !== null) actions.done(); } catch (e) { actions.fail(e); }'],
     ['conditionalHandler', 'if (token !== null) { try { actions.done(); } catch (e) { actions.fail(e); } }'],
@@ -304,7 +306,7 @@ async function checkConditionalCleanup() {
     const input = join(work, name + '.js');
     const forwarded = name === 'forward' || name === 'captured';
     const nullable = ['nullable', 'nullableElse', 'twoChecks', 'handled', 'handledCondition', 'conditionalHandler',
-      'innerHandler', 'siblings', 'rethrow'].includes(name);
+      'innerHandler', 'siblings', 'rethrow', 'cleanupFinally', 'conditionalFinally'].includes(name);
     const code = `export class Worker {
       ready() { return true; }
       ${forwarded || nullable ? 'async ' : ''}scan(items, actions${nullable ? ', token' : ''}) {
@@ -329,10 +331,11 @@ async function checkConditionalCleanup() {
       execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
       const record = records.find(row => row.source_status !== 2);
-      if (name === 'abrupt' || name === 'closure' || name === 'rethrow') {
+      const forwardedFinally = level === 2 && (name === 'cleanupFinally' || name === 'conditionalFinally');
+      if (name === 'abrupt' || name === 'closure' || name === 'rethrow' || forwardedFinally) {
         assert.equal(record.source_status, 4);
         assert.equal(record.source_omitted_members.length, 1);
-        if (name === 'closure') {
+        if (name === 'closure' || forwardedFinally) {
           const [{causes}] = record.source_omitted_members;
           assert.ok(causes.some(cause => cause.domain === 'abcd::source::CompletionError'));
         }

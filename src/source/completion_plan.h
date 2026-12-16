@@ -74,6 +74,8 @@ struct CompletionPlan {
     std::optional<std::uint32_t> finalizer;  // Index in retained_handlers.
     bool shared_rethrow = false;
     std::vector<ControlId> path;
+    // A shared rethrow guard can own the return on its normal arm.
+    std::optional<analysis::OpId> return_guard;
     // Original effects from the close-success cut up to its terminal.
     // This interval needs an independently matched source finalizer owner.
     std::vector<analysis::OpId> cleanup;
