@@ -28,9 +28,7 @@ CMake 选项 `ABCD_RESOURCE_DIAGNOSTICS` 在所有配置中默认开启。关闭
 发送 `slow_method`，超过 2 秒时 `baseline_exceeded` 为 true。若首次检查已超过
 2 秒，只发送一条。通过 `method` 定位方法，`elapsed_ms` 是触发告警时的累计耗时。
 
-峰值 RSS 首次超过 1,500,000,000 字节时发送 `memory_baseline_exceeded`。
-报告包含 `peak_rss_bytes`、`memory_baseline_bytes` 和 `memory_baseline_exceeded`。
-平台无法测量时，峰值和超基线标记均为 null。Linux 的 `address_space_limit_bytes`
+报告包含进程实测峰值 `peak_rss_bytes`，平台无法测量时为 null。Linux 的 `address_space_limit_bytes`
 反映从外部继承的有限地址空间上限。程序不主动收紧它。
 
 上述阈值不触发失败。分配器实际失败时另行记录 `allocation_failure_observed`，

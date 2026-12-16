@@ -4,7 +4,7 @@
 #ifndef ABCD_ANALYSIS_PHI_PLACEMENT_H_
 #define ABCD_ANALYSIS_PHI_PLACEMENT_H_
 
-#include "abcd/memory_limit.h"
+#include <cstddef>
 #include <memory>
 #include <memory_resource>
 #include <optional>

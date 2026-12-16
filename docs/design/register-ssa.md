@@ -54,8 +54,7 @@ Externally owned intermediate results reserve their retained bytes; their
 reported temporary peaks are observed against remaining budget before further
 allocations. Every nested operation receives only available bytes. Final owned
 arrays are admitted while builder scratch remains live. Input method/CFG bytes
-and concurrent workers remain the caller's responsibility. Byte budget defaults
-to 64 MiB; whole-engine 1,000,000,000-byte enforcement remains a service concern.
+and concurrent workers remain the caller's responsibility.
 
 ## Implementation and Verification Plan
 

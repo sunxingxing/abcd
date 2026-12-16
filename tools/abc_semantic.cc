@@ -120,7 +120,6 @@ int RunWithProcessReport(const abcd::tools::ProcessLimit& limit, Run&& run) {
   // rdbuf() clears the stream state: read the capture state first.
   const bool captured_ok = static_cast<bool>(std::cout);
   std::cout.rdbuf(previous);
-  abcd::CheckProcessMemory();
   if (!captured_ok) return Fail(InspectError::kOutput);
   auto text = std::move(captured).str();
   std::size_t end = text.size();
@@ -137,7 +136,6 @@ int RunWithProcessReport(const abcd::tools::ProcessLimit& limit, Run&& run) {
   // Re-sample once the merged copy exists so its allocation is counted.
   abcd::tools::ReportProcessMemory(last, limit);
   text.replace(start, merged.size(), last.dump());
-  abcd::CheckProcessMemory();
   std::cout << text;
   return std::cout ? code : EXIT_FAILURE;
 #endif
@@ -149,7 +147,6 @@ int StreamWithProcessReport(const abcd::tools::ProcessLimit& limit, int code) {
 #if !defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
   nlohmann::json report = nlohmann::json::object();
   abcd::tools::ReportProcessMemory(report, limit);
-  abcd::CheckProcessMemory();
   std::cout << report << '\n';
 #endif
   return std::cout ? EXIT_SUCCESS : EXIT_FAILURE;

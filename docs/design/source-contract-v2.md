@@ -13,7 +13,7 @@ The user approved the following source-equivalence scope on 2026-09-25:
   arbitrary source identifiers as substitutes for the realm object.
 - Differences caused by VM-internal resource exhaustion (OOM, stack exhaustion)
   are outside source equivalence. Application and host-API exceptions remain
-  observable. The decompiler's own 1,000,000,000-byte memory limit is unchanged.
+  observable.
 
 The user rejected an unrelated lifetime JSFunction/non-Proxy premise for the
 EntryAbility and EntryBackupAbility superclasses. Those constructors must stay

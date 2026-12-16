@@ -4,7 +4,7 @@
 #ifndef ABCD_ABC_METHOD_LOOKUP_H_
 #define ABCD_ABC_METHOD_LOOKUP_H_
 
-#include "abcd/memory_limit.h"
+#include <cstddef>
 #include <memory>
 #include <span>
 

@@ -4,7 +4,7 @@
 #ifndef ABCD_SOURCE_MODULE_EXPORTS_H_
 #define ABCD_SOURCE_MODULE_EXPORTS_H_
 
-#include "abcd/memory_limit.h"
+#include <cstddef>
 #include <span>
 #include <string>
 #include <string_view>

@@ -61,9 +61,6 @@ void ReportProcessMemory(nlohmann::json& report, const ProcessLimit& limit) {
   report["address_space_limit_bytes"] =
       limit.established ? nlohmann::json(*limit.bytes) : nlohmann::json(nullptr);
   const auto peak = PeakResidentBytes();
-  CheckProcessMemory(peak);
-  report["memory_baseline_bytes"] = kProcessMemoryBytes;
-  report["memory_baseline_exceeded"] = peak ? nlohmann::json(*peak > kProcessMemoryBytes) : nlohmann::json(nullptr);
   report["peak_rss_bytes"] = peak ? nlohmann::json(*peak) : nlohmann::json(nullptr);
 }
 #endif

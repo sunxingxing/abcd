@@ -3,7 +3,6 @@
 
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef nonce)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/index_cli_fixture_${nonce}")
-set(process_limit_bytes 1500000000)
 execute_process(COMMAND "${ABCD_FIXTURE}" "${root}/corpus"
   RESULT_VARIABLE status)
 if(NOT status EQUAL 0)
@@ -41,11 +40,10 @@ elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "default-limit run failed: ${diagnostic}")
   endif()
   string(JSON limit GET "${report}" address_space_limit_bytes)
-  string(JSON baseline GET "${report}" memory_baseline_bytes)
-  if(NOT limit EQUAL 1600000000 OR NOT baseline EQUAL process_limit_bytes)
-    message(FATAL_ERROR "inherited limit changed or baseline missing: ${report}")
+  if(NOT limit EQUAL 1600000000 OR report MATCHES "memory_baseline_")
+    message(FATAL_ERROR "inherited limit changed or unexpected baseline: ${report}")
   endif()
-  execute_process(COMMAND "${PRLIMIT}" "--as=134217728:${process_limit_bytes}"
+  execute_process(COMMAND "${PRLIMIT}" "--as=134217728:1600000000"
     "${ABCD_INDEX}" "${root}/manifest.json" fixture "${root}/corpus"
     RESULT_VARIABLE status OUTPUT_VARIABLE report ERROR_VARIABLE diagnostic)
   if(NOT status EQUAL 0)

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/source/record_source.h"
-#include "abcd/process_memory.h"
 
 #include <algorithm>
 #include <new>
@@ -30,9 +29,6 @@ RecordSourceResult BuildRecordSource(
     auto result = fail(kind); AppendFailureCause(result.causes, cause); return result;
   };
   try {
-#if !defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
-    PollProcessMemory(std::chrono::steady_clock::now());
-#endif
     if (header.kind != abc::AbcKind::kDynamic ||
         !SupportsRecordProgramProfile(header.profile)) return fail(Error::kProfile);
     if (file.Size() != header.file_size || file.CheckUnchanged())
