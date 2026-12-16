@@ -97,7 +97,7 @@ try {
   }
   const expectedLoop = (await original("loop")).run;
   let cases = 0;
-  for (const fixture of ["loop-O0", "loop-O2"]) {
+  for (const fixture of ["loop-O0", "loop-O1", "loop-O2"]) {
     const actual = (await publish(fixture)).run;
     for (const skip of [false, true]) for (const times of [0, 1, 3]) {
       for (const stop of [false, true]) for (const test of [false, true]) {
@@ -110,15 +110,17 @@ try {
     }
   }
   const expectedChild = (await original("receiver")).Child;
-  const actualChild = (await publish("receiver-O2")).Child;
-  for (const model of [null, {}, { tag: 0, requestType: 0 }, { tag: "tag", requestType: "type" }]) {
-    for (const fail of ["", "lookup", "head", "data", "tag", "requestType", "call"]) {
-      assert.deepEqual(observeReceiver(actualChild, model, fail), observeReceiver(expectedChild, model, fail));
-      ++cases;
+  for (const fixture of ["receiver-O1", "receiver-O2"]) {
+    const actualChild = (await publish(fixture)).Child;
+    for (const model of [null, {}, { tag: 0, requestType: 0 }, { tag: "tag", requestType: "type" }]) {
+      for (const fail of ["", "lookup", "head", "data", "tag", "requestType", "call"]) {
+        assert.deepEqual(observeReceiver(actualChild, model, fail), observeReceiver(expectedChild, model, fail));
+        ++cases;
+      }
     }
   }
   const expectedRelay = (await original("relay")).Child;
-  for (const fixture of ["relay-O0", "relay-O2"]) {
+  for (const fixture of ["relay-O0", "relay-O1", "relay-O2"]) {
     const actual = (await publish(fixture)).Child;
     for (const values of [[], ["a"], ["a", "a", "b"]]) {
       for (const selected of ["a", "absent"]) {

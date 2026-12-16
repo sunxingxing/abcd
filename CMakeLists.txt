@@ -3,7 +3,7 @@
 
 cmake_minimum_required(VERSION 3.20)
 
-project(abcd VERSION 1.0.8 LANGUAGES CXX)
+project(abcd VERSION 1.0.9 LANGUAGES CXX)
 include(CTest)
 option(ABCD_BUILD_TOOLS "Build standalone ABC command-line tools" ON)
 option(ABCD_RESOURCE_DIAGNOSTICS "Enable method time and process memory warnings" ON)
@@ -1776,7 +1776,7 @@ if(BUILD_TESTING)
   add_executable(tree_structure_test tests/unit/source/tree_structure_test.cc)
   target_link_libraries(tree_structure_test PRIVATE abcd_source)
   add_test(NAME tree_structure_test COMMAND tree_structure_test)
-  foreach(optimization O0 O2)
+  foreach(optimization O0 O1 O2)
     add_test(NAME named_tdz_constants_${optimization}_test COMMAND tree_structure_test --named-tdz-constants
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/environment_renewal/late-capture-${optimization}.abc)
   endforeach()
@@ -1811,7 +1811,7 @@ if(BUILD_TESTING)
   add_executable(carried_slot_test tests/unit/source/carried_slot_test.cc)
   target_link_libraries(carried_slot_test PRIVATE abcd_source)
   add_test(NAME carried_slot_test COMMAND carried_slot_test)
-  foreach(optimization O0 O2)
+  foreach(optimization O0 O1 O2)
     add_test(NAME carried_slot_writable_${optimization}_test COMMAND carried_slot_test --writable-abc
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/environment_renewal/writable-capture-${optimization}.abc)
   endforeach()
@@ -5422,7 +5422,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/tree_print_output.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/decision_guards/guards.abc
-        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/SystemFeature/Security/CertificateFramework/artifacts/entry/default/default/modules/modules.abc
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/approximate_import/import-O1.abc
         "${ABCD_CONCURRENT_COMPILER}")
       add_test(NAME shared_terminal_record_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_terminal_record.mjs

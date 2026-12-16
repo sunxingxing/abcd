@@ -101,6 +101,25 @@
   },
   {
    "source": "tests/fixtures/isa/environment_renewal/late-capture.js",
+   "path": "tests/fixtures/isa/environment_renewal/late-capture-O1.abc",
+   "sha256": "af34d246163b86451075753db008a7c4b1d1c366a1d3e49648c0406d5c58e997",
+   "source_sha256": "613947da620c9b38951a6695ce3a8d4b779af4cd0c8341e7baec80c7c4f2859a",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=late-capture.js",
+    "--output=tests/fixtures/isa/environment_renewal/late-capture-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/environment_renewal/late-capture.js"
+   ],
+   "profile": 6,
+   "kind": "late-capture"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/late-capture.js",
    "path": "tests/fixtures/isa/environment_renewal/late-capture-O2.abc",
    "sha256": "af34d246163b86451075753db008a7c4b1d1c366a1d3e49648c0406d5c58e997",
    "source_sha256": "613947da620c9b38951a6695ce3a8d4b779af4cd0c8341e7baec80c7c4f2859a",
@@ -132,6 +151,25 @@
     "--source-file=mixed.js",
     "--output=tests/fixtures/isa/environment_renewal/mixed-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/environment_renewal/mixed.js"
+   ],
+   "profile": 6,
+   "kind": "mixed"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/mixed.js",
+   "path": "tests/fixtures/isa/environment_renewal/mixed-O1.abc",
+   "sha256": "5acf6d6a61bc9984ada2435d5bb826f7508ffaf3ebd0f9d5dcd1fe8b65725a3a",
+   "source_sha256": "bdb7a6b95df1127616297e356326c4fd4a936dd82cde8b5fd3fcf4460506d848",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=environment_renewal",
+    "--source-file=mixed.js",
+    "--output=tests/fixtures/isa/environment_renewal/mixed-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/environment_renewal/mixed.js"
    ],
    "profile": 6,
@@ -179,6 +217,27 @@
   },
   {
    "source": "tests/fixtures/isa/environment_renewal/writable-capture.js",
+   "path": "tests/fixtures/isa/environment_renewal/writable-capture-O1.abc",
+   "sha256": "45853fc2d171d53b192453f9732256802b7c8cb61a4e38e0f29d2e1f7d6c2456",
+   "source_sha256": "8bbcb6eaa16c825b220dd207ddb9fbe0ef58cc7f47627e35ebc5bbb0f8294fe7",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=card_renewal",
+    "--source-file=writable-capture.js",
+    "--output=tests/fixtures/isa/environment_renewal/writable-capture-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/environment_renewal/writable-capture.js"
+   ],
+   "profile": 6,
+   "kind": "writable-capture",
+   "method": 463,
+   "pc": 141
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/writable-capture.js",
    "path": "tests/fixtures/isa/environment_renewal/writable-capture-O2.abc",
    "sha256": "45853fc2d171d53b192453f9732256802b7c8cb61a4e38e0f29d2e1f7d6c2456",
    "source_sha256": "8bbcb6eaa16c825b220dd207ddb9fbe0ef58cc7f47627e35ebc5bbb0f8294fe7",
@@ -221,6 +280,27 @@
   },
   {
    "source": "tests/fixtures/isa/environment_renewal/writable-update.js",
+   "path": "tests/fixtures/isa/environment_renewal/writable-update-O1.abc",
+   "sha256": "be8570a1fb529a1a4aefd856539ed7f39567caefe177badd93b998339dbc658e",
+   "source_sha256": "348c4bcf6b1196bd6b541f19bfaa1951776c8608f9760b8ad3dbfe3f66b7879f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=card_renewal",
+    "--source-file=writable-update.js",
+    "--output=tests/fixtures/isa/environment_renewal/writable-update-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/environment_renewal/writable-update.js"
+   ],
+   "profile": 6,
+   "kind": "writable-update",
+   "method": 467,
+   "pc": 148
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/writable-update.js",
    "path": "tests/fixtures/isa/environment_renewal/writable-update-O2.abc",
    "sha256": "be8570a1fb529a1a4aefd856539ed7f39567caefe177badd93b998339dbc658e",
    "source_sha256": "348c4bcf6b1196bd6b541f19bfaa1951776c8608f9760b8ad3dbfe3f66b7879f",
@@ -254,6 +334,25 @@
     "--source-file=header-update.js",
     "--output=tests/fixtures/isa/environment_renewal/header-update-O0.abc",
     "--opt-level=0",
+    "tests/fixtures/isa/environment_renewal/header-update.js"
+   ],
+   "profile": 6,
+   "kind": "header-update"
+  },
+  {
+   "source": "tests/fixtures/isa/environment_renewal/header-update.js",
+   "path": "tests/fixtures/isa/environment_renewal/header-update-O1.abc",
+   "sha256": "0aadad23547b4bcde7de2f4ef7a90616a1c612cb3cbfad9f69674e27941789a5",
+   "source_sha256": "3905ea0caea40882a25822217da7877be3c64da21c493a773217281f0a6161be",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=header_update",
+    "--source-file=header-update.js",
+    "--output=tests/fixtures/isa/environment_renewal/header-update-O1.abc",
+    "--opt-level=1",
     "tests/fixtures/isa/environment_renewal/header-update.js"
    ],
    "profile": 6,

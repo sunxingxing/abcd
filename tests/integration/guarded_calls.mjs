@@ -127,7 +127,7 @@ console.log(JSON.stringify(seen));
     assert.equal(result.status,0,result.stderr); return result.stdout;
   };
   const expected=selected(original);
-  for (const level of ['O0','O2']) {
+  for (const level of ['O0','O1','O2']) {
     const output=join(dir,level);
     const exported=spawnSync(structure,[join(fixtures,`selection-${level}.abc`),output,'--value-source'],{encoding:'utf8'});
     assert.equal(exported.status,0,exported.stderr);
@@ -180,7 +180,7 @@ console.log(JSON.stringify(results));
     return result.stdout;
   };
   const prefixExpected = prefixResult(prefixOriginal);
-  for (const level of ['O0', 'O2']) {
+  for (const level of ['O0', 'O1', 'O2']) {
     const output = join(dir, 'argument-prefix-' + level);
     const exported = spawnSync(structure, [
       join(fixtures, `argument-prefix-${level}.abc`), output, '--value-source',

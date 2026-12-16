@@ -95,15 +95,15 @@ async function observe(source, mode, fault) {
 }
 
 try {
-  for (const [name, body] of Object.entries(fixtures)) {
+  for (const level of [1, 2]) for (const [name, body] of Object.entries(fixtures)) {
     const imported = !name.startsWith('local');
     const modules = imported ? 'import {Transition, bundle, moduleName} from "./deps.mjs";' : '';
     const parameters = imported ? 'layer,state,delta' : 'layer,state,delta,Transition,bundle,moduleName';
     const source = `${modules}\nexport function run(${parameters}) { ${body} }`;
     const input = join(directory, `${name}.mjs`);
     writeFileSync(input, source);
-    const output = join(directory, name), abc = `${output}.abc`;
-    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', '--opt-level=2',
+    const output = join(directory, name + level), abc = `${output}.abc`;
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${level}`,
       `--output=${abc}`, input]);
     execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));

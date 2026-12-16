@@ -15,11 +15,11 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
   Its output is also compared byte-for-byte with the baseline engine.
 - `header.js`: captured header-copy binding with initialization before the
   first header and increment after the replacement copy.
-- `header-update.js`: O0 and O2 combine `continue`, exception handling and
+- `header-update.js`: O0, O1 and O2 combine `continue`, exception handling and
   an update callback that mutates the old generation before the next read
   of the pending generation. The oracle checks old writes, the step input,
   returned closures and callback failures.
-- `late-capture.js`: O0 and O2 retain a guarded read of `result` in a
+- `late-capture.js`: O0, O1 and O2 retain a guarded read of `result` in a
   callback registered before the current iteration stores `result`. The
   initial environment contains Hole. The replacement environment copies the
   preceding iteration's value. When the registration calls the callback
@@ -27,12 +27,12 @@ Commands use the same `--module --merge-abc --extension=js --record-name=...`
   result. A delayed callback reads the cell of its own iteration. The Node
   oracle covers 24 traces per variant, including a named first-iteration
   `ReferenceError`, initialized `undefined`, and load failures.
-- `mixed.js`: O0 and O2 combine a deferred TDZ declaration outside the loop
+- `mixed.js`: O0, O1 and O2 combine a deferred TDZ declaration outside the loop
   with a certified body reset inside the loop. Either declaration must retain
   its own store and scope.
 - `writable-capture.js`: reading and writing callbacks share the same
   generation. A write to the previous iteration during registration must
-  leave the current copy unchanged. The O0/O2 fixture has a reference
+  leave the current copy unchanged. The O0/O1/O2 fixture has a reference
   independently compared with the original disassembly, including TDZ writes,
   an actual `undefined` value, synchronous calls, delayed writes and throws.
   The regression executes 1,024 behavior comparisons per variant and detects

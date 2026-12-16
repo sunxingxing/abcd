@@ -132,7 +132,7 @@ try{
    const oracle = join(dir, name + '-oracle.mjs');
    copyFileSync(join(fixtures, name + '.js'), oracle);
    const expectedArgument = argumentResult(oracle, name);
-   for (const level of ['O0', 'O2']) {
+   for (const level of ['O0', 'O1', 'O2']) {
      const out = join(dir, `${name}-${level}`);
      const abc = join(fixtures, `${name}-${level}.abc`);
      const recovery = run(structure, [abc, out, '--value-source', '--workers', '8']);
