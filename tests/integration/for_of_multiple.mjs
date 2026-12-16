@@ -197,24 +197,31 @@ async function compare(suffix) {
   recordNodeEvidence({abc:join(fixtures,'nested' + suffix + '.abc'),output:nested.output,original:nested.original,
     producer:import.meta.url,cases:nestedCases,engine});
 
-  // The remaining admission limits are asserted, not counted as semantic passes.
-  const gaps = {};
-  for (const name of ['labelled']) {
-    const dest = join(root, name);
-    execFileSync(engine, [join(fixtures, name + suffix + '.abc'), dest, '--workers', '8', '--value-source', '--language-source']);
-    const record = JSON.parse(readFileSync(join(dest, 'manifest.json'))).records.find(r => r.source_status !== 2);
-    assert.equal(record.source_status, 3, name);
-    assert.ok(record.source_failure.causes.length > 0, name);
-    assert.ok(record.source_failure.causes.some(c =>
-        c.domain === 'abcd::source::ExceptionControlError' && c.value === 4), name);
-    gaps[name] = record.source_failure.causes;
+  const transfers = [
+    ['labelled', suffix, ['continue', 'break', 'return']],
+    ['outer_exit', suffix, ['inner', 'outer']],
+  ];
+  if (!suffix) transfers.push(['labelled', '.default', ['continue', 'break', 'return']]);
+  for (const [name, variant, routes] of transfers) {
+    const stem = name + variant;
+    const scan = await liveout(stem, 'scan', name + '.js', '');
+    let checked = 0;
+    for (const values of [[], [0], [4], [4, 0]]) for (const mode of routes)
+      for (const outcome of outcomes) for (const at of [0, 1, 2]) {
+        assert.deepEqual(run(scan.actual, values, mode, outcome, at),
+            run(scan.expected, values, mode, outcome, at), `${stem}/${values}/${mode}/${outcome}/${at}`);
+        ++checked;
+      }
+    cases += checked;
+    recordNodeEvidence({abc:join(fixtures, stem + '.abc'), output:scan.output,
+      original:scan.original, producer:import.meta.url, cases:checked, engine});
   }
   recordNodeEvidence({abc:join(fixtures,'multi' + suffix + '.abc'),output:out,original:join(fixtures,'multi.js'),producer:import.meta.url,cases:270,engine});
   recordNodeEvidence({abc:join(fixtures,'catch' + suffix + '.abc'),output:caughtOut,original:join(fixtures,'catch.js'),producer:import.meta.url,cases:162,engine});
   recordNodeEvidence({abc:join(fixtures,'async' + suffix + '.abc'),output:asyncOut,original:join(fixtures,'async.js'),producer:import.meta.url,cases:324,engine});
   recordNodeEvidence({abc:join(fixtures,'liveout' + suffix + '.abc'),output:last.output,original:last.original,producer:import.meta.url,cases:lastCases,engine});
   recordNodeEvidence({abc:join(fixtures,'several_breaks' + suffix + '.abc'),output:several.output,original:several.original,producer:import.meta.url,cases:severalCases,engine});
-  console.log(JSON.stringify({suffix, published: suffix ? 6 : 9, differential_cases: cases, refused: gaps}));
+  console.log(JSON.stringify({suffix, published: suffix ? 8 : 12, differential_cases: cases}));
 }
 try {
   for (const suffix of ['', '.O1']) await compare(suffix);

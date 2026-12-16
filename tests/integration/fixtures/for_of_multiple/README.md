@@ -15,7 +15,9 @@ oracles. Only ABC paths go to the engine.
 - `several_breaks`: two break continuations and an exhaustion continuation.
   The copies transport different tuples and preserve loop-carried values.
   A captured parameter also exercises lexical-lifetime checks in the same method.
-- `labelled`: outer continue/break. Still refuses the loop-boundary obligation.
+- `labelled`: outer continue/break and return from a single-pass body.
+- `outer_exit`: a copied item, early return and distinct inner/outer breaks.
+  The observable round count distinguishes the two landing sites.
 - `nested`: return/throw crosses inner and outer close. The oracle checks
   close order and how failures from the inner close reach the outer iterator.
 - `async`: await in the body with rejection and close priority checks.
@@ -25,7 +27,7 @@ oracles. Only ABC paths go to the engine.
   returns early, and iteration begins afterward. The oracle checks receiver
   identity, producer and acquisition failures, and successful exhaustion.
 
-The labelled case is a negative admission test. See
+See
 `docs/design/source-recovery/for-of-multiple-exits.md` for the boundaries.
 
 `tests/tools/for_of_multiple_roundtrip.py` reuses the strict SDK assembly helpers

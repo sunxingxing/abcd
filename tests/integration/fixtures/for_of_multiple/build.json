@@ -425,6 +425,40 @@
         "--opt-level=1",
         "tests/integration/fixtures/for_of_multiple/saved_iterable.js"
       ]
+    },
+    {
+      "source": "outer_exit.js",
+      "abc": "outer_exit.abc",
+      "mode": "O0",
+      "source_sha256": "735ea164b7c57d8872cf0243d70b2f3e79e9a12f5273ae8706fc07979e2c9964",
+      "abc_sha256": "630253989657a92c5f6a602301f7ddaae096da967c3025bee621aa140e19b6fb",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=for_of_multiple_outer_exit",
+        "--source-file=outer_exit.js",
+        "--output=tests/integration/fixtures/for_of_multiple/outer_exit.abc",
+        "--opt-level=0",
+        "tests/integration/fixtures/for_of_multiple/outer_exit.js"
+      ]
+    },
+    {
+      "source": "outer_exit.js",
+      "abc": "outer_exit.O1.abc",
+      "mode": "O1",
+      "source_sha256": "735ea164b7c57d8872cf0243d70b2f3e79e9a12f5273ae8706fc07979e2c9964",
+      "abc_sha256": "f5025c89d23c8c554da5d84bd9090989898660c778226a70d264c232d71f6559",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=for_of_multiple_outer_exit",
+        "--source-file=outer_exit.js",
+        "--output=tests/integration/fixtures/for_of_multiple/outer_exit.O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/for_of_multiple/outer_exit.js"
+      ]
     }
   ]
 }
