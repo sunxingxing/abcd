@@ -59,6 +59,36 @@
       "--opt-level=2",
       "--output=tests/integration/fixtures/native_member_updates/composed-O2.abc",
       "tests/integration/fixtures/native_member_updates/composed.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=nativeMemberUpdates",
+      "--source-file=updates.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/native_member_updates/updates-O1.abc",
+      "tests/integration/fixtures/native_member_updates/updates.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=nativeMemberCatch",
+      "--source-file=catches.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/native_member_updates/catches-O1.abc",
+      "tests/integration/fixtures/native_member_updates/catches.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--record-name=nativeMemberComposition",
+      "--source-file=composed.js",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/native_member_updates/composed-O1.abc",
+      "tests/integration/fixtures/native_member_updates/composed.js"
     ]
   ],
   "fixtures": [
@@ -69,6 +99,10 @@
     {
       "mode": "default",
       "abc": "updates-default.abc"
+    },
+    {
+      "mode": "O1",
+      "abc": "updates-O1.abc"
     }
   ],
   "hashes": {
@@ -80,7 +114,10 @@
     "updates-default.abc": "fe8f95363038e914b1fb74b5e5916384bc3754720bcee44927a06229e45af02b",
     "composed.js": "260734d02acbeb575de9b507bc2c1414d737b67a2e564c2ce95f00afa8bc392f",
     "composed-O0.abc": "12009e57506b5095c91fcf653742f091b06e9e6cca1a3256e819ff697520bfcd",
-    "composed-O2.abc": "79afc7972c59486ccdaa8167f7a6f2630e7fcadf340dd4eaee6e8e291a1ee806"
+    "composed-O2.abc": "79afc7972c59486ccdaa8167f7a6f2630e7fcadf340dd4eaee6e8e291a1ee806",
+    "updates-O1.abc": "fe8f95363038e914b1fb74b5e5916384bc3754720bcee44927a06229e45af02b",
+    "catches-O1.abc": "3e38661f4a9c31d00f656508ff888cbfe1ac546c7e6d2626903f8e626e86c905",
+    "composed-O1.abc": "79afc7972c59486ccdaa8167f7a6f2630e7fcadf340dd4eaee6e8e291a1ee806"
   },
   "catch_fixtures": [
     {
@@ -92,6 +129,11 @@
       "mode": "default",
       "abc": "catches-default.abc",
       "publishes": true
+    },
+    {
+      "mode": "O1",
+      "abc": "catches-O1.abc",
+      "publishes": true
     }
   ],
   "composed_fixtures": [
@@ -102,6 +144,10 @@
     {
       "mode": "O2",
       "abc": "composed-O2.abc"
+    },
+    {
+      "mode": "O1",
+      "abc": "composed-O1.abc"
     }
   ]
 }

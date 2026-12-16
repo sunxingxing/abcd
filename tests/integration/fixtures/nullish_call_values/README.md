@@ -8,7 +8,7 @@ The engine receives only ABC. Source files are independent Node oracles.
 - `nestedNullish`: two saved member callees surrounding the same argument
   selection; the inner result is an eager operand of the outer call.
 
-O0 inputs publish; default-optimized inputs remain typed Reference refusals.
-`nullish_call_values_source_test` checks those boundaries and differentially
-checks both published fixtures plus the three existing `joint_selection`
-optional/nullish fixtures. See cross-region-call-values.md for evidence.
+The two inputs here and the three optional/nullish inputs in
+`joint_selection` publish at O0, O1 and default optimization.
+`nullish_call_values_source_test` compares the emitted code with independent
+Node oracles and checks receiver loss and logical-operator substitutions.
