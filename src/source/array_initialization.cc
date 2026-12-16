@@ -241,6 +241,7 @@ class Construction {
       corridors.emplace(g_, *evaluation_, PhaseLiteralIntervals::kExclude);
     }
     for (std::uint32_t i = 0; i < g_.ops.size(); ++i) {
+      if (result.Mutation(OpId{i})) anchors[i] = ExecutionAnchor::kRequired;
       if (operand_arrays_[i] && (!corridors || !StablePhiRead({i}, result, *corridors)))
         anchors[i] = ExecutionAnchor::kRequired;
     }
@@ -253,6 +254,7 @@ class Construction {
       throw *error == ValueAvailabilityError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit : Error::kOrder;
     effects_ = std::get<EffectOrder>(std::move(ordered));
+    BindArrayMutationPorts(g_, *effects_.operator->(), result);
     std::vector<std::size_t> component;
     if (!result.selection_inputs.empty()) component.resize(result.arrays.size());
     std::size_t selections = 0;
@@ -266,6 +268,7 @@ class Construction {
       Require(supplied->revision == g_.revision && supplied->cfg_revision == g_.cfg_revision &&
           supplied->contract == contract_ && supplied->arrays == result.arrays &&
           supplied->steps == result.steps && supplied->owners == result.owners &&
+          supplied->mutations == result.mutations && supplied->mutation_events == result.mutation_events &&
           supplied->nested == result.nested && supplied->guards == result.guards &&
           supplied->repeated_immediates == result.repeated_immediates &&
           supplied->selection_inputs == result.selection_inputs &&
@@ -668,6 +671,18 @@ class Construction {
         own(use, *operand_arrays_[id.value]);
       }
     }
+    // Only a nested arithmetic value or a converted old number can be
+    // shared with a member store. Keep the census off unrelated arrays.
+    if (evaluation_ && std::ranges::any_of(std::span(pending).first(count), [&](OpId id) {
+          const auto& operation = g_.ops[id.value].operation;
+          return std::holds_alternative<ValueUnary>(operation) || std::holds_alternative<ValueBinary>(operation);
+        })) {
+      try {
+        IndexArrayMutations(g_, *evaluation_, plan);
+      } catch (MemberUpdateError) {
+        throw Error::kOperand;
+      }
+    }
     // Original canonical use chains include catch/phi observations. Never
     // duplicate a getter/call or silently absorb storage seen by a handler.
     for (std::size_t u = 0; u < g_.uses.size(); ++u) {
@@ -675,12 +690,19 @@ class Construction {
       const auto* value = std::get_if<ValueId>(&use.operand); if (!value) continue;
       const auto canonical = Canonical(*value);
       const auto* origin = std::get_if<OpResult>(&g_.values[canonical.value].origin);
-      if (!origin || !plan.nested[origin->op.value]) continue;
+      if (!origin || (!plan.nested[origin->op.value] && !plan.Mutation(origin->op))) continue;
       const auto* user = std::get_if<OpId>(&use.owner);
       if (user) {
         const auto& op = g_.ops[user->value]; if (op.life != ValueLife::kLive || Elided(*user)) continue;
         if (op.result && std::holds_alternative<ValueCopy>(op.operation) && Canonical(*op.result) == canonical) continue;
         if (plan.guards[origin->op.value] == *user) continue;
+        if (const auto* mutation = plan.Mutation(*user)) {
+          // Only the proven reference wires can be shared. All unrelated
+          // users of the conversion or arithmetic result remain observable.
+          if (*user == mutation->write) continue;
+          if (*user == mutation->calculation && mutation->conversion == origin->op &&
+              u == op.first_use.value) continue;
+        }
         if (plan.owners[user->value] == origin->op && u == op.first_use.value) continue;
         if (operand_arrays_[user->value] == origin->op && u == op.first_use.value &&
             use.role == OperandRole::kBase && IsLiteralDefinition(op.operation)) continue;
@@ -785,6 +807,12 @@ class Construction {
       }
       if (const auto* commit = std::get_if<Commit>(&item)) {
         replay(commit->operation);
+        if (const auto* mutation = plan.Mutation(commit->operation);
+            mutation && g_.ops[commit->operation.value].result == mutation->value) {
+          // Postfix publishes the converted number, after the Set succeeds.
+          if (commit->operation != mutation->calculation) replay(mutation->calculation);
+          replay(mutation->write);
+        }
         if (plan.guards[commit->operation.value]) replay(*plan.guards[commit->operation.value]);
         continue;
       }

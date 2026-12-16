@@ -470,7 +470,7 @@ class OriginalIteratorStorage {
  private:
   std::unique_ptr<OriginalIterations> value_;
 };
-struct OriginalMemberUpdate { ExprId expression; MemberUpdate proof; MemberMutationExpr syntax; };
+struct OriginalMemberUpdate { ExprId expression; MemberMutationProof proof; MemberMutationExpr syntax; };
 // Operand verification couples the original conversion and arithmetic to one
 // private native update. Its two physical completions are not interchangeable.
 enum class NumericReadOrder : std::uint8_t { kOriginalSchedule, kSourceWriteback };

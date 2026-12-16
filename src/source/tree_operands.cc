@@ -490,7 +490,15 @@ class OperandCheck {
       RequireMeaning(flow_.expressions[i].has_value(), Error::kOperand);
       const auto predicate = !flow_.branch_predicates.empty() ? flow_.branch_predicates[i] : std::nullopt;
       const auto expression = predicate.value_or(*flow_.expressions[i]);
-      if (const auto* proof=MemberUpdateAt(evaluation_, current_)) {
+      const MemberMutationProof* proof = MemberUpdateAt(evaluation_, current_);
+      if (const auto* arrays = ArrayInitializations(evaluation_)) {
+        if (const auto* mutation = arrays->Mutation(current_)) {
+          RequireMeaning(!proof, Error::kOperand);
+          if (mutation->write != current_) continue;
+          proof = mutation;
+        }
+      }
+      if (proof) {
         const auto& native=Node<MemberMutationExpr>(expression);
         RequireMeaning(tree_.strictness==Strictness::kStrict && ((std::get_if<MemberIncrement>(&native.operation) &&
               std::get_if<MemberIncrement>(&proof->operation) &&
