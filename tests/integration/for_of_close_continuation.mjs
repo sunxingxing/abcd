@@ -262,31 +262,33 @@ async function checkSharedCleanup() {
     // A per-item finally runs before close and belongs inside the catch.
     ['inner', '', 'for (const x of rows) { try { try { if (h.stop(x)) return x; } finally { h.done(); } } catch (e) { h.fail(e); } h.use(x); }', false],
   ]) {
-    const input = join(work, name + '.js');
-    const abc = input + '.abc';
-    const out = join(work, name);
-    const code = prefix + ' export ' + (prefix ? 'async ' : '') + 'function run(rows,h) {' + body + '}';
-    writeFileSync(input, code);
-    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-      '--opt-level=0', '--output=' + abc, input]);
-    execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
-    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
-    const record = records.find(row => row.source_status !== 2);
-    assert.equal(record.source_status, shared ? 5 : 0, name + JSON.stringify(record.source_failure));
-    const text = readFileSync(join(out, shared ? record.approximate_source : record.source), 'utf8');
-    assert.equal(text.includes('APPROXIMATE'), shared);
-    const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).run;
-    const original = await load(code), recovered = await load(text);
-    for (const stop of [0, 1, 2]) {
-      for (const fault of ['', 'stop', 'use', 'close', 'done']) {
-        const expected = await observe(original, stop, null, fault);
-        // Ark re-enters the per-item finally if inline return cleanup fails.
-        if (!shared && stop && fault === 'done') {
-          const index = expected.log.findIndex(([event, item]) => event === 'stop' && item === stop);
-          expected.log.splice(index + 1, 0, ['done']);
+    for (const level of [0, 2]) {
+      const input = join(work, name + level + '.js');
+      const abc = input + '.abc';
+      const out = join(work, name + level);
+      const code = prefix + ' export ' + (prefix ? 'async ' : '') + 'function run(rows,h) {' + body + '}';
+      writeFileSync(input, code);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, '--output=' + abc, input]);
+      execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
+      const record = records.find(row => row.source_status !== 2);
+      assert.equal(record.source_status, shared ? 5 : 0, name + level + JSON.stringify(record.source_failure));
+      const text = readFileSync(join(out, shared ? record.approximate_source : record.source), 'utf8');
+      assert.equal(text.includes('APPROXIMATE'), shared);
+      const load = async source => (await import('data:text/javascript,' + encodeURIComponent(source))).run;
+      const original = await load(code), recovered = await load(text);
+      for (const stop of [0, 1, 2]) {
+        for (const fault of ['', 'stop', 'use', 'close', 'done']) {
+          const expected = await observe(original, stop, null, fault);
+          // Ark re-enters the per-item finally if inline return cleanup fails.
+          if (!shared && stop && fault === 'done') {
+            const index = expected.log.findIndex(([event, item]) => event === 'stop' && item === stop);
+            expected.log.splice(index + 1, 0, ['done']);
+          }
+          assert.deepEqual(await observe(recovered, stop, null, fault), expected,
+            JSON.stringify({name, level, stop, fault}));
         }
-        assert.deepEqual(await observe(recovered, stop, null, fault), expected,
-          JSON.stringify({name, stop, fault}));
       }
     }
   }
