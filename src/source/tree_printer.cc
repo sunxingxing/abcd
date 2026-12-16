@@ -2011,7 +2011,10 @@ class TreePrinter {
   }
   void Expression(const CallExpr& node, bool statement_start = false) {
     // A guarded member call has only the native optional-call spelling.
-    if (node.reference == CallReference::kGuardedMember) throw Error::kUnsupportedContext;
+    if (node.reference == CallReference::kGuardedMember) {
+      Site(TreePrintSite::kGuardedMemberCall);
+      throw Error::kUnsupportedContext;
+    }
     if(!node.array_arguments&&node.arguments.count) {
       const auto object=Tree().arguments[node.arguments.first];
       if(const auto* site=std::get_if<TemplateObjectExpr>(&Tree().expressions[object.value].expression)) {

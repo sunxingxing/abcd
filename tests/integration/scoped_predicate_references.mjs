@@ -390,7 +390,80 @@ async function checkConditionalReceiver() {
   }
 }
 
+// Crossing exits can leave the two nullish guards in separate labelled
+// blocks. A saved call must use the original receiver and getter result.
+async function checkGuardedExits() {
+  function trace(run, flags, fault) {
+    const events = [];
+    const thrown = {};
+    function observe(name) {
+      events.push(name);
+      if (fault === name) throw thrown;
+    }
+    const receiver = new Proxy({}, {
+      get(target, key) {
+        observe(key);
+        if (fault === 'absent') return undefined;
+        if (fault === 'noncallable') return 0;
+        return function (...args) {
+          observe('call');
+          events.push(this === receiver, ...args);
+        };
+      },
+    });
+    const obj = {
+      skip: flags & 1, done: flags & 2, pick: flags & 4,
+      get left() { observe('left'); return fault === 'null' ? null : receiver; },
+      get right() { observe('right'); return receiver; },
+      get arg() { observe('arg'); return 7; },
+      get more() { observe('more'); return 9; },
+    };
+    try { run(obj); }
+    catch (error) { events.push(error === thrown ? 'fault' : error.name); }
+    return events;
+  }
+  for (const [label, branch, args] of [
+    ['direct', false, 'o.arg'], ['branch', true, 'o.arg'], ['pair', true, 'o.arg, o.more'],
+  ]) {
+    const call = `o.left?.take?.(${args});`;
+    const code = `export function run(o) {
+      outside: {
+        inside: {
+          if (o.skip) break inside;
+          if (o.done) break outside;
+          ${branch ? 'if (o.pick) {' + call + '} else {o.right?.visit?.();}' : call}
+        }
+        o.left?.end?.();
+      }
+    }`;
+    const file = join(root, 'exits-' + label + '.js');
+    writeFileSync(file, code);
+    const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
+    for (const level of [0, 2]) {
+      const output = join(root, 'exits-' + label + level), abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + level, '--output=' + abc, file]);
+      execFileSync(structure, [abc, output, '--debug-artifacts', '--workers', '8']);
+      const row = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      const saved = branch && level === 0;
+      assert.equal(row.source_status, saved ? 5 : 0, label);
+      const path = join(output, row.source ?? row.approximate_source);
+      assert.equal(/Reflect\.apply/.test(readFileSync(path, 'utf8')), saved);
+      const recovered = (await import(pathToFileURL(path))).run;
+      for (let flags = 0; flags < 8; flags++) {
+        for (const fault of [null, 'null', 'absent', 'noncallable', 'left', 'right',
+          'take', 'visit', 'end', 'arg', 'more', 'call']) {
+          assert.deepEqual(trace(recovered, flags, fault), trace(original, flags, fault),
+            `${label}/O${level}/${flags}/${fault}`);
+          comparisons++;
+        }
+      }
+    }
+  }
+}
+
 try {
+  await checkGuardedExits();
   await checkConditionalReceiver();
   await checkSavedUpdate();
   await checkAssignedArguments();

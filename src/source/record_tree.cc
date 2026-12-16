@@ -1780,6 +1780,11 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
     const auto& print = failure.printing;
     if (candidate.omitted_reference && print && print->obligation == TreeObligation::kBindings)
       return true;
+    // A guarded member reached the ordinary call printer. Its optional
+    // projection did not own the call, so the retained callee needs its
+    // original receiver even when no import requires approximation.
+    if (print && print->site == TreePrintSite::kGuardedMemberCall &&
+        print->kind == TreePrintError::kUnsupportedContext) return true;
     return candidate.approximate_import && print && print->kind == TreePrintError::kUnsupportedContext &&
         (print->site == TreePrintSite::kTokenOutput || print->obligation == TreeObligation::kBindings);
   };

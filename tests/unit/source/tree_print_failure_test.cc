@@ -51,7 +51,7 @@ class AllocationSink final:public std::streambuf {
 int main() {
   static_assert(std::is_trivially_copyable_v<TreePrintFailure>);
   static_assert(static_cast<unsigned>(TreePrintError::kResourceLimit)==3);
-    for(unsigned site=0;site<=static_cast<unsigned>(TreePrintSite::kPublication);++site) {
+    for(unsigned site=0;site<=static_cast<unsigned>(TreePrintSite::kGuardedMemberCall);++site) {
       TreePrintFailure f{TreePrintError::kResourceLimit};f.site=static_cast<TreePrintSite>(site);
       f.location.method=abc::EntityOffset{123};f.owner=FunctionOwnerId{7};f.anchor=AnchorId{0};
       f.location.pc=abc::CodeOffset{0};f.location.working_pc=abc::CodeOffset{17};f.location.expression=ExprId{0};

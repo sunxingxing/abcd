@@ -18,7 +18,7 @@ enum class TreeStructureError : std::uint8_t {
 enum class TreePrintSite : std::uint8_t {
   kStructureVerification, kVariableProjection, kClassNamePlanning,
   kPositionTable, kActionStack, kClassMemberRetention, kTokenOutput,
-  kDestinationVerification, kTreeStorage, kPublication
+  kDestinationVerification, kTreeStorage, kPublication, kGuardedMemberCall
 };
 struct TreePrintFailure {
   TreePrintError kind;
