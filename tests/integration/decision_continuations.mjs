@@ -49,10 +49,11 @@ console.log(JSON.stringify(runs));
   });
   const expected=run(...originals); assert.equal(expected.status,0,expected.stderr);
   assert.equal(JSON.parse(expected.stdout).length,2016);
-  for (const [label,flags] of [['default',[]],['source',['--language-source']]]) {
+  for (const suffix of ['', '-O1']) for (const [contract,flags] of [['default',[]],['source',['--language-source']]]) {
+    const label=contract+suffix;
     const files = ['decision','finally'].map(name => {
       const dest=join(dir,label+'-'+name);
-      const exported=spawnSync(structure,[join(fixture,name+'.abc'),dest,'--value-source',...flags],{encoding:'utf8'});
+      const exported=spawnSync(structure,[join(fixture,name+suffix+'.abc'),dest,'--workers','8','--value-source',...flags],{encoding:'utf8'});
       assert.equal(exported.status,0,exported.stderr);
       const records=JSON.parse(readFileSync(join(dest,'manifest.json'))).records.filter(r=>r.source_status!==2);
       assert.equal(records.length,1); assert.equal(records[0].source_status,0,JSON.stringify(records[0]));

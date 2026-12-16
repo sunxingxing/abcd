@@ -40,3 +40,9 @@ The other 22 executions retain the independent source oracle. Six mutations
 must still be detected; a mismatch in an unmutated execution cannot count as
 mutation detection. Round 44's `guarded_calls` CLI currently has no throwing
 finally mode, so its existing seven modes per contract remain unchanged.
+
+Rebuild `guards-O1.abc` from the repository root (SHA-256 `6dc0fdde4c151325e95f95fd04d8647b34d1d61fbc78c1a2f1c385d66c2c5218`).
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=guards --source-file=guards.js --output=tests/integration/fixtures/decision_guards/guards-O1.abc tests/integration/fixtures/decision_guards/guards.js
+```

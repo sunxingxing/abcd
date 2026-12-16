@@ -36,9 +36,8 @@ console.log(JSON.stringify({result,error,accesses,calls,trace}));
   const oracle=join(dir,'oracle.mjs');copyFileSync(join(fixtures,'guards.js'),oracle);
   const expectedFor=mode=>{
     if(mode==='finally') {
-      // guards.abc m473: inlined finally PC144-170 throws to user catch
-      // H247; its finally PC299-325 throws to catch-all H337. The third
-      // finally call at PC377 propagates. Original JS has different ranges.
+      // Inlined cleanup throws first to the user catch, then to the
+      // catch-all. The final cleanup propagates. Check both ABCs below.
       return JSON.stringify({error:'EvalError',accesses:2,calls:2,trace:[
         'state1','valueOf1','left','state2','valueOf2','right','miss',
         'finally','EvalError','finally','finally']})+'\n';
@@ -47,9 +46,10 @@ console.log(JSON.stringify({result,error,accesses,calls,trace}));
     return expected.stdout;
   };
   const mismatches=[];
-  for(const [label,flags] of [['default',[]],['source',['--language-source']]]) {
-    const output=join(dir,label),abc=join(fixtures,'guards.abc');
-    const exported=spawnSync(structure,[abc,output,'--value-source',...flags],{encoding:'utf8',timeout:30000});
+  for (const suffix of ['', '-O1']) for(const [contract,flags] of [['default',[]],['source',['--language-source']]]) {
+    const label=contract+suffix;
+    const output=join(dir,label),abc=join(fixtures,'guards'+suffix+'.abc');
+    const exported=spawnSync(structure,[abc,output,'--workers','8','--value-source',...flags],{encoding:'utf8',timeout:30000});
     assert.equal(exported.status,0,exported.stderr);
     const records=JSON.parse(readFileSync(join(output,'manifest.json'))).records.filter(r=>r.source_status!==2);
     assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
@@ -62,9 +62,11 @@ console.log(JSON.stringify({result,error,accesses,calls,trace}));
     assert.ok(instructions.some(i=>i.opcode===0x3c));
     const guards=instructions.filter(i=>i.opcode===0x09fe);
     assert.ok(guards.length>=2&&guards.every(i=>i.exception_edge?.handler_pc!==undefined));
-    assert.equal(instructions.find(i=>i.pc===170)?.exception_edge?.handler_pc,247);
-    assert.equal(instructions.find(i=>i.pc===325)?.exception_edge?.handler_pc,337);
-    assert.equal(instructions.find(i=>i.pc===377)?.exception_edge?.propagates_to_caller,true);
+    // Pinned CALLTHIS1 sites in the two independent compiler outputs.
+    const routes = suffix ? [[131,194],[187,194],[252,259]] : [[170,247],[238,247],[325,337]];
+    const calls = new Map(instructions.filter(i=>i.opcode===0x2e).map(i=>[i.pc,i.exception_edge]));
+    for (const [pc,handler] of routes) assert.equal(calls.get(pc)?.handler_pc,handler);
+    assert.equal(calls.get(suffix ? 287 : 377)?.propagates_to_caller,true);
     const file=join(output,records[0].source),text=readFileSync(file,'utf8');
     assert.equal((text.match(/\.state\.valueOf\(\)/g)||[]).length,2);
     for(const mode of modes){const expected=expectedFor(mode),actual=run(file,mode);assert.equal(actual.status,0,actual.stderr);if(actual.stdout!==expected)mismatches.push({case:label+'/'+mode,expected,actual:actual.stdout});}
@@ -82,6 +84,6 @@ console.log(JSON.stringify({result,error,accesses,calls,trace}));
       assert.ok(mutationModes.some(mode=>{const expected=expectedFor(mode),actual=run(file,mode);return actual.status!==0||actual.stdout!==expected;}),'undetected mutation '+i);
     }
   }
-  console.log('decision_guards_cli_test: 22 source-oracle and 2 ABC-handler checks; 6 detected mutants');
+  console.log('decision_guards_cli_test: 44 source-oracle and 4 ABC-handler checks; 12 detected mutants');
   assert.deepEqual(mismatches,[], 'source/ABC-handler oracle mismatches');
 }finally{rmSync(dir,{recursive:true,force:true});}

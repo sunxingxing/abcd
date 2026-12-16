@@ -31,14 +31,15 @@ try {
  const run=(file,name,mode)=>{const p=spawnSync(process.execPath,[runner,file,name,mode],{encoding:'utf8',timeout:10000});assert.equal(p.status,0,p.stderr);return p.stdout;};
  const expected=new Map();for(const name of names)for(const mode of modes){const text=run(oracle,name,mode);assert.ok(!text.includes('valueOf'));expected.set(name+'/'+mode,text);}
  let comparisons=0,mutants=0;
- for(const [label,flags] of [['default',[]],['source',['--language-source']]]){
-  const out=join(dir,label),abc=join(fixtures,'edges.abc');
-  const exported=spawnSync(structure,[abc,out,'--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(exported.status,0,exported.stderr);
+ for (const suffix of ['', '-O1']) for(const [contract,flags] of [['default',[]],['source',['--language-source']]]){
+   const label=contract+suffix;
+  const out=join(dir,label),abc=join(fixtures,'edges'+suffix+'.abc');
+  const exported=spawnSync(structure,[abc,out,'--workers','8','--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(exported.status,0,exported.stderr);
   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
   const file=join(out,records[0].source),text=readFileSync(file,'utf8');
   // This is the new path, not a fixture that happens to avoid decision copies.
-  assert.ok((text.match(/\? true :/g)||[]).length>=3);
+  assert.ok((text.match(/\?\s+true\s*:\s*\(result\d+ = value\d+/g)||[]).length>=3);
   const metadata=JSON.parse(readFileSync(join(out,records[0].metadata)));
   for(const name of names){
    const method=metadata.methods.find(m=>m.runtime_name===name);assert.ok(method);

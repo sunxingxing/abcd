@@ -28,3 +28,9 @@ copies, whose private writes need not themselves be externally observable.
 No finally-throw scenario is present. Such a scenario must use the ABC handler
 ranges as oracle, because es2abc inlined finalizers can differ from uncompiled
 JS. These Node results do not claim execution in the pinned Ark interpreter.
+
+Rebuild `edges-O1.abc` from the repository root (SHA-256 `9d135fc391051c126db6ca51f7013d79c438a718d0d98cb924a2186f704da130`).
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=edges --source-file=edges.js --output=tests/integration/fixtures/decision_edge_copies/edges-O1.abc tests/integration/fixtures/decision_edge_copies/edges.js
+```

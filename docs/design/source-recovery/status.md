@@ -1,5 +1,11 @@
 # 当前状态
 
+### O1 短路分支、出口复制和异常续接
+
+- [守卫](../../../tests/integration/decision_guards.mjs)按两份固定输入独立校验清理调用的异常目标和向调用方传播。44 次源码对照、4 次 ABC 异常轨迹检查及 12 个变异通过。
+- [出口复制](../../../tests/integration/decision_edge_copies.mjs)原断言将换行误判为缺失三元式。现在允许空白变化并要求假分支实际复制，192 次执行对照和 12 个变异通过。[续接](../../../tests/integration/decision_continuations.mjs)对每种输入及导出配置验证 2016 组调用结果和清理反例。
+- 从自建源生成 4 个 O1 文件。3 项 CLI CTest 通过，未验证 Ark VM 或外部语料。
+
 ### O1 默认参数与捕获
 
 - [字符串默认参数](../../../tests/integration/string_defaults.mjs) 原有反例依赖生成名称 arg0 和 arg1，字段命名推断后替换失效。改为只交换或删除默认值，保留替换确实发生和行为确实变化的双重检查。O0/O1 两种导出配置共 176 组行为对照，16 个变异均检出。

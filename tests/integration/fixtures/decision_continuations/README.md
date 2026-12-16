@@ -53,3 +53,15 @@ SHA-256:
 | finally.js | 659e2d60a0e39fb322dc77927aa15bee29e7bfeaa6e994d20c4f34f3a4755930 |
 | finally.abc | f9cd2d2bdb9dfbc1d2a6ef5b30a0f0b1dbce66b54fc44c0defd36ec745ad83e3 |
 | es2abc | 4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca |
+
+Rebuild `decision-O1.abc` from the repository root (SHA-256 `57ede0500ec742369b975e36ba4d74caf5a1d62e1a93319bc3a3efd43986a7f7`).
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=decision --source-file=decision.js --output=tests/integration/fixtures/decision_continuations/decision-O1.abc tests/integration/fixtures/decision_continuations/decision.js
+```
+
+Rebuild `finally-O1.abc` from the repository root (SHA-256 `bfc3fd67cf936dd7005298e27edee7c04c13d22fa4186063b2fbb877477f36bd`).
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=finally --source-file=finally.js --output=tests/integration/fixtures/decision_continuations/finally-O1.abc tests/integration/fixtures/decision_continuations/finally.js
+```
