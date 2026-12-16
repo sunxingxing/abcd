@@ -200,19 +200,23 @@ async function verifyGenerator(resume, async, cleanup, cleanupReentry = false) {
 }
 
 function verifyArkGenerator(abc, source, directory) {
-  const driver = join(directory, 'driver.abc');
   const record = 'async_generator_finally';
   const compile = (arguments_, output, input) => execFileSync(compiler,
     ['--extension=js', '--target-api-version=24', ...arguments_, '--output', output, input],
     {timeout: 30000});
-  compile(['--opt-level=0'], driver, join(fixtures, record + '_ark.js'));
-  const trace = input => {
+  const drivers = [0, 1].map(level => {
+    const driver = join(directory, `driver-O${level}.abc`);
+    compile([`--opt-level=${level}`], driver, join(fixtures, record + '_ark.js'));
+    return driver;
+  });
+  const trace = (driver, input) => {
     const log = execFileSync(arkOracle, [driver, input, record, 'resume'], {encoding: 'utf8', timeout: 30000});
     const lines = [...log.matchAll(/^ABCD-ARK-TRACE (.+)$/gm)];
     assert.equal(lines.length, 1, log);
     return JSON.parse(lines[0][1]);
   };
-  const reference = trace(abc);
+  const reference = trace(drivers[0], abc);
+  assert.deepEqual(trace(drivers[1], abc), reference, 'O1 driver');
   assert.equal(reference.length, 32);
   for (const choose of [false, true]) {
     const rows = reference.filter(row => row.choose === choose);
@@ -227,13 +231,17 @@ function verifyArkGenerator(abc, source, directory) {
   }
   const input = join(directory, record + '.js');
   writeFileSync(input, source);
+  let comparisons = 0;
   for (const level of [0, 1, 2]) {
     const recompiled = join(directory, `recovered-O${level}.abc`);
     compile(['--module', '--merge-abc', `--opt-level=${level}`, `--record-name=${record}`,
       `--source-file=${record}.js`], recompiled, input);
-    assert.deepEqual(trace(recompiled), reference, `Ark O${level}`);
+    for (const driver of drivers) {
+      assert.deepEqual(trace(driver, recompiled), reference, `Ark O${level} via ${driver}`);
+      comparisons += reference.length;
+    }
   }
-  return 2 * reference.length;
+  return comparisons;
 }
 
 const evidence = readJson(join(fixtures, 'compiler.json'));
