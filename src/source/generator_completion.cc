@@ -866,15 +866,17 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     const analysis::ExceptionSsa* shared,
     const analysis::NormalFlow* original_normal, std::span<const analysis::CompletionEdge> replaced_exceptions,
     std::vector<std::uint8_t>& private_transports, std::vector<GeneratorOrigin> origins,
-    std::vector<std::uint8_t>& covered) {
+    std::vector<std::uint8_t>& covered, std::vector<std::uint8_t> visited,
+    std::vector<analysis::SsaValueId> pending) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
   const auto* flow = &original;
   const auto* ssa = shared;
   const auto values = ssa->Values();
-  std::vector<std::uint8_t> visited(values.size());
-  std::vector<SsaValueId> pending;
-  pending.reserve(values.size());
+  // Reuse the done proof's storage, never its facts. The worklist grows
+  // with reached definitions rather than reserving the entire SSA up front.
+  visited.assign(values.size(), 0);
+  pending.clear();
   // ExceptionFlow pairs Before and Commit in original instruction order.
   const auto node = [&](std::size_t pc, ExceptionPhase phase) {
     return OriginalNode(original, pc, phase);
@@ -2320,7 +2322,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         VerifyResumeRegisters(body, frame, graph, enter + 1,
             {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol,
             source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr,
-            replaced_exceptions, pending_transport, std::move(delegate_origins.values), covered);
+            replaced_exceptions, pending_transport, std::move(delegate_origins.values), covered,
+            std::move(false_done), std::move(done_inputs));
       } catch (Error error) {
         // Reuse the failed check's original SSA. Only a proved private state
         // transfer changes the premise for a single fresh layout verification.
