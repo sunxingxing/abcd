@@ -277,14 +277,6 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       const auto prepared = PreparedFamily::PrepareCreated(file, header, index, lookup,
           roles, sites, range.first, identity, {});
       test::Check(std::holds_alternative<FamilyPrepareFailure>(prepared));
-      if (context.Callable() == CallableKind::kArrow && snapshot_case == SnapshotCase::kReceiver) {
-        const auto& failure = std::get<FamilyPrepareFailure>(prepared);
-        test::Check(std::holds_alternative<FamilyTreeFailure>(failure.cause));
-        test::Check(std::get<FunctionTreeFailure>(std::get<FamilyTreeFailure>(failure.cause).cause) ==
-            FunctionTreeError::kSemantics);
-        test::Check(unlink(path) == 0);
-        return;
-      }
       {
         test::Check(std::holds_alternative<FamilyEnclosureFailure>(
             std::get<FamilyPrepareFailure>(prepared).cause));
@@ -316,7 +308,8 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
           std::ostringstream permitted;
           test::Check(!std::holds_alternative<FamilyPrepareFailure>(ready.PrintDraft(destination, permitted)) &&
               !permitted.str().empty());
-          test::Check(tree.callable == CallableKind::kArrow && tree.invocation == InvocationForm::kArrowMethod);
+          test::Check(tree.callable == CallableKind::kArrow && tree.invocation ==
+              (snapshot_case == SnapshotCase::kReceiver ? InvocationForm::kReceiverMethod : InvocationForm::kArrowMethod));
           auto forged = tree; forged.invocation = InvocationForm::kDeclared;
           test::Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(forged)));
           test::Check(std::holds_alternative<FunctionAbiError>(
@@ -327,7 +320,13 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
               BuildFunctionAbi(graph, forged, context.Frame(), context.Length())));
           forged = tree; forged.inferred_name.reset();
           test::Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(forged)));
-          if (parameters != 0) {
+          if (snapshot_case == SnapshotCase::kReceiver) {
+            forged = tree;
+            forged.invocation = InvocationForm::kArrowMethod;
+            test::Check(std::holds_alternative<TreeStructureError>(VerifyTreeStructure(forged)));
+            test::Check(std::holds_alternative<FunctionAbiError>(
+                BuildFunctionAbi(graph, forged, context.Frame(), context.Length())));
+          } else if (parameters != 0) {
             forged = tree;
             for (const auto& node : tree.expressions)
               if (const auto* snapshot = std::get_if<ArgumentSnapshotExpr>(&node.expression)) {
@@ -393,6 +392,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
               sites.push_back({{"instruction", i}, {"pc", decoded.instructions[i].offset.value}});
           *evidence << nlohmann::json{{"source", output.str()}, {"parameters", parameters},
               {"arrow", context.Callable() == CallableKind::kArrow},
+              {"receiver_parameter", snapshot_case == SnapshotCase::kReceiver},
               {"self_parameter", snapshot_case == SnapshotCase::kSelf},
               {"writes_parameter", snapshot_case == SnapshotCase::kWrite},
               {"branch_parameter", snapshot_case == SnapshotCase::kBranch},
@@ -537,13 +537,25 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
       auto receiver_family = std::get<FileFamily>(ReadFunctionFamily(file, header, index,
           lookup, roles, sites, {1}, identity));
       const auto result = BuildFileFamilyTrees(file, header, index, std::move(receiver_family), context);
+      const auto& member = std::get<ConstructedFamily>(result).members[0];
+      test::Check(member.abi && member.abi->receiver.operands == 1 &&
+          member.abi->receiver.references == 1);
+      test::Check(member.tree.invocation == (kind == abc::FunctionKind::kArrow ?
+          InvocationForm::kReceiverMethod : InvocationForm::kDeclared));
       if (kind == abc::FunctionKind::kArrow) {
-        test::Check(std::get<FunctionAbiError>(std::get<FamilyTreeFailure>(result).cause) ==
-            FunctionAbiError::kReceiver);
-      } else {
-        const auto& member = std::get<ConstructedFamily>(result).members[0];
-        test::Check(member.abi && member.abi->receiver.operands == 1 &&
-            member.abi->receiver.references == 1);
+        auto forged = member.tree;
+        forged.invocation = InvocationForm::kDeclared;
+        test::Check(std::get<FunctionAbiError>(BuildFunctionAbi(opened_child.values.graph,
+            forged, context.Frame(), context.Length())) == FunctionAbiError::kReceiver);
+        if (evidence) {
+          GlobalScope globals{};
+          const FamilyDestination destination{Strictness::kStrict, &globals};
+          const auto ready = PreparedFamily::PrepareCreated(file, header, index, lookup,
+              roles, sites, range.first, identity, destination);
+          test::Check(std::holds_alternative<PreparedFamily>(ready));
+          test::Check(!std::holds_alternative<FamilyPrepareFailure>(
+              std::get<PreparedFamily>(ready).PrintDraft(destination, *evidence)));
+        }
       }
     }
     if ((child == ChildBody::kEmpty || child == ChildBody::kCell || child == ChildBody::kNestedWriter) && !all_formats) {
@@ -753,8 +765,7 @@ void Run(std::uint32_t count, abc::FunctionKind kind, ChildBody child,
         header, index, {1}, stale, InputCaptureMode::kConditional))) == FunctionFileError::kIdentity);
 
     auto prepared = VerifiedFunction::PrepareCreated(file, header, index, lookup, roles, sites, range.first, identity);
-    const bool refuses = child == ChildBody::kCapture || child == ChildBody::kRecursive || child == ChildBody::kNestedWriter ||
-        (kind == abc::FunctionKind::kArrow && child == ChildBody::kReceiver);
+    const bool refuses = child == ChildBody::kCapture || child == ChildBody::kRecursive || child == ChildBody::kNestedWriter;
     test::Check(std::holds_alternative<FunctionPrepareFailure>(prepared) == refuses);
     if (!refuses) {
       const auto& function = std::get<VerifiedFunction>(prepared);
@@ -813,7 +824,14 @@ int main(int argc, char** argv) {
         CallerObject::kAbsent, SnapshotCase::kRead, &std::cout, true, CellNames::kSource);
     return 0;
   }
+  if (argc == 2 && std::string_view(argv[1]) == "--receiver-source") {
+    Run(1, abc::FunctionKind::kArrow, ChildBody::kReceiver, false, 0,
+        CallerObject::kAbsent, SnapshotCase::kRead, &std::cout);
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--snapshot-json") {
+    Run(2, abc::FunctionKind::kArrow, ChildBody::kSnapshot, false, 1,
+        CallerObject::kAbsent, SnapshotCase::kReceiver, &std::cout);
     for (const auto parameters : {0U, 1U, 2U, 200U, 201U}) {
       for (const auto variant : {SnapshotCase::kRead, SnapshotCase::kWrite, SnapshotCase::kPair, SnapshotCase::kBranch, SnapshotCase::kLoop, SnapshotCase::kSelf}) {
         if (parameters == 0 && variant != SnapshotCase::kRead) continue;

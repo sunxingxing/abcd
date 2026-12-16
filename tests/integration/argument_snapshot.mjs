@@ -4,10 +4,21 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 
+const receiverSource = execFileSync(process.argv[2], ['--receiver-source'], {encoding: 'utf8'});
+const readReceiver = Function(`"use strict"; return (${receiverSource});`)();
+assert.equal(readReceiver.name, 'child');
+assert.equal(readReceiver.length, 0);
+assert.equal(Object.hasOwn(readReceiver, 'prototype'), false);
+assert.throws(() => Reflect.construct(readReceiver, []), TypeError);
+for (const receiver of [null, undefined, 0, 'text', {}, Symbol()]) {
+  assert.equal(Reflect.apply(readReceiver, receiver, []), receiver);
+  assert.equal(readReceiver.bind(receiver)(), receiver);
+}
+
 const cases = process.argv.slice(2).flatMap(executable =>
   execFileSync(executable, ['--snapshot-json'], {encoding: 'utf8'})
     .trim().split('\n').map(line => JSON.parse(line)));
-assert.equal(cases.length, 51);
+assert.equal(cases.length, 52);
 
 // Test-only embedding capability for the pinned runtime contract. Retained
 // intrinsics avoid public prototype lookups; no input carrier escapes.
@@ -96,7 +107,7 @@ for (const item of cases) {
   assert.equal(fn.length, item.default_parameter ? 0 : item.parameters);
   assert.equal(fn.name, item.method ? 'run' : 'child');
   assert.equal(Object.hasOwn(fn, 'prototype'), !item.method && !item.arrow);
-  assert.equal(item.positions.invocation_form, item.arrow ? 'arrow_method' : 'declared');
+  assert.equal(item.positions.invocation_form, item.receiver_parameter ? 'receiver_method' : item.arrow ? 'arrow_method' : 'declared');
   if (item.arrow) {
     assert.equal(item.positions.callable_text_policy, 'recovered');
     assert.equal(Object.getPrototypeOf(fn), Function.prototype);
@@ -111,11 +122,19 @@ for (const item of cases) {
   for (const count of counts) {
     const values = Array.from({length: count}, (_, i) => i === 0 ? undefined : {ordinal: i});
     const before = factoryCalls;
-    const result = apply(fn, {unrelated: true}, values);
+    const receiver = {unrelated: true};
+    const result = apply(fn, receiver, values);
     assert.equal(factoryCalls - before, item.loop_snapshots ? 3 : item.nested_snapshot ? 2 : 1,
       `snapshot execution count, inputs=${count}, source=${item.source}`);
     const second = apply(fn, null, values);
     const expected = values.slice();
+    if (count && item.receiver_parameter) {
+      expected[0] = receiver;
+      assert.equal(result[0], receiver);
+      assert.equal(second[0], null);
+      assert.equal(apply(fn, 42, values)[0], 42);
+      assert.equal(fn.bind(receiver)(...values)[0], receiver);
+    }
     if (count && item.self_parameter) expected[0] = fn;
     if (count && item.default_parameter) expected[0] = -1;
     if (count && (item.writes_parameter || item.branch_parameter)) expected[0] = 37;

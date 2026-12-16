@@ -74,6 +74,13 @@ bool Pass(const FunctionTree& tree) {
 }
 }
 int main() {
+  auto replaced = Make(3);
+  replaced.members[1].tree.invocation = InvocationForm::kReceiverMethod;
+  Check(!Pass(replaced));
+  replaced.members[1].tree.expressions.clear();
+  Check(!Pass(replaced));  // Descendant still observes the outer home.
+  replaced.members[2].tree.expressions.clear();
+  Check(Pass(replaced));
   Check(Pass(LocalReceiver(false)));
   Check(Pass(LocalReceiver(true)));
   auto overwritten_receiver = LocalReceiver(true);

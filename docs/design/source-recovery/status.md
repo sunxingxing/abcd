@@ -1,5 +1,12 @@
 # 当前状态
 
+## 非构造函数的调用接收者
+
+- 共因。[ABI 检查](../../../src/source/function_abi.cc) 原先把所有箭头标记的 this 均视为词法读取。旧版自建直接返回接收者的用例拒绝，写入参数后创建快照的变体在结构检查阶段拒绝。两者都缺少可表达调用接收者的语法形式。
+- 范围。[方法输出](argument-snapshots.md#arrow-invocation-carriers-rules-42) 区分纯参数快照与接收者读取。严格模式和名称证据仍必需。保留原始帧、操作数与 ABI 核验，不将词法检查转换成帧读取。混合词法接收者、new.target、可观察的外层 super 不在本次支持范围内。
+- 适用。[自建 ABC](../../../tests/unit/source/creation_tree_context_test.cc) 和 [运行对照](../../../tests/integration/argument_snapshot.mjs) 覆盖直接读取、参数传值、原始值绑定、空接收者、名称、长度和不可构造性。[反例](../../../tests/unit/source/lexical_super_test.cc) 覆盖自身与后代访问外层 super。同步类参数负数默认值及位置断言。重建后 12/12 项定向 CTest 通过。
+- 复用。沿用调用形式、表达式核验和 [home 传播](../../../src/source/lexical_super.cc)，每个成员附加一个标志，无新图或额外递归，时间仍与成员和表达式总数线性相关。8 线程定向导出新增 1 条完整恢复，另 4 条输出字节一致，5 份均通过 Node 解析与官方复编。未进行 Ark 运行对照，未恢复全量回归。
+
 ## 迭代器关闭后未观察的纯计算
 
 - 共因。[迭代器求值索引](../../../src/source/for_of_evaluation.cc) 的无端口重试能沿私有副本传播，却在没有观察者的纯转换前停止，最终无法对应原始读取。自建直接迭代和外层条件、异常组合都在该检查失败，原版 64 个变体中 8 个 O2 失败。

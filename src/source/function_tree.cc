@@ -356,6 +356,16 @@ class TreeBuilder {
     tree_.expressions = std::move(forest_.expressions);
     if (IsArrowCallable(tree_.callable)) {
       for (const auto& node : tree_.expressions) {
+        // DEFINEFUNC can tag a nonconstructible callable as an arrow even
+        // when it reads its own invocation receiver. A strict concise method
+        // carries that receiver. Never rebind a lexical this or home object.
+        const bool dynamic_receiver = std::holds_alternative<ThisExpr>(node.expression) &&
+            constants_.lexical_receiver_checks.empty() && tree_.strictness == Strictness::kStrict &&
+            tree_.inferred_name;
+        if (dynamic_receiver) {
+          tree_.invocation = InvocationForm::kReceiverMethod;
+          break;
+        }
         if (std::holds_alternative<ArgumentSnapshotExpr>(node.expression))
           tree_.invocation = InvocationForm::kArrowMethod;
       }

@@ -84,9 +84,9 @@ enum class BindingKind : std::uint8_t {
   kCaptureRequirement
 };
 enum class SelfForm : std::uint8_t { kNamedFunction, kCreationBinding, kModuleEntryInput };
-// Preserve the ABC callable kind. A method carrier supplies an arrow owner's
-// native invocation only after receiver/new.target observation is excluded.
-enum class InvocationForm : std::uint8_t { kDeclared, kArrowMethod };
+// Retain the ABC callable kind. A strict nonconstructible method can supply
+// its own arguments, or a verified invocation receiver (and arguments).
+enum class InvocationForm : std::uint8_t { kDeclared, kArrowMethod, kReceiverMethod };
 enum class NameEvidence : std::uint8_t { kMetadata, kDebugRange, kSynthesized, kRenamedModuleSlot };
 enum class DeclarationKind : std::uint8_t { kParameter, kLet, kConst, kCatchParameter };
 struct TreeScope {
