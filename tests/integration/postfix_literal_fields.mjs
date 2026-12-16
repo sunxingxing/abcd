@@ -155,6 +155,52 @@ async function checkIteratorUpdate() {
   assert.deepEqual(results, [4, 7]);
 }
 
+async function checkLiveModuleFields() {
+  const fields = ['seed', 'seed.value', 'seed.read(k())', 'o ? seed : k', 'o && seed.value',
+    'o ? seed.read(k()) : seed.value'];
+  for (const [index, field] of fields.entries()) {
+    const body = `return {x: ${field}, get size() { return 1; }};`;
+    const source = `
+      export function run(o, k) { ${body} }
+      export function caught(o, k) { try { ${body} } catch (error) { return {x: error.name}; } }
+      export let early;
+      try { early = run(true, () => 1).x; } catch (error) { early = error.name; }
+      export const protectedRead = caught(true, () => 1).x;
+      export const skipped = caught(false, 3).x;
+      export let seed = {value: 2, read(k) { return this.value + k; }};
+      export function replace(next) { seed = next; }
+    `;
+    const fixture = join(directory, 'module-' + index + '.js');
+    writeFileSync(fixture, source);
+    const observe = module => {
+      const results = [module.early, module.protectedRead, module.skipped];
+      for (const value of [4, 8]) {
+        const seed = {value, read(k) { assert.equal(this, seed); return this.value + k; }};
+        module.replace(seed);
+        for (const run of [module.run, module.caught]) {
+          const result = run(true, () => 5);
+          results.push(result.x === seed ? 'live' : result.x, result.size);
+        }
+      }
+      return results;
+    };
+    const expected = observe(await load(source));
+    assert.deepEqual(expected.slice(0, 2), ['ReferenceError', 'ReferenceError']);
+    for (const opt of [0, 2]) {
+      const output = join(directory, 'module-' + index + '-' + opt);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + opt, '--output=' + abc, fixture]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.equal(row.source_status, 0, JSON.stringify({field, opt, failure: row.source_failure}));
+      const emitted = readFileSync(join(output, row.source), 'utf8');
+      assert.deepEqual(observe(await load(emitted)), expected, JSON.stringify({field, opt}));
+    }
+  }
+}
+
 async function checkFieldReceivers() {
   const calls = ['o.db.read(k())', 'o.db[k](k())', '(0, o.db.read)(k())'];
   function trace(run, fault) {
@@ -206,6 +252,7 @@ async function checkFieldReceivers() {
 }
 
 try {
+  await checkLiveModuleFields();
   await checkFieldReceivers();
   await checkIteratorUpdate();
   await checkAccessorFields();
