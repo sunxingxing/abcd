@@ -255,6 +255,38 @@ async function checkNestedSteps() {
   }
 }
 
+async function checkConditionalCleanup() {
+  // A conditional effect after close has no single cleanup sequence.
+  // Retain the independent member until this completion can be represented.
+  const input = join(work, 'conditional.js');
+  writeFileSync(input, `export class Worker {
+    ready() { return true; }
+    scan(items, actions) {
+      try {
+        for (const item of items) {
+          try { if (actions.stop(item)) return item; }
+          catch (error) { actions.fail(error); }
+          actions.use(item);
+        }
+      } finally { if (actions.enabled) actions.done(); }
+    }
+  }`);
+  for (const level of [0, 2]) {
+    const out = join(work, 'conditional' + level);
+    const abc = out + '.abc';
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+      `--opt-level=${level}`, '--output=' + abc, input]);
+    execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
+    const record = records.find(row => row.source_status !== 2);
+    assert.equal(record.source_status, 4, JSON.stringify(record.source_failure));
+    assert.equal(record.source_omitted_members.length, 1);
+    const source = readFileSync(join(out, record.incomplete_source), 'utf8');
+    assert.match(source, /ready\(\)/);
+    assert.doesNotMatch(source, /\bscan\s*\([^)]*\)\s*\{/);
+  }
+}
+
 async function checkSharedCleanup() {
   for (const [name, prefix, body, shared] of [
     ['direct', '', 'try { for (const x of rows) { try { if (h.stop(x)) return x; } catch (e) { h.fail(e); } h.use(x); } } finally { h.done(); }', true],
@@ -319,6 +351,7 @@ try {
     }
   }
   await checkSharedCleanup();
+  await checkConditionalCleanup();
   await checkNestedSteps();
   await checkLoopTransfers();
   await checkRetainedFinallyWrite();
