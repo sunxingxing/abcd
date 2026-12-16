@@ -12,6 +12,7 @@
 #include "../../../src/source/array_allocation_motion.h"
 #include "../../../src/analysis/value_flow.h"
 #include "../../../src/source/effect_order.h"
+#include "../../../src/source/evaluation_aliases.h"
 #include "../../../src/source/literal_event_view.h"
 #include "../../../src/source/method_performance.h"
 #include <iostream>
@@ -124,8 +125,9 @@ void SparseLength() {
   }
 }
 enum class LengthObservation { kNone, kFinished, kIncremented, kDuringConstruction };
+enum class ElementUpdate { kNone, kPostfix, kDifferentKey, kForeignUse };
 Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=false, bool late=false,
-    LengthObservation observation=LengthObservation::kNone) {
+    LengthObservation observation=LengthObservation::kNone, ElementUpdate update=ElementUpdate::kNone) {
   Fixture f;
   f.graph.values.push_back({EntryDefinition{ParameterEntry{0}},ValueKinds::Language(),{}});
   f.Add(ValueArrayAllocation{},true,{}); const auto array=*f.graph.ops.back().result;
@@ -157,6 +159,21 @@ Sample Make(unsigned count, bool copies=false, bool split=false, bool expose=fal
       f.graph.ops.back().normal = f.graph.ops.back().before_throw = LanguageEffect::kUserCode | LanguageEffect::kHeapRead | LanguageEffect::kHeapWrite;
       f.graph.ops.back().exceptional = ExceptionalCompletion::kMayThrow;
       element = *f.graph.ops.back().result;
+    }
+    if (update != ElementUpdate::kNone) {
+      const auto read = f.ReadLength(ValueId{0});
+      f.Add(ValueUnary{UnaryOperator::kToNumeric}, true, {{OperandRole::kInput, read}});
+      element = *f.graph.ops.back().result;
+      if (copies) {
+        f.Add(ValueCopy{}, true, {{OperandRole::kInput, element}});
+        element = *f.graph.ops.back().result;
+      }
+      f.Add(ValueUnary{UnaryOperator::kIncrement}, true, {{OperandRole::kInput, element}});
+      const auto next = *f.graph.ops.back().result;
+      const std::uint16_t key = update == ElementUpdate::kDifferentKey ? 1 : 0;
+      f.Add(ValueNamedWrite{{key}}, false, {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, next}});
+      f.graph.ops.back().normal = LanguageEffect::kHeapWrite;
+      if (update == ElementUpdate::kForeignUse) returned = next;
     }
     f.Add(ValueComputedOwnWrite{},false,{{OperandRole::kBase,destination},{OperandRole::kKey,cursor},{OperandRole::kStoredValue,element}});
     f.graph.ops.back().normal=LanguageEffect::kHeapWrite;
@@ -899,7 +916,31 @@ std::uint64_t AllocationJoin(bool loop, bool copy, std::uint32_t prefix = 0, boo
   return f.graph.ops.size();
 }
 
+void ArrayUpdateOwnership() {
+  constexpr auto contract = SourceContract::kLanguageSourceV1;
+  for (bool split : {false, true}) for (bool copies : {false, true}) {
+    for (auto mutation : {ElementUpdate::kPostfix, ElementUpdate::kDifferentKey, ElementUpdate::kForeignUse}) {
+      auto sample = Make(1, copies, split, false, false, LengthObservation::kNone, mutation);
+      EvaluationPlan evaluation;
+      evaluation.operations.resize(sample.graph.ops.size());
+      Check(std::holds_alternative<EvaluationAliasesBuilt>(BuildEvaluationAliases(sample.graph, evaluation)));
+      auto result = BuildArrayInitializations(sample.graph, contract, sample.Constants(), sample.names, &evaluation);
+      if (mutation != ElementUpdate::kPostfix) {
+        Check(std::holds_alternative<ArrayInitializationError>(result));
+        continue;
+      }
+      Check(std::holds_alternative<ArrayInitializationPlan>(result));
+      auto proof = std::get<ArrayInitializationPlan>(std::move(result));
+      Check(proof.mutations.size() == 1);
+      Check(std::holds_alternative<std::uint64_t>(VerifyArrayInitializationStructure(sample.graph, proof, &evaluation)));
+      proof.mutations.front().ports.pop_back();
+      Check(std::get<ArrayInitializationError>(VerifyArrayInitializationStructure(sample.graph, proof, &evaluation)) ==
+          ArrayInitializationError::kCorrespondence);
+    }
+  }
+}
 int main() {
+  ArrayUpdateOwnership();
   for(bool loop:{false,true})for(bool copy:{false,true})AllocationJoin(loop,copy);
   std::uint64_t previous_prefix_work = 0;
   for (const auto count : {2U, 200U, 201U, 400U, 800U}) {

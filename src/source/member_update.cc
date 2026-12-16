@@ -152,7 +152,84 @@ std::optional<ReferenceCandidate> Candidate(const ValueProgram& g,
     return {};
   return ReferenceCandidate{*read, *calc, conversion, native, computed};
 }
+void BindPorts(const ValueProgram& g, const EffectOrderFacts& order,
+    std::span<const std::optional<std::size_t>> exceptions, MemberMutationProof& mutation) {
+  mutation.ports.reserve(kMemberPorts);
+  const auto add = [&](OpId id, MemberUpdatePhase phase) {
+    MemberUpdatePort port{id,
+                          phase,
+                          order.completions.empty()
+                              ? std::nullopt
+                              : order.completions[id.value],
+                          exceptions[id.value],
+                          {}};
+    if (port.exception)
+      port.handler = g.exceptional_exits[*port.exception].handler;
+    mutation.ports.push_back(port);
+  };
+  add(mutation.read, MemberUpdatePhase::kGet);
+  if (mutation.conversion)
+    add(*mutation.conversion, MemberUpdatePhase::kToNumeric);
+  add(mutation.calculation, MemberUpdatePhase::kOperation);
+  add(mutation.write, MemberUpdatePhase::kSet);
+}
 }  // namespace
+
+// The array already owns the result's operand tree. A matching Set can
+// consume that number again, but cannot introduce a second observable read.
+void IndexArrayMutations(const ValueProgram& g, const EvaluationPlan& p, ArrayInitializationPlan& arrays) {
+  for (std::uint32_t i = 0; i < g.ops.size(); ++i) {
+    const auto match = Candidate(g, p, OpId{i});
+    if (!match) continue;
+    const auto calc = match->calculation;
+    const bool postfix = match->conversion && arrays.nested[match->conversion->value] &&
+        !arrays.nested[calc.value];
+    const auto result = postfix ? *match->conversion : calc;
+    if (!g.ops[result.value].result) continue;
+    if (!arrays.nested[result.value] || !arrays.nested[match->read.value]) continue;
+    const auto& read = g.ops[match->read.value];
+    const auto& operation = g.ops[calc.value];
+    if (arrays.nested[match->read.value] != g.ops[match->conversion.value_or(calc).value].first_use ||
+        (!postfix && match->conversion && arrays.nested[match->conversion->value] != operation.first_use))
+      continue;
+    auto native = match->operation;
+    if (postfix) std::get<MemberIncrement>(native).result = UpdateResult::kPostfix;
+    if (arrays.mutation_events.empty()) arrays.mutation_events.resize(g.ops.size());
+    const auto claim = [&](OpId id) {
+      if (arrays.mutation_events[id.value] || arrays.owners[id.value])
+        throw ArrayInitializationError::kSharedOperand;
+      arrays.mutation_events[id.value] = arrays.mutations.size();
+    };
+    claim(match->read);
+    if (match->conversion) claim(*match->conversion);
+    claim(calc);
+    claim(OpId{i});
+    MemberMutationProof proof{};
+    proof.read = proof.first = match->read;
+    proof.calculation = calc;
+    proof.write = OpId{i};
+    proof.base = read.first_use;
+    if (match->computed) proof.key = UseId{read.first_use.value + 1};
+    if (std::holds_alternative<BinaryOperator>(native)) proof.rhs = UseId{operation.first_use.value + 1};
+    proof.result = arrays.nested[result.value];
+    proof.conversion = match->conversion;
+    proof.operation = native;
+    proof.value = *g.ops[result.value].result;
+    arrays.mutations.push_back(std::move(proof));
+  }
+}
+
+void BindArrayMutationPorts(const ValueProgram& g, const EffectOrderFacts& order, ArrayInitializationPlan& arrays) {
+  if (arrays.mutations.empty()) return;
+  std::vector<std::optional<std::size_t>> exceptions(g.ops.size());
+  for (std::size_t i = 0; i < g.exceptional_exits.size(); ++i) {
+    const auto id = g.exceptional_exits[i].op;
+    if (!arrays.Mutation(id)) continue;
+    if (exceptions[id.value]) throw ArrayInitializationError::kCatch;
+    exceptions[id.value] = i;
+  }
+  for (auto& mutation : arrays.mutations) BindPorts(g, order, exceptions, mutation);
+}
 const MemberUpdatePlan& MemberUpdates(const EvaluationPlan& p) {
   static const MemberUpdatePlan empty;
   return p.member_updates ? *p.member_updates : empty;
@@ -166,6 +243,9 @@ const MemberUpdate* MemberUpdateAt(const EvaluationPlan& p, OpId id) {
   return at != list.end() && at->write == id ? &*at : nullptr;
 }
 bool MemberUpdateIntrinsic(const EvaluationPlan& p, OpId id) {
+  if (const auto* arrays = ArrayInitializations(p)) {
+    if (const auto* mutation = arrays->Mutation(id)) return mutation->write != id;
+  }
   if (!p.member_updates) return false;
   const auto& events = p.member_updates->events;
   return id.value < events.size() && events[id.value] && events[id.value] != id;
@@ -307,12 +387,10 @@ MemberUpdatePlan DiscoverUpdates(const ValueProgram& g, const EvaluationPlan& p,
       continue;
     if (result != *operation.result && counts[operation.result->value] != 1)
       continue;
-    MemberUpdate proof{
+    MemberUpdate proof{{
         *read,
         *calc,
         OpId{static_cast<std::uint32_t>(w)},
-        target->call,
-        target->callee,
         *read,
         base,
         computed ? std::optional{UseId{base.value + 1}} : std::nullopt,
@@ -323,7 +401,7 @@ MemberUpdatePlan DiscoverUpdates(const ValueProgram& g, const EvaluationPlan& p,
         native,
         result,
         {},
-        {}};
+        {}}, target->call, target->callee};
     proof.inputs.reserve(kMemberInputs);
     for (const auto input : {std::optional{proof.base}, proof.key, proof.rhs})
       if (input) {
@@ -483,24 +561,7 @@ MemberUpdatePlan DiscoverUpdates(const ValueProgram& g, const EvaluationPlan& p,
     for (std::size_t i = 0; i < count; ++i) {
       by_root[chain[i].value] = kept;
     }
-    mutation.ports.reserve(kMemberPorts);
-    const auto add = [&](OpId id, MemberUpdatePhase phase) {
-      MemberUpdatePort port{id,
-                            phase,
-                            order->completions.empty()
-                                ? std::nullopt
-                                : order->completions[id.value],
-                            exceptions[id.value],
-                            {}};
-      if (port.exception)
-        port.handler = g.exceptional_exits[*port.exception].handler;
-      mutation.ports.push_back(port);
-    };
-    add(mutation.read, MemberUpdatePhase::kGet);
-    if (mutation.conversion)
-      add(*mutation.conversion, MemberUpdatePhase::kToNumeric);
-    add(mutation.calculation, MemberUpdatePhase::kOperation);
-    add(mutation.write, MemberUpdatePhase::kSet);
+    BindPorts(g, *order.operator->(), exceptions, mutation);
     if (kept != std::size_t(&mutation - out.updates.data()))
       out.updates[kept] = std::move(mutation);
     ++kept;

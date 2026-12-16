@@ -552,7 +552,8 @@ inline const ArrayInitialization* ArrayLiteralFor(const EvaluationPlan& plan, an
 }
 inline bool IsArrayInitialization(const EvaluationPlan& plan, analysis::OpId id) {
   const auto* arrays = ArrayInitializations(plan);
-  return arrays && id.value < arrays->owners.size() && arrays->owners[id.value].has_value();
+  return arrays && id.value < arrays->owners.size() &&
+      (arrays->owners[id.value] || (arrays->Mutation(id) && !arrays->nested[id.value]));
 }
 inline std::optional<analysis::UseId> NestedLiteralUse(const EvaluationPlan& plan, analysis::OpId id) {
   if (const auto* arrays = ArrayInitializations(plan); arrays && id.value < arrays->nested.size() && arrays->nested[id.value])
@@ -560,7 +561,7 @@ inline std::optional<analysis::UseId> NestedLiteralUse(const EvaluationPlan& pla
   return plan.literals && id.value < plan.literals->nested.size() ? plan.literals->nested[id.value] : std::nullopt;
 }
 inline bool IsArrayCursor(const EvaluationPlan& plan, analysis::OpId id, const analysis::ValueProgram& graph) {
-  return IsArrayInitialization(plan, id) &&
+  return IsArrayInitialization(plan, id) && !ArrayInitializations(plan)->Mutation(id) &&
       !analysis::IsValueOperation<analysis::ValueArraySpread>(graph.ops[id.value].operation) &&
       !analysis::IsValueOperation<analysis::ValueComputedOwnWrite>(graph.ops[id.value].operation) &&
       !analysis::IsValueOperation<analysis::ValueIndexedWrite>(graph.ops[id.value].operation);

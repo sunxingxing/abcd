@@ -27,8 +27,8 @@ struct MemberUpdateInput {
   bool moved = false;
   bool operator==(const MemberUpdateInput&) const = default;
 };
-struct MemberUpdate {
-  analysis::OpId read, calculation, write, call, callee, first;
+struct MemberMutationProof {
+  analysis::OpId read, calculation, write, first;
   analysis::UseId base;
   std::optional<analysis::UseId> key, rhs, result;
   std::optional<analysis::OpId> conversion;
@@ -36,6 +36,10 @@ struct MemberUpdate {
   analysis::ValueId value;
   std::vector<MemberUpdateInput> inputs;
   std::vector<MemberUpdatePort> ports;
+  bool operator==(const MemberMutationProof&) const = default;
+};
+struct MemberUpdate : MemberMutationProof {
+  analysis::OpId call, callee;
   bool operator==(const MemberUpdate&) const = default;
 };
 struct MemberUpdatePlan {
@@ -60,6 +64,10 @@ enum class MemberUpdateError : std::uint8_t {
   kCorrespondence,
   kStrictness
 };
+struct ArrayInitializationPlan;
+struct EffectOrderFacts;
+void IndexArrayMutations(const analysis::ValueProgram&, const EvaluationPlan&, ArrayInitializationPlan&);
+void BindArrayMutationPorts(const analysis::ValueProgram&, const EffectOrderFacts&, ArrayInitializationPlan&);
 [[nodiscard]] const MemberUpdatePlan& MemberUpdates(const EvaluationPlan&);
 [[nodiscard]] bool MemberCompoundOperator(analysis::BinaryOperator);
 [[nodiscard]] MemberUpdatePlan DiscoverMemberUpdates(

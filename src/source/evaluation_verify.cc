@@ -658,7 +658,12 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             Error::kOwnership);
       const bool repeated = literal_repeated || placement.repeats_immediate;
       if (repeated) Require(placement.kind == EvaluationKind::kElidedPure, Error::kOwnership);
-      if(MemberUpdateIntrinsic(plan,{static_cast<std::uint32_t>(i)})){visits[i]=EvaluationVisit::kDone;continue;}
+      // Array ports also carry an independently verified nested/initializer placement.
+      if (plan.member_updates && MemberUpdateIntrinsic(plan, {static_cast<std::uint32_t>(i)}) &&
+          !(ArrayInitializations(plan) && ArrayInitializations(plan)->Mutation({static_cast<std::uint32_t>(i)}))) {
+        visits[i] = EvaluationVisit::kDone;
+        continue;
+      }
       if (!plan.normal_expressions.empty() && plan.normal_expressions[i]) {
         Require(placement.kind == EvaluationKind::kInline && placement.consumer == plan.normal_expressions[i] &&
             !placement.temporary, Error::kOwnership);

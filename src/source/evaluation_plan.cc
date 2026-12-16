@@ -616,6 +616,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     if (const auto* arrays = ArrayInitializations(plan)) {
       for (std::size_t i = 0; i < arrays->nested.size(); ++i) {
         if (arrays->nested[i]) plan.operations[i] = {EvaluationKind::kNestedLiteral, arrays->nested[i], {}};
+        else if (arrays->Mutation({static_cast<std::uint32_t>(i)}))
+          plan.operations[i] = {EvaluationKind::kInitializer, {}, {}};
       }
       for (const auto& array : arrays->arrays) {
         // The verified private initialization is one native array expression.

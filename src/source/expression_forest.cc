@@ -442,17 +442,7 @@ class ForestBuilder {
         }
         if(MemberUpdateIntrinsic(evaluation_,{static_cast<std::uint32_t>(i)}))return;
         if(const auto* update=MemberUpdateAt(evaluation_,{static_cast<std::uint32_t>(i)})) {
-          const TreeOriginId get_origin{graph_.ops[update->read.value].origin.value};
-          const auto base=Use(update->base,get_origin);
-          MemberKey key;
-          if(update->key)key=ComputedKey{Use(*update->key,get_origin)};
-          else {const auto* name=std::get_if<NameId>(&constants_.operations[i]);Require(name,Error::kConstant);key=*name;}
-          const auto rhs=update->rhs?std::optional{Use(*update->rhs,{graph_.ops[update->calculation.value].origin.value})}:std::nullopt;
-          MemberMutationExpr mutation{{base,key},MemberIncrement{}};
-          if (const auto* increment=std::get_if<MemberIncrement>(&update->operation)) mutation.operation=*increment;
-          else { Require(rhs.has_value(),Error::kOwnership); mutation.operation=MemberCompound{std::get<analysis::BinaryOperator>(update->operation),*rhs}; }
-          const auto node=Add(mutation,origin);
-          for(const auto& port:update->ports){forest_.operations[port.operation.value]=node;if(port.operation.value!=i)Combine(node,{graph_.ops[port.operation.value].origin.value});}
+          LowerMutation(*update);
           return;
         }
         if (HasArraySelections(evaluation_)) {
@@ -1086,7 +1076,28 @@ class ForestBuilder {
     });
     return 0;
   }
+  void LowerMutation(const MemberMutationProof& update) {
+    const auto i = update.write.value;
+    const TreeOriginId origin{graph_.ops[i].origin.value};
+    const TreeOriginId get_origin{graph_.ops[update.read.value].origin.value};
+    const auto base=Use(update.base,get_origin);
+    MemberKey key;
+    if(update.key)key=ComputedKey{Use(*update.key,get_origin)};
+    else {const auto* name=std::get_if<NameId>(&constants_.operations[i]);Require(name,Error::kConstant);key=*name;}
+    const auto rhs=update.rhs?std::optional{Use(*update.rhs,{graph_.ops[update.calculation.value].origin.value})}:std::nullopt;
+    MemberMutationExpr mutation{{base,key},MemberIncrement{}};
+    if (const auto* increment=std::get_if<MemberIncrement>(&update.operation)) mutation.operation=*increment;
+    else { Require(rhs.has_value(),Error::kOwnership); mutation.operation=MemberCompound{std::get<analysis::BinaryOperator>(update.operation),*rhs}; }
+    const auto node=Add(mutation,origin);
+    for(const auto& port:update.ports){forest_.operations[port.operation.value]=node;if(port.operation.value!=i)Combine(node,{graph_.ops[port.operation.value].origin.value});}
+  }
   void LowerNested(analysis::OpId id) {
+    if (const auto* arrays = ArrayInitializations(evaluation_)) {
+      if (const auto* mutation = arrays->Mutation(id)) {
+        if (graph_.ops[id.value].result == mutation->value) LowerMutation(*mutation);
+        return;
+      }
+    }
     const auto i = id.value;
     const auto& op = graph_.ops[i]; const TreeOriginId origin{op.origin.value};
     Require(!forest_.operations[i], Error::kOwnership);

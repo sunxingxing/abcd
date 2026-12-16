@@ -38,17 +38,30 @@ function observeLiteralUpdate(module, value, fault) {
     return result;
   };
   const owner = {
+    get items() {
+      event('spread');
+      return { *[Symbol.iterator]() { event('iterate'); yield 2; event('finish'); } };
+    },
     get action() { event('callee'); return invoke('original'); },
     key() { event('key', this === owner); module.set(replacement); return 'value'; },
     tail() { event('tail', this === owner); return 7; },
   };
   module.set(original);
-  try { return {events, value: module.run(owner)}; }
+  try {
+    const result = module.run(owner);
+    return {events, value: Array.isArray(result) ? result.map(x => x === operand ? 'unconverted' : x) : result};
+  }
   catch (error) { return {events, thrown: error === failure ? 'original failure' : error.constructor.name}; }
 }
 
 async function checkLiteralUpdates() {
   const fixtures = {
+    spreadPostfix: 'return [...owner.items, shared.value++];',
+    spreadComputed: 'return [...owner.items, shared[owner.key()]--];',
+    spreadPrefix: 'return [...owner.items, ++shared.value];',
+    spreadCompound: 'return [...owner.items, shared.value += 3];',
+    spreadCaught: 'try { return [...owner.items, shared.value++, owner.tail()]; } catch (e) { return null; }',
+    spreadSeparate: 'const old = shared.value; shared.value = old + 3; return [...owner.items, old];',
     compound: 'return owner.action({amount: shared.value += 3}, owner.tail());',
     computed: 'return owner.action({amount: shared[owner.key()] += 3}, owner.tail());',
     prefix: 'return owner.action({amount: ++shared.value}, owner.tail());',
@@ -75,10 +88,10 @@ async function checkLiteralUpdates() {
       assert.ok(record?.source_complete, `${label} ${JSON.stringify(record?.source_failure)}`);
       const recovered = await import(pathToFileURL(join(out, record.source)));
       const expected = observeLiteralUpdate(original, 5, 'none');
-      const target = name === 'separate' ? 'replacement' : 'original';
+      const target = name === 'separate' || name === 'spreadSeparate' ? 'replacement' : 'original';
       assert.deepEqual(expected.events.filter(event => event[0] === 'set').map(event => event.slice(1, 3)), [[target, true]]);
       for (const value of inputs) {
-        for (const fault of ['none', 'callee', 'key', 'get', 'convert', 'set', 'tail', 'invoke']) {
+        for (const fault of ['none', 'spread', 'iterate', 'finish', 'callee', 'key', 'get', 'convert', 'set', 'tail', 'invoke']) {
           assert.deepEqual(observeLiteralUpdate(recovered, value, fault),
             observeLiteralUpdate(original, value, fault), `${label}/${String(value)}/${fault}`);
           ++scenarios;

@@ -6,6 +6,7 @@
 #include "expression_constants.h"
 #include "abcd/source/evaluation_plan_cause.h"
 #include "abcd/source/source_contract.h"
+#include "member_update.h"
 #include <functional>
 namespace abcd::source {
 struct EvaluationPlan;
@@ -82,6 +83,13 @@ struct ArrayInitializationPlan {
   // Unique syntax consumers of late RHS expressions; guard peers retain their events.
   std::vector<std::optional<analysis::UseId>> nested;
   std::vector<std::optional<analysis::OpId>> guards;
+  // Native updates share a single expression across all effect ports.
+  std::vector<MemberMutationProof> mutations;
+  std::vector<std::optional<std::size_t>> mutation_events;
+  const MemberMutationProof* Mutation(analysis::OpId id) const {
+    if (id.value >= mutation_events.size() || !mutation_events[id.value]) return nullptr;
+    return &mutations.at(*mutation_events[id.value]);
+  }
   // Original eager occurrence -> selected phi. Structural construction does
   // not place the selection. Phase composition seals every such occurrence
   // against its own join, original effect path and exceptional snapshots.
