@@ -37,6 +37,19 @@ struct CorridorLink {
     return EdgeId{block.first_edge.value + successor};
   }
 };
+// A pointer to an empty scope means both sites are outside a try.
+// A null pointer means the lexical placement cannot be shared.
+const std::optional<CatchScope>* CommonCatchScope(const ValueProgram& graph,
+    const ExceptionRegions& layout, OpId producer, OpId consumer) {
+  const auto source = graph.ops[producer.value].block.value;
+  const auto target = graph.ops[consumer.value].block.value;
+  if (source >= graph.phases.size() || target >= graph.phases.size()) return nullptr;
+  const auto from = graph.phases[source].instruction.value;
+  const auto to = graph.phases[target].instruction.value;
+  if (from >= layout.scopes.size() || to >= layout.scopes.size() ||
+      layout.scopes[from] != layout.scopes[to]) return nullptr;
+  return &layout.scopes[from];
+}
 bool SameOperand(const ValueOperand& a, const ValueOperand& b) {
   if (a.index() != b.index()) return false;
   return std::visit([&](const auto& value) {
@@ -448,6 +461,11 @@ bool PhaseCorridors::SameCatch(OpId producer, OpId consumer, ExceptionStageDomai
   // the final expression owner.
   if (Exit(producer) && !Exit(consumer) && plan_.exceptions &&
       !EvaluationMayThrow(graph_, plan_, consumer) && PhiRoot(consumer)) {
+    // A pure phi input has no exceptional edge to compare. Its lexical
+    // placement still determines which handler receives a nested throw.
+    // A copy-free path alone can cross a try boundary.
+    if (const auto* layout = ScopedExceptionLayout::Find(graph_);
+        layout && !CommonCatchScope(graph_, *layout, producer, consumer)) return false;
     const auto& start = positions_[graph_.ops[producer.value].block.value];
     const auto& end = positions_[graph_.ops[consumer.value].block.value];
     return start.Indexed() && start.head == end.head && start.order < end.order &&
@@ -487,12 +505,10 @@ bool PhaseCorridors::PreservesCatchAt(OpId producer, OpId anchor) {
   if (!exit || Exit(EvaluationThrowSite(plan_, anchor)) ||
       EvaluationMayThrow(graph_, plan_, anchor) || HasCatchCopies(producer)) return false;
   const auto* layout = ScopedExceptionLayout::Find(graph_);
-  if (!layout || graph_.phases.empty()) return false;
-  const auto source = graph_.phases[graph_.ops[producer.value].block.value].instruction.value;
-  const auto target = graph_.phases[graph_.ops[anchor.value].block.value].instruction.value;
-  if (source >= layout->scopes.size() || target >= layout->scopes.size()) return false;
-  const auto& scope = layout->scopes[source];
-  if (scope != layout->scopes[target]) return false;
+  if (!layout) return false;
+  const auto* shared = CommonCatchScope(graph_, *layout, producer, anchor);
+  if (!shared) return false;
+  const auto& scope = *shared;
   // A forwarded protected tail may dispatch outside its lexical owner.
   std::optional<TryId> handler;
   if (scope) {
