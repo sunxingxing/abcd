@@ -99,18 +99,29 @@ inline StaticElements PlanStaticElementSequences(
       result.declaration_next[declaration.value] = result.declaration_heads[group.value];
       result.declaration_heads[group.value] = declaration;
     };
+    const auto attach_field = [&](StmtId prelude, StmtId field) {
+      if (result.field_preludes.empty()) result.field_preludes.resize(size);
+      result.field_preludes[prelude.value] = field;
+    };
     for(const auto& use:bindings.scope_uses) {
-      if(use.unlocated||!use.declaration||!use.first||!use.last)continue;
+      if(use.unlocated||!use.first||!use.last)continue;
+      const auto group=owners[use.first->value];
+      const auto prelude = field_scopes[use.last->value];
+      // After declaration folding the first write already owns the binding.
+      // Keep the whole consecutive run with the field without moving an RHS
+      // or requiring an empty declaration that no longer exists.
+      if (!use.declaration) {
+        if (use.private_temporary && prelude && group == prelude)
+          attach_field(*prelude, *use.last);
+        continue;
+      }
       const auto declaration=*use.declaration;
       const auto declaration_group = result.blocks[declaration.value];
-      const auto group=owners[use.first->value];
       if (bindings.omitted[declaration.value] || !declaration_group ||
           order[declaration.value] >= order[use.first->value]) continue;
-      const auto prelude = field_scopes[use.last->value];
       if (prelude && (group == prelude || use.first == use.last) &&
           (declaration_group == prelude || order[declaration.value] < order[prelude->value])) {
-        if (result.field_preludes.empty()) result.field_preludes.resize(size);
-        result.field_preludes[prelude->value] = *use.last;
+        attach_field(*prelude, *use.last);
         // The empty private declaration may precede earlier fields. Every
         // effective use still lies in this initializer's consecutive run.
         if (declaration_group != prelude) move_declaration(declaration, *prelude);
