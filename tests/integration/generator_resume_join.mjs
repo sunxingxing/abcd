@@ -57,7 +57,74 @@ function observe(run, skip, flag, request, value, fail) {
   return {results, events};
 }
 
+function observeCleanup(run, first, second, fail) {
+  const events = [];
+  let remaining = 2;
+  const iterator = run({
+    start() { events.push('start'); return 0; },
+    test() { events.push('test'); return remaining-- > 0; },
+    step(x) { events.push('step'); if (fail) throw 'failure'; return x; },
+    error(e) { events.push(['caught', e]); },
+    done() { events.push('done'); },
+  }, 2);
+  function resume(operation, value) {
+    try { return iterator[operation](value); }
+    catch (error) { return {thrown: error}; }
+  }
+  const results = [resume('next'), resume(first, 'first'), resume(second, 'second'),
+    resume('next'), resume('next'), resume('next')];
+  return {results, events};
+}
+
 try {
+  // A RETURN can suspend again inside its cleanup. An injected THROW at
+  // that suspension enters the local handler without a successful resume.
+  for (const loop of ['while (h.test())', 'for (let i = 0; i < x; ++i)']) {
+    for (const handler of ['catch (error) { h.error(error); }', 'finally { h.done(); }']) {
+      const code = `export function* run(h, x) {
+        try { yield h.start(); } finally {
+          ${loop} { try { yield h.step(x); } ${handler} }
+        }
+      }`;
+      const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
+      // In both SDK layouts the RETURN copy is inside the outer catch.
+      // Its nested RETURN exits immediately, while an uncaught exception
+      // runs the exceptional cleanup copy and can suspend there again.
+      const returned = `export function* run(h, x) {
+        try {
+          try { yield h.start(); } finally {
+            ${loop} {
+              try { yield h.step(x); } catch (error) { h.done(); throw error; }
+              h.done();
+            }
+          }
+        } catch (error) {
+          ${loop} { try { yield h.step(x); } finally { h.done(); } }
+          throw error;
+        }
+      }`;
+      const {run: returnCopy} = await import('data:text/javascript,' + encodeURIComponent(returned));
+      for (const optimization of [0, 2]) {
+        const directory = mkdtempSync(join(output, 'cleanup-'));
+        const input = directory + '.js', abc = directory + '.abc';
+        writeFileSync(input, code);
+        execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+          `--opt-level=${optimization}`, `--output=${abc}`, input]);
+        const destination = join(directory, 'source');
+        execFileSync(structure, [abc, destination, '--workers', '8', '--debug-artifacts']);
+        const {records} = JSON.parse(readFileSync(join(destination, 'manifest.json')));
+        const record = records.find(row => row.source_status !== 2);
+        assert.ok(record?.source_complete, JSON.stringify(record?.source_failure));
+        const {run} = await import(pathToFileURL(join(destination, record.source)));
+        const requests = ['next', 'return', 'throw'];
+        for (const first of requests) for (const second of requests) for (const fail of [false, true]) {
+          const reference = first === 'return' && handler.startsWith('finally') ? returnCopy : original;
+          assert.deepEqual(observeCleanup(run, first, second, fail), observeCleanup(reference, first, second, fail),
+            `${loop} ${handler} O${optimization} ${first} ${second} ${fail}`);
+        }
+      }
+    }
+  }
   for (const [name, body, optimizations = [0, 2]] of choices) {
     const code = `export function* run(probe) { ${body} }`;
     const input = join(output, `${name}.js`);

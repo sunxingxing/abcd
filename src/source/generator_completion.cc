@@ -2318,7 +2318,6 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       if (original_normal) {
         original_normal.reset();
       }
-      std::vector<std::uint8_t>().swap(pending_transport);
       if (!copied_bare_exits.empty()) {
         const auto count = bare_exits.size() + copied_bare_exits.size();
         std::vector<analysis::CompletedAsyncExit> combined;
@@ -2378,7 +2377,15 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         // THROW bypasses them, but its handler starts independent probes for
         // both slots at every yield, including a re-entry into the same loop.
         std::vector<std::uint8_t> covered;
-        if (!yields.empty() || !delegates.empty()) covered.resize(code.size());
+        if (!yields.empty() || !delegates.empty()) {
+          covered.resize(code.size());
+          // Interior seals control entry, not ordinary writes within RETURN
+          // cleanup. Their retained Commit kills the old value on that path
+          // only. Before and injected THROW still follow their own edges.
+          for (auto i = first; i < code.size(); ++i)
+            covered[i] = retained[i] && interior[i] && protocol[i] == ProtocolPart::kSource &&
+                (pending_transport.empty() || !pending_transport[i]);
+        }
         for (const auto& item : yields) {
           for (auto i : {item.prefix + kSaveYieldDone, item.suspend + kStoreResult, item.suspend + kStoreMode})
             covered[i] = retained[i];
@@ -2419,6 +2426,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     }();
     original_flow.reset();
     original_dispatch = {};
+    std::vector<std::uint8_t>().swap(pending_transport);
     if (const auto* error = std::get_if<analysis::AwaitCatchFailure>(&catch_inputs)) {
       failure.pc = error->pc;
       throw error->kind == analysis::AwaitCatchError::kResourceLimit ? Error::kResourceLimit : Error::kKind;
