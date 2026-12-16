@@ -194,15 +194,18 @@ class StructureCheck {
     }
     switch (tree_.invocation) {
       case InvocationForm::kDeclared: break;
-      case InvocationForm::kArrowMethod: {
+      case InvocationForm::kArrowMethod:
+      case InvocationForm::kReceiverMethod: {
         RequireTree(IsArrowCallable(tree_.callable) && tree_.strictness == Strictness::kStrict &&
             tree_.inferred_name,
             Error::kUnsupportedSyntax);
-        bool snapshot = false;
+        bool carrier_required = false;
         for (const auto& node : tree_.expressions) {
-          snapshot |= std::holds_alternative<ArgumentSnapshotExpr>(node.expression);
+          carrier_required |= tree_.invocation == InvocationForm::kReceiverMethod
+              ? std::holds_alternative<ThisExpr>(node.expression)
+              : std::holds_alternative<ArgumentSnapshotExpr>(node.expression);
         }
-        RequireTree(snapshot, Error::kUnsupportedSyntax);
+        RequireTree(carrier_required, Error::kUnsupportedSyntax);
         break;
       }
       default: throw Error::kUnsupportedSyntax;
@@ -482,7 +485,7 @@ class StructureCheck {
         }
       } else if constexpr (std::is_same_v<T, NewTargetExpr>) {
         RequireTree(NativeNewTarget(tree_.identity.contract) && !IsArrowCallable(tree_.callable) &&
-            tree_.invocation != InvocationForm::kArrowMethod && expression.owner == tree_.owner &&
+            tree_.invocation == InvocationForm::kDeclared && expression.owner == tree_.owner &&
             (expression.form==NewTargetForm::kAbiEntry || expression.form==NewTargetForm::kInstruction), Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, ThisExpr>) {
         RequireTree(expression.owner == tree_.owner && tree_.invocation != InvocationForm::kArrowMethod,
@@ -583,7 +586,7 @@ class StructureCheck {
           RequireTree(binding.has_value(), Error::kBinding); scopes_.FreeReference(*binding);
         }
         RequireTree(expression.owner == tree_.owner && tree_.strictness == Strictness::kStrict &&
-            (!IsArrowCallable(tree_.callable) || tree_.invocation == InvocationForm::kArrowMethod), Error::kBinding);
+            (!IsArrowCallable(tree_.callable) || tree_.invocation != InvocationForm::kDeclared), Error::kBinding);
         RequireTree(expression.slots.first <= tree_.arguments.size() &&
             expression.slots.count <= tree_.arguments.size() - expression.slots.first &&
             expression.slots.count == tree_.parameters.size(), Error::kRange);

@@ -89,6 +89,8 @@ void WriteTreePositions(std::ostream& output, const FunctionTree& tree, const Pr
   Array(output, tree.origins, Origin);
   switch (tree.invocation) {
     case InvocationForm::kDeclared: output << ",\"invocation_form\":\"declared\""; break;
+    case InvocationForm::kReceiverMethod:
+      output << ",\"invocation_form\":\"receiver_method\",\"callable_text_policy\":\"recovered\""; break;
     case InvocationForm::kArrowMethod:
       output << ",\"invocation_form\":\"arrow_method\",\"callable_text_policy\":\"recovered\""; break;
   }

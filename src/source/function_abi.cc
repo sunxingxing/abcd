@@ -62,6 +62,7 @@ class AbiBuilder {
     switch (tree_.invocation) {
       case InvocationForm::kDeclared: break;
       case InvocationForm::kArrowMethod:
+      case InvocationForm::kReceiverMethod:
         Require(IsArrowCallable(tree_.callable) && tree_.inferred_name &&
             tree_.strictness == Strictness::kStrict, Error::kSyntax);
         break;
@@ -210,7 +211,8 @@ class AbiBuilder {
         if (symbol && tree_.self == symbol->symbol) Symbol(symbol->symbol, false);
         continue;
       }
-      if (IsArrowCallable(tree_.callable) && std::holds_alternative<ThisExpr>(expression.expression)) {
+      if (IsArrowCallable(tree_.callable) && tree_.invocation == InvocationForm::kDeclared &&
+          std::holds_alternative<ThisExpr>(expression.expression)) {
         Require(std::get<ThisExpr>(expression.expression).owner == tree_.owner &&
             expression.origin.value < tree_.origins.size(), Error::kReceiver);
         const auto* origin = std::get_if<OriginalSite>(&tree_.origins[expression.origin.value]);
@@ -240,7 +242,7 @@ class AbiBuilder {
       if (op.life == analysis::ValueLife::kLive &&
           (analysis::IsValueOperation<analysis::ValueFrameThis>(op.operation)||analysis::IsValueOperation<analysis::ValueThisProperty>(op.operation))) {
         Require(tree_.callable == CallableKind::kFunction || tree_.callable == CallableKind::kAsyncFunction ||
-            IsMethodCallable(tree_.callable) ||
+            IsMethodCallable(tree_.callable) || tree_.invocation == InvocationForm::kReceiverMethod ||
             tree_.callable == CallableKind::kBaseConstructor || IsGeneratorCallable(tree_.callable),
             Error::kReceiver);
         Increment(result_.frame_receiver_reads);
@@ -299,10 +301,12 @@ class AbiBuilder {
     Require(callable_observed == (result_.self_references != 0) &&
         tree_.self.has_value() == callable_observed, Error::kEntry);
     // An arrow's earlier lexical reads do not contribute to its dynamic ABI.
-    Require(!IsArrowCallable(tree_.callable) ||
+    Require(!IsArrowCallable(tree_.callable) || tree_.invocation == InvocationForm::kReceiverMethod ||
         (result_.receiver.operands == 0 && result_.frame_receiver_reads == 0 &&
          result_.receiver.references == 0), Error::kReceiver);
     Require(tree_.invocation != InvocationForm::kArrowMethod || snapshot_, Error::kEntry);
+    if (tree_.invocation == InvocationForm::kReceiverMethod)
+      Require(result_.receiver.references && lexical_receiver_checks_.empty(), Error::kReceiver);
     return {std::move(result_), 0, 0};
   }
  private:
@@ -374,7 +378,7 @@ class AbiBuilder {
       Require(node.form == ArgumentSnapshotForm::kNativeEntry, Error::kParameter);
     Require(graph_.arguments && graph_.arguments->frame == frame_ &&
         node.owner == tree_.owner && tree_.strictness == Strictness::kStrict &&
-        (!IsArrowCallable(tree_.callable) || tree_.invocation == InvocationForm::kArrowMethod) &&
+        (!IsArrowCallable(tree_.callable) || tree_.invocation != InvocationForm::kDeclared) &&
         node.slots.count == frame_.parameters,
         Error::kEntry);
   }

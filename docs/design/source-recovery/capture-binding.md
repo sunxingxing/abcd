@@ -577,7 +577,8 @@ FunctionContext is a typed class/created-owner boundary, not a second body
 pipeline. VerifiedFunction::PrepareClass and PrepareCreated use the same
 private preparation implementation. Initial admitted DEFINEFUNC kinds are
 BASE_CONSTRUCTOR (ordinary function) and ARROW, non-sendable and with kUnseen
-class/literal role. Arrow dynamic receiver reads refuse after ABI census.
+class/literal role. Dynamic receiver reads in an arrow require a verified
+[invocation carrier](argument-snapshots.md#arrow-invocation-carriers-rules-42).
 Incoming captures remain rejected by the fresh input proof. Closure writes and
 home-object uses are not licensed merely by obtaining an owner context.
 

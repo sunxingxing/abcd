@@ -2477,10 +2477,10 @@ class TreePrinter {
       // This object is the name-preserving member base. In a proven value
       // position its braces need no envelope; self-binding IIFEs keep theirs.
       if(start.grouped || Tree().self)Append("(");
-      Append(Tree().invocation == InvocationForm::kArrowMethod && IsAsyncCallable(Tree().callable)
+      Append(Tree().invocation != InvocationForm::kDeclared && IsAsyncCallable(Tree().callable)
           ? "{async [" : "{[");
       Quoted(Tree().names[Tree().inferred_name->value]);
-      if (Tree().invocation == InvocationForm::kArrowMethod) Append("](");
+      if (Tree().invocation != InvocationForm::kDeclared) Append("](");
       else {
         Append("]: ");
         Append(Tree().callable == CallableKind::kAsyncArrow ? "async (" : Tree().callable == CallableKind::kArrow ? "(" :

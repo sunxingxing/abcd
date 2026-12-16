@@ -42,7 +42,14 @@ class Check {
     for (std::size_t i = 1; i < receivers.size(); ++i) {
       Require(receivers[i - 1].Key() < receivers[i].Key(), Error::kSuperReceiver);
     }
-    std::vector<std::optional<FunctionOwnerId>> homes;
+    // A concise method introduces a new [[HomeObject]]. Keep the VM home
+    // for validation, but reject any observation of it across that boundary,
+    // including through a nested arrow.
+    struct Home {
+      std::optional<FunctionOwnerId> owner;
+      bool replaced = false;
+    };
+    std::vector<Home> homes;
     homes.resize(family.members.size());
     Require(family.order.size() == family.members.size() &&
         family.parents.size() == family.members.size(), Error::kHomeObject);
@@ -56,10 +63,12 @@ class Check {
         Require(parent && parent->function.value < homes.size(), Error::kHomeObject);
         if (IsArrowCallable(tree.callable)) homes[id.value] = homes[parent->function.value];
         if (tree.home_object == HomeObjectBinding::kLexicalClass)
-          Require(homes[id.value].has_value(), Error::kHomeObject);
+          Require(homes[id.value].owner.has_value(), Error::kHomeObject);
       }
-      if (tree.home_object == HomeObjectBinding::kClass) homes[id.value] = tree.owner;
-      if (homes[id.value]) Collect(tree, family.members[id.value].flow.original.get(), *homes[id.value], receivers);
+      auto& home = homes[id.value];
+      if (tree.home_object == HomeObjectBinding::kClass) home = {tree.owner};
+      if (tree.invocation != InvocationForm::kDeclared) home.replaced = true;
+      if (home.owner) Collect(tree, family.members[id.value].flow.original.get(), *home.owner, receivers, home.replaced);
     }
     if (obligations_.empty()) return {};
     for (const auto& member : family.members) AddTree(member.tree, member.flow.original.get());
@@ -77,7 +86,7 @@ class Check {
   }
  private:
   void Collect(const FunctionTree& tree, const OriginalFlow* original, FunctionOwnerId home,
-      std::span<const CapturedReceiverIdentity> receivers) {
+      std::span<const CapturedReceiverIdentity> receivers, bool replaced = false) {
     if (tree.home_object == HomeObjectBinding::kNone) return;
     const auto proven = original ? std::span<const OriginalSuperReceiver>(original->super_receivers) :
         std::span<const OriginalSuperReceiver>{};
@@ -91,6 +100,7 @@ class Check {
     for (std::uint32_t i = 0; i < tree.expressions.size(); ++i) {
       const ExprId property{i};
       const auto receiver = SuperPropertyBase(tree.expressions[i].expression);
+      Require(!receiver || !replaced, Error::kHomeObject);
       if (proof != proven.end() && proof->property == property) {
         Require(receiver && proof->base == receiver && SuperReceiverForm(tree, *receiver) &&
             proof->occurrence.value < original->uses.size(), Error::kSuperReceiver);

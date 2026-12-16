@@ -329,25 +329,30 @@ synthetic fixtures into application-corpus or Ark VM differential evidence.
 `CallableKind`. An arrow containing a snapshot can select `kArrowMethod`: the
 unified printer emits a computed-name concise method and extracts it from its
 unexposed object. The result has its own native arguments carrier, the original
-name and declared length, no own prototype, and no construct capability. It is
-NOT a change of the ABC callable kind to an ordinary function. Non-snapshot
-arrows retain arrow syntax.
+name and declared length, no own prototype, and no construct capability. The ABC callable kind stays unchanged.
 
-The structure checker requires a strict arrow, creation-proven name, an actual
-snapshot and the existing resource-failure exclusion. It forbids `ThisExpr` for
-this form. Independent ABI verification continues to reject dynamic receiver,
-LDTHIS and new.target observations; lexical captures remain explicit symbols/
-cells owned by the original enclosing function. The current source AST cannot
-express direct eval or super, so the method's unexposed home object cannot be
-observed. Adding either feature must re-audit this lowering, not simply reuse
-the carrier. LDFUNCTION self identity retains its existing private creation
+A direct VM receiver read instead selects `kReceiverMethod`. OH7
+`ecmascript/interpreter/interpreter-inl.cpp` passes the call receiver to
+the this slot when the call field requests it. The arrow kind selects a
+function without a prototype in `ecmascript/object_factory.cpp`. An
+extracted strict concise method satisfies both obligations. The structure
+checker requires a creation-proven name and a receiver observation. The ABI
+checks the frame and original operand correspondence independently. Lexical
+receiver checks cannot supply a dynamic receiver, and new.target remains
+excluded. A plain arrow keeps its lexical receiver. An arguments-only carrier
+still forbids direct this reads.
+
+The family super check follows the original home along arrow edges. A method
+carrier introduces a different home, so a super property read or write in the
+carrier or a descendant inheriting that home prevents publication.
+LDFUNCTION self identity retains its existing private creation
 binding instead of referring to the temporary object or its method name.
 
-The form still requires the exact snapshot factory. Rules 43 additionally
+Argument snapshots still require the exact snapshot factory. Rules 43 additionally
 accept the user-approved [V3 recovered-text contract](../source-contract-v3.md)
 as the text permission. V1/V2 do not gain this permission implicitly: their
 destination still needs explicit `CallableTextPolicy::kRecovered`, otherwise
-`kCallableText` refuses before output. Positions record `invocation_form: arrow_method`
+`kCallableText` refuses before output. Positions distinguish `arrow_method` and `receiver_method`
 and `callable_text_policy: recovered`; the scope check is repeated on embedding.
 This policy permits different Function.prototype.toString text, not differences
 in calls, parameters, values, effects, constructibility or capture ownership.
@@ -363,10 +368,10 @@ callables by this carrier. Node execution below is not an Ark differential run.
 
 The synthetic matrix now includes the ordinary and arrow variants of read,
 slot write, repeated snapshots, branch, loop and LDFUNCTION self observations,
-plus the three class-method variants (51 total). It checks object identity,
+a receiver stored into a parameter and three class-method variants (52 total). It checks object identity,
 actual argument counts/tails, name/length, own keys/prototype, caller/arguments
 throws, bind constructibility, exact snapshot PCs and changed-destination refusal.
-Forged carrier kinds, missing names and dynamic receiver observations refuse.
+Forged carrier kinds, missing names and unproved receiver observations refuse.
 Selection and structure validation add bounded linear expression scans and one
 typed field per tree; ABI and destination checks reuse their existing passes.
 No CFG, dominance, scope-parent or capture-ownership relation is rewritten.
