@@ -7,15 +7,17 @@ import {recordNodeEvidence} from '../support/isa/oracle_evidence.mjs';
 import assert from 'node:assert/strict';
 import {traceAsyncForOf} from '../support/for_of_async_oracle.mjs';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const [engine, fixtures] = process.argv.slice(2);
-const root = mkdtempSync(join(tmpdir(), 'abcd-close-exits-'));
-try {
+const temporary = mkdtempSync(join(tmpdir(), 'abcd-close-exits-'));
+async function compare(suffix) {
+  const root = join(temporary, 'run' + suffix);
+  mkdirSync(root);
   const out = join(root, 'multi');
-  execFileSync(engine, [join(fixtures, 'multi.abc'), out, '--value-source', '--language-source']);
+  execFileSync(engine, [join(fixtures, 'multi' + suffix + '.abc'), out, '--workers', '8', '--value-source', '--language-source']);
   const records = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.filter(r => r.source_status !== 2);
   assert.equal(records.length, 1);
   assert.equal(records[0].source_status, 0, JSON.stringify(records[0].source_failure));
@@ -73,7 +75,7 @@ try {
       ++cases;
     }
   const caughtOut=join(root,'catch');
-  execFileSync(engine,[join(fixtures,'catch.abc'),caughtOut,'--value-source','--language-source']);
+  execFileSync(engine,[join(fixtures,'catch' + suffix + '.abc'),caughtOut,'--workers','8','--value-source','--language-source']);
   const caughtRecord=JSON.parse(readFileSync(join(caughtOut,'manifest.json'))).records.find(r=>r.source_status!==2);
   assert.equal(caughtRecord.source_status,0,JSON.stringify(caughtRecord.source_failure));
   const caughtFile=join(caughtOut,caughtRecord.source);
@@ -84,7 +86,7 @@ try {
     assert.deepEqual(run(caughtActual,values,mode,outcome,at),run(caughtExpected,values,mode,outcome,at),`catch/${values}/${mode}/${outcome}/${at}`);++cases;
   }
   const asyncOut=join(root,'async');
-  execFileSync(engine,[join(fixtures,'async.abc'),asyncOut,'--value-source','--language-source']);
+  execFileSync(engine,[join(fixtures,'async' + suffix + '.abc'),asyncOut,'--workers','8','--value-source','--language-source']);
   const asyncRecord=JSON.parse(readFileSync(join(asyncOut,'manifest.json'))).records.find(r=>r.source_status!==2);
   assert.equal(asyncRecord.source_status,0,JSON.stringify(asyncRecord.source_failure));
   const asyncFile=join(asyncOut,asyncRecord.source);execFileSync(process.execPath,['--check',asyncFile]);
@@ -94,9 +96,9 @@ try {
     for(const outcome of outcomes)for(const at of [0,1,2])for(const rejected of [false,true]) {
       assert.deepEqual(await traceAsyncForOf(asyncActual,values,mode,outcome,at,rejected),await traceAsyncForOf(asyncExpected,values,mode,outcome,at,rejected),`async/${values}/${mode}/${outcome}/${at}/${rejected}`);++cases;
     }
-  async function liveout(name, exported, source = name + '.js') {
+  async function liveout(name, exported, source = name + '.js', variant = suffix) {
     const output = join(root, name);
-    execFileSync(engine, [join(fixtures, name + '.abc'), output, '--value-source', '--language-source']);
+    execFileSync(engine, [join(fixtures, name + variant + '.abc'), output, '--workers', '8', '--value-source', '--language-source']);
     const record = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(record.source_status, 0, JSON.stringify(record.source_failure));
     const file = join(output, record.source);
@@ -141,9 +143,9 @@ try {
     };
     return fn(receiver, error => visit(['caught', error.message]));
   };
-  for (const opt of [0, 1, 2]) {
+  for (const opt of suffix ? [] : [0, 1, 2]) {
     const name = `saved_iterable-O${opt}`;
-    const saved = await liveout(name, 'read', 'saved_iterable.js');
+    const saved = await liveout(name, 'read', 'saved_iterable.js', '');
     let savedCases = 0;
     for (const values of [[], [3], [3, 8]]) for (const mode of ['normal', 'rows-throw', 'acquire-throw'])
       for (const at of [0, 1, 2]) {
@@ -192,14 +194,14 @@ try {
       ++nestedCases;
     }
   cases += nestedCases;
-  recordNodeEvidence({abc:join(fixtures,'nested.abc'),output:nested.output,original:nested.original,
+  recordNodeEvidence({abc:join(fixtures,'nested' + suffix + '.abc'),output:nested.output,original:nested.original,
     producer:import.meta.url,cases:nestedCases,engine});
 
   // The remaining admission limits are asserted, not counted as semantic passes.
   const gaps = {};
   for (const name of ['labelled']) {
     const dest = join(root, name);
-    execFileSync(engine, [join(fixtures, name + '.abc'), dest, '--value-source', '--language-source']);
+    execFileSync(engine, [join(fixtures, name + suffix + '.abc'), dest, '--workers', '8', '--value-source', '--language-source']);
     const record = JSON.parse(readFileSync(join(dest, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(record.source_status, 3, name);
     assert.ok(record.source_failure.causes.length > 0, name);
@@ -207,10 +209,13 @@ try {
         c.domain === 'abcd::source::ExceptionControlError' && c.value === 4), name);
     gaps[name] = record.source_failure.causes;
   }
-  recordNodeEvidence({abc:join(fixtures,'multi.abc'),output:out,original:join(fixtures,'multi.js'),producer:import.meta.url,cases:270,engine});
-  recordNodeEvidence({abc:join(fixtures,'catch.abc'),output:caughtOut,original:join(fixtures,'catch.js'),producer:import.meta.url,cases:162,engine});
-  recordNodeEvidence({abc:join(fixtures,'async.abc'),output:asyncOut,original:join(fixtures,'async.js'),producer:import.meta.url,cases:324,engine});
-  recordNodeEvidence({abc:join(fixtures,'liveout.abc'),output:last.output,original:last.original,producer:import.meta.url,cases:lastCases,engine});
-  recordNodeEvidence({abc:join(fixtures,'several_breaks.abc'),output:several.output,original:several.original,producer:import.meta.url,cases:severalCases,engine});
-  console.log(JSON.stringify({published: 8, differential_cases: cases, refused: gaps}));
-} finally { rmSync(root, {recursive: true, force: true}); }
+  recordNodeEvidence({abc:join(fixtures,'multi' + suffix + '.abc'),output:out,original:join(fixtures,'multi.js'),producer:import.meta.url,cases:270,engine});
+  recordNodeEvidence({abc:join(fixtures,'catch' + suffix + '.abc'),output:caughtOut,original:join(fixtures,'catch.js'),producer:import.meta.url,cases:162,engine});
+  recordNodeEvidence({abc:join(fixtures,'async' + suffix + '.abc'),output:asyncOut,original:join(fixtures,'async.js'),producer:import.meta.url,cases:324,engine});
+  recordNodeEvidence({abc:join(fixtures,'liveout' + suffix + '.abc'),output:last.output,original:last.original,producer:import.meta.url,cases:lastCases,engine});
+  recordNodeEvidence({abc:join(fixtures,'several_breaks' + suffix + '.abc'),output:several.output,original:several.original,producer:import.meta.url,cases:severalCases,engine});
+  console.log(JSON.stringify({suffix, published: suffix ? 6 : 9, differential_cases: cases, refused: gaps}));
+}
+try {
+  for (const suffix of ['', '.O1']) await compare(suffix);
+} finally { rmSync(temporary, {recursive: true, force: true}); }

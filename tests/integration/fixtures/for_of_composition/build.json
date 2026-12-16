@@ -11,7 +11,8 @@
     "async.js": "e5e08d5b866a22255ad2c33ac23d707c6fb50f1597e2717500215e763337dc28"
   },
   "outputs": {
-    "async.abc": "1e0c9bf5124ae0d1b930b1962d6cc6c2ce182bc1e8ada22542ffde2d8658ab38"
+    "async.abc": "1e0c9bf5124ae0d1b930b1962d6cc6c2ce182bc1e8ada22542ffde2d8658ab38",
+    "async.O1.abc": "38e0990ee7ad68cc21164c36a0752824e241b9723cff39fbd57539bf42f9e6f7"
   },
   "commands": [
     [
@@ -20,6 +21,14 @@
       "--merge-abc",
       "--opt-level=0",
       "--output=tests/integration/fixtures/for_of_composition/async.abc",
+      "tests/integration/fixtures/for_of_composition/async.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--opt-level=1",
+      "--output=tests/integration/fixtures/for_of_composition/async.O1.abc",
       "tests/integration/fixtures/for_of_composition/async.js"
     ]
   ],

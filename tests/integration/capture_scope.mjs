@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 const [structure,fixtures]=process.argv.slice(2);
 const run=(exe,args)=>{const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:16*1024*1024});assert.ifError(r.error);assert.equal(r.status,0,r.stderr+'\n'+r.stdout);return r.stdout;};
 const registry=JSON.parse(readFileSync(join(fixtures,'build.json')));
-assert.equal(registry.fixtures.length,6);
+assert.equal(registry.fixtures.length,9);
 for(const fixture of registry.fixtures){
  const hash=file=>createHash('sha256').update(readFileSync(join(fixtures,file))).digest('hex');
  assert.equal(hash(fixture.source),fixture.sha256,'source identity');
@@ -43,8 +43,8 @@ try {
  for(const [contract,flags] of [['default',[]],['source',['--language-source']]]){
  for(const name of ['async','sync','nested']){
   const oracle=join(dir,name+'-oracle.mjs');writeFileSync(oracle,readFileSync(join(fixtures,name+'.js')));
-  for(const mode of ['O0','default']){
-   const out=join(dir,contract+'-'+name+'-'+mode);run(structure,[join(fixtures,name+(mode==='O0'?'':'.default')+'.abc'),out,'--value-source',...flags]);
+  for(const mode of ['O0','O1','default']){
+   const out=join(dir,contract+'-'+name+'-'+mode);run(structure,[join(fixtures,name+(mode==='O0'?'':'.'+mode)+'.abc'),out,'--workers','8','--value-source',...flags]);
    const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
    assert.equal(records.length,1);const record=records[0];
    // Default builds record zero-size catch handlers; their extent is inferred
