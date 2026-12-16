@@ -364,7 +364,7 @@ class TreePrinter {
       }
       if (const auto* field = std::get_if<PrivateFieldExpr>(&expression.expression)) {
         if (field->field.kind == analysis::PrivateMemberKind::kInstanceMethod &&
-            (!method_template || field->action != analysis::PrivateFieldAction::kRead))
+            field->action != analysis::PrivateFieldAction::kRead)
           throw Error::kUnsupportedContext;
         if (private_fields_.empty() || private_owner != std::pair{field->field.creator, field->field.creation})
           throw Error::kUnsupportedContext;

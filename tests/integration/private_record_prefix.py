@@ -375,8 +375,8 @@ def check_method_signatures(work):
             key = "#method" + methods[0][1]
             assert key + "(arg0)" in body, text
             declarations = "\n".join(re.findall(r"^  #field.*;$", text, re.MULTILINE))
-            # Only the private members come from the decompiler. The harness
-            # supplies the enclosing class and the public call site.
+            # Supply the call site only when the corresponding class
+            # installation or field initializer remains unresolved.
             if name == "computed":
                 assert not declarations and "this.#field0" in body, text
                 # Supply the missing initializer only in the test shell.
@@ -386,7 +386,11 @@ def check_method_signatures(work):
                 other = "#method" + methods[1][1]
                 assert f"static {other}(arg0, arg1)" in body, text
                 call = f"Unit.{other}(x, {call})"
-            restored = f"class Unit {{ {declarations}\n{body}\napply(x) {{ return {call}; }} }}"
+            if name in ("forward", "global_field"):
+                assert "apply(arg0) {" in body, text
+                restored = f"class Unit {{ {declarations}\n{body} }}"
+            else:
+                restored = f"class Unit {{ {declarations}\n{body}\napply(x) {{ return {call}; }} }}"
 
             def evaluate(source):
                 script = source + "\nconsole.log(JSON.stringify([-5, 0, 6].map(x => new Unit().apply(x))))"
@@ -495,8 +499,6 @@ for (const receiver of [peer, {}]) {
 class Unit {{
   {declarations}
   {body}
-  seed(n) {{ this.#field0 = n; }}
-  run(x) {{ return this.{keys[1]}(x); }}
 }}"""
             assert observe(restored) == expected, text
             assert not helper, text
@@ -549,7 +551,7 @@ def check_template_modules(work):
             header = "// Recovered Ark class member bodies\n"
             assert header in text and "return this.#field0 + scale * arg0;" in text, text
             body = "\n".join(line[3:] for line in text.split(header, 1)[1].splitlines() if line.startswith("// "))
-            key, = re.findall(r"(#method[0-9]+)\(arg0\)", body)
+            key, = re.findall(r"^(#method[0-9]+)\(arg0\)", body, re.MULTILINE)
             if name == "import_read":
                 assert external.strip() in text, text
                 # The only import is slot zero. Retarget its narrow external
@@ -562,12 +564,13 @@ def check_template_modules(work):
                 changed = abc.with_stem(abc.stem + "-missing")
                 changed.write_bytes(image)
                 rejected = fragment(changed, changed.with_suffix(""))
-                assert header not in rejected and "Recovered private method signatures" in rejected, rejected
+                assert "Recovered private method signatures" in rejected, rejected
+                assert f"// {key}(arg0) {{" not in rejected and "// run(arg0) {" in rejected, rejected
             else:
                 # Exercise a live binding in a class shell. The late declaration
                 # belongs to the omitted tail and is supplied by the harness.
                 probe = "const m = new Meter(); console.log(m.run(2)); scale = 5; console.log(m.run(2));"
-                shell = f"class Meter {{ #field0 = 1; {body} run(x) {{ return this.{key}(x); }} }}"
+                shell = f"class Meter {{ #field0 = 1; {body} }}"
                 restored = shell + local if name == "late_read" else local + shell
                 for program in (source, restored):
                     result = subprocess.check_output(["node", "--input-type=module", "-e", program + probe],
@@ -624,14 +627,12 @@ for (const failure of ["none", "lookup", "call"]) {
             header = "// Recovered Ark class member bodies\n"
             assert header in text, text
             body = "\n".join(line.removeprefix("// ") for line in text.split(header, 1)[1].splitlines())
-            key, = re.findall(r"(#method[0-9]+)\(arg0\)", body)
+            key, = re.findall(r"^(#method[0-9]+)\(arg0\)", body, re.MULTILINE)
             declarations = "\n".join(re.findall(r"^  #field.*;$", text, re.MULTILINE))
             restored = "".join(helper) + f"""
 class Unit {{
   {declarations}
   {body}
-  count() {{ return this.#field1; }}
-  run(sink, x) {{ this.#field0 = sink; return this.{key}(x); }}
 }}"""
             assert observe(restored) == expected, text
 
@@ -730,8 +731,6 @@ def check_template_children(work):
             shell = f"""class Box {{
   #field0 = 4;
   {body}
-  run(x) {{ return this.{key}(x); }}
-  read() {{ return this.#field0; }}
 }}"""
             probe = """
 const box = new Box();
@@ -759,7 +758,8 @@ console.log(JSON.stringify([read(first), read(second), box.read()]));
                                capture_output=True, check=True, timeout=30)
                 altered = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
                 partial = (target / altered["incomplete_source"]).read_text(encoding="utf-8")
-                assert header not in partial and "Recovered private method signatures" in partial, partial
+                assert "Recovered private method signatures" in partial, partial
+                assert f"// {key}(arg0) {{" not in partial and "// read() {" in partial, partial
 
 
 def check_private_strings(work):
