@@ -1330,6 +1330,15 @@ const AnchorPosition& CompletionTreeView::Anchor(AnchorId id) const {
 ScopeId CompletionTreeView::TryParent(StmtId id, ScopeId parent) const {
   return parents_.empty() ? parent : parents_[id.value].value_or(parent);
 }
+std::vector<std::optional<ScopeId>> CompletionTreeView::RetainedBoundaries() const {
+  if (retained_.empty()) return {};
+  std::vector<std::optional<ScopeId>> roots(tree_.scopes.size());
+  for (const auto& route : retained_) {
+    const auto scope = std::get<BlockStmt>(tree_.statements[route.cleanup.value].statement).scope;
+    roots[scope.value] = scope;
+  }
+  return roots;
+}
 bool CompletionTreeView::RetainedProtection(analysis::OpId operation, ScopeId scope,
     std::optional<analysis::CatchScope> expected) const {
   if (retained_effects_.empty() || !expected) return false;

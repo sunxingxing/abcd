@@ -483,6 +483,23 @@ class CompletionBuilder {
       route.finalizer = index;
     }
   }
+  // A checked break to the cleanup boundary skips the remaining lexical
+  // suffix. Preserve predicate polarity and count that suffix in the other
+  // arm, never as an unconditional continuation.
+  bool SplitCleanup(ControlArms& arms, std::optional<ControlId>& next, ForwardScopeId boundary) const {
+    const auto exits = [&](std::optional<ControlId> id) {
+      if (!id || id->value >= control_.skeleton.nodes.size()) return false;
+      const auto& node = control_.skeleton.nodes[id->value];
+      const auto* exit = std::get_if<RegionTransfer>(&node.synthetic);
+      return exit && exit->scope == boundary && !node.next && !node.arms;
+    };
+    if (!next) return false;
+    if (!arms.fallthrough && exits(arms.taken)) arms = {{}, next};
+    else if (!arms.taken && exits(arms.fallthrough)) arms = {next, {}};
+    else return false;
+    next.reset();
+    return true;
+  }
   std::optional<CompletionPlan::RetainedHandler> RetainedHandler(TryId region, OpId rethrow) {
     const auto& original = *control_.regions[region.value];
     Corridor path;
@@ -543,13 +560,30 @@ class CompletionBuilder {
     }
     if (join && !forward_scope) return {};
     if (!guard || guard->value >= control_.skeleton.nodes.size()) return {};
+    std::optional<ForwardScopeId> boundary;
+    std::optional<ControlId> landing;
+    if (const auto* wrapper = std::get_if<RegionControl>(&control_.skeleton.nodes[guard->value].synthetic)) {
+      const auto& regions = control_.skeleton.forward_regions;
+      if (!regions || wrapper->scope.value >= regions->regions.size()) return {};
+      const auto& scope = regions->regions[wrapper->scope.value];
+      landing = control_.skeleton.nodes[guard->value].next;
+      if (scope.wrapper != guard || !landing || landing->value >= control_.units.size() ||
+          scope.body.value >= control_.skeleton.nodes.size()) return {};
+      // Forward targets index the projected skeleton, not the original SSA graph.
+      if (control_.skeleton.nodes[landing->value].block != scope.target) return {};
+      boundary = wrapper->scope;
+      guard = scope.body;
+    }
     const auto& branch = control_.skeleton.nodes[guard->value];
     if (!branch.arms || !branch.next) return {};
+    auto arms = *branch.arms;
+    auto next = branch.next;
+    if (boundary && !SplitCleanup(arms, next, *boundary)) return {};
     std::optional<Corridor> cleanup;
-    for (const auto arm : {branch.arms->taken, branch.arms->fallthrough}) {
+    for (const auto arm : {arms.taken, arms.fallthrough}) {
       if (!arm) continue;
       Corridor path;
-      if (!Path(*arm, path, false, branch.next, false, true) || path.transfer) return {};
+      if (!Path(*arm, path, false, boundary ? landing : next, false, true, boundary) || path.transfer) return {};
       if (path.operations.empty()) continue;
       if (cleanup) return {};  // This proposal needs one unambiguous effect episode.
       cleanup.emplace(std::move(path));
@@ -938,7 +972,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     return true;
   }
   bool Path(ControlId entry, Corridor& path, bool handler, std::optional<ControlId> stop = {},
-      bool shared_entry = false, bool retained = false) {
+      bool shared_entry = false, bool retained = false, std::optional<ForwardScopeId> boundary = {}) {
     // The checked skeleton owns joins. Compare the two arms separately
     // in preorder, so a matching operation list cannot move effects across
     // a predicate. An arm can end at the enclosing corridor's implicit join.
@@ -1008,8 +1042,11 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         const auto predicate = path.operations.back();
         if (!std::holds_alternative<ValueBranch>(graph_.ops[predicate.value].operation)) return false;
         arms_[predicate] = {};
-        branches.push_back({node.next, node.arms->fallthrough, predicate, path.operations.size()});
-        cursor = node.arms->taken;
+        auto arms = *node.arms;
+        auto next = node.next;
+        if (boundary && branches.empty()) SplitCleanup(arms, next, *boundary);
+        branches.push_back({next, arms.fallthrough, predicate, path.operations.size()});
+        cursor = arms.taken;
       } else cursor = node.next;
     }
     if (!stop) return true;
@@ -1060,11 +1097,13 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     }
     return PairOperation(a, b, completion ? CleanupComparison::kTerminal : CleanupComparison::kOrdinary);
   }
-  bool SameIncomingRead(OpId a, OpId b) const {
+  bool SameCellRead(OpId a, OpId b) const {
     if (!evaluation_.cells) return false;
     const auto& cells = evaluation_.cells->cells;
     const auto left = cells.operations[a.value], right = cells.operations[b.value];
-    return left && right && *left == *right && std::holds_alternative<IncomingCell>(cells.cells[left->value].storage);
+    // Both reads stay in their original environments. Compare resolved
+    // storage (allocation and slot or incoming binding), never load values.
+    return left && right && *left == *right;
   }
   enum class CleanupComparison : std::uint8_t { kOrdinary, kTerminal, kRetainedClose };
   bool RetainedInput(const ValueOperand& input) const {
@@ -1090,14 +1129,14 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     const bool direct = comparison == CleanupComparison::kTerminal ?
         (std::holds_alternative<ValueReturn>(left.operation) ||
         ValueThrowPayload(left.operation)) : CleanupOperation(left.operation);
-    const bool incoming = retained && std::holds_alternative<ValueLexicalLoad>(left.operation) &&
-        std::holds_alternative<ValueLexicalLoad>(right.operation) && SameIncomingRead(a, b);
+    const bool cell = retained && std::holds_alternative<ValueLexicalLoad>(left.operation) &&
+        std::holds_alternative<ValueLexicalLoad>(right.operation) && SameCellRead(a, b);
     const bool guard = retained && evaluation_.cells &&
         IsInitializedCellGuard(graph_, *evaluation_.cells, a) && IsInitializedCellGuard(graph_, *evaluation_.cells, b);
     const bool module = retained && std::holds_alternative<ValueModuleRead>(left.operation) &&
         SameModuleRead(a, b);
-    if ((!direct && !incoming && !guard && !module && !branch) ||
-        (!incoming && !SameCleanupOperation(left.operation, right.operation)) ||
+    if ((!direct && !cell && !guard && !module && !branch) ||
+        (!cell && !SameCleanupOperation(left.operation, right.operation)) ||
         left.normal != right.normal || left.before_throw != right.before_throw ||
         left.exceptional != right.exceptional || left.exception_cause != right.exception_cause ||
         left.use_count != right.use_count || left.result.has_value() != right.result.has_value() ||

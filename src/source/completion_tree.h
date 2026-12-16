@@ -41,6 +41,7 @@ class CompletionTreeView {
   // Relocation of this exact original effect into a selected cleanup block.
   // The original-flow verifier still checks its actual exception target.
   bool RetainedProtection(analysis::OpId, ScopeId, std::optional<analysis::CatchScope>) const;
+  std::vector<std::optional<ScopeId>> RetainedBoundaries() const;
   void Finish(const analysis::ValueProgram&, const EvaluationPlan&, const ForOfEmissionView*,
       TreeFlow&) const;
   const std::vector<SymbolId>& Symbols() const { return symbols_; }

@@ -1952,6 +1952,9 @@ class FlowCheck {
     std::vector<std::optional<analysis::CatchScope>> scopes;
     std::vector<std::uint8_t> resolved;
     std::vector<ScopeId> path;
+    // Propagate cleanup ownership through lexical arms in the same walk.
+    // A nested try or catch stops inheritance at its independent seed.
+    auto retained = sequences_.RetainedBoundaries();
     scopes.resize(tree_.scopes.size()); resolved.resize(tree_.scopes.size());
     path.resize(tree_.scopes.size());
     const auto seed = [&](ScopeId scope, analysis::TryId region, analysis::CatchPart part) {
@@ -1980,6 +1983,8 @@ class FlowCheck {
       const auto parent = cursor ? scopes[cursor->value] : std::nullopt;
       while (count) {
         const auto scope = path[--count];
+        if (!retained.empty() && !retained[scope.value] && tree_.scopes[scope.value].parent)
+          retained[scope.value] = retained[tree_.scopes[scope.value].parent->value];
         scopes[scope.value] = parent; resolved[scope.value] = 1;
       }
     }
@@ -2005,6 +2010,8 @@ class FlowCheck {
       const bool same = expected.has_value() == actual.has_value() &&
           (!expected || (expected->region == actual->region && expected->part == actual->part));
       if (same || sequences_.RetainedProtection(operation, syntax_scope, expected)) return;
+      if (!retained.empty() && retained[syntax_scope.value] &&
+          sequences_.RetainedProtection(operation, *retained[syntax_scope.value], expected)) return;
       // An allocation without a language exception still owns an ordered
       // action and fresh identity. The evaluation checks prove those facts
       // separately. It has no language exception to send to either handler.
