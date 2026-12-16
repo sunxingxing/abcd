@@ -10,6 +10,10 @@ import {pathToFileURL} from 'node:url';
 const [decompiler, compiler, buildDirectory] = process.argv.slice(2);
 const root = mkdtempSync(join(buildDirectory, 'abcd-shared-array-operands-'));
 const retained = {
+  selectedReceiver: 'return [...input, (input.target ?? input).read()];',
+  chainReceiver: 'return [...input, [2, (input.target?.child?.next ?? input).read()]];',
+  nestedReceiver: 'return [...input, [1, (input.target ?? input)[input.key]()]];',
+  explicitReceiver: 'return [...input, (input.target ?? input).read.call(input.other)];',
   increment: 'let n = 1; const a = [++n, input.length, ...input]; return [a, ++n];',
   copy: 'let n = 1; const a = [++n, input.length, ...input]; const saved = n; return [a, saved];',
   repeated: 'let n = 1; const a = [++n, n, ...input]; return [a, n];',
@@ -31,7 +35,20 @@ function observe(run, values, fault, number) {
     events.push(label);
     if (fault === label) throw marker;
   }
+  function receiver(label) {
+    return {
+      label,
+      get child() { event('child'); return {next: this}; },
+      get read() {
+        event('lookup');
+        return function () { event('call'); return this.label; };
+      },
+    };
+  }
   const input = {
+    other: receiver('other'),
+    get target() { event('target'); return values.length ? receiver('selected') : null; },
+    get key() { event('key'); return 'read'; },
     get number() { event('number'); return {valueOf() { event('coercion'); return number; }}; },
     get length() { event('length'); return -0; },
     get [Symbol.iterator]() {
@@ -49,6 +66,7 @@ function observe(run, values, fault, number) {
       };
     },
   };
+  Object.setPrototypeOf(input, receiver('fallback'));
   try {
     const result = run(input);
     if (result[0] === marker) result[0] = 'caught marker';
@@ -87,7 +105,8 @@ try {
       assert.equal(exported.status, 0, label);
       const recovered = (await import(pathToFileURL(join(output, record.source)))).example;
       for (const values of [[], [null, -0, 1n, undefined]]) for (const number of [2, 2n]) {
-        for (const fault of [null, 'number', 'coercion', 'length', 'iterator lookup', 'iterator call', 'next', 'value']) {
+        for (const fault of [null, 'number', 'coercion', 'length', 'iterator lookup', 'iterator call', 'next', 'value',
+                             'target', 'child', 'key', 'lookup', 'call']) {
           assert.deepEqual(observe(recovered, values, fault, number), observe(original, values, fault, number), label);
           ++comparisons;
         }
