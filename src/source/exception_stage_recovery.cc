@@ -578,9 +578,12 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
         }
         // Recovery resolves the qualified bypass to the original action's
         // retained handler before checking the reaching definition here.
-        const auto* actual = std::get_if<FlowOriginalException>(&*failure);
-        need(actual != nullptr);
-        return actual->before;
+        if (const auto* actual = std::get_if<FlowOriginalException>(&*failure)) return actual->before;
+        const auto* step = std::get_if<FlowIterationException>(&*failure);
+        const auto member = iterations.operations[op->value];
+        need(step && step->kind == FlowIterationFailureKind::kStep && step->before &&
+             step->original_exit == exits[op->value]->value && member && member->protocol == step->protocol);
+        return step->before;
       }
       const auto protocol = std::get<IteratorProtocolId>(close.dispatch);
       const auto* actual = std::get_if<FlowIterationException>(&*failure);

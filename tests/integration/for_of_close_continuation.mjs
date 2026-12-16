@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {runInNewContext} from 'node:vm';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -214,6 +216,43 @@ async function checkRetainedFinallyWrite() {
   }
 }
 
+// A step in finally can fail after the outer iterator has closed.
+// The catch must see the cleanup assignment, with no second outer close.
+async function checkNestedSteps() {
+  for (const suspend of [false, true]) {
+    const text = `export async function run(xs, ys, a) {
+      let saved = a.initial;
+      try {
+        try {
+          for (const x of xs) if (a.test(x)) return a.value(x);
+          saved = a.exhausted();
+        } finally {
+          saved = a.cleanup(saved);
+          for (const y of ys) ${suspend ? 'await ' : ''}a.consume(y);
+        }
+      } catch (error) { return a.catch(error, saved); }
+      return a.done(saved);
+    }`;
+    const input = join(work, 'steps-' + suspend + '.js');
+    writeFileSync(input, text);
+    for (const level of [0, 2]) {
+      const out = input + '-' + level;
+      execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
+        '--opt-level=' + level, '--output=' + out + '.abc', input]);
+      execFileSync(engine, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+      const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.ok(row.source_complete, JSON.stringify(row.source_failure));
+      const actual = (await import(pathToFileURL(join(out, row.source)))).run;
+      // Ark re-enters finally on a failed return-path cleanup. Compare
+      // against the original ABC trace, not the pre-compilation JS.
+      const context = {abcdOracleConstructor: actual};
+      await runInNewContext(readFileSync(new URL('./closed_nested_steps.js', import.meta.url), 'utf8'), context);
+      assert.equal(createHash('sha256').update(context.abcdOracleTrace).digest('hex'),
+        '4d55950c9a40f0376f286a54de9c9eeb4e585f5b2b476c99d80544c575fb7ff3');
+    }
+  }
+}
+
 try {
   const input = join(work, 'continuation.js');
   writeFileSync(input, source);
@@ -238,6 +277,7 @@ try {
       }
     }
   }
+  await checkNestedSteps();
   await checkLoopTransfers();
   await checkRetainedFinallyWrite();
 } finally {
