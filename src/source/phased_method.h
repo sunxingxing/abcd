@@ -7,6 +7,7 @@
 #include "phased_body.h"
 
 namespace abcd::source {
+struct PrefixCaptureBinding;
 // Immutable owner for original phase analyses and their working control/value
 // products. Views are assembled on demand: moving this owner never leaves
 // references into moved stack objects. Same-file selection/body is a caller
@@ -22,7 +23,8 @@ class PhasedMethod {
       std::span<const abc::CodeOffset> source_pcs = {},
       std::span<const analysis::YieldSite> yields = {},
       std::optional<abc::CodeOffset> generator_invocation_end = {},
-      std::span<const analysis::PrivateFieldSite> private_fields = {});
+      std::span<const analysis::PrivateFieldSite> private_fields = {},
+      std::span<const PrefixCaptureBinding> prefix = {});
   // Missing child ownership still rejects; staged discovery cannot publish.
   [[nodiscard]] static std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> Evaluate(
       PhasedBody body);
@@ -32,6 +34,8 @@ class PhasedMethod {
   const ModuleAliases* Modules() const;
   ExceptionTreeInput TreeInput(const abc::MethodBody& body) const;
  private:
+  static std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> Evaluate(
+      PhasedBody body, IncomingCells incoming);
   struct Storage;
   explicit PhasedMethod(std::unique_ptr<const Storage> storage);
   std::unique_ptr<const Storage> storage_;

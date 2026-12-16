@@ -3,6 +3,8 @@
 
 #include "abcd/analysis/module_initialization.h"
 #include "phased_method.h"
+#include "prefix_capture.h"
+#include "../analysis/guarded_reads.h"
 
 #include <algorithm>
 #include <limits>
@@ -2270,8 +2272,10 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::B
     const PhasedModuleBinding* binding, std::span<const analysis::AwaitSite> awaits,
     std::span<const abc::CodeOffset> source_pcs, std::span<const analysis::YieldSite> yields,
     std::optional<abc::CodeOffset> generator_invocation_end,
-    std::span<const analysis::PrivateFieldSite> private_fields) {
-  auto built = PhasedBody::Build(context, body, binding, analysis::CapturedValues::kReject,
+    std::span<const analysis::PrivateFieldSite> private_fields,
+    std::span<const PrefixCaptureBinding> prefix) {
+  const auto captures = prefix.empty() ? analysis::CapturedValues::kReject : analysis::CapturedValues::kLanguage;
+  auto built = PhasedBody::Build(context, body, binding, captures,
       analysis::ClosureWrites::kUnknown, awaits, source_pcs, yields, {}, nullptr, {},
       analysis::EnvironmentCarryMode::kReject, IteratorSurface::kNative, LexicalBindingMode::kStrict,
       {}, {}, generator_invocation_end, private_fields);
@@ -2284,16 +2288,50 @@ std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::B
     if(const auto* evaluation=std::get_if<EvaluationFailure>(&failure->cause))return *evaluation;
     return failure->kind;
   }
-  return Evaluate(std::get<PhasedBody>(std::move(built)));
+  auto phases = std::get<PhasedBody>(std::move(built));
+  if (prefix.empty()) return Evaluate(std::move(phases));
+  // A verified prefix authorizes only guarded loads. Match original Before
+  // nodes to the checked graph after await removal, including exceptional uses.
+  const auto tree = phases.TreeInput(body);
+  const auto& input = tree.input;
+  if (std::ranges::none_of(input.environments.bindings, [](const auto& binding) {
+        return std::holds_alternative<analysis::CapturedDepth>(binding.binding.environment);
+      })) return Evaluate(std::move(phases), IncomingCells::kConditional);
+  const auto& graph = phases.Graph();
+  auto proof = analysis::ProveGuardedReads(graph);
+  if (const auto* error = std::get_if<analysis::GuardedReadError>(&proof)) {
+    if (*error == analysis::GuardedReadError::kResourceLimit) return Error::kResourceLimit;
+    if (*error == analysis::GuardedReadError::kWorkLimit) return Error::kWorkLimit;
+    return Error::kCells;
+  }
+  const auto& reads = std::get<analysis::GuardedReads>(proof).reads;
+  for (const auto& binding : input.environments.bindings) {
+    const auto* depth = std::get_if<analysis::CapturedDepth>(&binding.binding.environment);
+    if (!depth) continue;
+    if (binding.instruction >= input.flow.nodes.size() ||
+        !FindPrefixCapture(prefix, {*depth, binding.binding.slot})) return Error::kCells;
+    const auto& node = input.flow.nodes[binding.instruction];
+    const auto site = node.instruction.value;
+    if (node.phase != analysis::ExceptionPhase::kBefore || site >= input.flow.instructions.size() ||
+        !std::holds_alternative<analysis::LexicalLoad>(input.flow.instructions[site].operation) ||
+        site >= graph.input.sites.size()) return Error::kCells;
+    const auto op = graph.input.sites[site];
+    if (!op || !std::ranges::binary_search(reads, *op, {}, &analysis::GuardedRead::read)) return Error::kCells;
+  }
+  return Evaluate(std::move(phases), IncomingCells::kConditional);
 }
 std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::Evaluate(
     PhasedBody body) {
+  return Evaluate(std::move(body), IncomingCells::kReject);
+}
+std::variant<PhasedMethod, PhasedMethodError, EvaluationFailure> PhasedMethod::Evaluate(
+    PhasedBody body, IncomingCells incoming) {
   try {
 
 
     const auto* aliases = body.Modules();
     const auto for_of=body.ForOfInput();
-    auto evaluated = BuildPhasedEvaluationPlan(body.Graph(), IncomingCells::kReject, {},
+    auto evaluated = BuildPhasedEvaluationPlan(body.Graph(), incoming, {},
         aliases ? std::span<const ModuleEvaluation>(aliases->evaluations) : std::span<const ModuleEvaluation>{},
         {}, {}, analysis::ClosureWrites::kUnknown, {}, {}, for_of ? &*for_of : nullptr,
         nullptr, {}, {}, {}, {},

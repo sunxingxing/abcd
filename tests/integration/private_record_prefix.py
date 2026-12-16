@@ -638,13 +638,23 @@ def check_template_captures(work):
     variants = {
         "outer_value": "const scale = globalThis.scale;",
         "outer_namespace": 'import * as scale from "./ref";',
+        "async_outer": "const scale = globalThis.scale;",
+        "async_copy": "const scale = globalThis.scale;",
+        "async_write": "let scale = globalThis.scale;",
         "outer_join": "let scale; if (globalThis.flag) scale = globalThis.a; else scale = globalThis.b;",
     }
     for name, prefix_source in variants.items():
         original = work / f"{name}.js"
+        method = "  #shift(n) { return n + scale.value; }"
+        if name == "async_outer":
+            method = "  async #shift(n) { return await n + scale.value; }"
+        if name == "async_copy":
+            method = "  async #shift(n) { const r = await n; const s = scale; return r + s.value; }"
+        if name == "async_write":
+            method = "  async #shift(n) { scale = await n; return scale.value; }"
         original.write_text(prefix_source + """
 export class Gauge {
-  #shift(n) { return n + scale.value; }
+""" + method + """
   run(x) { return this.#shift(x); }
 }
 """, encoding="utf-8")
@@ -658,12 +668,30 @@ export class Gauge {
             record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
             text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
             assert "Recovered private method signatures" in text, text
-            if name == "outer_join":
+            if name in ("outer_join", "async_write"):
                 assert "Recovered Ark class member bodies" not in text, text
                 continue
             binding, = re.findall(r"source binding (\w+)\)", text)
             source = "scale" if name == "outer_namespace" else "globalThis.scale"
             assert f"let {binding} = {source};" in text, text
+            if name in ("async_outer", "async_copy"):
+                section = text.split("// Recovered Ark class member bodies\n", 1)[-1]
+                body = "\n".join(line[3:] for line in section.splitlines() if line.startswith("// "))
+                key, = re.findall(r"^async (#method[0-9]+)\(", body, re.MULTILINE)
+                assert "await arg0" in body and binding in body, text
+                shell = f"let {binding} = globalThis.scale; class Gauge {{ {body} run(n) {{ return this.{key}(n); }} }}"
+                probe = """
+const g = new Gauge();
+const pending = g.run(3);
+globalThis.scale.value = 8;
+console.log(await pending);
+try { await g.run(Promise.reject(new RangeError())); } catch (error) { console.log(error.name); }
+"""
+                for program in (original.read_text(encoding="utf-8"), shell):
+                    result = subprocess.check_output(["node", "--input-type=module", "-e",
+                        "globalThis.scale = {value: 2};\n" + program + probe], text=True, timeout=10)
+                    assert result.splitlines() == ["11", "RangeError"], text
+                continue
             assert f"return arg0 + {binding}.value;" in text, text
             assert re.search(r"// #method[0-9]+\(arg0\) \{", text), text
 
