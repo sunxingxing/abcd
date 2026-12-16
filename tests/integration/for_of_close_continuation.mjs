@@ -263,6 +263,12 @@ async function checkConditionalCleanup() {
     ['successive', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['forward', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
     ['captured', 'if (actions.enabled) actions.done(actions.detail.value); if (actions.extra) actions.other();'],
+    ['handled', 'try { actions.done(); } catch (e) { actions.fail(e); }'],
+    ['handledCondition', 'try { if (token !== null) actions.done(); } catch (e) { actions.fail(e); }'],
+    ['conditionalHandler', 'if (token !== null) { try { actions.done(); } catch (e) { actions.fail(e); } }'],
+    ['innerHandler', 'try { try { actions.done(); } catch (e) { actions.fail(e); } } catch (e) { actions.other(); }'],
+    ['siblings', 'try { actions.done(); } catch (e) { actions.fail(e); } try { actions.other(); } catch (e) { actions.fail(e); }'],
+    ['rethrow', 'try { actions.done(); } catch (e) { throw e; }'],
     ['nullable', 'if (token !== null) actions.done();'],
     ['nullableElse', 'if (token === null) actions.done(); else actions.other();'],
     ['twoChecks', 'if (token !== null) actions.done(); if (token != null) actions.other();'],
@@ -297,7 +303,8 @@ async function checkConditionalCleanup() {
   for (const [name, cleanup] of cases) {
     const input = join(work, name + '.js');
     const forwarded = name === 'forward' || name === 'captured';
-    const nullable = ['nullable', 'nullableElse', 'twoChecks'].includes(name);
+    const nullable = ['nullable', 'nullableElse', 'twoChecks', 'handled', 'handledCondition', 'conditionalHandler',
+      'innerHandler', 'siblings', 'rethrow'].includes(name);
     const code = `export class Worker {
       ready() { return true; }
       ${forwarded || nullable ? 'async ' : ''}scan(items, actions${nullable ? ', token' : ''}) {
@@ -322,7 +329,7 @@ async function checkConditionalCleanup() {
       execFileSync(engine, [abc, out, '--workers', '8', '--debug-artifacts']);
       const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
       const record = records.find(row => row.source_status !== 2);
-      if (name === 'abrupt' || name === 'closure') {
+      if (name === 'abrupt' || name === 'closure' || name === 'rethrow') {
         assert.equal(record.source_status, 4);
         assert.equal(record.source_omitted_members.length, 1);
         if (name === 'closure') {

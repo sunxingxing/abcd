@@ -448,10 +448,15 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
     const auto& ancestry = *retained_ancestry;
     std::vector<const RetainedReturnSite*> sites;
     sites.reserve(retained_returns.size());
+    std::vector<bool> moved(before.size());
     for (const auto& site : retained_returns) {
       if (!site.wrapper || site.close.index == site.end) return false;
       const auto& children = before[site.close.block.value];
       for (const auto id : std::span(children).subspan(site.close.index, site.end - site.close.index)) {
+        // Catches inside a moved subtree run after selection. Only handlers
+        // left in the protected body can cancel the pending return.
+        if (moved[id.value]) return false;
+        moved[id.value] = true;
         // Existing source bindings retain their original lexical declarations.
         if (std::holds_alternative<DeclarationStmt>(tree.statements[id.value].statement)) return false;
       }
@@ -502,6 +507,7 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
       std::vector<StmtId> pending{wrapper};
       while (!pending.empty()) {
         const auto id = pending.back(); pending.pop_back();
+        if (moved[id.value]) continue;
         const auto& syntax = tree.statements[id.value].statement;
         if (const auto* nested = std::get_if<TryStmt>(&syntax); nested && nested->handler) {
           const auto caught = nested->handler->body;
@@ -954,6 +960,7 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
       const auto placement = *positions[receipt.statement.value];
       Require(placement.index > 0);
       assignment(before[placement.block.value][placement.index - 1], selector);
+      cleanup_parents(test->consequent);
       retained_edits.push_back({placement.block, placement.index - 1, placement.index, std::move(lists[test->consequent.value])});
       bound = {*found, recovered.region, original, outer_id, receipt.statement, cleanup_tests[i], test->consequent};
     }
