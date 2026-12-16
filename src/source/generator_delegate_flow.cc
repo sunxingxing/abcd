@@ -85,10 +85,10 @@ class DelegateFlow {
       RegisterId state, const abc::FrameLayout& frame, const GeneratorNames& names,
       const ExceptionFlow& flow, const ExceptionDispatch& dispatch,
       const ExceptionSsa& ssa, std::span<DelegateModeFact> constants,
-      YieldExecution execution)
+      YieldExecution execution, DelegateOrigins* origins = nullptr)
       : body_(body), begin_(begin), limit_(limit), state_(state), frame_(frame),
         names_(names), flow_(flow), dispatch_(dispatch), ssa_(ssa),
-        constants_(constants), execution_(execution), visited_(&memory_),
+        constants_(constants), execution_(execution), origins_(origins), visited_(&memory_),
         initial_prefix_(&memory_), entry_reads_(&memory_), names_cache_(&memory_),
         tail_rejections_(&memory_) {}
 
@@ -105,6 +105,7 @@ class DelegateFlow {
   void Visit(Path&);
   Value Read(Path&, const ScalarSlot&);
   Value Read(Path&, const ScalarValue&);
+  bool IsState(Path&, const ScalarSlot&);
   Value ReadOriginal(const Path&, const ScalarSlot&);
   Value OriginalConstant(std::size_t at, RegisterId);
   void Write(Path&, const ScalarSlot&, Value);
@@ -140,6 +141,7 @@ class DelegateFlow {
   const ExceptionSsa& ssa_;
   std::span<DelegateModeFact> constants_;
   YieldExecution execution_;
+  DelegateOrigins* origins_;
   std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
   std::pmr::set<std::size_t> visited_, initial_prefix_;
   std::pmr::set<RegisterId> entry_reads_;
@@ -258,15 +260,31 @@ Value DelegateFlow::OriginalConstant(std::size_t at, RegisterId reg) {
   return result;
 }
 
+bool SameSlot(const ScalarSlot& left, const ScalarSlot& right) {
+  const auto* a = std::get_if<RegisterId>(&left);
+  const auto* b = std::get_if<RegisterId>(&right);
+  return a ? b && *a == *b : !b;
+}
+
+bool DelegateFlow::IsState(Path& path, const ScalarSlot& slot) {
+  const auto value = Read(path, slot);
+  if (value == Value::kState) return true;
+  if (value != Value::kUnknown || !origins_ || Asynchronous()) return false;
+  // A catch may receive the original generator via a saved copy or phi.
+  // Check the particular SSA use, never the recycled physical slot.
+  for (const auto& use : ssa_.Reads(OriginalNode(flow_, path.at, ExceptionPhase::kBefore))) {
+    if (!SameSlot(ssa_.Values()[use.value.value].slot, slot)) continue;
+    auto& facts = origins_->values;
+    if (facts.empty()) facts = ProveGeneratorOrigins(body_, frame_, flow_, ssa_, origins_->creation);
+    return use.value.value < facts.size() && facts[use.value.value].kind == GeneratorOriginKind::kGenerator;
+  }
+  return false;
+}
+
 Value DelegateFlow::ReadOriginal(const Path& path, const ScalarSlot& slot) {
   if (path.original_reads.empty()) return Value::kUnknown;
-  const auto* reg = std::get_if<RegisterId>(&slot);
-  const auto node = OriginalNode(flow_, path.at, ExceptionPhase::kBefore);
-  for (const auto& use : ssa_.Reads(node)) {
-    const auto& actual = ssa_.Values()[use.value.value].slot;
-    const auto* actual_reg = std::get_if<RegisterId>(&actual);
-    const auto matches = reg ? actual_reg && *reg == *actual_reg : !actual_reg;
-    if (!matches) continue;
+  for (const auto& use : ssa_.Reads(OriginalNode(flow_, path.at, ExceptionPhase::kBefore))) {
+    if (!SameSlot(ssa_.Values()[use.value.value].slot, slot)) continue;
     const auto read = std::ranges::lower_bound(path.original_reads, use.value, {}, &Path::OriginalRead::value);
     if (read != path.original_reads.end() && read->value == use.value) return read->meaning;
   }
@@ -630,7 +648,7 @@ void DelegateFlow::ReadResume(Path& path, CoroutineReadKind kind, Value output) 
   Visit(path);
   const auto value = LiftCoroutineInstruction(Site(path.at).decoded, frame_.registers);
   const auto* op = std::get_if<CoroutineRead>(&value);
-  Require(op && op->kind == kind && Read(path, op->state) == Value::kState);
+  Require(op && op->kind == kind && IsState(path, op->state));
   Write(path, Accumulator{}, output);
   ++path.at;
 }
@@ -640,7 +658,7 @@ void DelegateFlow::Await(Path& path, Value operand, Value result, std::optional<
     NextEffect(path);
     const auto value = LiftCoroutineInstruction(Site(path.at).decoded, frame_.registers);
     const auto* op = std::get_if<CoroutineTransfer>(&value);
-    Require(op && op->kind == kind && Read(path, op->state) == Value::kState &&
+    Require(op && op->kind == kind && IsState(path, op->state) &&
         Read(path, op->value) == input);
     if (observes_exception || path.trace_tail) ObserveEffect(path, closing);
     else Visit(path);
@@ -757,7 +775,7 @@ void DelegateFlow::Iterate(Path& path, Value payload, bool present) {
   Visit(path);
   const auto value = LiftCoroutineInstruction(Site(path.at).decoded, frame_.registers);
   const auto* op = std::get_if<CoroutineTransfer>(&value);
-  Require(op && op->kind == CoroutineTransferKind::kSuspend && Read(path, op->state) == Value::kState &&
+  Require(op && op->kind == CoroutineTransferKind::kSuspend && IsState(path, op->state) &&
       Read(path, op->value) == Value::kResult);
   Require(!suspend_ || *suspend_ == path.at);
   suspend_ = path.at++;
@@ -964,9 +982,9 @@ std::variant<DelegateReturnTail, FunctionEmitError> ProveDelegateReturnTail(
 DelegateProofResult ProveGeneratorDelegateFlow(const abc::MethodBody& body, std::size_t begin,
     std::size_t limit, RegisterId state, const abc::FrameLayout& frame, const GeneratorNames& names,
     const ExceptionFlow& flow, const ExceptionDispatch& dispatch, const ExceptionSsa& ssa,
-    std::span<DelegateModeFact> constants, YieldExecution execution) {
+    std::span<DelegateModeFact> constants, YieldExecution execution, DelegateOrigins* origins) {
   try {
-    return DelegateFlow(body, begin, limit, state, frame, names, flow, dispatch, ssa, constants, execution).Prove();
+    return DelegateFlow(body, begin, limit, state, frame, names, flow, dispatch, ssa, constants, execution, origins).Prove();
   } catch (Error error) {
     return error;
   } catch (abc::MetadataError error) {
