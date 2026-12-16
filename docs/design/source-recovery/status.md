@@ -1,5 +1,12 @@
 # 当前状态
 
+## 分支中连续选择的参数归属
+
+- [分阶段选择](../../../src/source/phase_selection_operands.cc)在重放时由内层 eager 运算和外层调用重复登记同一 producer/use，独立验证与初始计划不一致。原版在 [自建回归](../../../tests/integration/conditional_argument_arithmetic.mjs) 的 chained API 17 O0 失败。五组独立变体在三档优化都触发相同的操作数差异。
+- 问题也可出现在嵌套条件和重复读取中。新增 chained、repeated、separate 覆盖合并、独立 getter、不同参数边界、异常和未选分支。两个 API 各三档共 504 次新增 Node 对照。
+- 两条路径都保留顺序、作用域和异常证明。在依赖闭合后，PublishArgumentOccurrences 使用原有 EarlierLink 的唯一输入和实参根，仅由仍存活的完整参数区间发布重复的直接使用。独立出现的读取保留。索引存在时增加线性扫描和每链接一个标志，无额外图或求解。
+- 本地重建后 27 项定向 CTest 通过。目标记录及先前两条成员更新记录均完整导出。新记录通过 Node 语法及 SDK O0，SDK O1/O2 的 JS、TS 输入都触发优化器 AppendInput 断言，仍需隔离。未验证真实运行行为或全量回归。
+
 ## 成员更新参数与短路谓词
 
 - 共同原因见 [更新验证](../../../src/source/member_update.cc) 和 [参数索引](../../../src/source/reference_arguments.h)。更新在谓词快照发布前建立，验证时快照指向判断点，覆盖了原来的 phi 观察关系。修复前自建的逻辑或、逻辑与、空值合并在 O0/O1/O2 都丢失了相同的外层调用。
