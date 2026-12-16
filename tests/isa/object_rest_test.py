@@ -169,12 +169,17 @@ export function run(o) {
      if source in published and effectful in published:
       subprocess.run(['node', ROOT/'tests/integration/isa_object_rest.mjs', source,
           published[source], effectful, handler, published[effectful]], check=True)
- def test_refusals(self):
+ def test_parameter_key(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    js=root/'unsaved-key.js';js.write_text('export function f(o,k){const {[k]:v,...rest}=o;return [v,rest];}')
    abc=root/'unsaved-key.abc';subprocess.run([COMPILER,'--module','--merge-abc',js,'--output='+str(abc)],check=True,capture_output=True)
-   record=export_fixture(abc,root/'unsaved-key');self.assertNotEqual(record['source_status'],0);self.assertTrue(record.get('source_failure') or record.get('source_causes'))
+   record=export_fixture(abc,root/'unsaved-key')
+   self.assertEqual(record['source_status'],0,record)
+   self.assertIn('selectRestKey', (root/'unsaved-key'/record['source']).read_text())
+ def test_refusals(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d)
    for profile in [Profile.DYNAMIC1206,Profile.DYNAMIC2400]:
     abc=root/('unguarded-'+profile.name+'.abc');abc.write_bytes(build(specimen('CREATEOBJECTWITHEXCLUDEDKEYS_IMM8_V8_V8',profile,False))[0]);out=root/('unguarded-'+profile.name);record=export_fixture(abc, out);self.assertNotEqual(record['source_status'],0)
 
@@ -188,9 +193,9 @@ for (const mode of modes) {
     const log = [];
     const mark = (event, value) => { log.push(event); if (event === fault) throw sentinel; return value; };
     const symbol = Symbol('entry');
-    const objectKey = {[Symbol.toPrimitive]() { return mark('coerce', 'a'); }};
+    const objectKey = {[Symbol.toPrimitive]() { return mark('coerce', mode === 'repeat' ? 'b' : 'a'); }};
     const pair = mode === 'symbol' ? [symbol, symbol] : mode === 'number' ? [1, 'b'] :
-        mode === 'object' ? [objectKey, objectKey] : mode === 'undefined' ? [undefined, 'b'] :
+        (mode === 'object' || mode === 'repeat') ? [objectKey, objectKey] : mode === 'undefined' ? [undefined, 'b'] :
         mode === 'same' ? ['a', 'a'] : ['a', 'b'];
     let reads = 0;
     let bReads = 0;
@@ -199,6 +204,7 @@ for (const mode of modes) {
       make() { if (this !== key) throw 'receiver'; return this.name; }
     };
     const source = {
+      get key() { return mark('excluded', 55); },
       get a() { return mark('get:a', 11); },
       get b() { return mark(++bReads === 1 ? 'get:b' : 'get:b-again', 22); },
       get '01'() { return mark('get:01', 33); },
@@ -206,7 +212,7 @@ for (const mode of modes) {
     };
     globalThis.selectRestKey0 = key;
     try {
-      const [value, rest] = globalThis.abcdOracleConstructor(mode === 'null-source' ? null : source, key);
+      const [value, rest] = globalThis.abcdOracleConstructor(mode === 'null-source' ? null : source, parameter ? pair[1] : key);
       if (rest.caught) rows.push([mode, fault, log, value === sentinel ? 'sentinel' : value.name || value]);
       else rows.push([mode, fault, log, value, Object.keys(rest), rest[symbol]]);
     } catch (error) {
@@ -233,17 +239,20 @@ globalThis.abcdOracleTrace = JSON.stringify(rows);
         # Run each object probe on a fresh VM and compare its complete trace.
         for fault in ('', 'get:b', 'get:s', 'coerce'):
             scenarios.append((['object'], [fault]))
-        drivers = []
-        for index, (modes, faults) in enumerate(scenarios):
-            driver = root / f'trace{index}.js'
-            driver.write_text(f'const modes = {json.dumps(modes)};\nconst faults = {json.dumps(faults)};\n' + harness)
-            trace_abc = driver.with_suffix('.abc')
-            compile_source(driver, trace_abc, 2, 'js', module=False)
-            drivers.append(trace_abc)
+        for fault in ('', 'get:a', 'get:b-again', 'coerce'):
+            scenarios.append((['repeat'], [fault]))
+        drivers = {False: [], True: []}
+        for parameter in drivers:
+            for index, (modes, faults) in enumerate(scenarios):
+                driver = root / f'trace{parameter}-{index}.js'
+                driver.write_text(f'const parameter = {json.dumps(parameter)}; const modes = {json.dumps(modes)};\nconst faults = {json.dumps(faults)};\n' + harness)
+                trace_abc = driver.with_suffix('.abc')
+                compile_source(driver, trace_abc, 2, 'js', module=False)
+                drivers[parameter].append(trace_abc)
 
-        def trace(abc):
+        def trace(abc, parameter):
             rows = []
-            for driver in drivers:
+            for driver in drivers[parameter]:
                 invocation = subprocess.run([oracle, driver, abc, 'fixture', 'bind'],
                                             check=True, capture_output=True, text=True, timeout=20)
                 marker = 'ABCD-ARK-TRACE '
@@ -253,6 +262,8 @@ globalThis.abcdOracleTrace = JSON.stringify(rows);
 
         count = 0
         cases = [
+            ('parameter', 'key', False),
+            ('caught-parameter', 'key', True),
             ('member', 'key.name', False),
             ('call', 'key.make()', False),
             ('protected', 'key.name', True),
@@ -268,8 +279,13 @@ globalThis.abcdOracleTrace = JSON.stringify(rows);
             for original_level in (0, 2):
                 abc = root / 'bind.abc'
                 compile_source(source, abc, original_level, 'js')
-                expected = trace(abc)
-                assert expected[0][2][:3] == ['key1', 'key2', 'get:b'], expected[0]
+                expected = trace(abc, key == 'key')
+                if key == 'key':
+                    # Ark excludes the identifier spelling and reads with its runtime value.
+                    assert expected[0][2][0] == 'get:b', expected[0]
+                    assert 'excluded' not in expected[0][2], expected[0]
+                else:
+                    assert expected[0][2][:3] == ['key1', 'key2', 'get:b'], expected[0]
                 out = root / f'{name}-{original_level}'
                 record = export_fixture(abc, out)
                 assert record['source_status'] == 0, record
@@ -280,7 +296,7 @@ globalThis.abcdOracleTrace = JSON.stringify(rows);
                 for roundtrip_level in (0, 2):
                     compiled = root / 'roundtrip.abc'
                     compile_source(emitted, compiled, roundtrip_level, 'ts')
-                    actual = trace(compiled)
+                    actual = trace(compiled, key == 'key')
                     assert len(actual) == len(expected), (key, original_level, roundtrip_level)
                     for original, recovered in zip(expected, actual):
                         assert recovered == original, (name, original_level, roundtrip_level, original, recovered)

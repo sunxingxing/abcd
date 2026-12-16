@@ -323,6 +323,28 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
   bool requires_ark = false;
   std::vector<std::uint8_t> consumed,captured;consumed.resize(tree.statements.size());captured.resize(tree.symbols.size());for(auto binding:tree.closure_captures){captured[binding.value]=1;}
   const auto target=[&](SymbolId binding,ScopeId scope){RequireTree(binding.value<tree.symbols.size()&&PrivateTarget(tree,binding)&&!captured[binding.value],kProof);queries[query++]={binding,scope};};
+  // A computed key is a read, never a destructuring destination. A
+  // parameter is stable across intervening getters only if the binding
+  // cannot be assigned, captured or aliased by mapped arguments.
+  std::vector<std::uint8_t> written;
+  const auto key_read = [&](SymbolId binding, ScopeId scope) {
+    RequireTree(binding.value < tree.symbols.size(), kProof);
+    if (tree.symbols[binding.value].kind != BindingKind::kParameter)
+      return target(binding, scope);
+    RequireTree(tree.strictness == Strictness::kStrict && !captured[binding.value], kProof);
+    if (written.empty()) {
+      written.resize(tree.symbols.size());
+      for (const auto& expression : tree.expressions) {
+        if (const auto* assignment = std::get_if<AssignmentExpr>(&expression.expression)) {
+          if (const auto symbol = Target(*assignment)) written[symbol->value] = 1;
+        } else if (const auto* update = std::get_if<UpdateExpr>(&expression.expression)) {
+          written[update->symbol.value] = 1;
+        }
+      }
+    }
+    RequireTree(!written[binding.value], kProof);
+    queries[query++] = {binding, scope};
+  };
   for (const auto& pattern : original.object_rests) {
     RequireTree(pattern.statement.value < tree.statements.size() && !consumed[pattern.statement.value]++, kProof);
     const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[pattern.statement.value].statement);
@@ -394,13 +416,12 @@ void VerifyObjectRestSurface(const FunctionTree& tree,const OriginalFlow& origin
         RequireTree(key_index < rest->keys.count, kProof);
         const auto key = tree.arguments[rest->keys.first + key_index];
         if (const auto* read = std::get_if<SymbolExpr>(&tree.expressions[key.value].expression)) {
-          target(read->symbol, destination);
-          RequireTree(!captured[read->symbol.value], kProof);
+          key_read(read->symbol, destination);
         } else RequireTree(std::holds_alternative<TreeLiteral>(tree.expressions[key.value].expression), kProof);
         // Only inert reads are moved into the Ark projection. The two
         // original producers stay at their checked evaluation sites.
         if (field.split_key)
-          if (const auto snapshot = Read(tree, computed->expression)) target(*snapshot, destination);
+          if (const auto snapshot = Read(tree, computed->expression)) key_read(*snapshot, destination);
       }
       ++key_index;
     }
