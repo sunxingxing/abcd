@@ -265,9 +265,17 @@ std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram
       if (owner.placement == CleanupPlacement::kBodyTail)
         Require(ancestry.Contains(protected_region->handler->body, *rethrow));
       else {
-        Require(positions[wrapper->value].has_value());
-        const auto after = *positions[wrapper->value];
-        Require(ancestry.Contains(after.block, *rethrow) && !ancestry.Contains(*wrapper, *rethrow));
+        auto boundary = *wrapper;
+        if (owner.forward_scope) {
+          Require(owner.forward_scope->value >= flow.first_control.value);
+          const auto index = owner.forward_scope->value - flow.first_control.value;
+          Require(index < flow.control_statements.size());
+          boundary = flow.control_statements[index];
+          Require(ancestry.Contains(boundary, *wrapper));
+        }
+        Require(positions[boundary.value].has_value());
+        const auto after = *positions[boundary.value];
+        Require(ancestry.Contains(after.block, *rethrow) && !ancestry.Contains(boundary, *rethrow));
       }
     }
     const auto end = *positions[terminal->value];

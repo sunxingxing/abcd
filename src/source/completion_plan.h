@@ -63,6 +63,7 @@ struct CompletionPlan {
     CleanupPlacement placement = CleanupPlacement::kBodyTail;
     std::vector<ControlId> path;
     std::vector<analysis::OpId> cleanup;
+    std::optional<ControlId> forward_scope;
   };
   std::vector<RetainedHandler> retained_handlers;
   struct RetainedReturn {

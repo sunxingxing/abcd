@@ -6,11 +6,13 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <map>
 #include <new>
 #include <stdexcept>
 #include <type_traits>
 
 #include "control_skeleton.h"
+#include "forward_control.h"
 
 namespace abcd::source {
 bool NeedsYieldCleanup(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
@@ -311,25 +313,27 @@ class CompletionBuilder {
       if (!scope) continue;
       route.protection = *scope;
       path.operations.pop_back();
+      // A literal spelled inside the return is not a cleanup statement.
+      // Retain its original path and the independent payload availability
+      // check. Materialized copies still participate in cleanup pairing.
+      const auto terminal_use = graph_.ops[route.terminal.value].first_use;
+      std::erase_if(path.operations, [&](OpId id) {
+        const auto& placement = evaluation_.operations[id.value];
+        return placement.kind == EvaluationKind::kInline && placement.consumer == terminal_use &&
+            std::holds_alternative<ValueCopy>(graph_.ops[id.value].operation) &&
+            !std::holds_alternative<ValueId>(route.payload) && Operand(id, 0) == route.payload;
+      });
       route.path = std::move(path.nodes);
       route.cleanup = std::move(path.operations);
       Append(plan.retained_returns, std::move(route));
     }
     if (plan.retained_returns.empty()) return;
     std::vector<RethrowOwner> rethrows;
-    IndexHandlerRethrows(plan, rethrows);
+    std::vector<CompletionPlan::RetainedHandler> candidates;
+    IndexHandlerRethrows(plan, rethrows, candidates);
     const auto handlers_stamp = ++stamp_;
-    for (const auto& handler : plan.retained_handlers) MarkCleanupDefinitions(handler.path, handlers_stamp);
-    for (auto& route : plan.retained_returns) {
-      const auto& owner = rethrows[ScopeIndex(route.protection)];
-      ++stamp_;
-      if (!owner.ambiguous && owner.finalizer &&
-          MatchesRetainedCleanup(route, plan.retained_handlers[*owner.finalizer].cleanup,
-              handlers_stamp)) {
-        route.finalizer = owner.finalizer;
-        route.shared_rethrow = owner.shared_rethrow;
-      }
-    }
+    for (const auto& handler : candidates) MarkCleanupDefinitions(handler.path, handlers_stamp);
+    BindCleanupOwners(plan, rethrows, candidates, handlers_stamp);
   }
   std::optional<CatchScope> Scope(WorkBlockId block) const {
     const auto instruction = graph_.phases[block.value].instruction;
@@ -346,7 +350,8 @@ class CompletionBuilder {
   std::size_t ScopeIndex(CatchScope scope) const {
     return 2 * std::size_t(scope.region.value) + (scope.part == CatchPart::kHandler);
   }
-  void IndexHandlerRethrows(CompletionPlan& plan, std::vector<RethrowOwner>& rethrows) {
+  void IndexHandlerRethrows(const CompletionPlan& plan, std::vector<RethrowOwner>& rethrows,
+                            std::vector<CompletionPlan::RetainedHandler>& candidates) {
     rethrows.resize(2 * exceptions_.regions.size());
     for (const auto& route : plan.retained_returns) {
       rethrows[ScopeIndex(route.protection)].required = true;
@@ -386,14 +391,14 @@ class CompletionBuilder {
     // comparison and rethrow. Retain that same operation across the join
     // instead of requiring the throw operand to be the raw catch value.
     for (std::size_t i = 0; i < shared_rethrows_.size(); ++i) {
-      if (!shared_guards_[i] || !shared_rethrows_[i]) continue;
+      if ((!shared_guards_[i] && (forward_joins_.empty() || !forward_joins_[i])) || !shared_rethrows_[i]) continue;
       auto& owner = rethrows[ScopeIndex({TryId{static_cast<std::uint32_t>(i)}, CatchPart::kProtected})];
       if (!owner.required || owner.rethrow) continue;
       owner.rethrow = shared_rethrows_[i];
       owner.shared_rethrow = true;
     }
-    // The handler is outside its own protection. Resolve both incoming
-    // contexts in lexical order, without walking ancestors for every arm.
+    // Record only local cleanup proposals. A handler executes outside
+    // its own protected scope, so inheritance is resolved at the use.
     for (const auto region : exceptions_.layout.source_order) {
       auto& protected_arm = rethrows[ScopeIndex({region, CatchPart::kProtected})];
       // A direct identity-only handler can relay an exception after a
@@ -401,25 +406,103 @@ class CompletionBuilder {
       if (protected_arm.rethrow && !protected_arm.ambiguous) {
         auto handler = RetainedHandler(region, *protected_arm.rethrow);
         if (handler) {
-          if (handler->cleanup.empty()) protected_arm = {};
+          if (handler->cleanup.empty()) protected_arm.rethrow.reset();
           else {
-            protected_arm.finalizer = static_cast<std::uint32_t>(plan.retained_handlers.size());
-            Append(plan.retained_handlers, std::move(*handler));
+            protected_arm.finalizer = static_cast<std::uint32_t>(candidates.size());
+            Append(candidates, std::move(*handler));
           }
         }
       }
+    }
+  }
+  // A nested rethrow only competes for a return if its complete cleanup
+  // could pair with that return. Index active protected scopes by cardinality,
+  // then prove every operation and operand of the unique candidate. Never
+  // choose between two plausible owners or bypass an unproved handler.
+  void BindCleanupOwners(CompletionPlan& plan, const std::vector<RethrowOwner>& owners,
+                         std::vector<CompletionPlan::RetainedHandler>& handlers,
+                         std::size_t handlers_stamp) {
+    if (handlers.empty()) return;
+    struct Scope {
+      std::vector<std::size_t> children, returns;
+    };
+    const auto root = owners.size();
+    std::vector<Scope> scopes(root + 1);
+    for (const auto region : exceptions_.layout.source_order) {
       const auto parent = exceptions_.layout.regions[region.value].parent;
-      if (!parent) continue;
-      const auto incoming = rethrows[ScopeIndex(*parent)];
-      rethrows[ScopeIndex({region, CatchPart::kHandler})] = incoming;
-      if (!protected_arm.rethrow) protected_arm = incoming;
-      else protected_arm.ambiguous |= incoming.ambiguous || incoming.rethrow.has_value();
+      for (const auto part : {CatchPart::kProtected, CatchPart::kHandler}) {
+        const auto id = ScopeIndex({region, part});
+        if (owners[id].required) scopes[parent ? ScopeIndex(*parent) : root].children.push_back(id);
+      }
+    }
+    for (std::size_t i = 0; i < plan.retained_returns.size(); ++i)
+      scopes[ScopeIndex(plan.retained_returns[i].protection)].returns.push_back(i);
+    struct Visit { std::size_t scope; bool leaving; };
+    std::vector<Visit> pending{{root, false}};
+    std::map<std::size_t, std::vector<std::size_t>> active;
+    std::size_t depth = 0;
+    while (!pending.empty()) {
+      const auto [scope, leaving] = pending.back();
+      pending.pop_back();
+      if (scope != root && owners[scope].rethrow) {
+        const auto& owner = owners[scope];
+        if (owner.ambiguous || !owner.finalizer) continue;
+        auto& candidates = active[handlers[*owner.finalizer].cleanup.size()];
+        if (leaving) {
+          candidates.pop_back();
+          --depth;
+          continue;
+        }
+        candidates.push_back(scope);
+        ++depth;
+        pending.push_back({scope, true});
+      }
+      for (const auto child : scopes[scope].children) pending.push_back({child, false});
+      for (const auto index : scopes[scope].returns) {
+        auto& route = plan.retained_returns[index];
+        const auto found = active.find(route.cleanup.size());
+        if (found == active.end() || found->second.size() != 1) continue;
+        const auto& owner = owners[found->second.front()];
+        ++stamp_;
+        if (MatchesRetainedCleanup(route, handlers[*owner.finalizer].cleanup, handlers_stamp)) {
+          route.finalizer = owner.finalizer;
+          route.shared_rethrow = owner.shared_rethrow || depth > 1;
+        }
+      }
+    }
+    // A rethrow alone is not a cleanup certificate. Publish only handlers
+    // paired to an actual return, sharing one owner across matching routes.
+    std::vector<std::optional<std::uint32_t>> published(handlers.size());
+    for (auto& route : plan.retained_returns) {
+      if (!route.finalizer) continue;
+      auto& index = published[*route.finalizer];
+      if (!index) {
+        index = static_cast<std::uint32_t>(plan.retained_handlers.size());
+        Append(plan.retained_handlers, std::move(handlers[*route.finalizer]));
+      }
+      route.finalizer = index;
     }
   }
   std::optional<CompletionPlan::RetainedHandler> RetainedHandler(TryId region, OpId rethrow) {
     const auto& original = *control_.regions[region.value];
     Corridor path;
-    bool complete = Path(original.handler, path, true);
+    const auto join = forward_joins_.empty() || shared_rethrows_.empty() ||
+        shared_rethrows_[region.value] != rethrow ? std::nullopt : forward_joins_[region.value];
+    auto entry = original.handler;
+    if (control_.skeleton.forward_regions) {
+      const auto& scopes = control_.skeleton.forward_regions->regions;
+      // Region wrappers introduce labels, not executable handler sites.
+      std::size_t wrappers = 0;
+      while (entry.value < control_.skeleton.nodes.size()) {
+        const auto* wrapper = std::get_if<RegionControl>(&control_.skeleton.nodes[entry.value].synthetic);
+        if (!wrapper) break;
+        if (++wrappers > scopes.size() || wrapper->scope.value >= scopes.size()) return {};
+        const auto& scope = scopes[wrapper->scope.value];
+        if (scope.wrapper != entry) return {};
+        entry = scope.body;
+      }
+    }
+    bool complete = Path(entry, path, true);
     if (complete && !path.transfer && !path.operations.empty() && path.operations.back() == rethrow) {
       path.operations.pop_back();
       return CompletionPlan::RetainedHandler{region, rethrow, {}, CleanupPlacement::kBodyTail,
@@ -427,13 +510,29 @@ class CompletionBuilder {
     }
     if (path.nodes.empty()) return {};
     auto guard = control_.skeleton.nodes[path.nodes.back().value].next;
+    std::optional<ControlId> forward_scope;
     auto placement = CleanupPlacement::kBodyTail;
     // Encoded protection can end at an independently verified region port.
     // The lexical continuation already carries the registered original target.
     if (guard && guard->value < control_.units.size()) {
       const auto* exit = std::get_if<TryExitUnit>(&control_.units[guard->value]);
-      if (exit && exit->region == region && exit->part == CatchPart::kHandler && exit->target == original.exit) {
-        const auto next = control_.skeleton.nodes[original.wrapper.value].next;
+      if (exit && exit->region == region && exit->part == CatchPart::kHandler &&
+          exit->target == (join ? join : original.exit)) {
+        auto next = control_.skeleton.nodes[original.wrapper.value].next;
+        if (join) {
+          const auto port = control_.skeleton.nodes[guard->value].next;
+          if (!port || port->value >= control_.skeleton.nodes.size()) return {};
+          const auto* transfer = std::get_if<RegionTransfer>(&control_.skeleton.nodes[port->value].synthetic);
+          const auto& scopes = control_.skeleton.forward_regions->regions;
+          if (!transfer || transfer->scope.value >= scopes.size()) return {};
+          const auto& scope = scopes[transfer->scope.value];
+          if (scope.wrapper.value >= control_.skeleton.nodes.size()) return {};
+          forward_scope = scope.wrapper;
+          next = control_.skeleton.nodes[scope.wrapper.value].next;
+          if (!next || next->value >= control_.units.size()) return {};
+          const auto* phase = std::get_if<PhaseControlUnit>(&control_.units[next->value]);
+          if (!phase || phase->block != *join) return {};
+        }
         if (!next) return {};
         path = {};
         complete = Path(*next, path, false, {}, true);
@@ -442,6 +541,7 @@ class CompletionBuilder {
         placement = CleanupPlacement::kAfterTry;
       }
     }
+    if (join && !forward_scope) return {};
     if (!guard || guard->value >= control_.skeleton.nodes.size()) return {};
     const auto& branch = control_.skeleton.nodes[guard->value];
     if (!branch.arms || !branch.next) return {};
@@ -458,7 +558,7 @@ class CompletionBuilder {
     // Keep the guard and the original join. Pairing the effect occurrences
     // grants no permission to execute this handler's cleanup unconditionally.
     return CompletionPlan::RetainedHandler{region, rethrow, guard, placement,
-        std::move(cleanup->nodes), std::move(cleanup->operations)};
+        std::move(cleanup->nodes), std::move(cleanup->operations), forward_scope};
   }
   void MarkCleanupDefinitions(std::span<const ControlId> path, std::size_t stamp,
       std::optional<std::size_t> preserve = {}) {
@@ -602,15 +702,22 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
           multiple[o] || !rethrows[o])
         continue;
       const auto region = *catches[input.caught->value];
-      if (!control_.regions[region.value] || control_.regions[region.value]->exit != phi->block) continue;
+      if (!control_.regions[region.value]) continue;
+      const bool implicit = control_.regions[region.value]->exit == phi->block;
+      if (!implicit && (!evaluation_.for_of || !control_.skeleton.forward_regions)) continue;
       // Multiple tests are still printable, but do not choose a finalizer
       // boundary arbitrarily.
       if (candidates[region.value]) {
         shared_guards_[region.value].reset();
+        if (!forward_joins_.empty()) forward_joins_[region.value].reset();
         continue;
       }
       candidates[region.value] = 1;
-      shared_guards_[region.value] = guards[o];
+      if (implicit) shared_guards_[region.value] = guards[o];
+      else {
+        if (forward_joins_.empty()) forward_joins_.resize(control_.regions.size());
+        forward_joins_[region.value] = phi->block;
+      }
       if (!by_comparison.empty()) {
         const auto matches = std::ranges::equal_range(by_comparison, comparison.operation, {},
             &HoleRethrow::comparison);
@@ -996,6 +1103,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
   std::vector<Peer> peers_;
   std::vector<std::optional<ValueOperand>> canonical_;
   std::vector<std::optional<std::size_t>> exits_;
+  std::vector<std::optional<WorkBlockId>> forward_joins_;
   std::vector<std::optional<OpId>> shared_guards_, shared_rethrows_;
   std::vector<std::uint8_t> shared_visits_;
   std::vector<std::optional<ControlId>> shared_loops_;
