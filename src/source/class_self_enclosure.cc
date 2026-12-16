@@ -5,9 +5,11 @@
 #include <array>
 #include <charconv>
 #include <limits>
+#include <map>
 #include <new>
 #include <stdexcept>
 
+#include "abcd/source/global_reference.h"
 #include "abcd/source/module_enclosure.h"
 #include "class_family_inputs.h"
 #include "class_inner_scope.h"
@@ -16,6 +18,7 @@
 #include "descendant_classes.h"
 #include "family_tree.h"
 #include "module_aliases.h"
+#include "sendable_module_binding.h"
 #include "tree_constants.h"
 #include "tree_structure.h"
 
@@ -475,6 +478,47 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     AvoidCaptureShadowing(tree, q);
     const auto& function = p.initializer_family.members[0].function;
     const auto* phase = function.Phase();
+    // Only the enclosing record can match a guarded private slot to a
+    // unique store. Never publish the draft-local module identities.
+    std::vector<ModuleSyntax> additional;
+    const auto& graph = function.Graph();
+    auto constants = q.Take<TreeConstants>(
+        ResolveTreeConstants(f, h, i, p.context.Target(), graph),
+        Error::kCorrespondence);
+    if (phase && !p.evaluation.guarded_reads.empty()) {
+      q.Require(p.initializer_family.sendable_slots && p.initializer_family.sendable_slots->class_storage, Error::kScope);
+      std::vector<analysis::OpId> guards;
+      std::map<std::uint32_t, const SendableModuleBinding*> pending;
+      for (const auto& pair : p.evaluation.guarded_reads) {
+        const auto& op = graph.ops[pair.read.value];
+        const auto* load = std::get_if<analysis::SendableLoad>(&op.operation);
+        q.Require(load != nullptr, Error::kGuard);
+        const auto slot = load->address.slot;
+        q.Require(globals && module_enclosure && !load->address.depth.value &&
+                  slot.value < globals->sendable_module_bindings.size(), Error::kScope);
+        const auto& binding = globals->sendable_module_bindings[slot.value];
+        q.Require(binding.target && binding.target->owner == module_enclosure->Owner() &&
+                  binding.kind == SendableModuleBinding::Kind::kClass, Error::kScope);
+        pending.emplace(slot.value, &binding);
+        guards.push_back(pair.guard);
+        constants.operations[pair.read.value] = SendableModuleReadConstant{slot, *binding.target, phase->ModuleDomain()};
+      }
+      std::sort(guards.begin(), guards.end());
+      q.Take<NamedTdzConstantsResolved>(ResolveNamedTdzConstants(f, h, i, function.Method(), graph, guards,
+          constants.operations, constants.texts), Error::kGuard);
+      const auto* aliases = phase->Phases().Modules();
+      std::size_t next = aliases ? aliases->aliases.size() : 0;
+      q.Require(tree.modules.size() == next + pending.size(), Error::kScope);
+      for (const auto& [slot, binding] : pending) {
+        auto& alias = tree.modules[next++];
+        q.Require(alias.symbol.value < tree.symbols.size(), Error::kScope);
+        const auto name = tree.symbols[alias.symbol.value].name;
+        q.Require(name.value < tree.names.size() && tree.names[name.value] == binding->name, Error::kGuard);
+        alias.target = *binding->target;
+        additional.push_back({alias.target, name, ModuleAccess::kReadOnly, NameEvidence::kMetadata});
+      }
+      std::ranges::sort(additional, {}, &ModuleSyntax::target);
+    }
     if (module_enclosure && !tree.modules.empty()) {
       q.Require(
           module_enclosure->Identity() == tree.identity &&
@@ -482,8 +526,16 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
           Error::kScope);
       if (phase) {
         const auto* aliases = phase->Phases().Modules();
-        q.Require(aliases && aliases->owner == module_enclosure->Owner(), Error::kScope);
-        q.Take<std::uint64_t>(VerifyModuleAliasTree(*aliases, p.evaluation, tree), Error::kScope);
+        if (aliases) {
+          q.Require(aliases->owner == module_enclosure->Owner(), Error::kScope);
+          q.Take<std::uint64_t>(VerifyModuleAliasTree(*aliases, p.evaluation, tree, additional), Error::kScope);
+        } else {
+          // A module with only private reads has no ordinary alias table.
+          q.Require(!additional.empty(), Error::kScope);
+          const ModuleAliases ordinary{function.Identity(), function.Method(), function.Record(),
+              module_enclosure->Owner(), graph.revision, graph.cfg_revision, {}, {}, {}, {}, {}, {}};
+          q.Take<std::uint64_t>(VerifyModuleAliasTree(ordinary, p.evaluation, tree, additional), Error::kScope);
+        }
       } else {
         const auto& member = function.Normal();
         auto aliases = q.Take<ModuleAliases>(
@@ -555,10 +607,6 @@ ClassSelfInitializationDiagnostic BindDeferredClassSelf(
     q.failure.location = OperationLocation(
         creator.Graph(), p.initialization.Evidence().call.call,
         creator.Method());
-    const auto& graph = function.Graph();
-    auto constants = q.Take<TreeConstants>(
-        ResolveTreeConstants(f, h, i, p.context.Target(), graph),
-        Error::kCorrespondence);
     if (!p.nested.creators.empty() && p.nested.creators.front().Key() == std::pair{0U, 0U}) {
       for (const auto& task : p.nested.creators.front().Plan().tasks) {
         q.Require(task.operation.value < constants.operations.size(), Error::kOccurrence);

@@ -1,6 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <algorithm>
+#include <map>
 #include <new>
 #include <stdexcept>
 #include <tuple>
@@ -10,7 +12,9 @@
 #include "class_tree.h"
 #include "creator_classes.h"
 #include "family_file.h"
+#include "receiver_cell.h"
 #include "tree_checks.h"
+#include "tree_constants.h"
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -384,6 +388,44 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
         syntax.syntax.names.push_back(name);
       }
     }
+    // The record has not assigned its private module symbols yet. Give each
+    // checked slot a draft-local identity disjoint from the ordinary aliases.
+    // Enclosure must link it to a verified store before publishing the tree.
+    std::vector<GuardedRead> guarded;
+    if (phase && family.sendable_slots && family.sendable_slots->class_storage) {
+      const auto& slots = *family.sendable_slots;
+      std::vector<OpId> guards;
+      for (const auto& pair : phase->GuardedReads().reads) {
+        const auto* load = std::get_if<SendableLoad>(&graph.ops[pair.read.value].operation);
+        if (!load || InitializerReceiverLoad(&input.families[0].context, graph.ops[pair.read.value])) continue;
+        check.Require(!load->address.depth.value && load->address.slot.value < slots.count &&
+                      slots.record == phase->Record() && slots.identity == function.Identity(), Error::kScope);
+        guarded.push_back(pair);
+        guards.push_back(pair.guard);
+      }
+      if (!guards.empty()) {
+        std::sort(guards.begin(), guards.end());
+        check.Take<NamedTdzConstantsResolved>(ResolveNamedTdzConstants(input.file, input.header, input.index,
+            function.Method(), graph, guards, syntax.operations, syntax.syntax.texts), Error::kGuard);
+        std::uint64_t base = 0;
+        for (const auto& alias : syntax.syntax.modules)
+          base = std::max(base, std::uint64_t(alias.target.symbol.value) + 1);
+        std::map<std::uint32_t, ModuleSyntax> pending;
+        for (const auto& pair : guarded) {
+          const auto slot = std::get<SendableLoad>(graph.ops[pair.read.value].operation).address.slot;
+          const auto* name = std::get_if<std::shared_ptr<const NamedTdzConstant>>(&syntax.operations[pair.guard.value]);
+          check.Require(name && *name && (*name)->spelling, Error::kGuard);
+          check.Require(base + slot.value <= UINT32_MAX && syntax.syntax.names.size() < UINT32_MAX, Error::kResourceLimit);
+          const ModuleSymbol target{aliases ? aliases->owner : ModuleOwnerId{}, {static_cast<std::uint32_t>(base + slot.value)}};
+          const NameId id{static_cast<std::uint32_t>(syntax.syntax.names.size())};
+          auto [it, inserted] = pending.emplace(slot.value, ModuleSyntax{target, id, ModuleAccess::kReadOnly, NameEvidence::kMetadata});
+          if (inserted) syntax.syntax.names.push_back(*(*name)->spelling);
+          else check.Require(syntax.syntax.names[it->second.name.value] == *(*name)->spelling, Error::kGuard);
+          syntax.operations[pair.read.value] = SendableModuleReadConstant{slot, target, phase->ModuleDomain()};
+        }
+        for (const auto& entry : pending) syntax.syntax.modules.push_back(entry.second);
+      }
+    }
     const NameId class_name{
         static_cast<std::uint32_t>(syntax.syntax.names.size())};
     syntax.syntax.names.reserve(syntax.syntax.names.size() + 1);
@@ -411,7 +453,7 @@ BuildClassSelfClassDraft(const ClassSelfInitializationInput& input,
     auto evaluation = check.Take<EvaluationPlan>(
         phase ? BuildPhasedEvaluationPlan(graph, IncomingCells::kConditional,
             family.members[0].children, module_evaluations, cell_demands,
-            phase_creator.Initializers(), phase->Locals().writes, arrays, {},
+            phase_creator.Initializers(), phase->Locals().writes, arrays, guarded,
             iteration ? &*iteration : nullptr, phase->SelfOrder(), phase->Phases().Classes().definitions,
             {}, {}, {}, phase->Phases().ExceptionControlPlan(),
             EvaluationPlan::CellCoverage::kAccesses, ReceiverUses::kMemberReference,

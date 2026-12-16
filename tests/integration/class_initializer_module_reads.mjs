@@ -110,6 +110,18 @@ function observeIterator({run}, fault) {
 const sendableClass = 'class Cell { constructor() { "use sendable"; } }';
 const asyncCell = 'async () => { try { return new Cell(); } catch (error) { return null; } }';
 const classReads = {
+  direct: ['static type = Cell; static echo(Cell) { return Cell; }', ({Consumer}) => {
+    const marker = {};
+    assert.equal(Consumer.echo(marker), marker);
+    return new Consumer.type();
+  }],
+  distinct: ['static types = [Cell, Other, Cell]; static instance = new Other();', ({Consumer}) => {
+    const [first, other, last] = Consumer.types;
+    assert.equal(first, last);
+    assert.notEqual(first, other);
+    assert.equal(Consumer.instance.constructor, other);
+    return new first();
+  }, 'class Other { constructor() { "use sendable"; } }'],
   nested: ['static make = () => new Cell();', module => module.Consumer.make()],
   asyncNested: [`static make = ${asyncCell};`, module => module.Consumer.make()],
   instance: [`make = ${asyncCell};`, module => new module.Consumer().make()],
@@ -248,7 +260,18 @@ try {
       const actual = await load(text);
       assert.deepEqual(await observeSendable(actual, construct), await observeSendable(expected, construct));
       ++cases;
-      if (name !== 'asyncNested' || api !== 18) continue;
+      if (name === 'direct') {
+        const late = `export class Early { static self = Early; static type = Cell; } ${sendableClass}`;
+        await assert.rejects(load(late), ReferenceError);
+        writeFileSync(input, late);
+        compile(input, abc);
+        const output = out + '-late';
+        const early = read(abc, output);
+        assert.equal(early?.source_complete, true);
+        await assert.rejects(load(readFileSync(join(output, early.source), 'utf8')), ReferenceError);
+        ++cases;
+      }
+      if (!['asyncNested', 'direct'].includes(name) || api !== 18) continue;
       const rewritten = source + 'export function rewrite(value) { Cell = value; }';
       writeFileSync(input, rewritten);
       compile(input, abc);
