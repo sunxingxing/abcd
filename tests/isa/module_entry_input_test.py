@@ -17,7 +17,7 @@ from isa_paths import build_dir, tool
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'support/abc'))
-from builder import FunctionCode, Instruction, Label, Module, Profile, build
+from builder import Catch, FunctionCode, Instruction, Label, Module, Profile, build
 
 BUILD = build_dir()
 NODE = os.environ.get('ABCD_TEST_NODE', 'node')
@@ -249,15 +249,65 @@ assert.deepEqual(log, ['get', 'arg', 'call']);
                 node = subprocess.run([NODE, '--input-type=module', '-e', oracle, model.as_uri()],
                                       capture_output=True, text=True)
                 self.assertEqual(node.returncode, 0, node.stderr)
-                # Guarded loads do not authorize a mutable global helper.
+                # The saved reference independently justifies the receiver
+                # retry. A guarded import cannot make Reflect.apply exact.
                 guard = Instruction(OPCODES['THROW_UNDEFINEDIFHOLEWITHNAME_PREF_ID16'],
                                     bytes((3, 0)), opcode_width=2)
                 guarded = Module((load[0], guard, load[1]) + get + save + expose + invoke,
                                  registers=4, pool_strings=('method', 'argument', 'obj'),
                                  imports=fixture.imports, exports=fixture.exports)
-                _, exact, _ = self.export(directory, guarded, f'guarded-{copied}')
-                self.assertEqual(exact['source_status'], 3, exact)
-                self.assertIn('CallReferenceError', str(exact))
+                run, guarded_record, output = self.export(directory, guarded, f'guarded-{copied}')
+                self.assertEqual(run.returncode, 3)
+                self.assertEqual(guarded_record['source_status'], 5, guarded_record)
+                source = (output / guarded_record['approximate_source']).read_text()
+                self.assertIn('Reflect.apply', source)
+                model.write_text(source)
+                node = subprocess.run([NODE, '--input-type=module', '-e', oracle, model.as_uri()],
+                                      capture_output=True, text=True)
+                self.assertEqual(node.returncode, 0, (source, node.stderr))
+
+    def test_phased_callback_store(self):
+        with tempfile.TemporaryDirectory(dir=BUILD) as temporary:
+            base = initializer_write_in_callback()
+            start, end, handler, done = map(Label, range(4))
+            for mode in ('direct', 'copy', 'absent'):
+                entry = base.instructions[:4]
+                if mode == 'copy':
+                    entry = (op('MOV_V8_V8', 0, 1),) + entry[2:]
+                elif mode == 'absent':
+                    entry = ()
+                code = entry + (start,) + base.instructions[4:-3] + (
+                    end, op('RETURNUNDEFINED'), handler, op('RETURNUNDEFINED'), done)
+                fixture = Module(code, functions=base.functions, pool_strings=base.pool_strings,
+                                 exports=base.exports, catches=(Catch(start, end, handler, done),))
+                run, record, output = self.export(Path(temporary), fixture, mode)
+                if mode == 'absent':
+                    self.assertEqual(run.returncode, 3, record)
+                    self.assertIn({'domain': 'abcd::source::ModuleAliasError', 'value': 5},
+                                  record['source_failure']['causes'])
+                    continue
+                self.assertEqual(run.returncode, 0, (run.stderr, record))
+                source = (output / record['source']).read_text()
+                self.assertEqual(source.count('declare var value: unknown;'), 1)
+                self.assertEqual(source.count('value = 1;'), 1)
+                self.assertIn('catch', source)
+                model = Path(temporary) / 'callback.mjs'
+                model.write_text(source.replace('declare var ', 'var ').replace(': unknown;', ';'))
+                oracle = '''
+import assert from 'node:assert/strict';
+const observed = [];
+globalThis.observe = fn => {
+  observed.push(fn);
+  if (observed.length === 2) { fn(); throw Error('after write'); }
+};
+const mod = await import(process.argv[1]);
+assert.equal(observed.length, 2);
+assert.notEqual(observed[0], observed[1]);
+assert.equal(mod.value, 1);
+'''
+                node = subprocess.run([NODE, '--input-type=module', '-e', oracle, model.as_uri()],
+                                      capture_output=True, text=True)
+                self.assertEqual(node.returncode, 0, (source, node.stderr))
 
     def test_child_only_store(self):
         with tempfile.TemporaryDirectory(dir=BUILD) as temporary:

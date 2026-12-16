@@ -37,6 +37,9 @@ struct ModuleAliases {
   // Bound for the record's module entry: its local aliases are entry-owned
   // declarations (local, mutable `let`), never references.
   bool entry = false;
+  // First write relying on the record's provisional ambient storage.
+  // The family must discharge this against the actual entry binding.
+  std::optional<abc::CodeOffset> ambient_write;
 };
 enum class ModuleAliasError : std::uint8_t {
   kIdentity, kCoverage, kGuardName, kResourceLimit, kWorkLimit, kInitialization

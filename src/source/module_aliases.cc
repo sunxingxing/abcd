@@ -191,10 +191,12 @@ class AliasBinder {
       // STMODULEVAR can initialize Hole, whereas native assignment has TDZ.
       // Reuse the immutable creation-time premise, across arbitrary child CFG
       // and effects. Never infer initialization from a metadata export row.
-      if (!input_.entry && !context_.AmbientStore(write->slot.value) && (!input_.entry_modules || !input_.entry_modules->Contains(write->slot)) &&
+      if (!input_.entry && (!input_.entry_modules || !input_.entry_modules->Contains(write->slot)) &&
           !GuardedWrite(analysis::OpId{static_cast<std::uint32_t>(i)}, write->slot)) {
         Require(op.origin.value < graph.origins.size(), Error::kCoverage);
-        throw ModuleAliasFailure{Error::kInitialization, graph.origins[op.origin.value].pc};
+        const auto pc = graph.origins[op.origin.value].pc;
+        if (!context_.AmbientStore(write->slot.value)) throw ModuleAliasFailure{Error::kInitialization, pc};
+        if (!result_.ambient_write) result_.ambient_write = pc;
       }
       Require(op.origin.value < graph.origins.size() && op.use_count == 1 && !op.result &&
           op.first_use.value < graph.uses.size(), Error::kCoverage);
@@ -238,6 +240,7 @@ class AliasBinder {
   // native `x = v` (TDZ checked at the assignment) is equivalent. One effect
   // order per method; O(guards + B log B) for blocks B.
   bool GuardedWrite(analysis::OpId write, analysis::ModuleSlot slot) {
+    if (input_.guards.pairs.empty()) return false;
     const auto& graph = input_.graph;
     if (!guard_slots_) {
       auto built = BuildEffectOrder(graph);

@@ -190,6 +190,7 @@ class FamilyTrees {
         Require(member.classes.empty(), FamilyTreeError::kContext);
       }
     }
+    std::optional<std::pair<FamilyId, abc::CodeOffset>> ambient_write;
     Reserve(syntaxes_, family.members.size()); syntaxes_.resize(family.members.size());
     for (std::size_t i = entry ? 1 : 0; i < family.members.size(); ++i) {
       member_ = FamilyId{static_cast<std::uint32_t>(i)};
@@ -294,6 +295,8 @@ class FamilyTrees {
                     {first_name}, ModuleAccess::kMutable));
           }
           aliases = &*normal_aliases;
+          if (!ambient_write && aliases->ambient_write)
+            ambient_write.emplace(member_, *aliases->ambient_write);
         }
         Require(aliases && aliases->record == modules_->record() && aliases->owner == module_owner_ &&
             aliases->first_name.value <= first_name, FamilyTreeError::kModules);
@@ -1478,6 +1481,12 @@ class FamilyTrees {
         return std::ranges::binary_search(capture_gaps,id,{},&CaptureGap::member);
       };
       MarkCaptureDependents(result, known_gap);
+    }
+    if (ambient_write) {
+      const auto& tree = result.members[result.root.value].tree;
+      if (!tree.self || tree.self_form != SelfForm::kModuleEntryInput)
+        throw FamilyTreeFailure{ambient_write->first,
+            ModuleAliasFailure{ModuleAliasError::kInitialization, ambient_write->second}};
     }
     const auto enclosure = VerifyFamilyEnclosure(result);
     if (const auto* failure = std::get_if<FamilyEnclosureFailure>(&enclosure)) {
