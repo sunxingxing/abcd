@@ -243,6 +243,7 @@ function checkSyncPorts(abc, preserves, otherReturn = false) {
   assert.equal(routes.length, 1, abc);
   const [route] = routes;
   assert.equal(route.close_and_return, false);
+  assert.equal(route.paired, preserves && !otherReturn, abc);
   for (const port of [route.without_method, route.completed_method]) {
     assert.ok(port);
     assert.equal(port.pending_await, false);
@@ -259,6 +260,9 @@ try {
   for (const opt of [0, 1, 2]) {
     for (const [name, cleanup, preserves, otherReturn] of [
       ['conditional', 'if (flag) cleanup();', true],
+      ['closure', 'if (flag) cleanup(() => other);', true],
+      ['template', 'cleanup(flag ? { item: other } : null);', true],
+      ['receiver', 'other.invoke(input);', true],
       ['nested', 'yield* other;', true, true],
       ['iteration', 'for (const value of other) cleanup(value);', true],
       ['replace', 'return cleanup();', false, true],
@@ -272,13 +276,37 @@ try {
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${base}.abc`, base + '.js']);
       const entry = checkSyncPorts(base + '.abc', preserves, otherReturn);
+      if (name === 'receiver') {
+        // Vary the receiver and argument independently without changing
+        // either pending return or the iterator protocol.
+        const abc = base + '.abc';
+        const [route] = inspectReturns(abc);
+        const boundary = Math.min(route.without_method.uses[0].byte, route.completed_method.uses[0].byte);
+        const calls = disassembleFile(abc).filter(line => /^\s*callthis1\s/.test(line) && offset(line) < boundary);
+        const site = offset(calls.at(-1));
+        const receiver = site + 2, argument = site + 3; // CALLTHIS1 imm8, receiver v8, argument v8.
+        for (const [destination, source] of [[receiver, argument], [argument, receiver]]) {
+          const bytes = readFileSync(abc);
+          assert.equal(bytes[site], 0x2e);
+          assert.notEqual(bytes[destination], bytes[source]);
+          bytes[destination] = bytes[source];
+          const changed = base + '-changed.abc';
+          writePatched(changed, bytes);
+          const [different] = inspectReturns(changed);
+          assert.equal(different.paired, false);
+          assert.deepEqual(different.without_method.uses, route.without_method.uses);
+          assert.deepEqual(different.completed_method.uses, route.completed_method.uses);
+        }
+      }
       const record = exportRecord(base + '.abc', base);
       if (!record.source_complete) {
         // Until the finalizer is projected, normalization must still prove
         // the outer delegate and reach its original pending return edge.
         assert.equal(record.source_failure?.pc, entry, base);
+        const returnCleanup = 11, delegateCleanup = 16;
+        const expected = preserves && !otherReturn ? returnCleanup : delegateCleanup;
         assert.ok(record.source_failure.causes.some(cause =>
-          cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 16), base);
+          cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === expected), base);
       }
     }
     const custom = join(temporary, 'sync-finally-' + opt);

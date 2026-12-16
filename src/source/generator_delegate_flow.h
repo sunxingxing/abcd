@@ -18,6 +18,15 @@ inline analysis::ExceptionNodeId OriginalNode(const analysis::ExceptionFlow& flo
   return {static_cast<std::uint32_t>(id)};
 }
 
+// Only pure slot copies may disappear from both projection and effect pairing.
+inline bool IsScalarTransport(const analysis::ExceptionFlow& original, std::size_t site) {
+  using namespace analysis;
+  const auto* assignment = std::get_if<ScalarAssignment>(&original.instructions[site].operation);
+  const auto* source = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
+  return source && assignment->completion == CompletionEffect::kNormal &&
+      (std::holds_alternative<abc::RegisterId>(*source) || std::holds_alternative<Accumulator>(*source));
+}
+
 // Method-local cache keyed by original SSA value ID, shared by candidate
 // delegates. Raw input may have no single integer mode.
 enum class DelegateModeFact : std::uint8_t { kUnseen, kUnproved, kReturn, kThrow, kNext, kTrue, kFalse };

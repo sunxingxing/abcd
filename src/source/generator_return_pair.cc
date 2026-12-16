@@ -1,0 +1,266 @@
+// Copyright 2026 sunxingxing
+// SPDX-License-Identifier: Apache-2.0
+
+#include "generator_delegate_cleanup.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+
+#include "abcd/abc/literal_array.h"
+#include "abcd/analysis/value_import.h"
+#include "../analysis/capture_flow.h"
+#include "../analysis/value_operands.h"
+
+namespace abcd::source {
+namespace {
+using namespace analysis;
+
+bool SameLiteral(const ScalarValue& a, const ScalarValue& b) {
+  if (a.index() != b.index()) return false;
+  return std::visit([&](const auto& value) {
+    using T = std::decay_t<decltype(value)>;
+    if constexpr (std::is_same_v<T, EmptyArray>) return true;
+    else if constexpr (std::is_same_v<T, Accumulator> || std::is_same_v<T, abc::RegisterId>) return false;
+    else return value == std::get<T>(b);
+  }, a);
+}
+
+const abc::LiteralArray* Template(const GeneratorNames& names, abc::PoolIndex index) {
+  const auto entity = abc::ResolvePoolReference(names.file, names.header, names.index, names.method,
+      index, abc::PoolEntityKind::kLiteralArray);
+  if (const auto* error = std::get_if<abc::MetadataError>(&entity)) throw *error;
+  const auto literal = abc::ReadLiteralArrayView(names.file, names.header, std::get<abc::PoolReference>(entity).offset);
+  if (const auto* error = std::get_if<abc::LiteralFailure>(&literal)) {
+    if (error->kind == abc::LiteralError::kResourceLimit) throw FunctionEmitError::kResourceLimit;
+    if (error->kind == abc::LiteralError::kFileChanged) throw abc::MetadataError::kFileChanged;
+    if (error->kind == abc::LiteralError::kRead) throw abc::MetadataError::kRead;
+    return nullptr;
+  }
+  return std::get<const abc::LiteralArray*>(literal);
+}
+
+bool SameTemplate(const GeneratorNames& names, abc::PoolIndex a, abc::PoolIndex b) {
+  const auto* left = Template(names, a);
+  const auto* right = Template(names, b);
+  if (!left || !right) return false;
+  return std::ranges::equal(left->entries, right->entries, [](const auto& x, const auto& y) {
+    if (x.tag != y.tag || x.value.index() != y.value.index()) return false;
+    if (const auto* bits = std::get_if<abc::LiteralBits>(&x.value))
+      return bits->value == std::get<abc::LiteralBits>(y.value).value;
+    return std::get<abc::EntityOffset>(x.value) == std::get<abc::EntityOffset>(y.value);
+  });
+}
+
+bool SameAction(const GeneratorNames& names, const SemanticInstruction& a, const SemanticInstruction& b) {
+  const auto& x = a.effects;
+  const auto& y = b.effects;
+  if (x.normal != y.normal || x.before_throw != y.before_throw || x.exceptional != y.exceptional ||
+      x.exception_cause != y.exception_cause || x.exception_refinement != y.exception_refinement) return false;
+  const auto action = ImportValueOperation(a.operation, a.pc);
+  auto other = ImportValueOperation(b.operation, b.pc);
+  if (action.index() != other.index()) return false;
+  // Compare allocation templates, never object identities. Each execution
+  // still creates a fresh closure or object. IC positions belong to the site.
+  if (const auto* creation = std::get_if<ValueFunctionCreation>(&action))
+    std::get<ValueFunctionCreation>(other).cache_slot = creation->cache_slot;
+  if (const auto* write = std::get_if<ValueOwnWrite>(&action))
+    std::get<ValueOwnWrite>(other).cache_slot = write->cache_slot;
+  if (const auto* object = std::get_if<ValueObjectAllocation>(&action)) {
+    auto& second = std::get<ValueObjectAllocation>(other);
+    if (object->literal && second.literal && object->literal != second.literal &&
+        SameTemplate(names, *object->literal, *second.literal)) second.literal = object->literal;
+  }
+  if (action != other) return false;
+  // Calls encode receiver and argument form in ValueInvoke. Their variable
+  // length register reads are compared at the original SSA occurrences.
+  if (std::holds_alternative<ValueInvoke>(action) || std::holds_alternative<ValueConstruct>(action)) return true;
+  const auto left = DescribeValueOperands(a), right = DescribeValueOperands(b);
+  const auto* l = std::get_if<ValueOperands>(&left);
+  const auto* r = std::get_if<ValueOperands>(&right);
+  if (!l || !r || l->count != r->count || bool(l->write) != bool(r->write)) return false;
+  for (std::size_t i = 0; i < l->count; ++i) {
+    const auto& u = l->operands[i];
+    const auto& v = r->operands[i];
+    if (u.role != v.role || u.purpose != v.purpose || u.read_ordinal != v.read_ordinal ||
+        (!u.read_ordinal && !SameLiteral(u.value, v.value))) return false;
+  }
+  return true;
+}
+
+// Compare reachable effects in lockstep. Pairing is only a correspondence
+// proof: retained reads, scope and incoming edges still require projection.
+class ReturnPair {
+ public:
+  ReturnPair(const abc::MethodBody& body, const abc::FrameLayout& frame,
+      const GeneratorNames& names, const ExceptionFlow& flow, const ExceptionSsa& ssa, const DelegateOpenReturns& open)
+      : body_(body), frame_(frame), names_(names), flow_(flow), ssa_(ssa), open_(open) {}
+
+  bool Check() {
+    if (!open_.without_method || !open_.completed_method ||
+        open_.delegate.origin.execution != YieldExecution::kSynchronous) return false;
+    const auto target = [&](CompletionEdge edge) {
+      return flow_.nodes[edge.source.value].successors[edge.successor].target;
+    };
+    pending_.emplace_back(open_.without_method->edge, open_.completed_method->edge);
+    for (std::size_t i = 0; i < pending_.size(); ++i) {
+      auto [left_edge, right_edge] = pending_[i];
+      auto a = target(left_edge), b = target(right_edge);
+      if (!Advance(a, left_edge, i, left_arrivals_) || !Advance(b, right_edge, i, right_arrivals_)) return false;
+      if (const auto prior = pairs_.find(a); prior != pairs_.end()) {
+        if (prior->second != b) return false;
+        continue;
+      }
+      if (!right_.insert(b).second) return false;
+      pairs_.emplace(a, b);
+      const auto& x = flow_.nodes[a.value];
+      const auto& y = flow_.nodes[b.value];
+      if (x.phase != y.phase || x.successor_count != y.successor_count ||
+          bool(x.exception) != bool(y.exception)) return false;
+      if (x.phase == ExceptionPhase::kBefore) {
+        const auto& left = flow_.instructions[x.instruction.value];
+        const auto& right = flow_.instructions[y.instruction.value];
+        if (ObserveCoroutine(body_.instructions[x.instruction.value], frame_.registers) ||
+            ObserveCoroutine(body_.instructions[y.instruction.value], frame_.registers) ||
+            !SameAction(names_, left, right)) return false;
+        if (std::holds_alternative<ReturnOperation>(left.operation)) {
+          if (!std::ranges::binary_search(open_.without_method->transported, a, {}, &DelegateReturnPort::Use::before) ||
+              !std::ranges::binary_search(open_.completed_method->transported, b, {}, &DelegateReturnPort::Use::before))
+            return false;
+          forwarded_ = true;
+        } else {
+          const auto u = ssa_.Reads(a), v = ssa_.Reads(b);
+          if (u.size() != v.size()) return false;
+          for (std::size_t j = 0; j < u.size(); ++j)
+            inputs_.emplace_back(Origin(u[j].value), Origin(v[j].value));
+        }
+      }
+      for (std::uint8_t j = 0; j < x.successor_count; ++j) {
+        const auto u = x.successors[j], v = y.successors[j];
+        if (u.kind != v.kind) return false;
+        if (!Inside(u.target) || !Inside(v.target)) {
+          if (u.kind != ExceptionArcKind::kException || u.target != v.target) return false;
+        } else pending_.emplace_back(CompletionEdge{a, j}, CompletionEdge{b, j});
+      }
+    }
+    // A merge is correlated by the arriving control edge, never by SSA
+    // numbering or the iteration order of predecessor lists.
+    std::map<SsaValueId, SsaValueId> joins;
+    for (std::size_t i = 0; i < inputs_.size(); ++i) {
+      const auto [u, v] = inputs_[i];
+      // A common incoming SSA value is shared, but a phi inside the
+      // delegate can select different definitions on the two return edges.
+      if (u == v) {
+        const auto* phi = std::get_if<PhiValue>(&ssa_.Values()[u.value].origin);
+        if (!phi || !Inside({phi->block.value})) continue;
+      }
+      const auto* a = std::get_if<InstructionValue>(&ssa_.Values()[u.value].origin);
+      const auto* b = std::get_if<InstructionValue>(&ssa_.Values()[v.value].origin);
+      if (!a || !b) {
+        const auto* x = std::get_if<PhiValue>(&ssa_.Values()[u.value].origin);
+        const auto* y = std::get_if<PhiValue>(&ssa_.Values()[v.value].origin);
+        if (!x || !y) return false;
+        const auto event = [&](ExceptionNodeId id) {
+          const auto it = next_.find(id);
+          return it == next_.end() ? id : it->second;
+        };
+        const auto peer = pairs_.find(event({x->block.value}));
+        if (peer == pairs_.end() || peer->second != event({y->block.value})) return false;
+        const auto [join, inserted] = joins.emplace(u, v);
+        if (join->second != v) return false;
+        if (!inserted) continue;
+        std::map<std::size_t, SsaValueId> incoming;
+        for (const auto& input : ssa_.Inputs(v)) {
+          const auto* edge = std::get_if<SsaEdge>(&input.edge);
+          if (!edge) return false;
+          const auto arrival = right_arrivals_.find({{edge->source.value}, edge->successor});
+          if (arrival == right_arrivals_.end() || !incoming.emplace(arrival->second, input.value).second) return false;
+        }
+        for (const auto& input : ssa_.Inputs(u)) {
+          const auto* edge = std::get_if<SsaEdge>(&input.edge);
+          if (!edge) return false;
+          const auto arrival = left_arrivals_.find({{edge->source.value}, edge->successor});
+          if (arrival == left_arrivals_.end()) return false;
+          const auto match = incoming.find(arrival->second);
+          if (match == incoming.end()) return false;
+          inputs_.emplace_back(Origin(input.value), Origin(match->second));
+          incoming.erase(match);
+        }
+        if (!incoming.empty()) return false;
+        continue;
+      }
+      const auto peer = pairs_.find({a->instruction.value});
+      if (peer == pairs_.end() || peer->second.value != b->instruction.value) return false;
+    }
+    return forwarded_;
+  }
+
+ private:
+  bool Inside(ExceptionNodeId id) const {
+    const auto i = flow_.nodes[id.value].instruction.value;
+    return i >= open_.delegate.begin && i < open_.delegate.end;
+  }
+  SsaValueId Origin(SsaValueId value) {
+    trail_.clear();
+    for (;;) {
+      if (auto it = origins_.find(value); it != origins_.end()) { value = it->second; break; }
+      const auto* def = std::get_if<InstructionValue>(&ssa_.Values()[value.value].origin);
+      if (!def) break;
+      const auto& node = flow_.nodes[def->instruction.value];
+      if (node.phase != ExceptionPhase::kCommit || !IsScalarTransport(flow_, node.instruction.value)) break;
+      const auto reads = ssa_.Reads(OriginalNode(flow_, node.instruction.value, ExceptionPhase::kBefore));
+      if (reads.size() != 1) break;
+      trail_.push_back(value);
+      value = reads.front().value;
+    }
+    for (const auto item : trail_) origins_.emplace(item, value);
+    return value;
+  }
+  using Arrivals = std::map<CompletionEdge, std::size_t>;
+  bool Advance(ExceptionNodeId& id, CompletionEdge edge, std::size_t step, Arrivals& arrivals) {
+    // A phi can land on a copy before the next event. Keep the incoming
+    // edge's paired departure through each transparent transfer.
+    arrivals.emplace(edge, step);
+    path_.clear();
+    while (Inside(id)) {
+      const auto& node = flow_.nodes[id.value];
+      const auto at = node.instruction.value;
+      if (node.phase == ExceptionPhase::kCatch ||
+          (!IsScalarTransport(flow_, at) && !std::holds_alternative<JumpOperation>(flow_.instructions[at].operation))) break;
+      if (auto it = next_.find(id); it != next_.end()) { id = it->second; break; }
+      if (node.exception || node.successor_count != 1 || !path_.insert(id).second) return false;
+      arrivals.emplace(CompletionEdge{id, 0}, step);
+      id = node.successors.front().target;
+    }
+    if (!Inside(id)) return false;
+    for (auto item : path_) next_.emplace(item, id);
+    return true;
+  }
+  const abc::MethodBody& body_;
+  const abc::FrameLayout& frame_;
+  const GeneratorNames& names_;
+  const ExceptionFlow& flow_;
+  const ExceptionSsa& ssa_;
+  const DelegateOpenReturns& open_;
+  bool forwarded_ = false;
+  std::map<ExceptionNodeId, ExceptionNodeId> pairs_;
+  std::map<ExceptionNodeId, ExceptionNodeId> next_;
+  Arrivals left_arrivals_, right_arrivals_;
+  std::set<ExceptionNodeId> right_, path_;
+  std::map<SsaValueId, SsaValueId> origins_;
+  std::vector<SsaValueId> trail_;
+  std::vector<std::pair<SsaValueId, SsaValueId>> inputs_;
+  std::vector<std::pair<CompletionEdge, CompletionEdge>> pending_;
+};
+}  // namespace
+
+bool MatchDelegateReturnEffects(const abc::MethodBody& body, const abc::FrameLayout& frame,
+    const GeneratorNames& names, const ExceptionFlow& flow, const ExceptionSsa& ssa, const DelegateOpenReturns& open) {
+  try {
+    return ReturnPair(body, frame, names, flow, ssa, open).Check();
+  } catch (const ValueImportFailure& error) {
+    if (error.kind == ValueImportError::kResourceLimit) throw FunctionEmitError::kResourceLimit;
+    return false;
+  }
+}
+}  // namespace abcd::source
