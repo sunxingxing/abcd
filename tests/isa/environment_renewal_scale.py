@@ -8,10 +8,14 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+import argparse
 from isa_paths import build_dir, tool
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = build_dir()
 COMPILER = json.loads((ROOT / 'tests/fixtures/isa/environment_renewal/manifest.json').read_text())['compiler']
+parser = argparse.ArgumentParser()
+parser.add_argument('--opt-level', type=int, choices=(0, 1), default=0)
+level = parser.parse_args().opt_level
 rows = []
 with tempfile.TemporaryDirectory() as temporary:
  directory = Path(temporary)
@@ -20,7 +24,7 @@ with tempfile.TemporaryDirectory() as temporary:
   declarations = ''.join(f'let x{i} = {i};' for i in range(count))
   captures = ','.join(f'x{i}' for i in range(count))
   source.write_text(f'export async function scale(keep){{for(let i=0;i<3;i++){{{declarations}keep(()=>[{captures}]);}}await 0;}}\n')
-  subprocess.run([COMPILER,'--module','--merge-abc','--extension=js','--record-name=renewal_scale','--source-file=scale.js','--output='+str(abc),'--opt-level=0',str(source)],check=True,capture_output=True)
+  subprocess.run([COMPILER,'--module','--merge-abc','--extension=js','--record-name=renewal_scale','--source-file=scale.js','--output='+str(abc),f'--opt-level={level}',str(source)],check=True,capture_output=True)
   start = time.monotonic()
   output = subprocess.check_output([tool(BUILD, "environment_renewal_test"),abc],text=True)
   elapsed = time.monotonic() - start
@@ -35,4 +39,4 @@ with tempfile.TemporaryDirectory() as temporary:
  first = rows[0]
  for row in rows:
   assert row['token_inputs'] == first['token_inputs'] > 0, rows
-print(json.dumps({'cases':len(rows),'rows':rows}))
+print(json.dumps({'optimization':level,'cases':len(rows),'rows':rows}))
