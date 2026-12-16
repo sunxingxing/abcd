@@ -155,7 +155,58 @@ async function checkIteratorUpdate() {
   assert.deepEqual(results, [4, 7]);
 }
 
+async function checkFieldReceivers() {
+  const calls = ['o.db.read(k())', 'o.db[k](k())', '(0, o.db.read)(k())'];
+  function trace(run, fault) {
+    const events = [];
+    const error = {};
+    const log = event => {
+      events.push(event);
+      if (event === fault) throw error;
+    };
+    const db = {get read() {
+      log('lookup');
+      return function(value) {
+        log(this === db ? 'member' : this === undefined ? 'detached' : 'wrong receiver');
+        return value + 1;
+      };
+    }};
+    const o = {get db() { log('base'); return db; }};
+    const k = () => {
+      log('argument');
+      Object.defineProperty(db, 'read', {value() { log('replacement'); }});
+      return 7;
+    };
+    k[Symbol.toPrimitive] = () => { log('key'); return 'read'; };
+    const result = run(o, k);
+    return [events, result === error ? 'caught' : result.x];
+  }
+  for (const [index, call] of calls.entries()) {
+    const source = `export function run(o, k) {
+      try { return {x: ${call}, get size() { return 1; }}; }
+      catch (error) { return error; }
+    }`;
+    const fixture = join(directory, 'receiver-' + index + '.js');
+    writeFileSync(fixture, source);
+    const original = (await load(source)).run;
+    for (const opt of [0, 2]) {
+      const output = join(directory, 'receiver-' + index + '-' + opt);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + opt, '--output=' + abc, fixture]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const row = records.find(record => record.source_status !== 2);
+      assert.equal(row.source_status, 0, JSON.stringify(row.source_failure));
+      const recovered = (await load(readFileSync(join(output, row.source), 'utf8'))).run;
+      for (const fault of ['', 'base', 'key', 'lookup', 'argument', 'member', 'detached'])
+        assert.deepEqual(trace(recovered, fault), trace(original, fault), JSON.stringify({call, opt, fault}));
+    }
+  }
+}
+
 try {
+  await checkFieldReceivers();
   await checkIteratorUpdate();
   await checkAccessorFields();
   let comparisons = 0;
