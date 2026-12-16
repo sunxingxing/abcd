@@ -1155,6 +1155,7 @@ class OperandSelections {
       ++kept;
     }
     selected.resize(kept);
+    PublishArgumentOccurrences(selected);
     if (independent_arm) {
       const auto staged = [&](const PhaseSelectionOperand& entry) {
         const auto* reference = entry.StagedCall();
@@ -2957,7 +2958,41 @@ class OperandSelections {
     std::optional<UseId> input;
     std::optional<OpId> argument;
     State state = State::kUnseen;
+    bool published_by_argument = false;
   };
+  // Both an eager sibling and its enclosing argument can cross the same
+  // selection. Keep both corridor proofs through dependency closure, then
+  // publish the exact use once with the surviving argument interval.
+  void PublishArgumentOccurrences(std::span<PhaseSelectionOperand> selected) {
+    if (earlier_links_.empty()) return;
+    for (const auto& row : selected) {
+      for (const auto& operand : row.operands) {
+        earlier_links_[operand.producer.value].published_by_argument = false;
+      }
+    }
+    for (const auto& row : selected) {
+      std::optional<OpId> argument;
+      for (auto it = row.operands.rbegin(); it != row.operands.rend(); ++it) {
+        auto& link = earlier_links_[it->producer.value];
+        if (it->composed_prefix) {
+          argument = it->producer;
+        } else if (argument && link.argument == argument && link.input == it->argument) {
+          if (graph_.uses[it->argument.value].owner != decltype(OperandUse::owner){row.Consumer()})
+            link.published_by_argument = true;
+        } else {
+          argument.reset();
+        }
+      }
+    }
+    for (auto& row : selected) {
+      std::erase_if(row.operands, [&](const PhaseArgumentOperand& operand) {
+        const auto& link = earlier_links_[operand.producer.value];
+        return link.published_by_argument && link.input == operand.argument &&
+            link.argument == row.execution && !operand.composed_prefix && !operand.first &&
+            graph_.uses[operand.argument.value].owner == decltype(OperandUse::owner){row.Consumer()};
+      });
+    }
+  }
   std::optional<UseId> SavedEagerInput(OpId root, bool checked) {
     const auto input = SavedUse(root, checked);
     if (!input) return {};

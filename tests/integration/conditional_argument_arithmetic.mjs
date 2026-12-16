@@ -2021,7 +2021,17 @@ async function checkSavedLiteralFieldArguments(root) {
 }
 
 async function checkLiteralLogicalOperands(root) {
+  const inArm = args => `
+    let t = 0;
+    try {
+      t = data[0];
+      t = valid ? read() : host.send(${args});
+      return t?.value;
+    } catch (e) { return t; }`;
   const variants = {
+    chained: inArm('"a" + (data[0] ?? 0) + "b" + (data[1] ?? 0) + "c", data[0] ?? 0'),
+    repeated: inArm('"a" + (data[0] ?? 0) + "b" + (data[0] ?? 0) + "c", data[1] ?? 0'),
+    separate: inArm('"a" + (data[0] ?? 0), "b" + (data[1] ?? 0), data[0] ?? 0'),
     array: 'return host.send([data?.[0]] ?? [read()]);',
     object: 'return host.send({value: data?.[0]} ?? {value: read()});',
     nested: 'return host.send([{value: data?.[0]}] ?? [read()]);',
@@ -2069,7 +2079,7 @@ async function checkLiteralLogicalOperands(root) {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
     const input = join(root, 'literal-logical-' + name + '.js');
     writeFileSync(input, source);
-    for (const api of [17, 24]) for (const opt of [0, 2]) {
+    for (const api of [17, 24]) for (const opt of [0, 1, 2]) {
       const label = `literal-logical-${name}-${api}-O${opt}`;
       const output = join(root, label), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
