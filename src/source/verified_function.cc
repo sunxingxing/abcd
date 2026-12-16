@@ -157,14 +157,14 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
 std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PreparePrivateClassConstructor(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const PrivateClassSignature& signature, RouteInputIdentity identity, abc::EntityOffset creator,
-    std::span<const analysis::PrivateFieldSite> fields) {
+    std::span<const analysis::PrivateFieldSite> fields, const GlobalScope* scope) {
   try {
     if (signature.Constructor().value >= index.methods.size()) throw Error::kContext;
     const auto& method = index.methods[signature.Constructor().value];
     if (!method.code || !signature.Matches(identity, creator, method.offset)) throw Error::kContext;
     auto context = ClassTreeContext::PrivateConstructor(identity, creator, method.offset, signature);
     return Prepare(file, header, index, std::make_unique<Storage>(Storage{
-        FunctionContext(std::move(context)), {}, {}, {}}), nullptr, fields, &signature);
+        FunctionContext(std::move(context)), {}, {}, {}}), scope, fields, &signature);
   } catch (Error error) { return FunctionPrepareFailure{error, {}, {}};
   } catch (const std::bad_alloc&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
 }
@@ -345,11 +345,12 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     std::optional<PhasedMethod> phased;
     // A detached value graph has no module alias owner. Share the phased
     // module guard and destination proofs even without an exception region.
-    const bool module_template = member && member->TemplateSite() && scope && scope->module_enclosure &&
+    const bool member_fragment = member && (member->TemplateSite() || private_constructor || !private_fields.empty());
+    const bool module_fragment = member_fragment && scope && scope->module_enclosure &&
         std::ranges::any_of(body->instructions, [](const auto& instruction) {
           return std::holds_alternative<analysis::ModuleLoad>(analysis::LiftModuleLoad(instruction.decoded));
         });
-    if (async_template || generator || !body->tries.empty() || module_template) {
+    if (async_template || generator || !body->tries.empty() || module_fragment) {
       receipt = MethodRouteReceipt{};
       receipt->identity = identity; receipt->method = method.offset; receipt->record = method.owner_offset;
       receipt->route = SourceRoute::kValueTree; receipt->stage = SourceStage::kDecoded;
@@ -463,10 +464,10 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     }
     receipt->stage = SourceStage::kControlFrozen;
     std::optional<std::variant<EvaluationPlan, EvaluationFailure>> evaluated;
-    // A template fragment can preserve a callee snapshot across an
+    // A member fragment can preserve a callee snapshot across an
     // argument effect only when the printer can bind the receiver call.
     HostOperationSet host;
-    if (member && member->TemplateSite() && scope &&
+    if (member_fragment && scope &&
         AvailableHostOperations(scope).Contains(HostOperation::kCallReceiver))
       host.Add(HostOperation::kCallReceiver);
     if (!phased) evaluated = BuildEvaluationPlan(graph, incoming_cells, {}, {}, {}, {},
@@ -563,7 +564,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     }
     const auto capture_count = fragment.captures.size();
     auto constant_view = resolved_syntax->View();
-    if (member && member->TemplateSite() && scope) {
+    if (member_fragment && scope) {
       constant_view.host_operations = host;
       constant_view.destination = scope->family_destination;
     }
