@@ -78,7 +78,7 @@ std::variant<std::optional<LocalSsa>, Error> PrepareDerivedLocals(
 std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
     const FileFunction& function, std::span<const OpId> calls,
     std::span<const CapturePreservation> preserved,
-    std::optional<LocalSsa>* prepared) {
+    std::optional<LocalSsa>* prepared, CallableKind constructor) {
   try {
     const auto size = [&]<class T>(std::vector<T>& values, std::size_t count) {
       values.resize(count);
@@ -157,7 +157,8 @@ std::variant<DerivedValueStates, Error> BuildDerivedValueStates(
       const auto& value = graph.values[i]; const StateId target{i};
       if (value.life != ValueLife::kLive) { states[i] = State::kOther; continue; }
       if (const auto* entry = std::get_if<EntryDefinition>(&value.origin)) {
-        states[i] = std::holds_alternative<ReceiverEntry>(*entry) ? State::kUndefined :
+        states[i] = std::holds_alternative<ReceiverEntry>(*entry) ?
+            (constructor == CallableKind::kBaseConstructor ? State::kBaseReceiver : State::kUndefined) :
             std::holds_alternative<CallableEntry>(*entry) ? State::kConstructor : State::kOther;
         continue;
       }
