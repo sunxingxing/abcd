@@ -407,12 +407,17 @@ struct ReferenceArguments {
       const analysis::OperandUse& use) const {
     return PendingArgumentCall(graph, plan, use).has_value();
   }
-  // The outer reference interval verifies the inner member call and its
-  // actual base occurrence. Only there does the duplicate receiver wire
-  // participate as transport in selection discovery.
+  // A reference argument or a selected array operand replays the member
+  // read and invocation together. Count the base once in both region
+  // discovery and consumer verification. Keep unrelated receiver uses live.
   bool ReceiverTransport(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
       const analysis::OperandUse& use, bool follow_copies = false) const {
-    return IsMemberReceiver(graph, plan, use, follow_copies) && ArgumentCall(use).has_value();
+    if (!IsMemberReceiver(graph, plan, use, follow_copies)) return false;
+    if (ArgumentCall(use)) return true;
+    if (!HasArraySelections(plan)) return false;
+    const auto* value = std::get_if<analysis::ValueId>(&use.operand);
+    const auto property = MemberProperty(graph, plan, std::get<analysis::OpId>(use.owner));
+    return value && property && SelectedArrayInput(plan, graph.ops[property->value].first_use) == *value;
   }
   // Query the original callee occurrence even after the plan places it.
   static std::optional<analysis::OpId> PendingProperty(const analysis::ValueProgram& graph,
