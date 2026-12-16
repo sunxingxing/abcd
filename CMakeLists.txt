@@ -1336,18 +1336,24 @@ if(BUILD_TESTING)
   target_compile_definitions(iteration_context_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_ITERATION_CONTEXT=1)
   target_link_libraries(iteration_context_test PRIVATE abcd_source abcd_json)
   target_include_directories(iteration_context_test PRIVATE tests/support)
-  add_test(NAME iteration_context_test COMMAND iteration_context_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iteration_context/main.abc" 395)
-  add_test(NAME iteration_context_scale_test COMMAND iteration_context_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iteration_context/main.abc" 395 --scale)
-  add_test(NAME iteration_context_variants_test COMMAND iteration_context_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iteration_context/main.abc" 395 --variants)
-  if(ABCD_NODE_EXECUTABLE)
-    add_test(NAME iteration_context_cli_test COMMAND "${ABCD_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/iteration_context.mjs" $<TARGET_FILE:abc_structure>
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iteration_context/main.abc"
-      $<TARGET_FILE:abc_semantic>)
-  endif()
+  set(context_dir "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iteration_context")
+  foreach(profile IN ITEMS original O1)
+    if(profile STREQUAL "original")
+      set(context_input "${context_dir}/main.abc")
+      set(context_suffix "")
+    else()
+      set(context_input "${context_dir}/O1/main.abc")
+      set(context_suffix "_o1")
+    endif()
+    add_test(NAME iteration_context${context_suffix}_test COMMAND iteration_context_test "${context_input}" 395)
+    add_test(NAME iteration_context_scale${context_suffix}_test COMMAND iteration_context_test "${context_input}" 395 --scale)
+    add_test(NAME iteration_context_variants${context_suffix}_test COMMAND iteration_context_test "${context_input}" 395 --variants)
+    if(ABCD_NODE_EXECUTABLE)
+      add_test(NAME iteration_context_cli${context_suffix}_test COMMAND "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/iteration_context.mjs" $<TARGET_FILE:abc_structure>
+        "${context_input}" $<TARGET_FILE:abc_semantic> "${context_dir}/main.js")
+    endif()
+  endforeach()
   add_executable(for_of_selection_test tests/unit/source/for_of_iteration_test.cc)
   add_executable(enumeration_composition_test tests/unit/source/for_of_iteration_test.cc)
   target_compile_definitions(enumeration_composition_test PRIVATE

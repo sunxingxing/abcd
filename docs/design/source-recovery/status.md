@@ -1,5 +1,9 @@
 # 当前状态
 
+### 迭代上下文 O1
+
+[集成对照](../../../tests/integration/iteration_context.mjs) 由 CMake 独立传入原始源码，解决优化输入在子目录时读取源码失败的问题。[O1 构建](../../../tests/integration/fixtures/iteration_context/O1/README.md) 保留记录名。增量构建后原始和 O1 的单元、规模、变体和 CLI 合计 8/8 通过，未扩大语料范围。
+
 ### 组合枚举 O1 行为验证
 
 [源码对照](../../../tests/integration/enumeration_composition.mjs) 使用相同自建源码和独立输出目录验证原输入与 [O1](../../../tests/integration/fixtures/enumeration_composition/O1/README.md)。增量构建后 enumeration_composition_source_test 通过，8 workers，每组分别对照 30、90、150、48 种执行情况。仅验证 Node 行为，未跑全量回归。
