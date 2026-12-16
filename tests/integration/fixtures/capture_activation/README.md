@@ -45,3 +45,13 @@ be4a4fa6c4f2b2256e4fbee60912984116b19303358881684146c23031958d21  loop.abc
 164ced202254f07825b15b7347d758b13bc9d89b549b8dac38b99b1a7ef658e5  variant.abc
 986e18dbc0dd0300a34c57ed05860afcaf14c52408f005ef20fce7907b881c21  variant.js
 ```
+
+Rebuild the O1 variants in this directory with the pinned SDK
+(SHA-256 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`).
+
+```sh
+for source in *.js; do
+  name=${source%.js}
+  es2abc --module --merge-abc --opt-level=1 --record-name="$name" --source-file="$source" --output="$name-O1.abc" "$source"
+done
+```

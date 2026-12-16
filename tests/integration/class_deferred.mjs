@@ -46,12 +46,13 @@ try {
     assert.equal(run.status, 0, run.stderr);
     return run.stdout.trim();
   };
-  for (const [flag, args] of [
+  for (const suffix of ["", "-O1"]) for (const [contract, args] of [
     ['default', []], ['source', ['--language-source']],
   ]) {
     for (const name of ['self', 'late', 'multiple', 'phased', 'heritage', 'reentrant', 'static_early', 'loop']) {
+      const flag = contract + suffix;
       const out = join(directory, flag + '-' + name);
-      const run = spawnSync(structure, [join(fixtures, name + '.abc'), out, '--value-source', ...args], {encoding: 'utf8'});
+      const run = spawnSync(structure, [join(fixtures, name + suffix + '.abc'), out, '--workers','8','--value-source', ...args], {encoding: 'utf8'});
       assert.equal(run.status, 0, run.stdout + run.stderr);
       const records = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.filter(r => r.source_status !== 2);
       assert.equal(records.length, 1);
@@ -80,8 +81,14 @@ try {
       }
       if (name === 'self' || name === 'heritage' || name === 'reentrant') {
         // Do not conflate the inner name with a different outer/storage binding.
-        const changed = text.replace(/return local\d+;/g, 'return undefined;');
-        assert.notEqual(changed, text, 'self cell must have an independently bound alias');
+        const reader = /static read\(\)\s*\{\s*return ([A-Za-z_]\w*);/.exec(text);
+        assert.ok(reader, 'self reader must return a binding');
+        const alias = reader[1];
+        const owner = /const ([A-Za-z_]\w*) = class ([A-Za-z_]\w*)/.exec(text);
+        assert.ok(owner, 'named class expression');
+        assert.notEqual(alias, owner[2]);
+        assert.ok(text.includes(`let ${alias} = ${owner[1]};`), 'independent self binding');
+        const changed = text.replaceAll(`return ${alias};`, 'return undefined;');
         const mutation = join(directory, 'wrong-self.mjs'); writeFileSync(mutation, changed);
         assert.notEqual(evaluate(mutation, 'normal'), evaluate(original, 'normal'), name + ' self alias mutation');
       }
