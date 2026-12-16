@@ -932,6 +932,14 @@ class CloseTransferIndex {
     }
     return {};
   }
+  // A loop exit can be a projected try-exit port. Both the lexical
+  // transfer and its copies must resume at the original pending phase.
+  bool MatchesLoopTarget(const ValueProgram& graph, std::optional<WorkBlockId> destination,
+                         const CompletionTarget& target) const {
+    const auto phase = EntryPhase(destination, true);
+    return phase && phase->value < graph.phases.size() &&
+        target == CompletionTarget{graph.phases[phase->value].input};
+  }
   bool PlacesSuccessor(ControlId close, const ProtocolCloseSuccessor& successor,
       EdgePlacement placement) const {
     const auto& edges = control_.skeleton.edges;
@@ -1284,9 +1292,7 @@ void IndexExitCopies(const ValueProgram& graph, const ForOfEvaluationInput& sour
     if ((breaking ? parent : nearest[jump->loop.value]) != enclosing)
       return {};
     const auto destination = breaking ? loop.exit : std::optional{loop.header};
-    const auto phase = close_transfers.EntryPhase(destination);
-    if (!phase || entry.pending.target != CompletionTarget{graph.phases[phase->value].input})
-      return {};
+    if (!close_transfers.MatchesLoopTarget(graph, destination, entry.pending.target)) return {};
     return Transfer{*transfer, ForOfLoopResume{jump->kind, jump->loop}};
   };
   struct Route {
@@ -1874,12 +1880,10 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
         const auto& target = control.skeleton.loops[jump.loop.value];
         const auto destination = breaking ? target.exit : std::optional{target.header};
         const auto kind = breaking ? LoopTransferKind::kBreak : LoopTransferKind::kContinue;
-        if (jump.kind == kind && !out.wrappers[jump.loop.value]) {
-          const auto phase = close_transfers.EntryPhase(destination);
-          if (phase && unit->pending.target==CompletionTarget{g.phases[phase->value].input}) {
-            close.transfer=transfer;
-            close.enclosing_transfer = ForOfLoopResume{jump.kind, jump.loop};
-          }
+        if (jump.kind == kind && !out.wrappers[jump.loop.value] &&
+            close_transfers.MatchesLoopTarget(g, destination, unit->pending.target)) {
+          close.transfer = transfer;
+          close.enclosing_transfer = ForOfLoopResume{jump.kind, jump.loop};
         }
       }
     }
