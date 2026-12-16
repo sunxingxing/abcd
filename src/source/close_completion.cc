@@ -3,6 +3,7 @@
 
 #include <memory_resource>
 #include "close_completion.h"
+#include "close_flow_index.h"
 #include "protocol_performance.h"
 #include "close_boundary.h"
 #include "close_loop_body.h"
@@ -37,7 +38,8 @@ class Proof {
  public:
   Proof(const abc::MethodBody& body,abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,
       const ExceptionPlan& plan,const IteratorKeys& keys,const IteratorProtocolScan& scan,bool verify,SourceContract contract,const CompletionPorts* ports,CompletionReplay replay,
-      const CloseEntries* original_entries, std::span<const OriginalCloseOutcome> original_outcomes):body_(body),profile_(profile),g_(g),in_(in),plan_(plan),keys_(keys),scan_(scan),
+      const CloseEntries* original_entries, std::span<const OriginalCloseOutcome> original_outcomes,
+      CloseFlowIndex* index):body_(body),profile_(profile),g_(g),in_(in),plan_(plan),keys_(keys),scan_(scan),
       before_(&q_.memory),commit_(&q_.memory),op_(&q_.memory),calls_(&q_.memory),
       pred_offsets_(&q_.memory),preds_(&q_.memory),marks_(&q_.memory),body_ports_(&q_.memory),body_members_(&q_.memory),body_member_nodes_(&q_.memory),verify_(verify),contract_(contract),ports_(ports),replay_(ports?CompletionReplay::kAllProtocols:replay),
       original_outcomes_(original_outcomes) {
@@ -54,11 +56,20 @@ class Proof {
       entries_ = &owned_entries_;
     }
     q_.Require(original_outcomes_.empty() || original_outcomes_.size() == entries_->closes.size());
-    auto ids=AnalyzeValueIdentities(g);
-    if(const auto* f=std::get_if<ValueSimplifyError>(&ids))
-      q_.Require(false,*f==ValueSimplifyError::kResourceLimit?CloseCompletionError::kResourceLimit:
-          *f==ValueSimplifyError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kInput);
-    ids_=std::get<ValueIdentities>(std::move(ids));
+    if (index) {
+      ids_ = std::move(index->identities);
+      before_ = std::move(index->before);
+      commit_ = std::move(index->commit);
+      pred_offsets_ = std::move(index->offsets);
+      preds_ = std::move(index->incoming);
+    } else {
+      auto ids=AnalyzeValueIdentities(g);
+      if(const auto* f=std::get_if<ValueSimplifyError>(&ids))
+        q_.Require(false,*f==ValueSimplifyError::kResourceLimit?CloseCompletionError::kResourceLimit:
+            *f==ValueSimplifyError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kInput);
+      ids_=std::get<ValueIdentities>(std::move(ids));
+      IndexFlow();
+    }
     if (ports_) {
       auto forwarding=AnalyzeExceptionForwarding(g_,ids_.canonical);
       if(const auto* error=std::get_if<ForInFailure>(&forwarding))
@@ -66,7 +77,8 @@ class Proof {
             error->kind==ForInError::kResourceLimit?CloseCompletionError::kResourceLimit:CloseCompletionError::kInput);
       forwarding_.emplace(std::get<ExceptionForwarding>(std::move(forwarding)));
     }
-    Index();BodyDominance();
+    IndexOperations();
+    BodyDominance(index);
   }
   CloseCompletionSummary Run(CloseFrameArrivals* frame_arrivals = nullptr) {
     CloseCompletionSummary out{keys_.method,g_.revision,g_.cfg_revision};out.replay=replay_;
@@ -382,20 +394,26 @@ class Proof {
     }
     return result;
   }
-  void BodyDominance() {
+  void BodyDominance(CloseFlowIndex* index) {
     // One original entry-dominance index per method, shared by all body wrappers.
     // Verification rebuilds it from immutable arcs, never from certificate flags.
     bool needed=false;for(const auto& r:scan_.regions){needed|=r.role==IteratorRegionRole::kEnclosingHandler;}
-    if(!needed)return;
+    if (!needed) {
+      if (index) index->dominance = {};
+      return;
+    }
+    if (index) {
+      body_dom_ = std::move(index->dominance);
+      return;
+    }
     auto built=BuildExceptionDominators(in_.flow, {});
     if(const auto* f=std::get_if<DominatorError>(&built))throw CloseCompletionFailure{*f==DominatorError::kResourceLimit?CloseCompletionError::kResourceLimit:
         *f==DominatorError::kWorkLimit?CloseCompletionError::kWorkLimit:CloseCompletionError::kCorrespondence};
     body_dom_=std::get<DominatorTree>(std::move(built));
   }
-  void Index() {
+  void IndexFlow() {
     before_.resize(in_.flow.instructions.size());commit_.resize(in_.flow.instructions.size());
-    op_.resize(in_.flow.instructions.size());marks_.resize(in_.flow.nodes.size());
-    calls_.resize(g_.values.size());pred_offsets_.resize(in_.flow.nodes.size()+1);
+    pred_offsets_.resize(in_.flow.nodes.size()+1);
     for(std::uint32_t n=0;n<in_.flow.nodes.size();++n) {
       const auto& node=Node({n});
       if(node.phase==ExceptionPhase::kBefore)before_[node.instruction.value]=ExceptionNodeId{n};
@@ -407,6 +425,10 @@ class Proof {
     for(std::uint32_t n=0;n<in_.flow.nodes.size();++n)for(std::uint8_t e=0;e<Node({n}).successor_count;++e) {
       preds_[cursor[Node({n}).successors[e].target.value]++]={{n},e};
     }
+  }
+  void IndexOperations() {
+    op_.resize(in_.flow.instructions.size());marks_.resize(in_.flow.nodes.size());
+    calls_.resize(g_.values.size());
     for(std::uint32_t o=0;o<g_.ops.size();++o) {
       const auto& v=g_.ops[o];const auto node=g_.phases[v.block.value].input;
       q_.Require(Node(node).phase==ExceptionPhase::kBefore);op_[Node(node).instruction.value]=OpId{o};
@@ -770,7 +792,7 @@ std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::Met
     const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,const IteratorKeys& keys,
     const IteratorProtocolScan& scan,bool verify,SourceContract contract,
     std::shared_ptr<const CompletionPorts> ports,CompletionReplay replay, const VerifiedCompletionPorts* verified_ports, const CloseEntries* original_entries = nullptr,
-    CloseFrameArrivals* frame_arrivals = nullptr) {
+    CloseFrameArrivals* frame_arrivals = nullptr, CloseFlowIndex* index = nullptr) {
   MethodPerformanceScope performance(MethodPhase::kCloseSolve);
   try {
     std::span<const OriginalCloseOutcome> original_outcomes;
@@ -790,7 +812,7 @@ std::variant<CloseCompletionSummary,CloseCompletionFailure> Build(const abc::Met
         ports ? std::optional{ports->refused_region} : std::nullopt,
         ports ? &ports->refused_exits : nullptr), verify);
     auto result=Proof(body,profile,g,in,plan,keys,scan,verify,contract,ports.get(),replay,
-        original_entries,original_outcomes).Run(frame_arrivals);
+        original_entries,original_outcomes,index).Run(frame_arrivals);
     result.completion_ports=std::move(ports);return result;
   }
   catch(const CloseCompletionFailure& f){return f;}
@@ -853,10 +875,11 @@ std::variant<CloseCompletionSummary, CloseCompletionFailure> AnalyzeNativeCloseC
     const PhasedControlInput& input, const ExceptionPlan& plan, const IteratorKeys& keys,
     const IteratorProtocolScan& scan, SourceContract contract, CloseEntries& entries) {
   constexpr auto replay = CompletionReplay::kAwaits;
-  auto derived = DeriveCloseEntries(body, profile, graph, input, plan, keys, scan, replay);
+  std::optional<CloseFlowIndex> index;
+  auto derived = DiscoverNativeCloseEntries(body, profile, graph, input, plan, keys, scan, nullptr, index);
   if (const auto* error = std::get_if<CloseEntryFailure>(&derived)) return EntryFailure(*error);
   entries = std::get<CloseEntries>(std::move(derived));
-  return Build(body, profile, graph, input, plan, keys, scan, false, contract, {}, replay, nullptr, &entries);
+  return Build(body, profile, graph, input, plan, keys, scan, false, contract, {}, replay, nullptr, &entries, nullptr, &*index);
 }
 std::variant<CloseCompletionSummary,CloseCompletionFailure> AnalyzeCloseCompletion(const abc::MethodBody& body,
     abc::ProfileId profile,const ValueProgram& g,const PhasedControlInput& in,const ExceptionPlan& plan,
@@ -964,15 +987,16 @@ std::variant<std::uint64_t,CloseCompletionFailure> VerifyCloseCompletion(const a
     const IteratorKeys& keys,const IteratorProtocolScan& scan,const CloseCompletionSummary& supplied,SourceContract contract, const VerifiedCompletionPorts* verified_ports,
     const CloseEntries* native_entries) {
   std::optional<CloseEntries> checked;
+  std::optional<CloseFlowIndex> index;
   if (native_entries) {
     if (supplied.completion_ports || verified_ports || supplied.replay != CompletionReplay::kAwaits)
       return CloseCompletionFailure{CloseCompletionError::kInput};
-    auto reverse = RebuildCloseEntries(body, profile, g, in, plan, keys, scan, *native_entries, supplied.replay);
+    auto reverse = DiscoverNativeCloseEntries(body, profile, g, in, plan, keys, scan, native_entries, index);
     if (const auto* error = std::get_if<CloseEntryFailure>(&reverse)) return EntryFailure(*error);
     checked.emplace(std::get<CloseEntries>(std::move(reverse)));
   }
   auto rebuilt=Build(body,profile,g,in,plan,keys,scan,true,contract,supplied.completion_ports,supplied.replay,verified_ports,
-      checked ? &*checked : nullptr);
+      checked ? &*checked : nullptr, nullptr, index ? &*index : nullptr);
   if(const auto* f=std::get_if<CloseCompletionFailure>(&rebuilt))return *f;
   return CheckSummary(std::get<CloseCompletionSummary>(rebuilt), supplied);
 }
