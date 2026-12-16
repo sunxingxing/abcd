@@ -267,6 +267,15 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   }
   // Summarize private linear terminal arms once, backwards. A shared join,
   // root, branch, or normal region port stops the summary. No per-loop walks.
+  std::vector<std::optional<LoopId>> suspension_loops;
+  if (!loops.yield_exits.empty()) {
+    suspension_loops.resize(graph.NodeCount());
+    for (const auto& route : loops.yield_exits) {
+      if (route.terminal.value >= graph.NodeCount() || route.suspension.value >= graph.NodeCount())
+        throw ControlError::kInvalidGraph;
+      suspension_loops[route.terminal.value] = loops.owners[route.suspension.value];
+    }
+  }
   std::size_t terminal_count = 0;
   for (std::uint32_t b = 0; b < graph.NodeCount(); ++b) {
     const auto& node = graph.Node({b});
@@ -283,6 +292,8 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         abrupt[parent->value] || graph.Node(*parent).arc_count != 1) continue;
     abrupt[parent->value] = true;
     preserving[parent->value] = preserving[terminals[first].value];
+    if (!suspension_loops.empty() && !suspension_loops[parent->value])
+      suspension_loops[parent->value] = suspension_loops[terminals[first].value];
     terminals[terminal_count++] = *parent;
   }
   // An internal join becomes eligible only after every real predecessor has
@@ -320,9 +331,13 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
   bool has_narrower_owner = false;
   // An independent entry or a normal exit port must stay in the enclosing
   // scope. In particular a try-exit port resumes at the wrapper's successor.
-  const auto requires_continuation = [&](ControlNodeId target) {
+  const auto follows_cleanup = [&](LoopId loop, ControlNodeId target) {
+    return preserving[target.value] && (suspension_loops.empty() || !suspension_loops[target.value] ||
+        !encloses(loop, *suspension_loops[target.value]));
+  };
+  const auto requires_continuation = [&](LoopId loop, ControlNodeId target) {
     const auto node = graph.Node(target);
-    return root[target.value] || preserving[target.value] ||
+    return root[target.value] || follows_cleanup(loop, target) ||
         (!node.arc_count && node.termination != ControlTermination::kAbrupt);
   };
   // Child-before-parent prevents an outer pass from claiming a corridor first
@@ -345,7 +360,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       if (!forced.empty() && forced[l] && seed != forced[l]) continue;
       const auto edge = graph.Arc(*seed);
       if (!exit_entries.empty()) {
-        needs_continuation |= requires_continuation(edge.target);
+        needs_continuation |= requires_continuation(loop, edge.target);
         auto& arrivals = exit_entries[edge.target.value];
         const auto source = loops.owners[edge.source.value];
         if (arrivals.crossing != loop) arrivals = {loop, source};
@@ -355,7 +370,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
           arrivals.shared = true;
         }
       }
-      const bool preserve = preserving[edge.target.value];
+      const bool preserve = follows_cleanup(loop, edge.target);
       const bool terminal = abrupt[edge.target.value];
       if (!following || (preserve && !following_preserving) ||
           (preserve == following_preserving && ((!terminal && following_abrupt) ||
@@ -412,7 +427,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       // shared region builder handle/refuse multiple exits; never absorb one
       // into the loop just because another preserving arm sorts first.
       const auto target = graph.Arc(*seed).target;
-      if (!derive_follow && (preserving[target.value] ||
+      if (!derive_follow && (follows_cleanup(loop, target) ||
           (!extend_required_scope && seed == following && required_body(target) != loop))) continue;
       enqueue(*seed);
     }
@@ -433,7 +448,7 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       if (owner != loop ||
           (!fixed_exit && exits[l] < 2 && !extend_required_scope && required_body(target) != loop) ||
           (extend_required_scope && node.completion != ControlCompletion::kOrdinary) ||
-          !adoptable(loop, loops.owners[target.value]) || requires_continuation(target) ||
+          !adoptable(loop, loops.owners[target.value]) || requires_continuation(loop, target) ||
           // Keep an acquisition with its wrapper's known enclosing
           // activation. A fixed exhaustion does not reparent a sibling.
           (node.acquires_iterator && (acquisition_parent ? acquisition_parent != loop : !fixed_exit)) ||

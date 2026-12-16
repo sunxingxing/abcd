@@ -1,5 +1,12 @@
 # 当前状态
 
+## 生成器清理的循环归属与嵌套 try 作用域
+
+- 共因。[异常投影](../../../src/source/exception_topology.cc) 原先只保留 RETURN 标记，丢失挂起点，导致清理终点移出挂起点所在循环。另有无循环变体在 [清理逆投影](../../../src/source/completion_tree.cc) 丢失直接子 try 的真实父作用域。恢复原语句顺序时沿用实际重新挂接的作用域。
+- 范围。[出口分析](../../../src/source/loop_exit_corridors.cc) 复用循环嵌套索引和私有路径证明，只有包含唯一挂起点的循环可接收对应终点。共享或未知挂起点仍保守处理。[异常出口](../../../src/source/exception_loops.cc) 收紧到原处理器，避免受保护的 return 再入同一清理。扩大测试时发现该回归，已用 [嵌套用例](../../../tests/integration/loop_exit_nesting.mjs) 重验。
+- 适用。[单测](../../../tests/unit/source/loop_exit_test.cc) 对比循环内外挂起和 1/200/201/402 长度。[编译测试](../../../tests/integration/generator_resume_join.mjs) 含无循环、挂起点外层循环、清理内部循环，共 288 次恢复请求比较。49 项定向 CTest 通过。八线程目标完整输出，前四条对照源码逐字节一致。未跑全量。
+- 复用。唯一终点关联按操作排序，额外空间 O(Y)，有候选时复用终点反向遍历并增加 O(V) 临时循环归属，不重建图。144 个自建 O2 组合从 42 增至 63 个完整输出，仍有 21 个跨标签清理、39 个 RETURN 清理验证和 21 个状态定义拒绝，后续需验证独立分支共享的清理路径。
+
 ## 循环出口与异常处理器的独立终止
 
 - 共因。原 [异常循环投影](../../../src/source/exception_loops.cc) 将处理器内直接 return、throw 和待执行清理都归为必须阻止出口转发的终止，原构建在新增 O0 用例报 ExceptionControlError。

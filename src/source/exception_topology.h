@@ -53,6 +53,7 @@ struct TryLoopLayout {
   std::span<const analysis::CatchRegion> regions;
   const CompletionPorts* completion_ports = nullptr;
   const ProtocolForwarding* forwarding = nullptr;
+  std::span<const std::optional<analysis::CatchScope>> scopes = {};
 };
 void ComposeExceptionLoops(ExceptionTopology& topology, TryLoopLayout regions,
     const analysis::ValueProgram& graph, TryExitMode);

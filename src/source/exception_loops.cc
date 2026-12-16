@@ -573,12 +573,18 @@ class Composition {
             node.completion == ControlCompletion::kOrdinary &&
             (port ? !node.arc_count && (nested_destinations_.empty() || !nested_destinations_[n])
                   : node.arc_count != 0);
-        // An ordinary return or throw (including its Commit edge)
-        // stays inside its arm. It never uses a forwarded loop landing.
-        // Preserving returns and iterator-close obligations remain barriers.
-        const bool terminal = !port && !destinations_[n] &&
-            node.termination == ControlTermination::kAbrupt &&
-            node.completion == ControlCompletion::kOrdinary;
+        // An ordinary handler terminal cannot enter its own catch again.
+        // A protected return may still execute an inline cleanup whose
+        // failure enters this handler. Keep that boundary sealed.
+        bool terminal = false;
+        if (!port && !destinations_[n] && node.termination == ControlTermination::kAbrupt &&
+            node.completion == ControlCompletion::kOrdinary && !regions_.scopes.empty()) {
+          if (const auto* phase = std::get_if<PhaseControlUnit>(&t_.mapping.units[n])) {
+            const auto site = graph_.phases[phase->block.value].instruction.value;
+            terminal = site < regions_.scopes.size() &&
+                regions_.scopes[site] == CatchScope{*t_.owners[n], CatchPart::kHandler};
+          }
+        }
         if (!normal && !terminal) normal_ports[t_.owners[n]->value] = false;
       }
       t_.mapping.units[id.value] = t_.mapping.units[n];

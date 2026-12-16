@@ -357,6 +357,42 @@ void PreservingContinuation() {
     test::Check(loops.owners[3].has_value() == (placement == Placement::kHeader));
   }
 }
+void YieldExitOwnership() {
+  // A resumed RETURN may finish in the suspension loop. A loop entered
+  // only during cleanup must leave its preserving return outside.
+  for (const auto length : {1U, 200U, 201U, 402U}) {
+    for (const bool inside : {false, true}) {
+      const auto terminal = length + 3;
+      std::vector<ControlVertex> nodes(terminal + 1);
+      std::vector<ControlLink> arcs;
+      ControlLoopLayout loops;
+      loops.loops.push_back({{1}, {}});
+      loops.owners.resize(nodes.size());
+      loops.owners[1] = loops.owners[2] = LoopId{0};
+      loops.yield_exits.push_back({{terminal}, {inside ? 2U : 0U}});
+      for (std::uint32_t b = 0; b <= terminal; ++b) {
+        auto& node = nodes[b];
+        node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+        const auto link = [&](std::uint32_t target) {
+          const auto ordinal = node.arc_count++;
+          arcs.push_back({{b}, {target}, ordinal ? analysis::FlowEdgeKind::kFallthrough :
+              analysis::FlowEdgeKind::kTaken, ordinal});
+        };
+        if (!b) link(1);
+        else if (b == 1) { link(2); link(3); }
+        else if (b == 2) { link(1); link(4); }
+        else if (b == terminal) {
+          node.completion = ControlCompletion::kPreserving;
+          node.termination = ControlTermination::kAbrupt;
+        } else if (b > 3) link(b + 1);
+      }
+      constexpr ControlNodeId root{0};
+      ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}}, {&root, 1}, loops);
+      test::Check(!loops.owners[3]);
+      for (auto i = 4U; i <= terminal; ++i) test::Check(loops.owners[i].has_value() == inside);
+    }
+  }
+}
 void TerminalBoundaries() {
   // 0->1->0 is the natural loop. Its normal port 2 is not a return;
   // 1->3->4 is a private abrupt arm unless 4 has another entry/predecessor.
@@ -1299,6 +1335,7 @@ int main(int argc, char** argv) {
     std::cout << "];\n"; return 0;
   }
   PreservingContinuation();
+  YieldExitOwnership();
   ForwardProjectedIteratorExit();
   ForwardNestedIteratorExhaustion();
   ExhaustionContinuesEnclosingLoop();
