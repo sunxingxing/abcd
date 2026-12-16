@@ -323,6 +323,44 @@ void NestedIteratorExitOwnership(bool local_break) {
   }
 }
 
+void ProjectedSharedContinuation() {
+  // The protected entry and header have the same loop owner but separate
+  // lexical roots. Only the loop wrapper can emit their common continuation.
+  constexpr ControlNodeId head{0}, latch{1}, protected_entry{2}, join{3}, tail{4}, arm{5};
+  constexpr ControlNodeId roots[]{head, protected_entry};
+  constexpr LoopId loop{0};
+  for (const auto length : {1U, 200U, 201U, 402U}) for (bool required : {false, true}) {
+    std::vector<ControlVertex> nodes(arm.value + length);
+    std::vector<ControlLink> arcs;
+    ControlLoopLayout layout;
+    layout.loops.push_back({head, {}});
+    layout.owners.resize(nodes.size());
+    layout.owners[head.value] = layout.owners[latch.value] = layout.owners[protected_entry.value] = loop;
+    for (std::uint32_t b = 0; b < nodes.size(); ++b) {
+      auto& node = nodes[b];
+      node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+      const auto add = [&](ControlNodeId target) {
+        const auto slot = node.arc_count++;
+        arcs.push_back({{b}, target, slot ? analysis::FlowEdgeKind::kFallthrough :
+                                            analysis::FlowEdgeKind::kTaken, slot});
+      };
+      if (b == head.value) { add(latch); add(join); }
+      else if (b == latch.value) { add(head); add(arm); }
+      else if (b == protected_entry.value) add(join);
+      else if (b == join.value) add(tail);
+      else if (b == tail.value || b + 1 == nodes.size()) {
+        if (b == tail.value || !required) node.termination = ControlTermination::kAbrupt;
+      } else add({b + 1});
+    }
+    std::vector<std::optional<EnclosingLoopExit>> crossings(arcs.size());
+    ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}}, roots, layout, {}, crossings);
+    if (!required) {
+      test::Check(!layout.owners[join.value] && layout.owners.back() == loop);
+    } else {
+      test::Check(!layout.owners.back());
+    }
+  }
+}
 void PreservingContinuation() {
   enum class Placement { kHeader, kLatch, kBoth };
   for (const auto placement : {Placement::kHeader, Placement::kLatch, Placement::kBoth})
@@ -1334,6 +1372,7 @@ int main(int argc, char** argv) {
         std::cout << StructuredSource(profile, test::SharedDecisionBody(count, select_false), 4, 0) << ",\n";
     std::cout << "];\n"; return 0;
   }
+  ProjectedSharedContinuation();
   PreservingContinuation();
   YieldExitOwnership();
   ForwardProjectedIteratorExit();
