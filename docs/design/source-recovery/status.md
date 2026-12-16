@@ -1,5 +1,10 @@
 # 当前状态
 
+### O1 引用与调用接收者
+
+- [分支引用](../../../tests/integration/guarded_reference_arms.mjs)、[保护区中的引用传递](../../../tests/integration/guarded_reference_transports.mjs)和[保留调用](../../../tests/integration/retained_call_selection.mjs)新增 5 个自建 O1 输入，复用异常、初始化前访问、接收者绑定和重复求值检查。
+- 两个引用测试仅在单份固定源码内按场景复用原始 Node 输出，导出及变异仍分别执行。复用前后 3 项 CTest 均通过，日志中的 466 次执行对照及 100 个检出变异一致。本地两次测试耗时分别为 18.31 秒和 9.96 秒，未测反编译器吞吐或整包内存。
+
 ### O1 异步异常与模块实参
 
 - [异常探针](../../../tests/unit/analysis/await_catch_flow_probe.cc)曾假定拒绝前必为保存异常的指令。O1 可能重新读取该寄存器，现在核对寄存器身份并从保存点验证原有证明。[行为检查](../../../tests/integration/await_catch_flow.mjs)确认 O0/O1 确实覆盖不同路径，96 次执行轨迹通过，保留删除挂起及篡改局部值反例。未修改生产判定。

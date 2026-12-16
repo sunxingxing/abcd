@@ -45,3 +45,11 @@ SHA-256 (generated ABCs):
 604555306b3508ba26e0dbbb8fa496537a79389b9d6280c793e5e58771d13c28  transport.abc
 6631a222e6b16fb39c947100cd4996721b96467bdff8b10b7388e93a48dc6df2  transport-default.abc
 ```
+
+Rebuild O1 inputs from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=transport --source-file=transport.js --output=tests/integration/fixtures/guarded_reference_transports/transport-O1.abc tests/integration/fixtures/guarded_reference_transports/transport.js
+```
+
+SHA-256 `6631a222e6b16fb39c947100cd4996721b96467bdff8b10b7388e93a48dc6df2`

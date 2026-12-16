@@ -45,3 +45,17 @@ SHA-256:
 2d393a9351fbcc3ce33a692b0385c1a0a815aab139a7ad73cd9f9b21d5fd919e  tests/integration/fixtures/guarded_reference_arms/initialized.abc
 075adb71463a4a9f490cf3b796388149a8899aa5e87fb4e38207fa23064273b4  tests/integration/fixtures/guarded_reference_arms/arms.abc
 ```
+
+Rebuild O1 inputs from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=arms --source-file=arms.js --output=tests/integration/fixtures/guarded_reference_arms/arms-O1.abc tests/integration/fixtures/guarded_reference_arms/arms.js
+```
+
+SHA-256 `abc3c18c8181b1e47343430f38333ad529d8cbd6e61107981b6d8bbf58584281`
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=initialized --source-file=initialized.js --output=tests/integration/fixtures/guarded_reference_arms/initialized-O1.abc tests/integration/fixtures/guarded_reference_arms/initialized.js
+```
+
+SHA-256 `b1076362a453ed23bd10ca9948702c3feaf6d0ededd3fe83a6ba3dea4a6817e8`

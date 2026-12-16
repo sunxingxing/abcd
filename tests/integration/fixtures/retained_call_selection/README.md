@@ -37,3 +37,17 @@ finally, so there is no original-JS/ABC inlined-finalizer discrepancy to mask.
 that the call's joint reference route proves and commits as one interval. The
 deferred Round-46 joint predicate/keep-edge admission is unchanged. Mutants
 that reorder an arm, unbind the receiver or repeat the later getter are detected.
+
+Rebuild O1 inputs from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=retained --source-file=retained.js --output=tests/integration/fixtures/retained_call_selection/retained-O1.abc tests/integration/fixtures/retained_call_selection/retained.js
+```
+
+SHA-256 `044d8d445887c345eaa00cbcb4f5c34a28b55f0cfb099c26f758716de31e52c0`
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=twice --source-file=twice.js --output=tests/integration/fixtures/retained_call_selection/twice-O1.abc tests/integration/fixtures/retained_call_selection/twice.js
+```
+
+SHA-256 `546b1f0580e8890daff01d10d890d1e4c26598c2ec2ace0fd6641d746279136c`

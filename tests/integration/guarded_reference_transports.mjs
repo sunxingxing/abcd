@@ -33,11 +33,16 @@ console.log(JSON.stringify({early:m.early,pure:m.pure(),results,trace}));
 `);
   const original=join(dir,'original.mjs');copyFileSync(join(fixtures,'transport.js'),original);
   const modes=['none','getter','call','left','right','numeric','bigint','rewrite','receiver','null','undefined','provider-null','provider-undefined'];
-  let compared=0,mutations=0,refused=0;
-  for(const abc of ['transport.abc','transport-default.abc'])for(const [label,flags] of [
+  const traces = new Map(modes.map(mode => {
+    const result = run(process.execPath, [runner, original, mode]);
+    assert.equal(result.status, 0, result.stderr);
+    return [mode, result.stdout];
+  }));
+  let compared=0,mutations=0;
+  for(const abc of ['transport.abc','transport-O1.abc','transport-default.abc'])for(const [label,flags] of [
     ['default',[]],['source',['--language-source']]]){
     const out=join(dir,abc+'-'+label);
-    const exported=run(structure,[join(fixtures,abc),out,'--value-source',...flags]);assert.equal(exported.status,0,exported.stderr);
+    const exported=run(structure,[join(fixtures,abc),out,'--workers','8','--value-source',...flags]);assert.equal(exported.status,0,exported.stderr);
     const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
     assert.equal(records.length,1);
     // The default optimizer's zero-size handler extent is inferred and the
@@ -48,9 +53,9 @@ console.log(JSON.stringify({early:m.early,pure:m.pure(),results,trace}));
     assert.equal(run(process.execPath,['--check',file]).status,0);
     assert.match(text,/\.method\(typeof \(1 \+ /);assert.match(text,/\.method\(typeof local\d+\)/);
     for(const mode of modes){
-      const expected=run(process.execPath,[runner,original,mode]),actual=run(process.execPath,[runner,file,mode]);
-      assert.equal(expected.status,0,expected.stderr);assert.equal(actual.status,0,actual.stderr);
-      assert.equal(actual.stdout,expected.stdout,abc+'/'+label+'/'+mode);++compared;
+      const expected=traces.get(mode),actual=run(process.execPath,[runner,file,mode]);
+      assert.equal(actual.status,0,actual.stderr);
+      assert.equal(actual.stdout,expected,abc+'/'+label+'/'+mode);++compared;
     }
     const capture=/typeof (local\d+)/.exec(text)[1];
     const variants=[
@@ -61,10 +66,9 @@ console.log(JSON.stringify({early:m.early,pure:m.pure(),results,trace}));
     ];
     for(const [i,mutant] of variants.entries()){
       assert.notEqual(mutant,text);const path=join(dir,`mutant-${i}.mjs`);writeFileSync(path,mutant);
-      const actual=run(process.execPath,[runner,path,'none']),expected=run(process.execPath,[runner,original,'none']);
-      assert.ok(actual.status!==0||actual.stdout!==expected.stdout,'unobserved mutation '+i);++mutations;
+      const actual=run(process.execPath,[runner,path,'none']),expected=traces.get('none');
+      assert.ok(actual.status!==0||actual.stdout!==expected,'unobserved mutation '+i);++mutations;
     }
   }
-  assert.equal(refused,0);
   console.log(`guarded_reference_transports: ${compared} Node comparisons, ${mutations} observed mutations`);
 }finally{rmSync(dir,{recursive:true,force:true});}
