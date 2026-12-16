@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {createHash} from 'node:crypto';
 import {recordNodeEvidence} from '../support/isa/oracle_evidence.mjs';
 // ABC-only production input. Independent sources are evaluated only by Node.
 import assert from 'node:assert/strict';
@@ -12,9 +13,9 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const [engine,fixtures]=process.argv.slice(2);
 const root=mkdtempSync(join(tmpdir(),'abcd-for-of-user-try-'));
-try {
-  const out=join(root,'main');
-  execFileSync(engine,[join(fixtures,'main.abc'),out,'--value-source','--language-source']);
+async function compare(suffix) {
+  const out=join(root,'main'+suffix);
+  execFileSync(engine,[join(fixtures,'main'+suffix+'.abc'),out,'--workers','8','--value-source','--language-source']);
   const record=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status!==2);
   assert.equal(record.source_status,0,JSON.stringify(record.source_failure));
   const file=join(out,record.source);execFileSync(process.execPath,['--check',file]);
@@ -45,8 +46,8 @@ try {
     for(const outcome of ['object','missing','null','getter-throw','call-throw','primitive'])for(const at of [0,1,2]) {
       assert.deepEqual(run(actual,values,mode,outcome,at),run(expected,values,mode,outcome,at),`${values}/${mode}/${outcome}/${at}`);++cases;
     }
-  const memberOut=join(root,'member');
-  execFileSync(engine,[join(fixtures,'member.abc'),memberOut,'--value-source','--language-source']);
+  const memberOut=join(root,'member'+suffix);
+  execFileSync(engine,[join(fixtures,'member'+suffix+'.abc'),memberOut,'--workers','8','--value-source','--language-source']);
   const memberRecord=JSON.parse(readFileSync(join(memberOut,'manifest.json'))).records.find(r=>r.source_status!==2);
   assert.equal(memberRecord.source_status,0,JSON.stringify(memberRecord.source_failure));
   const memberFile=join(memberOut,memberRecord.source);execFileSync(process.execPath,['--check',memberFile]);
@@ -57,8 +58,8 @@ try {
       assert.deepEqual(run(memberActual,values,mode,outcome,at,true),run(memberExpected,values,mode,outcome,at,true),`member/${values}/${mode}/${outcome}/${at}`);++cases;
     }
   assert.deepEqual(run(memberActual,[1],'break','object',0,true,true),run(memberExpected,[1],'break','object',0,true,true));++cases;
-  const asyncOut=join(root,'async');
-  execFileSync(engine,[join(fixtures,'async.abc'),asyncOut,'--value-source','--language-source']);
+  const asyncOut=join(root,'async'+suffix);
+  execFileSync(engine,[join(fixtures,'async'+suffix+'.abc'),asyncOut,'--workers','8','--value-source','--language-source']);
   const asyncRecord=JSON.parse(readFileSync(join(asyncOut,'manifest.json'))).records.find(r=>r.source_status!==2);
   assert.equal(asyncRecord.source_status,0,JSON.stringify(asyncRecord.source_failure));
   const asyncFile=join(asyncOut,asyncRecord.source);execFileSync(process.execPath,['--check',asyncFile]);
@@ -70,7 +71,8 @@ try {
     }
   const finallySource=join(fixtures,'finally.js');
   const finallyExpected=(await import('data:text/javascript;base64,'+readFileSync(finallySource).toString('base64'))).scan;
-  for(const name of ['finally','finally.default']) {
+  const finalizers = ['finally'+suffix];
+  for(const name of finalizers) {
     const abc=join(fixtures,name+'.abc'), dest=join(root,name);
     execFileSync(engine,['d',abc,'-o',dest,'-j8','--debug-artifacts']);
     const record=JSON.parse(readFileSync(join(dest,'manifest.json'))).records.find(r=>r.source_status!==2);
@@ -99,8 +101,17 @@ try {
     cases+=compared;
     recordNodeEvidence({abc,output:dest,original:finallySource,producer:import.meta.url,cases:compared,engine});
   }
-  recordNodeEvidence({abc:join(fixtures,'main.abc'),output:out,original:join(fixtures,'main.js'),producer:import.meta.url,cases:216,engine});
-  recordNodeEvidence({abc:join(fixtures,'member.abc'),output:memberOut,original:join(fixtures,'member.js'),producer:import.meta.url,cases:217,engine});
-  recordNodeEvidence({abc:join(fixtures,'async.abc'),output:asyncOut,original:join(fixtures,'async.js'),producer:import.meta.url,cases:432,engine});
-  console.log(JSON.stringify({published:5,differential_cases:cases}));
+  recordNodeEvidence({abc:join(fixtures,'main'+suffix+'.abc'),output:out,original:join(fixtures,'main.js'),producer:import.meta.url,cases:216,engine});
+  recordNodeEvidence({abc:join(fixtures,'member'+suffix+'.abc'),output:memberOut,original:join(fixtures,'member.js'),producer:import.meta.url,cases:217,engine});
+  recordNodeEvidence({abc:join(fixtures,'async'+suffix+'.abc'),output:asyncOut,original:join(fixtures,'async.js'),producer:import.meta.url,cases:432,engine});
+  console.log(JSON.stringify({suffix,published:3+finalizers.length,differential_cases:cases}));
+}
+try {
+  const manifest = JSON.parse(readFileSync(join(fixtures, 'build.json')));
+  const hash = file => createHash('sha256').update(readFileSync(join(fixtures, file))).digest('hex');
+  for (const input of manifest.fixtures) {
+    assert.equal(hash(input.source), input.source_sha256);
+    assert.equal(hash(input.abc), input.abc_sha256);
+  }
+  for (const suffix of ['', '.O1', '.default']) await compare(suffix);
 }finally{rmSync(root,{recursive:true,force:true});}

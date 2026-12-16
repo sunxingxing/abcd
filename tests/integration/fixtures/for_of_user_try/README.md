@@ -1,6 +1,6 @@
 # A native for-of enclosed by an ordinary user catch
 
-`build.json` pins the SDK binary SHA-256, exact default/O0 invocations and all
+`build.json` pins the SDK binary SHA-256, exact default/O0/O1 invocations and all
 source/ABC hashes. Sources are independent evaluation oracles; only ABC paths
 enter the engine.
 
