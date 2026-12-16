@@ -139,10 +139,10 @@ class FamilyReader {
         fields = std::get<ClassPrivateFieldSites>(std::move(bound));
         private_scope = fields.scope;
       }
-      // A detached template borrows the checked installation window.
+      // A detached member borrows the checked installation window.
       // Rebase it at each actual closure creation just like a class member.
       if (template_fields) {
-        Require(!private_class && owner && owner->ClassContext() && owner->ClassContext()->TemplateSite(),
+        Require(!private_class && owner && owner->ClassContext() && owner->ClassContext()->PrivateFieldOwner(),
             Error::kOccurrence);
         const auto expected = owner->ClassContext()->PrivateFieldOwner();
         for (const auto& field : template_fields->sites)

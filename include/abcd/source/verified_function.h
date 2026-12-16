@@ -61,7 +61,8 @@ class VerifiedFunction {
       std::span<const PrefixCaptureBinding> prefix_captures = {}, const GlobalScope* scope = nullptr);
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassConstructor(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, const PrivateClassSignature&,
-      RouteInputIdentity, abc::EntityOffset creator, std::span<const analysis::PrivateFieldSite>);
+      RouteInputIdentity, abc::EntityOffset creator, std::span<const analysis::PrivateFieldSite>,
+      const GlobalScope* scope = nullptr);
   // Verifies an isolated input to the original key conversion, for a
   // commented fragment only. The member ordinal belongs to the cleanup proof.
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateKeyInput(

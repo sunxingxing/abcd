@@ -578,6 +578,66 @@ def check_template_modules(work):
                     assert result.splitlines() == ["7", "11"], text
 
 
+def check_member_bindings(work):
+    local = "export let scale = 2;\n"
+    external = 'import { scale } from "./other";\n'
+    members = """export class Meter {
+  #base = 1;
+  constructor(x) { this.#base = x * scale; }
+  #add(n) { return this.#base + n; }
+  read(x) { return this.#add(scale * x); }
+  make(x) { const n = this.#base; return () => n + x; }
+}
+"""
+    probe = """
+const m = new Meter(3);
+const fn = m.make(1);
+console.log(m.read(4));
+scale = 3;
+console.log(m.read(4), fn());
+"""
+    for name, prefix in (("local", local), ("external", external)):
+        original = work / f"member_{name}.js"
+        original.write_text(prefix + members, encoding="utf-8")
+        for level in (0, 2):
+            abc = work / f"member_{name}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           capture_output=True, check=True, timeout=30)
+            record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
+            header = "// Recovered Ark class member bodies\n"
+            assert header in text, text
+            body = "\n".join(line[3:] for line in text.split(header, 1)[1].splitlines() if line.startswith("// "))
+            assert "constructor(arg0) {" in body and "make(arg0) {" in body and "read(arg0) {" in body, text
+            if name == "external":
+                assert external.strip() in text, text
+                # Redirect both method and constructor reads to a missing
+                # import. The unrelated closure still has a valid owner.
+                image = bytearray(abc.read_bytes())
+                load = bytes.fromhex("7e00")
+                assert image.count(load) == 2
+                image = image.replace(load, bytes.fromhex("7e01"))
+                image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+                changed = abc.with_stem(abc.stem + "-missing")
+                changed.write_bytes(image)
+                target = changed.with_suffix("")
+                subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "8"],
+                               capture_output=True, check=True, timeout=30)
+                altered = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+                partial = (target / altered["incomplete_source"]).read_text(encoding="utf-8")
+                assert "// make(arg0) {" in partial and "// constructor(arg0) {" not in partial, partial
+                assert "// read(arg0) {" not in partial, partial
+            # Model the live imported binding with the same mutable local cell.
+            shell = f"class Meter {{ #field0 = 1; {body} }}"
+            for program in (members, shell):
+                result = subprocess.check_output(["node", "--input-type=module", "-e", local + program + probe],
+                                                 text=True, timeout=10)
+                assert result.splitlines() == ["14", "18 7"], text
+
+
 def check_template_receiver(work):
     probe = """
 for (const failure of ["none", "lookup", "call"]) {
@@ -1710,6 +1770,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_method_signatures(work)
     check_private_calls(work)
     check_template_modules(work)
+    check_member_bindings(work)
     check_template_receiver(work)
     check_template_captures(work)
     check_template_children(work)
