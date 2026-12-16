@@ -120,7 +120,7 @@ def generate():
     attempts=[]
     for name,(text,options) in sources().items():
       src=FIX/(name+('.ets' if '--extension=ts' in options else '.js'));src.write_text(text)
-      for opt,extra in [('o0',['--opt-level=0']),('default',[])]:
+      for opt,extra in [('o0',['--opt-level=0']),('o1',['--opt-level=1']),('default',[])]:
         path=FIX/f'{name}-{opt}.abc';args=[COMPILER,'--merge-abc',*options,*extra,'--output='+str(path),src]
         r=run(args);attempt={'source':src.name,'source_sha256':sha(src),'command':[str(a) for a in args],'exit':r.returncode,'stdout':r.stdout,'stderr':r.stderr}
         if r.returncode==0:

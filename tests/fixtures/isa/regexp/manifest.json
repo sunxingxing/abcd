@@ -160,6 +160,49 @@
         140,
         144
       ]
+    },
+    {
+      "path": "sdk-o1.abc",
+      "sha256": "2b1b3c1f04a029b6555648e7cefeac971dae10511dc11b17ec8e3bd51c983adb",
+      "source": "sdk.js",
+      "source_sha256": "a4668fe89cc7ce99bb3c3a46685459273db7117db592f07c58c92beb87114187",
+      "origin": "es2abc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaRegExp",
+        "--source-file=sdk.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/regexp/sdk-o1.abc",
+        "tests/fixtures/isa/regexp/sdk.js"
+      ],
+      "opcodes": [
+        5,
+        8,
+        17,
+        30,
+        33,
+        46,
+        51,
+        62,
+        63,
+        66,
+        68,
+        77,
+        79,
+        96,
+        97,
+        98,
+        100,
+        101,
+        121,
+        124,
+        131,
+        140,
+        144
+      ]
     }
   ]
 }

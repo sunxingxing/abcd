@@ -424,6 +424,37 @@
         112,
         124
       ]
+    },
+    {
+      "path": "newtarget-sdk-o1.abc",
+      "sha256": "a50d48d67cf720401a0e243743487e99cf6adfa3cf78f3132aff07ad6c785bca",
+      "source": "newtarget-sdk.js",
+      "source_sha256": "56f0d8ec9c36dc06fad2ca91dfaae08688d87b51ee62c6a3ac7955a38bd4c7d8",
+      "kind": "sdk",
+      "origin": "es2abc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=isaFrame",
+        "--source-file=newtarget-sdk.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/native_frame/newtarget-sdk-o1.abc",
+        "tests/fixtures/isa/native_frame/newtarget-sdk.js"
+      ],
+      "opcodes": [
+        51,
+        53,
+        66,
+        67,
+        96,
+        97,
+        100,
+        101,
+        112,
+        124
+      ]
     }
   ]
 }

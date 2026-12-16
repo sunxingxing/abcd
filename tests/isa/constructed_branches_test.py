@@ -77,8 +77,9 @@ def generate():
         (FIXTURES / (name.lower() + '.abc')).write_bytes(build(positive(name))[0])
         js = FIXTURES / (name.lower() + '.js')
         js.write_text('if (' + ('' if name.startswith('JEQZ') else '!') + 'input) { observed; }\n')
-        subprocess.run([ES2ABC, '--module', '--merge-abc', '--opt-level=0',
-            '--output=' + str(FIXTURES / (name.lower() + '-es2abc.abc')), js], check=True)
+        for level, suffix in ((0, '-es2abc'), (1, '-es2abc-o1')):
+            subprocess.run([ES2ABC, '--module', '--merge-abc', f'--opt-level={level}',
+                '--output=' + str(FIXTURES / (name.lower() + suffix + '.abc')), js], check=True)
     document = json.loads((ROOT / 'tests/isa/coverage_manifest.json').read_text())
     registry.extend(e for e in document['fixtures'] if not e['path'].startswith('tests/fixtures/isa/branches/'))
     document['fixtures'] = registry
@@ -181,7 +182,7 @@ class BuilderTest(unittest.TestCase):
             root=Path(tmp)
             for name in ('JEQZ_IMM8','JNEZ_IMM8'):
                 paths=[]
-                for suffix in ('','-es2abc'):
+                for suffix in ('', '-es2abc', '-es2abc-o1'):
                     path=FIXTURES/(name.lower()+suffix+'.abc')
                     out=root/(name+suffix)
                     record=self.recover(path,out)
