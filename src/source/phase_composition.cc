@@ -823,8 +823,7 @@ class Composition {
   // Retain earlier proofs only for roots outside the accepted inline trees.
   // Both inputs are sorted. A root re-proved in this pass also counts as
   // covered, so it is emitted exactly once from the new roots.
-  std::vector<OpId> MergeRoots(std::span<const OpId> published, std::vector<OpId> roots,
-      std::span<const OpId> preserve = {}) {
+  std::vector<OpId> MergeRoots(std::span<const OpId> published, std::vector<OpId> roots) {
     if (published.empty()) return roots;
     std::vector<OpId> result;
     Require(roots.size() <= std::numeric_limits<std::size_t>::max() - published.size());
@@ -832,14 +831,18 @@ class Composition {
     result.reserve(capacity);
     auto next = roots.begin();
     for (const auto old : published) {
-      if (Covers(old)) {
-        if (!std::binary_search(preserve.begin(), preserve.end(), old)) continue;
-      }
+      if (Covers(old)) continue;
       while (next != roots.end() && *next < old) { result.push_back(*next++); }
       result.push_back(old);
     }
     result.insert(result.end(), next, roots.end());
     return result;
+  }
+  // An accepted tree owns every covered root in either verification domain.
+  // Stage the transfer alongside its replay marks until selection succeeds.
+  std::optional<std::vector<OpId>> RemainingRoots(std::span<const OpId> published) {
+    if (std::ranges::none_of(published, [&](OpId root) { return Covers(root); })) return {};
+    return MergeRoots(published, {});
   }
   // Verifier: expands the listed root's actual tree, then requires every node
   // to compose with all of its owned children. Returns the tree's members.
@@ -857,7 +860,13 @@ class Composition {
           plan_.phase_references[root.value] == input && Placement(root).consumer == input);
       const auto& use = graph_.uses[input->value];
       const auto* owner = std::get_if<OpId>(&use.owner);
-      Require(owner && use.role != OperandRole::kCallee && Fusable(root, *owner, *input));
+      Require(owner && owner->value < graph_.ops.size());
+      // Selection may adopt the checked lookup as the callee. Keep the
+      // guard proof and verify the receiver-bearing Reference at this use.
+      if (use.role == OperandRole::kCallee) {
+        Require(checked_mode_ && graph_.ops[owner->value].first_use == *input &&
+            MemberProperty(graph_, plan_, *owner) == root && MemberReferenceInline(graph_, plan_, *owner, root));
+      } else Require(Fusable(root, *owner, *input));
     } else Require(CompositionRoot(root));
     if (prefix_end) {
       prefix_root_ = root;
@@ -1871,6 +1880,7 @@ static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, Evaluatio
   edges.reserve(graph.ops.size());
   std::vector<OpId> roots;
   std::vector<OpId> replays;
+  std::optional<std::vector<OpId>> remaining_checked;
   DeferredArgumentReferences deferred;
   std::vector<std::pair<OpId, OpId>> staged;
   bool discover_selections = false;
@@ -1900,7 +1910,8 @@ static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, Evaluatio
         std::copy(roots.begin(), roots.end(), replays.begin());
       } else replays = std::move(deferred.roots);
       if (!plan.phase_reference_replays.empty())
-        replays = proof.MergeRoots(plan.phase_reference_replays, std::move(replays), plan.checked_compositions);
+        replays = proof.MergeRoots(plan.phase_reference_replays, std::move(replays));
+      remaining_checked = proof.RemainingRoots(plan.checked_compositions);
       roots = proof.MergeRoots(plan.phase_compositions, std::move(roots));
     }
   }
@@ -1968,6 +1979,7 @@ static bool BuildAndPublishPhaseComposition(const ValueProgram& graph, Evaluatio
     }
     if (!replays.empty() || !plan.phase_reference_replays.empty())
       plan.phase_reference_replays = std::move(replays);
+    if (remaining_checked) plan.checked_compositions = std::move(*remaining_checked);
     return true;
   }
   if (!staged.empty()) {
@@ -2208,9 +2220,7 @@ static bool ComposeCheckedPass(const ValueProgram& graph, EvaluationPlan& plan, 
       if (!plan.phase_reference_replays.empty())
         replays = proof.MergeRoots(plan.phase_reference_replays, std::move(replays));
       roots = proof.MergeRoots(plan.checked_compositions, std::move(roots));
-      if (std::any_of(plan.phase_compositions.begin(), plan.phase_compositions.end(), [&](OpId root) {
-            return proof.Covers(root);
-          })) remaining_regular = proof.MergeRoots(plan.phase_compositions, {});
+      remaining_regular = proof.RemainingRoots(plan.phase_compositions);
     }
   }
   // The completed proof's indexes no longer coexist with selection replay
@@ -2355,8 +2365,7 @@ std::vector<std::uint8_t> VerifyPhaseCompositions(const ValueProgram& graph, con
   const auto reference_proof = [&](OpId root) {
     const auto input = root.value < plan.phase_references.size() ? plan.phase_references[root.value] : std::nullopt;
     Require(!input || input->value < graph.uses.size());
-    return input && graph.uses[input->value].role != OperandRole::kCallee ?
-        ReferenceProof::kEarlierOperand : ReferenceProof::kComplete;
+    return input ? ReferenceProof::kEarlierOperand : ReferenceProof::kComplete;
   };
   Composition proof(graph, plan, false, true);
   proof.BorrowVerifiedEmission(verified_emission);
