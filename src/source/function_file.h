@@ -26,6 +26,7 @@ struct BoundPrivateFieldUse {
   PrivateReceiver receiver;
   analysis::LexicalAddress address;
   std::optional<analysis::PrivateFieldAction> action;
+  std::optional<analysis::PrivateMethodLoad> method_load = {};
 };
 // Keep the original constructor and initializer binding across entry recovery
 // without retaining a second method body. Only the base route carries a call

@@ -338,7 +338,8 @@ ClassDirectUses CheckClassPrototypeReads(const corpus::AbcFile& file, const abc:
 // pattern. This identifies a field, independently of receiver and effect proof.
 std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodInfo& creator, const EnvironmentCleanup& cleanup,
-    const PrivateNamePreparation& site, const analysis::PrivateNameWindow& window) {
+    const PrivateNamePreparation& site, const analysis::PrivateNameWindow& window,
+    std::span<const PrivateMethodSignature> methods) {
   try {
     std::vector<BoundPrivateFieldUse> bound;
     const auto add = [&](abc::CodeOffset pc, analysis::CapturedDepth depth) {
@@ -347,14 +348,28 @@ std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file,
         if (method.owner_offset != creator.owner_offset) continue;
         for (const auto& use : cleanup.PrivateAccessesFor(target.method)) {
           if (use.cell.depth != depth || use.cell.slot.value < window.first.value) continue;
-          const auto field = static_cast<std::uint16_t>(use.cell.slot.value - window.first.value);
-          if (field >= window.fields) continue;
+          auto field = static_cast<std::uint16_t>(use.cell.slot.value - window.first.value);
+          std::optional<analysis::PrivateMethodLoad> load;
+          if (field >= window.fields) {
+            if (pc != site.installation || !use.method_load || window.instance_brand != use.cell.slot ||
+                use.action != analysis::PrivateFieldAction::kRead) continue;
+            // Template slots follow the entire field interval. Only an
+            // instance method of this allocation shares its brand.
+            const auto slot = use.method_load->address.slot.value;
+            const auto found = std::ranges::lower_bound(methods, slot, {},
+                [](const auto& entry) { return entry.slot.value; });
+            if (found == methods.end() || found->slot.value != slot ||
+                found->placement != abc::ClassPlacement::kPrototype ||
+                found->kind != abc::ClassMethodKind::kOrdinary) continue;
+            field = slot;
+            load = use.method_load;
+          }
           if (bound.size() == bound.capacity()) {
             const auto old = bound.capacity();
             const auto next = old + old/2 + 1;
             bound.reserve(next);
           }
-          bound.push_back({pc,method.offset,use.pc,field,use.receiver,use.address,use.action});
+          bound.push_back({pc,method.offset,use.pc,field,use.receiver,use.address,use.action,load});
         }
       }
     };
@@ -669,7 +684,8 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
           }
           if (prefix && (prefix->private_installation || prefix->class_signature) &&
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
-            auto bound = BindPrivateFields(file,header,index,method,cleanup->Proof(),*site,*window);
+            auto bound = BindPrivateFields(file,header,index,method,cleanup->Proof(),*site,*window,
+                prefix->private_methods);
             prefix->private_field_uses = std::move(bound);
           }
         }

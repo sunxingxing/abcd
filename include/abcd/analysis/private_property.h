@@ -58,21 +58,28 @@ enum class PrivateFieldAction : std::uint8_t { kRead, kWrite, kHas, kDefine };
 // Identity within the unchanged file. A different class creation can have
 // the same lexical address, and a class instantiated twice has distinct keys
 // at runtime. Source ownership must still select the actual class instance.
+enum class PrivateMemberKind : std::uint8_t { kField, kInstanceMethod };
 struct PrivateFieldId {
   abc::EntityOffset creator;
   abc::CodeOffset creation;
+  // Field ordinal or the verified instance method slot within this owner.
   std::uint16_t ordinal;
+  PrivateMemberKind kind = PrivateMemberKind::kField;
   bool operator==(const PrivateFieldId&) const = default;
 };
 // Borrowed class-owner premise at an exact working instruction, in order.
-// The caller has proved the selected dynamic frame and a live field symbol,
-// rather than a method, accessor or brand slot. A spelling or this-value
-// identity alone cannot supply that evidence.
+// A field requires a live symbol. An instance method requires both the
+// brand read and its proven method load. Neither follows from spelling.
+struct PrivateMethodLoad {
+  abc::CodeOffset pc;
+  LexicalAddress address;
+};
 struct PrivateFieldSite {
   abc::CodeOffset pc;
   LexicalAddress address;
   PrivateFieldId field;
   PrivateFieldAction action;
+  std::optional<PrivateMethodLoad> method_load = {};
 };
 struct BoundPrivateField {
   PrivateFieldId field;

@@ -299,6 +299,8 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     for (const auto& use : gap.private_field_uses)
       if (use.creation == installation->installation && use.action) field_names.push_back(use.field);
   }
+  for (const auto& method : gap.private_methods)
+    if (method.placement == abc::ClassPlacement::kPrototype) field_names.push_back(method.slot.value);
   std::ranges::sort(field_names);
   const auto duplicates = std::ranges::unique(field_names);
   field_names.erase(duplicates.begin(), duplicates.end());
@@ -312,8 +314,12 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     if (uses.empty() && context && !method_template) return;
     std::vector<analysis::PrivateFieldSite> fields;
     fields.reserve(uses.size());
-    for (const auto& use : uses) if (use.action)
-      fields.push_back({use.pc, use.address, {creator, installation->class_site, use.field}, *use.action});
+    for (const auto& use : uses) if (use.action) {
+      const auto kind = use.method_load ? analysis::PrivateMemberKind::kInstanceMethod
+                                        : analysis::PrivateMemberKind::kField;
+      fields.push_back({use.pc, use.address, {creator, installation->class_site, use.field, kind},
+                        *use.action, use.method_load});
+    }
     if (fields.empty() && context && !method_template) return;
     try {
       MethodElapsed elapsed;
@@ -1204,7 +1210,10 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       if (record_gap->private_slots_preserved_by_entry)
         gap_notice += ". Verified private slots are preserved by the entry";
       if (!record_gap->private_field_uses.empty()) {
-        gap_notice += ". Bound " + std::to_string(record_gap->private_field_uses.size()) + " private field references";
+        const bool methods = std::ranges::any_of(record_gap->private_field_uses,
+            [](const auto& use) { return use.method_load.has_value(); });
+        gap_notice += ". Bound " + std::to_string(record_gap->private_field_uses.size()) +
+            (methods ? " private member references" : " private field references");
         const auto on_this = std::ranges::count(record_gap->private_field_uses,PrivateReceiver::kEntryThis,
             &BoundPrivateFieldUse::receiver);
         if (on_this) gap_notice += ", " + std::to_string(on_this) + " on the entry receiver";

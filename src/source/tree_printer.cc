@@ -240,7 +240,10 @@ struct BlockCursor {
 };
 struct Indent { std::size_t depth; };
 struct PropertyKey { MemberKey key; bool optional = false; };
-struct PrivateFieldName { std::uint16_t ordinal; };
+struct PrivateFieldName {
+  std::uint16_t ordinal;
+  analysis::PrivateMemberKind kind = analysis::PrivateMemberKind::kField;
+};
 struct SymbolName { SymbolId id; };
 struct FrameMarkerValue { bool marked; };
 struct ClassSnapshotWrite {
@@ -359,6 +362,9 @@ class TreePrinter {
         generator_method_arguments_ |= std::holds_alternative<ArgumentSnapshotExpr>(expression.expression);
       }
       if (const auto* field = std::get_if<PrivateFieldExpr>(&expression.expression)) {
+        if (field->field.kind == analysis::PrivateMemberKind::kInstanceMethod &&
+            (!method_template || field->action != analysis::PrivateFieldAction::kRead))
+          throw Error::kUnsupportedContext;
         if (private_fields_.empty() || private_owner != std::pair{field->field.creator, field->field.creation})
           throw Error::kUnsupportedContext;
         if (!std::ranges::binary_search(private_fields_, field->field.ordinal,
@@ -1680,7 +1686,7 @@ class TreePrinter {
       Push(ExpressionOperand{*node.stored_value, {ExpressionGrammar::kAssignmentValue, OperandSide::kLeft, in}});
       Push(std::string_view(" = "));
     }
-    Push(PrivateFieldName{node.field.ordinal});
+    Push(PrivateFieldName{node.field.ordinal, node.field.kind});
     Push(std::string_view("."));
     Push(ExpressionOperand{node.receiver, {postfix}, {}, ExpressionObservation::kValue, false, statement_start});
   }
@@ -2909,7 +2915,7 @@ class TreePrinter {
     Name(write.symbol); Append(" = "); Identifier(write.name); Append(";");
   }
   void Run(PrivateFieldName name) {
-    Append("#field");
+    Append(name.kind == analysis::PrivateMemberKind::kField ? "#field" : "#method");
     WriteNumericText(name.ordinal, [&](std::string_view text) { Append(text); });
   }
   void Run(PropertyKey key) {
