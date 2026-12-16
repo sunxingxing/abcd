@@ -263,6 +263,22 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           declarations.push_back({id, RestDeclarationRole::kIsolatedEvaluation});
           continue;
         }
+        // Moving the private allocation cannot affect a language-valued
+        // Hole check. Guard elimination still requires cell initialization
+        // evidence in the evaluation plan.
+        if (isolated_frame && std::holds_alternative<ValueGuard>(op.operation) &&
+            op.use_count == 1 && op.first_use.value < graph.uses.size()) {
+          const auto& use = graph.uses[op.first_use.value];
+          const auto* value = std::get_if<ValueId>(&use.operand);
+          if (use.owner == decltype(use.owner){id} && use.life == ValueLife::kLive &&
+              use.role == OperandRole::kGuardValue && use.purpose == ReadPurpose::kOperand && value &&
+              value->value < graph.values.size() &&
+              graph.values[value->value].life == ValueLife::kLive &&
+              graph.values[value->value].domain.IsLanguage()) {
+            declarations.push_back({id, RestDeclarationRole::kCellGuard});
+            continue;
+          }
+        }
         // Unproved guards, class creation and frame-observing evaluations
         // can expose or interrupt initialization of these private cells.
         refuse(Error::kOrder, id);

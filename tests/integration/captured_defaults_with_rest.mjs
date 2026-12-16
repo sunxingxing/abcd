@@ -247,6 +247,32 @@ try {
         }
       }
     }
+    for (const [label, source] of [
+      ['capture-first', `export function factory(x, cb) {
+        const base = x;
+        return function run(a = base, ...tail) { return cb(a, () => tail); };
+      }`],
+      ['capture-later', `export function factory(x, cb) {
+        const make = function run(a = base, ...tail) { return cb(a, () => tail); };
+        let base = x;
+        return make;
+      }`],
+    ]) {
+      const {output, record} = exportRecord(label, source, opt);
+      assert.ok(record.source_complete, label + JSON.stringify(record.source_failure));
+      for (const module of [await load(source), await load(readFileSync(join(output, record.source), 'utf8'))]) {
+        const run = module.factory(marker, (a, read) => [a, read]);
+        assert.equal(run.length, 0);
+        const [value, read] = run(undefined, 1, marker);
+        assert.equal(value, marker);
+        assert.equal(run(null)[0], null);
+        assert.equal(run(false)[0], false);
+        assert.deepEqual(read(), [1, marker]);
+        assert.equal(read(), read());
+        assert.notEqual(read(), run(undefined, 1, marker)[1]());
+        assert.throws(module.factory(marker, () => { throw marker; }), error => error === marker);
+      }
+    }
     for (const [label, source, length] of callbackCases) {
       const original = await load(source);
       const {output, record} = exportRecord(label, source, opt);
