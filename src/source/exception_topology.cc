@@ -92,8 +92,14 @@ class Projection {
       if (operation && (std::holds_alternative<ValueReturn>(graph_.ops[operation->value].operation) ||
                         std::holds_alternative<ValueThrow>(graph_.ops[operation->value].operation)))
         projected.termination = ControlTermination::kAbrupt;
-      if (operation && !preserving_.empty() && preserving_[operation->value])
-        projected.completion = ControlCompletion::kPreserving;
+      if (operation && !preserving_.empty() &&
+          std::holds_alternative<ValueReturn>(graph_.ops[operation->value].operation)) {
+        const auto at = std::ranges::lower_bound(preserving_, *operation, {}, &PreservingReturn::operation);
+        if (at != preserving_.end() && at->operation == *operation) {
+          projected.completion = ControlCompletion::kPreserving;
+          if (at->suspension) result_.loops.yield_exits.push_back({{b}, {at->suspension->value}});
+        }
+      }
       for (std::uint8_t e = 0; e < original.edge_count; ++e) {
         const EdgeId id{original.first_edge.value + e};
         if (std::holds_alternative<RaiseTransfer>(regions_.transfers[id.value])) continue;
@@ -137,7 +143,8 @@ class Projection {
     result_.edges.resize(edge_count_); result_.mapping.arcs.resize(edge_count_);
     result_.entries.resize(root_count);
     result_.mapping.loop_scope = loop_scope;
-    ComposeExceptionLoops(result_, {regions_.layout.source_order,regions_.layout.regions}, graph_, mode);
+    ComposeExceptionLoops(result_, {regions_.layout.source_order, regions_.layout.regions, nullptr, nullptr,
+                                    regions_.layout.scopes}, graph_, mode);
     return std::move(result_);
   }
  private:
@@ -153,16 +160,17 @@ class Projection {
       if (yield && yield->origin.Get().return_route && yield->origin.Get().return_route->completion) ++count;
     }
     if (!count) return;
-    std::vector<abc::CodeOffset> completions;
+    struct Completion { abc::CodeOffset pc; WorkBlockId suspension; bool matched = false; };
+    std::vector<Completion> completions;
     completions.resize(count); count = 0;
     for (const auto& op : graph_.ops) {
       const auto* yield = std::get_if<ValueYield>(&op.operation);
       if (yield && yield->origin.Get().return_route && yield->origin.Get().return_route->completion)
-        completions[count++] = *yield->origin.Get().return_route->completion;
+        completions[count++] = {*yield->origin.Get().return_route->completion, op.block};
     }
-    std::sort(completions.begin(), completions.end(), [&](auto a, auto b) { return a < b; });
-    completions.erase(std::unique(completions.begin(), completions.end()), completions.end());
-    preserving_.resize(graph_.ops.size());
+    std::ranges::sort(completions, {}, &Completion::pc);
+    result_.loops.yield_exits.reserve(count);
+    preserving_.reserve(count);
     std::size_t found = 0;
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
       const auto& op = graph_.ops[i];
@@ -170,9 +178,17 @@ class Projection {
       Require(op.origin.value < graph_.origins.size(), Error::kInput);
       const auto& origin = graph_.origins[op.origin.value];
       const auto pc = origin.original.value_or(origin.pc);
-      const auto at = std::lower_bound(completions.begin(), completions.end(), pc,
-          [&](auto a, auto b) { return a < b; });
-      if (at != completions.end() && *at == pc) { preserving_[i] = true; ++found; }
+      const auto at = std::ranges::lower_bound(completions, pc, {}, &Completion::pc);
+      if (at != completions.end() && at->pc == pc) {
+        Require(!at->matched, Error::kInput);
+        at->matched = true;
+        PreservingReturn route{{i}, {}};
+        const auto after = std::ranges::upper_bound(at, completions.end(), pc, {}, &Completion::pc);
+        // Shared terminals have no unique suspension owner.
+        if (after == std::next(at)) route.suspension = at->suspension;
+        preserving_.push_back(route);
+        found += after - at;
+      }
     }
     Require(found == completions.size(), Error::kInput);
   }
@@ -477,7 +493,8 @@ class Projection {
   const ValueProgram& graph_;
   const ExceptionPlan& regions_;
   ExceptionTopology result_;
-  std::vector<bool> preserving_;
+  struct PreservingReturn { OpId operation; std::optional<WorkBlockId> suspension; };
+  std::vector<PreservingReturn> preserving_;
   std::vector<Scope> owners_,parents_;
   std::span<const std::uint8_t> retained_;
   std::vector<std::optional<ControlId>> wrappers_;

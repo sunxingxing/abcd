@@ -79,18 +79,19 @@ function observeCleanup(run, first, second, fail) {
 try {
   // A RETURN can suspend again inside its cleanup. An injected THROW at
   // that suspension enters the local handler without a successful resume.
-  for (const loop of ['while (h.test())', 'for (let i = 0; i < x; ++i)']) {
+  const counted = 'for (let i = 0; i < x; ++i)';
+  for (const [outer, loop] of [['', 'while (h.test())'], ['', counted], ['', ''], [counted, '']]) {
     for (const handler of ['catch (error) { h.error(error); }', 'finally { h.done(); }']) {
-      const code = `export function* run(h, x) {
+      const code = `export function* run(h, x) { ${outer} {
         try { yield h.start(); } finally {
           ${loop} { try { yield h.step(x); } ${handler} }
         }
-      }`;
+      }}`;
       const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
       // In both SDK layouts the RETURN copy is inside the outer catch.
       // Its nested RETURN exits immediately, while an uncaught exception
       // runs the exceptional cleanup copy and can suspend there again.
-      const returned = `export function* run(h, x) {
+      const returned = `export function* run(h, x) { ${outer} {
         try {
           try { yield h.start(); } finally {
             ${loop} {
@@ -102,7 +103,7 @@ try {
           ${loop} { try { yield h.step(x); } finally { h.done(); } }
           throw error;
         }
-      }`;
+      }}`;
       const {run: returnCopy} = await import('data:text/javascript,' + encodeURIComponent(returned));
       for (const optimization of [0, 2]) {
         const directory = mkdtempSync(join(output, 'cleanup-'));
@@ -120,7 +121,7 @@ try {
         for (const first of requests) for (const second of requests) for (const fail of [false, true]) {
           const reference = first === 'return' && handler.startsWith('finally') ? returnCopy : original;
           assert.deepEqual(observeCleanup(run, first, second, fail), observeCleanup(reference, first, second, fail),
-            `${loop} ${handler} O${optimization} ${first} ${second} ${fail}`);
+            `${outer} ${loop} ${handler} O${optimization} ${first} ${second} ${fail}`);
         }
       }
     }

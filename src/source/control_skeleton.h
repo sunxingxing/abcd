@@ -11,7 +11,7 @@ namespace abcd::source {
 struct ScopedControlEntry {
   ControlNodeId node;
   std::optional<LoopId> scope;
-  // Both arms of the enclosing try leave through normal wrapper ports.
+  // Continuing arms use normal wrapper ports. Ordinary return/throw ends locally.
   // Protocol projections still require independent exhaustion evidence.
   bool normal_ports_only = false;
 };
@@ -38,6 +38,10 @@ struct ControlLoopLayout {
   // Only ordinary exception projection accounts for every exit by CFG
   // edges and scoped try entries. Protocol projections need native ports.
   bool ordinary_exception_projection = false;
+  // A preserving completion belongs outside loops entered by RETURN
+  // cleanup, but can remain inside a loop containing the suspension.
+  struct YieldExit { ControlNodeId terminal, suspension; };
+  std::vector<YieldExit> yield_exits = {};
 };
 enum class ControlFallback : std::uint8_t { kNone, kForward };
 // A nested exit orders its continuation at the enclosing statement. The

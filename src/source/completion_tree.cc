@@ -856,6 +856,15 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
     Require(node != nullptr);
     return *node;
   };
+  // Restoring the original sibling sequence does not undo Reparent.
+  // Verify direct try roots against their actual cleanup scope.
+  const auto cleanup_parents = [&](StmtId cleanup) {
+    const auto scope = block(cleanup).scope;
+    for (const auto id : lists[cleanup.value]) {
+      if (std::holds_alternative<TryStmt>(tree.statements[id.value].statement))
+        parents_[id.value] = scope;
+    }
+  };
   const auto boolean = [&](ExprId id, bool value, TreeOriginId origin) {
     const auto* literal =
         std::get_if<TreeLiteral>(&tree.expressions[id.value].expression);
@@ -1015,11 +1024,7 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
         shared_edits.push_back({location.block, location.index,
                                 location.index + 1, std::move(expanded)});
         parents_[inner_id.value] = block(outer->body).scope;
-        for (const auto id : lists[finalizer.value]) {
-          if (std::holds_alternative<TryStmt>(
-                  tree.statements[id.value].statement))
-            parents_[id.value] = block(finalizer).scope;
-        }
+        cleanup_parents(finalizer);
         shared_.push_back(
             {*region->shared_guard, guard, recovered.region, inner_id});
         lists[enclosure.value].clear();
@@ -1232,6 +1237,7 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
     Require(guard && (!recovered.completion ||
         std::holds_alternative<ReturnStmt>(tree.statements[recovered.completion->value].statement)));
     const auto& cleanup = lists[condition->consequent.value];
+    cleanup_parents(condition->consequent);
     Require(recovered.completion.has_value() == recovered.preserving_exit.has_value() &&
         recovered.completion.has_value() == recovered.completion_block.has_value());
     if (recovered.preserving_exit) {
