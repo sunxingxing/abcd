@@ -8,10 +8,10 @@ import {join} from 'node:path';
 
 const [engine, compiler, oracle, build] = process.argv.slice(2);
 const directory = mkdtempSync(join(build, 'abcd-break-close-frame-'));
-const source = (secondExit, afterLoop) => `
+const source = (secondExit, afterLoop, fields) => `
 let tag = "ordinary tag";
 export function writeTag(value) { tag = value; }
-export function scan(left, right, observe) {
+${fields ? `class Walker { ${fields}` : 'export function'} scan(left, right, observe) {
   try {
     for (const row of left) {
       const other = right.find(value => value.id === row.id);
@@ -24,6 +24,7 @@ export function scan(left, right, observe) {
   }
   return 9;
 }
+${fields ? '} export function scan(left, right, observe) { return new Walker().scan(left, right, observe); }' : ''}
 `;
 const driver = `
 var results = [];
@@ -98,12 +99,14 @@ try {
   writeFileSync(driverPath, driver);
   compile(driverPath, driverAbc, 24, 0);
   let compared = 0;
-  for (const [variant, exit, afterLoop] of [
+  for (const [variant, exit, afterLoop, fields] of [
+    ['instance', 'break', true, 'static single = new Walker();'],
+    ['self', 'break', true, 'static type = Walker;'],
     ['break', 'break', false], ['break-then-call', 'break', true], ['break-return', 'return 7', true],
   ]) {
     const originalSource = join(directory, variant + '.js');
-    writeFileSync(originalSource, source(exit, afterLoop));
-    for (const api of [18, 24]) for (const level of [0, 2]) {
+    writeFileSync(originalSource, source(exit, afterLoop, fields));
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const out = join(directory, `${variant}-${api}-O${level}`);
       const input = out + '.abc';
       const options = ['--module', '--merge-abc', '--record-name=fixture'];

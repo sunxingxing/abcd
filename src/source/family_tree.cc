@@ -1396,8 +1396,16 @@ class FamilyTrees {
         if (external && i == family.kRoot.value) {
           const auto creator = external->creator;
           const auto& parent = external->source;
-          const auto frames = parent.tree.module_entry && parent.tree.tree.method == creator.Method()
-              ? member.entry_frames : analysis::EntryFrameCount{};
+          analysis::EntryFrameCount frames;
+          if (parent.tree.module_entry && parent.tree.tree.method == creator.Method()) {
+            frames = member.entry_frames;
+            // Requirements may predate the module-entry seal. Only the
+            // verified capture occurrence can complete that same prefix.
+            if (frames.coverage == analysis::EntryFrameCoverage::kKnownPrefix) {
+              const auto actual = creator.EntryFramesAt(parent.creation);
+              if (actual.value == frames.value) frames = actual;
+            }
+          }
           certify_close_frames(creator, parent, frames);
         } else if (member.incoming && member.entry_frames.coverage == analysis::EntryFrameCoverage::kModuleChain) {
           // Use the same physical entry bound as method analysis. The

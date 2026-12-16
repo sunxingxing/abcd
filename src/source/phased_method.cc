@@ -1321,13 +1321,18 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           (partial_closure && (!failure.frame_close_arrivals.empty() || out_of_range_read));
                       // Closure and strict families carry alternate reads to
                       // source verification, where their physical cells are bound.
+                      // A class prepared for capture requirements may not yet have
+                      // its creator's module seal. Keep the close partition pending
+                      // so the bound family can prove the actual frame selection.
+                      const bool pending_close = check_exact_reads && context.ClassContext() &&
+                          !reads && !failure.frame_close_arrivals.empty();
                       const bool selected_reads = (check_exact_reads || partial_closure) && reads && !reads->reads.empty();
                       // The terminal proof covers the physical cleanup on every
                       // close failure. Keep it conditional until the final tree
                       // verifies the iterator and the sealed entry chain.
                       const bool terminal_binding = terminal_scope_exit &&
                           entry_frames.coverage == EntryFrameCoverage::kModuleChain;
-                      const bool bind = partial_binding || selected_reads || terminal_binding ||
+                      const bool bind = partial_binding || selected_reads || pending_close || terminal_binding ||
                           lexical_bindings == LexicalBindingMode::kDraft;
                       if (candidate && !bind)
                         failure.frame_bindings = std::make_shared<const ExceptionBindingView>(std::move(*candidate));
@@ -1436,7 +1441,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       }
 
                       if (candidate && bind) {
-                        if (partial_binding || selected_reads || terminal_binding) {
+                        if (partial_binding || selected_reads || pending_close || terminal_binding) {
                           auto condition = std::make_shared<ConditionalFrameBinding>(
                               ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
                                   // A live choice names each already bound cell directly. The legacy
