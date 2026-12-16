@@ -4,6 +4,7 @@
 #include "abcd/source/verified_function.h"
 
 #include "abcd/analysis/transparent_rethrow.h"
+#include "abcd/analysis/module_load.h"
 
 #include <algorithm>
 #include <bit>
@@ -322,7 +323,13 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     const auto incoming_cells = fragment_captures.empty() ? IncomingCells::kReject : IncomingCells::kConditional;
     ValueMethod values;
     std::optional<PhasedMethod> phased;
-    if (generator || !body->tries.empty()) {
+    // A detached value graph has no module alias owner. Share the phased
+    // module guard and destination proofs even without an exception region.
+    const bool module_template = member && member->TemplateSite() && scope && scope->module_enclosure &&
+        std::ranges::any_of(body->instructions, [](const auto& instruction) {
+          return std::holds_alternative<analysis::ModuleLoad>(analysis::LiftModuleLoad(instruction.decoded));
+        });
+    if (generator || !body->tries.empty() || module_template) {
       receipt = MethodRouteReceipt{};
       receipt->identity = identity; receipt->method = method.offset; receipt->record = method.owner_offset;
       receipt->route = SourceRoute::kValueTree; receipt->stage = SourceStage::kDecoded;

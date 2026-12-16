@@ -431,6 +431,61 @@ def check_method_signatures(work):
 
 
 
+def check_template_modules(work):
+    members = """export class Meter {
+  #base = 1;
+  #convert(n) { return this.#base + scale * n; }
+  run(x) { return this.#convert(x); }
+}
+"""
+    local = "export let scale = 3;\n"
+    external = 'import { size as scale } from "./units";\n'
+    for name, source in (("local_read", local + members), ("late_read", members + local),
+                         ("import_read", external + members)):
+        original = work / f"{name}.js"
+        original.write_text(source, encoding="utf-8")
+        for level in (0, 2):
+            abc = work / f"{name}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+
+            def fragment(image, target):
+                subprocess.run([exporter, str(image), str(target), "--debug-artifacts", "--workers", "8"],
+                               capture_output=True, check=True, timeout=30)
+                row = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+                return (target / row["incomplete_source"]).read_text(encoding="utf-8")
+
+            text = fragment(abc, output)
+            header = "// Recovered Ark class member bodies\n"
+            assert header in text and "return this.#field0 + scale * arg0;" in text, text
+            body = "\n".join(line[3:] for line in text.split(header, 1)[1].splitlines() if line.startswith("// "))
+            key, = re.findall(r"(#method[0-9]+)\(arg0\)", body)
+            if name == "import_read":
+                assert external.strip() in text, text
+                # The only import is slot zero. Retarget its narrow external
+                # load to an absent import while preserving the method size.
+                image = bytearray(abc.read_bytes())
+                load = bytes.fromhex("7e00")
+                assert image.count(load) == 1
+                image[image.index(load) + 1] = 1
+                image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+                changed = abc.with_stem(abc.stem + "-missing")
+                changed.write_bytes(image)
+                rejected = fragment(changed, changed.with_suffix(""))
+                assert header not in rejected and "Recovered private method signatures" in rejected, rejected
+            else:
+                # Exercise a live binding in a class shell. The late declaration
+                # belongs to the omitted tail and is supplied by the harness.
+                probe = "const m = new Meter(); console.log(m.run(2)); scale = 5; console.log(m.run(2));"
+                shell = f"class Meter {{ #field0 = 1; {body} run(x) {{ return this.{key}(x); }} }}"
+                restored = shell + local if name == "late_read" else local + shell
+                for program in (source, restored):
+                    result = subprocess.check_output(["node", "--input-type=module", "-e", program + probe],
+                                                     text=True, timeout=10)
+                    assert result.splitlines() == ["7", "11"], text
+
+
 def check_template_receiver(work):
     probe = """
 for (const failure of ["none", "lookup", "call"]) {
@@ -1437,6 +1492,7 @@ console.log(JSON.stringify([trace(first, second), trace(second, first)]));
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_method_signatures(work)
+    check_template_modules(work)
     check_template_receiver(work)
     check_template_captures(work)
     check_private_capture_slots(work)
