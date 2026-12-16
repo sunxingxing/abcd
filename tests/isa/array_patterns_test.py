@@ -178,6 +178,10 @@ class ArrayPatterns(unittest.TestCase):
    'local': ('let a,b,c; if (xs.length > 2) { [a,b,c] = xs; } else { [a,b] = xs; }'
              ' out.a=a; out.b=b; out.c=c; return out;'),
    'parameter': 'if (key) { [key,out] = xs; } else { [out] = xs; } return [key,out];',
+   'separate_arm': ('let a=4,b=5; if (key>1) { [a,b]=xs; } else if (key) { a=xs.length; b=key; }'
+                    ' return [a,b];'),
+   'separate_getters': ('let a=4,b=5; if (key>1) { [a,b]=xs; } else if (key) { a=xs.length; b=xs.length; }'
+                        ' return a+b;'),
   }
   for name, body in bodies.items():
    for level in (0, 2):
