@@ -48,23 +48,30 @@ m.update(23); const changed=invoke(m.pick);
 console.log(JSON.stringify({early,late,changed,trace}));
 `);
   const exec=(file, mode, chosen)=>run(process.execPath,[runner,file,mode,chosen]);
-  for (const [label,flags] of [['default',[]],['source',['--language-source']]]) {
+  // Only the immutable original is shared across exports and mutations.
+  const traces = new Map();
+  const expected = (mode, chosen) => {
+    const key = mode + '/' + chosen;
+    if (!traces.has(key)) {
+      const result = exec(oracle, mode, chosen);
+      assert.equal(result.status, 0, result.stderr);
+      traces.set(key, result.stdout);
+    }
+    return traces.get(key);
+  };
+  for (const suffix of ['', '-O1']) for (const [contract,flags] of [['default',[]],['source',['--language-source']]]) {
+   const label=contract+suffix;
     const out=join(dir,fixture+'-'+label);
-    const exported=run(structure,[join(fixtures,fixture+'.abc'),out,'--value-source',...flags]);
+    const exported=run(structure,[join(fixtures,fixture+suffix+'.abc'),out,'--workers','8','--value-source',...flags]);
     assert.equal(exported.status,0,exported.stderr);
     const record=JSON.parse(readFileSync(join(out,'manifest.json'))).records.find(r=>r.source_status!==2);
-    if(fixture==='arms'&&label==='previous') {
-      assert.equal(record?.source_status,3);
-      assert.ok(record.source_failure?.causes.some(c=>c.domain==='abcd::source::ScopeError'&&c.value===3));
-      continue; // Existing non-SourceTdz contract cannot admit the early captures.
-    }
     assert.equal(record?.source_status,0,JSON.stringify(record));
     const file=join(out,record.source), text=readFileSync(file,'utf8');
     writeFileSync(join(dirname(file),'dependency.mjs'),dependency);
     assert.equal(run(process.execPath,['--check',file]).status,0);
     const meta=JSON.parse(readFileSync(join(out,record.metadata)));
     const method=meta.methods.find(m=>m.runtime_name==='pick')??meta.methods.find(m=>m.runtime_name==='');assert.ok(method);
-    const raw=run(semantic,[join(fixtures,fixture+'.abc'),String(method.entity),'--instructions']);
+    const raw=run(semantic,[join(fixtures,fixture+suffix+'.abc'),String(method.entity),'--instructions']);
     assert.equal(raw.status,0,raw.stderr);
     const instructions=raw.stdout.trim().split('\n').map(JSON.parse).filter(x=>x.pc!==undefined);
     // Generated dynamic ISA: lexical load + named HoleGuard on both arms.
@@ -72,9 +79,9 @@ console.log(JSON.stringify({early,late,changed,trace}));
     assert.ok(instructions.filter(i=>i.opcode===0x09fe).length>=2);
     for(const mode of ['plain','callee-throw','condition-throw','call-throw','argument-throw','replace','receiver','write'])
       for(const chosen of ['yes','no']) {
-        const old=exec(oracle,mode,chosen), actual=exec(file,mode,chosen);
-        assert.equal(old.status,0,old.stderr);assert.equal(actual.status,0,actual.stderr);
-        assert.equal(actual.stdout,old.stdout,label+'/'+mode+'/'+chosen);++cases;
+        const old=expected(mode,chosen), actual=exec(file,mode,chosen);
+        assert.equal(actual.status,0,actual.stderr);
+        assert.equal(actual.stdout,old,label+'/'+mode+'/'+chosen);++cases;
         if(mode==='plain'&&fixture==='arms'){
           const data=JSON.parse(actual.stdout);
           assert.ok(data.early.every(x=>x[0]==='throw'&&x[1]==='ReferenceError'));
@@ -95,8 +102,8 @@ console.log(JSON.stringify({early,late,changed,trace}));
       const mutant=join(dirname(file),`mutant-${i}.mjs`);writeFileSync(mutant,variant);
       let observed=false;
       for(const mode of ['plain','replace','condition-throw','write'])for(const chosen of ['yes','no']){
-        const old=exec(oracle,mode,chosen),actual=exec(mutant,mode,chosen);
-        observed||=actual.status!==0||actual.stdout!==old.stdout;
+        const old=expected(mode,chosen),actual=exec(mutant,mode,chosen);
+        observed||=actual.status!==0||actual.stdout!==old;
       }
       assert.ok(observed,'unobserved mutation '+i);++mutations;
     }

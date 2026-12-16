@@ -34,9 +34,10 @@ try {
  const twiceOracle=join(dir,'twice-oracle.mjs');copyFileSync(join(fixtures,'twice.js'),twiceOracle);
  const twiceExpected=run(twiceOracle,'twice');
  let comparisons=0,mutants=0;
- for(const [label,flags] of [['default',[]],['source',['--language-source']]]) {
-  const out=join(dir,label),abc=join(fixtures,'retained.abc');
-  const p=spawnSync(structure,[abc,out,'--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(p.status,0,p.stderr);
+ for (const suffix of ['', '-O1']) for(const [contract,flags] of [['default',[]],['source',['--language-source']]]) {
+  const label=contract+suffix;
+  const out=join(dir,label),abc=join(fixtures,'retained'+suffix+'.abc');
+  const p=spawnSync(structure,[abc,out,'--workers','8','--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(p.status,0,p.stderr);
   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
   const file=join(out,records[0].source),text=readFileSync(file,'utf8');
@@ -66,7 +67,7 @@ try {
   }
   // Two sibling selections of one call: the joint reference route proves the
   // whole interval from the callee read through both selections to the call.
-  const twiceOut=join(dir,label+'-twice');const b=spawnSync(structure,[join(fixtures,'twice.abc'),twiceOut,'--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(b.status,0,b.stderr);
+  const twiceOut=join(dir,label+'-twice');const b=spawnSync(structure,[join(fixtures,'twice'+suffix+'.abc'),twiceOut,'--workers','8','--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(b.status,0,b.stderr);
   const r=JSON.parse(readFileSync(join(twiceOut,'manifest.json'))).records.find(r=>r.source_status!==2);assert.equal(r.source_status,0,JSON.stringify(r));
   const twiceFile=join(twiceOut,r.source),twiceText=readFileSync(twiceFile,'utf8');
   assert.deepEqual(run(twiceFile,'twice'),twiceExpected,label+' twice');comparisons+=twiceExpected.length;
