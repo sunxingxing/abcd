@@ -844,7 +844,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     std::size_t& source_entry, GeneratorCompletionFailure& failure,
     const analysis::ExceptionSsa* shared,
     const analysis::NormalFlow* original_normal, std::span<const analysis::CompletionEdge> replaced_exceptions,
-    std::vector<std::uint8_t>& private_transports) {
+    std::vector<std::uint8_t>& private_transports, std::vector<GeneratorOrigin> origins) {
   using namespace analysis;
   failure = {Error::kKind, Check::kOriginalRegisters, entry.resume.origin.suspend};
   const auto* flow = &original;
@@ -972,16 +972,15 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   // A catch can restore the generator through a saved register even when
   // every slot has other uses. Verify the original identity at the join,
   // and let retained-use validation reject any observable copy.
-  std::vector<GeneratorOrigin> origins;
   for (const auto& delegate : delegates) {
     if (!std::holds_alternative<DelegateErasedDefinitions>(*delegate.origin.private_registers)) continue;
     const auto at = std::ranges::lower_bound(body.instructions, delegate.origin.suspend, {},
         &abc::BodyInstruction::offset);
     Require(at != body.instructions.end() && at->offset == delegate.origin.suspend);
     const auto actual = read(at - body.instructions.begin(), state);
-    if (!actual || actual == state_definition) continue;
+    if (origins.empty() && (!actual || actual == state_definition)) continue;
     failure = {Error::kKind, Check::kStateDefinition, delegate.origin.suspend};
-    origins = ProveGeneratorOrigins(body, frame, original, *ssa, entry.prefix);
+    if (origins.empty()) origins = ProveGeneratorOrigins(body, frame, original, *ssa, entry.prefix);
     Require(origins.size() == values.size());
     private_transports.resize(body.instructions.size());
     for (std::size_t i = state_store + 1; i < retained.size(); ++i) {
@@ -1631,6 +1630,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     };
     std::optional<analysis::ExceptionSsa> delegate_registers;
     std::vector<DelegateModeFact> delegate_constants;
+    DelegateOrigins delegate_origins{enter, {}};
     bool tried_delegate_registers = false;
     const auto original_delegate_registers = [&]() -> const analysis::ExceptionSsa* {
       if (!tried_delegate_registers) {
@@ -1710,7 +1710,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (const auto* ssa = next_suspend < end ? original_delegate_registers() : nullptr) {
           parsed = ProveGeneratorDelegateFlow(body, i, end, state, frame, *names,
               *original_flow, original_dispatch, *ssa, delegate_constants,
-              asynchronous ? analysis::YieldExecution::kAsynchronous : analysis::YieldExecution::kSynchronous);
+              asynchronous ? analysis::YieldExecution::kAsynchronous : analysis::YieldExecution::kSynchronous,
+              &delegate_origins);
         }
       }
       if (const auto* error = std::get_if<abc::MetadataError>(&parsed)) return *error;
@@ -2238,7 +2239,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         VerifyResumeRegisters(body, frame, graph, enter + 1,
             {enter, enter + kEntryPrefix, *entry_resume}, yields, delegates, retained, protocol,
             source_entry, failure, &*delegate_registers, original_normal ? &*original_normal : nullptr,
-            replaced_exceptions, pending_transport);
+            replaced_exceptions, pending_transport, std::move(delegate_origins.values));
       } catch (Error error) {
         // Reuse the failed check's original SSA. Only a proved private state
         // transfer changes the premise for a single fresh layout verification.

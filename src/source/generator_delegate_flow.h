@@ -6,6 +6,7 @@
 
 #include "abcd/analysis/completion_relation.h"
 #include "generator_delegate.h"
+#include "register_copy_facts.h"
 
 namespace abcd::source {
 // CaptureFlow publishes paired Before and Commit nodes in instruction order.
@@ -87,6 +88,13 @@ struct DelegateReturnTail {
     const analysis::ExceptionDispatch&, const analysis::ExceptionSsa&, std::span<DelegateModeFact>,
     const DelegateReturnPort&, analysis::CompletionEdge preserving_exit);
 
+// One original SSA and creation per normalization. The first unresolved
+// coroutine read and the retained-use audit share the same origin proof.
+struct DelegateOrigins {
+  std::size_t creation;
+  std::vector<GeneratorOrigin> values;
+};
+
 // Checks the delegation protocol over the original semantic
 // operations and transfers. Register allocation and placement of copy-only
 // edge programs are independent of the protocol.
@@ -95,6 +103,7 @@ struct DelegateReturnTail {
     abc::RegisterId state, const abc::FrameLayout&, const GeneratorNames&,
     const analysis::ExceptionFlow&, const analysis::ExceptionDispatch&,
     const analysis::ExceptionSsa&, std::span<DelegateModeFact>,
-    analysis::YieldExecution execution = analysis::YieldExecution::kSynchronous);
+    analysis::YieldExecution execution = analysis::YieldExecution::kSynchronous,
+    DelegateOrigins* origins = nullptr);
 }  // namespace abcd::source
 #endif

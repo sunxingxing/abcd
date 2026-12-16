@@ -50,6 +50,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
     const auto state = abc::RegisterId{static_cast<std::uint32_t>((created + 1)->decoded.operands[0].raw_bits)};
     const source::GeneratorNames names{*file, header, index, method.offset};
     std::vector<source::DelegateModeFact> constants(ssa.Values().size());
+    source::DelegateOrigins origins{static_cast<std::size_t>(created - sites.begin()), {}};
     const auto acquire = [async](const auto& site) {
       const auto op = site.decoded.opcode;
       return async ? op == Opcode::kGETASYNCITERATOR_IMM8 :
@@ -63,7 +64,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
       const auto limit = async ? static_cast<std::size_t>(next - sites.begin()) : sites.size();
       const auto proof = source::ProveGeneratorDelegateFlow(body, begin - sites.begin(), limit,
           state, frame, names, flow, dispatch, ssa, constants,
-          async ? YieldExecution::kAsynchronous : YieldExecution::kSynchronous);
+          async ? YieldExecution::kAsynchronous : YieldExecution::kSynchronous, &origins);
       const auto* open = std::get_if<source::DelegateOpenReturns>(&proof);
       if (!open) continue;
       const auto port = [&](const std::optional<source::DelegateReturnPort>& found) -> nlohmann::json {

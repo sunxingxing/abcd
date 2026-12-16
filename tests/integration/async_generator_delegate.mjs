@@ -309,6 +309,37 @@ try {
           cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === expected), base);
       }
     }
+    for (const report of [false, true]) {
+      const base = join(temporary, `sync-catch-state-${report}-${opt}`);
+      const abc = base + '.abc';
+      writeFileSync(base + '.js', `export function* run(first, second, log) {
+        try { yield* first; } catch (error) { ${report ? 'log(error);' : ''} yield* second; }
+      }`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, base + '.js']);
+      const record = exportRecord(abc, base);
+      assert.ok(record.source_complete, JSON.stringify(record.source_failure));
+      const text = readFileSync(join(base, record.source), 'utf8');
+      const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+      function* broken() { yield 1; throw 7; }
+      const events = [];
+      assert.deepEqual([...run(broken(), [2, 3], e => events.push(e))], [1, 2, 3]);
+      assert.deepEqual(events, report ? [7] : []);
+      assert.deepEqual([...run([4], [5])], [4]);
+
+      // The result object at the final suspension is not the generator.
+      const lines = disassembleFile(abc);
+      const index = lines.findLastIndex(line => /^\s*suspendgenerator\s/.test(line));
+      const source = lines[index - 1].match(/^\s*lda v(\d+)/);
+      assert.ok(source);
+      const bytes = readFileSync(abc);
+      const at = offset(lines[index]);
+      assert.equal(bytes[at], 0xc3);
+      assert.notEqual(bytes[at + 1], Number(source[1]));
+      bytes[at + 1] = Number(source[1]);
+      writePatched(base + '-bad.abc', bytes);
+      assert.equal(exportRecord(base + '-bad.abc', base + '-bad').source_complete, false);
+    }
     const custom = join(temporary, 'sync-finally-' + opt);
     writeFileSync(custom + '.js',
       'export function* run(input, cleanup) { try { yield* input; } finally { cleanup(); } }');
