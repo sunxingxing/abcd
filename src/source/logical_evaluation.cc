@@ -1367,8 +1367,11 @@ std::optional<SelectedObject> ObjectRoute(const ValueProgram& graph, const Evalu
     // availability of its saved result at the allocation's own decision.
     // That corridor has at most one branching header. Domain will replay the
     // original definitions and their reads from the unmodified snapshots.
+    // During discovery an existing placement already owns this group.
+    // Replay must instead use verified_objects above: a proposed placement
+    // alone cannot discharge the group's operand and event obligations.
     if (!first_selection ||
-        (!plan.logical_objects.empty() && plan.logical_objects[allocation.value]) ||
+        (verified_objects.empty() && !plan.logical_objects.empty() && plan.logical_objects[allocation.value]) ||
         !CorridorAfter(domain_index, graph.ops[allocation.value].block, route.front()->header)) return {};
   }
   const auto storage = [&](OpId id) {
