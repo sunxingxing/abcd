@@ -2,7 +2,7 @@
 
 Real dynamic es2abc inputs. Only ABC goes to the engine; JS is an independent
 Node/compiler oracle. `later` deliberately reads a later parameter and must
-refuse parameter-scope recovery. The other six fixtures must publish.
+keep the default in the body to preserve register reads. All seven fixtures must publish.
 
 Compiler: DevEco SDK `ets-loader/bin/ark/build-mac/bin/es2abc`, SHA-256
 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`.
@@ -30,3 +30,16 @@ branch, exception or method-body difference is normalized.
 `updates` verifies reassignment of the captured initializer cell and isolation of
 separate creator calls. The module oracle also reassigns its live export between
 calls; no snapshot of either binding is accepted.
+
+Rebuild O1 inputs from the repository root using the SDK compiler
+(SHA-256 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`).
+
+```sh
+dir=tests/integration/fixtures/parameter_expressions
+mkdir -p "$dir/O1"
+for source in "$dir"/*.js; do
+  name=$(basename "$source" .js)
+  set -- --module --merge-abc --opt-level=1 --extension=js --record-name="$name"
+  es2abc "$@" --output="$dir/O1/$name.abc" "$source"
+done
+```

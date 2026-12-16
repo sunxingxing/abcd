@@ -41,3 +41,16 @@ For each source in this directory the command is:
 
 Node does not verify shared-heap/cross-thread behavior or the V4 exception-Hole
 premise; these fixtures use ordinary language values/objects.
+
+Rebuild O1 inputs from the repository root using the SDK compiler
+(SHA-256 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`).
+
+```sh
+dir=tests/integration/fixtures/for_of_cells
+mkdir -p "$dir/O1"
+for source in "$dir"/*.js; do
+  name=$(basename "$source" .js)
+  set -- --module --merge-abc --opt-level=1
+  es2abc "$@" --output="$dir/O1/$name.abc" "$source"
+done
+```

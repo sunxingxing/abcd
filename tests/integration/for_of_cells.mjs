@@ -14,13 +14,13 @@ const run = (exe, args) => {
   const r = spawnSync(exe, args, {encoding: 'utf8', timeout: 120000});
   assert.equal(r.status, 0, r.stderr + r.stdout); return r.stdout;
 };
-try {
+async function compare(level) {
   const manifest = JSON.parse(readFileSync(join(fixture, 'manifest.json')));
   for (const [file, sha] of Object.entries(manifest.hashes))
     assert.equal(createHash('sha256').update(readFileSync(join(fixture, file))).digest('hex'), sha);
   const exportRecord = name => {
-    const out = join(temp, name);
-    run(structure, [join(fixture, name + '.abc'), out, '--value-source', '--language-source']);
+    const out = join(temp,level+name);
+    run(structure, [join(fixture,level,name+'.abc'), out, '--workers', '8', '--value-source', '--language-source']);
     const rows = JSON.parse(readFileSync(join(out, 'manifest.json'))).records;
     const record = rows.find(r => JSON.parse(readFileSync(join(out, r.metadata))).methods.length);
     assert.ok(record); return {record, out};
@@ -78,7 +78,7 @@ try {
   assert.notEqual(first, second); assert.equal(first(10), 13); assert.equal(second(0), 5);
   // A real output mutation must change accumulator behavior, not only spelling.
   const mutant = text.replace(/(\b[A-Za-z_]\w*) \+ (\b[A-Za-z_]\w*)/, '$1 - $2');
-  assert.notEqual(mutant, text); const changed = join(temp, 'mutant.mjs'); writeFileSync(changed, mutant);
+  assert.notEqual(mutant, text); const changed = join(temp, level+'mutant.mjs'); writeFileSync(changed, mutant);
   const bad = (await import(pathToFileURL(changed))).scan;
   assert.notDeepEqual(trace(bad, () => [1, 2]), trace(original, () => [1, 2]));
   // The certified guarded-read/action-region correspondence now permits
@@ -117,7 +117,7 @@ try {
       const metadata=JSON.parse(readFileSync(join(out,record.metadata)));
       const method=metadata.methods.find(m=>m.runtime_name===name);assert.ok(method);
       assert.match(run(join(dirname(structure),'close_completion_probe'),
-          [join(fixture,name+'.abc'),String(method.entity),'--control']),/protocol-control units=/);
+          [join(fixture,level,name+'.abc'),String(method.entity),'--control']),/protocol-control units=/);
     }
     const observe=(f,values,close,throwAt)=>{
       const log=[];let calls=0;
@@ -130,5 +130,8 @@ try {
       assert.deepEqual(observe(actual,values,close,at),observe(expected,values,close,at));++terminalCases;
     }
   }
-  console.log(`${cases+localCases+terminalCases} engine/original for-of cell scenarios; close failures, iterator getters, helper identity/isolation and mutation; terminal bodies verify logical scope and native close priority`);
+  console.log(`${level || 'baseline'}: ${cases+localCases+terminalCases} engine/original for-of cell scenarios; close failures, iterator getters, helper identity/isolation and mutation; terminal bodies verify logical scope and native close priority`);
+}
+try {
+  for (const level of ['', 'O1']) await compare(level);
 } finally {rmSync(temp, {recursive: true, force: true});}

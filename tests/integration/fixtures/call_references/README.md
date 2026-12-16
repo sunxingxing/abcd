@@ -75,3 +75,17 @@ ef51949b0c8e20a27d3428d8a36ae31a9a2d6936d043cc004b071ad8d81abf0c  phthrowarm.abc
 da94432a52211d17c8177aa2db0eeafe19b02bad608420363a505e4ad729104c  phcomma.abc
 15a2fabc92e4114520fa3224a053c1442c8f398e742943d4371ed204c199952b  phorphan.abc
 ```
+
+Rebuild O1 inputs from the repository root using the SDK compiler
+(SHA-256 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`).
+
+```sh
+dir=tests/integration/fixtures/call_references
+mkdir -p "$dir/O1"
+for source in "$dir"/*.js; do
+  name=$(basename "$source" .js)
+  set -- --module --merge-abc --opt-level=1 --record-name="$name" --source-file="$name.js"
+  if [ "$name" = phireceiver ]; then set -- "$@" --extension=js --target-api-version=14; fi
+  es2abc "$@" --output="$dir/O1/$name.abc" "$source"
+done
+```

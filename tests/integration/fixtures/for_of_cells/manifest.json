@@ -18,6 +18,17 @@
     "stop.abc": "5846fef4e916bbe06d199a6264b5ba3d5d3298d90a12b28f9577af34a122f38a",
     "stop.js": "40dcbd2385576013587fa71cac826b41470b02ec3ffd2502cd6685738e3fb666",
     "throwing.abc": "7f71c13f7b7cc92a6c00a9b641c0bca05f67e06027639c8f7dcef4573d5d17c9",
-    "throwing.js": "49031f45de95413ea6f8b7fef8a50c016d74d609ef49c1a0397724168e1575c8"
-  }
+    "throwing.js": "49031f45de95413ea6f8b7fef8a50c016d74d609ef49c1a0397724168e1575c8",
+    "O1/callback.abc": "83b37841f65b814656120d16dad9ab7ecd56c6de51983cc535740b02b25a321f",
+    "O1/cells.abc": "339a0e3b6b136bce89bec2f05a8459434037de17a03b48f7acee8f0d4c77d2c0",
+    "O1/finish.abc": "6e54381c1d6fcf40366d009961dda6828c3ac1fd875e09f83c42cc9874ef1de4",
+    "O1/skip.abc": "7cd143c8bfdfbc4874b107cfa05730f233d8ed92f2068ef57c64441957a4c20e",
+    "O1/stop.abc": "6fbb6942088a9e5b5184fcd0d5e71a4cbb01f0fa2853d5dd84d37b489728f66a",
+    "O1/throwing.abc": "4e9d7f10567c838918408a47c2c5087d8926a6e0df4c6e8f11e7734f9f3b8480"
+  },
+  "o1_options": [
+    "--module",
+    "--merge-abc",
+    "--opt-level=1"
+  ]
 }
