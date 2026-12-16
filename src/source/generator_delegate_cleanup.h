@@ -8,6 +8,9 @@
 #include "generator_delegate_flow.h"
 
 namespace abcd::source {
+[[nodiscard]] bool MatchDelegateReturnEffects(const abc::MethodBody&, const abc::FrameLayout&,
+    const GeneratorNames&, const analysis::ExceptionFlow&, const analysis::ExceptionSsa&, const DelegateOpenReturns&);
+
 struct DelegateCleanup {
   abc::CodeOffset acquisition;
   // Covered original instructions in the delegate's projection interval.

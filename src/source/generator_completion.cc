@@ -674,14 +674,6 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
   }
 }
 
-bool IsScalarTransport(const analysis::ExceptionFlow& original, std::size_t site) {
-  using namespace analysis;
-  const auto* assignment = std::get_if<ScalarAssignment>(&original.instructions[site].operation);
-  const auto* source = assignment ? std::get_if<ScalarValue>(&assignment->expression) : nullptr;
-  return source && assignment->completion == CompletionEffect::kNormal &&
-      (std::holds_alternative<abc::RegisterId>(*source) || std::holds_alternative<Accumulator>(*source));
-}
-
 // Prove the removed copies together. A copy on a removed resume or close
 // tail cannot establish an equality for another copy on that path.
 std::vector<std::uint8_t> ProveGeneratorTransports(
@@ -1744,7 +1736,13 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           delegate.origin.return_iterator = proved->acquisition;
           parsed = std::move(delegate);
         } else {
-          if (!asynchronous) return failure;
+          if (!asynchronous) {
+            // A paired source finalizer still needs a retained RETURN arm.
+            // Never erase either path on the strength of matching effects.
+            if (MatchDelegateReturnEffects(body, frame, *names, *original_flow, *registers, *open))
+              failure.cause = Check::kReturnCleanup;
+            return failure;
+          }
           deferred = DeferredDelegate{code[i].offset, open->delegate.origin.continuation, port};
           break;
         }
