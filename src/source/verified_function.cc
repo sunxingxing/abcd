@@ -20,6 +20,7 @@
 #include "function_context.h"
 #include "function_file.h"
 #include "environment_cleanup.h"
+#include "abcd/source/async_completion.h"
 #include "generator_completion.h"
 #include "cell_plan.h"
 #include "cell_lifetime.h"
@@ -127,7 +128,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     const GlobalScope* scope) {
   try {
     if ((fields.empty() && !context.TemplateSite()) || !context.PrivateFieldOwner() ||
-        (context.Callable() != CallableKind::kMethod && context.Callable() != CallableKind::kGeneratorMethod))
+        (context.Callable() != CallableKind::kMethod && context.Callable() != CallableKind::kGeneratorMethod &&
+         !(context.TemplateSite() && context.Callable() == CallableKind::kAsyncMethod)))
       throw Error::kContext;
     if (!prefix_captures.empty()) {
       const auto* defined = context.DefinedMember();
@@ -322,9 +324,21 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     // No caller-supplied graph/certificate can bypass this fresh input proof.
     std::optional<GeneratorBody> generator;
     const auto* member = context->ClassContext();
+    const bool async_template = member && member->TemplateSite() && context->Callable() == CallableKind::kAsyncMethod;
+    std::vector<abc::CodeOffset> origins;
+    std::vector<analysis::AwaitSite> awaits;
     const bool raw_generator = !private_fields.empty() && member && member->MayHavePrivateGeneratorBody() &&
         !body->tries.empty() && HasRawGeneratorCreation(*body);
-    if (raw_generator || (!private_fields.empty() && context->Callable() == CallableKind::kGeneratorMethod)) {
+    if (async_template) {
+      // Preserve original private access PCs across async protocol removal.
+      auto completion = ProveAsyncCompletion(*body, context->Frame(), &origins, &awaits,
+          header.profile, kSourceResourceFailures);
+      if (const auto* failure = std::get_if<AsyncCompletionFailure>(&completion)) {
+        if (failure->kind == FunctionEmitError::kResourceLimit) throw Error::kResourceLimit;
+        return FunctionPrepareFailure{Error::kValues, {}, failure->async.location.pc};
+      }
+      *body = std::get<abc::MethodBody>(std::move(completion));
+    } else if (raw_generator || (!private_fields.empty() && context->Callable() == CallableKind::kGeneratorMethod)) {
       const GeneratorNames names{file, header, index, method.offset};
       auto normalized = NormalizeGenerator(*body, context->Frame(), header.profile,
           kSourceResourceFailures, &names, GeneratorExecution::kSynchronous,
@@ -354,7 +368,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
         std::ranges::any_of(body->instructions, [](const auto& instruction) {
           return std::holds_alternative<analysis::ModuleLoad>(analysis::LiftModuleLoad(instruction.decoded));
         });
-    if (generator || !body->tries.empty() || module_template) {
+    if (async_template || generator || !body->tries.empty() || module_template) {
       receipt = MethodRouteReceipt{};
       receipt->identity = identity; receipt->method = method.offset; receipt->record = method.owner_offset;
       receipt->route = SourceRoute::kValueTree; receipt->stage = SourceStage::kDecoded;
@@ -374,7 +388,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
                 generator->awaits, generator->source_pcs, generator->yields,
                 raw_generator ? std::optional{generator->creation} : std::nullopt, private_fields)
           : PhasedMethod::Build(*context, *body, modules ? &*modules : nullptr,
-                {}, {}, {}, {}, private_fields);
+                awaits, origins, {}, {}, private_fields);
       auto* result = std::get_if<PhasedMethod>(&built);
       if (!result) {
         if (const auto* failure = std::get_if<EvaluationFailure>(&built)) throw *failure;

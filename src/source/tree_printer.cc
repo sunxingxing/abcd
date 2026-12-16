@@ -341,10 +341,11 @@ class TreePrinter {
     const auto* member = function_->ClassContext();
     const bool constructor = member && member->Constructor();
     const auto* method_template = member ? member->TemplateSite() : nullptr;
+    const bool async_template = method_template && Tree().callable == CallableKind::kAsyncMethod;
     const bool native_generator = !private_fields_.empty() && Tree().callable == CallableKind::kGeneratorMethod;
     const bool raw_generator = Tree().generator_invocation_end && !IsGeneratorCallable(Tree().callable);
     if (!member || (private_fields_.empty() && !method_template ? !function_->ClassCreation() : !member->PrivateFieldOwner()) ||
-        (!native_generator && Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod)) ||
+        (!native_generator && !async_template && Tree().callable != (constructor ? CallableKind::kBaseConstructor : CallableKind::kMethod)) ||
         Tree().strictness != Strictness::kStrict || Tree().self ||
         (!method_template && private_fields_.empty() && (Tree().capture_scope || !Tree().captures.empty())))
       throw Error::kUnsupportedContext;
@@ -398,6 +399,7 @@ class TreePrinter {
         default: throw Error::kUnsupportedContext;
       }
       AccessorPrefix(member->MemberKind());
+      if (async_template) Append("async ");
       if (native_generator) Append("*");
       if (method_template) {
         Append("#method");

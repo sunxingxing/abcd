@@ -308,7 +308,8 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
                               ClassTreeContext* context) {
     const bool method_template = context && context->TemplateSite();
     if ((!fields_published && !method_template) || (context && context->Callable() != CallableKind::kMethod &&
-        context->Callable() != CallableKind::kGeneratorMethod)) return;
+        context->Callable() != CallableKind::kGeneratorMethod &&
+        !(method_template && context->Callable() == CallableKind::kAsyncMethod))) return;
     const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{creation, method.offset}, {},
         [](const auto& use) { return std::pair{use.creation, use.method}; });
     if (uses.empty() && context && !method_template) return;
