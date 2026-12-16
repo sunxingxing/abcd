@@ -1,5 +1,9 @@
 # 当前状态
 
+### 组合枚举 O1 行为验证
+
+[源码对照](../../../tests/integration/enumeration_composition.mjs) 使用相同自建源码和独立输出目录验证原输入与 [O1](../../../tests/integration/fixtures/enumeration_composition/O1/README.md)。增量构建后 enumeration_composition_source_test 通过，8 workers，每组分别对照 30、90、150、48 种执行情况。仅验证 Node 行为，未跑全量回归。
+
 ### O1 调用引用、循环捕获与参数初始化
 
 - 新增 39 份独立源码的 O1 编译结果。[调用引用](../../../tests/integration/call_references.mjs)按原始源码合并同一接收者用例的两个优化配置，保留 27 份基线并加入 26 份 O1。两组分别检出 14 次接收者解绑和 18 次重复读取。[循环捕获](../../../tests/integration/for_of_cells.mjs)每组对照 304 个场景，独立加载各组导出及变异模块。

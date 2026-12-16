@@ -9,9 +9,9 @@ import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const [engine, fixtures] = process.argv.slice(2);
 const dir = mkdtempSync(join(tmpdir(), 'abcd-enumeration-composition-'));
-async function load(name) {
-  const out = join(dir, name);
-  execFileSync(engine, [join(fixtures, name + '.abc'), out, '--value-source', '--language-source']);
+async function load(level, name) {
+  const out = join(dir, level + name);
+  execFileSync(engine, [join(fixtures, level, name + '.abc'), out, '--workers', '8', '--value-source', '--language-source']);
   const manifest = JSON.parse(readFileSync(join(out, 'manifest.json')));
   const record = manifest.records.find(r => r.source_status !== 2);
   assert.equal(record?.source_status, 0, JSON.stringify(record));
@@ -25,8 +25,8 @@ async function load(name) {
   }
   return [actual, expected];
 }
-try {
-  const [actual, expected] = await load('main');
+async function compare(level) {
+  const [actual, expected] = await load(level, 'main');
   function run(module, mode, empty) {
     const log = [], symbol = Symbol.for('enumeration-composition');
     const step = text => {log.push(text); if (text === mode) throw new RangeError(text);};
@@ -54,7 +54,7 @@ try {
   const normal = run(actual, '', false);
   assert.deepEqual(normal.value, ['own', 'inherited', 'Symbol(enumeration-composition)']);
   assert.ok(run(actual, 'visit:Symbol(enumeration-composition)', false).log.includes('close'));
-  const [local, localOracle] = await load('local_transfer');
+  const [local, localOracle] = await load(level, 'local_transfer');
   function localRun(module, mode, stop, lists) {
     const log = [];
     const step = text => {log.push(text); if (text === mode) throw new RangeError(text);};
@@ -79,7 +79,7 @@ try {
   assert.deepEqual(localNormal.value, [1, 2, 3]);
   assert.ok(!localNormal.log.some(x => x.startsWith('return ')), 'inner break must not close iterator');
   assert.equal(localRun(local, 'close fails', true, [[1]]).error, 'TypeError', 'body throw wins over close throw');
-  const [decision, oracle] = await load('decision');
+  const [decision, oracle] = await load(level, 'decision');
   function compare(module, mode, scenario) {
     const log = [];
     const step = text => {log.push(text); if (text === mode) throw new TypeError(text);};
@@ -105,7 +105,7 @@ try {
   const modes = ['', 'predicate getter', 'predicate:a', 'predicate:b', 'constructor:a', 'constructor:b', 'predicate:left', 'predicate:right', 'hasInstance getter:left', 'hasInstance getter:right', 'hasInstance call:left:a', 'hasInstance call:right:b', 'hasInstance call:left:left', 'hasInstance call:right:right'];
   for (const scenario of scenarios) for (const mode of modes)
     assert.deepEqual(compare(decision, mode, scenario), compare(oracle, mode, scenario), `decision/${scenario}/${mode}`);
-  const [sets, setsOracle] = await load('set_equal');
+  const [sets, setsOracle] = await load(level, 'set_equal');
   assert.equal(sets.sameMembers.length, 3);
   function setRun(module, a, b, mode) {
     const log = [];
@@ -131,4 +131,7 @@ try {
       assert.deepEqual(setRun(sets, a, b, mode), setRun(setsOracle, a, b, mode), `sets/${a}/${b}/${mode}`);
   assert.equal(setRun(sets, [1], [1], 'close throw').error, 'TypeError');
   console.log(`mixed enumeration: 30 cases; local transfers: ${localCases} cases; retained decision: 150 cases; captured arrays: 48 cases`);
+}
+try {
+  for (const level of ['', 'O1']) await compare(level);
 } finally { rmSync(dir, {recursive: true, force: true}); }
