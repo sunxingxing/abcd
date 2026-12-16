@@ -132,7 +132,12 @@ class IterationKeyPhases {
   std::optional<bool> Boundary(IteratorProtocolId protocol, WorkBlockId block) const {
     if (const auto where = phase_[block.value]) {
       const auto state = counts_.find({protocol.value, where->value});
-      return state != counts_.end() && state->second.bits == kValueRead;
+      // Projected activation stops at lexical exits. Original SSA can
+      // still relay the key back into a handler on a physical throw edge.
+      // Trace original predecessors for transport only. Publishing a
+      // binding still requires a counted phase in Analyze.
+      if (state == counts_.end()) return std::nullopt;
+      return state->second.bits == kValueRead;
     }
     // The original owner is already certified to enter its close after its
     // key read. Other owners must inherit the fact from their physical edges.
