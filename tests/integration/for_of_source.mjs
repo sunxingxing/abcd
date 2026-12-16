@@ -13,7 +13,7 @@ const [structure,probe,abc,source,compiler]=process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-for-of-draft-'));
 try {
   const out=join(dir,'engine');
-  execFileSync(structure,[abc,out,'--value-source','--language-source'],{timeout:120000});
+  execFileSync(structure,[abc,out,'--workers', '8', '--value-source','--language-source'],{timeout:120000});
   const manifest=JSON.parse(readFileSync(join(out,'manifest.json')));
   const record=manifest.records.find(r=>r.source_status===0);assert.ok(record,'engine must publish a complete record');
   const output=join(out,record.source);

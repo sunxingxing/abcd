@@ -1,5 +1,9 @@
 # 当前状态
 
+### for-of 双配置验证
+
+[CMake 注册](../../../CMakeLists.txt) 配对检查迭代器获取、选择、转发、退出、跨循环值与组合枚举。自建 [输入](../../../tests/integration/fixtures/for_of_draft/O1/README.md) 的获取位置分别断言 32 和 18，保留原断言。增量构建后同一过滤条件由 25/25 扩展至 48/48。独立 iterator_protocol 的关闭路径仍待验证。
+
 ### 迭代上下文 O1
 
 [集成对照](../../../tests/integration/iteration_context.mjs) 由 CMake 独立传入原始源码，解决优化输入在子目录时读取源码失败的问题。[O1 构建](../../../tests/integration/fixtures/iteration_context/O1/README.md) 保留记录名。增量构建后原始和 O1 的单元、规模、变体和 CLI 合计 8/8 通过，未扩大语料范围。

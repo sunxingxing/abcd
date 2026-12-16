@@ -1219,14 +1219,6 @@ if(BUILD_TESTING)
   add_executable(close_completion_probe tests/unit/source/close_completion_probe.cc)
   target_link_libraries(close_completion_probe PRIVATE abcd_source abcd_json)
   target_include_directories(close_completion_probe PRIVATE tests/support)
-  add_test(NAME iterator_acquisition_inventory_test COMMAND close_completion_probe
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.abc" --acquisitions)
-  set_tests_properties(iterator_acquisition_inventory_test PROPERTIES
-    PASS_REGULAR_EXPRESSION "acquisition method=387 record=.*pc=32")
-  add_test(NAME for_of_pipeline_probe_test COMMAND close_completion_probe
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.abc" 387 --evaluation)
-  set_tests_properties(for_of_pipeline_probe_test PROPERTIES
-    PASS_REGULAR_EXPRESSION "evaluation-verified")
   add_test(NAME close_completion_probe_test COMMAND close_completion_probe
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc" 423 --control)
   set_tests_properties(close_completion_probe_test PROPERTIES
@@ -1368,6 +1360,9 @@ if(BUILD_TESTING)
     add_test(NAME enumeration_composition_${mode}_test COMMAND enumeration_composition_test
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/enumeration_composition/main.abc"
       411 ${enumeration_mode})
+    add_test(NAME enumeration_composition_${mode}_o1_test COMMAND enumeration_composition_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/enumeration_composition/O1/main.abc"
+      411 ${enumeration_mode})
   endforeach()
   add_executable(retained_decision_prefix_test tests/unit/source/decision_selection_prefix_test.cc)
   target_compile_definitions(retained_decision_prefix_test PRIVATE ABCD_TEST_RETAINED_DECISION_PREFIX=1)
@@ -1391,6 +1386,9 @@ if(BUILD_TESTING)
     add_test(NAME for_of_local_transfer_${mode}_test COMMAND for_of_local_transfer_test
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/enumeration_composition/local_transfer.abc"
       405 ${local_transfer_mode})
+    add_test(NAME for_of_local_transfer_${mode}_o1_test COMMAND for_of_local_transfer_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/enumeration_composition/O1/local_transfer.abc"
+      405 ${local_transfer_mode})
   endforeach()
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME enumeration_composition_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
@@ -1406,43 +1404,7 @@ if(BUILD_TESTING)
   target_compile_definitions(for_of_selection_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_FOR_OF_DRAFT=1 ABCD_TEST_FOR_OF_SELECTION=1)
   target_link_libraries(for_of_selection_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_selection_test PRIVATE tests/support)
-  add_test(NAME for_of_selection_test COMMAND for_of_selection_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/main.abc" 395)
-  add_test(NAME for_of_selection_scale_test COMMAND for_of_selection_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/main.abc" 395 --scale)
-  add_test(NAME for_of_selection_variants_test COMMAND for_of_selection_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/main.abc" 395 --variants)
-  if(ABCD_NODE_EXECUTABLE)
-    add_test(NAME for_of_selection_cli_test COMMAND "${ABCD_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_selection.mjs" $<TARGET_FILE:abc_structure>
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/main.abc"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/main.js")
-  endif()
-  add_test(NAME for_of_forwarding_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/main.abc" 391)
-  add_test(NAME for_of_forwarding_scale_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/main.abc" 391 --scale)
-  add_test(NAME for_of_forwarding_variants_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/main.abc" 391 --variants)
   if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-    add_test(NAME for_of_forwarding_cli_test COMMAND "${ABCD_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_forwarding.mjs" $<TARGET_FILE:abc_structure> $<TARGET_FILE:for_of_draft_test>
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/main.abc"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/main.js"
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-  endif()
-  add_test(NAME for_of_draft_fixture_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.abc" 387)
-  add_test(NAME for_of_draft_scale_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.abc" 387 --scale)
-  add_test(NAME for_of_draft_variants_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.abc" 387 --variants)
-  if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-    add_test(NAME for_of_source_cli_test COMMAND "${ABCD_NODE_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_source.mjs" $<TARGET_FILE:abc_structure> $<TARGET_FILE:for_of_draft_test>
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.abc"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.js"
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     add_test(NAME for_of_caught_iteration_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_caught_iteration.mjs" $<TARGET_FILE:abc_structure>
       "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
@@ -1500,16 +1462,6 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi.abc" 420 --scale)
   add_test(NAME for_of_multiple_variants_test COMMAND for_of_evaluation_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi.abc" 420 --variants)
-  add_test(NAME for_of_draft_exits_close_test COMMAND close_completion_probe
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/exits.abc" 408 --control)
-  set_tests_properties(for_of_draft_exits_close_test PROPERTIES
-    PASS_REGULAR_EXPRESSION "protocol-control units=")
-  if(ABCD_NODE_EXECUTABLE)
-    add_test(NAME for_of_draft_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_draft.mjs" $<TARGET_FILE:for_of_draft_test>
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.abc"
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.js")
-  endif()
   add_executable(for_of_evaluation_test tests/unit/source/for_of_iteration_test.cc)
   target_compile_definitions(for_of_evaluation_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1)
   target_link_libraries(for_of_evaluation_test PRIVATE abcd_source abcd_json)
@@ -1531,8 +1483,68 @@ if(BUILD_TESTING)
   target_include_directories(for_of_iteration_test PRIVATE tests/support)
   add_test(NAME for_of_iteration_test COMMAND for_of_iteration_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
-  add_test(NAME for_of_iteration_liveout_test COMMAND for_of_iteration_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_iteration/main.abc" 391)
+  function(add_for_of_profile suffix subdir acquisition_pc)
+    add_test(NAME iterator_acquisition_inventory${suffix}_test COMMAND close_completion_probe
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" --acquisitions)
+    set_tests_properties(iterator_acquisition_inventory${suffix}_test PROPERTIES
+      PASS_REGULAR_EXPRESSION "acquisition method=387 record=.*pc=${acquisition_pc}")
+    add_test(NAME for_of_pipeline_probe${suffix}_test COMMAND close_completion_probe
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" 387 --evaluation)
+    set_tests_properties(for_of_pipeline_probe${suffix}_test PROPERTIES
+      PASS_REGULAR_EXPRESSION "evaluation-verified")
+    add_test(NAME for_of_selection${suffix}_test COMMAND for_of_selection_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/${subdir}main.abc" 395)
+    add_test(NAME for_of_selection_scale${suffix}_test COMMAND for_of_selection_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/${subdir}main.abc" 395 --scale)
+    add_test(NAME for_of_selection_variants${suffix}_test COMMAND for_of_selection_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/${subdir}main.abc" 395 --variants)
+    if(ABCD_NODE_EXECUTABLE)
+      add_test(NAME for_of_selection_cli${suffix}_test COMMAND "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_selection.mjs" $<TARGET_FILE:abc_structure>
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/${subdir}main.abc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_selection/main.js")
+    endif()
+    add_test(NAME for_of_forwarding${suffix}_test COMMAND for_of_draft_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/${subdir}main.abc" 391)
+    add_test(NAME for_of_forwarding_scale${suffix}_test COMMAND for_of_draft_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/${subdir}main.abc" 391 --scale)
+    add_test(NAME for_of_forwarding_variants${suffix}_test COMMAND for_of_draft_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/${subdir}main.abc" 391 --variants)
+    if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      add_test(NAME for_of_forwarding_cli${suffix}_test COMMAND "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_forwarding.mjs" $<TARGET_FILE:abc_structure> $<TARGET_FILE:for_of_draft_test>
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/${subdir}main.abc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/main.js"
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    endif()
+    add_test(NAME for_of_draft_fixture${suffix}_test COMMAND for_of_draft_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" 387)
+    add_test(NAME for_of_draft_scale${suffix}_test COMMAND for_of_draft_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" 387 --scale)
+    add_test(NAME for_of_draft_variants${suffix}_test COMMAND for_of_draft_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" 387 --variants)
+    if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      add_test(NAME for_of_source_cli${suffix}_test COMMAND "${ABCD_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_source.mjs" $<TARGET_FILE:abc_structure> $<TARGET_FILE:for_of_draft_test>
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.js"
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    endif()
+    add_test(NAME for_of_draft_exits_close${suffix}_test COMMAND close_completion_probe
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}exits.abc" 408 --control)
+    set_tests_properties(for_of_draft_exits_close${suffix}_test PROPERTIES
+      PASS_REGULAR_EXPRESSION "protocol-control units=")
+    if(ABCD_NODE_EXECUTABLE)
+      add_test(NAME for_of_draft_source${suffix}_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_draft.mjs" $<TARGET_FILE:for_of_draft_test>
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.js")
+    endif()
+    add_test(NAME for_of_iteration_liveout${suffix}_test COMMAND for_of_iteration_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_iteration/${subdir}main.abc" 391)
+  endfunction()
+  add_for_of_profile("" "" 32)
+  add_for_of_profile("_o1" "O1/" 18)
   add_executable(for_of_identity_test tests/unit/source/for_of_identity_test.cc)
   target_link_libraries(for_of_identity_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_identity_test PRIVATE tests/support)

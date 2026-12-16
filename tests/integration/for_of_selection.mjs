@@ -10,7 +10,7 @@ import {pathToFileURL} from 'node:url';
 const [engine, abc, source] = process.argv.slice(2);
 const dir = mkdtempSync(join(tmpdir(), 'abcd-for-of-selection-'));
 try {
-  execFileSync(engine, [abc, dir + '/output', '--value-source', '--language-source']);
+  execFileSync(engine, [abc, dir + '/output', '--workers', '8', '--value-source', '--language-source']);
   const manifest = JSON.parse(readFileSync(dir + '/output/manifest.json'));
   const record = manifest.records.find(r => r.source_status === 0);
   assert.ok(record, 'engine must publish the full fixture');
