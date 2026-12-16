@@ -26,3 +26,24 @@ export async function nestedPattern(specs, map, fn, log) {
     } catch (e) { log(`stack:${e?.stack}`); }
   }
 }
+export async function consume(rows, visit, trace) {
+  for (const row of rows) {
+    try {
+      for (const item of row) {
+        await visit(item);
+        break;
+      }
+    } catch (error) { trace(error); }
+  }
+}
+export async function consumeWithTail(rows, visit, trace) {
+  for (const row of rows) {
+    try {
+      for (const item of row) {
+        await visit(item);
+        break;
+      }
+    } catch (error) { trace(error); }
+    trace("tail");
+  }
+}
