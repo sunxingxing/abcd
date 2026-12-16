@@ -239,6 +239,22 @@ std::size_t SplitPatternEntry(abc::MethodBody& body, std::vector<abc::CodeOffset
   return index + prefix.instructions.size() - 1;
 }
 
+// Reserve independent scratch slots without changing the source argument mapping.
+void AddLocals(abc::MethodBody& body, abc::FrameLayout& expanded, std::uint32_t copies) {
+  const auto locals = expanded.locals;
+  expanded.locals += copies;
+  expanded.registers += copies;
+  expanded.first_parameter.value += copies;
+  for (auto* slot : {&expanded.function, &expanded.new_target, &expanded.this_value})
+    if (*slot) (*slot)->value += copies;
+  Check(expanded.registers <= UINT8_MAX);
+  for (auto& site : body.instructions) for (std::size_t i = 0; i < site.decoded.operand_count; ++i) {
+    auto& operand = site.decoded.operands[i];
+    if (operand.kind == abc::OperandKind::kRegister && operand.raw_bits >= locals)
+      operand.raw_bits += copies;
+  }
+}
+
 void WideAcquisition(const abc::MethodBody& original, abc::FrameLayout frame,
                      const source::GeneratorNames& names, abc::CodeOffset acquisition,
                      std::size_t expected_sites) {
@@ -246,17 +262,7 @@ void WideAcquisition(const abc::MethodBody& original, abc::FrameLayout frame,
   for (const std::uint32_t copies : {33, 65, 200, 201}) {
     auto body = original;
     auto expanded = frame;
-    expanded.locals += copies;
-    expanded.registers += copies;
-    expanded.first_parameter.value += copies;
-    for (auto* slot : {&expanded.function, &expanded.new_target, &expanded.this_value})
-      if (*slot) (*slot)->value += copies;
-    Check(expanded.registers <= UINT8_MAX);
-    for (auto& site : body.instructions) for (std::size_t i = 0; i < site.decoded.operand_count; ++i) {
-      auto& operand = site.decoded.operands[i];
-      if (operand.kind == abc::OperandKind::kRegister && operand.raw_bits >= locals)
-        operand.raw_bits += copies;
-    }
+    AddLocals(body, expanded, copies);
     const auto acquire = std::ranges::find(body.instructions, acquisition, &abc::BodyInstruction::offset);
     Check(body.instructions.end() - acquire >= 3 && (acquire + 1)->decoded.opcode == abc::Opcode::kSTA_V8);
     const auto iterator = static_cast<std::uint8_t>((acquire + 1)->decoded.operands[0].raw_bits);
@@ -1009,9 +1015,9 @@ void WriteFailureIterator(const char* path) {
       [](const auto& candidate) { return candidate.name.ends_with("run"); });
   Check(method != index.methods.end() && method->code.has_value());
   const auto type = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
+  auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
       method->code->arguments, abc::DecodeCallFlags(type.value)));
-  const auto original = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
+  auto original = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
   const source::GeneratorNames names{*file, header, index, method->offset};
   const auto fold = [&](const abc::MethodBody& body) {
     return source::NormalizeArrayPatterns(body, {}, frame, names);
@@ -1019,7 +1025,15 @@ void WriteFailureIterator(const char* path) {
   const auto baseline = std::get<source::ArrayPatternBody>(fold(original));
   Check(baseline.folds.size() == 1 && baseline.sites.size() == 4);
 
-  constexpr std::uint8_t kAlias = 5, kTarget = 4, kIterator = 9;
+  const auto first_free = frame.locals;
+  AddLocals(original, frame, 2);
+  const auto alias_slot = static_cast<std::uint8_t>(first_free);
+  const auto temporary = static_cast<std::uint8_t>(first_free + 1);
+  const auto acquire = std::ranges::find_if(original.instructions, [](const auto& site) {
+    return site.decoded.opcode == abc::Opcode::kGETITERATOR_IMM8;
+  });
+  Check(original.instructions.end() - acquire >= 2 && (acquire + 1)->decoded.opcode == abc::Opcode::kSTA_V8);
+  const auto iterator = static_cast<std::uint8_t>((acquire + 1)->decoded.operands[0].raw_bits);
   constexpr auto kMove = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
   std::vector<abc::CodeOffset> setters;
   for (const auto& site : original.instructions)
@@ -1029,7 +1043,7 @@ void WriteFailureIterator(const char* path) {
   // The first advance can replace its input flag with a different
   // register. Both the following step and a throwing setter need the
   // flag produced by the advance, never its initially false input.
-  for (const auto incoming : {kAlias, std::uint8_t{0}}) {
+  for (const auto incoming : {alias_slot, temporary}) {
     auto body = original;
     auto init = std::ranges::find_if(body.instructions, [](const auto& site) {
       return site.decoded.opcode == abc::Opcode::kLDFALSE;
@@ -1046,6 +1060,11 @@ void WriteFailureIterator(const char* path) {
     };
     auto first = std::find_if(init + 2, body.instructions.end(), reads_flag);
     Check(first != body.instructions.end());
+    // Optimized bytecode also snapshots the input on exceptional paths.
+    for (auto copy = init + 2; copy != first; ++copy) {
+      if (copy->decoded.opcode == abc::Opcode::kMOV_V8_V8 && copy->decoded.operands[1].raw_bits == output)
+        copy->decoded.operands[1].raw_bits = incoming;
+    }
     first->decoded.operands[0].raw_bits = incoming;
     Check(std::holds_alternative<source::ArrayPatternBody>(fold(body)));
     auto next = std::find_if(first + 1, body.instructions.end(), reads_flag);
@@ -1056,8 +1075,8 @@ void WriteFailureIterator(const char* path) {
 
   for (const bool copy_chain : {false, true}) {
     auto body = original;
-    const auto alias = copy_chain ? test::Body({kMove, 0, kIterator, kMove, kAlias, 0})
-                                  : test::Body({kMove, kAlias, kIterator});
+    const auto alias = copy_chain ? test::Body({kMove, temporary, iterator, kMove, alias_slot, temporary})
+                                  : test::Body({kMove, alias_slot, iterator});
     for (auto setter = setters.rbegin(); setter != setters.rend(); ++setter)
       InsertStepJoin(body, *setter, alias);
 
@@ -1073,10 +1092,10 @@ void WriteFailureIterator(const char* path) {
     const auto call = last(abc::Opcode::kCALLTHIS0_IMM8_V8);
     Check(lookup > body.instructions.begin() && call > lookup);
     auto& load = (lookup - 1)->decoded;
-    Check(load.opcode == abc::Opcode::kLDA_V8 && load.operands[0].raw_bits == kIterator);
-    Check(call->decoded.operands[1].raw_bits == kIterator);
-    load.operands[0].raw_bits = kAlias;
-    call->decoded.operands[1].raw_bits = kAlias;
+    Check(load.opcode == abc::Opcode::kLDA_V8 && load.operands[0].raw_bits == iterator);
+    Check(call->decoded.operands[1].raw_bits == iterator);
+    load.operands[0].raw_bits = alias_slot;
+    call->decoded.operands[1].raw_bits = alias_slot;
     const auto replayed = fold(body);
     const auto* result = std::get_if<source::ArrayPatternBody>(&replayed);
     Check(result && result->folds.size() == 1 && result->sites.size() == 4);
@@ -1085,9 +1104,9 @@ void WriteFailureIterator(const char* path) {
     for (auto setter = body.instructions.begin() + 1; setter != body.instructions.end(); ++setter) {
       if (setter->decoded.opcode != abc::Opcode::kSTOBJBYNAME_IMM8_ID16_V8) continue;
       auto& save = (setter - 1)->decoded;
-      Check(save.opcode == abc::Opcode::kMOV_V8_V8 && save.operands[0].raw_bits == kAlias);
+      Check(save.opcode == abc::Opcode::kMOV_V8_V8 && save.operands[0].raw_bits == alias_slot);
       const auto original_source = save.operands[1].raw_bits;
-      save.operands[1].raw_bits = kTarget;
+      save.operands[1].raw_bits = setter->decoded.operands[2].raw_bits;
       Check(std::holds_alternative<source::NoArrayPatternFold>(fold(body)));
       save.operands[1].raw_bits = original_source;
     }

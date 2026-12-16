@@ -174,7 +174,7 @@ try {
   for (const [name, body] of Object.entries(fixtures)) {
     const source = `export function run(obj, key, input) { ${body} }\n`;
     const oracle = await load(source);
-    for (const opt of name === 'protected' ? [2] : [0, 1, 2]) {
+    for (const opt of name === 'protected' ? [1, 2] : [0, 1, 2]) {
       const recovered = await decompile(name, source, opt);
       for (const mode of ['method', 'null base', 'undefined method', 'null method', 'bad method']) {
         for (const length of [0, 2]) {

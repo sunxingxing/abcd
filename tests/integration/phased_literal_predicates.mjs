@@ -224,7 +224,7 @@ async function checkSelectedFieldReferences() {
 
 async function checkNormalParallelCopies() {
   const variants = [
-    ['saved', [2], '(!(config !== null && config !== void 0) || !((saved = config.child) !== null) || !(saved !== void 0) ? void 0 : saved.value) || no'],
+    ['saved', [1, 2], '(!(config !== null && config !== void 0) || !((saved = config.child) !== null) || !(saved !== void 0) ? void 0 : saved.value) || no'],
     ['optional', [0, 1, 2], 'config?.child?.value || no'],
   ];
   let comparisons = 0;
@@ -475,8 +475,8 @@ async function checkChildConstruction() {
   const native = 'outer?.child?.value || no';
   const later = 'b.build(holder.format(inner?.child?.value || no))';
   const variants = [
-    ['saved-nested', [2], saved, `before: effects.before, value: ${later}`],
-    ['saved-member', [2], saved, 'before: holder.first(effects.before), part: holder.next(effects.mid), value: b.build(holder.format(inner?.child?.value || no), effects.tail)'],
+    ['saved-nested', [1, 2], saved, `before: effects.before, value: ${later}`],
+    ['saved-member', [1, 2], saved, 'before: holder.first(effects.before), part: holder.next(effects.mid), value: b.build(holder.format(inner?.child?.value || no), effects.tail)'],
     ['native-nested', [0, 1, 2], native, `before: effects.before, value: ${later}`],
   ];
   let comparisons = 0;
@@ -855,7 +855,7 @@ async function checkSavedPredicates() {
   const save = '((saved = config.child) !== null)';
   const variants = [
     ['compared', [0, 1, 2], `(((${present} && ${save}) === false) || (saved === void 0) ? no : (saved.value ? yes : no))`],
-    ['saved', [2], `(ok = ${present}, ok = ok && ${save}, ok = ok && (saved !== void 0), ok && saved.value ? yes : no)`],
+    ['saved', [1, 2], `(ok = ${present}, ok = ok && ${save}, ok = ok && (saved !== void 0), ok && saved.value ? yes : no)`],
   ];
   let comparisons = 0;
   for (const [name, levels, predicate] of variants) {

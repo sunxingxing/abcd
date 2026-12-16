@@ -158,7 +158,7 @@ async function compareConstruction() {
   const cases = [
     ['optional', 'args.left?.header', 'args.right?.timing', [0, 1, 2]],
     ['nullish', 'args.header ?? args.empty("left")', 'args.timing ?? args.empty("right")', [0, 1, 2]],
-    ['nested-test', 'args.left?.header ?? args.empty("left")', 'args.right?.timing ?? args.empty("right")', [2]],
+    ['nested-test', 'args.left?.header ?? args.empty("left")', 'args.right?.timing ?? args.empty("right")', [1, 2]],
   ];
   for (const [name, left, right, levels] of cases) {
     const source = `export function run(target, args, Result) {
@@ -784,7 +784,7 @@ async function compareLiteralArms() {
 
 async function compareForwardedPredicateInputs() {
   let comparisons = 0;
-  for (const [name, selection] of [
+  for (const optimization of [1, 2]) for (const [name, selection] of [
     ['one-read', "data?.value"],
     ['nested-read', "data?.detail?.value"],
   ]) {
@@ -796,9 +796,9 @@ async function compareForwardedPredicateInputs() {
     const original = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).run;
     for (const api of [12, 18, 24]) {
       const label = 'forwarded-predicate-' + name + '-API' + api;
-      const output = join(directory, label), abc = output + '.abc';
+      const output = join(directory, label + '-O' + optimization), abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
-        '--opt-level=2', `--output=${abc}`, input]);
+        `--opt-level=${optimization}`, `--output=${abc}`, input]);
       execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const row = manifest.records.find(record => record.source_status !== 2);

@@ -98,7 +98,7 @@ try {
   const fixtures = Object.entries(asyncBodies).map(([name, body]) =>
     ({name, source: `export async function make(receiver, before, after) { ${body} }`, levels: [0, 1, 2]}));
   fixtures.push({name: 'yielded', source: 'export function* make(receiver) { return [...(yield receiver.items()), 0]; }',
-    levels: [0], generator: true});
+    levels: [0, 1], generator: true});
   for (const {name, source, levels, generator} of fixtures) {
     const expected = (await import('data:text/javascript,' + encodeURIComponent(source))).make;
     const input = join(root, name + '.js');

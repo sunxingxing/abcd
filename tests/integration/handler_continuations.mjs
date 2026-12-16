@@ -114,7 +114,7 @@ try {
     writeFileSync(source, code);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(code));
     // O0 generators reach a separate completion-protocol refusal.
-    for (const level of kind === 'generator' ? [2] : [0, 1, 2]) {
+    for (const level of kind === 'generator' ? [1, 2] : [0, 1, 2]) {
       const output = join(root, `${kind}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',

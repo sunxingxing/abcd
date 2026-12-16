@@ -27,10 +27,10 @@ const cases = [
   {name: 'afterLoop', source: namedTdz + afterLoop, exports: 'check, direct', ark: false},
   {name: 'explicitReturn', source: namedTdz + explicitReturn, exports: 'check, direct', ark: true},
   {name: 'delegation', source: namedTdz + delegated, exports: 'check, delegate', ark: true},
-  {name: 'iteration', source: namedTdz + direct, exports: 'check, direct', ark: true, levels: [2]},
+  {name: 'iteration', source: namedTdz + direct, exports: 'check, direct', ark: true, levels: [1, 2]},
   {name: 'mixed', source: wrapper + namedTdz + delegated, exports: 'Sample, check, delegate', ark: true},
   {name: 'composed', source: wrapper + namedTdz + delegated + direct,
-    exports: 'Sample, check, delegate, direct', ark: true, levels: [2]},
+    exports: 'Sample, check, delegate, direct', ark: true, levels: [1, 2]},
 ];
 
 const driver = `

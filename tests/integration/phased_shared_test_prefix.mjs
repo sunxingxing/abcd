@@ -468,16 +468,16 @@ async function checkImmediatePredicateArguments(scratch) {
 const scratch = mkdtempSync(join(buildDirectory, 'abcd-phased-shared-test-prefix-'));
 try {
   let comparisons = 0, sources = 0, mutations = 0;
-  for (const [form, body] of Object.entries(fixtures)) {
+  for (const optimization of [1, 2]) for (const [form, body] of Object.entries(fixtures)) {
     const original = imports + '\n' + body;
     const input = join(scratch, form + '.js');
     writeFileSync(input, original);
     for (const api of [12, 24]) {
-      const output = join(scratch, `${form}-${api}`);
+      const output = join(scratch, `${form}-${api}-O${optimization}`);
       const apiOptions = [`--target-api-version=${api}`];
       if (api === 12) apiOptions.push('--target-api-sub-version=beta3');
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', ...apiOptions,
-        '--opt-level=2', `--output=${output}.abc`, input]);
+        `--opt-level=${optimization}`, `--output=${output}.abc`, input]);
       const log = execFileSync(engine, [output + '.abc', output, '--debug-artifacts', '--workers', '8'],
         {encoding: 'utf8'});
       const artifacts = JSON.parse(readFileSync(join(output, 'manifest.json')));

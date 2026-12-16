@@ -13,10 +13,10 @@ const selected = '[input.field, ...(list?.map(x => x.id) ?? [])]';
 const bare = '[input.field, ...list.map(x => x.id)]';
 const selectedElement = '{rows: [...list.map(x => x.id), {n: flag || input.field}]}';
 const cases = {
-  nested: [`return target.consume([tag, ${selected}]);`, [2], true],
-  distinct: [`return target.consume([flag ? input.other : tag, ${selected}]);`, [2], true],
-  flat: [`return target.consume(${selected});`, [2], true],
-  separate: [`const inner = ${selected}; return target.consume([tag, inner]);`, [2], true],
+  nested: [`return target.consume([tag, ${selected}]);`, [1, 2], true],
+  distinct: [`return target.consume([flag ? input.other : tag, ${selected}]);`, [1, 2], true],
+  flat: [`return target.consume(${selected});`, [1, 2], true],
+  separate: [`const inner = ${selected}; return target.consume([tag, inner]);`, [1, 2], true],
   unconditional: [`return target.consume([tag, ${bare}]);`, [0, 1, 2], false],
   element: [`return target.consume(${selectedElement});`, [0, 1, 2], false],
   elementFields: [`return target.consume({title: input.field,

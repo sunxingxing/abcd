@@ -89,7 +89,7 @@ async function checkAwaitInDormantCatch() {
       return {events, rejected: true};
     }
   };
-  for (const [name, protectedCode] of Object.entries(variants)) {
+  for (const optimization of [1, 2]) for (const [name, protectedCode] of Object.entries(variants)) {
     const code = `export async function run(hooks, flag) {
       let result = await hooks.before();
       try { ${protectedCode} }
@@ -99,11 +99,11 @@ async function checkAwaitInDormantCatch() {
       }
       return hooks.after(result);
     }`;
-    const label = join(directory, `catch-await-${name}`);
+    const label = join(directory, `catch-await-${name}-O${optimization}`);
     const input = `${label}.js`, abc = `${label}.abc`, assembly = `${label}.pa`;
     writeFileSync(input, code);
     execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(disassembler, ['--verbose', abc, assembly]);
     const lines = readFileSync(assembly, 'utf8').split('\n');
     const awaits = lines.flatMap((line, at) => /^\s*asyncfunctionawaituncaught\s/.test(line) ? [at] : []);

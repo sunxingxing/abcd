@@ -130,7 +130,7 @@ try {
     writeFileSync(input, `export function run(values, capture) { ${body} }\n`);
     const capturesRest = name.endsWith('Rest');
     const expected = capturesRest ? collectLexicalRest.bind(null, name) : collect;
-    for (const level of capturesRest ? [0, 1, 2] : [2]) {
+    for (const level of capturesRest ? [0, 1, 2] : [1, 2]) {
       const output = join(scratch, `${name}-O${level}`);
       execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${output}.abc`, input]);

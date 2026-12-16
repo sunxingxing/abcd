@@ -216,11 +216,11 @@ async function checkConditionDependencies(directory) {
   };
   let comparisons = 0;
   for (const [kind, expression, levels] of [
-    ["boolean", "!!(item?.body || item?.summary)", [2]],
-    ["infix", full, [2]],
-    ["negated", full.replaceAll("!!", "!"), [2]],
+    ["boolean", "!!(item?.body || item?.summary)", [1, 2]],
+    ["infix", full, [1, 2]],
+    ["negated", full.replaceAll("!!", "!"), [1, 2]],
     ["conditional", full.replace("item?.body || item?.summary", "item?.body ? item.text : item?.summary"), [0, 1, 2]],
-    ["nullish", full.replace("item?.body || item?.summary", "item?.body ?? item?.summary"), [2]],
+    ["nullish", full.replace("item?.body || item?.summary", "item?.body ?? item?.summary"), [1, 2]],
     ["single", full.replace("(item?.body || item?.summary)", "item?.body"), [0, 1, 2]],
   ]) for (const explicitCatch of [false, true]) {
     const statements = `
@@ -303,7 +303,7 @@ async function observeTransport(run, option, home, fault) {
 
 async function checkTransportPlacement(directory) {
   let comparisons = 0;
-  for (const [name, declaration, callee, condition, suffix] of [
+  for (const optimization of [1, 2]) for (const [name, declaration, callee, condition, suffix] of [
     ["and", "function", "owner.pushPath", "home && config.get().split()", ""],
     ["or", "async function", "owner.pushPath", "home || config.get().split()", ", owner.tail"],
     ["nullish", "async function", "owner[owner.name()]", "home ?? config.get().split()", ""],
@@ -317,11 +317,11 @@ async function checkTransportPlacement(directory) {
     const {run: expected} = await import(`data:text/javascript,${encodeURIComponent(source)}`);
     writeFileSync(input, source);
     for (const api of [12, 18, 24]) {
-      const output = join(directory, `transport-${name}-${api}`);
+      const output = join(directory, `transport-${name}-${api}-O${optimization}`);
       const abc = `${output}.abc`;
       execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
         `--target-api-version=${api}`, ...(api === 12 ? ["--target-api-sub-version=beta3"] : []),
-        "--opt-level=2", `--output=${abc}`, input]);
+        `--opt-level=${optimization}`, `--output=${abc}`, input]);
       execFileSync(decompiler, [abc, output, "--debug-artifacts", "--workers", "8"]);
       const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
         .records.find(row => row.source_status !== 2);
@@ -931,7 +931,7 @@ try {
     ["protected", "try { receiver.consume(yield source.prepare(value)); return receiver; } catch (error) { return source.caught(error); }"],
     ["earlier_argument", "receiver.consume(source.first(), yield source.prepare(value)); return receiver;"],
     ["two_yields", "receiver.consume(yield source.prepare(value), yield source.prepare(value)); return receiver;"],
-    ["delegate", "receiver.consume(yield* source.prepare(value)); return receiver;", [0]],
+    ["delegate", "receiver.consume(yield* source.prepare(value)); return receiver;", [0, 1]],
     ["construct", "new receiver.consume(yield source.prepare(value)); return receiver;"],
     ["after_resume", "const resumed = yield source.prepare(value); receiver.consume(resumed); return receiver;"],
     ["cleanup", "try { const resumed = yield source.prepare(value); receiver.consume(resumed); } finally { source.cleanup(); } return receiver;"],
@@ -1090,7 +1090,7 @@ try {
   const assigned = `ops.outer(saved = ((ops.same(x, null) || (ops.test, x === undefined))
     ? (ops.arm, undefined) : x[ops.key()]), null)`;
   let assignmentComparisons = 0;
-  for (const [name, value] of [
+  for (const optimization of [1, 2]) for (const [name, value] of [
     ["selected_assignment", assigned],
     ["assignment_predicate", `ops.second(${assigned} ? saved : ops.fallback(x))`],
     ["assignment_shared_predicate", `ops.second(${assigned} && ops.present(saved, (ops.test, undefined))
@@ -1106,11 +1106,11 @@ try {
       }, () => saved];
     }`;
     const inputFile = join(scratch, `${name}.js`);
-    const output = join(scratch, name);
+    const output = join(scratch, name + '-O' + optimization);
     const abc = `${output}.abc`;
     writeFileSync(inputFile, source);
     execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
-      "--target-api-version=18", "--opt-level=2", `--output=${abc}`, inputFile]);
+      "--target-api-version=18", `--opt-level=${optimization}`, `--output=${abc}`, inputFile]);
     execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
     const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
       .records.find(row => row.source_status !== 2);
@@ -1143,7 +1143,7 @@ try {
     ops.same(cached, (ops.test, undefined))) ? (ops.arm, undefined) : cached[ops.getKey()]`;
   const observeAfter = `if (result ? selected === undefined : ops.other(selected)) return ops.replace(selected);
       return selected.wrap(result);`;
-  for (const [name, selection, last, after, caught, canSave, computeShared = false] of [
+  for (const optimization of [1, 2]) for (const [name, selection, last, after, caught, canSave, computeShared = false] of [
     ["saved_argument_return", directSelection, "null", "return selected;", "ops.failed(error)", true],
     ["saved_argument_members", sharedSelection, "null", observeAfter, "ops.failed(error)", true],
     ["computed_shared_argument", computedSelection, "null", observeAfter, "ops.failed(error)", true, true],
@@ -1162,11 +1162,11 @@ try {
       } catch (error) { return ${caught}; }
     };`;
     const input = join(scratch, `${name}.js`);
-    const output = join(scratch, name);
+    const output = join(scratch, name + '-O' + optimization);
     const abc = `${output}.abc`;
     writeFileSync(input, source);
     execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
-      "--target-api-version=18", "--opt-level=2", `--output=${abc}`, input]);
+      "--target-api-version=18", `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
     const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
       .records.find(row => row.source_status !== 2);
@@ -1189,7 +1189,7 @@ try {
   }
   console.log(`${savedArgumentComparisons} saved-argument behavior comparisons`);
   let catchOwnerComparisons = 0;
-  for (const computed of [false, true]) for (const laterWrite of [false, true]) {
+  for (const optimization of [1, 2]) for (const computed of [false, true]) for (const laterWrite of [false, true]) {
     const callee = computed ? "ops[ops.outerName()]" : "ops.outer";
     const source = `export function run(ops, object) {
       let cached = object, selected, stage = 1;
@@ -1204,11 +1204,11 @@ try {
     }`;
     const name = `saved_argument_catch_owner_${computed}_${laterWrite}`;
     const input = join(scratch, `${name}.js`);
-    const output = join(scratch, name);
+    const output = join(scratch, name + '-O' + optimization);
     const abc = `${output}.abc`;
     writeFileSync(input, source);
     execFileSync(compiler, ["--module", "--merge-abc", "--extension=js",
-      "--target-api-version=18", "--opt-level=2", `--output=${abc}`, input]);
+      "--target-api-version=18", `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(decompiler, [abc, output, "--debug-artifacts"]);
     const record = JSON.parse(readFileSync(join(output, "manifest.json"), "utf8"))
       .records.find(row => row.source_status !== 2);

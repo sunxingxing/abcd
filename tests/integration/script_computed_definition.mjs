@@ -113,11 +113,11 @@ try {
   }
   assert.notDeepEqual(observe(prefix + sources.plain, 'plain', 'field', 'value'),
     observe(undefined, 'plain', 'field', 'value'));
-  for (const count of [200, 201, 400, 800]) {
+  for (const optimization of [1, 2]) for (const count of [200, 201, 400, 800]) {
     const input = join(scratch, `scale-${count}.js`);
-    const output = join(scratch, `scale-${count}`);
+    const output = join(scratch, `scale-${count}-O${optimization}`);
     writeFileSync(input, prefix + 'const result = {\n' + '[provider.key]: provider.value,\n'.repeat(count) + '};');
-    execFileSync(compiler, ['--extension=js', '--target-api-version=24', '--opt-level=2',
+    execFileSync(compiler, ['--extension=js', '--target-api-version=24', `--opt-level=${optimization}`,
       `--output=${output}.abc`, input]);
     execFileSync(engine, [`${output}.abc`, output, '--debug-artifacts', '--workers', '1']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));

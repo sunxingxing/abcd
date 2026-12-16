@@ -208,16 +208,18 @@ try {
     console.log(`O${level}: ${cases} argument-order comparisons`);
   }
   writeFileSync(input, reversed);
-  const out = join(directory, 'reversed');
-  const abc = out + '.abc';
-  execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
-    '--opt-level=2', '--output=' + abc, input]);
-  execFileSync(engine, [abc, out, '--value-source']);
-  const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
-  const record = records.find(row => row.source_status !== 2);
-  assert.equal(record?.source_status, 3);
-  assert.equal(record.source, undefined);
-  assert.deepEqual(record.source_failure.causes[0], {domain: 'abcd::source::EvaluationError', value: 6});
+  for (const optimization of [1, 2]) {
+    const out = join(directory, 'reversed' + '-O' + optimization);
+    const abc = out + '.abc';
+    execFileSync(compiler, ['--extension=js', '--module', '--merge-abc', '--target-api-version=18',
+      `--opt-level=${optimization}`, '--output=' + abc, input]);
+    execFileSync(engine, [abc, out, '--value-source']);
+    const {records} = JSON.parse(readFileSync(join(out, 'manifest.json')));
+    const record = records.find(row => row.source_status !== 2);
+    assert.equal(record?.source_status, 3);
+    assert.equal(record.source, undefined);
+    assert.deepEqual(record.source_failure.causes[0], {domain: 'abcd::source::EvaluationError', value: 6});
+  }
 } finally {
   rmSync(directory, {recursive: true, force: true});
 }

@@ -20,7 +20,7 @@ const cleanup = 'catch (error) { if (resource) api.close(resource); throw error;
 const variants = [
   ['catch', inner, cleanup, [0, 1, 2]],
   ['finally', inner, 'finally { if (resource) api.close(resource); }', [0, 1, 2]],
-  ['relay', `try { ${inner} } catch (error) { throw error; }`, cleanup, [0]],
+  ['relay', `try { ${inner} } catch (error) { throw error; }`, cleanup, [0, 1]],
   ['payload-only', inner, 'catch (error) { api.close(error); throw error; }', [0, 1, 2]],
 ];
 const cases = variants.map(([name, body, handler, levels]) => ({

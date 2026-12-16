@@ -174,8 +174,8 @@ try {
     ['break-async-default', true, 'break', [0, 1, 2], true],
     ['continue-async', true, 'continue', [0, 1, 2]],
     ['return-async', true, 'return output', [0, 1, 2]],
-    ['masked-handler', true, 'break', [2]],
-    ['observable-cleanup', false, 'break', [2]],
+    ['masked-handler', true, 'break', [1, 2]],
+    ['observable-cleanup', false, 'break', [1, 2]],
   ]) {
     const masked = variant === 'masked-handler';
     const text = body(asynchronous, completion, masked, defaultLimit);

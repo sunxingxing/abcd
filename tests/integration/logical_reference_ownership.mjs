@@ -553,7 +553,7 @@ async function checkPhasedGuardedArguments() {
     return events;
   };
   let cases = 0;
-  for (const {name, pick, tail, protect} of [
+  for (const optimization of [1, 2]) for (const {name, pick, tail, protect} of [
     {name: 'optional-named', pick: 'subject?.pick?.()', tail: 'result.keep?.code || 86400'},
     {name: 'optional-computed', pick: 'subject?.[extra]?.()', tail: 'result.keep?.code || 86400', protect: true},
     {name: 'optional-nullish', pick: 'subject?.pick?.()', tail: 'result.keep?.code ?? 86400', protect: true},
@@ -570,11 +570,11 @@ async function checkPhasedGuardedArguments() {
     const original = join(root, `${name}.mjs`);
     const input = join(root, `${name}.js`);
     const abc = join(root, `${name}.abc`);
-    const output = join(root, name);
+    const output = join(root, name + '-O' + optimization);
     writeFileSync(original, source);
     writeFileSync(input, source);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(engine, [abc, output, '--debug-artifacts', '--workers', '8']);
     const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records.find(item => item.source_status !== 2);
     assert.ok(record?.source_complete, `${name} ${JSON.stringify(record?.source_failure)}`);
@@ -817,10 +817,10 @@ async function checkNestedFallbackOperands() {
     return {run: (await import(pathToFileURL(path))).run, reporter: reporter.default, masking: masking.default};
   };
   let count = 0;
-  for (const asyncCall of [false, true]) {
+  for (const optimization of [1, 2]) for (const asyncCall of [false, true]) {
     const name = asyncCall ? 'fallback-await' : 'fallback-sync';
     const input = join(root, name + '.js');
-    const output = join(root, name);
+    const output = join(root, name + '-O' + optimization);
     writeFileSync(input, `
       import reporter from './fallback-reporter.mjs';
       import masking from './fallback-masking.mjs';
@@ -832,7 +832,7 @@ async function checkNestedFallbackOperands() {
         } catch (error) { return state.fail(error); }
       }`);
     execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=18',
-      '--opt-level=2', `--output=${output}.abc`, input]);
+      `--opt-level=${optimization}`, `--output=${output}.abc`, input]);
     execFileSync(engine, [output + '.abc', output, '--debug-artifacts', '--workers', '8']);
     const record = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8')).records
       .find(item => item.source_status !== 2);

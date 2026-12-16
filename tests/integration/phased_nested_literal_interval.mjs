@@ -323,14 +323,14 @@ async function checkWrappedLiteralArguments() {
 }
 
 try {
-  for (const [name, body] of Object.entries(fixtures)) {
+  for (const optimization of [1, 2]) for (const [name, body] of Object.entries(fixtures)) {
     const text = `export async function run(cfg) { ${body} }`;
     const before = await load(text);
     const source = join(directory, `${name}.mjs`);
-    const output = join(directory, name);
+    const output = join(directory, name + '-O' + optimization);
     const abc = `${output}.abc`;
     writeFileSync(source, text);
-    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', '--opt-level=2',
+    execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24', `--opt-level=${optimization}`,
       `--output=${abc}`, source]);
     execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));

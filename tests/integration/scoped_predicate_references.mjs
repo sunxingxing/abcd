@@ -108,7 +108,7 @@ async function checkNestedLiteralPredicate() {
       ((flags.test("b") ? !a : false) || !!b) ? values.second : values.third
   }`;
   const fixtures = [
-    {name: 'member', expression: `target.show(${literal})`, levels: [2]},
+    {name: 'member', expression: `target.show(${literal})`, levels: [1, 2]},
     {name: 'standalone', expression: literal, levels: [0, 1, 2]},
   ];
   function observeLiteral(run, flagsRead, a, b, fault) {

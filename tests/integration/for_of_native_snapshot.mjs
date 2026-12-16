@@ -38,7 +38,7 @@ const cases = [
     }`},
   {name: 'changed-two-values', observation: '[result, last]',
     body: 'for (const item of iterable) { result = item; visit(item); last = finish(); }'},
-  {name: 'async-step', asyncIteration: true, levels: [0],
+  {name: 'async-step', asyncIteration: true, levels: [0, 1],
     body: 'for await (const item of iterable) {}'},
   {name: 'async-changed-backedge', asyncIteration: true,
     body: 'for await (const item of iterable) { result = item; visit(item); }'},

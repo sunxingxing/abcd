@@ -129,7 +129,7 @@ async function checkAccessorFields() {
   }
 }
 
-async function checkIteratorUpdate() {
+async function checkIteratorUpdate(optimization) {
   const text = `export function make(n) {
     return async function* (items) {
       const view = {get size() { return n; }};
@@ -140,10 +140,10 @@ async function checkIteratorUpdate() {
     };
   }`;
   const fixture = join(directory, 'iterator.js');
-  const output = join(directory, 'iterator');
+  const output = join(directory, `iterator-O${optimization}`);
   writeFileSync(fixture, text);
   execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-    '--opt-level=2', '--output=' + output + '.abc', fixture]);
+    `--opt-level=${optimization}`, '--output=' + output + '.abc', fixture]);
   execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
   const row = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
   assert.equal(row.source_status, 0, JSON.stringify(row.source_failure));
@@ -268,7 +268,7 @@ async function checkFieldReceivers() {
 try {
   await checkLiveModuleFields();
   await checkFieldReceivers();
-  await checkIteratorUpdate();
+  for (const optimization of [1, 2]) await checkIteratorUpdate(optimization);
   await checkAccessorFields();
   let comparisons = 0;
   for (const [index, form] of forms.entries()) {

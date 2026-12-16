@@ -1538,7 +1538,7 @@ try {
     writeFileSync(source, `export async function run(value, fallback, rest) {
       try { return [${elements}, ...rest]; } catch (error) { return error; }
     }`);
-    for (const level of count === 800 ? [2] : [0, 1, 2]) {
+    for (const level of count === 800 ? [1, 2] : [0, 1, 2]) {
       const emitted = await decompile(source, name, level);
       let next = 0;
       assert.deepEqual(await emitted(null, () => ++next, [-1]),

@@ -201,7 +201,7 @@ async function checkDeepAssignedChoices() {
     }
   }
   let compared = 0;
-  for (const fixture of cases) {
+  for (const optimization of [1, 2]) for (const fixture of cases) {
     const variables = [...'abcd'.slice(0, fixture.depth)];
     let value = 'source[helper.key(helper.first)]';
     for (const [i, variable] of variables.entries()) {
@@ -221,11 +221,11 @@ async function checkDeepAssignedChoices() {
     const dropped = await load(source.replaceAll(empty, 'undefined'));
     assert.notDeepEqual(observe(dropped, fixture, 1, undefined, 0), observe(original, fixture, 1, undefined, 0));
     const input = join(directory, name + '.js');
-    const output = join(directory, name + '-O2');
+    const output = join(directory, name + '-O' + optimization);
     const abc = output + '.abc';
     writeFileSync(input, source);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const record = records.find(row => row.source_status !== 2);
@@ -378,7 +378,7 @@ async function checkSelectedCallArms() {
   const argument = `${absent('outerChoice', optionalRead('value', 'first'))}
     ? ${empty} : outerChoice[helper.key(helper.inner)](helper.observed, ${inner})`;
   let comparisons = 0;
-  for (const [context, captured] of [['generator', false], ['generator', true], ['catch', false]]) {
+  for (const optimization of [1, 2]) for (const [context, captured] of [['generator', false], ['generator', true], ['catch', false]]) {
     const generator = context === 'generator';
     const claim = captured ? 'helper.capture(() => outerChoice);' : '';
     const expression = `target[helper.key(helper.method)](${argument})`;
@@ -392,11 +392,11 @@ async function checkSelectedCallArms() {
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
     const name = `selected-arm-${context}${captured ? '-captured' : ''}`;
     const input = join(directory, name + '.js');
-    const output = join(directory, name);
+    const output = join(directory, name + '-O' + optimization);
     const abc = output + '.abc';
     writeFileSync(input, source);
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const row = records.find(record => record.source_status !== 2);

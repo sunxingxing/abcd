@@ -168,15 +168,15 @@ async function compareCapturedPatterns(directory) {
       } catch (error) { handler(error); throw error; }`],
   ];
   let compared = 0;
-  for (const [name, body] of cases) {
+  for (const optimization of [1, 2]) for (const [name, body] of cases) {
     const source = `export function run(input, publish, handler) { ${body} }`;
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
     const {run: original} = await import('data:text/javascript,' + encodeURIComponent(source));
     for (const api of [18, 24]) {
-      const out = join(directory, `${name}-API${api}-O2`);
+      const out = join(directory, `${name}-API${api}-O${optimization}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
-        `--target-api-version=${api}`, '--opt-level=2', `--output=${out}.abc`, input]);
+        `--target-api-version=${api}`, `--opt-level=${optimization}`, `--output=${out}.abc`, input]);
       execFileSync(engine, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
       const [record] = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.filter(row => row.source_status !== 2);
       assert.equal(record?.source_complete, true, out + ' ' + JSON.stringify(record?.source_failure ?? record?.source_printing));
@@ -190,7 +190,7 @@ async function compareCapturedPatterns(directory) {
           }
     }
   }
-  assert.equal(compared, 600);
+  assert.equal(compared, 1200);
   return compared;
 }
 
@@ -245,12 +245,12 @@ async function compareReceiverPatterns(directory) {
 
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-decision-'));
 try {
-  if (replayTest) {
+  if (replayTest) for (const level of [0, 1]) {
     const input = join(directory, 'setter-close.js');
-    const binary = join(directory, 'setter-close.abc');
+    const binary = join(directory, `setter-close-O${level}.abc`);
     writeFileSync(input, 'export function run(input, target) { [target.left, target.right] = input; }');
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
-      '--opt-level=0', `--output=${binary}`, input]);
+      `--opt-level=${level}`, `--output=${binary}`, input]);
     execFileSync(replayTest, [binary], {stdio: 'inherit'});
   }
 

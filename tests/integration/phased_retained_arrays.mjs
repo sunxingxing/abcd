@@ -260,7 +260,7 @@ try {
     const original = (await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))).run;
     // O0 preserves extra callee/receiver snapshots in the optional-call
     // lowering. These cases exercise the O2 predicate save in a private field.
-    for (const level of name in optimizedVariants ? [2] : [0, 1, 2]) {
+    for (const level of name in optimizedVariants ? [1, 2] : [0, 1, 2]) {
       const output = join(work, name + '-O' + level);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=12',

@@ -235,7 +235,7 @@ async function checkLazyComparison() {
         ['lazyNullish', '!!item && item.key !== (target.current?.key ?? 1)'],
         // O2 carries this predicate through the same eager operand interval.
         // O0 still lacks the enclosing call Reference before this stage.
-        ['lazyFallback', '!!item && item.key !== (target.current?.key || 1)', [2]],
+        ['lazyFallback', '!!item && item.key !== (target.current?.key || 1)', [1, 2]],
     ]) {
         const code = `export async function run(target, item, tag) {
             return target.sink.report(tag, ${condition}, item ? 1 : 0);

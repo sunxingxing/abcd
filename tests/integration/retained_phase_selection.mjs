@@ -316,7 +316,7 @@ try {
     writeFileSync(fixture, source);
     writeFileSync(original, source);
     const expected = (await import(pathToFileURL(original))).load;
-    for (const opt of name === 'inside' ? [2] : [0, 1, 2]) {
+    for (const opt of name === 'inside' ? [1, 2] : [0, 1, 2]) {
       const output = join(root, name + '-O' + opt);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',

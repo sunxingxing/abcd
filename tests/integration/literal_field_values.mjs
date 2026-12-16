@@ -256,15 +256,15 @@ async function compareNestedFieldCalls() {
     }
   }
   let comparisons = 0;
-  for (const [name, body] of Object.entries(bodies)) {
+  for (const optimization of [1, 2]) for (const [name, body] of Object.entries(bodies)) {
     const source = `export async function run(client,api,first,second,other,tag) { ${body} }`;
     const expected = (await load(source)).run;
-    const output = join(root, `nested-field-${name}`);
+    const output = join(root, `nested-field-${name}-O${optimization}`);
     const input = output + '.js';
     const abc = output + '.abc';
     writeFileSync(input, source);
     execFileSync(compiler, ['--module', '--merge-abc', '--target-api-version=24',
-      '--opt-level=2', `--output=${abc}`, input]);
+      `--opt-level=${optimization}`, `--output=${abc}`, input]);
     execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
     const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
     const record = records.find(item => item.source_status !== 2);

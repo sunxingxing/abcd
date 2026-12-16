@@ -150,7 +150,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'abcd-nested-iterator-break-'));
 try {
   const harness = fileURLToPath(new URL('./completion_ports.mjs', import.meta.url));
   let comparisons = 0;
-  for (const [name, content, levels] of [['nested_break', source, [2]],
+  for (const [name, content, levels] of [['nested_break', source, [1, 2]],
     ['local_handlers', localHandlers, [0, 1, 2]],
     ['after_ordinary_try', siblingSource, [0, 1, 2]], ['single_transfer', singleSource, [0, 1, 2]],
     ['retained_finally', retainedSource, [0, 1, 2]], ['linked_reentry', linkedSource, [0, 1, 2]]]) {
