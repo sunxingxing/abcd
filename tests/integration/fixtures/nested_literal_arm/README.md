@@ -25,3 +25,5 @@ with the original module: both branches, ordinary values, callee lookup/call
 failures, field getters and throws, catch throws, receiver identity, replacement
 of the callee during argument evaluation, descriptors, and inherited setters.
 These are engine-output differentials, not just source-oracle checks.
+
+Run the `o1_commands` in `manifest.json` from this directory to regenerate the O1 inputs. The same behavior checks run at both levels.

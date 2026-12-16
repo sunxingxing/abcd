@@ -25,8 +25,8 @@ try {
  if(m.caught)for(const n of [0,1,3]){
  log.push(['caught',n]);try{m.caught(n,read,consume,failed);}catch(e){log.push(['throw',e.constructor.name]);}}
  console.log(JSON.stringify(log));`);
- for(const name of ['loops','caught']){
-  const output=join(temp,name);run(engine,[join(fixture,`${name}.abc`),output,'--workers','8','--debug-artifacts']);
+ for(const name of ['loops','caught']) for(const suffix of ['', '-O1']){
+  const output=join(temp,name+suffix);run(engine,[join(fixture,`${name}${suffix}.abc`),output,'--workers','8','--debug-artifacts']);
   const records=JSON.parse(readFileSync(join(output,'manifest.json'))).records;
   const record=records.find(r=>r.source_status===0);assert.ok(record,JSON.stringify(records));
   const emitted=join(output,record.source);run(process.execPath,['--check',emitted]);

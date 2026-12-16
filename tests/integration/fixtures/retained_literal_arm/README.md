@@ -1,6 +1,6 @@
 # Retained input before a private literal selection
 
-`calls.js` is the independent source oracle; only `calls.abc` enters the engine.
+`calls.js` is the independent source oracle; the engine reads `calls.abc` and `calls-O1.abc`.
 The pinned DevEco dynamic es2abc (SHA-256
 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`) compiled it with:
 
@@ -26,3 +26,5 @@ selected getter order, throwing producer/callee/arms, non-callable callee timing
 catch vs caller exceptions, receiver identity, callee replacement during argument
 evaluation, a changed backing value after the snapshot, descriptors and inherited
 setters. No finally-throw oracle or new source-language premise is involved.
+
+Run the `o1_commands` in `manifest.json` from this directory to regenerate the O1 inputs. The same behavior checks run at both levels.

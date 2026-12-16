@@ -10,6 +10,28 @@
     "caught.abc": "d80b5e7fea71dfb6cbc085845db050d4b2dd25ab85a560f2a23ed451e8bcf4f5",
     "caught.js": "a87eb38b145c7a2bc51afe71d63cd2da10b900b7d5213ee28400561b5c2e9d20",
     "loops.abc": "eb3065497af7751fcfc0a31912080671aace26e797b2347a7ff0958807e0e374",
-    "loops.js": "c65853a94ebb6798e928affe5e1d01b1ebf90030101ca0039127eb5e8cd7171c"
-  }
+    "loops.js": "c65853a94ebb6798e928affe5e1d01b1ebf90030101ca0039127eb5e8cd7171c",
+    "caught-O1.abc": "8f7d9e166a18abce301adb4e7a39617ca6db5ae8e0ec21100619905002f38096",
+    "loops-O1.abc": "5b5ca0cc3667d0e084324c7976ee4ede47ac845c104f6db21ff3f2265cb365da"
+  },
+  "o1_commands": [
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--opt-level=1",
+      "--output",
+      "caught-O1.abc",
+      "caught.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--opt-level=1",
+      "--output",
+      "loops-O1.abc",
+      "loops.js"
+    ]
+  ]
 }

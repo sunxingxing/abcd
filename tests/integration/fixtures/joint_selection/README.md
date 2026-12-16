@@ -3,7 +3,7 @@
 `manifest.json` records the pinned DevEco es2abc SHA-256, exact commands,
 source hashes and ABC hashes. Sources are Node oracles, never engine inputs.
 Each export is compiled separately so a refused member cannot hide the measured
-recovery status of another fixture. Both O0 and default ABCs are retained.
+recovery status of another fixture. The suite retains O0, O1 and default ABCs.
 
 O0 booleanJoin, booleanNot and booleanConjunction publish. The integration test
 compares 21,000 engine-output/original scenarios (null/undefined, falsy/truthy

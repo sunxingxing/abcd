@@ -13,3 +13,5 @@ processes: 140 scenarios cover both arms, ordinary truthy/falsy values,
 property getters, throwing lookup/arguments, callee replacement, receiver
 identity, return values and property descriptors. No exotic runtime-equivalence
 claim or new source-language premise is involved.
+
+Run the `o1_commands` in `manifest.json` from this directory to regenerate the O1 inputs. The same behavior checks run at both levels.
