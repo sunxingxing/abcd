@@ -470,7 +470,7 @@ class OperandCheck {
           RequireMeaning(input.has_value(), Error::kOperand);
           const auto& definition = graph_.values[input->value];
           const auto* result = std::get_if<analysis::OpResult>(&definition.origin);
-          RequireMeaning(IsBaseReceiverEntry(tree_.callable, definition) ||
+          RequireMeaning(IsInitializedGuardEntry(tree_.callable, definition) ||
               (result && result->op.value < graph_.ops.size() &&
                graph_.ops[result->op.value].life == analysis::ValueLife::kLive &&
                graph_.ops[result->op.value].result == input &&

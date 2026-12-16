@@ -28,7 +28,7 @@ enum class Child { kReadOnly, kWrite, kWriteOtherCell, kEscape,
 enum class CellBranch { kNone, kReceiver, kMixed };
 enum class CaptureScenario { kBase, kReceiver, kUndefined, kForwarded, kUninitializedGuard,
   kInitialUndefined, kEarlyCreation, kBranchInitialization, kBufferedMethod,
-  kBufferedDescendant };
+  kBufferedDescendant, kSelfGuard, kCopiedSelfGuard, kParameterGuard };
 enum class PropertyReceiver { kNone, kCaptured, kOverwritten };
 enum class Layout { kForward, kReversedCapture, kReversedInitialization };
 std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool print,
@@ -221,6 +221,24 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   }
   std::vector<std::uint8_t> caller{kLoad, 4, kStore, 0, 0x35, 0, 0, 0, 1, 0, 1, 0, 0, kReturn};
   const auto child_code = kConstructorCode + static_cast<std::uint32_t>(constructor.size()) + 32;
+  const bool copied = scenario == CaptureScenario::kCopiedSelfGuard;
+  const bool self_guard = copied || scenario == CaptureScenario::kSelfGuard ||
+      scenario == CaptureScenario::kParameterGuard;
+  if (self_guard) {
+    // The invocation function follows the locals. A parameter can still
+    // be undefined, even with a literal undefined default.
+    const std::uint8_t self = copied ? 1 : 0;
+    constexpr std::uint8_t first_parameter = 3;
+    const auto input = scenario == CaptureScenario::kParameterGuard ? first_parameter : self;
+    const auto parameter = static_cast<std::uint8_t>(self + first_parameter);
+    // Literal default keeps the declared length at zero.
+    constexpr std::uint8_t skip_default = 5;
+    descendant = {kUndefined, byte(Op::kSTRICTEQ_IMM8_V8), 0, parameter,
+                  byte(Op::kJEQZ_IMM8), skip_default, kUndefined, kStore, parameter,
+                  kLoad, input};
+    if (copied) descendant.insert(descendant.end(), {kStore, 0, kLoad, 0});
+    descendant.insert(descendant.end(), {kCheckPrefix, kSuperCheck, 0, kLoad, self, kReturn});
+  }
   const auto grandchild_code = child_code + static_cast<std::uint32_t>(descendant.size()) + 32;
   const bool forwarded = scenario == CaptureScenario::kForwarded || buffered_descendant;
   std::vector<std::uint8_t> bytes(grandchild_code + descendant.size() + 32);
@@ -270,7 +288,7 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
   }
   const auto caller_info = write_body(kCallerCode, 1, 4, caller);
   const auto constructor_info = write_body(kConstructorCode, 4, 4, constructor);
-  const auto child_info = write_body(child_code, reference && !forwarded ? 4 : 0, 3,
+  const auto child_info = write_body(child_code, reference && !forwarded ? 4 : copied ? 1 : 0, self_guard ? 4 : 3,
       buffered_descendant ? std::vector<std::uint8_t>{kCreateObject, 0, kObjectSlot, 0, kReturn} :
       forwarded ? std::vector<std::uint8_t>{kDefine, 0, 6, 0, 0, kReturn} : descendant);
   std::optional<abc::CodeInfo> grandchild_info;
@@ -542,6 +560,13 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     Check(std::holds_alternative<FamilyPrepareFailure>(prepared));
     Check(!file.CheckUnchanged()); Check(unlink(path) == 0); return work;
   }
+  if (scenario == CaptureScenario::kParameterGuard) {
+    Check(std::holds_alternative<FamilyPrepareFailure>(prepared));
+    const auto& failure = std::get<FamilyPrepareFailure>(prepared);
+    const auto& tree = std::get<FamilyTreeFailure>(failure.cause);
+    Check(std::get<FunctionTreeFailure>(tree.cause) == FunctionTreeError::kExpression);
+    Check(!file.CheckUnchanged()); Check(unlink(path) == 0); return work;
+  }
   if (const auto* error = std::get_if<FamilyPrepareFailure>(&prepared)) {
     std::cerr << "family failure " << error->cause.index() << " copies " << copies << " guarded " << guarded
               << " literal " << literal << " scenario " << static_cast<unsigned>(scenario);
@@ -567,6 +592,12 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
     std::cerr << '\n';
   }
   Check(std::holds_alternative<PreparedFamily>(prepared));
+  if (self_guard) {
+    const auto& arrow = std::get<PreparedFamily>(prepared).Family().members.at(1).tree;
+    Check(arrow.self && arrow.self_form == SelfForm::kCreationBinding);
+    Check(arrow.receiver_guards.size() == 1);
+    Check(arrow.parameters.size() == 1 && arrow.parameters.front().initializer);
+  }
   const auto family_work = std::get<PreparedFamily>(prepared).Family().members.front().tree.operations.size();
   Check(std::get<PreparedFamily>(prepared).Family().members.front().tree.receiver_guards == protocol.guards);
   if (receiver_literal) {
@@ -604,6 +635,11 @@ std::uint64_t Run(abc::ProfileId profile, std::size_t copies, Child child, bool 
 }
 }
 int main(int argc, char** argv) {
+  if (argc == 1) {
+    for (auto scenario : {CaptureScenario::kSelfGuard, CaptureScenario::kCopiedSelfGuard,
+                          CaptureScenario::kParameterGuard})
+      Run(abc::ProfileId::kDynamic1301, 1, Child::kReadOnly, false, CellBranch::kNone, false, false, scenario);
+  }
   const std::string_view mode = argc == 2 ? argv[1] : "";
   if (mode == "--early-reference-source") {
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})

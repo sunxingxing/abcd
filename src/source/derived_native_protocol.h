@@ -35,11 +35,14 @@ inline std::optional<analysis::OpId> CapturedReceiverLoad(
 }
 // Pinned JSFunction::Construct allocates the base receiver before body entry.
 // Bind this premise to the entry SSA value, never an overwritten ABI slot.
-inline bool IsBaseReceiverEntry(CallableKind callable,
-                                const analysis::ValueDefinition& value) {
+inline bool IsInitializedGuardEntry(CallableKind callable,
+                                    const analysis::ValueDefinition& value) {
   const auto* entry = std::get_if<analysis::EntryDefinition>(&value.origin);
-  return callable == CallableKind::kBaseConstructor && entry &&
-      std::holds_alternative<analysis::ReceiverEntry>(*entry);
+  // The invocation function itself is always an object, including
+  // when a default initializer reads it before a receiver is available.
+  return entry && (std::holds_alternative<analysis::CallableEntry>(*entry) ||
+      (callable == CallableKind::kBaseConstructor &&
+       std::holds_alternative<analysis::ReceiverEntry>(*entry)));
 }
 // Fresh protocol membership is checked at every consumer. The original-body
 // proof additionally owns identity, execution domains and effect ordering.
