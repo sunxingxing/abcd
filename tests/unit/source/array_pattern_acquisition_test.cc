@@ -290,53 +290,14 @@ void WideAcquisition(const abc::MethodBody& original, abc::FrameLayout frame,
   }
 }
 
-void Acquisition(const char* path) {
-  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
-  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
-  const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
-  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
-  const auto method = std::find_if(index.methods.begin(), index.methods.end(),
-      [](const auto& candidate) { return candidate.name.ends_with("pair"); });
-  Check(method != index.methods.end() && method->code.has_value());
-  const auto type = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
-  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
-      method->code->arguments, abc::DecodeCallFlags(type.value)));
-  auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
-  const source::GeneratorNames names{*file, header, index, method->offset};
-  const auto fold = [&] {
-    return source::NormalizeArrayPatterns(body, {}, frame, names);
-  };
-  const auto original = std::get<source::ArrayPatternBody>(fold());
-  Check(original.folds.size() == 1 && original.sites.size() == 4);
+void CheckExitBridges(abc::MethodBody body, abc::FrameLayout frame,
+                      const source::GeneratorNames& names, abc::CodeOffset end) {
+  const auto base = frame.locals;
+  AddLocals(body, frame, 3);
+  const std::uint8_t kFirst = base, kSecond = base + 1, kUnused = base + 2;
   const auto unmodified = body;
-  const auto begin = original.folds.front().begin;
-  const auto acquisition = std::ranges::find(body.instructions, begin, &abc::BodyInstruction::offset);
-  Check(acquisition != body.instructions.end() && std::next(acquisition) != body.instructions.end());
-  const auto interior = std::next(acquisition)->offset;
-  for (const auto target : {begin, interior, original.folds.front().end}) {
-    auto jump = test::Body({static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM32), 0, 0, 0, 0}).instructions.front();
-    const auto& last = body.instructions.back();
-    jump.offset = {last.offset.value + last.decoded.size};
-    jump.branch_target = target;
-    jump.decoded.branch_delta = std::int64_t{target.value} - jump.offset.value;
-    body.instructions.push_back(jump);
-    const auto result = fold();
-    if (target == interior) Check(std::holds_alternative<source::NoArrayPatternFold>(result));
-    else Check(std::holds_alternative<source::ArrayPatternBody>(result));
-    body = unmodified;
-  }
-  WideAcquisition(unmodified, frame, names, original.folds.front().begin, original.sites.size());
-  const auto end = original.folds.front().end;
-  constexpr std::uint8_t kFirst = 4, kSecond = 5, kUnused = 6, kOther = 7;
-  const auto anchor = std::ranges::find(original.body.instructions,
-      original.sites.back().pc, &abc::BodyInstruction::offset);
-  Check(anchor != original.body.instructions.end() && original.sites.back().action == analysis::PatternAction::kClose);
-  const auto close = original.source_pcs.at(anchor - original.body.instructions.begin());
-  // One normal route copies the numeric setup inside Close. The other
-  // consumes it in the retained continuation. Both must see the same value.
-  const auto number = static_cast<std::uint8_t>(abc::Opcode::kLDAI_IMM32);
-  const auto save = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
   const auto copy = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
+  const auto fold = [&] { return source::NormalizeArrayPatterns(body, {}, frame, names); };
   // Place two normal exit bridges before acquisition. Their local copies
   // must agree at the shared return precisely when the destination is live.
   for (const auto from : {kFirst, kSecond}) for (const auto observed : {kUnused, kFirst}) {
@@ -365,6 +326,64 @@ void Acquisition(const char* path) {
     }
     body = unmodified;
   }
+}
+
+enum class AcquisitionLayout { kWithReload, kWithoutReload };
+
+void Acquisition(const char* path, AcquisitionLayout layout) {
+  auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
+  const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
+  const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
+  const auto index = std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file, header));
+  const auto method = std::find_if(index.methods.begin(), index.methods.end(),
+      [](const auto& candidate) { return candidate.name.ends_with("pair"); });
+  Check(method != index.methods.end() && method->code.has_value());
+  const auto type = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method->annotations));
+  const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers,
+      method->code->arguments, abc::DecodeCallFlags(type.value)));
+  auto body = std::get<abc::MethodBody>(abc::DecodeMethodBody(*file, header.profile, *method->code));
+  const source::GeneratorNames names{*file, header, index, method->offset};
+  const auto fold = [&] {
+    return source::NormalizeArrayPatterns(body, {}, frame, names);
+  };
+  const auto original = std::get<source::ArrayPatternBody>(fold());
+  Check(original.folds.size() == 1 && original.sites.size() == 4);
+  const auto unmodified = body;
+  const auto begin = original.folds.front().begin;
+  const auto acquisition = std::ranges::find(body.instructions, begin, &abc::BodyInstruction::offset);
+  Check(acquisition != body.instructions.end() && std::next(acquisition) != body.instructions.end());
+  Check(body.instructions.end() - acquisition > 2);
+  const bool reload = (acquisition + 2)->decoded.opcode == abc::Opcode::kLDA_V8;
+  Check(reload == (layout == AcquisitionLayout::kWithReload));
+  const auto interior = std::next(acquisition)->offset;
+  for (const auto target : {begin, interior, original.folds.front().end}) {
+    auto jump = test::Body({static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM32), 0, 0, 0, 0}).instructions.front();
+    const auto& last = body.instructions.back();
+    jump.offset = {last.offset.value + last.decoded.size};
+    jump.branch_target = target;
+    jump.decoded.branch_delta = std::int64_t{target.value} - jump.offset.value;
+    body.instructions.push_back(jump);
+    const auto result = fold();
+    if (target == interior) Check(std::holds_alternative<source::NoArrayPatternFold>(result));
+    else Check(std::holds_alternative<source::ArrayPatternBody>(result));
+    body = unmodified;
+  }
+  WideAcquisition(unmodified, frame, names, original.folds.front().begin, original.sites.size());
+  const auto end = original.folds.front().end;
+  CheckExitBridges(body, frame, names, end);
+  // The remaining edits use the original spill slots and replace the
+  // redundant iterator reload in the unoptimized fixture.
+  if (!reload) return;
+  constexpr std::uint8_t kFirst = 4, kSecond = 5, kUnused = 6, kOther = 7;
+  const auto anchor = std::ranges::find(original.body.instructions,
+      original.sites.back().pc, &abc::BodyInstruction::offset);
+  Check(anchor != original.body.instructions.end() && original.sites.back().action == analysis::PatternAction::kClose);
+  const auto close = original.source_pcs.at(anchor - original.body.instructions.begin());
+  // One normal route copies the numeric setup inside Close. The other
+  // consumes it in the retained continuation. Both must see the same value.
+  const auto number = static_cast<std::uint8_t>(abc::Opcode::kLDAI_IMM32);
+  const auto save = static_cast<std::uint8_t>(abc::Opcode::kSTA_V8);
+  const auto copy = static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8);
   for (const auto split : {false, true}) {
     for (const auto indirect : {false, true}) {
       if (split) SplitCloseContinuation(body, end, kSecond, kFirst);
@@ -1252,8 +1271,9 @@ int main(int argc, char** argv) {
     WriteFailureIterator(argv[1]);
     return 0;
   }
-  Check(argc == 5);
-  Acquisition(argv[1]);
+  const bool no_reload = argc == 6 && std::string_view(argv[5]) == "--no-reload";
+  Check(argc == 5 || no_reload);
+  Acquisition(argv[1], no_reload ? AcquisitionLayout::kWithoutReload : AcquisitionLayout::kWithReload);
   AsyncSnapshot(argv[2]);
   CallSnapshot(argv[3]);
   ParameterBinding(argv[4]);

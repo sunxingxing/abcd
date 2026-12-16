@@ -2353,6 +2353,9 @@ if(BUILD_TESTING)
   add_test(NAME phased_classes_test COMMAND phased_classes_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_classes/classes-O0.abc"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes")
+  add_test(NAME phased_classes_o1_test COMMAND phased_classes_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_classes/classes-O1.abc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes")
   add_executable(descendant_classes_test tests/unit/source/descendant_classes_test.cc)
   target_link_libraries(descendant_classes_test PRIVATE abcd_source)
   add_test(NAME descendant_classes_test COMMAND descendant_classes_test
@@ -2900,6 +2903,11 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/async-loop-O2.abc
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/projected-loop-O2.abc
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/parameters-O2.abc)
+  add_test(NAME array_pattern_acquisition_o1_test COMMAND array_pattern_acquisition_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/patterns-O1.abc
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/async-loop-O1.abc
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/projected-loop-O1.abc
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/array_patterns/parameters-O1.abc --no-reload)
   add_executable(concurrent_completion_test tests/unit/source/concurrent_completion_test.cc)
   target_link_libraries(concurrent_completion_test PRIVATE abcd_source)
   add_test(NAME concurrent_completion_test COMMAND concurrent_completion_test)
