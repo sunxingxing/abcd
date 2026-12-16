@@ -108,7 +108,7 @@ class Derivation {
         close_guards_(&q_.memory),protected_iterations_(&q_.memory),branch_aliases_(&q_.memory),alias_slots_(&q_.memory),boundaries_(&q_.memory),
         continuation_arrivals_(&q_.memory),exit_witnesses_(&q_.memory),exit_witness_ranges_(&q_.memory),
         writes_(&q_.memory),read_offsets_(&q_.memory),phi_offsets_(&q_.memory),phi_values_(&q_.memory),
-        mixed_advances_(&q_.memory),mixed_protocols_(&q_.memory),verify_(verify),replay_(replay) {
+        mixed_advances_(&q_.memory),mixed_protocols_(&q_.memory),return_paths_(&q_.memory),verify_(verify),replay_(replay) {
     const auto count=std::uint64_t(in_.flow.nodes.size())+g_.uses.size()+g_.values.size()+scan.regions.size()+in_.frame.registers+1;
     q_.Require(count<=UINT32_MAX,CloseEntryError::kResourceLimit);
     const auto checked=VerifyIteratorCandidates(g_,in_,regions_,keys,scan_);
@@ -1091,6 +1091,42 @@ class Derivation {
     q_.Require(call.count==1 && call.arguments==0 && call.receiver &&
         call.receiver->value==scan_.candidates[region.protocol.value].iterator.value,CloseEntryError::kAcquisition,region.read.before);
   }
+  // A re-enterable loop does not itself establish a pending return. The
+  // retained completion plan currently owns one ordered cleanup corridor.
+  // Prove its normal destination on physical edges before cutting the close;
+  // keep the mixed-advance diagnostic for conditional cleanups until the
+  // plan can represent distinct guarded effect sequences. Exception edges
+  // remain subject to the original dispatch and closed-state checks.
+  enum class ReturnPath : std::uint8_t { kUnknown, kPending, kReturn, kUnproved };
+  bool ReturnsAfterCleanup(ExceptionNodeId node) {
+    if (return_paths_.empty()) return_paths_.resize(in_.flow.nodes.size());
+    std::pmr::vector<ExceptionNodeId> path(&q_.memory);
+    auto result = ReturnPath::kUnproved;
+    for (;;) {
+      auto& state = return_paths_[node.value];
+      if (state != ReturnPath::kUnknown) {
+        if (state == ReturnPath::kReturn) result = state;
+        break;
+      }
+      state = ReturnPath::kPending;
+      path.push_back(node);
+      if (std::holds_alternative<ReturnOperation>(Instruction(node).operation)) {
+        result = ReturnPath::kReturn;
+        break;
+      }
+      std::optional<ExceptionNodeId> next;
+      const auto& current = Node(node);
+      for (const auto& edge : std::span(current.successors).first(current.successor_count)) {
+        if (edge.kind == ExceptionArcKind::kException) continue;
+        if (next && *next != edge.target) { next.reset(); break; }
+        next = edge.target;
+      }
+      if (!next) break;
+      node = *next;
+    }
+    for (const auto visited : path) return_paths_[visited.value] = result;
+    return result == ReturnPath::kReturn;
+  }
   bool BoundaryTransport(ExceptionNodeId n) const {
     const auto& node=Node(n);
     if(node.phase==ExceptionPhase::kCatch || node.successor_count!=1 ||
@@ -1280,7 +1316,10 @@ class Derivation {
         // A headerless iteration can still have an ordinary continuation
         // after close. Its lexical placement is verified separately from
         // the close outcome and original operand producers.
-        const auto boundary=ObservedContinuation(n,loop,stamp,after_close,transport_writes);
+        const bool reentry = loop && Inside(*loop, n);
+        if (reentry) q_.Require(ReturnsAfterCleanup(n), CloseEntryError::kContinuation, n);
+        // The same cut applies to the cleanup and to its pure operands.
+        const auto boundary=ObservedContinuation(n,reentry ? std::nullopt : loop,stamp,after_close,transport_writes);
         const auto edge=continuation_arrivals_[boundary.value].edge;
         return {{PendingCompletionKind::kBreak,{},boundary},edge.source,edge,continuation,{},true};
       }
@@ -1865,6 +1904,7 @@ class Derivation {
   std::pmr::vector<SsaValueId> phi_values_;
   std::pmr::vector<MixedIteratorAdvance> mixed_advances_;
   std::pmr::vector<bool> mixed_protocols_;
+  std::pmr::vector<ReturnPath> return_paths_;
   bool verify_;
   CompletionReplay replay_;
   bool protected_iterations_indexed_ = false;
