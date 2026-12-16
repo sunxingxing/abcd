@@ -444,7 +444,11 @@ for (const receiver of [peer, {}]) {
       if (fail) throw RangeError();
       return 5;
     }});
-    try { trace.push(owner.run(receiver)); } catch (e) { trace.push(e.name); }
+    try {
+      const result = owner.run(receiver);
+      trace.push(result instanceof Promise);
+      trace.push(await result);
+    } catch (e) { trace.push(e.name); }
     console.log(JSON.stringify(trace));
   }
 }
@@ -455,13 +459,16 @@ for (const receiver of [peer, {}]) {
 
     for index, expression in enumerate(("this.#calc(x.value)", "x.#calc(x.value)",
                                         "this.#calc(x.value, x.value, x.value, x.value)",
-                                        "(0, this.#calc)(x.value)", "this.#calc.call(x, x.value)")):
+                                        "(0, this.#calc)(x.value)", "this.#calc.call(x, x.value)",
+                                        "await this.#calc(x.value)", "x.#calc(await x.value)",
+                                        "await this.#calc(await x.value)")):
+        prefix = "async " if "await" in expression else ""
         original = work / f"private_call{index}.js"
         source = f"""export class Unit {{
   #n = 1;
   seed(n) {{ this.#n = n; }}
   #calc(n) {{ return this.#n + n; }}
-  #read(x) {{ return {expression}; }}
+  {prefix}#read(x) {{ return {expression}; }}
   run(x) {{ return this.#read(x); }}
 }}"""
         original.write_text(source, encoding="utf-8")
@@ -479,7 +486,7 @@ for (const receiver of [peer, {}]) {
             header = "// Recovered Ark class member bodies\n"
             assert header in text, text
             body = "\n".join(line[3:] for line in text.split(header, 1)[1].splitlines() if line.startswith("// "))
-            keys = re.findall(r"^(#method[0-9]+)\(arg0\) \{", body, re.MULTILINE)
+            keys = re.findall(r"^(?:async )?(#method[0-9]+)\(arg0\) \{", body, re.MULTILINE)
             assert len(keys) == 2 and "." + keys[0] in body, text
             declarations = "\n".join(re.findall(r"^  #field.*;$", text, re.MULTILINE))
             restored = "".join(helper) + f"""

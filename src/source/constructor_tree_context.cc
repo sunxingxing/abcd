@@ -13,7 +13,8 @@ namespace abcd::source {
 std::optional<ClassTreeContext> ClassTreeContext::PrivateTemplate(
     RouteInputIdentity identity, abc::EntityOffset creator, abc::EntityOffset target,
     const PrivateNamePreparation& owner, const PrivateMethodSignature& method) {
-  if (method.function != abc::FunctionKind::kNone || method.kind != abc::ClassMethodKind::kOrdinary)
+  if ((method.function != abc::FunctionKind::kNone && method.function != abc::FunctionKind::kAsync) ||
+      method.kind != abc::ClassMethodKind::kOrdinary)
     return {};
   ClassTreeContext context;
   context.identity_ = identity;
@@ -21,7 +22,7 @@ std::optional<ClassTreeContext> ClassTreeContext::PrivateTemplate(
   context.site_ = PrivateTemplateSite{creator, target, owner.class_site, owner.installation,
       owner.creation, method.ordinal, method.slot, method.kind, method.placement};
   context.frame_ = method.frame;
-  context.callable_ = CallableKind::kMethod;
+  context.callable_ = method.function == abc::FunctionKind::kAsync ? CallableKind::kAsyncMethod : CallableKind::kMethod;
   return context;
 }
 
