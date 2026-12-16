@@ -87,7 +87,7 @@ try {
   const snapshot=`const frozen=value;\n`+text.replace(/return value;/g,'return frozen;');
   assert.notEqual(evaluate('snapshot',snapshot,depText),expected);
 
-  for (const level of ['O0', 'O2']) {
+  for (const level of ['O0', 'O1', 'O2']) {
     const {out, record}=exported(`reexports-${level}`, []);
     assert.equal(record.source_status,0,JSON.stringify(record));
     assert.equal(record.source_language,'arkts');

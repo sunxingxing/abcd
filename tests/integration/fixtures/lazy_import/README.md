@@ -16,7 +16,7 @@ From the repository root (replace `$ES2ABC` with the path above):
 ```sh
 "$ES2ABC" --module --merge-abc --opt-level=0 --record-name main --output tests/integration/fixtures/lazy_import/main.abc tests/integration/fixtures/lazy_import/main.ts
 "$ES2ABC" --module --merge-abc --opt-level=0 --record-name dep --output tests/integration/fixtures/lazy_import/dep.abc tests/integration/fixtures/lazy_import/dep.ts
-for opt in 0 2; do
+for opt in 0 1 2; do
   "$ES2ABC" --module --merge-abc --target-api-version=18 --opt-level="$opt" \
     --record-name=reexports --source-file=reexports.ts \
     --output="tests/integration/fixtures/lazy_import/reexports-O${opt}.abc" \
@@ -31,6 +31,7 @@ SHA-256:
 | main.abc | ec8c88ed256d6fcaa01cd4a1e00ea04f5b3a25259196fa8efc954d10e9ed674a |
 | dep.abc | 36c4221e1a208c55925865a9624cb5c6f38e2481235af248fbe9059a296ebac4 |
 | reexports-O0.abc | 86e50d841f1b816b5a85cfc6cd7547f21828fd9008c4cbd8a193e71d10cf9b83 |
+| reexports-O1.abc | bcb9e19c200c3eea7ac245105a99484cce85d0e8fc3b678c5afaf3b01c14a4fb |
 | reexports-O2.abc | bcb9e19c200c3eea7ac245105a99484cce85d0e8fc3b678c5afaf3b01c14a4fb |
 
 `lazy_import_cli_test` checks decoded `callruntime.ldlazymodulevar` instructions

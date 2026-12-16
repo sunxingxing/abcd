@@ -49,7 +49,7 @@ short-circuiting, receiver identity, and exceptions from both call levels.
 Using the same compiler from the repository root:
 
 ```sh
-for opt in 0 2; do
+for opt in 0 1 2; do
   "$ES2ABC" --module --merge-abc --target-api-version=18 --opt-level="$opt" \
     --record-name=selection --source-file=selection.ts \
     --output="tests/integration/fixtures/guarded_calls/selection-O${opt}.abc" \
@@ -59,6 +59,7 @@ done
 
 ```text
 59f26254f3015454091bf138c13d24d9170d552bd4ffa0a22701e49c2e39d641  selection-O0.abc
+7cb88b916dd5d87e154fad2ea60262e23ff1769443d5d3ade413ac6139f4829e  selection-O1.abc
 7cb88b916dd5d87e154fad2ea60262e23ff1769443d5d3ade413ac6139f4829e  selection-O2.abc
 ```
 
@@ -69,7 +70,7 @@ identity, the getter's precedence over TDZ, and that a throw prevents the
 remaining argument or invocation from executing.
 
 ```sh
-for opt in 0 2; do
+for opt in 0 1 2; do
   "$ES2ABC" --module --merge-abc --extension=js --target-api-version=18 --opt-level="$opt" \
     --record-name=argument-prefix --source-file=argument-prefix.js \
     --output="tests/integration/fixtures/guarded_calls/argument-prefix-O${opt}.abc" \
@@ -79,5 +80,6 @@ done
 
 ```text
 7d5ab40972fcee41a09a3d6fc62c4ed70027b9f096413625420c0fc0b77a60ba  argument-prefix-O0.abc
+e0a56c10058af885d8adfdd7048bcfe16cbad2d34837ed35da874ae73c42d86b  argument-prefix-O1.abc
 e0a56c10058af885d8adfdd7048bcfe16cbad2d34837ed35da874ae73c42d86b  argument-prefix-O2.abc
 ```

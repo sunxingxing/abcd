@@ -108,9 +108,12 @@ class CompletionBuilder {
     }
     Require(control_.regions.size() == exceptions_.regions.size());
     regions_.resize(control_.regions.size());
-    shared_completions_.resize(control_.regions.size());
     Require(exceptions_.layout.source_order.size() <= regions_.size());
     SharedGuards();
+    // Only implicit joins consume the per-region summaries. Forward joins
+    // continue to use their independently checked rethrow and landing.
+    if (std::ranges::any_of(shared_guards_, [](const auto& guard) { return guard.has_value(); }))
+      PrepareSharedScopes();
     // Source order is outer-before-inner, independent of encoded TryId order.
     // Summarize each owned body/handler once; never replay descendant graphs
     // for every ancestor. Shared summaries retain unresolved ancestor-loop
@@ -123,7 +126,7 @@ class CompletionBuilder {
       const auto& region = *control_.regions[r];
       const auto body = Body(*i, region.body);
       const auto handler = Body(*i, region.handler);
-      if (evaluation_.holes) {
+      if (!shared_completions_.empty()) {
         auto shared = SharedScope(*i, region.body, false);
         Merge(shared, SharedScope(*i, region.handler, true));
         shared_completions_[r] = shared;
@@ -136,9 +139,7 @@ class CompletionBuilder {
       stamp_ = static_cast<std::size_t>(r) + 1;
       const auto& region = *control_.regions[r];
       const auto next = control_.skeleton.nodes[region.wrapper.value].next;
-      const auto& shared_completion = shared_completions_[r];
-      if (next && shared_guards_[r] && shared_completion.valid &&
-          !shared_completion.uncaught && !shared_completion.handler && !shared_completion.loop) {
+      if (next && !shared_completions_.empty() && shared_guards_[r] && SharedExit(r)) {
         const auto binding = exceptions_.regions[r].binding;
         Require(binding.has_value());
         FinalizerRegion shared{{r},
@@ -710,8 +711,12 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         value.value < proof.canonical.size());
     return proof.canonical[value.value];
   }
-  void SharedGuards() {
-    shared_guards_.resize(exceptions_.regions.size());
+  bool SharedExit(std::uint32_t region) const {
+    const auto& exit = shared_completions_[region];
+    return exit.valid && !exit.uncaught && !exit.handler && !exit.loop;
+  }
+  void PrepareSharedScopes() {
+    shared_completions_.resize(control_.regions.size());
     shared_visits_.resize(control_.skeleton.nodes.size());
     shared_loops_.resize(control_.skeleton.loops.size());
     loop_depths_.resize(control_.skeleton.loops.size());
@@ -731,7 +736,11 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         path.pop_back();
       }
     }
-    if (!evaluation_.holes) return;
+  }
+  void SharedGuards() {
+    if (!evaluation_.holes || evaluation_.holes->comparisons.empty() ||
+        evaluation_.holes->rethrows.empty()) return;
+    shared_guards_.resize(exceptions_.regions.size());
     struct Incoming {
       bool hole = false, invalid = false;
       std::optional<ValueId> caught;
@@ -954,10 +963,10 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
     canonical_.resize(graph_.values.size());
     std::vector<std::uint8_t> active;
     std::vector<ValueId> pending;
-    active.resize(graph_.values.size()); pending.resize(graph_.values.size());
+    active.resize(graph_.values.size());
     for (std::uint32_t v = 0; v < graph_.values.size(); ++v) {
       if (canonical_[v]) continue;
-      ValueOperand current = ValueId{v}; std::size_t count = 0;
+      ValueOperand current = ValueId{v};
       while (const auto* value = std::get_if<ValueId>(&current)) {
         const auto id = *value; Require(id.value < canonical_.size());
         if (canonical_[id.value]) { current = *canonical_[id.value]; break; }
@@ -969,10 +978,13 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         const auto& op = graph_.ops[definition->op.value];
         Require(op.use_count == 1 && op.normal == LanguageEffect::kNone &&
             op.before_throw == LanguageEffect::kNone && op.exceptional == ExceptionalCompletion::kImpossible);
-        active[id.value] = 1; pending[count++] = id;
+        active[id.value] = 1;
+        Append(pending, id);
         current = graph_.uses[op.first_use.value].operand;
       }
-      while (count != 0) { canonical_[pending[--count].value] = current; }
+      // Reuse scratch up to the longest unresolved chain, not the value count.
+      for (auto id : pending) canonical_[id.value] = current;
+      pending.clear();
     }
   }
   bool Body(TryId region, ControlId entry) {

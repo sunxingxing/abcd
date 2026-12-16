@@ -10,16 +10,16 @@ import {pathToFileURL} from 'node:url';
 const [engine, input, build, mode] = process.argv.slice(2);
 const work = mkdtempSync(join(build, 'awaited-selection-'));
 
-async function compiled() {
+async function compiled(level) {
   const source = join(work, 'run.mjs');
-  const abc = join(work, 'run.abc');
-  const output = join(work, 'compiled');
+  const abc = join(work, `run-${level}.abc`);
+  const output = join(work, `compiled-${level}`);
   writeFileSync(source, `export async function run(target, checker, kinds, item, previous) {
     return await target.select(item && !(await checker.matches(item?.key))
       ? item : previous, kinds.choice);
   }`);
-  execFileSync(input, ['--module', '--merge-abc', '--extension=js', '--target-api-version=13',
-    '--opt-level=2', `--output=${abc}`, source]);
+  execFileSync(input, ['--module', '--merge-abc', '--extension=js', '--target-api-version=13', '--record-name=run',
+    '--opt-level=' + level, `--output=${abc}`, source]);
   execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
   const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
   const record = records.find(row => row.planned_source === 'sources/run.mjs');
@@ -82,7 +82,7 @@ async function observe(run, presence, current, fault) {
 
 try {
   assert.equal(mode, '--compiled');
-  const runs = await compiled();
+  const runs = [...await compiled(1), ...await compiled(2)];
   for (const item of ['missing', 'null', 'false', 'present'])
     for (const current of [false, true])
       for (const fault of [null, 'get member', 'get check', 'key', 'call check', 'resume check', 'type', 'call member']) {

@@ -71,7 +71,7 @@ async function run(text) {
 const root = mkdtempSync(join(tmpdir(), "abcd-construction-replay-"));
 try {
   const expected = await run(readFileSync(join(fixtures, "main.ts"), "utf8"));
-  for (const name of ["main-O0", "main-O2"]) {
+  for (const name of ["main-O0", "main-O1", "main-O2"]) {
     const out = join(root, name);
     execFileSync(structure, [join(fixtures, name + ".abc"), out, "--value-source"]);
     const records = JSON.parse(readFileSync(join(out, "manifest.json"), "utf8")).records;

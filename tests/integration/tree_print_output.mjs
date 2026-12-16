@@ -30,22 +30,26 @@ try {
   assert.ok(checked>0);
   {
     const out=join(dir,'resource');const records=exportFile(projects,out);
-    const record=records.records.find(r=>r.entity===7635);assert.equal(record.source_status,0);
-    const metadata=JSON.parse(readFileSync(join(out,record.metadata),'utf8'));
-    const entry=metadata.methods.find(m=>m.encoded_name==='func_main_0');
-    const p=run(semantic,[projects,String(entry.entity),'--record-source','--language-source']);
-    assert.equal(p.status,0,p.stderr);
-    const text=readFileSync(join(out,record.source),'utf8');assert.equal(JSON.parse(p.stdout).source,text);
+    const complete = records.records.filter(r => r.source_status === 0);
+    assert.equal(complete.length, 2);
+    for (const record of complete) {
+      const metadata=JSON.parse(readFileSync(join(out,record.metadata),'utf8'));
+      const entry=metadata.methods.find(m=>m.encoded_name==='func_main_0');
+      const p=run(semantic,[projects,String(entry.entity),'--record-source','--language-source']);
+      assert.equal(p.status,0,p.stderr);
+      const text=readFileSync(join(out,record.source),'utf8');assert.equal(JSON.parse(p.stdout).source,text);
+    }
   }
-  if (compiler && existsSync(compiler)) {
+  if (compiler && existsSync(compiler)) for (const level of [1, 2]) {
     const load = text => import(`data:text/javascript,${encodeURIComponent(text)}`);
-    const compileAndRead = (name, text) => {
+    const compileAndRead = (label, text) => {
+      const name = label + '-O' + level;
       const input = join(dir, `${name}.js`);
       const abc = join(dir, `${name}.abc`);
       const out = join(dir, name);
       writeFileSync(input, text);
       const compiled = run(compiler, ['--module', '--merge-abc', '--extension=js',
-        '--target-api-version=18', '--opt-level=2', `--output=${abc}`, input]);
+        '--target-api-version=18', '--opt-level=' + level, `--output=${abc}`, input]);
       assert.equal(compiled.status, 0, compiled.stderr);
       const record = exportFile(abc, out).records.find(record => record.source_status !== 2);
       assert.equal(record?.source_status, 0, JSON.stringify(record));
