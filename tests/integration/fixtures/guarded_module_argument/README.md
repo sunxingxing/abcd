@@ -4,10 +4,10 @@
 member call. The compiled guard belongs to its read. It must retain its
 original exception dispatch and must not create a second source operand.
 
-Both ABCs use the es2abc compiler pinned in
+All four ABCs use the es2abc compiler pinned in
 `tests/fixtures/isa/construct_spread/manifest.json`. Compile `main.ts` with
 `--module --merge-abc --extension=ts --target-api-version=18
---record-name=guardedModuleArgument --source-file=main.ts --opt-level=2`.
+--record-name=guardedModuleArgument --source-file=main.ts --opt-level=2`. For the O1 pair use `--opt-level=1` and `--output=<variant>-O1.abc`.
 For the eager variant, compile a temporary copy replacing `import lazy` with
 `import` and keep `--source-file=main.ts`.
 

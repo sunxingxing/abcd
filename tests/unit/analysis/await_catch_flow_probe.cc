@@ -25,8 +25,23 @@ int main(int argc,char**argv) {
   test::Check(body.instructions.size()>=3);
   // Test oracle for these fixture wrappers only. No production admission or
   // completion proof is supplied by this read-only diagnostic executable.
-  const auto& caught=body.instructions[body.instructions.size()-3];
+  // The SDK may reload the saved exception before rejecting. The proof
+  // starts at the store, and only a reload of that same register is neutral.
+  auto handler = body.instructions.size() - 3;
+  const auto& reason = body.instructions[handler].decoded;
+  const bool reload = reason.opcode == abc::Opcode::kLDA_V8;
+  if (reload) {
+    test::Check(handler > 0);
+    --handler;
+  }
+  const auto& caught = body.instructions[handler];
   test::Check(caught.decoded.opcode==abc::Opcode::kSTA_V8);
+  if (reload) {
+    test::Check(reason.operand_count == 1 && caught.decoded.operand_count == 1);
+    test::Check(reason.operands[0].kind == abc::OperandKind::kRegister &&
+                caught.decoded.operands[0].kind == abc::OperandKind::kRegister &&
+                reason.operands[0].raw_bits == caught.decoded.operands[0].raw_bits);
+  }
   test::Check(body.instructions[body.instructions.size()-2].decoded.opcode==abc::Opcode::kASYNCFUNCTIONREJECT_V8);
   const auto regions=Take<std::vector<analysis::AwaitRegion>>(analysis::FindAwaitRegions(body,header.profile,frame));
   const auto proof=Take<analysis::AwaitCatchFlowProof>(analysis::ProveAwaitCatchFlow(body,regions,header.profile,frame,caught.offset));
@@ -41,6 +56,7 @@ int main(int argc,char**argv) {
     out["fast_reason"]=static_cast<unsigned>(f->kind);
     if(f->observation)out["fast_prefix"]=static_cast<unsigned>(f->observation->prefix);
   }
+  out["exception_reloaded"]=reload;
   out["states"]=proof.states.size();
   std::cout<<out<<'\n';
 }

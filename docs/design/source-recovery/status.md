@@ -1,5 +1,10 @@
 # 当前状态
 
+### O1 异步异常与模块实参
+
+- [异常探针](../../../tests/unit/analysis/await_catch_flow_probe.cc)曾假定拒绝前必为保存异常的指令。O1 可能重新读取该寄存器，现在核对寄存器身份并从保存点验证原有证明。[行为检查](../../../tests/integration/await_catch_flow.mjs)确认 O0/O1 确实覆盖不同路径，96 次执行轨迹通过，保留删除挂起及篡改局部值反例。未修改生产判定。
+- [条件前缀](../../../tests/integration/phased_decision_prefix.mjs)完成 1152 次对照和 20 个变异检查。[模块实参](../../../tests/integration/guarded_module_argument.mjs)使用 O1/O2 的立即与延迟导入，检查导入标记、动态绑定和求值顺序。Node 不验证 Ark 延迟加载行为。重建探针，合计 7 项定向 CTest 通过，外部回归仍暂停。
+
 ### O1 条件消费与异常可达性
 
 - [可达性测试](../../../tests/integration/phased_reachability.mjs)验证 O0 保留返回后的死跳转、O1 删除该跳转，两份字节码的成员读取和接收者调用均指向相应处理入口。不同输入使用独立模块路径，避免 Node 导入缓存复用 O0 的结果。保留丢失处理器和重复清理反例。
