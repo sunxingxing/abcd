@@ -1,5 +1,12 @@
 # 当前状态
 
+## 同步委托返回值的验证基线
+
+- [自建用例](../../../tests/integration/async_generator_delegate.mjs)复现两种不同的首个失败。普通 finally 已有返回边但缺少用户清理证明，嵌套委托和 for-of 的迭代器获取则截断了外层协议搜索。
+- [返回端口探针](../../../tests/support/analysis/delegate_return_ports.h)对同步方法允许检查完整方法边界，复用 [DelegateFlow](../../../src/source/generator_delegate_flow.cc) 和原始寄存器 SSA。仅自建小用例使用宽范围，生产搜索未改动。
+- O0/O1/O2 各检查六种清理，两条返回路径均能区分原始负载与替换式 return、throw。条件清理、嵌套委托和迭代保留负载。扩展异步用例至 O1。增量构建与 async_generator_delegate_source_test 通过。
+- 这只验证端口及传值。生产仍需有界的跨获取查找、两份用户清理的效果及异常对应、分支投影和运行对照。不得将可追踪的返回值单独视为完整恢复。
+
 ## 分支中连续选择的参数归属
 
 - [分阶段选择](../../../src/source/phase_selection_operands.cc)在重放时由内层 eager 运算和外层调用重复登记同一 producer/use，独立验证与初始计划不一致。原版在 [自建回归](../../../tests/integration/conditional_argument_arithmetic.mjs) 的 chained API 17 O0 失败。五组独立变体在三档优化都触发相同的操作数差异。

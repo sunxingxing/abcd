@@ -31,7 +31,9 @@ inline void PrintDelegateReturnPorts(const char* path) {
     if (!method.code) continue;
     const auto attributes = abc::DecodeMethodAttributes(method.access_flags, header.profile);
     const auto* kind = std::get_if<abc::MethodAttributes>(&attributes);
-    if (!kind || kind->kind != abc::FunctionKind::kAsyncGenerator) continue;
+    if (!kind || (kind->kind != abc::FunctionKind::kAsyncGenerator &&
+                  kind->kind != abc::FunctionKind::kGenerator)) continue;
+    const bool async = kind->kind == abc::FunctionKind::kAsyncGenerator;
     const auto call = std::get<abc::CallType>(abc::ReadCallType(*file, header, index, method.annotations));
     const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,
         method.code->arguments, abc::DecodeCallFlags(call.value)));
@@ -41,20 +43,27 @@ inline void PrintDelegateReturnPorts(const char* path) {
     const auto flow = std::get<ExceptionFlow>(
         BuildCaptureFlow(body, header.profile, frame.registers, &frame, &dispatch));
     const auto ssa = std::get<ExceptionSsa>(ExceptionSsa::Build(flow, frame.registers));
-    const auto created = std::ranges::find_if(sites, [](const auto& site) {
-      return site.decoded.opcode == Opcode::kCREATEASYNCGENERATOROBJ_V8;
+    const auto created = std::ranges::find_if(sites, [async](const auto& site) {
+      return site.decoded.opcode == (async ? Opcode::kCREATEASYNCGENERATOROBJ_V8 : Opcode::kCREATEGENERATOROBJ_V8);
     });
     Check(created != sites.end() && created + 1 != sites.end() && (created + 1)->decoded.opcode == Opcode::kSTA_V8);
     const auto state = abc::RegisterId{static_cast<std::uint32_t>((created + 1)->decoded.operands[0].raw_bits)};
     const source::GeneratorNames names{*file, header, index, method.offset};
     std::vector<source::DelegateModeFact> constants(ssa.Values().size());
-    const auto acquire = [](const auto& site) { return site.decoded.opcode == Opcode::kGETASYNCITERATOR_IMM8; };
+    const auto acquire = [async](const auto& site) {
+      const auto op = site.decoded.opcode;
+      return async ? op == Opcode::kGETASYNCITERATOR_IMM8 :
+          op == Opcode::kGETITERATOR_IMM8 || op == Opcode::kGETITERATOR_IMM16;
+    };
     for (auto next = std::find_if(created + 2, sites.end(), acquire); next != sites.end();) {
       const auto begin = next;
       next = std::find_if(begin + 1, sites.end(), acquire);
-      const auto proof = source::ProveGeneratorDelegateFlow(body, begin - sites.begin(), next - sites.begin(),
+      // Probe nested acquisitions across the full synchronous method. Only
+      // the raw protocol determines which return paths belong to this yield.
+      const auto limit = async ? static_cast<std::size_t>(next - sites.begin()) : sites.size();
+      const auto proof = source::ProveGeneratorDelegateFlow(body, begin - sites.begin(), limit,
           state, frame, names, flow, dispatch, ssa, constants,
-          YieldExecution::kAsynchronous);
+          async ? YieldExecution::kAsynchronous : YieldExecution::kSynchronous);
       const auto* open = std::get_if<source::DelegateOpenReturns>(&proof);
       if (!open) continue;
       const auto port = [&](const std::optional<source::DelegateReturnPort>& found) -> nlohmann::json {
@@ -75,7 +84,7 @@ inline void PrintDelegateReturnPorts(const char* path) {
               {"previous", instruction ? start + sites[instruction - 1].offset.value : 0}});
         }
         auto tail = nlohmann::json(nullptr);
-        if (found->transported.size() == 1) {
+        if (async && found->transported.size() == 1) {
           // These fixture tails start at the pending await or the final state
           // update. The production tail proof receives an original close exit.
           auto entry = flow.nodes[found->transported.front().before.value].instruction.value;
@@ -118,7 +127,8 @@ inline void PrintDelegateReturnPorts(const char* path) {
         }
         const auto normalized = source::NormalizeGenerator(body, frame, header.profile,
             source::ResourceFailureScope::kExcluded, &names,
-            source::GeneratorExecution::kAsynchronous, source::GeneratorEntry::kNativeFormals,
+            async ? source::GeneratorExecution::kAsynchronous : source::GeneratorExecution::kSynchronous,
+            source::GeneratorEntry::kNativeFormals,
             ExternalExceptionPolicy::kNoHoleV1);
         if (const auto* result = std::get_if<source::GeneratorBody>(&normalized))
           normalized_close = std::ranges::any_of(result->yields, [&](const auto& site) {
