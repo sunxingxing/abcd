@@ -41,3 +41,11 @@ SHA-256:
 | terminal.js | f2078e1a7953055d07e806cdb97acd3145cae51d6592c7a8284c2f9c5eebf344 |
 | terminal.abc | 005bd5ef870a2c2e6d998bd9bec6c0a3bf6d7df8599a83a85268addcdc3a4bb4 |
 | es2abc | 4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca |
+
+Rebuild O1 inputs from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=terminal --source-file=terminal.js --output=tests/integration/fixtures/terminal_regions/terminal-O1.abc tests/integration/fixtures/terminal_regions/terminal.js
+```
+
+SHA-256 `58c206305bf4585c3a2e3683ad63c75e01f44a4cf952d081d2625e195614a4e8`

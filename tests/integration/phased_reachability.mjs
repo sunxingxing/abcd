@@ -39,27 +39,37 @@ function observations(module) {
   }
   return results;
 }
-try {
-  const abc = join(fixtures, 'reachability.abc'), out = join(root, 'out');
-  run(structure, [abc, out, '--value-source', '--language-source']);
+async function compare(binary) {
+  const abc = join(fixtures, binary), out = join(root, binary);
+  run(structure, [abc, out, '--workers','8','--value-source', '--language-source']);
   const record = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
   assert.equal(record.source_status, 0, JSON.stringify(record));
   const text = readFileSync(join(out, record.source), 'utf8');
   const metadata = JSON.parse(readFileSync(join(out, record.metadata)));
   const caught = metadata.methods.find(m => m.runtime_name === 'caught');
   const instructions = run(semantic, [abc, String(caught.entity), '--instructions']).trim().split('\n').map(JSON.parse).filter(r => 'pc' in r);
-  // The fixture must exercise unreachable input, not merely a live try/catch.
-  // es2abc leaves a JMP immediately after RETURN. Its PC remains in the
-  // original input; production projection does not inspect this sequence.
-  assert.ok(instructions.some((row, i) => row.opcode === 0x64 && instructions[i + 1]?.opcode === 0x4d));
-  assert.ok(instructions.some(row => row.exception_edge?.handler_pc !== undefined));
-  const original = await load('original', readFileSync(join(fixtures, 'reachability.ts'), 'utf8'));
+  // O0 retains a dead jump after RETURN. O1 removes it while preserving
+  // the handler for both the property lookup and the receiver call.
+  const returned = instructions.findIndex(row => row.opcode === 0x64);
+  assert.ok(returned >= 0);
+  const deadJump = binary === 'reachability.abc';
+  assert.equal(instructions[returned + 1]?.opcode === 0x4d, deadJump);
+  const handler = instructions[returned + (deadJump ? 2 : 1)];
+  assert.ok(handler);
+  for (const opcode of [0x42, 0x2d]) {
+    const operation = instructions.slice(0, returned).find(row => row.opcode === opcode);
+    assert.equal(operation?.exception_edge?.handler_pc, handler.pc);
+  }
+  const original = await load(binary+'-original', readFileSync(join(fixtures, 'reachability.ts'), 'utf8'));
   const expected = observations(original);
-  assert.deepEqual(observations(await load('recovered', text)), expected);
+  assert.deepEqual(observations(await load(binary+'-recovered', text)), expected);
   const noCatch = text.replace(/return (\b[A-Za-z_]\w*)\.recover\((\b[A-Za-z_]\w*)\);/, 'throw $2;');
   assert.notEqual(noCatch, text);
-  assert.notDeepEqual(observations(await load('lost-handler', noCatch)), expected);
+  assert.notDeepEqual(observations(await load(binary+'-lost-handler', noCatch)), expected);
   const twice = text.replace(/(\b[A-Za-z_]\w*)\.finish\(\);/g, '$1.finish(); $1.finish();');
   assert.notEqual(twice, text);
-  assert.notDeepEqual(observations(await load('duplicate-cleanup', twice)), expected);
+  assert.notDeepEqual(observations(await load(binary+'-duplicate-cleanup', twice)), expected);
+}
+try {
+  for (const binary of ['reachability.abc','reachability-O1.abc']) await compare(binary);
 } finally { rmSync(root, {recursive: true, force: true}); }

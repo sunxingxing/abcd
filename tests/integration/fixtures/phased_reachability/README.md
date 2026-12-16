@@ -36,3 +36,11 @@ Recovered bytecode behavior therefore differs from that TS source if finish
 throws. We do not reinterpret that bytecode as native finally or claim that
 case passes source differential testing. This fixture places the return after
 finally; cleanup failures, including identity and execution count, are tested.
+
+Rebuild O1 inputs from the repository root.
+
+```sh
+/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc --module --merge-abc --opt-level=1 --record-name=reachability --output=tests/integration/fixtures/phased_reachability/reachability-O1.abc tests/integration/fixtures/phased_reachability/reachability.ts
+```
+
+SHA-256 `393df331040696c97dff2740ab43c3440438dd26e55b3889003c77270cfd81df`

@@ -44,9 +44,10 @@ console.log(JSON.stringify(runs));
   const run = file => spawnSync(process.execPath, [runner, file], {encoding:'utf8'});
   const original = join(dir, 'original.mjs'); copyFileSync(join(fixture, 'terminal.js'), original);
   const expected = run(original); assert.equal(expected.status, 0, expected.stderr);
-  for (const [label, flags] of [['default', []], ['source', ['--language-source']]]) {
+  for (const suffix of ['', '-O1']) for (const [contract, flags] of [['default', []], ['source', ['--language-source']]]) {
+    const label=contract+suffix;
     const output = join(dir, label);
-    const exported = spawnSync(structure, [join(fixture, 'terminal.abc'), output, '--value-source', ...flags], {encoding:'utf8'});
+    const exported = spawnSync(structure, [join(fixture, 'terminal'+suffix+'.abc'), output, '--workers','8','--value-source', ...flags], {encoding:'utf8'});
     assert.equal(exported.status, 0, exported.stderr);
     const records = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.filter(r => r.source_status !== 2);
     assert.equal(records.length, 1); const record = records[0];

@@ -1,5 +1,10 @@
 # 当前状态
 
+### O1 条件消费与异常可达性
+
+- [可达性测试](../../../tests/integration/phased_reachability.mjs)验证 O0 保留返回后的死跳转、O1 删除该跳转，两份字节码的成员读取和接收者调用均指向相应处理入口。不同输入使用独立模块路径，避免 Node 导入缓存复用 O0 的结果。保留丢失处理器和重复清理反例。
+- [条件消费](../../../tests/integration/selection_consumers.mjs)完成 84 次行为对照、44 个成员调用场景，检出 24 个变异。[非活动区域](../../../tests/integration/inactive_regions.mjs)和[终止区域](../../../tests/integration/terminal_regions.mjs)同步覆盖 O1。新增 5 个固定输入，重建异常检查工具后 4 项定向 CTest 通过。未运行整包或 Ark VM 验证。
+
 ### O1 共享出口、分支汇合和可选调用
 
 - [回调测试](../../../tests/integration/dispatch_oracle.mjs)改用独立编写的编辑器和事件分派模块。对 O0/O1 与两个导出配置交叉检查完整记录、模块语法、箭头函数、接收者、属性读取、调用顺序、结果和异常。每组分别运行 [4176 个提前退出场景](../../../tests/integration/shared_terminal_record.mjs)和 [960 个可选调用场景](../../../tests/integration/switch_optional_record.mjs)。删除提前返回或可选保护均被检出。
