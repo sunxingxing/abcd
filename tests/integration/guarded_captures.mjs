@@ -36,7 +36,7 @@ try {
   };
   const exportRecord = name => {
     const output = join(directory, 'out-' + name);
-    const run = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--value-source',
+    const run = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--workers', '8', '--value-source',
       '--language-source'], {encoding: 'utf8'});
     assert.equal(run.status, 0, run.stderr);
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
@@ -44,11 +44,12 @@ try {
     assert.equal(records.length, 1, name);
     return {output, record: records[0]};
   };
-  for (const name of complete) {
+  for (const sourceName of complete) for (const suffix of ['', '-O1']) {
+    const name = sourceName + suffix;
     const {output, record} = exportRecord(name);
     assert.equal(record.source_status, 0, name + ' ' + JSON.stringify(record));
     const original = join(directory, name + '.orig.mjs');
-    copyFileSync(join(fixtures, name + '.js'), original);
+    copyFileSync(join(fixtures, sourceName + '.js'), original);
     const decompiled = join(output, record.source);
     const expected = evaluate(original);
     assert.ok(expected.includes('throw:ReferenceError'), name + ' exercises TDZ: ' + expected);

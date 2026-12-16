@@ -24,7 +24,7 @@ Verified with `abc_semantic FILE METHOD --instructions`:
 
 Build `join-O0.abc` and `join-O2.abc` from `join.js` using
 `--record-name=join --source-file=join.js --extension=js --target-api-version=12`
-and `--opt-level=0` or `--opt-level=2`. The catch retains the previous value
+and `--opt-level=0`, `--opt-level=1` or `--opt-level=2`. The catch retains the previous value
 if the TDZ guard fails and the new value if a later operation throws.
 
 `phased_guarded_captures_cli_test` compares the engine's source with these JS
@@ -49,4 +49,17 @@ SHA-256:
 09388f5ba0aab304a0d3a52c0115cabb3546f0672dbaf3ba709284404a0d9f76  write.abc
 ebde44ba2a09c023f0efd23cbb370f8efac49d5cbb5d3771b22b4d79a9056b72  join-O0.abc
 67330c9edaa4b81c07a6821efddfc9c55710c1f64ba6a1d66603021f2570b096  join-O2.abc
+```
+
+
+Rebuild the O1 variants in this directory with the same SDK compiler
+(SHA-256 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`).
+
+```sh
+for source in *.js; do
+  name=${source%.js}
+  set -- --module --merge-abc --opt-level=1 --record-name="$name" --source-file="$source"
+  if [ "$name" = join ]; then set -- "$@" --extension=js --target-api-version=12; fi
+  es2abc "$@" --output="$name-O1.abc" "$source"
+done
 ```
