@@ -236,13 +236,43 @@ function changeCatchTransport(abc, output) {
   writePatched(output, bytes);
 }
 
+// A source finalizer may forward the suspended return or replace it.
+// Inspect the raw SSA evidence even when source projection is unavailable.
+function checkSyncPorts(abc, preserves) {
+  const routes = inspectReturns(abc);
+  assert.equal(routes.length, 1, abc);
+  const [route] = routes;
+  assert.equal(route.close_and_return, false);
+  for (const port of [route.without_method, route.completed_method]) {
+    assert.ok(port);
+    assert.equal(port.pending_await, false);
+    assert.equal(port.uses.length, preserves ? 1 : 0, abc);
+  }
+}
+
 try {
-  for (const opt of [0, 2]) {
+  for (const opt of [0, 1, 2]) {
+    for (const [name, cleanup, preserves] of [
+      ['conditional', 'if (flag) cleanup();', true],
+      ['nested', 'yield* other;', true],
+      ['iteration', 'for (const value of other) cleanup(value);', true],
+      ['replace', 'return cleanup();', false],
+      ['throw', 'throw other;', false],
+    ]) {
+      const base = join(temporary, `sync-${name}-${opt}`);
+      writeFileSync(base + '.js', `export function* run(input, other, cleanup, flag) {
+        try { yield* input; } finally { ${cleanup} }
+      }`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+        '--target-api-version=18', `--opt-level=${opt}`, `--output=${base}.abc`, base + '.js']);
+      checkSyncPorts(base + '.abc', preserves);
+    }
     const custom = join(temporary, 'sync-finally-' + opt);
     writeFileSync(custom + '.js',
       'export function* run(input, cleanup) { try { yield* input; } finally { cleanup(); } }');
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
       '--target-api-version=18', `--opt-level=${opt}`, `--output=${custom}.abc`, custom + '.js']);
+    checkSyncPorts(custom + '.abc', true);
     const result = exportRecord(custom + '.abc', custom);
     if (result.source_complete) {
       const text = readFileSync(join(custom, result.source), 'utf8');
@@ -280,7 +310,7 @@ try {
   for (const [label, body] of Object.entries(enclosures)) {
     const source = join(temporary, `${label}.js`);
     writeFileSync(source, `export async function* run(input, cleanup) { ${body} }`);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const abc = join(temporary, `${label}-O${opt}.abc`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, source]);
@@ -358,7 +388,7 @@ try {
     const original = (await import('data:text/javascript,' + encodeURIComponent(code))).run;
     const input = join(temporary, `${label}.js`);
     writeFileSync(input, code);
-    for (const opt of [0, 2]) {
+    for (const opt of [0, 1, 2]) {
       const output = join(temporary, `${label}-O${opt}`), abc = `${output}.abc`;
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${abc}`, input]);
