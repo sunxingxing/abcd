@@ -1884,9 +1884,11 @@ ForOfEmissionView Build(const ValueProgram& g,const ForOfEvaluationInput& source
       if (const auto transfer = close_transfers.Find(out,{n},close); transfer && transfer->value != n) {
         const auto& jump=std::get<LoopTransfer>(control.skeleton.nodes[transfer->value].synthetic);
         const auto& target = control.skeleton.loops[jump.loop.value];
-        const auto destination = breaking ? target.exit : std::optional{target.header};
-        const auto kind = breaking ? LoopTransferKind::kBreak : LoopTransferKind::kContinue;
-        if (jump.kind == kind && !out.wrappers[jump.loop.value] &&
+        // A protocol break can resume at an enclosing loop header. Use
+        // the checked lexical transfer and verify the original phase.
+        const bool exits = jump.kind == LoopTransferKind::kBreak;
+        const auto destination = exits ? target.exit : std::optional{target.header};
+        if ((!exits || breaking) && !out.wrappers[jump.loop.value] &&
             close_transfers.MatchesLoopTarget(g, destination, unit->pending.target)) {
           close.transfer = transfer;
           close.enclosing_transfer = ForOfLoopResume{jump.kind, jump.loop};

@@ -163,9 +163,10 @@ class BreakRelays {
 // The emission proof checks the original loop destination and IterationLoop
 // checks the resumed statement. Throws never resume this transfer.
 PendingCompletionKind EmittedPending(const ForOfEmissionView& view, const ForOfEmissionClose& close) {
-  if (!close.transfer || close.pending.kind != PendingCompletionKind::kContinue) return close.pending.kind;
+  const auto kind = close.ResumeKind();
+  if (!close.transfer || kind != PendingCompletionKind::kContinue) return kind;
   const auto index = view.exit_copies.Transfer(*close.transfer);
-  if (!index) return close.pending.kind;
+  if (!index) return kind;
   Need(*index < view.exit_copies.routes.size());
   const auto& resume = view.exit_copies.routes[*index].resume;
   const auto* jump = resume ? std::get_if<ForOfLoopResume>(&*resume) : nullptr;
@@ -611,7 +612,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     const bool continues = original.kind == LoopTransferKind::kContinue;
     const auto pending = continues ? PendingCompletionKind::kContinue : PendingCompletionKind::kBreak;
     Need(((close.enclosing_transfer && close.enclosing_transfer->kind == original.kind) || (label && !continues)) &&
-        close.transfer && close.pending.kind == pending && close.protocol.value < native.statements.size());
+        close.transfer && EmittedPending(native.view, close) == pending && close.protocol.value < native.statements.size());
     const auto& node=tree.statements[original.action.value];
     Need(node.origin==original.origin &&
         f.statement_semantics[original.action.value] && f.statement_semantics[original.action.value]->abrupt);

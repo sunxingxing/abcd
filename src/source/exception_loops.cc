@@ -484,6 +484,12 @@ class Composition {
     // continuation leaves the iterator's loop and keeps its original try.
     Require(!Contains(owner, t_.loops.owners[target.value]) && t_.owners[n] == t_.owners[target.value],
         Error::kCrossEntry);
+    // A backedge to an enclosing loop is a continue, never a forward
+    // landing. Preserve its original arc for LoopControlBuilder::Target.
+    if (const auto header = headers_[target.value]; header && Contains(*header, owner)) {
+      t_.blocks[n].completion = ControlCompletion::kOrdinary;
+      return;
+    }
     if (t_.loops.owners[n] != owner) CheckReanchoredContinuation(target);
     if (nested_destinations_.empty()) nested_destinations_.resize(t_.blocks.size());
     Require(!nested_destinations_[n]);

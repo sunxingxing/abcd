@@ -59,6 +59,13 @@ struct ForOfEmissionClose {
   bool closed_return = false;
   bool requires_finalizer = false;
   std::optional<analysis::OpId> yield;
+  // The protocol retains its original completion. A verified enclosing
+  // jump determines the source action after any staged copies.
+  analysis::PendingCompletionKind ResumeKind() const {
+    if (!enclosing_transfer) return pending.kind;
+    return enclosing_transfer->kind == LoopTransferKind::kContinue
+        ? analysis::PendingCompletionKind::kContinue : analysis::PendingCompletionKind::kBreak;
+  }
   bool operator==(const ForOfEmissionClose&) const = default;
 };
 // Keep the original control IDs available to every consumer. Ordinary units

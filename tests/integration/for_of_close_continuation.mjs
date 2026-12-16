@@ -59,10 +59,10 @@ async function observe(run, stop, token, fault) {
 
 async function checkLoopTransfers() {
   const cases = [
-    ['enumeration', 'outer: for (const key in more()) { for (const item of items) { if (test(item, key)) continue outer; effect(item); } done(); }', [0]],
-    ['local-continue', 'for (const key in more()) { for (const item of items) { if (test(item, key)) continue; effect(item); } done(); }', [0, 2]],
-    ['while', 'outer: while (more()) { for (const item of items) { if (test(item)) continue outer; effect(item); } done(); }', [0]],
-    ['nested', 'outer: while (more()) { for (const item of items) { for (const child of item) { if (test(child)) continue outer; effect(child); } done(); } }', [0, 2]],
+    ['enumeration', 'outer: for (const key in more()) { for (const item of items) { if (test(item, key)) continue outer; effect(item); } done(); }'],
+    ['local-continue', 'for (const key in more()) { for (const item of items) { if (test(item, key)) continue; effect(item); } done(); }'],
+    ['while', 'outer: while (more()) { for (const item of items) { if (test(item)) continue outer; effect(item); } done(); }'],
+    ['nested', 'outer: while (more()) { for (const item of items) { for (const child of item) { if (test(child)) continue outer; effect(child); } done(); } }'],
   ];
   function trace(run, name, count, selected, fault) {
     const events = [], marker = new Error(fault);
@@ -111,12 +111,12 @@ async function checkLoopTransfers() {
     }
   }
 
-  for (const [name, body, levels] of cases) {
+  for (const [name, body] of cases) {
     const code = `export function run(items, more, test, effect, done) { ${body} }`;
     const input = join(work, `${name}.js`);
     writeFileSync(input, code);
     const original = (await import(`data:text/javascript,${encodeURIComponent(code)}`)).run;
-    for (const api of [18, 24]) for (const level of levels) {
+    for (const api of [18, 24]) for (const level of [0, 1, 2]) {
       const label = `${name}-api${api}-O${level}`;
       const abc = join(work, `${label}.abc`), out = join(work, label);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
