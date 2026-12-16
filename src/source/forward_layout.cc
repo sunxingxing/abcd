@@ -143,10 +143,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   {
     std::vector<ControlNodeId> ready;
     ready.resize(size);
+    // The ordinary FIFO and lexical stack share one slot per ready node.
+    // Queue order only proposes a layout. Cell lifetimes remain checked.
+    std::size_t local = size;
     GroupReady grouped(size, groups);
     std::size_t head = 0, tail = 0;
     const auto enqueue = [&](ControlNodeId target) {
-      Require(tail < ready.size());
+      Require(tail < local);
       ready[tail++] = target;
       grouped.Add(target);
     };
@@ -157,16 +160,16 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       const auto begin = ordered;
       std::optional<ControlNodeId> next = entries[c];
       std::optional<ControlNodeId> previous;
-      std::size_t suspended = 0;
+      std::optional<std::uint32_t> store;
+      std::size_t open_joins = 0;
       while (true) {
         while (head < tail && grouped.Taken(ready[head])) ++head;
         while (head < tail && grouped.Taken(ready[tail - 1])) --tail;
-        if (!next && head == tail) break;
-        // A sibling label can close around a deferred store before its
-        // dominated reads. Drain only paths unlocked after the store first.
-        // An outside join still waits for every predecessor. This ordering
-        // neither hoists a declaration nor certifies its lifetime.
-        if (!next && tail <= suspended) suspended = 0;
+        while (local < size && grouped.Taken(ready[local])) ++local;
+        if (!next && local == size) {
+          store.reset();
+          if (head == tail) break;
+        }
         std::optional<ControlNodeId> preferred;
         if (previous) {
           const auto current = groups.At(*previous);
@@ -178,11 +181,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           if (!current.empty() && std::ranges::find(upcoming, current.front()) == upcoming.end())
             preferred = grouped.Prefer(*previous);
         }
-        if (preferred) {
-          if (next) enqueue(*next);
-          suspended = 0;
-        }
-        const auto id = preferred ? *preferred : next ? *next : suspended ? ready[--tail] : ready[head++];
+        if (preferred && next) enqueue(*next);
+        const auto id = preferred ? *preferred : next ? *next : local < size ? ready[local++] : ready[head++];
         grouped.Take(id);
         previous = id;
         next.reset();
@@ -191,14 +191,36 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         position[id.value] = static_cast<std::uint32_t>(ordered);
         result.order[ordered++] = id;
         const auto node = graph.Node(id);
-        if (node.lexical_store && !suspended && head < tail) suspended = tail;
+        // With no pending siblings or partial joins every continuation
+        // already passes through the store. Preserve ordinary queue order.
+        if (node.lexical_store && !store && (head < tail || open_joins))
+          store = position[id.value];
         const auto visit = [&](ControlNodeId target, bool continuation) {
           auto& assigned = owner[target.value];
           if (assigned && *assigned != c) throw ControlError::kCrossEntry;
           assigned = c;
-          if (--incoming[target.value]) return;
-          if (continuation) next = target;
-          else enqueue(target);
+          // Reuse the idle label-start column for the first predecessor.
+          // A join reached from before a store can become ready after it.
+          // Leave that join outside until the store's dominated work drains.
+          auto& predecessor = first[target.value];
+          if (--incoming[target.value]) {
+            if (!predecessor) {
+              predecessor = position[id.value];
+              ++open_joins;
+            }
+            return;
+          }
+          const bool inside = store && (!predecessor || *predecessor >= *store);
+          if (predecessor) {
+            --open_joins;
+            predecessor.reset();
+          }
+          if (continuation && (!store || inside)) next = target;
+          else if (inside) {
+            Require(tail < local);
+            ready[--local] = target;
+            grouped.Add(target);
+          } else enqueue(target);
         };
         for (std::uint32_t i = 0; i < node.arc_count; ++i) {
           visit(graph.Arc({node.first_arc.value + i}).target, node.arc_count == 1);
