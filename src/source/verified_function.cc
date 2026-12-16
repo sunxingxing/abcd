@@ -436,7 +436,15 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     }
     receipt->stage = SourceStage::kControlFrozen;
     std::optional<std::variant<EvaluationPlan, EvaluationFailure>> evaluated;
-    if (!phased) evaluated = BuildEvaluationPlan(graph, incoming_cells);
+    // A template fragment can preserve a callee snapshot across an
+    // argument effect only when the printer can bind the receiver call.
+    HostOperationSet host;
+    if (member && member->TemplateSite() && scope &&
+        AvailableHostOperations(scope).Contains(HostOperation::kCallReceiver))
+      host.Add(HostOperation::kCallReceiver);
+    if (!phased) evaluated = BuildEvaluationPlan(graph, incoming_cells, {}, {}, {}, {},
+        analysis::ClosureWrites::kUnknown, {}, {}, {}, nullptr, {}, {}, nullptr, {}, {}, {},
+        EvaluationPlan::CellCoverage::kAccesses, SelectReceiverUses(host));
     const auto* evaluation = phased ? &phased->Evaluation() : std::get_if<EvaluationPlan>(&*evaluated);
     if (!evaluation) {
       auto error = std::get<EvaluationFailure>(*evaluated);
@@ -527,7 +535,11 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       }
     }
     const auto capture_count = fragment.captures.size();
-    const auto constant_view = resolved_syntax->View();
+    auto constant_view = resolved_syntax->View();
+    if (member && member->TemplateSite() && scope) {
+      constant_view.host_operations = host;
+      constant_view.destination = scope->family_destination;
+    }
     auto syntax = std::move(resolved_syntax->syntax);
 
     auto constructed = [&]() -> std::variant<ConstructedFunction, FunctionTreeFailure> {
