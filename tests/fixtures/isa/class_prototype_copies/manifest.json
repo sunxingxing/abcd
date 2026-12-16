@@ -38,6 +38,25 @@
         "--output=tests/fixtures/isa/class_prototype_copies/api18-O2.abc",
         "tests/fixtures/isa/class_prototype_copies/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/class_prototype_copies/source.js",
+      "source_sha256": "22315d40ad99352539c51bae9898015db7b1b8ffbc923a186fec82cc3337b496",
+      "path": "tests/fixtures/isa/class_prototype_copies/api18-O1.abc",
+      "sha256": "306240f68e4c75ac0c4cd25e4cf429c948c40be1f61044247a82a9648d3a78cb",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=class_prototype_copies",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/class_prototype_copies/api18-O1.abc",
+        "tests/fixtures/isa/class_prototype_copies/source.js"
+      ]
     }
   ]
 }

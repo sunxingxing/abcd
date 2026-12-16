@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/static_accessors/accessors-o0.abc",
     "tests/fixtures/isa/static_accessors/accessors.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/static_accessors/accessors-o1.abc",
+   "sha256": "e2acf8b1e60ad9d5e955b7b90c8788ef4c6c84479882648b03591ceae2113a5e",
+   "source": "tests/fixtures/isa/static_accessors/accessors.js",
+   "source_sha256": "2e82767a890e82885165c18c0d8cb99bea87b974ca683201f0b9c8630b7ef008",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=staticAccessors",
+    "--source-file=accessors.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/static_accessors/accessors-o1.abc",
+    "tests/fixtures/isa/static_accessors/accessors.js"
+   ]
   }
  ]
 }

@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/early_pure_catch/calls-api12-o0.abc",
         "tests/fixtures/isa/early_pure_catch/calls.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/early_pure_catch/calls-o1.abc",
+      "sha256": "ebe104d8e139abd4958954000df489c499533446aa997b3032a8c35788ebd5dc",
+      "source": "tests/fixtures/isa/early_pure_catch/calls.js",
+      "source_sha256": "d971c847057998c7abd9652528e5c1f9b0f99c79217ef921c40512e2a7eca7f9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=early_pure_catch/calls",
+        "--source-file=calls.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/early_pure_catch/calls-o1.abc",
+        "tests/fixtures/isa/early_pure_catch/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/early_pure_catch/calls-api12-o1.abc",
+      "sha256": "596f85dbd7be3f0c602588da5e86f54ad8011bbb719cf9880b723b92a6b28296",
+      "source": "tests/fixtures/isa/early_pure_catch/calls.js",
+      "source_sha256": "d971c847057998c7abd9652528e5c1f9b0f99c79217ef921c40512e2a7eca7f9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=early_pure_catch/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/early_pure_catch/calls-api12-o1.abc",
+        "tests/fixtures/isa/early_pure_catch/calls.js"
+      ]
     }
   ],
   "unresolved_probes": [

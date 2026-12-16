@@ -68,6 +68,41 @@
         "--output=tests/fixtures/isa/staged_array_nullish/api12-O0.abc",
         "tests/fixtures/isa/staged_array_nullish/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/staged_array_nullish/source.js",
+      "source_sha256": "b6f535b5192d5648c3927779bcbd470ab97cc119391e45af33492c86d7e3905e",
+      "path": "tests/fixtures/isa/staged_array_nullish/O1.abc",
+      "sha256": "b8c86f43e4d7b8a6bb84ccbb5025124bcc91ce8707b4f903beedb0b69a3df10e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=staged_array_nullish",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/staged_array_nullish/O1.abc",
+        "tests/fixtures/isa/staged_array_nullish/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/staged_array_nullish/source.js",
+      "source_sha256": "b6f535b5192d5648c3927779bcbd470ab97cc119391e45af33492c86d7e3905e",
+      "path": "tests/fixtures/isa/staged_array_nullish/api12-O1.abc",
+      "sha256": "a3a11cd5aef4cf3ec901da48a5ed1a4bfe162c78b71a1e44de38fd5b31a9f5aa",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=staged_array_nullish",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/staged_array_nullish/api12-O1.abc",
+        "tests/fixtures/isa/staged_array_nullish/source.js"
+      ]
     }
   ]
 }

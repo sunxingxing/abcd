@@ -160,6 +160,41 @@
         "reason": "tree_stage",
         "working_pc": 120
       }
+    },
+    {
+      "source": "tests/fixtures/isa/phased_short_circuit_arguments/source.js",
+      "source_sha256": "c0f7e6ea011bd57a1580efa7d00fb1c3b87a3b271b1cb9e8edac609f2a3a1f43",
+      "path": "tests/fixtures/isa/phased_short_circuit_arguments/O1.abc",
+      "sha256": "b346247720524f80726f8a82d28fc5656fb1e81a56d90dae12792479d5f7353f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_short_circuit_arguments",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_short_circuit_arguments/O1.abc",
+        "tests/fixtures/isa/phased_short_circuit_arguments/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/phased_short_circuit_arguments/source.js",
+      "source_sha256": "c0f7e6ea011bd57a1580efa7d00fb1c3b87a3b271b1cb9e8edac609f2a3a1f43",
+      "path": "tests/fixtures/isa/phased_short_circuit_arguments/api12-O1.abc",
+      "sha256": "9f29cd4bdd235f98cb0ad3c113ac4ee700720c0bea442ecc7ed484feda381fed",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_short_circuit_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_short_circuit_arguments/api12-O1.abc",
+        "tests/fixtures/isa/phased_short_circuit_arguments/source.js"
+      ]
     }
   ]
 }

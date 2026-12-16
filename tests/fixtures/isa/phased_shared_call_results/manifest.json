@@ -93,6 +93,22 @@
           }
         ]
       }
+    },
+    {
+      "source": "tests/fixtures/isa/phased_shared_call_results/shared.js",
+      "source_sha256": "aeb9912c7e620d0669cf383566fd4422d68cb3fbd2ad365c061881557610fae8",
+      "path": "tests/fixtures/isa/phased_shared_call_results/shared-o1.abc",
+      "sha256": "ac385398d603768c9f88072b7f203870fe056ddc5032d0998743263f13573014",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=shared",
+        "--source-file=shared.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_shared_call_results/shared-o1.abc",
+        "tests/fixtures/isa/phased_shared_call_results/shared.js"
+      ]
     }
   ]
 }

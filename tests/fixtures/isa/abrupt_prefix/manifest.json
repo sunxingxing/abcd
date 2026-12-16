@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/abrupt_prefix/prefix-o0.abc",
     "tests/fixtures/isa/abrupt_prefix/prefix.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/abrupt_prefix/prefix-o1.abc",
+   "sha256": "39580a90f71f874655b5015b0da7af442c01aef83485e4b63b99b207aa212fd1",
+   "source": "tests/fixtures/isa/abrupt_prefix/prefix.js",
+   "source_sha256": "7799982607349c4935cd8d324db30c6ab3a0573cf9dd7ccb593534db2a13aecd",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=abruptPrefix",
+    "--source-file=prefix.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/abrupt_prefix/prefix-o1.abc",
+    "tests/fixtures/isa/abrupt_prefix/prefix.js"
+   ]
   }
  ]
 }

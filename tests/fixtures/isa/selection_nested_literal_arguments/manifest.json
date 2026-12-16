@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/selection_nested_literal_arguments/literals-o0.abc",
     "tests/fixtures/isa/selection_nested_literal_arguments/literals.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/selection_nested_literal_arguments/literals-o1.abc",
+   "sha256": "95434a82dd851a25389d692d2b0e68f2999d5c96409556d679e1bbfc2cff2cb8",
+   "source": "tests/fixtures/isa/selection_nested_literal_arguments/literals.js",
+   "source_sha256": "04c34ec17f374584acb023897fd13dd9590338309ddfabba8a02438e53925224",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=literals",
+    "--source-file=literals.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/selection_nested_literal_arguments/literals-o1.abc",
+    "tests/fixtures/isa/selection_nested_literal_arguments/literals.js"
+   ]
   }
  ]
 }

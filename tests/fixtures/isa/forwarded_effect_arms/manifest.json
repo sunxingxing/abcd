@@ -36,6 +36,24 @@
     "--output=tests/fixtures/isa/forwarded_effect_arms/forwarded-effect-arms-O2.abc",
     "tests/fixtures/isa/forwarded_effect_arms/forwarded-effect-arms.js"
    ]
+  },
+  {
+   "source": "tests/fixtures/isa/forwarded_effect_arms/forwarded-effect-arms.js",
+   "source_sha256": "1696d957e153e17201b5291a375bc8d0007e346a14d88f6af77c17e4c02bac35",
+   "path": "tests/fixtures/isa/forwarded_effect_arms/forwarded-effect-arms-O1.abc",
+   "sha256": "7ee004584cd5bb2974da38666b561e97d8be7b874e4d1fbdb1225dcc35960910",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=forwarded_effect_arms/forwarded-effect-arms",
+    "--source-file=forwarded-effect-arms.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/forwarded_effect_arms/forwarded-effect-arms-O1.abc",
+    "tests/fixtures/isa/forwarded_effect_arms/forwarded-effect-arms.js"
+   ]
   }
  ]
 }

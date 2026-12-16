@@ -115,6 +115,23 @@
         "reason": "tree_stage",
         "working_pc": 151
       }
+    },
+    {
+      "source": "tests/fixtures/isa/nested_arithmetic_argument/source.js",
+      "source_sha256": "9a0a621b8819402fbdb8d032d60c048ca7f528b7d15b5f5ab3a78e0c9c80a98e",
+      "path": "tests/fixtures/isa/nested_arithmetic_argument/O1.abc",
+      "sha256": "bc5044efbdd73c8ff380a9176ece58e6fcaf7b9189a9da2693578441cfbe738b",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_arithmetic",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/nested_arithmetic_argument/O1.abc",
+        "tests/fixtures/isa/nested_arithmetic_argument/source.js"
+      ]
     }
   ]
 }

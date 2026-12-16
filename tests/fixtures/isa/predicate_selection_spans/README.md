@@ -7,7 +7,7 @@ The oracle checks captured callee/receiver, getter counts, falsy versus nullish
 values, Symbol conversion, observable ToPrimitive, exceptions at each event,
 catch callback effects and an independently evaluated earlier selection.
 
-The manifest pins SDK and API12 default compilations used by the compiled-source
+The manifest pins default and O1 compilations for the SDK and API 12 used by the compiled-source
 suite. `unresolved_probes` pins the corresponding O0 ABCs, which currently refuse:
 the inner selection is not sealed by the earlier multiple-use/copy proof, before
 the interval composer can use it. They are not passing runtime fixtures. An

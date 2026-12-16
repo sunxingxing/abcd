@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/phi_argument_ancestry/arguments-api12-o0.abc",
         "tests/fixtures/isa/phi_argument_ancestry/arguments.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/phi_argument_ancestry/arguments-o1.abc",
+      "sha256": "b10a0fffd08efa240aa934bc90e23ab6d0e4b1ef979bae8e7f238d9a5b74a537",
+      "source": "tests/fixtures/isa/phi_argument_ancestry/arguments.js",
+      "source_sha256": "257810805f2e22d1c25bf79bc7fd088c7deee1b47e5caaf1db1da6f35b19cfaa",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phi_argument_ancestry/arguments",
+        "--source-file=arguments.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phi_argument_ancestry/arguments-o1.abc",
+        "tests/fixtures/isa/phi_argument_ancestry/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phi_argument_ancestry/arguments-api12-o1.abc",
+      "sha256": "3d1219b8b0b4929b60b0d8da999587fe6f0ab5aeafcd34e61bb593a8e039be2c",
+      "source": "tests/fixtures/isa/phi_argument_ancestry/arguments.js",
+      "source_sha256": "257810805f2e22d1c25bf79bc7fd088c7deee1b47e5caaf1db1da6f35b19cfaa",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phi_argument_ancestry/arguments",
+        "--source-file=arguments.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phi_argument_ancestry/arguments-api12-o1.abc",
+        "tests/fixtures/isa/phi_argument_ancestry/arguments.js"
+      ]
     }
   ]
 }

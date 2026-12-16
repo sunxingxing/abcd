@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/local_catch_snapshot/calls-api12-o0.abc",
         "tests/fixtures/isa/local_catch_snapshot/calls.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/local_catch_snapshot/calls-o1.abc",
+      "sha256": "2e85ef2a2b465e5addd539f2cd7685780043cfc10623132458dff84feca35a03",
+      "source": "tests/fixtures/isa/local_catch_snapshot/calls.js",
+      "source_sha256": "dc0483f8faa29eacb6e9ab2bc3357436ffaf7894530b4c1fc2129e6686362f62",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=local_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/local_catch_snapshot/calls-o1.abc",
+        "tests/fixtures/isa/local_catch_snapshot/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/local_catch_snapshot/calls-api12-o1.abc",
+      "sha256": "8ecda823da9f4deaa48dfd1e2c73645b3aae7f2f510a79b742badf019a603c96",
+      "source": "tests/fixtures/isa/local_catch_snapshot/calls.js",
+      "source_sha256": "dc0483f8faa29eacb6e9ab2bc3357436ffaf7894530b4c1fc2129e6686362f62",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=local_catch_snapshot/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/local_catch_snapshot/calls-api12-o1.abc",
+        "tests/fixtures/isa/local_catch_snapshot/calls.js"
+      ]
     }
   ],
   "unresolved_probes": []

@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/derived_selections/selections-o0.abc",
     "tests/fixtures/isa/derived_selections/selections.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/derived_selections/selections-o1.abc",
+   "sha256": "7a073268dd6021f38a4022b303b98c2def6f366ada254a1594d06b3e052fded6",
+   "source": "tests/fixtures/isa/derived_selections/selections.js",
+   "source_sha256": "3ef4b64466404fc66e0586f17ed4d5da174e6f2f79a01950507b97b0f73b70f8",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=derivedSelections",
+    "--source-file=selections.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/derived_selections/selections-o1.abc",
+    "tests/fixtures/isa/derived_selections/selections.js"
+   ]
   }
  ]
 }

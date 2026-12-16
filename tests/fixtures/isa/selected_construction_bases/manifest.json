@@ -38,6 +38,25 @@
         "--output=tests/fixtures/isa/selected_construction_bases/O2.abc",
         "tests/fixtures/isa/selected_construction_bases/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/selected_construction_bases/source.js",
+      "source_sha256": "e20d41ecb491ca55b059446c79b6c440323e79c3fbb7f0b47b5d0633d9f53756",
+      "path": "tests/fixtures/isa/selected_construction_bases/O1.abc",
+      "sha256": "b901aaf1fd839bb686f48e599b3a20b2f401e5f0089e7f760c2e9357c2202318",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_construction_bases",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/selected_construction_bases/O1.abc",
+        "tests/fixtures/isa/selected_construction_bases/source.js"
+      ]
     }
   ]
 }

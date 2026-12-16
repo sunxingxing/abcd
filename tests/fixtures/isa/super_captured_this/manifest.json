@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/super_captured_this/supers-o0.abc",
     "tests/fixtures/isa/super_captured_this/supers.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/super_captured_this/supers-o1.abc",
+   "sha256": "fd8c070ed42b2441f4a439086c9bed705f446c3498b3ce9d97eddc359e4089ce",
+   "source": "tests/fixtures/isa/super_captured_this/supers.js",
+   "source_sha256": "607520371b2045ae8f9b4036f6d8eb387abbee0c6370b5f665661ae27c840d34",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=superCapturedThis",
+    "--source-file=supers.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/super_captured_this/supers-o1.abc",
+    "tests/fixtures/isa/super_captured_this/supers.js"
+   ]
   }
  ]
 }

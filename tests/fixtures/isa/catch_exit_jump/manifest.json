@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/catch_exit_jump/loops-o0.abc",
     "tests/fixtures/isa/catch_exit_jump/loops.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/catch_exit_jump/loops-o1.abc",
+   "sha256": "6db5b25c2af7745d6a25d6dd0c16fc55b959827befb3e9e632350f8116e35870",
+   "source": "tests/fixtures/isa/catch_exit_jump/loops.js",
+   "source_sha256": "f49c2dc8c36d42f02c22245cf6dd1822c9e1e0157a2c1a4dca39204bf93ecba3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=catchExitJump",
+    "--source-file=loops.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/catch_exit_jump/loops-o1.abc",
+    "tests/fixtures/isa/catch_exit_jump/loops.js"
+   ]
   }
  ]
 }

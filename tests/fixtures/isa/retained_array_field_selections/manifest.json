@@ -36,6 +36,24 @@
     "--output=tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections-O2.abc",
     "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections.js"
    ]
+  },
+  {
+   "source": "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections.js",
+   "source_sha256": "d6233e3d7b739e8bf564a1de7263c536419de0816bcb7c5b7c49008d788dabeb",
+   "path": "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections-O1.abc",
+   "sha256": "1890264bd0f902a8f67bb645cd253cb0de8724cef6cb0ae642fc19fc8795bba3",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--target-api-version=18",
+    "--record-name=retained_array_field_selections/retained-array-field-selections",
+    "--source-file=retained-array-field-selections.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections-O1.abc",
+    "tests/fixtures/isa/retained_array_field_selections/retained-array-field-selections.js"
+   ]
   }
  ]
 }

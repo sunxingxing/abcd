@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/array_selections/arrays-o0.abc",
     "tests/fixtures/isa/array_selections/arrays.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/array_selections/arrays-o1.abc",
+   "sha256": "ce795cc86a2483f90c181fdb95f4f8a323990ca17e42556af97d91cf86d03090",
+   "source": "tests/fixtures/isa/array_selections/arrays.js",
+   "source_sha256": "70288c684b885599d74a7a275c9b49eb861c85d4792fe146ba5d9cb23824861b",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=arraySelections",
+    "--source-file=arrays.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/array_selections/arrays-o1.abc",
+    "tests/fixtures/isa/array_selections/arrays.js"
+   ]
   }
  ]
 }

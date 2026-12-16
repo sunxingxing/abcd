@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/for_of_close_payloads/payloads-o0.abc",
     "tests/fixtures/isa/for_of_close_payloads/payloads.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/for_of_close_payloads/payloads-o1.abc",
+   "sha256": "0c843240d14af8d8ab7134d83154cea5ff0f7b3662752af68d33f59c0bc219be",
+   "source": "tests/fixtures/isa/for_of_close_payloads/payloads.js",
+   "source_sha256": "2b952061244995793a67e40632a642021609b7abbc894c78320274f8d00c6e78",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=for_of_close_payloads",
+    "--source-file=payloads.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/for_of_close_payloads/payloads-o1.abc",
+    "tests/fixtures/isa/for_of_close_payloads/payloads.js"
+   ]
   }
  ]
 }

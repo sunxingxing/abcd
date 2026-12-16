@@ -36,6 +36,24 @@
         "--output=tests/fixtures/isa/scoped_callee_operands/api18-o2.abc",
         "tests/fixtures/isa/scoped_callee_operands/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/scoped_callee_operands/source.js",
+      "source_sha256": "d4cbf92905733384158a2018e0cfedd3cd7d39380b56f9b125276c42df8b49f2",
+      "path": "tests/fixtures/isa/scoped_callee_operands/api18-o1.abc",
+      "sha256": "93494262406310444658c9d7d4c77c1a46756ceaee897400e8f9717f72870a8e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=scoped_callee_operands",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/scoped_callee_operands/api18-o1.abc",
+        "tests/fixtures/isa/scoped_callee_operands/source.js"
+      ]
     }
   ]
 }

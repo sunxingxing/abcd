@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/phi_literal_arguments/arguments-api12-o0.abc",
         "tests/fixtures/isa/phi_literal_arguments/arguments.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/phi_literal_arguments/arguments-o1.abc",
+      "sha256": "ea0b7403316947d995c4a4a5cb838de132294d43415ae2e7ee768ee3efe07c60",
+      "source": "tests/fixtures/isa/phi_literal_arguments/arguments.js",
+      "source_sha256": "2331bc758c9630055f6cb9f7fd1a1fff2c95c02291f3bf7e9edb14e8a9fefacf",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phi_literal_arguments/arguments",
+        "--source-file=arguments.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phi_literal_arguments/arguments-o1.abc",
+        "tests/fixtures/isa/phi_literal_arguments/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/phi_literal_arguments/arguments-api12-o1.abc",
+      "sha256": "f060d99003f08598e2ef8b5183258a04ddf0523d0fa80da701ee6c1bab6c17d3",
+      "source": "tests/fixtures/isa/phi_literal_arguments/arguments.js",
+      "source_sha256": "2331bc758c9630055f6cb9f7fd1a1fff2c95c02291f3bf7e9edb14e8a9fefacf",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phi_literal_arguments/arguments",
+        "--source-file=arguments.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phi_literal_arguments/arguments-api12-o1.abc",
+        "tests/fixtures/isa/phi_literal_arguments/arguments.js"
+      ]
     }
   ]
 }

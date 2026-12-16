@@ -76,6 +76,44 @@
         "--output=tests/fixtures/isa/nested_selection_suffix/api12-O0.abc",
         "tests/fixtures/isa/nested_selection_suffix/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/nested_selection_suffix/source.js",
+      "source_sha256": "4d195f99d868f1b5be6ea0b0833103f8fee07490b861f7691c1fab7b836cdae4",
+      "path": "tests/fixtures/isa/nested_selection_suffix/api18-O1.abc",
+      "sha256": "13c20fe24babb978a022e12655bda9b504a0811f6b1082414a9bea8775681fb3",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_selection_suffix",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/nested_selection_suffix/api18-O1.abc",
+        "tests/fixtures/isa/nested_selection_suffix/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/nested_selection_suffix/source.js",
+      "source_sha256": "4d195f99d868f1b5be6ea0b0833103f8fee07490b861f7691c1fab7b836cdae4",
+      "path": "tests/fixtures/isa/nested_selection_suffix/api12-O1.abc",
+      "sha256": "d887f97880811556a05308673048a00c0ffe1368bee0c33a6613a1b83374f696",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_selection_suffix",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/nested_selection_suffix/api12-O1.abc",
+        "tests/fixtures/isa/nested_selection_suffix/source.js"
+      ]
     }
   ]
 }

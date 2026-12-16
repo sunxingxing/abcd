@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/phased_rest_constructor/rest-o0.abc",
     "tests/fixtures/isa/phased_rest_constructor/rest.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_rest_constructor/rest-o1.abc",
+   "sha256": "975da045135102f9fc60dad1428ff5c591e82b28758319a608d69ff33f2a5238",
+   "source": "tests/fixtures/isa/phased_rest_constructor/rest.js",
+   "source_sha256": "274e897a9bc2b42ad6fd079b41a3db1bdb46065e9c324a73e7599503ec6f0d3c",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedRestConstructor",
+    "--source-file=rest.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/phased_rest_constructor/rest-o1.abc",
+    "tests/fixtures/isa/phased_rest_constructor/rest.js"
+   ]
   }
  ]
 }

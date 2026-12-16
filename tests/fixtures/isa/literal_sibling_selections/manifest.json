@@ -115,6 +115,23 @@
         "reason": "tree_stage",
         "working_pc": 204
       }
+    },
+    {
+      "source": "tests/fixtures/isa/literal_sibling_selections/source.js",
+      "source_sha256": "4aa7195c64ab6dccbebc311d8af72c6cea0cd477c9d3e72f20b199582585e0b6",
+      "path": "tests/fixtures/isa/literal_sibling_selections/O1.abc",
+      "sha256": "5bec848dab7e34a7c3e32001f96ed670ef86ce5a2255f63ef0295b4c7f27584a",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=literal_siblings",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/literal_sibling_selections/O1.abc",
+        "tests/fixtures/isa/literal_sibling_selections/source.js"
+      ]
     }
   ]
 }

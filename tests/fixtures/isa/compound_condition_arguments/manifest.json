@@ -64,6 +64,39 @@
     "--output=tests/fixtures/isa/compound_condition_arguments/conditions-api12-o0.abc",
     "tests/fixtures/isa/compound_condition_arguments/conditions.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/compound_condition_arguments/conditions-o1.abc",
+   "sha256": "be719068fe7d6e5bfae63aea1d966f66b3fb4c6e3069b784d35813844bebcbda",
+   "source": "tests/fixtures/isa/compound_condition_arguments/conditions.js",
+   "source_sha256": "494684fcb163444216c17f0b174b33f42b8ea41c0a9b7d99538618c1f3ea0929",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=compound_condition_arguments/conditions",
+    "--source-file=conditions.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/compound_condition_arguments/conditions-o1.abc",
+    "tests/fixtures/isa/compound_condition_arguments/conditions.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/compound_condition_arguments/conditions-api12-o1.abc",
+   "sha256": "e03c86199337b770cd68eae975ee5552c42fcbba15ace763b0d04bb7ab2285d5",
+   "source": "tests/fixtures/isa/compound_condition_arguments/conditions.js",
+   "source_sha256": "494684fcb163444216c17f0b174b33f42b8ea41c0a9b7d99538618c1f3ea0929",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=compound_condition_arguments/conditions",
+    "--source-file=conditions.js",
+    "--target-api-version=12",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/compound_condition_arguments/conditions-api12-o1.abc",
+    "tests/fixtures/isa/compound_condition_arguments/conditions.js"
+   ]
   }
  ]
 }

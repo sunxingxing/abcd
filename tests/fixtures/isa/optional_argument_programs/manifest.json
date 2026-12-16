@@ -95,6 +95,39 @@
         "--output=tests/fixtures/isa/optional_argument_programs/arguments-api12-o0.abc",
         "tests/fixtures/isa/optional_argument_programs/arguments.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_argument_programs/arguments-o1.abc",
+      "sha256": "a75b7bdb0564aa5a4ff965710315fde330cb4dc5c6c6d996a2efe25db964aa82",
+      "source": "tests/fixtures/isa/optional_argument_programs/arguments.js",
+      "source_sha256": "616f59fc81a21ff4776c2d4d4edfcb419f44007d533697139f8cf27f397e7c24",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_argument_programs/arguments",
+        "--source-file=arguments.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/optional_argument_programs/arguments-o1.abc",
+        "tests/fixtures/isa/optional_argument_programs/arguments.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_argument_programs/arguments-api12-o1.abc",
+      "sha256": "921f29b8fa739b3a60dbf1f618bd3fb687293173659862e6306b9fe047b0725c",
+      "source": "tests/fixtures/isa/optional_argument_programs/arguments.js",
+      "source_sha256": "616f59fc81a21ff4776c2d4d4edfcb419f44007d533697139f8cf27f397e7c24",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_argument_programs/arguments",
+        "--source-file=arguments.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/optional_argument_programs/arguments-api12-o1.abc",
+        "tests/fixtures/isa/optional_argument_programs/arguments.js"
+      ]
     }
   ],
   "coverage_gap": "Unoptimized guarded try function is refused upstream by CallPlanError:4 / CallReferenceError:1; retained default/API12 optimized pairs do not establish that path."

@@ -36,6 +36,24 @@
         "--output=tests/fixtures/isa/cyclic_derived_receivers/receivers-O2.abc",
         "tests/fixtures/isa/cyclic_derived_receivers/receivers.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/cyclic_derived_receivers/receivers.js",
+      "source_sha256": "d73933fd83424fcb5682e76d5c12c8e00934f72f0fac3dc7cb9bbf0a3de24258",
+      "path": "tests/fixtures/isa/cyclic_derived_receivers/receivers-O1.abc",
+      "sha256": "c6826f64479bfbf6567b06c010c05990eaa5d27e351a03f55601be1552afcd79",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=cyclicDerivedReceivers",
+        "--source-file=receivers.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/cyclic_derived_receivers/receivers-O1.abc",
+        "tests/fixtures/isa/cyclic_derived_receivers/receivers.js"
+      ]
     }
   ]
 }

@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/try_open_decisions/decisions-o0.abc",
     "tests/fixtures/isa/try_open_decisions/decisions.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/try_open_decisions/decisions-o1.abc",
+   "sha256": "769d32bd10a1d9a694b02fe1c3d3826ae1839f1bbcabd827f718a7ea898b4440",
+   "source": "tests/fixtures/isa/try_open_decisions/decisions.js",
+   "source_sha256": "c73242c21185deb97db9741fe8df522ffac4401ee1882b877c00da48dfde8081",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=try_open_decisions",
+    "--source-file=decisions.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/try_open_decisions/decisions-o1.abc",
+    "tests/fixtures/isa/try_open_decisions/decisions.js"
+   ]
   }
  ]
 }

@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/reference_expression_arms/arms-api12-o0.abc",
         "tests/fixtures/isa/reference_expression_arms/arms.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/reference_expression_arms/arms-o1.abc",
+      "sha256": "4d8f3d9d9c63a8dab4f8b0911ac9c454672bf5041bb244e3977a3d34caf2dfe2",
+      "source": "tests/fixtures/isa/reference_expression_arms/arms.js",
+      "source_sha256": "f589df8624c1e6fd6cab6b06bbdb4b02c47462985c6429c9747942b1bdded9b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=reference_expression_arms/arms",
+        "--source-file=arms.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/reference_expression_arms/arms-o1.abc",
+        "tests/fixtures/isa/reference_expression_arms/arms.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/reference_expression_arms/arms-api12-o1.abc",
+      "sha256": "74742cb2dc29b455aa44ab2942399c417d81916a244d990175bab0f6359dae36",
+      "source": "tests/fixtures/isa/reference_expression_arms/arms.js",
+      "source_sha256": "f589df8624c1e6fd6cab6b06bbdb4b02c47462985c6429c9747942b1bdded9b9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=reference_expression_arms/arms",
+        "--source-file=arms.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/reference_expression_arms/arms-api12-o1.abc",
+        "tests/fixtures/isa/reference_expression_arms/arms.js"
+      ]
     }
   ]
 }

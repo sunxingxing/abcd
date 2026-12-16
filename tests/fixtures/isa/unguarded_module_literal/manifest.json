@@ -39,6 +39,23 @@
         "--output=tests/fixtures/isa/unguarded_module_literal/O0.abc",
         "tests/fixtures/isa/unguarded_module_literal/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/unguarded_module_literal/source.js",
+      "source_sha256": "addd4396dd4a3c1372232802da8675217e42df636d92cb4b2342b0c60f07e80d",
+      "path": "tests/fixtures/isa/unguarded_module_literal/O1.abc",
+      "sha256": "eed25aee2ec9121aa23b1c7ab2096efaf29546a27eb6610c10597b643e333ff9",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=unguarded_module_literal",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/unguarded_module_literal/O1.abc",
+        "tests/fixtures/isa/unguarded_module_literal/source.js"
+      ]
     }
   ]
 }

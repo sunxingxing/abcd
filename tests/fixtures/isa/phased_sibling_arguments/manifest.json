@@ -160,6 +160,41 @@
         "reason": "tree_stage",
         "working_pc": 151
       }
+    },
+    {
+      "source": "tests/fixtures/isa/phased_sibling_arguments/source.js",
+      "source_sha256": "7337d7cea53182329c07f85dba0e00400457d4b3b46c55847d8c56d6103963d7",
+      "path": "tests/fixtures/isa/phased_sibling_arguments/O1.abc",
+      "sha256": "2837adf6168a15e66e8b950ce0c11cd5e1a0c2d79a0eda1f15b8e91c63812f75",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_sibling_arguments",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_sibling_arguments/O1.abc",
+        "tests/fixtures/isa/phased_sibling_arguments/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/phased_sibling_arguments/source.js",
+      "source_sha256": "7337d7cea53182329c07f85dba0e00400457d4b3b46c55847d8c56d6103963d7",
+      "path": "tests/fixtures/isa/phased_sibling_arguments/api12-O1.abc",
+      "sha256": "ac712010657599a71d584e41a1f399d2141e3264a8dbf591be79a43b495fbbb4",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_sibling_arguments",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_sibling_arguments/api12-O1.abc",
+        "tests/fixtures/isa/phased_sibling_arguments/source.js"
+      ]
     }
   ]
 }

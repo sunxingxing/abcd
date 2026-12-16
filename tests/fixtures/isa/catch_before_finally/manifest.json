@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/catch_before_finally/calls-api12-o0.abc",
         "tests/fixtures/isa/catch_before_finally/calls.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/catch_before_finally/calls-o1.abc",
+      "sha256": "6354d1b667e775bffb8a3ada31a460608c3a7ea315b2e8d5af428976bff9936a",
+      "source": "tests/fixtures/isa/catch_before_finally/calls.js",
+      "source_sha256": "e3f7885dfc9faaa3cf7794fddaa8fe0a2a8ba92355690a52439e8578b60cefcd",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=catch_before_finally/calls",
+        "--source-file=calls.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/catch_before_finally/calls-o1.abc",
+        "tests/fixtures/isa/catch_before_finally/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/catch_before_finally/calls-api12-o1.abc",
+      "sha256": "0be1282f1da722a36e2b391c592a4dd5027875e130f8a38f1c510d1789b301f9",
+      "source": "tests/fixtures/isa/catch_before_finally/calls.js",
+      "source_sha256": "e3f7885dfc9faaa3cf7794fddaa8fe0a2a8ba92355690a52439e8578b60cefcd",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=catch_before_finally/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/catch_before_finally/calls-api12-o1.abc",
+        "tests/fixtures/isa/catch_before_finally/calls.js"
+      ]
     }
   ]
 }

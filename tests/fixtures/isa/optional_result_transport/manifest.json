@@ -146,6 +146,39 @@
         "reason": "tree_stage",
         "working_pc": 66
       }
+    },
+    {
+      "source": "tests/fixtures/isa/optional_result_transport/source.js",
+      "source_sha256": "ae2190524086266992c03ab1d7042faa9e3e4da5034e181b75f71983fa8376a7",
+      "path": "tests/fixtures/isa/optional_result_transport/O1.abc",
+      "sha256": "9017dc9b2adfb065107386db739aed0b7696912cf50590ea18b04639362f5803",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_result_transport",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/optional_result_transport/O1.abc",
+        "tests/fixtures/isa/optional_result_transport/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/optional_result_transport/source.js",
+      "source_sha256": "ae2190524086266992c03ab1d7042faa9e3e4da5034e181b75f71983fa8376a7",
+      "path": "tests/fixtures/isa/optional_result_transport/api12-O1.abc",
+      "sha256": "a6159b6bf1f5d8cffb9d71c7beea39480224fba506cd9e5d1f8db791314b5faf",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optional_result_transport",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/optional_result_transport/api12-O1.abc",
+        "tests/fixtures/isa/optional_result_transport/source.js"
+      ]
     }
   ]
 }

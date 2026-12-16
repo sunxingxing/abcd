@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/phased_module_captures/api12-o0.abc",
         "tests/fixtures/isa/phased_module_captures/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/phased_module_captures/source.js",
+      "source_sha256": "7b5519c9287539eaa82f0c60382dcdef78bf218df86b5fc125ef1d9ed9fdc0d8",
+      "path": "tests/fixtures/isa/phased_module_captures/o1.abc",
+      "sha256": "46d78bee5386e9083a10889b02e040e9e262bb5edca34e96f8b1e3f1f49ba002",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phasedModuleCaptures",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_module_captures/o1.abc",
+        "tests/fixtures/isa/phased_module_captures/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/phased_module_captures/source.js",
+      "source_sha256": "7b5519c9287539eaa82f0c60382dcdef78bf218df86b5fc125ef1d9ed9fdc0d8",
+      "path": "tests/fixtures/isa/phased_module_captures/api12-o1.abc",
+      "sha256": "8622eaccb9d0d0f0103d56dff126a92d801a8679b3f78d2fc48a7be2bd27fc3a",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=phasedModuleCaptures",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_module_captures/api12-o1.abc",
+        "tests/fixtures/isa/phased_module_captures/source.js"
+      ]
     }
   ]
 }

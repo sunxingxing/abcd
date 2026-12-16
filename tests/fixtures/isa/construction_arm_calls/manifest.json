@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/construction_arm_calls/calls-api12-o0.abc",
         "tests/fixtures/isa/construction_arm_calls/calls.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/construction_arm_calls/calls-o1.abc",
+      "sha256": "7a5c00a079abde2dc92f5af706a121fac02bb947481f130eaee464ae3dba029d",
+      "source": "tests/fixtures/isa/construction_arm_calls/calls.js",
+      "source_sha256": "5c4f5b5644cf2618699e67c310926ed2c9e5ebe1dd814deb43566056973dac78",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=construction_arm_calls/calls",
+        "--source-file=calls.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/construction_arm_calls/calls-o1.abc",
+        "tests/fixtures/isa/construction_arm_calls/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/construction_arm_calls/calls-api12-o1.abc",
+      "sha256": "d30d3b4baa53f0b90dec28d20b3b2cd724f93da7f97b6011391f73725600fb40",
+      "source": "tests/fixtures/isa/construction_arm_calls/calls.js",
+      "source_sha256": "5c4f5b5644cf2618699e67c310926ed2c9e5ebe1dd814deb43566056973dac78",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=construction_arm_calls/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/construction_arm_calls/calls-api12-o1.abc",
+        "tests/fixtures/isa/construction_arm_calls/calls.js"
+      ]
     }
   ]
 }

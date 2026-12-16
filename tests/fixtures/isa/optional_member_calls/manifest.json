@@ -31,6 +31,22 @@
         "--output=tests/fixtures/isa/optional_member_calls/calls-o0.abc",
         "tests/fixtures/isa/optional_member_calls/calls.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/optional_member_calls/calls-o1.abc",
+      "sha256": "9ab98623a7ed0ced8d4f7f9473cca8516e034ce35ba9c5c3bc045048e5201c61",
+      "source": "tests/fixtures/isa/optional_member_calls/calls.js",
+      "source_sha256": "bb15ff4293e29bfbf3abbc8a05f86d65b8ce135fb70a403eadff4159eac02e2a",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=optionalMemberCalls",
+        "--source-file=calls.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/optional_member_calls/calls-o1.abc",
+        "tests/fixtures/isa/optional_member_calls/calls.js"
+      ]
     }
   ]
 }

@@ -74,6 +74,23 @@
         "--output=tests/fixtures/isa/conditional_numeric_fallback/O0.abc",
         "tests/fixtures/isa/conditional_numeric_fallback/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/conditional_numeric_fallback/source.js",
+      "source_sha256": "7bb97d152ba02292952f8de2ec5643133c9f77f498005724f7d579ff1a5f4a38",
+      "path": "tests/fixtures/isa/conditional_numeric_fallback/O1.abc",
+      "sha256": "c22479fec097931092b3c55194850fbf4a30579b54188e9cf33b1d89dacb2633",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_numeric_fallback",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/conditional_numeric_fallback/O1.abc",
+        "tests/fixtures/isa/conditional_numeric_fallback/source.js"
+      ]
     }
   ]
 }

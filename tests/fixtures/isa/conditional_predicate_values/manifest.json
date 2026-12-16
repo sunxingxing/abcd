@@ -74,6 +74,43 @@
         "--output=tests/fixtures/isa/conditional_predicate_values/api18-o2.abc",
         "tests/fixtures/isa/conditional_predicate_values/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/conditional_predicate_values/source.js",
+      "source_sha256": "2562837a6da03488fae7d8af6d9c28b3009597ca84bf9919e72ac5f18b532b35",
+      "path": "tests/fixtures/isa/conditional_predicate_values/api12-o1.abc",
+      "sha256": "e714584a526a2609bf8485def19c331e511b0d396d4e49e5048606638b322d16",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_predicate_values",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/conditional_predicate_values/api12-o1.abc",
+        "tests/fixtures/isa/conditional_predicate_values/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/conditional_predicate_values/source.js",
+      "source_sha256": "2562837a6da03488fae7d8af6d9c28b3009597ca84bf9919e72ac5f18b532b35",
+      "path": "tests/fixtures/isa/conditional_predicate_values/api18-o1.abc",
+      "sha256": "4e5bbf67683d7b49255e207560cd48e4970956cec255a88c378dea6fbbfe6685",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=conditional_predicate_values",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/conditional_predicate_values/api18-o1.abc",
+        "tests/fixtures/isa/conditional_predicate_values/source.js"
+      ]
     }
   ]
 }

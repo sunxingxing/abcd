@@ -33,6 +33,23 @@
         "--output=tests/fixtures/isa/coercing_nullish_conditional_argument/O0.abc",
         "tests/fixtures/isa/coercing_nullish_conditional_argument/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/coercing_nullish_conditional_argument/source.js",
+      "source_sha256": "c48bdbe43d06cba9ae3aebaff6ae246454a4b13516873b03887da4f680581692",
+      "path": "tests/fixtures/isa/coercing_nullish_conditional_argument/O1.abc",
+      "sha256": "92396badcc926790af4d659a64d8a36eea8f14d7f47b05bdee94805f2ad30055",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=coercing_conditional",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/coercing_nullish_conditional_argument/O1.abc",
+        "tests/fixtures/isa/coercing_nullish_conditional_argument/source.js"
+      ]
     }
   ]
 }

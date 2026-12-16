@@ -125,6 +125,23 @@
         "reason": "tree_stage",
         "working_pc": 169
       }
+    },
+    {
+      "source": "tests/fixtures/isa/phased_nested_optional_call/source.js",
+      "source_sha256": "9fa990bb67954044c638a5d68c78005e7e7ff255b59e7df85c356a591bdb3db1",
+      "path": "tests/fixtures/isa/phased_nested_optional_call/O1.abc",
+      "sha256": "4d0806858d084b82c2f293da2487c0dc29ccf5e11f120bfb8d025469a47094af",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_nested_optional_call/O1.abc",
+        "tests/fixtures/isa/phased_nested_optional_call/source.js"
+      ]
     }
   ]
 }

@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/try_for_of_spills/spills-o0.abc",
     "tests/fixtures/isa/try_for_of_spills/spills.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/try_for_of_spills/spills-o1.abc",
+   "sha256": "ec4c602de2914237b28fdaa8ca805bb468601568a9e0b1b0cf176ee4035826e2",
+   "source": "tests/fixtures/isa/try_for_of_spills/spills.js",
+   "source_sha256": "be53adbbae445fae7afb9cfe419f04372001fa9997fd28adc3efe359803302c5",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=try_for_of_spills",
+    "--source-file=spills.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/try_for_of_spills/spills-o1.abc",
+    "tests/fixtures/isa/try_for_of_spills/spills.js"
+   ]
   }
  ]
 }

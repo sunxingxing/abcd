@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/captured_spread_operands/spread-o0.abc",
     "tests/fixtures/isa/captured_spread_operands/spread.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/captured_spread_operands/spread-o1.abc",
+   "sha256": "e339f49f97344957d7bc716b6fc3385d56ab1eb62192d9e7530c57f6068f738c",
+   "source": "tests/fixtures/isa/captured_spread_operands/spread.js",
+   "source_sha256": "e74b42f1caf488965859a67c416547ebbc2880343ffaba41cd478dcb9bf39c4f",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=captured_spread_operands/spread",
+    "--source-file=spread.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/captured_spread_operands/spread-o1.abc",
+    "tests/fixtures/isa/captured_spread_operands/spread.js"
+   ]
   }
  ]
 }

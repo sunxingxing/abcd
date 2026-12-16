@@ -433,6 +433,23 @@
           "obligation": 10
         }
       }
+    },
+    {
+      "source": "tests/fixtures/isa/buffered_object_accessors/source.js",
+      "source_sha256": "8d8e7531ca0819926a2ac8d095c33b00a8649eb36c28f3a8d5ed9974deaf0aa3",
+      "path": "tests/fixtures/isa/buffered_object_accessors/O1.abc",
+      "sha256": "c59da03e949c164baaa69a5bcdfb779d2ca07c151b412896a7103640589077cf",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=buffered_object_accessors",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/buffered_object_accessors/O1.abc",
+        "tests/fixtures/isa/buffered_object_accessors/source.js"
+      ]
     }
   ]
 }

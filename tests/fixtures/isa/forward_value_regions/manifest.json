@@ -74,6 +74,43 @@
         "--output=tests/fixtures/isa/forward_value_regions/api18-o2.abc",
         "tests/fixtures/isa/forward_value_regions/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/forward_value_regions/source.js",
+      "source_sha256": "60333e49482f2a6ebf927fefd1f78056370ec816b15fc11d25c747b0c902ea51",
+      "path": "tests/fixtures/isa/forward_value_regions/api12-o1.abc",
+      "sha256": "7879c413a9c5fb7b8f38d3607ea3c197085207e12ca6960519523e433e1e72cd",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=forward_value_regions",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/forward_value_regions/api12-o1.abc",
+        "tests/fixtures/isa/forward_value_regions/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/forward_value_regions/source.js",
+      "source_sha256": "60333e49482f2a6ebf927fefd1f78056370ec816b15fc11d25c747b0c902ea51",
+      "path": "tests/fixtures/isa/forward_value_regions/api18-o1.abc",
+      "sha256": "e8ac2605f81d5fb74fe41c4974628e4ecb79b9b3ba61955f00a022ba32144c1c",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=forward_value_regions",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/forward_value_regions/api18-o1.abc",
+        "tests/fixtures/isa/forward_value_regions/source.js"
+      ]
     }
   ]
 }
