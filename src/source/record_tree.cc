@@ -278,12 +278,18 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   // Borrow the record inventory for both checks. A missing class name
   // cannot rule out shadowing, so leave free globals unsupported there.
   auto class_scope = record_scope;
+  // The helper and the members remain commented fragments. Never install
+  // a new global or alter the executable prefix to print a private body.
+  auto template_scope = record_scope;
+  if (!template_scope.receiver_call_binding) template_scope.receiver_call_binding = &kProjectedReceiver;
+  bool projected_call = false;
   std::optional<std::string_view> class_name;
   if (gap.class_signature && gap.class_signature->Constructor().value < index.methods.size()) {
     class_name = RuntimeName(index.methods[gap.class_signature->Constructor().value]);
     if (class_name && IsSourceIdentifier(*class_name)) class_scope.class_binding = *class_name;
     else class_name.reset();
   }
+  template_scope.class_binding = class_scope.class_binding;
   std::vector<std::uint16_t> field_names;
   if (fields_published) {
     for (const auto& field : gap.private_field_declarations) field_names.push_back(field.ordinal);
@@ -313,7 +319,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       MethodElapsed elapsed;
       MethodTiming timer(method.offset,elapsed);
       const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
-      const auto* scope = context && class_name ? &class_scope : nullptr;
+      const auto* scope = context && class_name ? (method_template ? &template_scope : &class_scope) : nullptr;
       auto prepared = context
           ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,
                 std::span<const PrefixCaptureBinding>(at.begin(),at.end()),scope)
@@ -323,8 +329,11 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       std::ostringstream text;
       const auto printed = PrintPrivateClassMember(*verified,field_names,text,scope);
       timer.Finish();
-      if (std::holds_alternative<PrintedFunction>(printed))
+      if (const auto* result = std::get_if<PrintedFunction>(&printed)) {
+        projected_call |= scope && scope->receiver_call_binding == &kProjectedReceiver &&
+            result->host_operations.Contains(HostOperation::kCallReceiver);
         AppendSourceComment(bodies,text.view(),"// Recovered Ark class member bodies\n");
+      }
     } catch (const MethodTimeout&) {
       // A recoverable member gap cannot discard the verified module prefix.
     }
@@ -336,6 +345,11 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     const auto& target = index.methods[method.target.value];
     auto context = ClassTreeContext::PrivateTemplate(identity,creator,target.offset,*installation,method);
     if (context) append_body(installation->installation,target,&*context);
+  }
+  if (projected_call) {
+    std::string helper;
+    AppendSourceComment(helper, kReceiverDeclaration, {});
+    bodies.insert(0, helper);
   }
   if (!gap.class_signature) return;
   fields_published = fields_published && gap.private_installation.has_value();

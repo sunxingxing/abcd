@@ -431,6 +431,67 @@ def check_method_signatures(work):
 
 
 
+def check_template_receiver(work):
+    probe = """
+for (const failure of ["none", "lookup", "call"]) {
+  const log = [];
+  const unit = new Unit();
+  const sink = { get take() {
+    log.push(["read", unit.count()]);
+    if (failure === "lookup") throw Error(failure);
+    return function(...args) {
+      log.push(["call", this === sink, unit.count(), ...args]);
+      if (failure === "call") throw Error(failure);
+      return 23;
+    };
+  }};
+  try { log.push(unit.run(sink, 9)); } catch (e) { log.push(e.message); }
+  console.log(JSON.stringify([log, unit.count()]));
+}
+"""
+
+    def observe(source):
+        return subprocess.check_output(["node", "--input-type=module", "-e", source + probe],
+                                       text=True, timeout=10)
+
+    for index, args in enumerate(("this.#index++", "x, this.#index++", "x")):
+        original = work / f"receiver{index}.js"
+        source = f"""export class Unit {{
+  #sink = null;
+  #index = 1;
+  #put(x) {{ return this.#sink.take({args}); }}
+  count() {{ return this.#index; }}
+  run(sink, x) {{ this.#sink = sink; return this.#put(x); }}
+}}"""
+        original.write_text(source, encoding="utf-8")
+        expected = observe(source)
+        for level in (0, 2):
+            abc = work / f"receiver{index}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           capture_output=True, check=True, timeout=30)
+            record = json.loads((output / "manifest.json").read_text(encoding="utf-8"))["records"][-1]
+            text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
+            helper = re.findall(r"^// (function invokeWithReceiver.*)$", text, re.MULTILINE)
+            assert len(helper) == int(args != "x"), text
+            assert bool(helper) == ("APPROXIMATE: saved receiver" in text), text
+            header = "// Recovered Ark class member bodies\n"
+            assert header in text, text
+            body = "\n".join(line.removeprefix("// ") for line in text.split(header, 1)[1].splitlines())
+            key, = re.findall(r"(#method[0-9]+)\(arg0\)", body)
+            declarations = "\n".join(re.findall(r"^  #field.*;$", text, re.MULTILINE))
+            restored = "".join(helper) + f"""
+class Unit {{
+  {declarations}
+  {body}
+  count() {{ return this.#field1; }}
+  run(sink, x) {{ this.#field0 = sink; return this.{key}(x); }}
+}}"""
+            assert observe(restored) == expected, text
+
+
 def check_template_captures(work):
     variants = {
         "outer_value": "const scale = globalThis.scale;",
@@ -1376,6 +1437,7 @@ console.log(JSON.stringify([trace(first, second), trace(second, first)]));
 with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     work = Path(temporary)
     check_method_signatures(work)
+    check_template_receiver(work)
     check_template_captures(work)
     check_private_capture_slots(work)
     check_private_initialization_observers(work)
