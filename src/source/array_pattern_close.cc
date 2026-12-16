@@ -148,6 +148,8 @@ class CloseReplay {
     }
     ArrayCloseProof proof{fold_end, detached ? continuation_jump_ : std::nullopt};
     if (Backward()) proof.retained_target = end_;
+    if (!detached && forward_jump_ && numbers_.empty())
+      proof.bypass = ArrayCloseBypass{*forward_jump_, required_end_};
     proof.regions.assign(regions_.begin(), regions_.end());
     proof.normal_writes.assign(normal_writes_.begin(), normal_writes_.end());
     proof.abrupt_writes.assign(abrupt_writes_.begin(), abrupt_writes_.end());
@@ -427,11 +429,17 @@ class CloseReplay {
       const auto* value = std::get_if<SemanticInstruction>(&lifted);
       Require(value);
       const auto& operation = value->operation;
+      // Replay has already accounted for pure transport at each arrival.
+      // Never split off an exceptional route or an observable close event.
+      if (abrupt || i <= input_.abrupt || value->effects.normal != LanguageEffect::kNone ||
+          value->effects.exceptional != ExceptionalCompletion::kImpossible)
+        required_end_ = std::max(required_end_, i + 1);
       std::optional<std::size_t> next = i + 1;
       if (const auto* branch = std::get_if<BranchOperation>(&operation)) {
         if (Truth(Unary(branch->predicate))) next = Site(branch->target);
       } else if (const auto* jump = std::get_if<JumpOperation>(&operation)) {
         next = Site(jump->target);
+        if (!abrupt && *next > input_.abrupt && (!forward_jump_ || i < *forward_jump_)) forward_jump_ = i;
         if (!abrupt && (*next < input_.acquisition ||
             (*next > input_.abrupt && (!end_ || *next == *end_)))) continuation_jump_ = i;
       } else if (const auto* assignment = std::get_if<ScalarAssignment>(&operation)) {
@@ -564,6 +572,8 @@ class CloseReplay {
   bool same_numbers_ = true;
   std::optional<std::size_t> end_;
   std::optional<std::size_t> continuation_jump_;
+  std::optional<std::size_t> forward_jump_;
+  std::size_t required_end_ = 0;
   std::size_t last_ = 0;
   bool shared_exit_ = true;
   std::optional<DispatchTarget> enclosing_;

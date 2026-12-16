@@ -116,6 +116,7 @@ struct PatternMatch {
   std::size_t close = 0;
   std::optional<std::size_t> continuation;
   std::optional<std::size_t> redirect;
+  std::optional<ArrayCloseBypass> bypass;
   std::pmr::vector<ScalarSeed> scalar_seeds;
   std::optional<std::size_t> rest;
   std::optional<std::size_t> rest_store_in_step;
@@ -978,6 +979,7 @@ class PatternParser {
       } else Require(*match.continuation > proof->end);
       match.kept.push_back(jump);
     }
+    match.bypass = proof->bypass;
     next_ = proof->end;
   }
   analysis::DispatchTarget Target(Region region) const {
@@ -2237,6 +2239,25 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
             return PatternParser(body, i, frame, names, regions, &replay).Parse();
           }
         }();
+        // A separately reachable arm may lie between the close and its
+        // verified continuation. Preserve the arm and recheck all incoming
+        // edges against the shorter fold, including edges from that arm.
+        if (const auto entry = edges.ExternalEntry(match.begin, match.end)) {
+          const auto boundary = InstructionAt(body, *entry);
+          if (!match.bypass || !boundary || *boundary < match.bypass->required_end ||
+              *boundary <= match.bypass->jump || edges.ExternalEntry(match.begin, *boundary)) continue;
+          // A bypass keeps its own exception dispatch. No protected
+          // instruction or handler removed here may extend into that arm.
+          if (std::ranges::any_of(match.regions, [&](std::size_t r) {
+                const auto& region = body.tries[r];
+                return std::uint64_t{region.offset.value} + region.length > entry->value ||
+                    body.handlers[region.first_handler].offset >= *entry;
+              })) continue;
+          match.continuation = match.end;
+          match.end = *boundary;
+          match.redirect = match.bypass->jump;
+          match.kept.push_back(*match.redirect);
+        }
         const auto begin = body.instructions[match.begin].offset, end = body.instructions[match.end].offset;
         auto contained = replay.bindings.begin();
         for (const auto child : match.children) {
@@ -2244,7 +2265,6 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           ++contained;
         }
         Require(contained == replay.bindings.end() || contained->first >= match.end);
-        if (edges.ExternalEntry(match.begin, match.end)) continue;
         if (!regions.Closed(begin, end, match.regions, folded_regions)) continue;
         // Removed register writes must be dead at the pattern's exits.
         std::span<const LiveWord> ordinary;

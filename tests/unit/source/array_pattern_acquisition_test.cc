@@ -1196,7 +1196,7 @@ void CheckIndexedPatternFlow() {
   auto external = body;
   external.instructions[2].branch_target = external.instructions[1].offset;
   source::ArrayPatternFlow other(external, std::pmr::new_delete_resource());
-  Check(other.ExternalEntry(0, 2));
+  Check(other.ExternalEntry(0, 2) == external.instructions[1].offset);
   Check(!other.ExternalEntry(0, 3));
 }
 

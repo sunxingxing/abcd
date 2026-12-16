@@ -58,6 +58,12 @@ struct ArrayCloseNumbers {
   std::vector<abc::RegisterId> outputs;
 };
 
+// The normal jump can resume the checked continuation after the last
+// required cleanup site. Only the incoming-edge index can locate a bypass.
+struct ArrayCloseBypass {
+  std::size_t jump, required_end;
+};
+
 struct ArrayCloseProof {
   std::size_t end;
   // When every normal outcome skips unrelated code, keep one original jump
@@ -78,6 +84,7 @@ struct ArrayCloseProof {
   ArrayCloseNumbers numbers;
   // A loop may use different edge copies for equivalent close outcomes.
   std::optional<std::size_t> retained_target;
+  std::optional<ArrayCloseBypass> bypass;
 };
 
 // Replay IteratorClose outcomes and the enclosing array-pattern handler.

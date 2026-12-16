@@ -8,6 +8,7 @@
 #include <cassert>
 #include <limits>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <vector>
 #include "abcd/abc/control_transfer.h"
@@ -26,15 +27,15 @@ class ArrayPatternFlow {
       : body_(body), branches_(memory), handlers_(memory), operands_(memory), fallthrough_(memory),
         states_(memory), live_(memory), touched_(memory), pending_(memory) {}
 
-  bool ExternalEntry(std::size_t first, std::size_t last) {
+  std::optional<abc::CodeOffset> ExternalEntry(std::size_t first, std::size_t last) {
     IndexBranches();
     const auto begin = body_.instructions[first].offset;
     const auto end = body_.instructions[last].offset;
     auto edge = std::ranges::upper_bound(branches_, begin, {}, &Branch::target);
     for (; edge != branches_.end() && edge->target < end; ++edge) {
-      if (edge->source < first || edge->source >= last) return true;
+      if (edge->source < first || edge->source >= last) return edge->target;
     }
-    return false;
+    return {};
   }
 
   // Ordinary matching conservatively includes every protected instruction
