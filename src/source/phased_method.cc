@@ -1252,10 +1252,10 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                   if (!failure.frame_close_arrivals.empty() || partial || partial_closure || check_exact_reads) {
                     try {
                       std::optional<FrameReadArrivals> reads;
-                      const bool module_class_gap = partial && entry_frames.coverage == EntryFrameCoverage::kModuleChain;
-                      auto* capture_gap = partial_closure || module_class_gap ? &failure.capture_gap : nullptr;
+                      const bool module_scope = (partial || partial_closure) && entry_frames.coverage == EntryFrameCoverage::kModuleChain;
+                      auto* capture_gap = partial_closure || module_scope ? &failure.capture_gap : nullptr;
                       std::vector<EnvironmentFrameEdge> renewal_arrivals;
-                      auto* renewal_input = module_class_gap ? &renewal_arrivals : nullptr;
+                      auto* renewal_input = partial && module_scope ? &renewal_arrivals : nullptr;
                       const MethodConstants constants(binding->file, binding->header, binding->index, context.Target());
                       auto candidate = failure.frame_close_arrivals.empty()
                           ? SelectFrameReads(framed, constants, join->phase, reads.emplace(),
@@ -1282,7 +1282,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         // Keep the complete arrival partition for source validation.
                         std::optional<FrameBindingRefusal> alternate_refusal;
                         candidate = SelectFrameReads(framed, constants, join->phase, reads.emplace(),
-                            alternate_refusal, module_class_gap ? capture_gap : nullptr, entry_frames, renewal_input);
+                            alternate_refusal, module_scope ? capture_gap : nullptr, entry_frames, renewal_input);
                         if (candidate) {
                           failure.frame_binding_refusal.reset();
                           terminal_scope_exit = false;
@@ -1297,15 +1297,15 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                           (*capture_gap)->slot_range.has_value();
                       const bool partial_binding = partial ||
                           (partial_closure && (!failure.frame_close_arrivals.empty() || out_of_range_read));
-                      // A strict family can carry concrete alternate reads to
+                      // Closure and strict families carry alternate reads to
                       // source verification, where their physical cells are bound.
-                      const bool exact_binding = check_exact_reads && reads && !reads->reads.empty();
+                      const bool selected_reads = (check_exact_reads || partial_closure) && reads && !reads->reads.empty();
                       // The terminal proof covers the physical cleanup on every
                       // close failure. Keep it conditional until the final tree
                       // verifies the iterator and the sealed entry chain.
                       const bool terminal_binding = terminal_scope_exit &&
                           entry_frames.coverage == EntryFrameCoverage::kModuleChain;
-                      const bool bind = partial_binding || exact_binding || terminal_binding ||
+                      const bool bind = partial_binding || selected_reads || terminal_binding ||
                           lexical_bindings == LexicalBindingMode::kDraft;
                       if (candidate && !bind)
                         failure.frame_bindings = std::make_shared<const ExceptionBindingView>(std::move(*candidate));
@@ -1349,7 +1349,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                         };
                         const auto admissible = [&](const std::optional<FrameReadArrivals>& choices,
                             const std::optional<PhasedCaptureGap>& gap) {
-                          return (choices && (!choices->reads.empty() || module_class_gap)) || (lexical_bindings == LexicalBindingMode::kPartialMember &&
+                          return (choices && (!choices->reads.empty() || module_scope)) || ((partial || module_scope) &&
                               gap && gap->kind == PhasedCaptureGapKind::kFrameSelection);
                         };
                         const auto recover_partition = [&] {
@@ -1374,7 +1374,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                             // A partition with no renewal events can still
                             // give a stable declaration view. Check it on the
                             // same arcs before replaying physical selections.
-                            if (module_class_gap && refused->kind == EnvironmentRenewalError::kSourceScope) {
+                            if (module_scope && refused->kind == EnvironmentRenewalError::kSourceScope) {
                               auto ordinary = RepresentativeBindings(framed, renewal_arrivals, failure.frame_binding_refusal);
                               if (!ordinary) return;
                               std::optional<PhasedCaptureGap> gap;
@@ -1414,7 +1414,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                       }
 
                       if (candidate && bind) {
-                        if (partial_binding || exact_binding || terminal_binding) {
+                        if (partial_binding || selected_reads || terminal_binding) {
                           auto condition = std::make_shared<ConditionalFrameBinding>(
                               ConditionalFrameBinding{context.Target(), *failure.pc, candidate->Bindings().size(),
                                   // A live choice names each already bound cell directly. The legacy
