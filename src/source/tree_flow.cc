@@ -2791,7 +2791,7 @@ class FlowCheck {
           source->target==target && !regions_[wrapper->scope.value],Error::kPlacement);
       regions_[wrapper->scope.value]=statement;
       const bool resume = (enumeration_ || iteration_) && following && following != task.stop;
-      InheritNativeActivation(sequences_.Block(statement).scope, block.scope);
+      InheritNativeActivation(sequences_.Block(statement).scope, sequences_.TryParent(statement, block.scope));
       if (resume) {
         Require(pending < tasks_.size(), Error::kResourceLimit);
         tasks_[pending++] = {*following, parent, child, task.stop};

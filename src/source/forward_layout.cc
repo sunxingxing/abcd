@@ -162,12 +162,14 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       std::optional<ControlNodeId> previous;
       std::optional<std::uint32_t> store;
       std::size_t open_joins = 0;
+      bool drain = false;
       while (true) {
         while (head < tail && grouped.Taken(ready[head])) ++head;
         while (head < tail && grouped.Taken(ready[tail - 1])) --tail;
         while (local < size && grouped.Taken(ready[local])) ++local;
         if (!next && local == size) {
           store.reset();
+          drain = false;
           if (head == tail) break;
         }
         std::optional<ControlNodeId> preferred;
@@ -216,16 +218,26 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             predecessor.reset();
           }
           if (continuation && (!store || inside)) next = target;
-          else if (inside) {
+          else if (inside || (drain && !store)) {
             Require(tail < local);
             ready[--local] = target;
             grouped.Add(target);
           } else enqueue(target);
         };
+        const auto branch_local = local;
         for (std::uint32_t i = 0; i < node.arc_count; ++i) {
           visit(graph.Arc({node.first_arc.value + i}).target, node.arc_count == 1);
         }
-        nested.Targets(id, [&](auto target) { visit(target, false); });
+        // Drain newly ready nested exits before queued siblings so parallel
+        // cleanup corridors do not interleave. Keep successor order on the
+        // local stack and retain the existing lexical-store precedence.
+        if (drain && !store) std::reverse(ready.begin() + local, ready.begin() + branch_local);
+        const auto before_nested = local;
+        nested.Targets(id, [&](auto target) {
+          drain = true;
+          visit(target, false);
+        });
+        if (!store) std::reverse(ready.begin() + local, ready.begin() + before_nested);
         if (captures_declaration)
           visit({scope->declaration.value}, false);
       }

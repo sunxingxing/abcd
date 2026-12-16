@@ -8,8 +8,10 @@
 #include <limits>
 #include <map>
 #include <new>
+#include <set>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #include "control_skeleton.h"
 #include "forward_control.h"
@@ -574,9 +576,10 @@ class CompletionBuilder {
     if (!guard || guard->value >= control_.skeleton.nodes.size()) return {};
     std::optional<ForwardScopeId> boundary;
     std::optional<ControlId> landing;
-    if (const auto* wrapper = std::get_if<RegionControl>(&control_.skeleton.nodes[guard->value].synthetic)) {
+    std::size_t depth = 0;
+    while (const auto* wrapper = std::get_if<RegionControl>(&control_.skeleton.nodes[guard->value].synthetic)) {
       const auto& regions = control_.skeleton.forward_regions;
-      if (!regions || wrapper->scope.value >= regions->regions.size()) return {};
+      if (!regions || ++depth > regions->regions.size() || wrapper->scope.value >= regions->regions.size()) return {};
       const auto& scope = regions->regions[wrapper->scope.value];
       landing = control_.skeleton.nodes[guard->value].next;
       if (scope.wrapper != guard || !landing || landing->value >= control_.units.size() ||
@@ -1036,14 +1039,31 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
       std::size_t begin;
       bool taken = true;
       std::optional<CatchScope> parent;
+      std::optional<ForwardScopeId> implicit_exit;
     };
     std::vector<Branch> branches;
     std::optional<CatchScope> protection;
     std::optional<std::pair<WorkBlockId, OpId>> implicit_join;
     std::optional<OpId> deferred_return;
     std::vector<ProtectedInterval>* intervals = nullptr;
+    const auto& skeleton = control_.skeleton;
+    const auto& forward = skeleton.forward_regions;
+    struct Label {
+      ForwardScopeId id;
+      std::size_t depth;
+      std::optional<ControlId> next;
+    };
+    std::vector<Label> labels;
+    std::set<std::uint32_t> active;
+    bool label_entry = false;
     auto cursor = std::optional{entry};
-    while (cursor || !branches.empty()) {
+    while (cursor || !branches.empty() || !labels.empty()) {
+      if (!cursor && !labels.empty() && labels.back().depth == branches.size()) {
+        cursor = labels.back().next;
+        active.erase(labels.back().id.value);
+        labels.pop_back();
+        continue;
+      }
       if (!cursor) {
         auto& branch = branches.back();
         const auto* predicate = std::get_if<OpId>(&branch.owner);
@@ -1069,11 +1089,25 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         path.transfer = id;
         return true;
       }
+      if (retained && forward && id.value < skeleton.nodes.size()) {
+        const auto& label = skeleton.nodes[id.value];
+        if (const auto* wrapper = std::get_if<RegionControl>(&label.synthetic)) {
+          if (wrapper->scope.value >= forward->regions.size() || labels.size() >= forward->regions.size()) return false;
+          const auto& scope = forward->regions[wrapper->scope.value];
+          if (scope.wrapper != id || (scope.target && (!label.next ||
+              skeleton.nodes[label.next->value].block != scope.target))) return false;
+          if (!active.insert(wrapper->scope.value).second) return false;
+          labels.push_back({wrapper->scope, branches.size(), label.next});
+          cursor = scope.body;
+          label_entry = true;
+          continue;
+        }
+      }
       if (id.value >= control_.units.size()) return false;
       const auto* phase = std::get_if<PhaseControlUnit>(&control_.units[id.value]);
       const auto& node = control_.skeleton.nodes[id.value];
       const auto* enclosing = protection ? &*control_.regions[protection->region.value] : nullptr;
-      const bool root = (handler && path.nodes.empty()) ||
+      const bool root = std::exchange(label_entry, false) || (handler && path.nodes.empty()) ||
           (enclosing && (enclosing->body == id || enclosing->handler == id));
       if ((!shared_entry || !path.nodes.empty()) && incoming_[id.value] != (root ? 0U : 1U)) return false;
       if (retained) {
@@ -1082,7 +1116,7 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         if (const auto* nested = std::get_if<TryControlUnit>(&control_.units[id.value])) {
           if (nested->region.value >= control_.regions.size()) return false;
           const auto& region = control_.regions[nested->region.value];
-          if (!region || region->wrapper != id || node.arms || !region->exit ||
+          if (!region || region->wrapper != id || node.arms || (!region->exit && labels.empty()) ||
               !std::holds_alternative<std::monostate>(node.synthetic)) return false;
           Append(path.nodes, id);
           // Index by corridor entry. The same nested region can appear in
@@ -1098,8 +1132,19 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
           continue;
         }
         if (const auto* port = std::get_if<TryExitUnit>(&control_.units[id.value]); port && protection) {
-          if (port->region != protection->region || port->part != protection->part || node.next || node.arms ||
-              port->target != control_.regions[protection->region.value]->exit) return false;
+          if (port->region != protection->region || port->part != protection->part || node.arms) return false;
+          if (node.next) {
+            const auto* transfer = std::get_if<RegionTransfer>(&skeleton.nodes[node.next->value].synthetic);
+            if (!forward || !transfer || transfer->scope.value >= forward->regions.size()) return false;
+            const auto& scope = forward->regions[transfer->scope.value];
+            if (scope.target) {
+              if (!active.contains(transfer->scope.value)) return false;
+              const auto landing = skeleton.nodes[scope.wrapper.value].next;
+              if (!landing || landing->value >= control_.units.size()) return false;
+              const auto* target = std::get_if<PhaseControlUnit>(&control_.units[landing->value]);
+              if (!target || target->block != port->target) return false;
+            } else if (port->target != enclosing->exit) return false;
+          } else if (port->target != enclosing->exit) return false;
           cursor.reset();
           continue;
         }
@@ -1129,6 +1174,8 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
             std::holds_alternative<ValueId>(Operand(op, 0))) continue;
         // Keep the successful return separate from the cleanup comparison.
         // The tree must prove it is the sole statement in the non-throw arm.
+        if (retained && evaluation_.holes && std::holds_alternative<ValueHole>(graph_.ops[op.value].operation))
+          continue;
         if (path.return_guard && std::holds_alternative<ValueReturn>(graph_.ops[op.value].operation)) {
           if (deferred_return) return false;
           deferred_return = op;
@@ -1151,8 +1198,31 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         arms_[predicate] = {};
         auto arms = *node.arms;
         auto next = node.next;
-        if (boundary && branches.empty()) SplitCleanup(arms, next, *boundary);
-        branches.push_back({next, arms.fallthrough, predicate, path.operations.size()});
+        // A tail branch inherits its enclosing join until a nearer join
+        // or protection boundary intervenes.
+        auto exit = branches.empty() ? boundary : branches.back().implicit_exit;
+        if (!labels.empty() && labels.back().depth == branches.size()) exit = labels.back().id;
+        const auto rethrow = rethrow_guards_.find(predicate);
+        if (rethrow != rethrow_guards_.end() && forward && branches.empty()) {
+          const auto resolve = [&](std::optional<ControlId>& arm, std::optional<ControlId>& other) {
+            if (!arm) return false;
+            const auto* transfer = std::get_if<RegionTransfer>(&skeleton.nodes[arm->value].synthetic);
+            if (!transfer || transfer->scope.value >= forward->regions.size()) return false;
+            const auto& scope = forward->regions[transfer->scope.value];
+            const auto landing = skeleton.nodes[scope.wrapper.value].next;
+            if (!landing || landing->value >= control_.units.size()) return false;
+            if (!labels.empty() && transfer->scope == labels.back().id && next && !other) {
+              other = next;
+              next.reset();
+              path.return_guard = predicate;
+              labels.back().next.reset();
+            } else if (!stop || next || other) return false;
+            arm = landing;
+            return true;
+          };
+          if (!resolve(arms.taken, arms.fallthrough)) resolve(arms.fallthrough, arms.taken);
+        } else if (exit) SplitCleanup(arms, next, *exit);
+        branches.push_back({next, arms.fallthrough, predicate, path.operations.size(), true, {}, next ? std::nullopt : exit});
         cursor = arms.taken;
       } else cursor = node.next;
     }
@@ -1255,10 +1325,17 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
         IsInitializedCellGuard(graph_, *evaluation_.cells, a) && IsInitializedCellGuard(graph_, *evaluation_.cells, b);
     const bool module = retained && std::holds_alternative<ValueModuleRead>(left.operation) &&
         SameModuleRead(a, b);
+    const auto direct_rethrow = [&] {
+      if (!retained || !ValueThrowPayload(left.operation) || !ValueThrowPayload(right.operation)) return false;
+      const auto first = Operand(a, 0), second = Operand(b, 0);
+      if (!std::holds_alternative<ValueId>(first) || !std::holds_alternative<ValueId>(second)) return false;
+      const auto caught = RetainedIdentity(std::get<ValueId>(second));
+      return std::holds_alternative<CatchDefinition>(graph_.values[caught.value].origin) &&
+          peers_[caught.value].stamp == stamp_ && peers_[caught.value].value == RetainedIdentity(std::get<ValueId>(first));
+    };
     const bool marker = retained && evaluation_.holes &&
-        (std::holds_alternative<ValueHole>(left.operation) ||
-         (ValueThrowPayload(left.operation) && paired_rethrows_.contains(a) && paired_rethrows_.at(a) == b));
-    if ((!marker && !direct && !cell && !guard && !module && !branch) ||
+        ValueThrowPayload(left.operation) && paired_rethrows_.contains(a) && paired_rethrows_.at(a) == b;
+    if ((!marker && !direct_rethrow() && !direct && !cell && !guard && !module && !branch) ||
         (!cell && !SameCleanupOperation(left.operation, right.operation)) ||
         left.normal != right.normal || left.before_throw != right.before_throw ||
         left.exceptional != right.exceptional || left.exception_cause != right.exception_cause ||
@@ -1278,6 +1355,9 @@ for (std::uint32_t i = 0; i < graph_.ops.size() && !needed; ++i) {
       const bool paired_producer = value && peers_[value->value].stamp == stamp_;
       if (paired_producer) second = peers_[value->value].value;
       if (Same(first, second)) continue;
+      if (retained && evaluation_.holes && std::holds_alternative<ValueId>(first) && std::holds_alternative<ValueId>(second) &&
+          graph_.values[std::get<ValueId>(first).value].domain == ValueKinds::Hole() &&
+          graph_.values[std::get<ValueId>(second).value].domain == ValueKinds::Hole()) continue;
       if (!retained || paired_producer || !RetainedInput(first) || !RetainedInput(second)) return false;
       const auto definition = DefinitionBlock(first), handler_definition = DefinitionBlock(second);
       const auto definition_stamp = definition ? path_positions_[definition->value].stamp : 0;

@@ -8,6 +8,7 @@
 #include "tree_correspondence.h"
 
 #include <algorithm>
+#include <map>
 #include <string_view>
 
 namespace abcd::source {
@@ -299,7 +300,12 @@ std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram
     if (route.return_guard) {
       const auto& sequence = children[site.boundary.block.value];
       Require(site.boundary.index < sequence.size());
-      return_arm = ReturnArm(tree, children, sequence.back(), *terminal);
+      if (std::holds_alternative<ThrowStmt>(tree.statements[sequence.back().value].statement)) {
+        Require(end.index + 1 == children[end.block.value].size() &&
+            ancestry.Contains(site.boundary.block, end.block) &&
+            ancestry.Before(sequence[site.boundary.index]) <= ancestry.Before(end.block));
+        return_arm = end.block;
+      } else return_arm = ReturnArm(tree, children, sequence.back(), *terminal);
       Require(end.block == return_arm);
       end = {site.boundary.block, static_cast<std::uint32_t>(sequence.size())};
     }
@@ -529,7 +535,13 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
         lists[finalizer.value].push_back(arm);
         SequenceEdit edit{site.close.block, site.close.index, site.end, {assign(selector)}};
         if (site.return_arm) {
-          edits.push_back({*site.return_arm, 0, 1, {}});
+          const auto index = positions[site.terminal.value]->index;
+          SequenceEdit detach{*site.return_arm, index, index + 1, {}};
+          // A forward guard may skip the throw via a labeled block. Leave
+          // that successful path before it can fall into the rethrow tail.
+          if (std::holds_alternative<ThrowStmt>(tree.statements[sequence.back().value].statement))
+            detach.replacement.push_back(statement(BreakStmt{cleanup, {}}, origin));
+          edits.push_back(std::move(detach));
           edit.replacement.push_back(site.terminal);
         }
         edits.push_back(std::move(edit));
@@ -904,11 +916,12 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
     return *node;
   };
   // Restoring the original sibling sequence does not undo Reparent.
-  // Verify direct try roots against their actual cleanup scope.
+  // Verify direct try and labeled block roots against their actual cleanup scope.
   const auto cleanup_parents = [&](StmtId cleanup) {
     const auto scope = block(cleanup).scope;
     for (const auto id : lists[cleanup.value]) {
-      if (std::holds_alternative<TryStmt>(tree.statements[id.value].statement))
+      if (std::holds_alternative<TryStmt>(tree.statements[id.value].statement) ||
+          std::holds_alternative<BlockStmt>(tree.statements[id.value].statement))
         parents_[id.value] = scope;
     }
   };
@@ -920,6 +933,15 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
             tree.expressions[id.value].origin == origin);
   };
   std::vector<SequenceEdit> retained_edits;
+  std::map<StmtId, std::optional<StmtId>> breaks;
+  if (std::ranges::any_of(plan.retained_returns, [](const auto& r) { return r.return_guard.has_value(); })) {
+    for (std::uint32_t i = 0; i < tree.statements.size(); ++i) {
+      if (const auto* jump = std::get_if<BreakStmt>(&tree.statements[i].statement)) {
+        auto [it, inserted] = breaks.emplace(jump->target, StmtId{i});
+        if (!inserted) it->second.reset();
+      }
+    }
+  }
   std::vector<const CompletionPlan::RetainedReturn*> retained_routes;
   if (std::ranges::any_of(tree.finalizers, [](const auto& region) { return !region.retained_returns.empty(); })) {
     retained_routes.resize(plan.retained_returns.size());
@@ -995,8 +1017,16 @@ CompletionTreeView::CompletionTreeView(const FunctionTree& tree,
       if ((*found)->return_guard) {
         const auto& cleanup = before[test->consequent.value];
         Require(!cleanup.empty());
-        const auto arm = ReturnArm(tree, before, cleanup.back(), {});
-        retained_edits.push_back({arm, 0, 0, {receipt.statement}});
+        if (std::holds_alternative<ThrowStmt>(tree.statements[cleanup.back().value].statement)) {
+          const auto found_break = breaks.find(test->consequent);
+          Require(found_break != breaks.end() && found_break->second && positions[found_break->second->value]);
+          const auto at = *positions[found_break->second->value];
+          Require(at.index + 1 == before[at.block.value].size());
+          retained_edits.push_back({at.block, at.index, at.index + 1, {receipt.statement}});
+        } else {
+          const auto arm = ReturnArm(tree, before, cleanup.back(), {});
+          retained_edits.push_back({arm, 0, 0, {receipt.statement}});
+        }
         ++end;
       }
       retained_edits.push_back({placement.block, placement.index - 1, end, std::move(lists[test->consequent.value])});
@@ -1424,11 +1454,15 @@ void CompletionTreeView::Finish(const analysis::ValueProgram& graph, const Evalu
       if (route.plan->return_guard) {
         Require(cleanup.child_count && site->boundary.index + cleanup.child_count == origin.child_count);
         const auto guard = tree_.children[cleanup.first_child + cleanup.child_count - 1];
-        const auto* test = std::get_if<IfStmt>(&tree_.statements[guard.value].statement);
-        Require(test && test->alternate);
-        const auto& arm = Block(std::get<BlockStmt>(tree_.statements[test->consequent.value].statement).child_count ?
-            *test->alternate : test->consequent);
-        Require(arm.child_count == 1 && Child(arm.first_child) == route.terminal);
+        if (std::holds_alternative<ThrowStmt>(tree_.statements[guard.value].statement)) {
+          Require(!route.plan->cleanup.empty() && flow.statements[route.plan->cleanup.back().value] == guard);
+        } else {
+          const auto* test = std::get_if<IfStmt>(&tree_.statements[guard.value].statement);
+          Require(test && test->alternate);
+          const auto& arm = Block(std::get<BlockStmt>(tree_.statements[test->consequent.value].statement).child_count ?
+              *test->alternate : test->consequent);
+          Require(arm.child_count == 1 && Child(arm.first_child) == route.terminal);
+        }
       } else {
         Require(cleanup.child_count < origin.child_count - site->boundary.index &&
             Child(origin.first_child + site->boundary.index + cleanup.child_count) == route.terminal);
