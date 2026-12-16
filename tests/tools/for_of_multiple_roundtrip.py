@@ -48,18 +48,19 @@ def main():
     report = {"compiler": {"path": grouping.ES2ABC, "sha256": grouping.sha(grouping.ES2ABC)},
               "disassembler": {"path": grouping.DISASM, "sha256": grouping.sha(grouping.DISASM)},
               "records": []}
-    for name in (args.fixture,):
-        folder = args.output / name
+    name = args.fixture
+    for suffix in ("", ".O1"):
+        folder = args.output / (name + suffix)
         folder.mkdir()
         exported = folder / "export"
-        subprocess.run([args.engine, str(args.fixtures / (name + ".abc")), str(exported),
+        subprocess.run([args.engine, str(args.fixtures / (name + suffix + ".abc")), str(exported),
                         "--workers", "8", "--value-source", "--language-source"], check=True, capture_output=True)
         record, = [r for r in json.loads((exported / "manifest.json").read_text())["records"]
                    if r["source_status"] != 2]
         assert record["source_status"] == 0, record
         emitted = exported / record["source"]
         subprocess.run(["node", "--check", str(emitted)], check=True)
-        row = {"fixture": name, "bytecode": {}}
+        row = {"fixture": name + suffix, "bytecode": {}}
         for mode in ("default", "O0", "O1"):
             texts = {}
             commands = {}

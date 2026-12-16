@@ -94,6 +94,54 @@
         "--output=tests/integration/fixtures/capture_scope/sync.default.abc",
         "tests/integration/fixtures/capture_scope/sync.js"
       ]
+    },
+    {
+      "source": "async.js",
+      "sha256": "76093550f912e90b5eda87ee02c6943bc51d9a26786ad82a8f29269774decbe5",
+      "abc": "async.O1.abc",
+      "abc_sha256": "11603de5756c7a14dfc007e09f9f7a6088dc638fdbbba665c9d8366e9739fcbe",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=capture_scope_async",
+        "--source-file=input.js",
+        "--output=tests/integration/fixtures/capture_scope/async.O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/capture_scope/async.js"
+      ]
+    },
+    {
+      "source": "nested.js",
+      "sha256": "b8eaef5b8f9013128adb424ba06093529e0fa80170b1a71d9140f1b5fff8be11",
+      "abc": "nested.O1.abc",
+      "abc_sha256": "5838a37cd0d8e7848e5ff3a95c811b528374a19b88d6f86a72f5dbac3a78529f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=capture_scope_nested",
+        "--source-file=input.js",
+        "--output=tests/integration/fixtures/capture_scope/nested.O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/capture_scope/nested.js"
+      ]
+    },
+    {
+      "source": "sync.js",
+      "sha256": "be998abe74ea0301a1c37f474f43cfba3445443f6942a8ee5620bc14c220b898",
+      "abc": "sync.O1.abc",
+      "abc_sha256": "d610ac0f2291cde31ddc9ce73bbf1e5b14c58f0f9915fb4ab208ebb19a1ba746",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=capture_scope_sync",
+        "--source-file=input.js",
+        "--output=tests/integration/fixtures/capture_scope/sync.O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/capture_scope/sync.js"
+      ]
     }
   ]
 }

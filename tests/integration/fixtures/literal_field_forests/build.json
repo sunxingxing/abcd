@@ -59,6 +59,48 @@
       "--source-file=shared_selection.js",
       "--output=tests/integration/fixtures/literal_field_forests/shared_selection_o2.abc",
       "tests/integration/fixtures/literal_field_forests/shared_selection.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--opt-level=1",
+      "--record-name=fields",
+      "--source-file=fields.js",
+      "--output=tests/integration/fixtures/literal_field_forests/fields.O1.abc",
+      "tests/integration/fixtures/literal_field_forests/fields.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--opt-level=1",
+      "--record-name=tdz",
+      "--source-file=tdz.js",
+      "--output=tests/integration/fixtures/literal_field_forests/tdz.O1.abc",
+      "tests/integration/fixtures/literal_field_forests/tdz.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--opt-level=1",
+      "--record-name=loop",
+      "--source-file=loop.js",
+      "--output=tests/integration/fixtures/literal_field_forests/loop.O1.abc",
+      "tests/integration/fixtures/literal_field_forests/loop.js"
+    ],
+    [
+      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+      "--module",
+      "--merge-abc",
+      "--extension=js",
+      "--target-api-version=14",
+      "--opt-level=1",
+      "--record-name=shared_selection",
+      "--source-file=shared_selection.js",
+      "--output=tests/integration/fixtures/literal_field_forests/shared_selection.O1.abc",
+      "tests/integration/fixtures/literal_field_forests/shared_selection.js"
     ]
   ],
   "hashes": {
@@ -70,6 +112,10 @@
     "tdz.js": "7891c0e4534c3db5fa348e737e5f6d19fece0810b324748cb78838c69e697e8b",
     "shared_selection.abc": "1006f43eb3b2c650dd32e6fc0a63b67bd6f740890327ff9080867f6fb45652a3",
     "shared_selection.js": "45d43be5d22ca66738ef08bb48df7457825cca641b151f906bb5157122b3e765",
-    "shared_selection_o2.abc": "ff58028d0c18da80f431aa30ea5a6b505083f1f565d3fe964a6bb9f3df157173"
+    "shared_selection_o2.abc": "ff58028d0c18da80f431aa30ea5a6b505083f1f565d3fe964a6bb9f3df157173",
+    "fields.O1.abc": "835e79fd3b2b508edf84ac187d76993f846fab03b8306536835736b31cb5827b",
+    "tdz.O1.abc": "db85b0425aee1cd206d8b4a8555b84e75c7ec21e11e043b4e9730bc00e6fb329",
+    "loop.O1.abc": "cbee870b9454049a5cb8d41d70cf443d32cb454df26b95300bdb1deae0d16337",
+    "shared_selection.O1.abc": "ff58028d0c18da80f431aa30ea5a6b505083f1f565d3fe964a6bb9f3df157173"
   }
 }

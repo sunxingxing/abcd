@@ -35,23 +35,25 @@ for(mode of ['normal','callee-throw','noncallable','first-throw','pick-throw','p
 console.log(JSON.stringify({count,trace}));`);
  const expected=run(process.execPath,[runner,oracle]);assert.equal(JSON.parse(expected).count,176);
  let comparisons=0,mutations=0;
- for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
-  const out=join(dir,name);run(engine,[join(fixtures,'fields.abc'),out,'--value-source',...flags]);
+ for(const suffix of ['', '.O1']) for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
+  const out=join(dir,name+suffix);run(engine,[join(fixtures,'fields'+suffix+'.abc'),out,'--workers','8','--value-source',...flags]);
   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
   const file=resolve(out,records[0].source);run(process.execPath,['--check',file]);assert.equal(run(process.execPath,[runner,file]),expected);++comparisons;
-  recordNodeEvidence({abc:join(fixtures,'fields.abc'),output:out,original:oracle,producer:import.meta.url,cases:176,engine});
+  recordNodeEvidence({abc:join(fixtures,'fields'+suffix+'.abc'),output:out,original:oracle,producer:import.meta.url,cases:176,engine});
   const text=readFileSync(file,'utf8');
   for(const [label,bad] of [['wrong-field',text.replaceAll('first:','wrong:').replaceAll('before:','wrong:')],['wrong-callee',text.replaceAll('.method(','.missing(')],['wrong-arm',text.replaceAll('.a', '.b')]]){
    assert.notEqual(bad,text,label+' must mutate');const mutated=join(out,label+'.mjs');writeFileSync(mutated,bad);run(process.execPath,['--check',mutated]);assert.notEqual(run(process.execPath,[runner,mutated]),expected,label);++mutations;
   }
  }
  const loopOracle=join(dir,'loop-original.mjs');writeFileSync(loopOracle,readFileSync(join(fixtures,'loop.js')));
- const loopOut=join(dir,'loop');run(engine,[join(fixtures,'loop.abc'),loopOut,'--value-source','--language-source']);
- const loopRecord=JSON.parse(readFileSync(join(loopOut,'manifest.json'))).records.find(r=>r.source_status!==2);
- assert.equal(loopRecord.source_status,0,JSON.stringify(loopRecord));const loopFile=resolve(loopOut,loopRecord.source);run(process.execPath,['--check',loopFile]);
- assert.equal(run(process.execPath,[runner,loopFile,'loop']),run(process.execPath,[runner,loopOracle,'loop']));++comparisons;
- recordNodeEvidence({abc:join(fixtures,'loop.abc'),output:loopOut,original:loopOracle,producer:import.meta.url,cases:88,engine});
+ for(const suffix of ['', '.O1']) {
+  const loopOut=join(dir,'loop'+suffix);run(engine,[join(fixtures,'loop'+suffix+'.abc'),loopOut,'--workers','8','--value-source','--language-source']);
+  const loopRecord=JSON.parse(readFileSync(join(loopOut,'manifest.json'))).records.find(r=>r.source_status!==2);
+  assert.equal(loopRecord.source_status,0,JSON.stringify(loopRecord));const loopFile=resolve(loopOut,loopRecord.source);run(process.execPath,['--check',loopFile]);
+  assert.equal(run(process.execPath,[runner,loopFile,'loop']),run(process.execPath,[runner,loopOracle,'loop']));++comparisons;
+  recordNodeEvidence({abc:join(fixtures,'loop'+suffix+'.abc'),output:loopOut,original:loopOracle,producer:import.meta.url,cases:88,engine});
+ }
  const selectionOracle=join(dir,'selection-original.mjs');
  writeFileSync(selectionOracle,readFileSync(join(fixtures,'shared_selection.js')));
  const selectionRunner=join(dir,'selection-runner.mjs');
@@ -128,11 +130,11 @@ console.log(JSON.stringify({count,trace}));`);
  const selectionCases=JSON.parse(selectionExpected).count;
  assert.equal(selectionCases,40);
  let selectionScenarios=0;
- for(const fixture of ['shared_selection','shared_selection_o2']){
+ for(const fixture of ['shared_selection','shared_selection.O1','shared_selection_o2']){
   const abc=join(fixtures,fixture+'.abc');
   for(const [name,flags] of [['default',[]],['source',['--language-source']]]){
    const out=join(dir,fixture+'-'+name);
-   run(engine,[abc,out,'--value-source',...flags]);
+   run(engine,[abc,out,'--workers','8','--value-source',...flags]);
    const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
    assert.equal(records.length,1);
    const [row]=records;
@@ -167,14 +169,16 @@ for(const early of [false,true])for(const getterThrows of [false,true]){
 }
 console.log(JSON.stringify(observations));`);
  const tdzExpected=run(process.execPath,[tdzRunner,tdzOracle]);
- const tdzOut=join(dir,'tdz');
- const tdzAbc=join(fixtures,'tdz.abc');
- run(engine,[tdzAbc,tdzOut,'--value-source','--language-source']);
- const tdzRecord=JSON.parse(readFileSync(join(tdzOut,'manifest.json'))).records.find(r=>r.source_status!==2);
- assert.equal(tdzRecord.source_status,0,JSON.stringify(tdzRecord));
- const tdzFile=resolve(tdzOut,tdzRecord.source);
- run(process.execPath,['--check',tdzFile]);
- assert.equal(run(process.execPath,[tdzRunner,tdzFile]),tdzExpected);
- recordNodeEvidence({abc:tdzAbc,output:tdzOut,original:tdzOracle,producer:import.meta.url,cases:4,engine});
- console.log(JSON.stringify({comparisons:comparisons+1,scenarios:444+selectionScenarios,mutations}));
+ for(const suffix of ['', '.O1']) {
+  const tdzOut=join(dir,'tdz'+suffix);
+  const tdzAbc=join(fixtures,'tdz'+suffix+'.abc');
+  run(engine,[tdzAbc,tdzOut,'--workers','8','--value-source','--language-source']);
+  const tdzRecord=JSON.parse(readFileSync(join(tdzOut,'manifest.json'))).records.find(r=>r.source_status!==2);
+  assert.equal(tdzRecord.source_status,0,JSON.stringify(tdzRecord));
+  const tdzFile=resolve(tdzOut,tdzRecord.source);
+  run(process.execPath,['--check',tdzFile]);
+  assert.equal(run(process.execPath,[tdzRunner,tdzFile]),tdzExpected);
+  recordNodeEvidence({abc:tdzAbc,output:tdzOut,original:tdzOracle,producer:import.meta.url,cases:4,engine});
+ }
+ console.log(JSON.stringify({comparisons:comparisons+2,scenarios:888+selectionScenarios,mutations}));
 }finally{rmSync(dir,{recursive:true,force:true});}
