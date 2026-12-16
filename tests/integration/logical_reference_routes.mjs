@@ -42,7 +42,7 @@ for(const mode of ['normal','callee-throw','noncallable','prefix-throw','middle-
 }
 console.log(JSON.stringify({count,trace}));`);
   const expected=run(process.execPath,[runner,original]);assert.equal(JSON.parse(expected).count,1728);
-  for(const abc of ['calls.abc','default.abc']) {
+  for(const abc of ['calls.abc','calls-O1.abc','default.abc']) {
     const output=join(temp,abc);run(engine,[join(fixture,abc),output,'--debug-artifacts','--workers','8']);
     const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status===0);
     assert.ok(record,abc);const source=join(output,record.source);run(process.execPath,['--check',source]);
@@ -56,9 +56,6 @@ console.log(JSON.stringify({count,trace}));`);
   }
   // Sibling retained selections inside one argument expression: the Reference
   // stays native and every coercion and getter keeps its original order.
-  const retained=join(temp,'retained');run(engine,[join(fixture,'retained.abc'),retained,'--debug-artifacts','--workers','8']);
-  const published=JSON.parse(readFileSync(join(retained,'manifest.json'))).records.find(r=>r.source_status===0);
-  assert.ok(published);
   const siblings=join(temp,'siblings.mjs');
   writeFileSync(siblings,`
 const m=await import(process.argv[2]);const trace=[];let count=0;
@@ -74,8 +71,13 @@ for(const mode of ['normal','callee-throw','noncallable','prefix-throw','middle-
 console.log(JSON.stringify({count,trace}));`);
   const originalSiblings=join(temp,'retained-original.mjs');writeFileSync(originalSiblings,readFileSync(join(fixture,'retained.js')));
   const siblingsExpected=run(process.execPath,[siblings,originalSiblings]);assert.equal(JSON.parse(siblingsExpected).count,126);
-  const siblingsSource=join(retained,published.source);assert.equal(run(process.execPath,[siblings,siblingsSource]),siblingsExpected);
-  const siblingsText=readFileSync(siblingsSource,'utf8');const siblingsWrong=join(temp,'siblings-wrong.mjs');
-  writeFileSync(siblingsWrong,siblingsText.replaceAll('arg0.invoke(','(0, arg0.invoke)('));assert.notEqual(run(process.execPath,[siblings,siblingsWrong]),siblingsExpected);
-  console.log('3456+126 engine-output/original scenarios passed (O0/default/retained), receiver mutations observed');
+  for (const binary of ['retained.abc', 'retained-O1.abc']) {
+    const retained=join(temp,binary);run(engine,[join(fixture,binary),retained,'--debug-artifacts','--workers','8']);
+    const published=JSON.parse(readFileSync(join(retained,'manifest.json'))).records.find(r=>r.source_status===0);
+    assert.ok(published);
+    const siblingsSource=join(retained,published.source);assert.equal(run(process.execPath,[siblings,siblingsSource]),siblingsExpected);
+    const siblingsText=readFileSync(siblingsSource,'utf8');const siblingsWrong=join(temp,'siblings-wrong.mjs');
+    writeFileSync(siblingsWrong,siblingsText.replaceAll('arg0.invoke(','(0, arg0.invoke)('));assert.notEqual(run(process.execPath,[siblings,siblingsWrong]),siblingsExpected);
+  }
+  console.log('5184+252 engine-output/original scenarios passed (O0/O1/default/retained), receiver mutations observed');
 } finally {rmSync(temp,{recursive:true,force:true});}
