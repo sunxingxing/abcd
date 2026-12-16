@@ -11,8 +11,8 @@ try{
  const evaluate=file=>{const r=spawnSync(process.execPath,[join(fixtures,'harness.mjs'),file],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);return r.stdout;};
  for(const name of ['normal','phased','phased_array']){
   const original=join(temp,name+'.mjs');copyFileSync(join(fixtures,name+'.js'),original);const oracle=evaluate(original);
-  for(const flags of [[], ['--language-source']]){
-   const output=join(temp,name+flags[0]);const abc=join(fixtures,name+'.abc');
+  for(const suffix of ['', '-O1']) for(const flags of [[], ['--language-source']]){
+   const output=join(temp,name+suffix+(flags[0] ?? ''));const abc=join(fixtures,name+suffix+'.abc');
    const r=spawnSync(structure,['decompile',abc,'-o',output,'-j8','--debug-artifacts',...flags],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);
    const record=JSON.parse(readFileSync(join(output,'manifest.json'))).records.find(r=>r.source_status!==2);
    assert.equal(record.source_status,0,JSON.stringify(record));

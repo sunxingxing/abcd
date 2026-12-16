@@ -1,5 +1,10 @@
 # 当前状态
 
+### O1 属性删除与数组展开
+
+- 用固定 SDK 从自建源码生成 4 个 O1 输入，并保存命令与摘要。[属性删除](../../../tests/integration/property_delete.mjs)对两个编译级别分别检查异常传播、处理器、代理与键转换轨迹，并验证改成读取会被发现。[数组展开](../../../tests/integration/array_spread.mjs)检查 8 次展开指令、异常边、迭代与 getter 顺序，以及遗漏、重复与换序反例。
+- 2 项 CLI CTest 均通过，使用 8 个工作线程。Node 对照只覆盖源码行为，未进行 Ark VM 对照或外部回归。
+
 ### O1 回编译检查
 
 - [分组对照](../../../tests/tools/grouping_bytecode.py)的双侧编译与单输入接口共用默认、O0、O1 选项。[语句检查](../../../tests/tools/grouping_bytecode_test.py)验证 O1 独立改写证据的完整汇编一致，保留严格比较和改值反例。
