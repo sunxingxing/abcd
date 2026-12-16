@@ -474,7 +474,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             }
           } else {
             std::optional<OpId> consumer, receiver_property;
-            bool base = false, phi_input = false, outside = false, shared = false;
+            bool base = false, selection_input = false, outside = false, shared = false;
             observe(*op.result, [&](UseId id, const OperandUse& use) {
               const auto* target = std::get_if<OpId>(&use.owner);
               // Match the actual read through copies. A check alone never
@@ -500,7 +500,8 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                   (use.role != OperandRole::kBase || key_expression || !data_definition(graph.ops[target->value])) &&
                   use.role != OperandRole::kHomeObject;
               if (!target || !(key || operand)) {
-                phi_input |= std::holds_alternative<ValueId>(use.owner);
+                selection_input |= std::holds_alternative<ValueId>(use.owner) ||
+                    (target && std::holds_alternative<ValueBranch>(graph.ops[target->value].operation));
                 outside = true;
                 return;
               }
@@ -536,7 +537,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             // Its read may feed both the predicate and a phi edge. Defer to
             // the same field dependency projection as an effect join, then
             // require a fresh corridor proof under the projected order.
-            if (phi_input && predecessors == &order->before) {
+            if (selection_input && predecessors == &order->before) {
               deferred_join = joined_operands = true;
               return;
             }
@@ -599,6 +600,49 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             pending.push_back(*value);
           }
         };
+        // A phi selects by control as well as by value. Walk each incoming
+        // dominator path through the join's immediate dominator. Compress
+        // consumed paths so overlapping selections share predicate discovery.
+        const auto& tree = order->Dominators();
+        std::vector<std::optional<BlockId>> skip(tree.nodes.size());
+        bool visited_entry = false;
+        const auto predicates = [&](BlockId at, BlockId root, OpId allocation) {
+          const auto start = at;
+          while (tree.Dominates(root, at)) {
+            if (skip[at.value]) {
+              at = *skip[at.value];
+              continue;
+            }
+            const auto parent = tree.nodes[at.value].parent;
+            const bool entry = !parent || *parent == at;
+            if (entry && visited_entry) break;
+            visited_entry |= entry;
+            // Phased flow branches at Commit, while its predicate is
+            // evaluated by the corresponding operation before Commit.
+            auto evaluation = at.value;
+            if (!graph.phases.empty()) {
+              const auto& phase = graph.phases[at.value];
+              if (phase.phase == ExceptionPhase::kCommit && phase.operation)
+                evaluation = graph.ops[phase.operation->value].block.value;
+            }
+            const auto& block = graph.blocks[evaluation];
+            for (std::uint32_t j = 0; j < block.op_count; ++j) {
+              const auto& op = graph.ops[block.first_op.value + j];
+              if (!std::holds_alternative<ValueBranch>(op.operation) ||
+                  !order.Before(graph, allocation, op.block, op.order)) continue;
+              for (std::uint32_t u = 0; u < op.use_count; ++u)
+                add(graph.uses[op.first_use.value + u].operand);
+            }
+            if (entry) break;
+            skip[at.value] = parent;
+            at = *parent;
+          }
+          for (auto node = start; node != at && skip[node.value];) {
+            const auto next = *skip[node.value];
+            skip[node.value] = at;
+            node = next;
+          }
+        };
         bool projected = false;
         for (std::uint32_t i = 0; i < corridors.size(); ++i) {
           if (!corridors[i].last) continue;
@@ -617,9 +661,15 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             for (std::size_t next = 0; next < pending.size(); ++next) {
               const auto value = pending[next];
               const auto& definition = graph.values[value.value];
-              if (std::holds_alternative<PhiDefinition>(definition.origin)) {
-                for (auto input = phi_inputs[value.value]; input; input = next_input[input->value])
-                  add(graph.uses[input->value].operand);
+              if (const auto* phi = std::get_if<PhiDefinition>(&definition.origin)) {
+                const auto root = tree.nodes[phi->block.value].parent;
+                for (auto input = phi_inputs[value.value]; input; input = next_input[input->value]) {
+                  const auto& use = graph.uses[input->value];
+                  add(use.operand);
+                  if (!root || !use.incoming) continue;
+                  if (const auto* edge = std::get_if<EdgeId>(&*use.incoming))
+                    predicates(BlockId{graph.edges[edge->value].source.value}, *root, allocation);
+                }
                 continue;
               }
               const auto* producer = std::get_if<OpResult>(&definition.origin);
