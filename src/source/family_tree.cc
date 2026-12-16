@@ -2606,7 +2606,7 @@ void LocateMemberFailure(FamilyTreeFailure& failure, const FileFamily& family, c
   const auto* timeout = std::get_if<MethodTimeout>(&failure.cause);
   const auto method = timeout ? std::optional{timeout->method} : failure.method;
   const auto i = failure.member.value;
-  if ((!timeout && !failure.MemberCallRefusal()) || !method ||
+  if ((!timeout && !failure.MemberCallRefusal() && !failure.UnresolvedCloseReturn()) || !method ||
       i >= family.members.size() || *method != family.members[i].function.Method())
     return;
   const auto& member = family.members[i];
@@ -2636,6 +2636,13 @@ void RebaseFamilyOwners(FileFamily& family, FunctionOwnerId first) {
   family.next_class_owner = std::uint64_t{first.value} + count;
 }
 }  // namespace
+bool FamilyTreeFailure::UnresolvedCloseReturn() const {
+  const auto* tree = std::get_if<FunctionTreeFailure>(&cause);
+  if (!tree || tree->kind != FunctionTreeError::kControl || (tree->method && tree->method != method))
+    return false;
+  const auto* completion = std::get_if<CompletionError>(&tree->cause);
+  return completion && *completion == CompletionError::kRetainedContinuation;
+}
 const CallPlanFailure* FamilyTreeFailure::MemberCallRefusal() const {
   const auto* tree = std::get_if<FunctionTreeFailure>(&cause);
   if (!tree || tree->kind != FunctionTreeError::kExpression || (tree->method && tree->method != method))

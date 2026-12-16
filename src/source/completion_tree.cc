@@ -234,7 +234,7 @@ std::optional<StmtId> RetainedTerminal(const analysis::ValueProgram& graph,
 std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram& graph,
     const EvaluationPlan& evaluation, const CompletionPlan& plan,
     const TreeFlow& flow, const FunctionTree& tree, const StatementAncestry& ancestry,
-    std::span<const std::optional<Position>> positions) {
+    const Lists& children, std::span<const std::optional<Position>> positions) {
   if (plan.retained_returns.empty()) return {};
   Require(flow.for_of &&
       flow.for_of->retained_close_sites.size() == plan.retained_returns.size());
@@ -285,8 +285,11 @@ std::vector<RetainedReturnSite> BindRetainedReturns(const analysis::ValueProgram
       const auto statement = flow.statements[operation.value];
       if (!statement) continue;
       Require(statement->value < positions.size() && positions[statement->value]);
-      const auto position = *positions[statement->value];
-      Require(position.block == end.block && site.boundary.index <= position.index && position.index < end.index);
+      // A conditional cleanup's effects can be nested in either arm. The
+      // moved interval consists of complete statements and all descendants.
+      Require(site.boundary.index < end.index &&
+          ancestry.Before(children[end.block.value][site.boundary.index]) <= ancestry.Before(*statement) &&
+          ancestry.Before(*statement) < ancestry.Before(*terminal));
     }
     bound[i] = {site.boundary, *terminal, route.terminal, region, end.index, wrapper};
   }
@@ -385,7 +388,7 @@ void RecoverFinalizers(const analysis::ValueProgram& graph, const EvaluationPlan
   std::vector<RetainedReturnSite> retained_returns;
   if (!plan.retained_returns.empty()) {
     retained_ancestry.emplace(tree, before);
-    retained_returns = BindRetainedReturns(graph, evaluation, plan, flow, tree, *retained_ancestry, positions);
+    retained_returns = BindRetainedReturns(graph, evaluation, plan, flow, tree, *retained_ancestry, before, positions);
   }
   std::vector<std::size_t> cleanup_writes;
   cleanup_writes.resize(tree.symbols.size());

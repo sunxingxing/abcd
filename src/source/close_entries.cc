@@ -1091,41 +1091,52 @@ class Derivation {
     q_.Require(call.count==1 && call.arguments==0 && call.receiver &&
         call.receiver->value==scan_.candidates[region.protocol.value].iterator.value,CloseEntryError::kAcquisition,region.read.before);
   }
-  // A re-enterable loop does not itself establish a pending return. The
-  // retained completion plan currently owns one ordered cleanup corridor.
-  // Prove its normal destination on physical edges before cutting the close;
-  // keep the mixed-advance diagnostic for conditional cleanups until the
-  // plan can represent distinct guarded effect sequences. Exception edges
-  // remain subject to the original dispatch and closed-state checks.
+  // All normal successors must terminate in a return. Exceptional exits
+  // keep their original dispatch. Reject cycles even with a returning exit.
   enum class ReturnPath : std::uint8_t { kUnknown, kPending, kReturn, kUnproved };
-  bool ReturnsAfterCleanup(ExceptionNodeId node) {
+  bool ReturnsAfterCleanup(ExceptionNodeId start) {
     if (return_paths_.empty()) return_paths_.resize(in_.flow.nodes.size());
-    std::pmr::vector<ExceptionNodeId> path(&q_.memory);
-    auto result = ReturnPath::kUnproved;
-    for (;;) {
-      auto& state = return_paths_[node.value];
-      if (state != ReturnPath::kUnknown) {
-        if (state == ReturnPath::kReturn) result = state;
-        break;
+    struct Visit {
+      ExceptionNodeId node;
+      std::size_t edge = 0;
+      bool normal = false;
+    };
+    std::pmr::vector<Visit> stack(&q_.memory);
+    if (return_paths_[start.value] == ReturnPath::kUnknown) stack.push_back({start});
+    while (!stack.empty()) {
+      auto& visit = stack.back();
+      auto& state = return_paths_[visit.node.value];
+      if (state == ReturnPath::kUnknown) {
+        if (std::holds_alternative<ReturnOperation>(Instruction(visit.node).operation)) {
+          state = ReturnPath::kReturn;
+          stack.pop_back();
+          continue;
+        }
+        state = ReturnPath::kPending;
       }
-      state = ReturnPath::kPending;
-      path.push_back(node);
-      if (std::holds_alternative<ReturnOperation>(Instruction(node).operation)) {
-        result = ReturnPath::kReturn;
-        break;
+      const auto& node = Node(visit.node);
+      if (visit.edge == node.successor_count) {
+        state = visit.normal ? ReturnPath::kReturn : ReturnPath::kUnproved;
+        stack.pop_back();
+        continue;
       }
-      std::optional<ExceptionNodeId> next;
-      const auto& current = Node(node);
-      for (const auto& edge : std::span(current.successors).first(current.successor_count)) {
-        if (edge.kind == ExceptionArcKind::kException) continue;
-        if (next && *next != edge.target) { next.reset(); break; }
-        next = edge.target;
+      const auto& edge = node.successors[visit.edge];
+      if (edge.kind == ExceptionArcKind::kException) {
+        ++visit.edge;
+        continue;
       }
-      if (!next) break;
-      node = *next;
+      visit.normal = true;
+      switch (return_paths_[edge.target.value]) {
+        case ReturnPath::kUnknown: stack.push_back({edge.target}); break;
+        case ReturnPath::kReturn: ++visit.edge; break;
+        case ReturnPath::kPending:
+        case ReturnPath::kUnproved:
+          state = ReturnPath::kUnproved;
+          stack.pop_back();
+          break;
+      }
     }
-    for (const auto visited : path) return_paths_[visited.value] = result;
-    return result == ReturnPath::kReturn;
+    return return_paths_[start.value] == ReturnPath::kReturn;
   }
   bool BoundaryTransport(ExceptionNodeId n) const {
     const auto& node=Node(n);
@@ -1311,7 +1322,7 @@ class Derivation {
       const bool scope_exit = replay_ == CompletionReplay::kAllProtocols &&
           in_.Bound() && IsLexicalScopeExit(instruction);
       if (!scope_exit && replay_ == CompletionReplay::kAllProtocols &&
-          node.phase == ExceptionPhase::kBefore && (!loop || !Inside(*loop,n) || (resumes && !pure)) &&
+          node.phase == ExceptionPhase::kBefore && (!loop || !Inside(*loop,n) || (resumes && (!pure || node.successor_count > 1))) &&
           !BoundaryTransport(n)) {
         // A headerless iteration can still have an ordinary continuation
         // after close. Its lexical placement is verified separately from

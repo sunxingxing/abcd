@@ -62,6 +62,7 @@ struct FamilyTreeFailure {
   };
   std::optional<FailureCreation> failure_creation;
   [[nodiscard]] const CallPlanFailure* MemberCallRefusal() const;
+  [[nodiscard]] bool UnresolvedCloseReturn() const;
 };
 // Owns the final residual graphs and rebound occurrence demands, before any AST
 // exists. Only Prepare can construct it; Build consumes it without reprojection.

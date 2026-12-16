@@ -5844,6 +5844,8 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
       }
       if (const auto* timeout = std::get_if<MethodTimeout>(&omitted.failure)) {
         append("; timeout after "); number(timeout->elapsed.count()); append(" ms");
+      } else if (std::holds_alternative<CompletionError>(omitted.failure)) {
+        append("; unresolved cleanup after iterator close");
       } else if (const auto pc = omitted.Pc()) {
         const auto* control = std::get_if<PhasedControlFailure>(&omitted.failure);
         if (control && control->rest_store_gap)
