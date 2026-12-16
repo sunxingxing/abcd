@@ -364,7 +364,9 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         auto& arrivals = exit_entries[edge.target.value];
         const auto source = loops.owners[edge.source.value];
         if (arrivals.crossing != loop) arrivals = {loop, source};
-        else if (!arrivals.shared && arrivals.source != source) {
+        // Separate protected entries may inherit the same loop. Prefer
+        // their shared target over absorbing it into one lexical arm.
+        else if (!arrivals.shared && (arrivals.source != source || (projected && entries.size() > 1))) {
           if (shared) competing_shared_destinations = true;
           else shared = seed;
           arrivals.shared = true;
