@@ -20,7 +20,7 @@ inline nlohmann::json TreePrintFailureJson(const TreePrintFailure& f) {
 inline std::optional<TreePrintFailure> ParseTreePrintFailure(const nlohmann::json& j) {
   std::uint32_t kind,site;
   if(!j.is_object()||!FailureNumber(j,"kind",kind)||kind>static_cast<unsigned>(TreePrintError::kInvalidLiteral)||
-      !FailureNumber(j,"site",site)||site>static_cast<unsigned>(TreePrintSite::kPublication)||!j.contains("location"))return {};
+      !FailureNumber(j,"site",site)||site>static_cast<unsigned>(TreePrintSite::kGuardedMemberCall)||!j.contains("location"))return {};
   TreePrintFailure f{static_cast<TreePrintError>(kind)};f.site=static_cast<TreePrintSite>(site);
   if(j.contains("structure_error")){std::uint32_t n;if(!FailureNumber(j,"structure_error",n)||n>static_cast<unsigned>(TreeStructureError::kContract))return {};f.cause=static_cast<TreeStructureError>(n);}
   if(j.contains("obligation")) {
