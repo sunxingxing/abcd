@@ -8,6 +8,12 @@
   ],
   "hashes": {
     "cells.js": "f2e1eb97c30687fee1ac73d21d97f4ecf64d5ff26788a2da0ef4689632b035c1",
-    "cells.abc": "7604c7fa4fcac6e9747269b8a57ee794d1f3d5c2b32c86609b13e9de6c83a10f"
-  }
+    "cells.abc": "7604c7fa4fcac6e9747269b8a57ee794d1f3d5c2b32c86609b13e9de6c83a10f",
+    "cells-O1.abc": "07b558d85793d86f287d108cfa1b4cccff6dc60804871c1b5698936a3a79ebb7"
+  },
+  "o1_options": [
+    "--module",
+    "--merge-abc",
+    "--opt-level=1"
+  ]
 }

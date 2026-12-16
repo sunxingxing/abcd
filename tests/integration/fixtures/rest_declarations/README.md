@@ -33,3 +33,5 @@ identifier export aliases are adapted to identifier aliases for this compiler;
 no function body/signature or import is changed. Node independently checks
 .length === 1. The checked-in ABC/Node differential always runs when Node is
 available, without requiring an installed compiler.
+
+For each O1 input run the pinned compiler here with `o1_options` from `manifest.json`, followed by `--output NAME-O1.abc NAME.js`.
