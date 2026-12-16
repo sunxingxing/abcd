@@ -1260,7 +1260,15 @@ int main() {
     touches_promise.instructions[1].decoded.operands[0].raw_bits = 0;
     const auto reserved = std::get<AsyncCompletionFailure>(prove(touches_promise, ResourceFailureScope::kExcluded));
     test::Check(reserved.async.check == AsyncCompletionCheck::kPromisePreludeUse &&
-        reserved.async.location.pc == body.instructions[1].offset);
+        reserved.async.location.pc == body.instructions[3].offset);
+    touches_promise.instructions[3].decoded.operands[0].raw_bits = 0;
+    test::Check(std::holds_alternative<abc::MethodBody>(prove(touches_promise, ResourceFailureScope::kExcluded)));
+    const auto copied = WithPrelude({op(abc::Opcode::kLDUNDEFINED), op(abc::Opcode::kSTA_V8), 0,
+        op(abc::Opcode::kMOV_V8_V8), 2, 0, op(abc::Opcode::kLDA_V8), 2});
+    test::Check(std::holds_alternative<abc::MethodBody>(prove(copied, ResourceFailureScope::kExcluded)));
+    const auto early = WithPrelude({op(abc::Opcode::kMOV_V8_V8), 0, 0});
+    test::Check(std::get<AsyncCompletionFailure>(prove(early, ResourceFailureScope::kExcluded)).async.check ==
+        AsyncCompletionCheck::kPromisePreludeUse);
   }
   auto input=Body();input.tries.clear();
   test::Check(std::get<AsyncCompletionFailure>(Run(input)).async.check==AsyncCompletionCheck::kInput);

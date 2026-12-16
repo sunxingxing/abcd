@@ -11,6 +11,7 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <set>
 #include <stdexcept>
 
 #include "abcd/abc/control_transfer.h"
@@ -260,8 +261,33 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
   if (!IsRegister(sites[enter + 1], Opcode::kSTA_V8, &promise) ||
       promise.value >= frame.locals)
     return fail(Check::kPromiseStore, enter + 1);
-  for (std::size_t i = prefix_begin; i < enter; ++i)
-    if (TouchesRegister(sites[i], promise, frame.registers)) return fail(Check::kPromisePreludeUse, i);
+  // The entry store kills any earlier temporary in the same local. When
+  // storage overlaps, prove the retained straight-line prefix is self-contained:
+  // arguments are live at entry, locals must be defined before each read.
+  // Check all inputs before outputs, including overlapping moves.
+  for (std::size_t first = prefix_begin; first < enter; ++first) {
+    if (!TouchesRegister(sites[first], promise, frame.registers)) continue;
+    std::set<std::uint32_t> defined;
+    for (std::size_t i = prefix_begin; i < enter; ++i) {
+      const auto accesses = abc::GetRegisterAccesses(sites[i].decoded, frame.registers);
+      const auto* known = std::get_if<abc::RegisterAccesses>(&accesses);
+      if (!known) return fail(Check::kPromisePreludeUse, i);
+      for (bool writing : {false, true}) {
+        for (std::size_t j = 0; j < known->count; ++j) {
+          const auto& window = known->windows[j];
+          if (window.access == (writing ? abc::OperandAccess::kRead : abc::OperandAccess::kWrite))
+            continue;
+          for (std::uint32_t k = 0; k < window.count; ++k) {
+            const auto reg = window.first.value + k;
+            if (reg >= frame.locals) break;
+            if (writing) defined.insert(reg);
+            else if (!defined.contains(reg)) return fail(Check::kPromisePreludeUse, i);
+          }
+        }
+      }
+    }
+    break;
+  }
   // Normalization erases ASYNCFUNCTIONENTER's accumulator definition (the
   // async object) with its `sta promise`. In the original, acc still holds
   // that object after the store; the normalized body would instead see the
