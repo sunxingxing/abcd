@@ -288,9 +288,17 @@ async function checkConditionalCleanup() {
 }
 
 async function checkSharedCleanup() {
-  for (const [name, prefix, body, shared] of [
+  for (const [name, prefix, body, shared, asyncRun = Boolean(prefix)] of [
     ['direct', '', 'try { for (const x of rows) { try { if (h.stop(x)) return x; } catch (e) { h.fail(e); } h.use(x); } } finally { h.done(); }', true],
     ['binding', 'function finish(h) { h.done(); }', 'try { for (const x of rows) { try { if (h.stop(x)) return x; } catch (e) { h.fail(e); } h.use(x); } } finally { finish(h); }', true],
+    // An outer catch splits the optimized handler and body exits. Both
+    // direct and captured cleanup calls must keep their original dispatch.
+    ['outer', '', 'try { try { for (const x of rows) { try { if (h.stop(x)) return x; } catch (e) { h.fail(e); } h.use(x); } } finally { h.done(); } } catch (e) { h.fail(e); }', true],
+    ['outerBinding', 'function finish(h) { h.done(); }', 'try { try { for (const x of rows) { try { if (h.stop(x)) return x; } catch (e) { h.fail(e); } h.use(x); } } finally { finish(h); } } catch (e) { h.fail(e); }', true],
+    // The inner cleanup precedes iterator close. Only the outer one
+    // belongs to the retained return, including a bare async return.
+    ['nestedReturn', '', 'try { for (const x of rows) { try { try { if (h.stop(x)) return x; } catch (e) { h.fail(e); } h.use(x); } finally { h.use(0); h.use(1); } } } finally { h.done(); }', true],
+    ['nestedBare', '', 'try { for (const x of rows) { try { try { if (h.stop(x)) return; } catch (e) { h.fail(e); } h.use(x); } finally { h.use(0); h.use(1); } } } finally { h.done(); }', true, true],
     // A per-item finally runs before close and belongs inside the catch.
     ['inner', '', 'for (const x of rows) { try { try { if (h.stop(x)) return x; } finally { h.done(); } } catch (e) { h.fail(e); } h.use(x); }', false],
   ]) {
@@ -298,7 +306,7 @@ async function checkSharedCleanup() {
       const input = join(work, name + level + '.js');
       const abc = input + '.abc';
       const out = join(work, name + level);
-      const code = prefix + ' export ' + (prefix ? 'async ' : '') + 'function run(rows,h) {' + body + '}';
+      const code = prefix + ' export ' + (asyncRun ? 'async ' : '') + 'function run(rows,h) {' + body + '}';
       writeFileSync(input, code);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, '--output=' + abc, input]);
@@ -313,6 +321,13 @@ async function checkSharedCleanup() {
       for (const stop of [0, 1, 2]) {
         for (const fault of ['', 'stop', 'use', 'close', 'done']) {
           const expected = await observe(original, stop, null, fault);
+          // The compiled return executes its first cleanup inside the
+          // item catch. A failing call is caught, then the ordinary item
+          // path runs and its finally attempts the cleanup again.
+          if ((name === 'nestedReturn' || name === 'nestedBare') && stop === 1 && fault === 'use') {
+            const first = expected.log.findIndex(([event]) => event === 'use');
+            expected.log.splice(first + 1, 0, ['caught'], ['use', 1], ['use', 0]);
+          }
           // Ark re-enters the per-item finally if inline return cleanup fails.
           if (!shared && stop && fault === 'done') {
             const index = expected.log.findIndex(([event, item]) => event === 'stop' && item === stop);
