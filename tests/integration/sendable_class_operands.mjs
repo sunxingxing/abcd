@@ -109,7 +109,66 @@ async function observe({ Owner, Other }, form, fault, size) {
   }
 }
 
+// Move only the VM head allocation across the call. The api18 fixture has
+// straight-line entry code with no branch offsets or handler ranges to rebase.
+async function delayedHead(opt, reader) {
+  const out = join(root, `late-${opt}-${reader}`);
+  const early = reader === 'hoisted';
+  const observed = reader !== 'none';
+  const input = 'touch(); ' + (observed ? '' : 'export ') +
+    'class Box { constructor() { "use sendable"; } static get(){ return Box; } }' +
+    (early ? 'export function read(){ "use sendable"; return Box; }' :
+      observed ? 'export class Peer { constructor(){ "use sendable"; } static get(){ return Box; } }' : '');
+  writeFileSync(out + '.ts', input);
+  const assembly = run(compiler, ['--module', '--merge-abc', '--extension=ts', '--target-api-version=18',
+    '--opt-level=' + opt, '--dump-assembly', '--output=' + out + '.abc', out + '.ts']);
+  assert.match(assembly, /callruntime.newsendableenv/);
+  assert.equal(assembly.includes('callruntime.ldsendablevar'), observed);
+  const baseline = out + '-baseline';
+  run(structure, [out + '.abc', baseline, '--workers', '8', '--debug-artifacts']);
+  const original = JSON.parse(readFileSync(join(baseline, 'manifest.json'))).records.find(r => r.source_status !== 2);
+  assert.equal(original.source_complete, true, JSON.stringify(original));
+  const image = readFileSync(out + '.abc');
+  // Pinned ISA: callruntime.newsendableenv imm8, callarg0 imm8, ldhole, sta.
+  const head = Buffer.from([0xfb, 0x0b, observed ? 2 : 1]);
+  const start = image.indexOf(head);
+  const call = image.indexOf(Buffer.from([0x29, early ? 2 : 1, 0x70, 0x61]), start);
+  assert.ok(start >= 0 && call > start && image.lastIndexOf(head) === start);
+  const end = call + 2;
+  image.copyWithin(start, start + head.length, end);
+  image.set(head, end - head.length);
+  let a = 1, b = 0;
+  for (const byte of image.subarray(12)) {
+    a = (a + byte) % 65521;
+    b = (b + a) % 65521;
+  }
+  image.writeUInt32LE(b * 65536 + a, 8);
+  writeFileSync(out + '-late.abc', image);
+  run(structure, [out + '-late.abc', out, '--workers', '8', '--debug-artifacts']);
+  const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+  if (early) {
+    assert.equal(row.source_status, 3, JSON.stringify(row));
+    return;
+  }
+  assert.equal(row.source_complete, true, JSON.stringify(row));
+  const source = readFileSync(join(out, row.source), 'utf8');
+  const marker = new Error('before allocation');
+  let calls = 0;
+  try {
+    globalThis.touch = () => { ++calls; throw marker; };
+    await assert.rejects(load(source), error => error === marker);
+    globalThis.touch = () => { ++calls; };
+    const module = await load(source);
+    const Box = observed ? module.Peer.get() : module.Box;
+    assert.equal(Box.get(), Box);
+    assert.equal(calls, 2);
+  } finally {
+    delete globalThis.touch;
+  }
+}
+
 try {
+  for (const opt of [0, 2]) for (const reader of ['none', 'class', 'hoisted']) await delayedHead(opt, reader);
   let comparisons = 0;
   // The function is hoisted. Its clone retains the environment before the
   // class store and must check that slot at each actual invocation.

@@ -89,13 +89,19 @@ struct SendableClassStore {
 // Original module storage can be needed while reading class initializer
 // families, before their own source placement is proved. Keep the same
 // slot facts for the subsequent member projection on this unchanged graph.
+enum class ClassStorageSource : std::uint8_t { kExplicit, kModulePrologue, kRecord };
 class NativeModuleClassStorage {
  public:
   [[nodiscard]] static std::variant<NativeModuleClassStorage, ClassInitializerError> Build(
       const analysis::ValueProgram&, const analysis::ValueEnvironments&,
       std::span<const ClassInitializerCall>);
   [[nodiscard]] bool Matches(const analysis::ValueProgram&, const analysis::ValueEnvironments&) const;
-  std::optional<analysis::OpId> Allocation() const { return allocation_; }
+  std::optional<analysis::OpId> Allocation(ClassStorageSource source = ClassStorageSource::kModulePrologue) const {
+    if (source == ClassStorageSource::kExplicit || (requires_census_ && source != ClassStorageSource::kRecord))
+      return {};
+    return allocation_;
+  }
+  bool RequiresCensus() const { return requires_census_; }
   std::size_t RetainedBytes() const { return stores_.capacity() * sizeof(SendableClassStore); }
   std::vector<SendableClassStore> TakeStores() { return std::move(stores_); }
  private:
@@ -106,6 +112,7 @@ class NativeModuleClassStorage {
   analysis::CfgRevision cfg_revision_;
   std::vector<SendableClassStore> stores_;
   std::optional<analysis::OpId> allocation_;
+  bool requires_census_ = false;
 };
 struct ClassProjection {
   std::vector<std::optional<analysis::OpId>> owners;
@@ -115,8 +122,10 @@ struct ClassProjection {
   // Implicit in native module syntax. The class stores above remain in the
   // original effect order and have their own class owners in `owners`.
   std::optional<analysis::OpId> sendable_allocation;
+  // The closed record must exclude observations before head installation.
+  bool requires_unobserved_head = false;
 };
-enum class ClassStorageSource : std::uint8_t { kExplicit, kModulePrologue };
+
 // Working occurrences backed by the original record-entry private-name proof.
 // The premise is borrowed while projecting the unchanged creator; it does not
 // provide the native field bodies or the tree's exception correspondence.

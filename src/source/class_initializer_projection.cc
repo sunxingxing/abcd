@@ -165,7 +165,7 @@ bool IsSendableTopology(const analysis::ValueProgram& graph,
 std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProgram& graph,
     const analysis::ValueEnvironments& topology, const EffectOrder& order,
     std::span<const SendableClassStore> stores,
-    std::span<const ClassInitializerCall> initializers) {
+    std::span<const ClassInitializerCall> initializers, bool& requires_census) {
   using namespace analysis;
   const auto& flow = topology.flow;
   if (flow.allocations.size() != 1 || stores.empty()) return {};
@@ -190,11 +190,14 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
       !operation.result || graph.values[operation.result->value].first_use ||
       !HasOrderedEffect(operation)) return {};
   if (!order->first || !std::holds_alternative<EntryEffect>(order->before[order->first->value])) return {};
-  if (order->first != push) {
-    if (!std::holds_alternative<ValueEnvironmentPush>(graph.ops[order->first->value].operation) ||
-        order->after[order->first->value] != push ||
-        order->before[push.value] != EffectPredecessor{*order->first}) return {};
-  }
+  // Keep all user effects at their original sites. An implicit allocation
+  // before them is unobservable only for an inaccessible head: no load in
+  // this graph, no replacement, and no callable reader before installation.
+  const bool prologue = order->first == push ||
+      (std::holds_alternative<ValueEnvironmentPush>(graph.ops[order->first->value].operation) &&
+       order->after[order->first->value] == push &&
+       order->before[push.value] == EffectPredecessor{*order->first});
+  if (!prologue && writes != flow.bindings.size()) return {};
   for (const auto& exit : graph.exceptional_exits) {
     if (exit.handler && (exit.op == push || exit.op == *order->first)) return {};
   }
@@ -240,6 +243,7 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
     slots[store.slot.value] = 1;
     previous = &store;
   }
+  requires_census = !prologue;
   return push;
 }
 
@@ -280,7 +284,7 @@ std::variant<NativeModuleClassStorage, ClassInitializerError> NativeModuleClassS
       }
       const auto& order = std::get<EffectOrder>(built);
       result.allocation_ = ProveNativeModuleStorage(
-          graph, topology, order, result.stores_, initializers);
+          graph, topology, order, result.stores_, initializers, result.requires_census_);
     }
     return result;
   } catch (Error error) { return error;
@@ -336,7 +340,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     require(!sendable || IsSendableTopology(graph, *sendable));
     ClassProjection result;
     if (module_storage) {
-      require(sendable && storage == ClassStorageSource::kModulePrologue && module_storage->Matches(graph, *sendable));
+      require(sendable && storage != ClassStorageSource::kExplicit && module_storage->Matches(graph, *sendable));
       result.sendable_stores = module_storage->TakeStores();
     } else if (sendable) {
       FindSendableClassStores(graph, *sendable, result.sendable_stores);
@@ -363,7 +367,7 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
     home_consumers.reserve(instances.size());
     for (const auto& instance : instances) { home_consumers.push_back(instance.method); }
     std::sort(home_consumers.begin(), home_consumers.end(), [&](OpId a, OpId b) { return a < b; });
-    const bool native_storage = storage == ClassStorageSource::kModulePrologue &&
+    const bool native_storage = storage != ClassStorageSource::kExplicit &&
         !result.sendable_stores.empty();
     const bool combined_order = (native_storage && !module_storage) || !requested.empty() || !instances.empty() ||
         !private_installations.empty();
@@ -421,9 +425,13 @@ std::variant<ClassProjection, ClassInitializerError> ProjectClassMembers(
       }
       if (native_storage && (effects || module_storage)) {
         const auto capacity = result.owners.capacity();
-        const auto allocation = module_storage ? module_storage->Allocation()
-            : ProveNativeModuleStorage(graph, *sendable, *effects, result.sendable_stores, requested);
-        if (allocation) BindNativeModuleStorage(graph, *allocation, result);
+        bool needs_census = module_storage && module_storage->RequiresCensus();
+        const auto allocation = module_storage ? module_storage->Allocation(storage)
+            : ProveNativeModuleStorage(graph, *sendable, *effects, result.sendable_stores, requested, needs_census);
+        if (allocation && (!needs_census || storage == ClassStorageSource::kRecord)) {
+          BindNativeModuleStorage(graph, *allocation, result);
+          result.requires_unobserved_head = needs_census && result.sendable_allocation.has_value();
+        }
       }
       // The caller keeps only the projected ownership and source evidence.
       return std::move(result);
