@@ -135,6 +135,74 @@
         "--output=tests/integration/fixtures/for_of_user_try/member.default.abc",
         "tests/integration/fixtures/for_of_user_try/member.js"
       ]
+    },
+    {
+      "source": "main.js",
+      "abc": "main.O1.abc",
+      "mode": "O1",
+      "source_sha256": "46c1b1ae89dd30a067bc54883583c8154c689096dc4fb747e00acec5a884044d",
+      "abc_sha256": "62909129a3f06e50e0119c75ae341529202cc34deceb5b8709bd28621bc9a747",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=for_of_user_try_main",
+        "--source-file=main.js",
+        "--output=tests/integration/fixtures/for_of_user_try/main.O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/for_of_user_try/main.js"
+      ]
+    },
+    {
+      "source": "async.js",
+      "abc": "async.O1.abc",
+      "mode": "O1",
+      "source_sha256": "a98c8a42ad61eb7ff39026f1f685a94ace8064e3fdef5574b6bc9e4856acc0b2",
+      "abc_sha256": "3b69ae5329055255f0474d4d49a5f708a2a4b3f0a734c204c3e538695f3bb97f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=for_of_user_try_async",
+        "--source-file=async.js",
+        "--output=tests/integration/fixtures/for_of_user_try/async.O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/for_of_user_try/async.js"
+      ]
+    },
+    {
+      "source": "finally.js",
+      "abc": "finally.O1.abc",
+      "mode": "O1",
+      "source_sha256": "4cda8e875ecf83d0eea95fb5d139253818b15ec7816b36d1aead5d5ad9184412",
+      "abc_sha256": "3d558780d2df87b70e84b0fa515a6275f68e46e9e6719e6ef081da94c348c8b8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=for_of_user_try_finally",
+        "--source-file=finally.js",
+        "--output=tests/integration/fixtures/for_of_user_try/finally.O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/for_of_user_try/finally.js"
+      ]
+    },
+    {
+      "source": "member.js",
+      "abc": "member.O1.abc",
+      "mode": "O1",
+      "source_sha256": "7844301b1a0f6119d0f37c1e21eb8f90817db34b27e4ac22d121680c00707879",
+      "abc_sha256": "44e29ac5ea23d47906d5b7d7b4ee7064cf04dc0cb44a224eb9cc736608bb9b13",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=for_of_user_try_member",
+        "--source-file=member.js",
+        "--output=tests/integration/fixtures/for_of_user_try/member.O1.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/for_of_user_try/member.js"
+      ]
     }
   ]
 }

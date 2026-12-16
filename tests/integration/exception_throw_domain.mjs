@@ -38,9 +38,10 @@ function run(f,mode,outcome){const log=[],error={code:23,message:'failure'};let 
 let count=0;for(const mode of ['normal','break','throw'])for(const outcome of ['object','missing','null','getter','call','primitive']){assert.deepEqual(run(fn(actual),mode,outcome),run(fn(original),mode,outcome));++count;}
 if(actual.Tool)assert.equal(new actual.Tool().good(),7);console.log(count);`);
  for(const [contract,flags] of [['source',['--language-source']],['default',[]]])
- for(const name of ['handler','close','loop','member'])for(const mode of ['O0','default']){
+ for(const name of ['handler','close','loop','member'])for(const mode of ['O0','O1','default']){
   const out=join(scratch,`${contract}-${name}-${mode}`);
-  run(engine,[join(fixtures,name+(mode==='O0'?'':'.default')+'.abc'),out,'--value-source',...flags]);
+  const input = join(fixtures, registry.fixtures.find(f => f.source === name + '.js' && f.mode === mode).abc);
+  run(engine,[input,out,'--workers','8','--value-source',...flags]);
   const [r]=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
   // Default builds record zero-size handlers (extent inferred from the normal
   // join) and empty protected ranges (inactive). Every build, including the
@@ -52,20 +53,11 @@ if(actual.Tool)assert.equal(new actual.Tool().good(),7);console.log(count);`);
     const metadata=JSON.parse(readFileSync(join(out,r.metadata)));
     const method=metadata.methods.find(m=>m.runtime_name==='query');assert.ok(method);
     assert.match(run(join(dirname(engine),'close_completion_probe'),
-      [join(fixtures,'loop.abc'),String(method.entity),'--control']),/protocol-control units=/);
+      [input,String(method.entity),'--control']),/protocol-control units=/);
    }
    const reference=join(scratch,name+'-original.mjs');writeFileSync(reference,readFileSync(join(fixtures,name+'.js')));
    loopCases+=Number(run(process.execPath,[loopRunner,pathToFileURL(resolve(output)).href,pathToFileURL(resolve(reference)).href]));
    continue;
-  }
-  if(name==='member') {
-   assert.equal(r.source_status,4,JSON.stringify(r));
-   const [omitted]=r.source_omitted_members;
-   assert.deepEqual(omitted.causes,[{domain:'abcd::source::PhasedMethodError',value:6},{domain:'abcd::source::ExceptionControlError',value:4}]);
-   assert.equal(omitted.exception_region.region,0);
-   const output=join(out,r.incomplete_source);run(process.execPath,['--check',output]);
-   const check=run(process.execPath,['--input-type=module','-e',`const m=await import(${JSON.stringify(pathToFileURL(resolve(output)).href)});console.log(new m.Tool().good(), typeof new m.Tool().query);`]);
-   assert.equal(check.trim(),'7 undefined');++partial;continue;
   }
   assert.equal(r.source_status,0,JSON.stringify(r));++published;
   const output=join(out,r.source);run(process.execPath,['--check',output]);assert.equal(evaluate(output),expected);handlerCases+=5;

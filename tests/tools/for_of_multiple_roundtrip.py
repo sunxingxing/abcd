@@ -53,14 +53,14 @@ def main():
         folder.mkdir()
         exported = folder / "export"
         subprocess.run([args.engine, str(args.fixtures / (name + ".abc")), str(exported),
-                        "--value-source", "--language-source"], check=True, capture_output=True)
+                        "--workers", "8", "--value-source", "--language-source"], check=True, capture_output=True)
         record, = [r for r in json.loads((exported / "manifest.json").read_text())["records"]
                    if r["source_status"] != 2]
         assert record["source_status"] == 0, record
         emitted = exported / record["source"]
         subprocess.run(["node", "--check", str(emitted)], check=True)
         row = {"fixture": name, "bytecode": {}}
-        for mode in ("default", "O0"):
+        for mode in ("default", "O0", "O1"):
             texts = {}
             commands = {}
             for side, source in (("original", args.fixtures / (name + ".js")), ("emitted", emitted)):
@@ -90,8 +90,8 @@ writeFileSync(file,source);console.log(edits.length);
                 command = [grouping.ES2ABC, "--module", "--merge-abc",
                            "--record-name=for_of_multiple_" + name, "--source-file=input.js",
                            "--extension=js", "--output=" + str(abc)]
-                if mode == "O0":
-                    command.append("--opt-level=0")
+                if mode != "default":
+                    command.append("--opt-level=" + mode[1:])
                 command.append(str(path))
                 commands[side] = command
                 assert grouping.run(command, dest / "compile.log") == 0
@@ -118,7 +118,7 @@ writeFileSync(file,source);console.log(edits.length);
                                      "methods": rows, "commands": commands}
             metadata = folder / ("recompiled-" + mode)
             subprocess.run([args.engine, str(folder / ("emitted-"+mode) / "input.abc"),
-                            str(metadata)], check=True, capture_output=True)
+                            str(metadata), "--workers", "8"], check=True, capture_output=True)
             records = json.loads((metadata / "manifest.json").read_text())["records"]
             infos = [json.loads((metadata / r["metadata"]).read_text()) for r in records]
             method = next(m for r in infos for m in r.get("methods", []) if m["runtime_name"] == args.export)
@@ -149,8 +149,8 @@ writeFileSync(file,source);console.log(edits.length);
 
         report["records"].append(row)
     (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(json.dumps({"recompiled": len(report["records"]) * 2,
-                      "methods_compared": 4,
+    print(json.dumps({"recompiled": sum(len(r["bytecode"]) for r in report["records"]),
+                      "methods_compared": sum(len(v["methods"]) for r in report["records"] for v in r["bytecode"].values()),
                       "recompiled_protocol_verified": sum(v["recompiled_protocol_verified"] for r in report["records"] for v in r["bytecode"].values()),
                       "identical_records": sum(v["equal"] for r in report["records"] for v in r["bytecode"].values()),
                       "identical_methods": sum(m["equal"] for r in report["records"] for v in r["bytecode"].values() for m in v["methods"])}))
