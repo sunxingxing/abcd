@@ -382,7 +382,9 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     bodies.insert(0, helper);
   }
   if (!gap.class_signature) return;
-  fields_published = fields_published && gap.private_installation.has_value();
+  // Only commented fragments may use the checked template window. The
+  // complete class still needs a separate installation and lifetime proof.
+  fields_published = fields_published && (gap.private_installation || gap.template_window);
   const auto& signature = *gap.class_signature;
   if (signature.Constructor().value >= index.methods.size() ||
       roles.At(signature.Constructor()) != analysis::MethodRole::kConstructor) return;

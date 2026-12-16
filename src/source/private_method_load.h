@@ -27,7 +27,8 @@ enum class TemplateProjection { kApplied, kContext, kBody };
       continue;
     }
     const auto& load = *field.method_load;
-    if (!context || !context->ClassContext() || !context || !context->ClassContext()->TemplateSite() ||
+    if (!context || !context->ClassContext() ||
+        context->ClassContext()->PrivateFieldOwner() != std::pair{field.field.creator, field.field.creation} ||
         field.field.kind != analysis::PrivateMemberKind::kInstanceMethod ||
         field.action != analysis::PrivateFieldAction::kRead ||
         field.field.ordinal != load.address.slot.value) return TemplateProjection::kContext;
