@@ -276,7 +276,7 @@ globalThis.abcdOracleTrace = JSON.stringify(rows);
             if protected:
                 body = 'try {\n' + body + '} catch (error) { return [error, {caught: true}]; }\n'
             source.write_text('export function bind(source, key) {\n' + body + '}\n')
-            for original_level in (0, 2):
+            for original_level in (0, 1, 2):
                 abc = root / 'bind.abc'
                 compile_source(source, abc, original_level, 'js')
                 expected = trace(abc, key == 'key')
@@ -293,7 +293,7 @@ globalThis.abcdOracleTrace = JSON.stringify(rows);
                 assert emitted.suffix == '.ets', emitted
                 if name == 'reserved-name':
                     assert 'let selectRestKey0 =' not in emitted.read_text()
-                for roundtrip_level in (0, 2):
+                for roundtrip_level in (0, 1, 2):
                     compiled = root / 'roundtrip.abc'
                     compile_source(emitted, compiled, roundtrip_level, 'ts')
                     actual = trace(compiled, key == 'key')
