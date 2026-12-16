@@ -1993,13 +1993,43 @@ void CallbackTransport() {
     Check(live.live_in.Contains({{1},{0}}) == (length <= 128));
     for(bool refined:{false,true}) {
       if(refined)flow.original_effects={std::nullopt,SourceEffects{}};
-      const auto states=std::get<FlowValueStates>(BuildFlowValueStates(flow,nullptr,&tree,&input));
+      std::optional<BindingActions> actions;
+      const auto states=std::get<FlowValueStates>(BuildFlowValueStates(flow,nullptr,&tree,&input,&actions));
+      Check(actions.has_value()==(length>kDirectBindingFlowSize));
+      if (actions) {
+        const auto reused=std::get<FlowLiveness>(AnalyzeInitializerLiveness(flow,&*actions));
+        Check(reused.reachable==live.reachable && reused.live_definitions==live.live_definitions);
+        Check(reused.live_in.size()==live.live_in.size());
+        for(const auto fact:live.live_in)Check(reused.live_in.Contains(fact));
+      }
       const auto entry=[&](unsigned b) {
         return std::binary_search(states.states.begin(),states.states.end(),LiveBinding{flow.entry,{b}});
       };
       Check(entry(1) && entry(0)==refined);
     }
   }
+}
+
+void SharedActionsKeepSeparatePaths() {
+  RecoveryFlow flow;
+  flow.events.resize(3);
+  flow.bindings.resize(2);
+  flow.bindings[1].allocation=FlowPoint{1};
+  flow.entry={0};
+  flow.edges={FlowEdge{{0},{2}},FlowEdge{{1},{2},FlowCompletion::kNormal,FlowLink{0}}};
+  flow.events[0].outgoing=0;
+  flow.events[1].outgoing=1;
+  flow.events[2].incoming=1;
+  // The second predecessor is unreachable but the full graph must retain it.
+  const BindingActions actions(flow);
+  Check(actions.ActionsAt({1}).size()==1);
+  const std::vector<std::uint8_t> reachable{1,0,1};
+  const LiveBinding join{{2},{0}};
+  const BindingPaths all(flow,actions);
+  const BindingPaths executable(flow,actions,reachable);
+  Check(all.Source(join,false)==join);
+  Check(executable.Source(join,false).point==flow.entry);
+  Check(all.Source(join,false)==join);
 }
 
 void CanonicalBoundaries() {
@@ -3103,6 +3133,7 @@ int main(int argc,char** argv) {
   RetainedRecoverySubtrees();
   if (argc == 2 && std::string_view(argv[1]) == "--stage-retention") return 0;
   CallbackTransport();
+  SharedActionsKeepSeparatePaths();
   CanonicalBoundaries();
   SharedPhysicalPredecessors();
   CheckCarriedRecovery();

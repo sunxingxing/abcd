@@ -41,7 +41,11 @@ void Captures(std::uint32_t count) {
   const auto checked = VerifyFunctionCaptures(input, values.graph, *values.environments);
   test::Check(std::holds_alternative<std::uint64_t>(checked));
 
-  test::Check(std::holds_alternative<std::uint64_t>(VerifyFunctionCaptures(input, values.graph, *values.environments)));
+  // A freshly verified environment still requires independent source-site coverage.
+  const auto empty_body = test::Body(std::vector<std::uint8_t>{kReturnUndefined});
+  const auto empty_input = Input(empty_body, InputCaptureMode::kConditional);
+  const auto mismatched = BuildFunctionEnvironments(empty_input, values.graph);
+  test::Check(std::holds_alternative<FunctionCaptureError>(mismatched));
 
   const auto cells = std::get<CellPlan>(BuildCellPlan(values.graph, *values.environments));
   test::Check(cells.cells.size() == 1 && cells.accesses.size() == 2 * count &&

@@ -18,6 +18,8 @@ enum class FunctionCaptureError : std::uint8_t {
 [[nodiscard]] std::variant<std::optional<IncomingCell>, FunctionCaptureError> CheckSignatureCapture(
     const DefaultBody&, const analysis::ValueProgram&,
     std::span<const analysis::SemanticInstruction>, analysis::InstructionId);
+[[nodiscard]] std::variant<analysis::ValueEnvironments, analysis::ValueEnvironmentError, FunctionCaptureError>
+BuildFunctionEnvironments(const FunctionInput&, const analysis::ValueProgram&);
 // Check incoming cell occurrences after work-graph rewrites against immutable
 // input. IDs are connected through original instruction origins, never by
 // comparing EnvironmentIds from different indexes or by matching source names.

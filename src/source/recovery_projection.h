@@ -7,6 +7,7 @@
 #include "expression_children.h"
 #include "flow_constants.h"
 #include "flow_dominance.h"
+#include "binding_actions.h"
 namespace abcd::source {
 struct RecoveryValueIdentities {
   std::vector<std::optional<SymbolId>> bindings;
@@ -97,6 +98,7 @@ struct RecoveryExpressionInput {
 struct RecoveryProjection {
   RecoveryExpressions expressions;
   RecoveryFlow flow;
+  std::optional<BindingActions> binding_actions;
   std::vector<std::uint8_t> initialized_reads;
 };
 struct UnpairedExceptionStages {

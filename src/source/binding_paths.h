@@ -3,12 +3,12 @@
 #ifndef ABCD_SOURCE_BINDING_PATHS_H_
 #define ABCD_SOURCE_BINDING_PATHS_H_
 #include "flow_dominance.h"
+#include "binding_actions.h"
 
 namespace abcd::source {
 class BindingPaths {
  public:
-  struct Action {FlowPoint point;SymbolId binding;auto operator<=>(const Action&)const=default;};
-  BindingPaths(const RecoveryFlow& flow, std::span<const std::uint8_t> reachable = {},
+  BindingPaths(const RecoveryFlow& flow, const BindingActions& actions, std::span<const std::uint8_t> reachable = {},
       std::vector<SoleFlowEdge> parents = {}) : flow(flow),reachable(reachable) {
     using Error=TreeStructureError;
     const auto count=flow.events.size();
@@ -51,25 +51,6 @@ class BindingPaths {
         pending.push_back({static_cast<std::uint32_t>(i)});
       }
     }
-    for(const auto& definition:flow.definitions){actions.push_back({definition.point,definition.binding});}
-    for(const auto& reference:flow.references){if(reference.kind==FlowReferenceKind::kWrite)actions.push_back({reference.point,reference.binding});}
-    for(std::size_t i=0;i<flow.bindings.size();++i){if(flow.bindings[i].allocation)actions.push_back({*flow.bindings[i].allocation,SymbolId{static_cast<std::uint32_t>(i)}});}
-    const auto action_less=[&](const Action& a,const Action& b){return a<b;};
-    std::sort(actions.begin(),actions.end(),action_less);
-    actions.erase(std::unique(actions.begin(),actions.end()),actions.end());
-    // Every forest edge examines only the actions at its predecessor.
-    // Keep point order, but find its row without searching all action sites.
-    if(!actions.empty()) {
-      RequireTree(actions.size()<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      action_offsets.resize(count+1);
-      for(const auto& action:actions) {
-        RequireTree(action.point.value<count,Error::kOwnership);
-        ++action_offsets[static_cast<std::size_t>(action.point.value)+1];
-      }
-      for(std::size_t i=1;i<action_offsets.size();++i) {
-        action_offsets[i]+=action_offsets[i-1];
-      }
-    }
     // Path-copying array: O(log B) per actual binding action, O(log B) per
     // query. No B-element environment copy and no graph walk per binding.
     states.resize(count);
@@ -92,7 +73,7 @@ class BindingPaths {
       auto& state=states[point.value];
       if(const auto parent=parents[point.value].Only()) {
         const auto& edge=flow.edges[*parent];state=states[edge.from.value];++state.depth;
-        for(const auto& action:ActionsAt(edge.from)) {
+        for(const auto& action:actions.ActionsAt(edge.from)) {
           state.map=set(set,state.map,0,flow.bindings.size(),action.binding,point);
         }
         if(flow.events[edge.from.value].MayInvokeUserCode(edge.completion))state.callback=point;
@@ -129,22 +110,17 @@ class BindingPaths {
         states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
     return LiveBinding{point,fact.binding};
   }
-  std::span<const Action> ActionsAt(FlowPoint point) const {
-    if(action_offsets.empty())return {};
-    const auto first=action_offsets[point.value];
-    const auto last=action_offsets[static_cast<std::size_t>(point.value)+1];
-    return std::span<const Action>{actions}.subspan(first,last-first);
-  }
  private:
   const RecoveryFlow& flow;
   std::span<const std::uint8_t> reachable;
-  std::vector<Action> actions;
-  std::vector<std::uint32_t> action_offsets;
   struct MapNode {FlowLink left,right;FlowPoint value;};
   std::vector<MapNode> maps;
   struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
   std::vector<State> states;
 };
-std::variant<FlowLiveness,TreeStructureError> AnalyzeInitializerLiveness(const RecoveryFlow&);
+std::variant<FlowLiveness,TreeStructureError> AnalyzeInitializerLiveness(
+    const RecoveryFlow&, const BindingActions* = nullptr);
+std::variant<FlowDemand,TreeStructureError> AnalyzeInitializerDemand(
+    const RecoveryFlow&, const BindingActions*);
 }
 #endif
