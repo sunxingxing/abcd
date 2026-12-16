@@ -269,11 +269,20 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     const abc::MetadataIndex& index, const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
     const analysis::ClassMethodSites& sites, const analysis::FunctionCreationSites& functions,
     abc::EntityOffset creator, RouteInputIdentity identity,
-    FamilySourceDestination destination,
+    const GlobalScope& record_scope,
     bool fields_published, std::span<const PrefixCaptureBinding> captures) {
   const auto* installation = cleanup.PrivateNamesAt(gap.failed_pc);
   if (!installation || installation->allocation_site != gap.begin ||
       (gap.class_signature && installation->class_site != gap.class_signature->ClassSite())) return;
+  // Borrow the record inventory for both checks. A missing class name
+  // cannot rule out shadowing, so leave free globals unsupported there.
+  auto class_scope = record_scope;
+  std::optional<std::string_view> class_name;
+  if (gap.class_signature && gap.class_signature->Constructor().value < index.methods.size()) {
+    class_name = RuntimeName(index.methods[gap.class_signature->Constructor().value]);
+    if (class_name && IsSourceIdentifier(*class_name)) class_scope.class_binding = *class_name;
+    else class_name.reset();
+  }
   std::vector<std::uint16_t> field_names;
   if (fields_published) {
     for (const auto& field : gap.private_field_declarations) field_names.push_back(field.ordinal);
@@ -303,14 +312,15 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       MethodElapsed elapsed;
       MethodTiming timer(method.offset,elapsed);
       const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
+      const auto* scope = context && class_name ? &class_scope : nullptr;
       auto prepared = context
           ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,
-                std::span<const PrefixCaptureBinding>(at.begin(),at.end()))
+                std::span<const PrefixCaptureBinding>(at.begin(),at.end()),scope)
           : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,*gap.class_signature,identity,creator,fields);
       const auto* verified = std::get_if<VerifiedFunction>(&prepared);
       if (!verified) return;
       std::ostringstream text;
-      const auto printed = PrintPrivateClassMember(*verified,field_names,text);
+      const auto printed = PrintPrivateClassMember(*verified,field_names,text,scope);
       timer.Finish();
       if (std::holds_alternative<PrintedFunction>(printed))
         AppendSourceComment(bodies,text.view(),"// Recovered Ark class member bodies\n");
@@ -332,8 +342,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
   if (signature.Constructor().value >= index.methods.size() ||
       roles.At(signature.Constructor()) != analysis::MethodRole::kConstructor) return;
   const auto& constructor = index.methods[signature.Constructor().value];
-  const auto name = RuntimeName(constructor);
-  if (!name || !IsSourceIdentifier(*name)) return;
+  if (!class_name) return;
   const auto append = [&](std::string_view text) {
     output.append(text);
     return true;
@@ -345,7 +354,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     return append(");\n");
   };
   const auto begin = output.size();
-  if (!append("\nRecovered class signatures for ") || !append(*name) ||
+  if (!append("\nRecovered class signatures for ") || !append(*class_name) ||
       !append(" (bodies omitted, parameter names synthesized)\n  constructor") || !parameters(signature.Frame().parameters)) {
     output.resize(begin);
     return;
@@ -400,7 +409,7 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     const auto occurrence = sites.FindOccurrence(method.offset,creator,signature.ClassSite(),member.property);
     if (!occurrence) continue;
     auto selected = ClassTreeContext::Resolve(file,header,index,lookup,roles,sites,*occurrence,
-        identity,destination);
+        identity,record_scope.family_destination);
     auto* context = std::get_if<ClassTreeContext>(&selected);
     if (!context) continue;
     // Metadata without the default/rest proof cannot recover a shorter
@@ -1203,7 +1212,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       if ((record_gap->class_signature || !record_gap->private_methods.empty()) &&
           classes && functions && function->cleanup)
         AppendPrivateClassSignatures(gap_notice,bodies,*record_gap,function->cleanup->Proof(),
-            file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,
+            file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope,
             fields_published,prefix_bindings);
       gap_notice += " */\n";
       gap_notice += key_inputs;

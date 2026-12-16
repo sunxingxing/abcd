@@ -58,7 +58,7 @@ class VerifiedFunction {
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassMember(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, ClassTreeContext&&,
       std::span<const analysis::PrivateFieldSite>,
-      std::span<const PrefixCaptureBinding> prefix_captures = {});
+      std::span<const PrefixCaptureBinding> prefix_captures = {}, const GlobalScope* scope = nullptr);
   [[nodiscard]] static std::variant<VerifiedFunction, FunctionPrepareFailure> PreparePrivateClassConstructor(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&, const PrivateClassSignature&,
       RouteInputIdentity, abc::EntityOffset creator, std::span<const analysis::PrivateFieldSite>);
