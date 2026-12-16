@@ -65,6 +65,50 @@ async function observeNested(Fixture, mode) {
 }
 
 try {
+  // After an abrupt exit restores the iteration environment, the ordinary
+  // module read and the new closure must agree on the receiver's lifetime.
+  for (const level of [0, 2]) for (const asyncMethod of [false, true])
+    for (const deferred of [false, true]) {
+      const label = 'renewed-capture-' + [level, asyncMethod, deferred].join('-');
+      const program = `const marker = 9;
+        export function keep() { return marker; }
+        export class Task {
+          ${asyncMethod ? 'async' : ''} run(h) {
+            const owner = this;
+            h.save(() => owner);
+            try {
+              for (let i = 0; i < 2; ++i) {
+                if (h.stop(i)) return owner;
+                const sample = h.work(i);
+                h.save(() => sample);
+              }
+            } finally { h.done(); }
+            return h.finish(marker, ${deferred ? '() => owner' : 'owner'});
+          }
+        }`;
+      const {record, output} = recover(label, level, program, 24);
+      assert.equal(record.source_status, deferred ? 5 : 0, label);
+      const text = readFileSync(join(output, record.approximate_source ?? record.source), 'utf8');
+      assert.doesNotMatch(text, /UNRECOVERED/);
+      if (deferred) assert.match(text, /APPROXIMATE.*unresolved frame join/);
+      const observe = async (Task, mode) => {
+        const owner = new Task(), saved = [], log = [];
+        const hooks = {
+          save(fn) { saved.push(fn); },
+          stop(i) { return i === 1 && mode === 'stop'; },
+          work(i) { if (mode === 'work') throw Error('work'); return i + 3; },
+          done() { log.push('done'); if (mode === 'done') throw Error('done'); },
+          finish(n, target) { log.push(n); return deferred ? target() : target; },
+        };
+        try { log.push(await owner.run(hooks) === owner); }
+        catch (error) { log.push(error.message); }
+        return [log, saved.map(read => { const x = read(); return x === owner ? 'owner' : x; })];
+      };
+      const original = await load(program), recovered = await load(text);
+      for (const mode of ['normal', 'stop', 'work', 'done'])
+        assert.deepEqual(await observe(recovered.Task, mode), await observe(original.Task, mode), label);
+    }
+
   // A deferred closure cannot use a selector designed for immediate reads.
   // Exercise ordinary source behavior separately from the physical frame claim.
   for (const level of [0, 2]) for (const variant of ['outer', 'module', 'plain']) {

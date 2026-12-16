@@ -430,6 +430,28 @@ std::vector<FrameCloseArrival> MergeCloseArrivals(std::span<const FrameCloseArri
   return combined;
 }
 
+std::optional<PhasedCaptureGap> ModuleFrameReadGap(const analysis::FramedValueInput& framed,
+    const analysis::EnvironmentCaptureTransitions& paths, analysis::EntryFrameCount entry_frames) {
+  using namespace analysis;
+  if (entry_frames.coverage != EntryFrameCoverage::kModuleChain) return {};
+  for (const auto& site : paths.sites) {
+    const auto* shallow = site.after_transition.Fixed();
+    const auto* ordinary = site.before_transition.Fixed();
+    if (!shallow || !ordinary) continue;
+    const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
+    const auto* load = std::get_if<LexicalLoad>(&insn.operation);
+    if (!load) continue;
+    const auto depth = load->address.depth.value;
+    const bool ordinary_in_chain = depth < ordinary->locals ||
+        std::uint64_t{ordinary->outer.value} + depth - ordinary->locals < entry_frames.value;
+    if (ordinary_in_chain && depth >= shallow->locals &&
+        std::uint64_t{shallow->outer.value} + depth - shallow->locals >= entry_frames.value)
+      return PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, load->address,
+          PhasedCaptureGapKind::kModuleChain};
+  }
+  return {};
+}
+
 std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedValueInput& framed,
     std::span<const analysis::EnvironmentFrameEdge> alternatives, analysis::EntryFrameCount entry_frames) {
   using namespace analysis;
@@ -448,22 +470,7 @@ std::optional<PhasedCaptureGap> FindModuleFrameReadGap(const analysis::FramedVal
   const auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, alternatives, {}, reads);
   const auto* paths = std::get_if<EnvironmentCaptureTransitions>(&traced);
   if (!paths) return {};
-  for (const auto& site : paths->sites) {
-    const auto* shallow = site.after_transition.Fixed();
-    const auto* ordinary = site.before_transition.Fixed();
-    if (!shallow || !ordinary) continue;
-    const auto& insn = framed.flow.instructions[framed.flow.nodes[site.phase.value].instruction.value];
-    const auto* load = std::get_if<LexicalLoad>(&insn.operation);
-    if (!load) continue;
-    const auto depth = load->address.depth.value;
-    const bool ordinary_in_chain = depth < ordinary->locals ||
-        std::uint64_t{ordinary->outer.value} + depth - ordinary->locals < entry_frames.value;
-    if (ordinary_in_chain && depth >= shallow->locals &&
-        std::uint64_t{shallow->outer.value} + depth - shallow->locals >= entry_frames.value)
-      return PhasedCaptureGap{insn.origin.value_or(insn.pc), insn.pc, load->address,
-          PhasedCaptureGapKind::kModuleChain};
-  }
-  return {};
+  return ModuleFrameReadGap(framed, *paths, entry_frames);
 }
 
 // CloneObjectLiteral binds an environment to buffered methods. Only the
@@ -679,6 +686,24 @@ std::optional<FrameReadArrivals> ProjectFrameReads(const analysis::FramedValueIn
   auto traced = AnalyzeEnvironmentCaptureTransitions(framed.flow, alternatives, {}, phases, inactive, &framed.ssa);
   const auto* paths = std::get_if<EnvironmentCaptureTransitions>(&traced);
   if (!paths) return {};
+  // Per-read selectors can refer to loader intrinsics, but cannot redirect
+  // a newly captured environment. Reuse the same physical arrivals to locate
+  // a proven chain crossing. Only the ordinary topology is asserted from the
+  // join onwards, subject to full family binding and lifetime verification.
+  if (entry_frames.coverage == EntryFrameCoverage::kModuleChain) {
+    for (std::size_t i = 0; i < paths->sites.size(); ++i) {
+      const auto* observer = std::get_if<EnvironmentFrameObserver>(&observations[i].operation);
+      if (!observer || *observer != EnvironmentFrameObserver::kCreateFunction ||
+          !paths->sites[i].after_transition.Witness()) continue;
+      if (auto crossing = ModuleFrameReadGap(framed, *paths, entry_frames)) {
+        crossing->kind = PhasedCaptureGapKind::kFrameSelection;
+        crossing->approximate_from_join = true;
+        gap = *crossing;
+        return {};
+      }
+      break;
+    }
+  }
   FrameReadArrivals result;
   const auto count = std::ranges::count_if(paths->sites, [&](const auto& site) {
     return site.after_transition.Witness() != nullptr;
