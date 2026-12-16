@@ -538,7 +538,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
   std::pmr::vector<std::optional<std::uint32_t>> bound_closes(&scratch);
   BreakRelays relays(scratch);
   if (has_ark_close || !native.enclosing_transfers.empty() || !native.yield_returns.empty() ||
-      !native.retained_returns.empty() || !frame_returns.empty()) {
+      native.view.retained_close_count || !frame_returns.empty()) {
     bound_closes.resize(native.view.closes.size());
     if (has_ark_close || !native.enclosing_transfers.empty() || !frame_returns.empty())
       BindCloseActions(relays,tree,native,f,close_entries,bound_closes,scratch,certificate && has_ark_close,frame_returns);
@@ -647,6 +647,32 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
     }
   }
   std::pmr::vector<std::uint8_t> retained_returns(&scratch);
+  if (native.view.retained_close_count && native.retained_returns.empty() && !f.original->notifications.empty()) {
+    retained_returns.resize(f.iteration_closes.size());
+    std::pmr::vector<std::optional<FlowPoint>> targets(tree.statements.size(), {}, &scratch);
+    for (const auto& port : f.original->notifications) {
+      Need(port.statement.value < targets.size() && port.notification.value < f.original_actions.size() &&
+          f.original_actions[port.notification.value]);
+      targets[port.statement.value] = f.original_actions[port.notification.value]->before;
+    }
+    for (std::size_t i = 0; i < native.view.closes.size(); ++i) {
+      const auto* close = native.view.closes[i];
+      if (!close || !close->requires_finalizer) continue;
+      Need(i < native.closes.size() && native.closes[i] && native.closes[i]->value < targets.size());
+      const auto statement = *native.closes[i];
+      const auto& semantics = f.statement_semantics[statement.value];
+      Need(semantics && semantics->abrupt && targets[statement.value]);
+      const auto entry = ArcTarget(f, *semantics->abrupt, FlowCompletion::kJump);
+      Need(entry.value < close_entries.size() && close_entries[entry.value]);
+      const auto selected = *close_entries[entry.value];
+      const auto& actual = f.iteration_closes[selected];
+      Need(!retained_returns[selected] && actual.pending == PendingCompletionKind::kBreak &&
+          actual.loop == native.statements[close->protocol.value] && actual.target == *targets[statement.value] &&
+          (!bound_closes[i] || bound_closes[i] == selected));
+      bound_closes[i] = selected;
+      retained_returns[selected] = 1;
+    }
+  }
   if (!native.retained_returns.empty()) {
     retained_returns.resize(f.iteration_closes.size());
     for (const auto& returned : native.retained_returns) {

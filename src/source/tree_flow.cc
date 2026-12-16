@@ -3531,27 +3531,32 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     }
     CompletionPlan owned_completions;
     const auto* completions = assembly ? assembly->Completions() : nullptr;
-    if (!completions && (!tree.finalizers.empty() || !tree.yield_returns.empty())) {
+    const auto plan = [&]() -> const CompletionPlan& {
+      if (completions) return *completions;
       Require(exceptions != nullptr, Error::kControl);
-      auto result = BuildCompletionPlan(graph, exceptions->regions, exceptions->control,
-          evaluation);
+      auto result = BuildCompletionPlan(graph, exceptions->regions, exceptions->control, evaluation);
       if (const auto* error = std::get_if<CompletionError>(&result)) {
-        if (*error == CompletionError::kWorkLimit) return Error::kWorkLimit;
-        if (*error == CompletionError::kResourceLimit) return Error::kResourceLimit;
-        return Error::kControl;
+        if (*error == CompletionError::kWorkLimit) throw Error::kWorkLimit;
+        if (*error == CompletionError::kResourceLimit) throw Error::kResourceLimit;
+        throw Error::kControl;
       }
       owned_completions = std::get<CompletionPlan>(std::move(result));
-    }
+      completions = &owned_completions;
+      return *completions;
+    };
+    const bool projected = !tree.finalizers.empty() || !tree.yield_returns.empty();
     // The internal handoff borrows completed path facts. Inverse tree and
     // independent VM port verification still check the actual source syntax.
-    const CompletionTreeView sequences(tree, completions ? *completions : owned_completions);
+    const CompletionTreeView sequences(tree, projected ? plan() : owned_completions);
     auto result = [&] {
       FlowCheck check(graph, control, evaluation, tree, sequences,
                       syntax.expression_scopes, exceptions, incoming, assembly);
-      auto flow = check.Run(iteration, enumeration);
-      return flow;
+      return check.Run(iteration, enumeration);
     }();
-    // The verifier's private arrays were destroyed after moving out TreeFlow.
+    // Unedited synchronous returns can still own a notification after close.
+    // Wait for the verified close boundaries before requesting a standalone plan.
+    if (!projected && evaluation.concurrent && result.for_of && !result.for_of->retained_close_sites.empty())
+      BindNotifiedReturns(graph, evaluation, plan(), result, tree);
     result.requires_ark_generator = syntax.requires_ark_generator;
     // The structural verifier's scope map was borrowed only during FlowCheck.
     return result;
