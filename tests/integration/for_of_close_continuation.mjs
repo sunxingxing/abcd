@@ -261,12 +261,14 @@ async function checkConditionalCleanup() {
     ['both', 'if (actions.enabled) actions.done(); else actions.other();'],
     ['nested', 'if (actions.enabled) { if (actions.extra) actions.done(); }'],
     ['successive', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
+    ['forward', 'if (actions.enabled) actions.done(); if (actions.extra) actions.other();'],
+    ['captured', 'if (actions.enabled) actions.done(actions.detail.value); if (actions.extra) actions.other();'],
     ['abrupt', 'if (actions.enabled) actions.done(); else throw actions.error;'],
     // A closure allocation needs a separate environment correspondence proof.
     ['closure', 'if (actions.enabled) actions.done(() => 1);'],
   ];
   const load = async code => (await import('data:text/javascript,' + encodeURIComponent(code))).Worker;
-  function observe(Worker, stop, enabled, extra, fault) {
+  async function observe(Worker, stop, enabled, extra, fault) {
     const events = [];
     const visit = name => {
       events.push(name);
@@ -281,18 +283,22 @@ async function checkConditionalCleanup() {
       fail(e) { events.push(e.message); },
       get enabled() { visit('enabled'); return enabled; },
       get extra() { visit('extra'); return extra; },
+      get detail() { visit('detail'); return {value: 7}; },
       done() { visit('done'); },
       other() { visit('other'); },
     };
-    try { events.push(new Worker().scan(items(), actions)); }
+    try { events.push(await new Worker().scan(items(), actions)); }
     catch (e) { events.push('throw', e.message); }
     return events;
   }
   for (const [name, cleanup] of cases) {
     const input = join(work, name + '.js');
+    const forwarded = name === 'forward' || name === 'captured';
     const code = `export class Worker {
       ready() { return true; }
-      scan(items, actions) {
+      ${forwarded ? 'async ' : ''}scan(items, actions) {
+        ${name === 'captured' ? 'actions.read = () => actions;' : ''}
+        ${forwarded ? 'try {' : ''}
         try {
           for (const item of items) {
             try { if (actions.stop(item)) return item; }
@@ -300,6 +306,7 @@ async function checkConditionalCleanup() {
             actions.use(item);
           }
         } finally { ${cleanup} }
+        ${forwarded ? '} catch (e) { actions.fail(e); }' : ''}
       }
     }`;
     writeFileSync(input, code);
@@ -328,9 +335,9 @@ async function checkConditionalCleanup() {
       assert.match(source, /APPROXIMATE/);
       const original = await load(code), recovered = await load(source);
       for (const stop of [0, 1, 2]) for (const enabled of [false, true]) for (const extra of [false, true])
-        for (const fault of ['', 'stop', 'use1', 'enabled', 'done', 'other']) {
-          assert.deepEqual(observe(recovered, stop, enabled, extra, fault),
-            observe(original, stop, enabled, extra, fault), JSON.stringify({name, level, stop, enabled, extra, fault}));
+        for (const fault of ['', 'stop', 'use1', 'enabled', 'extra', 'detail', 'close', 'done', 'other']) {
+          assert.deepEqual(await observe(recovered, stop, enabled, extra, fault),
+            await observe(original, stop, enabled, extra, fault), JSON.stringify({name, level, stop, enabled, extra, fault}));
         }
     }
   }
