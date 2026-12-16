@@ -699,7 +699,7 @@ class FlowCheck {
             jump->target == flow_.for_of->break_scopes[*route], Error::kPlacement);
         continue;
       }
-      Require(close->pending.kind==analysis::PendingCompletionKind::kBreak
+      Require(close->ResumeKind() == analysis::PendingCompletionKind::kBreak
           ? std::holds_alternative<BreakStmt>(syntax)
           : std::holds_alternative<ContinueStmt>(syntax),Error::kPlacement);
       if (direct(*close)) {

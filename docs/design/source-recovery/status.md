@@ -1,5 +1,13 @@
 # 当前状态
 
+## 迭代器关闭后继续外层循环
+
+- 共同原因。[外层循环用例](../../../tests/integration/for_of_close_continuation.mjs) 在 API 18、24 的 O1 下，for-in 和 while 均将回边交给前向布局，入口有入边而拒绝。保留回边后，原协议的 break 又与源码 continue 不一致。
+- 覆盖范围。同一测试中本层 continue 和双重 iterator 原来可通过。四种组合现均覆盖 O0/O1/O2、两种 API、空输入、多次执行、查找与关闭异常，逐项比对 Node 行为。未验证跨额外 finally 的其他变体。
+- 复用条件。[异常循环](../../../src/source/exception_loops.cc) 保留同一保护范围内到外层循环头的原始弧。沿用循环包含关系与控制计划。普通前向落点、原有终结器检查保留。
+- 单一依据。[发射分析](../../../src/source/for_of_emission.cc) 对照原目标阶段验证词法跳转。[ResumeKind](../../../src/source/for_of_emission.h) 供树流与恢复验证共用，分阶段复制仍先退出复制作用域。每个候选额外常数工作，无新增图、求解或缓存。
+- 重建 abc_structure，相关自建 CTest 24/24 通过。未运行全量语料、性能或 RSS 验收。
+
 ## O1 自建用例覆盖
 
 - 43 个集成测试增加 O1 路径，保留原优化级别。另运行数组解构单测，共 44/44 通过。
