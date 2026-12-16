@@ -657,6 +657,34 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       BuildNumericUpdates(graph, plan);
     }
     if (postfix) {
+      // Ark coerces a dynamic key after computing the RHS. Until the
+      // native postfix replay can retain that ordering, keep the original
+      // snapshots for updates feeding those values. Share one reverse walk
+      // across all affected fields, stopping at separately placed phi inputs.
+      std::vector<bool> late_inputs;
+      if (flow == EvaluationFlow::kNormal && plan.literals && !plan.literals->late_computed_keys.empty()) {
+        std::vector<analysis::OpId> pending;
+        late_inputs.resize(graph.ops.size());
+        const auto mark = [&](const analysis::OperandUse& use) {
+          const auto operand = ResolveEvaluationOperand(plan, use.operand);
+          const auto* value = std::get_if<analysis::ValueId>(&operand);
+          const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
+          if (!result || late_inputs[result->op.value]) return;
+          late_inputs[result->op.value] = true;
+          pending.push_back(result->op);
+        };
+        for (const auto id : plan.literals->definitions) {
+          if (!HasLateComputedKey(&*plan.literals, id)) continue;
+          const auto& field = graph.ops[id.value];
+          for (const auto& use : std::span(graph.uses).subspan(field.first_use.value, field.use_count))
+            if (use.role == analysis::OperandRole::kStoredValue) mark(use);
+        }
+        while (!pending.empty()) {
+          const auto& op = graph.ops[pending.back().value];
+          pending.pop_back();
+          for (const auto& use : std::span(graph.uses).subspan(op.first_use.value, op.use_count)) mark(use);
+        }
+      }
       // Readers of each value through register copies: live uses by non-copy
       // owners, chained by the operand's alias root in use order (one pass).
       std::vector<std::optional<analysis::UseId>> readers, next_reader;
@@ -696,7 +724,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           return std::binary_search(postfix_skip.begin(), postfix_skip.end(), id,
               [](analysis::OpId a, analysis::OpId b) { return a.value < b.value; });
         };
-        if (!unset(i) || skipped(inc)) continue;
+        if (!unset(i) || skipped(inc) || (!late_inputs.empty() && late_inputs[i])) continue;
         if (const auto* unary = std::get_if<analysis::ValueUnary>(&graph.ops[i].operation);
             unary && unary->op == analysis::UnaryOperator::kToNumeric) {
           // `o.m(x++)` on a captured binding: the conversion becomes native
@@ -743,6 +771,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             const auto& use = graph.uses[at->value];
             const auto* owner = std::get_if<analysis::OpId>(&use.owner);
             if (owner && *owner == cell->update) continue;
+            // The additional placement proof covers the old value as a
+            // field operand. It cannot authorize unrelated iterator updates.
+            if (!syntax.calls_with_arguments &&
+                (!owner || use.role != analysis::OperandRole::kStoredValue ||
+                 !plan.literals || !IsStagedLiteral(&*plan.literals, *owner))) later = false;
             ++others;
             // Normal evaluation can propose a cross-block use of the old
             // value. The enclosing operand interval must replay the full
@@ -759,6 +792,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (postfix_marked) *postfix_marked = true;
           continue;
         }
+        if (!syntax.calls_with_arguments) continue;
         const auto source = PostfixSource(graph, plan, inc);
         if (!source || !unset(source->value)) continue;
         std::size_t others = 0; bool later = true; std::optional<analysis::UseId> consumer;
@@ -1601,7 +1635,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluation(
   // Drop a proved-unplaceable assignment before retrying unrelated updates.
   const auto& syntax = *input.syntax;
   bool assignments = syntax.writes;
-  const bool postfix = syntax.conversions && syntax.numeric_updates && syntax.calls_with_arguments;
+  const bool postfix = syntax.conversions && syntax.numeric_updates &&
+      (syntax.calls_with_arguments || !object_definitions.empty());
   auto assignment_proposal = AssignmentProposal::kNone;
   bool marked = false;
   bool can_retry = false;

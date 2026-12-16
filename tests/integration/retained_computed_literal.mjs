@@ -13,6 +13,7 @@ const symbol = Symbol('field');
 const failure = new Error('original failure');
 const cases = [
   ['capture', 'return {[key]: hooks.values[index++]};', 'value'],
+  ['capture-after-call', 'hooks.tick(1); return {[key]: hooks.values[index++]};', 'sequence'],
   ['prefix', "return {['prefix' + index]: hooks.first(), [key]: hooks.values[index++]};", 'prefix'],
   ['suffix', "return {['prefix' + index]: hooks.values[index++], last: hooks.first()};", 'suffix'],
   ['independent-effects', 'return {[key]: (hooks.tick(), hooks.values[index++])};', 'sequence'],
@@ -148,7 +149,7 @@ async function checkRetainedObjectMutations() {
     ['final-prototype', '{first: input.read(index++), __proto__: input.spread()}'],
     ['nested-after-spread', '{...input.spread(), first: flag ? input.left() : input.right(), second: {nested: input.item ?? input.fallback()}, last: input.tick()}'],
     ['nested-without-spread', '{first: flag ? input.left() : input.right(), second: {nested: input.item ?? input.fallback()}, last: input.tick()}'],
-    ['early-spread', '{first: input.read(index++), ...input.spread(), last: input.tick()}', 'refused'],
+    ['early-spread', '{first: input.read(index++), ...input.spread(), last: input.tick()}'],
   ];
   const observe = (create, kind, throwsAt, flag) => {
     const events = [];
@@ -197,12 +198,12 @@ async function checkRetainedObjectMutations() {
     return {events, results, identities: objects.size};
   };
   let comparisons = 0;
-  for (const [name, literal, expected] of cases) {
+  for (const [name, literal] of cases) {
     const reference = `export function create(index, flag) {
       return function(input) { return ${literal}; };
     }`;
     const original = await import('data:text/javascript,' + encodeURIComponent(reference));
-    if (expected === 'refused') {
+    if (name === 'early-spread') {
       const {events} = observe(original.create, 'proxy', null, true);
       assert.ok(events.indexOf('getter') < events.indexOf('tick'));
     }
@@ -216,12 +217,6 @@ async function checkRetainedObjectMutations() {
       const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
       const record = records.find(row => row.source_status !== 2);
       assert.ok(record, stem);
-      if (expected === 'refused') {
-        assert.equal(record.source_status, 3, stem);
-        assert.ok(record.source_failure.causes.some(cause =>
-          cause.domain === 'abcd::source::EvaluationInputCheck' && cause.value === 8), stem);
-        continue;
-      }
       assert.ok(record.source_complete, `${stem} ${JSON.stringify(record.source_failure)}`);
       const restored = await import('data:text/javascript,' + encodeURIComponent(readFileSync(join(output, record.source), 'utf8')));
       for (const kind of ['proxy', null, 8, 'xy']) {

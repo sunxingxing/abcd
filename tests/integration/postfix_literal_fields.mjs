@@ -84,7 +84,80 @@ async function observe(run, inputType, failAt, replace) {
   }
 }
 
+async function checkAccessorFields() {
+  const expressions = ['n++', 'n--', '++n', 'n += 1', 'n = 2', 'n'];
+  for (const [index, expression] of expressions.entries()) {
+    const text = `export function make(n) {
+      return function () {
+        return {saved: ${expression}, get current() { return n; }, set current(v) { n = v; }};
+      };
+    }`;
+    const fixture = join(directory, 'accessor-' + index + '.js');
+    writeFileSync(fixture, text);
+    const original = (await load(text)).make;
+    for (const opt of [0, 2]) {
+      const output = join(directory, 'accessor-' + index + '-' + opt);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + opt, '--output=' + abc, fixture]);
+      execFileSync(engine, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const row = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.equal(row.source_status, 0, JSON.stringify(row.source_failure));
+      const recovered = (await load(readFileSync(join(output, row.source), 'utf8'))).make;
+      function trace(make, start) {
+        const next = make(start);
+        const first = next();
+        const values = [first.saved, first.current];
+        first.current = '11';
+        const second = next();
+        return [...values, second.saved, second.current, first.current];
+      }
+      for (const start of [3, '5', 8n]) {
+        if (start === 8n && expression === 'n += 1') continue;
+        assert.deepEqual(trace(recovered, start), trace(original, start));
+      }
+      // A failing conversion must leave the captured value available for retry.
+      if (expression === 'n++' || expression === 'n--') {
+        let reads = 0;
+        const fault = new Error();
+        const next = recovered({valueOf() { if (++reads === 1) throw fault; return 9; }});
+        assert.throws(next, error => error === fault);
+        const retry = next();
+        assert.deepEqual([retry.saved, retry.current, reads], [9, expression === 'n++' ? 10 : 8, 2]);
+      }
+    }
+  }
+}
+
+async function checkIteratorUpdate() {
+  const text = `export function make(n) {
+    return async function* (items) {
+      const view = {get size() { return n; }};
+      for await (const v of items) {
+        if (n-- <= 0) continue;
+        yield v;
+      }
+    };
+  }`;
+  const fixture = join(directory, 'iterator.js');
+  const output = join(directory, 'iterator');
+  writeFileSync(fixture, text);
+  execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+    '--opt-level=2', '--output=' + output + '.abc', fixture]);
+  execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
+  const row = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+  assert.equal(row.source_status, 0, JSON.stringify(row.source_failure));
+  const {make} = await load(readFileSync(join(output, row.source), 'utf8'));
+  const iterate = make(2);
+  const results = [];
+  for await (const value of iterate([4, 7, 9])) results.push(value);
+  for await (const value of iterate([1])) results.push(value);
+  assert.deepEqual(results, [4, 7]);
+}
+
 try {
+  await checkIteratorUpdate();
+  await checkAccessorFields();
   let comparisons = 0;
   for (const [index, form] of forms.entries()) {
     const text = source(form);

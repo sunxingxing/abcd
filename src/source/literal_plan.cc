@@ -1052,6 +1052,19 @@ void VerifyStaged(const analysis::ValueProgram& graph, const LiteralPlan& plan,
   }
 }
 struct FieldOwner { analysis::OpId allocation; analysis::OpId definition; };
+// Accessors and own writes share the descriptor sequence. A later Set
+// could call an accessor instead of defining a data property.
+std::vector<bool> DescriptorObjects(const analysis::ValueProgram& graph, Guards projected) {
+  std::vector<bool> objects;
+  for (auto owner : projected) {
+    if (!owner) continue;
+    Require(owner->value < graph.ops.size(), Error::kDefinition);
+    if (!std::holds_alternative<analysis::ValueObjectAllocation>(graph.ops[owner->value].operation)) continue;
+    if (objects.empty()) objects.resize(graph.ops.size());
+    objects[owner->value] = true;
+  }
+  return objects;
+}
 bool RequiresNativeDefinition(const analysis::ValueOperation& operation) {
   return std::holds_alternative<analysis::ValueCopyProperties>(operation) ||
       IsComputedDataDefinition(operation);
@@ -1063,6 +1076,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     std::vector<std::uint8_t>* built_keys = nullptr, const LiteralPath* checked_path = nullptr) {
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
+    const auto descriptors = DescriptorObjects(graph, projected);
     Require(guards.empty() || guards.size() == graph.ops.size(), Error::kDefinition);
     Require(projected.empty() || projected.size() == graph.ops.size(), Error::kDefinition);
     for (std::size_t i = 0; i < guards.size(); ++i) {
@@ -1134,7 +1148,8 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
         }
       }
       auto prior = object.allocation;
-      bool requires_native = indexed_staged;
+      bool requires_native = indexed_staged || (object.form == LiteralForm::kStatements &&
+          !descriptors.empty() && descriptors[object.allocation.value]);
       std::optional<std::uint32_t> previous_index;
       for (std::uint32_t i = 0; i < object.count; ++i) {
         const auto id = plan.definitions[next++];
@@ -1321,6 +1336,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       ++plan.objects[next - 1].count;
       plan.definitions[i] = fields[i].definition;
     }
+    const auto descriptors = DescriptorObjects(graph, projected);
     for (auto& object : plan.objects) {
       for (std::uint32_t p = 0; p < object.count; ++p) {
         const auto id = plan.definitions[object.first + p];
@@ -1329,6 +1345,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
       if (!staged_literals.empty() && staged_literals[object.allocation.value])
         object.form = LiteralForm::kStatements;
       if (object.form == LiteralForm::kStatements) {
+        object.requires_native = !descriptors.empty() && descriptors[object.allocation.value];
         if (plan.staged.empty()) plan.staged.resize(graph.ops.size());
         for (std::uint32_t p = 0; p < object.count; ++p) {
           const auto id = plan.definitions[object.first + p];

@@ -484,14 +484,16 @@ std::vector<Candidate> Candidates(const ValueProgram& graph,
   first.resize(graph.ops.size());
   std::vector<std::uint32_t> incoming;
   std::vector<std::uint8_t> retained;
-  const bool indexed = plan.literals && !plan.literals->indexed_commits.empty();
-  if (plan.object_rest || indexed) retained.resize(graph.ops.size());
+  const bool staged = plan.literals && (!plan.literals->indexed_commits.empty() ||
+      (!plan.object_definitions.empty() && !plan.literals->staged.empty()));
+  if (plan.object_rest || staged) retained.resize(graph.ops.size());
   if (plan.object_rest) PinObjectRests(plan, retained);
-  if (indexed) for (const auto& object : plan.literals->objects) {
-    // These own definitions are part of an unfinished native array. Its
-    // allocation cannot become a language snapshot on an internal base read.
+  if (staged) for (const auto& object : plan.literals->objects) {
     if (object.indexed_first) retained[object.allocation.value] = 1;
   }
+  // An internal base read cannot publish an unfinished array or object
+  // with methods whose home must be bound during construction.
+  if (staged) for (const auto& site : plan.object_definitions) retained[site.creation.value] = 1;
   // The first actual eager occurrence acquires initialization; later reads
   // retain its binding. Cross-block ownership remains the documented legacy
   // fast-path gap; this change does not expand that admission condition.
