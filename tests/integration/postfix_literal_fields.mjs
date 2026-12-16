@@ -157,7 +157,8 @@ async function checkIteratorUpdate() {
 
 async function checkLiveModuleFields() {
   const fields = ['seed', 'seed.value', 'seed.read(k())', 'o ? seed : k', 'o && seed.value',
-    'o ? seed.read(k()) : seed.value'];
+    'o ? seed.read(k()) : seed.value', 'o > 0 ? seed : k',
+    'o > 0 ? seed.read(k()) : o < 0 ? k() : seed.value'];
   for (const [index, field] of fields.entries()) {
     const body = `return {x: ${field}, get size() { return 1; }};`;
     const source = `
@@ -179,6 +180,19 @@ async function checkLiveModuleFields() {
         module.replace(seed);
         for (const run of [module.run, module.caught]) {
           const result = run(true, () => 5);
+          for (const n of [-1, 0, 1]) for (const fail of [0, 1, 2]) {
+            let reads = 0;
+            const input = {valueOf() {
+              results.push('test');
+              if (++reads === fail) throw new RangeError();
+              return n;
+            }};
+            const callback = () => { results.push('call'); return 5; };
+            try {
+              const {x} = run(input, callback);
+              results.push(x === seed ? 'live' : x === callback ? 'callback' : x);
+            } catch (error) { results.push('escaped', error.name); }
+          }
           results.push(result.x === seed ? 'live' : result.x, result.size);
         }
       }
