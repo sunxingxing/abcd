@@ -74,6 +74,43 @@
         "--output=tests/fixtures/isa/discarded_literal_prefix/api18-o2.abc",
         "tests/fixtures/isa/discarded_literal_prefix/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/discarded_literal_prefix/source.js",
+      "source_sha256": "02499143c132231daf5b584b97f11e92d1e39016485566478fbf00bd14c7906f",
+      "path": "tests/fixtures/isa/discarded_literal_prefix/api12-o1.abc",
+      "sha256": "8da1ef6483d75589e1b74f24df83785272f411c58f528f8e33ef75d88137759d",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=discarded_literal_prefix",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/discarded_literal_prefix/api12-o1.abc",
+        "tests/fixtures/isa/discarded_literal_prefix/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/discarded_literal_prefix/source.js",
+      "source_sha256": "02499143c132231daf5b584b97f11e92d1e39016485566478fbf00bd14c7906f",
+      "path": "tests/fixtures/isa/discarded_literal_prefix/api18-o1.abc",
+      "sha256": "e57664ae647280d270415a31e591174b203f2d3b3120a7cdd2b3d6f40da8de51",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=discarded_literal_prefix",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/discarded_literal_prefix/api18-o1.abc",
+        "tests/fixtures/isa/discarded_literal_prefix/source.js"
+      ]
     }
   ]
 }

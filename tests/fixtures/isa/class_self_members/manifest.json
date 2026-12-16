@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/class_self_members/members-o0.abc",
     "tests/fixtures/isa/class_self_members/members.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/class_self_members/members-o1.abc",
+   "sha256": "8a37a0c9aeb8e5e39f9e09136c3ada4a97ff8c44484804c8078125cdd9ebb2df",
+   "source": "tests/fixtures/isa/class_self_members/members.js",
+   "source_sha256": "b2c37639ffde0e61ebce747db4e831ee9a8f3b0f12f2c0ebaf04550468cae8d4",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=class_self_members",
+    "--source-file=members.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/class_self_members/members-o1.abc",
+    "tests/fixtures/isa/class_self_members/members.js"
+   ]
   }
  ]
 }

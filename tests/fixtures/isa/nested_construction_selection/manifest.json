@@ -38,6 +38,25 @@
         "--output=tests/fixtures/isa/nested_construction_selection/O2.abc",
         "tests/fixtures/isa/nested_construction_selection/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/nested_construction_selection/source.js",
+      "source_sha256": "edd5eece66dbfb65b02fb58328c82639aa60256f3e0287858c7cb6e20a597ad5",
+      "path": "tests/fixtures/isa/nested_construction_selection/O1.abc",
+      "sha256": "0d1bd5055585d2b6de3f05102af3125906cfaa40a45738429697d3950a379867",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_construction_selection",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/nested_construction_selection/O1.abc",
+        "tests/fixtures/isa/nested_construction_selection/source.js"
+      ]
     }
   ],
   "oracle_dependencies": [

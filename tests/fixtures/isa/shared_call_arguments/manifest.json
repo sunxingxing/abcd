@@ -31,6 +31,22 @@
         "--output=tests/fixtures/isa/shared_call_arguments/shared-o0.abc",
         "tests/fixtures/isa/shared_call_arguments/shared.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/shared_call_arguments/shared-o1.abc",
+      "sha256": "341f392a689063bb4f4dda6b6ddad35c4c04e4959e3b6409d75d6f45ba23a0e4",
+      "source": "tests/fixtures/isa/shared_call_arguments/shared.js",
+      "source_sha256": "7b890c6ca3076640e62e8075cc8201ccfa213d562d98b038fdd9293d20aea984",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=shared",
+        "--source-file=shared.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/shared_call_arguments/shared-o1.abc",
+        "tests/fixtures/isa/shared_call_arguments/shared.js"
+      ]
     }
   ]
 }

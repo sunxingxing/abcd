@@ -147,6 +147,57 @@
         "method": 407,
         "reason": "tree_stage"
       }
+    },
+    {
+      "source": "tests/fixtures/isa/selected_array_spread/source.js",
+      "source_sha256": "47122cbbdda18cd05bd05c06ef75af248d9fb51cdb615cdd9c0b23cb7180053a",
+      "path": "tests/fixtures/isa/selected_array_spread/O1.abc",
+      "sha256": "10cb2d5d02ff28714aba66eb85375e10ce49f2dbae1365437d895b1d2e208f81",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/selected_array_spread/O1.abc",
+        "tests/fixtures/isa/selected_array_spread/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/selected_array_spread/early.js",
+      "source_sha256": "d52219ca434ae041a0dfe2f0abb0e92deed9a16f3c59d67204963a676bf2e4eb",
+      "path": "tests/fixtures/isa/selected_array_spread/early-O1.abc",
+      "sha256": "b3a54fe916dcfa6f4b1d0b8d53a759d00467915cde79e81f99b9d3304951aff5",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread_early",
+        "--source-file=early.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/selected_array_spread/early-O1.abc",
+        "tests/fixtures/isa/selected_array_spread/early.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/selected_array_spread/late_available.js",
+      "source_sha256": "8a7aeeea7896f1a0da7a1a4ccd95339fe8a85731deaa104bad95fbf610724958",
+      "path": "tests/fixtures/isa/selected_array_spread/late_available-O1.abc",
+      "sha256": "d0f8a81b14141c956e16d9e60011eb3ae57e2962fd557411575d8303fab0c757",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=selected_array_spread_late_available",
+        "--source-file=late_available.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/selected_array_spread/late_available-O1.abc",
+        "tests/fixtures/isa/selected_array_spread/late_available.js"
+      ]
     }
   ]
 }

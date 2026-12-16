@@ -94,6 +94,40 @@
         "method": 476,
         "reason": "tree_stage"
       }
+    },
+    {
+      "source": "tests/fixtures/isa/static_data_initializer/source.js",
+      "source_sha256": "4e1f89e63bce13a381fa6c01408215f6eb5d883dc7b5c9416fa6454fb9adaa59",
+      "path": "tests/fixtures/isa/static_data_initializer/source-O1.abc",
+      "sha256": "0b865f6c9ae570eb1206fed19ba76a6e5214f6f23a356f3c79b7b21ed8145dcc",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=static_data_initializer",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/static_data_initializer/source-O1.abc",
+        "tests/fixtures/isa/static_data_initializer/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/static_data_initializer/phased.js",
+      "source_sha256": "60b149aaa4f6215bd63a5bdcdcfe79aa77e88a90c73066f91dc34077c3341e6d",
+      "path": "tests/fixtures/isa/static_data_initializer/phased-O1.abc",
+      "sha256": "991b96a35eb7391e69897348dfdafab7048aa5d36e0de6d6ca065b3c9b217dd8",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=static_data_initializer",
+        "--source-file=phased.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/static_data_initializer/phased-O1.abc",
+        "tests/fixtures/isa/static_data_initializer/phased.js"
+      ]
     }
   ]
 }

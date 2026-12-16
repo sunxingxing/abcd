@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/await_call_arguments/awaits-o0.abc",
     "tests/fixtures/isa/await_call_arguments/awaits.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/await_call_arguments/awaits-o1.abc",
+   "sha256": "bfadea2146de3ce66a7e8b42c5c0780a603f1bc1d218560761afb106aab59409",
+   "source": "tests/fixtures/isa/await_call_arguments/awaits.js",
+   "source_sha256": "fc3263827977f0657985c0476ac348a77d55a56f2f65e1b475ef1d59cfddf3be",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=await_call_arguments/awaits",
+    "--source-file=awaits.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/await_call_arguments/awaits-o1.abc",
+    "tests/fixtures/isa/await_call_arguments/awaits.js"
+   ]
   }
  ]
 }

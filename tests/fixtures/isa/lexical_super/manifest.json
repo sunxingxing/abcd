@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/lexical_super/api12-o0.abc",
         "tests/fixtures/isa/lexical_super/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/lexical_super/source.js",
+      "source_sha256": "bdfedec3a52202b3b3c2889c0105f87aa82d46141338b7c9493535dd5439fd58",
+      "path": "tests/fixtures/isa/lexical_super/o1.abc",
+      "sha256": "b15e9ba3fd48859d4d47d7223c2bbe3fed28e65991d5c4d381f59e2b649ae47a",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=lexicalSuper",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/lexical_super/o1.abc",
+        "tests/fixtures/isa/lexical_super/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/lexical_super/source.js",
+      "source_sha256": "bdfedec3a52202b3b3c2889c0105f87aa82d46141338b7c9493535dd5439fd58",
+      "path": "tests/fixtures/isa/lexical_super/api12-o1.abc",
+      "sha256": "52f0e8c436d915abc16649f4db50e9652b0ee017c217d5c5de52a41522f3b12e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=lexicalSuper",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/lexical_super/api12-o1.abc",
+        "tests/fixtures/isa/lexical_super/source.js"
+      ]
     }
   ]
 }

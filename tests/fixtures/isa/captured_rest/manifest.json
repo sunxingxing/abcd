@@ -67,6 +67,23 @@
         "pc": 14,
         "reason": "tree_stage"
       }
+    },
+    {
+      "source": "tests/fixtures/isa/captured_rest/source.js",
+      "source_sha256": "795d6db883e34ac26224c8e634de21035d762dbd5e47d3a1bf926c18bd975aa5",
+      "path": "tests/fixtures/isa/captured_rest/O1.abc",
+      "sha256": "4bcfc8e23f8a8be94ac60a23554fabd893161320343aa3c564e84a98f4abac29",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=captured_rest",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/captured_rest/O1.abc",
+        "tests/fixtures/isa/captured_rest/source.js"
+      ]
     }
   ]
 }

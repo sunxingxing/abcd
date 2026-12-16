@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/phased_operands/operands-o0.abc",
     "tests/fixtures/isa/phased_operands/operands.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_operands/operands-o1.abc",
+   "sha256": "f8208dde56498c3929a50f9481ad1cefb6ac0cdaf4e78e61f9a5ffce98d21c99",
+   "source": "tests/fixtures/isa/phased_operands/operands.js",
+   "source_sha256": "ce85519f1f3c2c51d183251c8a17528ca5adb783561f2d0f9f9665b15339b64d",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedOperands",
+    "--source-file=operands.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/phased_operands/operands-o1.abc",
+    "tests/fixtures/isa/phased_operands/operands.js"
+   ]
   }
  ]
 }

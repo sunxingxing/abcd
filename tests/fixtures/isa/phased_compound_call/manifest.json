@@ -154,6 +154,41 @@
         "reason": "tree_stage",
         "working_pc": 37
       }
+    },
+    {
+      "source": "tests/fixtures/isa/phased_compound_call/source.js",
+      "source_sha256": "6bca171417ff27d5eb0af429bd3346b40199a21c8a3475d2bb7a02e988866012",
+      "path": "tests/fixtures/isa/phased_compound_call/O1.abc",
+      "sha256": "df0eceb48970f12c319a8c8dfd77bfc01cbe7a390faa3ae1c92698893846aa14",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_compound_call",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_compound_call/O1.abc",
+        "tests/fixtures/isa/phased_compound_call/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/phased_compound_call/source.js",
+      "source_sha256": "6bca171417ff27d5eb0af429bd3346b40199a21c8a3475d2bb7a02e988866012",
+      "path": "tests/fixtures/isa/phased_compound_call/api12-O1.abc",
+      "sha256": "0d186c0ddafa90ad2f614ddca85e2b20f3d1955c2b07da423ca74ca2b34e404e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=phased_compound_call",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_compound_call/api12-O1.abc",
+        "tests/fixtures/isa/phased_compound_call/source.js"
+      ]
     }
   ]
 }

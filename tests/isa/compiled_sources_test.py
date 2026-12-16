@@ -467,7 +467,7 @@ class CompiledSources(unittest.TestCase):
 
  def test_optional_tail_control_boundary(self):
   # Closed forward regions must preserve the saved receiver and argument
-  # order. The remaining nested refusals retain a typed boundary assertion.
+  # order. A saved call through Reflect.apply remains explicitly approximate.
   manifest=json.loads((ROOT/'tests/fixtures/isa/optional_tail/control-boundaries.json').read_text())
   with tempfile.TemporaryDirectory() as temporary:
    for i,fixture in enumerate(manifest['fixtures']):
@@ -477,18 +477,17 @@ class CompiledSources(unittest.TestCase):
      out=Path(temporary)/str(i)
      subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source'],check=True,capture_output=True)
      record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r['source_status']!=2)
-     if record['source_status']==3:
-      self.assertFalse(record['source_complete']);self.assertNotIn('source',record)
-      expected=fixture.get('expected_print_refusal')
-      self.assertIsNotNone(expected)
-      self.assertEqual(record['source_causes'],expected['causes'])
-      self.assertEqual(record['source_method'],expected['method'])
-      self.assertEqual(record['source_printing']['kind'],expected['kind'])
-      self.assertEqual(record['source_printing']['site'],expected['site'])
+     if fixture.get('requires_original_apply'):
+      self.assertEqual(record['source_status'],5)
+      self.assertTrue(record['source_approximate'])
+      self.assertFalse(record['source_complete'])
+      emitted=out/record['approximate_source']
+      self.assertIn('APPROXIMATE: saved receiver calls require the original Reflect.apply',emitted.read_text())
      else:
       self.assertEqual(record['source_status'],0)
-      emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
-      subprocess.run(['node',ROOT/'tests/integration/optional_tail.mjs',source,emitted],check=True,capture_output=True)
+      emitted=out/record['source']
+     subprocess.run(['node','--check',emitted],check=True,capture_output=True)
+     subprocess.run(['node',ROOT/'tests/integration/optional_tail.mjs',source,emitted],check=True,capture_output=True)
 
  def test_static_scope_boundary(self):
   # A private value used by a native field needs an initializer representation;

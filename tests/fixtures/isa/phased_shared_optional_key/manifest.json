@@ -79,6 +79,23 @@
         "reason": "tree_stage",
         "working_pc": 199
       }
+    },
+    {
+      "source": "tests/fixtures/isa/phased_shared_optional_key/source.js",
+      "source_sha256": "af04801205bf037d9a1fe1748ad766318258b81eb2cbac8460dcce4a4209ac1f",
+      "path": "tests/fixtures/isa/phased_shared_optional_key/O1.abc",
+      "sha256": "76c628db0f152dbda551c41583be9e6930a79aa719a88ddbacee1b9803a5572f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=shared_key",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_shared_optional_key/O1.abc",
+        "tests/fixtures/isa/phased_shared_optional_key/source.js"
+      ]
     }
   ]
 }

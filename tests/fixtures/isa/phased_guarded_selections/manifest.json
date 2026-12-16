@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/phased_guarded_selections/guarded-o0.abc",
     "tests/fixtures/isa/phased_guarded_selections/guarded.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_guarded_selections/guarded-o1.abc",
+   "sha256": "d61869b98e43f8c6e0612ecaa69778e40e5c235eda9fd6bbe6f59af56b4ad406",
+   "source": "tests/fixtures/isa/phased_guarded_selections/guarded.js",
+   "source_sha256": "cc5a65cdd0007b7a790465f0af3ce8c1bb1d1aa78eaf26f4dc07b8f52fa59675",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_guarded_selections/guarded",
+    "--source-file=guarded.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/phased_guarded_selections/guarded-o1.abc",
+    "tests/fixtures/isa/phased_guarded_selections/guarded.js"
+   ]
   }
  ]
 }

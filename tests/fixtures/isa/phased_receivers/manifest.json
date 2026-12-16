@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/phased_receivers/receivers-o0.abc",
     "tests/fixtures/isa/phased_receivers/receivers.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_receivers/receivers-o1.abc",
+   "sha256": "db2b738ec99e98c366ddb68cebf07652ce373e99acbea210e4f7278f6c06f1df",
+   "source": "tests/fixtures/isa/phased_receivers/receivers.js",
+   "source_sha256": "ae0e856edc2feec08bbe98b47f54faf9f0b7a42c5458a7b732fa548abb9eb2cd",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phasedReceivers",
+    "--source-file=receivers.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/phased_receivers/receivers-o1.abc",
+    "tests/fixtures/isa/phased_receivers/receivers.js"
+   ]
   }
  ]
 }

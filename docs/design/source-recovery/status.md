@@ -1,5 +1,11 @@
 # 当前状态
 
+## 编译源码对照的 O1 输入
+
+- 180 份清单新增 299 个自建 O1 输入，保留原有 API 和模块参数。逐个检查编译命令、源文件与 ABC 哈希。原优化级别的拒绝位置与方法编号没有复制为新输入的预期结果。
+- [可选调用边界](../../../tests/fixtures/isa/optional_tail/control-boundaries.json) 的两份 O0 输入已能借助原始 Reflect.apply 恢复。用标记、近似状态及 [Node 接收者和调用顺序](../../../tests/integration/optional_tail.mjs) 对照替换旧打印失败预期。每份 1680 个场景并检出两个错误变体。其余可选调用边界要求完整恢复。
+- [编译源码套件](../../../tests/isa/compiled_sources_test.py) CTest 通过，99.33 秒。另单独运行四个涉及 6 份后补 O1 输入的 unittest，全部通过。仅验证自建源码对应测试，未进行全量或设备回归。
+
 ## ISA 自建输入 O1 扩展
 
 - 10 个生成脚本加入 O1，追加 95 个输入到 [ISA 清单](../../../tests/isa/coverage_manifest.json)，原 835 条记录逐条不变，新记录的文件哈希已核对。另有两份 [分支对照](../../../tests/isa/constructed_branches_test.py) 保留独立生成方式，Node 逐份与源脚本比较属性访问和抛错顺序。

@@ -116,6 +116,41 @@
         "method": 407,
         "reason": "tree_stage"
       }
+    },
+    {
+      "source": "tests/fixtures/isa/cell_closure_default/source.js",
+      "source_sha256": "e27fadf6d6aac5b023df4ff5eb32692f8deaae76f0ae63d6c9323f65dc4da4fe",
+      "path": "tests/fixtures/isa/cell_closure_default/O1.abc",
+      "sha256": "e0edd5b6cf5a1e514fd1a3ef52a0fd49db21ac8d12b7a3943fd82ecf7b887e15",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=cell_closure_default",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/cell_closure_default/O1.abc",
+        "tests/fixtures/isa/cell_closure_default/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/cell_closure_default/source.js",
+      "source_sha256": "e27fadf6d6aac5b023df4ff5eb32692f8deaae76f0ae63d6c9323f65dc4da4fe",
+      "path": "tests/fixtures/isa/cell_closure_default/api12-O1.abc",
+      "sha256": "61f716ace323d0404445b80fe6af3e06588c46ff24925ad7427ad7ebc294564a",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=cell_closure_default",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/cell_closure_default/api12-O1.abc",
+        "tests/fixtures/isa/cell_closure_default/source.js"
+      ]
     }
   ]
 }

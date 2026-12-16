@@ -38,6 +38,25 @@
         "--output=tests/fixtures/isa/forward_cell_lifetime/O2.abc",
         "tests/fixtures/isa/forward_cell_lifetime/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/forward_cell_lifetime/source.js",
+      "source_sha256": "3dae3d4225635f325e675db42e88bb67cba563bdd5857ccfff73338a095c7652",
+      "path": "tests/fixtures/isa/forward_cell_lifetime/O1.abc",
+      "sha256": "ffd59cddd570f89a11da916bd91cf583d8ab396df77a91a8d61f0a182132e398",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=forward_cell_lifetime",
+        "--source-file=source.js",
+        "--target-api-version=18",
+        "--target-api-sub-version=beta3",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/forward_cell_lifetime/O1.abc",
+        "tests/fixtures/isa/forward_cell_lifetime/source.js"
+      ]
     }
   ]
 }

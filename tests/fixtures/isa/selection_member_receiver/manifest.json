@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/selection_member_receiver/calls-api12-o0.abc",
         "tests/fixtures/isa/selection_member_receiver/calls.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/selection_member_receiver/calls-o1.abc",
+      "sha256": "29560d06a59c48da98e274d5e83140327e45dc259537fe5aad66bad74bb8bd09",
+      "source": "tests/fixtures/isa/selection_member_receiver/calls.js",
+      "source_sha256": "6fa2ddfd361fdab2bee909be1178c0d63bc516d3c4c41cfd77bae1996ddace62",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=selection_member_receiver/calls",
+        "--source-file=calls.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/selection_member_receiver/calls-o1.abc",
+        "tests/fixtures/isa/selection_member_receiver/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/selection_member_receiver/calls-api12-o1.abc",
+      "sha256": "776181c5f4f4596b6378fd82615df77814830983031c0c138320b3b945a1cc42",
+      "source": "tests/fixtures/isa/selection_member_receiver/calls.js",
+      "source_sha256": "6fa2ddfd361fdab2bee909be1178c0d63bc516d3c4c41cfd77bae1996ddace62",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=selection_member_receiver/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/selection_member_receiver/calls-api12-o1.abc",
+        "tests/fixtures/isa/selection_member_receiver/calls.js"
+      ]
     }
   ]
 }

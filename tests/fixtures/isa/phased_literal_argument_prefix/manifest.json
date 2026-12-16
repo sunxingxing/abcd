@@ -33,6 +33,23 @@
         "--output=tests/fixtures/isa/phased_literal_argument_prefix/O0.abc",
         "tests/fixtures/isa/phased_literal_argument_prefix/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/phased_literal_argument_prefix/source.js",
+      "source_sha256": "7b99d71bcd6697b4487a9b0269aeebf32e7d2ef4083749a475815d71ef05b5c1",
+      "path": "tests/fixtures/isa/phased_literal_argument_prefix/O1.abc",
+      "sha256": "5218f6e0666ee5c7c5a3f5cbc7079f861278ede6ff0ad6c4396089b9b57b90d2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=literal_prefix",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/phased_literal_argument_prefix/O1.abc",
+        "tests/fixtures/isa/phased_literal_argument_prefix/source.js"
+      ]
     }
   ]
 }

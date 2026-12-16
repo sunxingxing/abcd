@@ -64,6 +64,39 @@
         "--output=tests/fixtures/isa/assigned_optional_calls/calls-api12-o0.abc",
         "tests/fixtures/isa/assigned_optional_calls/calls.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/assigned_optional_calls/calls-o1.abc",
+      "sha256": "0c527598b78174b18833b5729e491bf61d854ffc5c73490c59c6a83442ccdc25",
+      "source": "tests/fixtures/isa/assigned_optional_calls/calls.js",
+      "source_sha256": "4a14271a423f701714f0169ff3776650b7eeae68f1bbba863a678d3334a8a751",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=assigned_optional_calls/calls",
+        "--source-file=calls.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/assigned_optional_calls/calls-o1.abc",
+        "tests/fixtures/isa/assigned_optional_calls/calls.js"
+      ]
+    },
+    {
+      "path": "tests/fixtures/isa/assigned_optional_calls/calls-api12-o1.abc",
+      "sha256": "9672416b3e08c694da73795a82d8d86215f5db539011ab6d36666911b5235616",
+      "source": "tests/fixtures/isa/assigned_optional_calls/calls.js",
+      "source_sha256": "4a14271a423f701714f0169ff3776650b7eeae68f1bbba863a678d3334a8a751",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=assigned_optional_calls/calls",
+        "--source-file=calls.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/assigned_optional_calls/calls-api12-o1.abc",
+        "tests/fixtures/isa/assigned_optional_calls/calls.js"
+      ]
     }
   ]
 }

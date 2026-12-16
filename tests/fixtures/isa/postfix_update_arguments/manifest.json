@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/postfix_update_arguments/updates-o0.abc",
     "tests/fixtures/isa/postfix_update_arguments/updates.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/postfix_update_arguments/updates-o1.abc",
+   "sha256": "aebff7745f17ef4c6db1b603e38bfea730b09638ace3813a229c516a0d283e72",
+   "source": "tests/fixtures/isa/postfix_update_arguments/updates.js",
+   "source_sha256": "8f8161804fe37ac802c774363b136a33de53b13e4b2cb1a515becf959d0d019e",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=postfix_update_arguments/updates",
+    "--source-file=updates.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/postfix_update_arguments/updates-o1.abc",
+    "tests/fixtures/isa/postfix_update_arguments/updates.js"
+   ]
   }
  ]
 }

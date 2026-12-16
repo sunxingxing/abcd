@@ -68,6 +68,41 @@
         "--output=tests/fixtures/isa/retained_conditional_prefix/api12-O0.abc",
         "tests/fixtures/isa/retained_conditional_prefix/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/retained_conditional_prefix/source.js",
+      "source_sha256": "2a0c316c1264e94d087ab15f812648dc09a73457c441b9630d0ecab45048f96e",
+      "path": "tests/fixtures/isa/retained_conditional_prefix/O1.abc",
+      "sha256": "22d3e8c51bfed57d11c133a4e28c6c937a64b1e2b58232f3012ff4d1eb6e84d2",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=retained_conditional_prefix",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/retained_conditional_prefix/O1.abc",
+        "tests/fixtures/isa/retained_conditional_prefix/source.js"
+      ]
+    },
+    {
+      "source": "tests/fixtures/isa/retained_conditional_prefix/source.js",
+      "source_sha256": "2a0c316c1264e94d087ab15f812648dc09a73457c441b9630d0ecab45048f96e",
+      "path": "tests/fixtures/isa/retained_conditional_prefix/api12-O1.abc",
+      "sha256": "13535d4372006fdea168d3a25f1ca1f5bfffded04975129239ae034ab4db492f",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=retained_conditional_prefix",
+        "--source-file=source.js",
+        "--target-api-version=12",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/retained_conditional_prefix/api12-O1.abc",
+        "tests/fixtures/isa/retained_conditional_prefix/source.js"
+      ]
     }
   ]
 }

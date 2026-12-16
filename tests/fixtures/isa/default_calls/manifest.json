@@ -31,6 +31,22 @@
     "--output=tests/fixtures/isa/default_calls/defaults-o0.abc",
     "tests/fixtures/isa/default_calls/defaults.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/default_calls/defaults-o1.abc",
+   "sha256": "2bdea76f2d146ac317af3f7c93964fcbc83a7ceae0d9fa209a196cd772c65a12",
+   "source": "tests/fixtures/isa/default_calls/defaults.js",
+   "source_sha256": "95201b268929e467baa05a261909aa05281d3648bcbe6fdc3a9b871f5c59d606",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=defaultCalls",
+    "--source-file=defaults.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/default_calls/defaults-o1.abc",
+    "tests/fixtures/isa/default_calls/defaults.js"
+   ]
   }
  ]
 }

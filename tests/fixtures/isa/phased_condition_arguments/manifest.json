@@ -64,6 +64,39 @@
     "--output=tests/fixtures/isa/phased_condition_arguments/conditions-api12-o0.abc",
     "tests/fixtures/isa/phased_condition_arguments/conditions.js"
    ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_condition_arguments/conditions-o1.abc",
+   "sha256": "b964d93fd1fc7a238ff3c06447d66793d28be2951b109def0c76523cda8c2fa7",
+   "source": "tests/fixtures/isa/phased_condition_arguments/conditions.js",
+   "source_sha256": "e77910d22dfe2c9d9cab4783ccb74b868445de8d92d0957a5f7714cac26a61b5",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_condition_arguments/conditions",
+    "--source-file=conditions.js",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/phased_condition_arguments/conditions-o1.abc",
+    "tests/fixtures/isa/phased_condition_arguments/conditions.js"
+   ]
+  },
+  {
+   "path": "tests/fixtures/isa/phased_condition_arguments/conditions-api12-o1.abc",
+   "sha256": "feac0321fe14962322270b25ee1a0b40131bba699d52c7f88ea46b70829c7f58",
+   "source": "tests/fixtures/isa/phased_condition_arguments/conditions.js",
+   "source_sha256": "e77910d22dfe2c9d9cab4783ccb74b868445de8d92d0957a5f7714cac26a61b5",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--record-name=phased_condition_arguments/conditions",
+    "--source-file=conditions.js",
+    "--target-api-version=12",
+    "--opt-level=1",
+    "--output=tests/fixtures/isa/phased_condition_arguments/conditions-api12-o1.abc",
+    "tests/fixtures/isa/phased_condition_arguments/conditions.js"
+   ]
   }
  ]
 }

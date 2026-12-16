@@ -31,6 +31,22 @@
         "--output=tests/fixtures/isa/cell_assignment_values/cells-o0.abc",
         "tests/fixtures/isa/cell_assignment_values/cells.js"
       ]
+    },
+    {
+      "path": "tests/fixtures/isa/cell_assignment_values/cells-o1.abc",
+      "sha256": "9d2023feb7516b9e10854a88aa82480bfaf9569c5e6c5e5802b01675e367b5c1",
+      "source": "tests/fixtures/isa/cell_assignment_values/cells.js",
+      "source_sha256": "e4f734a0cf86e84d7c013d5b6d1c19cd22ba74020664352e0e99fe6dc8cc4487",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=cells",
+        "--source-file=cells.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/cell_assignment_values/cells-o1.abc",
+        "tests/fixtures/isa/cell_assignment_values/cells.js"
+      ]
     }
   ]
 }

@@ -36,6 +36,24 @@
         "--output=tests/fixtures/isa/explicit_super_branches/branches-O2.abc",
         "tests/fixtures/isa/explicit_super_branches/branches.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/explicit_super_branches/branches.js",
+      "source_sha256": "1b31abddc913979af53c094d4886928eb052f4cdfa185e1f217806fb6ccdac6d",
+      "path": "tests/fixtures/isa/explicit_super_branches/branches-O1.abc",
+      "sha256": "77b673ba5860543e3672716b01989ca4e71635cc8c7058d4298a8f5fa7c551b4",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/js/build-tools/ace-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=explicitSuperBranches",
+        "--source-file=branches.js",
+        "--target-api-version=14",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/explicit_super_branches/branches-O1.abc",
+        "tests/fixtures/isa/explicit_super_branches/branches.js"
+      ]
     }
   ]
 }

@@ -33,6 +33,23 @@
         "--output=tests/fixtures/isa/nested_argument_reference/O0.abc",
         "tests/fixtures/isa/nested_argument_reference/source.js"
       ]
+    },
+    {
+      "source": "tests/fixtures/isa/nested_argument_reference/source.js",
+      "source_sha256": "adc135e01162eea4d47eaaa804af29ebba0c5821d391f128ee84e988ddfdd5c0",
+      "path": "tests/fixtures/isa/nested_argument_reference/O1.abc",
+      "sha256": "cb724776328c96d3cae3854ef7e2d20d5aa886f9f3701196799636cc63d80076",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=nested_argument_reference",
+        "--source-file=source.js",
+        "--opt-level=1",
+        "--output=tests/fixtures/isa/nested_argument_reference/O1.abc",
+        "tests/fixtures/isa/nested_argument_reference/source.js"
+      ]
     }
   ]
 }
