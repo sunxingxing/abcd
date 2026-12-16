@@ -25,6 +25,7 @@ struct ArrayPatternBody {
   // Ranges whose instruction meanings/removal are owned by pattern folding.
   // A surviving protocol certificate must not intersect these input ranges.
   std::vector<FoldRange> folds;
+  bool approximate_rest_close = false;
 };
 // Fold pinned es2panda array-pattern protocols with verified acquisition,
 // steps and close (docs/design/source-recovery/array-patterns.md). Nested
@@ -42,9 +43,11 @@ struct ArrayPatternBody {
 // liveness propagates at most one change per tracked register per edge.
 // A demanded copy equality visits each reachable (instruction, slot pair)
 // once and shares repeated requests at that entry. Both use bounded scratch.
+enum class RestClosePolicy : std::uint8_t { kExact, kAllowApproximate };
 [[nodiscard]] std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
     const abc::MethodBody& body, std::span<const abc::CodeOffset> pcs,
     const abc::FrameLayout& frame, const GeneratorNames& names,
-    std::optional<ArrayRestStoreGap>* store_gap = nullptr);
+    std::optional<ArrayRestStoreGap>* store_gap = nullptr,
+    RestClosePolicy rest_close = RestClosePolicy::kExact);
 }  // namespace abcd::source
 #endif  // ABCD_SOURCE_ARRAY_PATTERN_NORMALIZE_H_

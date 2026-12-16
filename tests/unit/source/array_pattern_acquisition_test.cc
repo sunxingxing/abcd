@@ -26,7 +26,8 @@ using test::Check;
 
 void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index, const abc::MethodInfo& method,
-    const abc::MethodBody& body, const source::ArrayRestStoreGap& gap) {
+    const abc::MethodBody& body, const source::ArrayRestStoreGap& gap,
+    const source::ArrayPatternBody& projected) {
   using namespace source;
   const auto lookup = std::get<abc::MethodLookup>(abc::MethodLookup::Build(index.methods));
   const auto roles = std::get<analysis::MethodRoleIndex>(
@@ -84,7 +85,22 @@ void CheckExplicitRestStore(const corpus::AbcFile& file, const abc::Header& head
     Check(printed.host_operations.Contains(op));
   std::ostringstream unbound;
   Check(std::holds_alternative<TreePrintFailure>(PrintFunctionTree(draft.tree, unbound)));
-  std::cout << output.str();
+  Check(!printed.approximate);
+  auto folded = std::get<PhasedBody>(PhasedBody::Build(owner, projected.body, &binding,
+      analysis::CapturedValues::kReject, analysis::ClosureWrites::kUnknown, {},
+      projected.source_pcs, {}, {}, nullptr, projected.sites));
+  const auto native_method = std::get<PhasedMethod>(PhasedMethod::Evaluate(std::move(folded)));
+  auto native_syntax = std::get<ResolvedSyntax>(ResolveFunctionSyntax(
+      file, header, index, owner, projected.body, native_method.Graph(), {1}));
+  auto input = native_method.TreeInput(projected.body);
+  input.approximate_rest_close = projected.approximate_rest_close;
+  const auto native_constants = native_syntax.View();
+  const auto native_draft = std::get<ExceptionFunctionDraft>(BuildExceptionFunctionDraft(
+      native_method.Graph(), input, native_method.Evaluation(), std::move(native_syntax.syntax), native_constants));
+  std::ostringstream approximation;
+  const auto recovered = std::get<PrintedFunction>(PrintFunctionTree(native_draft.tree, approximation));
+  Check(recovered.approximate && approximation.str().find("APPROXIMATE") != std::string::npos);
+  std::cout << output.str() << '\0' << approximation.str();
 }
 
 void SplitCloseContinuation(abc::MethodBody& body, abc::CodeOffset end,
@@ -1137,7 +1153,13 @@ void RestStoreInStep(const char* path) {
   for (auto& region : body.tries) rebase(region);
   for (auto& candidate : body.handlers) rebase(candidate, &candidate == &handler);
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()) && gap && gap->store == map(old_store));
-  CheckExplicitRestStore(*file, header, index, *method, body, *gap);
+  const auto project = [&] {
+    return source::NormalizeArrayPatterns(body, {}, frame, names, nullptr,
+        source::RestClosePolicy::kAllowApproximate);
+  };
+  const auto projected = std::get<source::ArrayPatternBody>(project());
+  Check(projected.approximate_rest_close);
+  CheckExplicitRestStore(*file, header, index, *method, body, *gap, projected);
 
   // Failing Step must really leave the close guard in the exhausted state.
   const auto mark_done = std::ranges::find_if(body.instructions, [&](const auto& site) {
@@ -1147,6 +1169,7 @@ void RestStoreInStep(const char* path) {
   mark_done->decoded = test::Body({static_cast<std::uint8_t>(abc::Opcode::kLDFALSE)}).instructions.front().decoded;
   gap.reset();
   Check(std::holds_alternative<source::NoArrayPatternFold>(fold()) && !gap);
+  Check(std::holds_alternative<source::NoArrayPatternFold>(project()));
 }
 
 void CheckIndexedPatternFlow() {

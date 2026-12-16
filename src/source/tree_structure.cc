@@ -127,6 +127,8 @@ void CheckCallable(const FunctionTree& tree) {
   }
   RequireTree(tree.strictness == Strictness::kStrict || tree.strictness == Strictness::kSloppy,
               Error::kUnsupportedSyntax);
+  RequireTree(!tree.approximate_rest_close || tree.identity.contract == SourceContract::kLanguageSourceV10,
+              Error::kUnsupportedSyntax);
   RequireTree(!tree.approximate_async_prelude || (IsAsyncCallable(tree.callable) && !tree.concurrent &&
       tree.identity.contract == SourceContract::kLanguageSourceV10), Error::kUnsupportedSyntax);
   RequireTree(!tree.ark_async_generator_return || tree.callable == CallableKind::kAsyncGenerator,

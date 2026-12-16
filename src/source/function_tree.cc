@@ -308,6 +308,7 @@ class TreeBuilder {
       tree_.generator_invocation_end = exceptions_->generator_invocation_end;
       tree_.ark_async_generator_return = exceptions_->ark_async_generator_return;
       tree_.approximate_async_prelude = exceptions_->approximate_async_prelude;
+      tree_.approximate_rest_close = exceptions_->approximate_rest_close;
     }
     Require(evaluation_.derived_protocol.has_value() ==
                 (constants_.derived_protocol != nullptr),

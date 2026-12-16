@@ -48,6 +48,7 @@ struct FilePhasedFunction::Storage {
   bool concurrent_projection = false;
   bool ark_async_generator_return = false;
   bool approximate_async_prelude = false;
+  bool approximate_rest_close = false;
   struct CaptureGap {
     PhasedCaptureGap site;
     std::shared_ptr<const PhasedOmissionRefusal> original_refusal;
@@ -95,6 +96,7 @@ ExceptionTreeInput FilePhasedFunction::TreeInput() const {
   auto input = Phases().TreeInput(Body());
   input.ark_async_generator_return = storage_->ark_async_generator_return;
   input.approximate_async_prelude = storage_->approximate_async_prelude;
+  input.approximate_rest_close = storage_->approximate_rest_close;
   return input;
 }
 const PhasedBody& FilePhasedFunction::Phases() const { return storage_->phases; }
@@ -354,12 +356,19 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // coordinates. Compose every surviving await/yield stream unconditionally,
     // including concurrent async. Origin resume/RETURN-route PCs stay original.
     std::vector<analysis::PatternSite> patterns;
+    bool approximate_rest_close = false;
     std::optional<ArrayRestStoreGap> rest_store_gap;
     {
       const GeneratorNames names{file, header, index, method.offset};
-      auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, &rest_store_gap);
+      // Exact host operations preserve physical Step dispatch. Only the
+      // language-source contract can report a native close approximation.
+      const auto rest_close = iterator_surface == IteratorSurface::kNative &&
+          identity.contract == SourceContract::kLanguageSourceV10
+          ? RestClosePolicy::kAllowApproximate : RestClosePolicy::kExact;
+      auto folded = NormalizeArrayPatterns(body, source_pcs, frame, names, &rest_store_gap, rest_close);
       if (const auto* error = std::get_if<abc::MetadataError>(&folded)) throw PhasedFileFailure{*error};
       auto* normalized = std::get_if<ArrayPatternBody>(&folded);
+      approximate_rest_close = normalized && normalized->approximate_rest_close;
       // The remapper borrows both live bodies; include all returned arenas in
       // the live grant before allocating its verification scratch. Without a
       // fold both sides borrow the original working body and its coordinates.
@@ -766,6 +775,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     storage->concurrent_projection = concurrent_projection;
     storage->ark_async_generator_return = ark_async_generator_return;
     storage->approximate_async_prelude = approximate_async_prelude;
+    storage->approximate_rest_close = approximate_rest_close;
     if (storage->parameter_defaults) {
       const auto& original = storage->parameter_defaults->Original().Graph();
       for (const auto& entry : storage->parameter_defaults->Evidence().defaults) {

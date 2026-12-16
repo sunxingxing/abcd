@@ -372,11 +372,11 @@ the store through the same handler used for Step failures. The common facts
 must survive every throwing path. `CloseReplay` then verifies that the
 exhausted partition propagates the original exception without reading or
 calling `return`. The boundary and liveness checks still apply to the full
-pattern. The native `for…of` surface would close on this indexed write, so the
-normalizer keeps the original body and reports a typed surface gap. A class
-member can use the existing partial output route when the checked gap matches
-its iterator-close failure. Recovery still needs a surface that can express
-the original no-close behavior.
+pattern. The exact policy retains the original body and records a typed
+gap. Ordinary language-source export can publish the verified fold with an
+explicit approximation because the native `for…of` closes on this write.
+The method retains that distinction through tree verification and printing.
+A failed proof of the exhausted state prevents both forms of admission.
 
 The replay checks one successful cycle inductively. It preserves the cached
 iterator facts, the fresh collector identity, and the advance of a numeric
@@ -444,15 +444,12 @@ may still execute at a different owner and cannot supply that proof. When
 the collection result itself is discarded, the surface still runs the full
 loop and strict indexed writes. It only omits the final result assignment.
 
-Some bytecode dispatches a strict rest write to the step handler. If replay
-proves that the handler marks the iterator exhausted and propagates the write
-error without reading `return`, the normalizer retains the bytecode and hands
-off the typed gap. A destination that provides the existing exact iterator
-acquisition, object check and receiver-call bindings can recover those blocks
-with the phased lexical layout. The raw route verifies the original effects,
-handler placement and rethrows before publication. Ordinary export keeps the
-typed gap, since a throw from an indexed assignment in a native `for…of` body
-would perform IteratorClose.
+A destination providing exact iterator acquisition, object check and
+receiver-call bindings can recover protected rest writes with the phased
+lexical layout. That route keeps the raw bytecode and verifies original
+effects, handler placement and rethrows. The native projection reuses the
+same Step and Close replay and reports the extra IteratorClose on a failed
+indexed assignment in the generated function comment and source status.
 
 Current replay requires a single collector and an original result store in
 the bytecode. Multiple live alias carriers, effectful targets
