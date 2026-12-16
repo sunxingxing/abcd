@@ -21,6 +21,24 @@
     "tests/fixtures/isa/generators/basic.js"
    ],
    "profile": 6
+  },
+  {
+   "source": "tests/fixtures/isa/generators/basic.js",
+   "path": "tests/fixtures/isa/generators/basic-O1.abc",
+   "sha256": "080ed8eb520156edcdc60402fff5e41d6d861ea535eed52c4332ad609d20ffb9",
+   "source_sha256": "c4de27fe92e3307809542881128e5eef87cc3344e8ff2188eea26928b9ed6024",
+   "command": [
+    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+    "--module",
+    "--merge-abc",
+    "--extension=js",
+    "--record-name=generators",
+    "--source-file=basic.js",
+    "--output=tests/fixtures/isa/generators/basic-O1.abc",
+    "--opt-level=1",
+    "tests/fixtures/isa/generators/basic.js"
+   ],
+   "profile": 6
   }
  ],
  "note": "Default-optimized generator lowering (hoisted constants, register mode compare, sta/lda rethrow) and try/finally generators are not yet admitted."
