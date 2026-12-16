@@ -115,9 +115,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
     struct HandlerArrivals {
       std::uint32_t reachable = 0, inside = 0;
       std::uint32_t exceptional = 0, exceptional_inside = 0;
-      // A raw jump to the encoded entry can share a rethrow after iterator
-      // close. Preserve the pre-existing empty-catch check at that entry.
-      bool joined = false;
     };
     std::vector<HandlerArrivals> arrivals;
     std::vector<std::uint8_t> live_regions;
@@ -146,7 +143,6 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
             if (target.phase != ExceptionPhase::kBefore || target.instruction.value >= count)
               return fail(Error::kInvalidFlow);
             auto& arrival = arrivals[target.instruction.value];
-            arrival.joined = true;
             if (reachable[n]) ++arrival.reachable;
           }
       }
@@ -195,8 +191,11 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       std::ranges::sort(nested, [&](const auto& a, const auto& b) {
         return std::pair{begin(a), a.handler} < std::pair{begin(b), b.handler};
       });
-      // Normal completion may leave an enclosing protected range. Its end
-      // is the initial bound for the handler's inferred source scope.
+      // Normal completion can cross either the enclosing protection end
+      // or its handler entry when the inner catch starts in the gap. A
+      // continuation beyond that catch can be reachable only on failure.
+      // Bound the initial extent by both boundaries. Private bridges and
+      // exception dispatch still require the independent checks below.
       // Sweep starts once and query the nearest enclosing end by position;
       // simultaneous starts are all visible, regardless of try-table order.
       std::pmr::memory_resource& scratch = *std::pmr::new_delete_resource();
@@ -204,7 +203,9 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       auto add = nested.begin();
       for (const auto& region : nested) {
         while (add != nested.end() && begin(*add) <= begin(region)) {
-          ends.insert(add->body.end); ++add;
+          ends.insert(add->body.end);
+          ends.insert(add->handler);
+          ++add;
         }
         if (const auto end = ends.upper_bound(region.handler); end != ends.end())
           enclosing_end[region.id.value] = *end;
@@ -237,7 +238,7 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
       ++generation;
       pending.clear();
       const auto start = before_of[begin.value];
-      if (!start || normal[start->value] || arrivals[begin.value].joined)
+      if (!start || normal[start->value] || arrivals[begin.value].reachable != 0)
         return begin.value;  // Empty catch at the join.
       const auto complete = [&](ExceptionNodeId target) {
         if (normal[target.value] || own[target.value] == generation) return;
