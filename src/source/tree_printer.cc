@@ -4842,6 +4842,10 @@ class TreePrinter {
     if (!pattern_members.empty()) {
       const auto& member = pattern_members[child.value];
       if (!std::holds_alternative<std::monostate>(member)) {
+        // An inline default export owns its statement. A pattern can
+        // subsume only declarations exported separately by the record.
+        if (ProgramBody() && default_export_ && default_export_->declaration == child)
+          throw Error::kUnsupportedContext;
         const auto* retained = std::get_if<ExprId>(&member);
         Push(ElideStatement{child, retained ? std::optional{*retained} : std::nullopt});
         return;

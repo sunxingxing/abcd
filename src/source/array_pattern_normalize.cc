@@ -43,6 +43,15 @@ struct StepMatch {
   std::optional<analysis::PatternDefault> fallback = {};
 };
 
+// Module stores consume the accumulator and leave it intact (v7.0
+// LiftModuleStore). Keep the write at its original Step, including its
+// export identity. This says nothing about declaration hoisting.
+bool AccumulatorBinding(const analysis::SemanticOperation& operation) {
+  if (const auto* store = std::get_if<analysis::LexicalStore>(&operation))
+    return std::holds_alternative<analysis::Accumulator>(store->value);
+  return std::holds_alternative<analysis::ModuleStore>(operation);
+}
+
 std::size_t MemberWriteInputs(const analysis::SemanticOperation& operation,
     std::array<abc::RegisterId, 2>& inputs) {
   if (const auto* write = std::get_if<analysis::NamedWrite>(&operation);
@@ -551,9 +560,12 @@ class PatternParser {
           const auto slot = BindingOperand(binding);
           Require(!Protocol(slot));
           if (replay_) retained_writes_.insert(slot);
-        } else Require(throwing_binding_ == next_ - 1 ||
-                     opcode == Opcode::kSTLEXVAR_IMM4_IMM4 || opcode == Opcode::kSTLEXVAR_IMM8_IMM8 ||
-                     opcode == Opcode::kWIDE_STLEXVAR_PREF_IMM16_IMM16);
+        } else if (throwing_binding_ != next_ - 1) {
+          const auto lifted = analysis::LiftSemanticInstruction(binding, names_.header.profile, frame_.registers, &frame_);
+          const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
+          Require(instruction && AccumulatorBinding(instruction->operation) &&
+              instruction->effects.exceptional == analysis::ExceptionalCompletion::kImpossible);
+        }
         Keep(match, next_ - 1);
       }
       if (Pc() == *context_end) break;
@@ -1019,8 +1031,7 @@ class PatternParser {
           names_.header.profile, frame_.registers, &frame_);
       const auto* instruction = std::get_if<analysis::SemanticInstruction>(&lifted);
       if (!instruction) break;
-      if (const auto* store = std::get_if<analysis::LexicalStore>(&instruction->operation);
-          store && std::holds_alternative<analysis::Accumulator>(store->value)) return i;
+      if (AccumulatorBinding(instruction->operation)) return i;
       std::array<abc::RegisterId, 2> member_inputs{};
       if (MemberWriteInputs(instruction->operation, member_inputs)) return i;
       const auto* assignment = std::get_if<analysis::ScalarAssignment>(&instruction->operation);
@@ -1320,8 +1331,7 @@ class PatternParser {
       if (!instruction) return {};
       // A captured target can receive the value through a temporary. Let
       // replay prove that the accumulator still carries this Step at Store.
-      if (const auto* store = std::get_if<analysis::LexicalStore>(&instruction->operation);
-          store && std::holds_alternative<analysis::Accumulator>(store->value))
+      if (AccumulatorBinding(instruction->operation))
         return StepContinuation{i, false, true, {}};
       if (const auto* assignment = std::get_if<analysis::ScalarAssignment>(&instruction->operation)) {
         const auto* value = std::get_if<analysis::ScalarValue>(&assignment->expression);
@@ -1596,6 +1606,7 @@ class PatternParser {
       else if (nested) resume = BindingResume(replay_->bindings.at(boundary).end, context_end);
       else if (boundary < context_end) ++resume;
       const bool needs_next = another_step || resume < context_end;
+      bool throwing_binding = nested || element_binding.has_value();
       std::array<abc::RegisterId, 2> inputs{};
       std::size_t count = 0;
       if (!another_step && boundary < context_end) {
@@ -1603,11 +1614,14 @@ class PatternParser {
         const auto decoded = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
         if (const auto* operation = std::get_if<analysis::SemanticInstruction>(&decoded)) {
           count = MemberWriteInputs(operation->operation, inputs);
-          const auto* lexical = std::get_if<analysis::LexicalStore>(&operation->operation);
+          // Preserve the original dispatch even for an accumulator store:
+          // module writes can fail after the iterator has yielded a value.
+          throwing_binding |= AccumulatorBinding(operation->operation) &&
+              operation->effects.exceptional != analysis::ExceptionalCompletion::kImpossible;
           retains_registers = !nested && !element_binding &&
-              (count || (lexical && std::holds_alternative<analysis::Accumulator>(lexical->value)));
+              (count || AccumulatorBinding(operation->operation));
         }
-        if (count || nested) {
+        if (count || (throwing_binding && !element_binding)) {
           Require(dispatch.Find(site.offset) == Target(outer_));
           for (const auto reg : std::span(inputs).first(count))
             Require(!match.normal_writes.contains(reg));
@@ -1615,7 +1629,7 @@ class PatternParser {
       }
       return ProveArrayPatternStep(body_, frame_, names_, dispatch,
           {next_, boundary, Target(region), Target(outer_), iterator(), method_, done_, closed_,
-              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_, nested || element_binding.has_value(),
+              needs_next, aliases, initialized, std::span(inputs).first(count), target_done_, throwing_binding,
               [&](auto slot, auto origin) {
                 return !aliases.Invalidated(slot) && !aliases.Invalidated(origin) &&
                     replay_->Flow(body_, frame_, names_.header.profile).SameEntryValue(begin_, slot, origin);

@@ -99,7 +99,7 @@ class StepReplay {
       if (reg.value < frame_.locals && (state.value == Kind::kFalse || state.value == Kind::kFalsyDone))
         proof.normal_done.push_back(reg);
     }
-    const bool throwing_binding = input_.nested_binding || !input_.member_inputs.empty();
+    const bool throwing_binding = input_.throwing_binding || !input_.member_inputs.empty();
     if (throwing_binding) RecordWriteFailure(proof.active_write_failure, false);
     const auto parameter = parameter_write_;
     bool accumulator_value = acc_ == Kind::kElement;

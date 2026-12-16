@@ -164,7 +164,7 @@ async function checkOuterCatch(directory) {
     return {events, result: result.map(classify)};
   }
   let count = 0;
-  for (const api of [18, 24]) for (const level of [0, 2]) {
+  for (const api of [18, 24]) for (const level of [0, 1, 2]) {
     const output = join(directory, `outer-catch-api${api}-O${level}`);
     const abc = output + '.abc';
     execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', `--target-api-version=${api}`,
@@ -245,15 +245,76 @@ function observe(run, count, failure, close, early) {
   return {events, values, completion};
 }
 
+async function checkModuleBindings(directory) {
+  let serial = 0;
+  async function observeModule(text, count, fault) {
+    const events = [];
+    const sentinel = {};
+    const visit = name => {
+      events.push(name);
+      if (name === fault) throw sentinel;
+    };
+    globalThis.patternSource = {
+      [Symbol.iterator]() {
+        let index = 0;
+        return {
+          next() {
+            const n = index++;
+            visit('next' + n);
+            return {done: n >= count, get value() { visit('read' + n); return n + 2; }};
+          },
+          return() { visit('close'); return {}; },
+        };
+      },
+    };
+    try {
+      const mod = await import('data:text/javascript,' + encodeURIComponent(text) + '#' + ++serial);
+      return {events, exports: {...mod}};
+    } catch (error) {
+      assert.equal(error, sentinel);
+      return {events, threw: true};
+    } finally {
+      delete globalThis.patternSource;
+    }
+  }
+  let checked = 0;
+  for (const [name, source] of Object.entries({
+    named: 'export const [first, second, third] = patternSource;',
+    alias: 'let [x = 10, y] = patternSource; export {x as first, y as last};',
+    fallback: 'export let [a, b = 7] = patternSource;',
+    primary: 'const [a, b] = patternSource; export {a as default, b};',
+  })) {
+    const file = join(directory, name + '.js');
+    writeFileSync(file, source);
+    for (const level of [0, 1, 2]) {
+      const output = join(directory, name + level);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + level, '--output=' + output + '.abc', file]);
+      execFileSync(engine, [output + '.abc', output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+      const record = records.find(item => item.source_status !== 2);
+      assert.equal(record.source_status, 0, name + level + JSON.stringify(record.source_failure));
+      const recovered = readFileSync(join(output, record.source), 'utf8');
+      for (const count of [0, 1, 2, 4]) for (const fault of ['', 'next1', 'read1', 'close']) {
+        assert.deepEqual(await observeModule(recovered, count, fault), await observeModule(source, count, fault),
+          JSON.stringify({name, level, count, fault}));
+        checked++;
+      }
+    }
+  }
+  return checked;
+}
+
 const directory = mkdtempSync(join(tmpdir(), 'abcd-array-pattern-guarded-targets-'));
 let comparisons = 0;
 try {
+  comparisons += await checkModuleBindings(directory);
   comparisons += await checkOuterCatch(directory);
   for (const [name, source] of Object.entries(capturedBindings)) {
     const original = await load(source);
     const input = join(directory, name + '.js');
     writeFileSync(input, source);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=24',
@@ -287,7 +348,7 @@ try {
     }
     const input = join(directory, name + '.js');
     writeFileSync(input, text);
-    for (const level of [0, 2]) {
+    for (const level of [0, 1, 2]) {
       const output = join(directory, `${name}-O${level}`);
       const abc = output + '.abc';
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
