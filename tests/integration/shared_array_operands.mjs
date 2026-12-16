@@ -79,6 +79,44 @@ function observe(run, values, fault, number) {
 
 let comparisons = 0;
 try {
+  // The earlier decision is saved before the array exists. Its value
+  // feeds a field, but the later decision owns the construction interval.
+  for (const tail of ['x == null ? null : x', 'map(x == null ? null : x)', 'x']) {
+    const code = `export function setup(send, map) {
+      return function run(x, a) {
+        const saved = map(x == null ? null : x);
+        return send([a, saved, ${tail}]);
+      };
+    }`;
+    const source = join(root, 'saved.js');
+    writeFileSync(source, code);
+    const original = await import('data:text/javascript,' + encodeURIComponent(code));
+    const observeCalls = (module, x, fail) => {
+      const events = [], marker = {};
+      const record = value => {
+        events.push(value);
+        if (events.length === fail) throw marker;
+        return events.length;
+      };
+      const run = module.setup(array => record(['send', array]), value => record(['map', value]));
+      try { return [events, run(x, 7)]; }
+      catch (error) { assert.equal(error, marker); return [events, 'thrown']; }
+    };
+    for (const level of [0, 2]) {
+      const output = join(root, 'saved-' + comparisons);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        '--opt-level=' + level, '--output=' + abc, source]);
+      execFileSync(decompiler, ['d', abc, '-o', output, '--workers', '8', '--debug-artifacts']);
+      const row = JSON.parse(readFileSync(join(output, 'manifest.json'))).records.find(r => r.source_status !== 2);
+      assert.ok(row.source_complete, JSON.stringify(row.source_failure));
+      const actual = await import(pathToFileURL(join(output, row.source)));
+      for (const x of [null, undefined, 0, 4]) for (const fail of [0, 1, 2, 3]) {
+        assert.deepEqual(observeCalls(actual, x, fail), observeCalls(original, x, fail));
+        ++comparisons;
+      }
+    }
+  }
   for (const [name, body] of Object.entries({...retained, ...other})) {
     const originalText = `export function example(input) { ${body} }\n`;
     const original = (await import('data:text/javascript,' + encodeURIComponent(originalText))).example;
