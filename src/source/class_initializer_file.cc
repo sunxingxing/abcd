@@ -273,7 +273,20 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFiel
         if (accesses.empty()) return ClassPrivateFieldSites{};
         return Error::kInput;
       }
-      if (const auto* defined = member->DefinedMember()) {
+      if (const auto* method = member->TemplateSite()) {
+        const auto* table = installation.Templates();
+        if (!table || method->installation != site->installation || method->creation != site->creation ||
+            method->ordinal >= table->methods.size()) return Error::kInput;
+        // Installed tables are dense. A target shared across occurrences
+        // cannot substitute another slot, frame or captured environment.
+        const auto& signature = table->methods[method->ordinal];
+        if (signature.target != context.Position() || signature.ordinal != method->ordinal ||
+            signature.slot != method->slot || signature.kind != method->kind ||
+            signature.placement != method->placement || signature.frame != context.Frame() ||
+            (signature.function == abc::FunctionKind::kAsync) != (context.Callable() == CallableKind::kAsyncMethod))
+          return Error::kInput;
+        creation = method->installation;
+      } else if (const auto* defined = member->DefinedMember()) {
         const auto* live = std::get_if<LiveClassMember>(&defined->definition);
         if (!live || !live->private_depth) return ClassPrivateFieldSites{};
         creation = defined->function.pc;

@@ -900,12 +900,16 @@ def check_private_capture_slots(work):
 
 def check_method_installations(work):
     variants = ["this.#add(x)", "this.#add(x) + this.#add(x)", "() => this.#add(x)",
-                "() => () => this.#add(x)", "() => this.#add(this.#n)"]
+                "() => () => this.#add(x)", "() => this.#add(this.#n)", "this.#add(x * 2)"]
     for index, call in enumerate(variants):
+        # The inner template has no private accesses of its own.
+        chained = index == 5
+        members = ("#inc(x) { return x + 1; } #add(x) { return this.#n + this.#inc(x); }"
+                   if chained else "#add(x) { return this.#n + x; }")
         original = work / f"method_install{index}.js"
         original.write_text(f"""export class Counter {{
   #n = 2;
-  #add(x) {{ return this.#n + x; }}
+  {members}
   run(x) {{ return {call}; }}
 }}""", encoding="utf-8")
         for level in (0, 2):
@@ -942,7 +946,7 @@ console.log(read(result));
 
             assert evaluate(restored) == evaluate(original.read_text(encoding="utf-8")), text
 
-            if level == 0:
+            if level == 0 and not chained:
                 # Keep the lexical read. A missing check or a read of an
                 # ordinary field cannot authorize a method load, even if
                 # another occurrence of the same slot was checked.

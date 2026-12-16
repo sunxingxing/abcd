@@ -187,6 +187,8 @@ std::optional<analysis::InstructionId> ClassCreator::Site(
     const FunctionContext& owner) const {
   if (const auto* c = owner.ConstructorSite())
     return FindSite(c->original_pc.value_or(c->pc));
+  if (const auto* c = owner.ClassContext(); c && c->TemplateSite())
+    return FindSite(c->TemplateSite()->installation);
   if (const auto* c = owner.ClassSite()) return FindSite(c->pc);
   if (const auto* c = owner.CreationSite()) return FindSite(c->pc);
   return {};
