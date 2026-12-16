@@ -61,6 +61,40 @@ function trace(run, selected, failure, initialize) {
 
 let stableComparisons = 0;
 try {
+  // A discarded conversion can consume a spill after close. Its inputs
+  // may still have effects, and an observed conversion must survive.
+  for (const [name, suffix] of Object.entries({
+    discarded: '!saved;',
+    copied: 'const copy = saved; !copy;',
+    observed: 'return !saved;',
+    effect: '!transform(saved);',
+  })) {
+    const source = `export function run(rows, choose, transform) {
+      let saved;
+      for (const item of rows) {
+        transform(item);
+        if (choose(item)) { saved = item; break; }
+      }
+      ${suffix}
+    }`;
+    const {run: expected} = await import('data:text/javascript,' + encodeURIComponent(source));
+    const input = join(root, name + '.js');
+    writeFileSync(input, source);
+    for (const level of [0, 2]) {
+      const output = join(root, name + level);
+      const abc = output + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${abc}`, input]);
+      execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+      const {records} = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.equal(record.source_status, 0, name + level + JSON.stringify(record.source_failure));
+      const {run} = await import(pathToFileURL(join(output, record.source)));
+      for (const selected of [-1, 1, 2])
+        for (const fault of [null, 'transform 1', 'choose 2', 'read return', 'close', 'transform undefined'])
+          assert.deepEqual(trace(run, selected, fault), trace(expected, selected, fault), name + level);
+    }
+  }
   for (const [name, body] of Object.entries(bodies)) {
     const initial = stableInitializers[name];
     for (const readsSavedValue of [false, true]) {

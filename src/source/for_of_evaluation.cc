@@ -240,10 +240,10 @@ void IndexYieldReturns(const ValueProgram& graph, const ForOfEvaluationInput& in
   quota.Require(std::ranges::is_sorted(plan.yield_returns, [&](auto a, auto b) { return a < b; },
       &ForOfYieldReturn::yield));
 }
-// absorb_copies: without a port graph, also absorb plain register copies of
-// private close state from the loop body. Optimized code spills that state
-// into handler registers; it is tried only after the stricter plan refuses.
-void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluationPlan& p,ForOfChecks& q,bool absorb_copies) {
+// Without ports the retry can follow private spills into the body. Only
+// copies can import body definitions, but forward uses can be any erasable
+// computation whose result is dead by the ordinary backwards census.
+void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluationPlan& p,ForOfChecks& q,bool absorb_transport) {
   q.Array(p.operations,g.ops.size());q.Array(p.values,g.values.size());q.Array(p.uses,g.uses.size());
   for(std::size_t o=0;o<p.operations.size();++o){p.operations[o]=p.identity.operations[o];}
   for (const auto& route : p.yield_returns) for (const auto op : {route.predicate, route.branch}) {
@@ -399,7 +399,7 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
     if(std::holds_alternative<EntryDefinition>(origin))return;
     if(const auto* def=std::get_if<OpResult>(&origin);def && !p.operations[def->op.value]) {
       const auto& op=g.ops[def->op.value];
-      if(!CanErasePureOp(op) || (!ports && !(absorb_copies && std::holds_alternative<ValueCopy>(op.operation)) &&
+      if(!CanErasePureOp(op) || (!ports && !(absorb_transport && std::holds_alternative<ValueCopy>(op.operation)) &&
           body_nodes[g.phases[op.block.value].input.value]))return;
     }
     // A phi input joins private storage across an original edge. Sharing a
@@ -433,8 +433,8 @@ void Index(const ValueProgram& g,const ForOfEvaluationInput& source,ForOfEvaluat
       if(use.life!=ValueLife::kLive)continue;
       if(const auto* phi=std::get_if<ValueId>(&use.owner))claim(*phi,protocol,v);
       else if(const auto* owner=std::get_if<OpId>(&use.owner);
-          owner && !p.operations[owner->value] && CanErasePureOp(g.ops[owner->value]) &&
-          (ports || (absorb_copies && std::holds_alternative<ValueCopy>(g.ops[owner->value].operation)))) {
+          owner && (ports || absorb_transport) && !p.operations[owner->value] &&
+          CanErasePureOp(g.ops[owner->value])) {
         const auto& op=g.ops[owner->value];
         // No observable root can depend on this value: backwards liveness
         // would have reached it. Account for the complete dead pure closure,
