@@ -5,19 +5,19 @@ import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-const [engine, abc, semantic] = process.argv.slice(2);
+const [engine, abc, semantic, sourcePath] = process.argv.slice(2);
 const dir = mkdtempSync(join(tmpdir(), 'abcd-iteration-context-'));
 try {
-  execFileSync(engine, [abc, dir + '/out', '--value-source', '--language-source']);
+  execFileSync(engine, [abc, dir + '/out', '--workers', '8', '--value-source', '--language-source']);
   const manifest = JSON.parse(readFileSync(dir + '/out/manifest.json'));
   const record = manifest.records.find(r => r.entity === 299);
   assert.equal(record.source_status, 0, JSON.stringify(record));
   const path = join(dir, 'out', record.source);
   execFileSync(process.execPath, ['--check', path]);
   const actual = await import(pathToFileURL(path));
-  const oracle = await import('data:text/javascript,' + encodeURIComponent(readFileSync(join(dirname(abc), 'main.js'), 'utf8')));
+  const oracle = await import('data:text/javascript,' + encodeURIComponent(readFileSync(sourcePath, 'utf8')));
   function run(module, empty, fail) {
     const log = [];
     const step = text => { log.push(text); if (text === fail) throw new RangeError(text); };
