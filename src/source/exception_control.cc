@@ -16,6 +16,45 @@ namespace {
 using namespace analysis;
 using Error = ExceptionControlError;
 void Require(bool valid, Error error) { if (!valid) throw error; }
+// Keep a certified RETURN corridor together in forward layouts. A ready
+// NEXT sibling interleaved with its cleanup would introduce cross-label
+// entries. Preferences never override dependencies or create new edges.
+ForwardOrderGroupIndex YieldOrder(const ValueProgram& graph, const PhasedValueInput& input,
+                                  const ExceptionTopology& topology) {
+  const auto& control = topology.mapping;
+  struct Corridor { abc::CodeOffset begin, end; };
+  std::vector<Corridor> routes;
+  // Reuse the terminal-to-suspension associations from exception
+  // projection. Ordinary functions do not allocate a group index.
+  for (const auto& exit : topology.loops.yield_exits) {
+    const auto suspension = exit.suspension.value;
+    Require(suspension < graph.phases.size(), Error::kStructure);
+    const auto op = graph.phases[suspension].operation;
+    Require(op && op->value < graph.ops.size(), Error::kStructure);
+    const auto* yield = std::get_if<ValueYield>(&graph.ops[op->value].operation);
+    Require(yield && yield->origin.Get().return_route, Error::kStructure);
+    routes.push_back({yield->origin.Get().create, yield->origin.Get().return_route->payload});
+  }
+  if (routes.empty()) return {};
+  std::ranges::sort(routes, {}, &Corridor::begin);
+  ForwardOrderGroupIndex result;
+  result.count = routes.size();
+  result.offsets.reserve(control.units.size() + 1);
+  for (const auto& unit : control.units) {
+    result.offsets.push_back(static_cast<std::uint32_t>(result.groups.size()));
+    const auto source = SinglePassSource(graph, control, unit);
+    Require(source.value < input.flow.nodes.size(), Error::kStructure);
+    const auto index = input.flow.nodes[source.value].instruction.value;
+    Require(index < input.flow.instructions.size(), Error::kStructure);
+    const auto& site = input.flow.instructions[index];
+    const auto pc = site.origin.value_or(site.pc);
+    const auto end = std::ranges::upper_bound(routes, pc, {}, &Corridor::begin);
+    if (end == routes.begin() || pc > std::prev(end)->end) continue;
+    result.groups.push_back({static_cast<std::uint32_t>(std::prev(end) - routes.begin())});
+  }
+  result.offsets.push_back(static_cast<std::uint32_t>(result.groups.size()));
+  return result;
+}
 Error Translate(ControlError error) {
   switch (error) {
     case ControlError::kRevision: return Error::kRevision;
@@ -308,13 +347,15 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
         std::optional<ForwardCaptureScopeDemand> captures;
         if (const auto* deferred = scope ? std::get_if<ForwardCaptureScopeDemand>(&*scope) : nullptr)
           captures = CaptureAnchors(topology, regions, *deferred, projected);
-        if (!topology.loops.loops.empty())
+        if (!topology.loops.loops.empty()) {
+          auto groups = YieldOrder(graph, input, topology);
           return BuildLoopControl(view, topology.scoped_entries, std::move(topology.loops), fallback,
-              topology.nested_transfers, topology.loop_exit_constraints, captures);
+              topology.nested_transfers, topology.loop_exit_constraints, captures, &groups);
+        }
         if (captures || !topology.nested_transfers.empty()) {
           const auto roots = Roots(topology);
           const auto groups = single_pass ? BuildSinglePassOrderGroups(graph, topology.mapping, *single_pass) :
-              ForwardOrderGroupIndex{};
+              YieldOrder(graph, input, topology);
           return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, captures,
               phased_values, groups.View());
         }
@@ -323,7 +364,8 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
           if (fallback != ControlFallback::kForward || failure.kind != ControlError::kCrossEntry) throw;
           try {
             const auto roots = Roots(topology);
-            return BuildScopedForwardControl(view, roots, {}, std::nullopt, {}, phased_values);
+            const auto groups = YieldOrder(graph, input, topology);
+            return BuildScopedForwardControl(view, roots, {}, std::nullopt, {}, phased_values, groups.View());
           } catch (ControlError error) {
             if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
             throw failure;
