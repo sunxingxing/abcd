@@ -8,8 +8,14 @@
 #include "generator_delegate_flow.h"
 
 namespace abcd::source {
+struct DelegateFinalizer {
+  std::size_t save, predicate, branch, cleanup, completion, reload;
+  std::vector<std::size_t> pending_copies;
+};
+
 [[nodiscard]] bool MatchDelegateReturnEffects(const abc::MethodBody&, const abc::FrameLayout&,
-    const GeneratorNames&, const analysis::ExceptionFlow&, const analysis::ExceptionSsa&, const DelegateOpenReturns&);
+    const GeneratorNames&, const analysis::ExceptionFlow&, const analysis::ExceptionSsa&, const DelegateOpenReturns&,
+    std::optional<DelegateFinalizer>* = nullptr);
 
 struct DelegateCleanup {
   abc::CodeOffset acquisition;

@@ -783,7 +783,14 @@ InstructionLift detail::SemanticLifter::Lift(const abc::BodyInstruction& site) {
         const bool acquisition = asynchronous ? opcode == abc::Opcode::kGETASYNCITERATOR_IMM8 :
             opcode == abc::Opcode::kGETITERATOR_IMM8 || opcode == abc::Opcode::kGETITERATOR_IMM16;
         if (next_yield_ != next_yield_mode_ || yielded.mode_pc || !yielded.origin.private_registers ||
-            yielded.origin.return_route || yielded.origin.awaited_rejections || !acquisition ||
+            (yielded.origin.return_route && (asynchronous || yielded.origin.return_iterator ||
+                !std::holds_alternative<DelegateErasedDefinitions>(*yielded.origin.private_registers) ||
+                yielded.origin.create >= yielded.origin.return_route->branch ||
+                yielded.origin.return_route->branch >= yielded.origin.return_route->cleanup ||
+                yielded.origin.return_route->cleanup >= yielded.origin.return_route->payload ||
+                yielded.origin.return_route->payload >= yielded.origin.continuation ||
+                yielded.origin.return_route->completion != yielded.origin.return_route->payload)) ||
+            yielded.origin.awaited_rejections || !acquisition ||
             (yielded.origin.return_iterator && (*yielded.origin.return_iterator >= yielded.origin.create ||
                 !std::holds_alternative<DelegateErasedDefinitions>(*yielded.origin.private_registers))) ||
             (asynchronous && !std::holds_alternative<DelegateErasedDefinitions>(*yielded.origin.private_registers)))

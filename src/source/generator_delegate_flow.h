@@ -48,6 +48,8 @@ struct DelegateReturnPort {
   // Original uses proved to carry this edge's payload. The surrounding
   // completion owner still has to check which exits and effects they own.
   std::vector<Use> transported;
+  struct Dispatch { std::size_t branch, successor; };
+  std::optional<Dispatch> dispatch;
   // Exact original slots holding the private generator at this physical edge.
   std::vector<analysis::ScalarSlot> state;
   // Raw synchronous exits after crossing this edge, including replacement

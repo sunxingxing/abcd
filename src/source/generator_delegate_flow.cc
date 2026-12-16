@@ -149,6 +149,7 @@ class DelegateFlow {
   std::optional<std::size_t> suspend_, resume_, resume_mode_, result_store_, mode_store_;
   std::optional<std::size_t> feedback_, loop_, continuation_, reject_;
   std::optional<DispatchTarget> close_;
+  std::optional<DelegateReturnPort::Dispatch> return_dispatch_;
   std::optional<DelegateReturnPort> without_method_, completed_method_;
   RegisterId iterator_{}, result_{}, mode_{};
 };
@@ -379,6 +380,7 @@ void DelegateFlow::NextEffect(Path& path, WalkTo boundary) {
       const bool taken = (value == Value::kTrue) == (predicate == UnaryOperator::kTrueOrNonzeroNumber);
       path.arrival = taken ? ExceptionArcKind::kTaken : ExceptionArcKind::kFallthrough;
       path.at = taken ? At(branch->target) : at + 1;
+      if (boundary == WalkTo::kReturn) return_dispatch_ = DelegateReturnPort::Dispatch{at, path.at};
       continue;
     }
     if (const auto* scalar = std::get_if<ScalarAssignment>(&op)) {
@@ -512,6 +514,7 @@ void DelegateFlow::OpenReturn(const Path& path, Value value, bool without_method
   };
   const auto payload = count(value), state = count(Value::kState);
   port = DelegateReturnPort{*edge, Site(path.at).offset, {}, pending_await};
+  port->dispatch = return_dispatch_;
   port->payload.reserve(payload);
   port->state.reserve(state);
   if (path.acc == value) port->payload.emplace_back(Accumulator{});
@@ -553,6 +556,7 @@ void DelegateFlow::ProveReturnTransport(DelegateReturnPort& port, std::size_t en
 }
 
 void DelegateFlow::Return(Path& path, Value value, bool without_method) {
+  return_dispatch_.reset();
   if (Asynchronous()) {
     // ControlFlowChangeReturn can execute the surrounding loop or finalizer
     // before the absent-method arm's final wait or either arm's settlement.

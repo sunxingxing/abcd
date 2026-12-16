@@ -96,6 +96,72 @@ class ReturnPair {
       const GeneratorNames& names, const ExceptionFlow& flow, const ExceptionSsa& ssa, const DelegateOpenReturns& open)
       : body_(body), frame_(frame), names_(names), flow_(flow), ssa_(ssa), open_(open) {}
 
+  // The common completion tree represents one inline RETURN corridor.
+  // Only project a closed interval whose other instructions are accounted
+  // for by the iterator proof or the equivalent completed-method arm.
+  std::optional<DelegateFinalizer> Project() const {
+    const auto& port = *open_.without_method;
+    if (port.transported.size() != 1) return {};
+    const auto begin = open_.delegate.begin, end = open_.delegate.end;
+    const auto last = flow_.nodes[port.transported.front().before.value].instruction.value;
+    std::vector<bool> covered(end - begin), kept(end - begin);
+    for (auto i : open_.members) covered[i - begin] = true;
+    std::size_t first = last;
+    const auto mark = [&](ExceptionNodeId id, bool retain) {
+      const auto i = flow_.nodes[id.value].instruction.value;
+      covered[i - begin] = true;
+      if (retain) {
+        kept[i - begin] = true;
+        first = std::min(first, std::size_t(i));
+      }
+    };
+    for (auto [a, b] : pairs_) {
+      mark(a, true);
+      mark(b, false);
+    }
+    for (const auto& [edge, step] : left_arrivals_) {
+      const auto id = flow_.nodes[edge.source.value].successors[edge.successor].target;
+      mark(id, true);
+    }
+    for (const auto& [edge, step] : right_arrivals_)
+      mark(flow_.nodes[edge.source.value].successors[edge.successor].target, false);
+    if (std::ranges::find(covered, false) != covered.end() || first >= last || last >= end) return {};
+    // The protocol interpreter follows transparent argument transfers up
+    // to the first effect. Restore that input prelude as well.
+    if (!port.dispatch || port.dispatch->branch <= begin || port.dispatch->branch >= port.dispatch->successor ||
+        port.dispatch->successor > first) return {};
+    first = port.dispatch->successor;
+    for (auto i = first; i <= last; ++i)
+      if (!kept[i - begin] && !IsScalarTransport(flow_, i)) return {};
+    for (auto i = last + 1; i < end; ++i) if (kept[i - begin]) return {};
+    // Reuse an unconditional iterator spill. Every original observer of
+    // this private definition must still pass the erased-use audit.
+    auto save = begin + 1;
+    for (; save < port.dispatch->branch; ++save) {
+      const auto& op = flow_.instructions[save].operation;
+      if (const auto* copy = std::get_if<ScalarAssignment>(&op)) {
+        if (std::holds_alternative<abc::RegisterId>(copy->destination) &&
+            std::holds_alternative<ScalarValue>(copy->expression) &&
+            std::holds_alternative<Accumulator>(std::get<ScalarValue>(copy->expression))) break;
+      }
+      if (!IsScalarTransport(flow_, save)) return {};
+    }
+    // The compact projection needs distinct coordinates for NEXT and
+    // the restored accumulator. Do not borrow an external continuation.
+    if (save + 1 >= port.dispatch->branch || last + 1 >= end) return {};
+    DelegateFinalizer result{save, save + 1, port.dispatch->branch, first, last, end - 1, {}};
+    auto id = port.transported.front().value;
+    while (const auto* def = std::get_if<InstructionValue>(&ssa_.Values()[id.value].origin)) {
+      const auto at = flow_.nodes[def->instruction.value].instruction.value;
+      if (at < first || at >= last || !IsScalarTransport(flow_, at)) break;
+      const auto inputs = ssa_.Reads(OriginalNode(flow_, at, ExceptionPhase::kBefore));
+      if (inputs.size() != 1) return {};
+      result.pending_copies.push_back(at);
+      id = inputs.front().value;
+    }
+    return result;
+  }
+
   bool Check() {
     if (!open_.without_method || !open_.completed_method ||
         open_.delegate.origin.execution != YieldExecution::kSynchronous) return false;
@@ -255,9 +321,13 @@ class ReturnPair {
 }  // namespace
 
 bool MatchDelegateReturnEffects(const abc::MethodBody& body, const abc::FrameLayout& frame,
-    const GeneratorNames& names, const ExceptionFlow& flow, const ExceptionSsa& ssa, const DelegateOpenReturns& open) {
+    const GeneratorNames& names, const ExceptionFlow& flow, const ExceptionSsa& ssa, const DelegateOpenReturns& open,
+    std::optional<DelegateFinalizer>* projection) {
   try {
-    return ReturnPair(body, frame, names, flow, ssa, open).Check();
+    ReturnPair pair(body, frame, names, flow, ssa, open);
+    if (!pair.Check()) return false;
+    if (projection) *projection = pair.Project();
+    return true;
   } catch (const ValueImportFailure& error) {
     if (error.kind == ValueImportError::kResourceLimit) throw FunctionEmitError::kResourceLimit;
     return false;

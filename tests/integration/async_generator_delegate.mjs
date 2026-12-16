@@ -299,9 +299,9 @@ try {
         }
       }
       const record = exportRecord(base + '.abc', base);
-      if (!record.source_complete) {
-        // Until the finalizer is projected, normalization must still prove
-        // the outer delegate and reach its original pending return edge.
+      if (preserves && !otherReturn && name !== 'iteration') {
+        assert.ok(record.source_complete, JSON.stringify(record.source_failure));
+      } else if (!record.source_complete) {
         assert.equal(record.source_failure?.pc, entry, base);
         const returnCleanup = 11, delegateCleanup = 16;
         const expected = preserves && !otherReturn ? returnCleanup : delegateCleanup;
@@ -316,7 +316,8 @@ try {
       '--target-api-version=18', `--opt-level=${opt}`, `--output=${custom}.abc`, custom + '.js']);
     checkSyncPorts(custom + '.abc', true);
     const result = exportRecord(custom + '.abc', custom);
-    if (result.source_complete) {
+    assert.ok(result.source_complete, JSON.stringify(result.source_failure));
+    {
       const text = readFileSync(join(custom, result.source), 'utf8');
       const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
       const events = [];
@@ -325,8 +326,52 @@ try {
       assert.deepEqual(events, []);
       assert.deepEqual(iterator.return(7), {value: 7, done: true});
       assert.deepEqual(events, ['cleanup']);
-    } else {
-      assert.equal(result.source_status, 3, JSON.stringify(result.source_failure));
+      for (const mode of ['done', 'more', 'throw', 'cleanup']) {
+        const events = [];
+        const failure = new Error(mode);
+        const replacement = new Error('replacement');
+        const inner = {
+          [Symbol.iterator]() { return this; },
+          next() { return {value: 1, done: false}; },
+          return(value) {
+            events.push(value);
+            if (mode === 'throw') throw failure;
+            return {value: value + 1, done: mode !== 'more'};
+          }
+        };
+        const outer = run(inner, () => {
+          events.push('cleanup');
+          // API 18 puts the RETURN copy inside the catch-all. Its first
+          // exception reaches the shared finalizer with the guard unset.
+          if (mode === 'cleanup') throw events.length === 2 ? failure : replacement;
+        });
+        outer.next();
+        if (mode === 'throw' || mode === 'cleanup') {
+          assert.throws(() => outer.return(8), error => error === (mode === 'cleanup' ? replacement : failure));
+        } else {
+          assert.deepEqual(outer.return(8), {value: 9, done: mode === 'done'});
+        }
+        const expected = mode === 'more' ? [8] : [8, 'cleanup'];
+        if (mode === 'cleanup') expected.push('cleanup');
+        assert.deepEqual(events, expected, mode);
+      }
+    }
+    const used = join(temporary, 'sync-result-' + opt);
+    writeFileSync(used + '.js',
+      'export function* run(input, cleanup) { try { return yield* input; } finally { cleanup(); } }');
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
+      '--target-api-version=18', `--opt-level=${opt}`, `--output=${used}.abc`, used + '.js']);
+    const restored = exportRecord(used + '.abc', used);
+    assert.ok(restored.source_complete, JSON.stringify(restored.source_failure));
+    {
+      const text = readFileSync(join(used, restored.source), 'utf8');
+      const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+      const events = [];
+      function* sequence() { yield 3; return 42; }
+      const outer = run(sequence(), () => events.push('cleanup'));
+      assert.deepEqual(outer.next(), {value: 3, done: false});
+      assert.deepEqual(outer.next(), {value: 42, done: true});
+      assert.deepEqual(events, ['cleanup']);
     }
     const base = join(temporary, 'sync-loop-' + opt);
     const source = base + '.js', abc = base + '.abc';
