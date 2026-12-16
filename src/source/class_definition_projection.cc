@@ -391,6 +391,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       };
       struct OperandTask { OpId current, allocation; };
       std::vector<OperandTask> pending_operands;
+      // A lookup can reach the invocation through pure SSA copies. Record
+      // the original property while visiting its already checked consumers,
+      // before walking back to the receiver. Evaluation still verifies call
+      // placement, receiver identity and effect order independently.
+      std::vector<std::optional<OpId>> callee_properties;
       const auto record_store = [&](OpId id, OpId allocation) {
         if (private_stores.empty()) private_stores.resize(graph.ops.size());
         private_stores[id.value] = allocation;
@@ -487,12 +492,24 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                 outside = true;
                 return;
               }
+              if (use.role == OperandRole::kCallee && use.operand != ValueOperand{*op.result} &&
+                  (IsValueOperation<ValueNamedRead>(op.operation) ||
+                   IsValueOperation<ValuePropertyRead>(op.operation))) {
+                const auto& call = graph.ops[target->value];
+                const auto* invoke = std::get_if<ValueInvoke>(&call.operation);
+                if (invoke && invoke->receiver == InvokeReceiver::kExplicit && call.first_use == id) {
+                  if (callee_properties.empty()) callee_properties.resize(graph.ops.size());
+                  callee_properties[target->value] = *predecessor;
+                }
+              }
               // A method reference observes the same value as lookup base
               // and invocation receiver. Require both observations to belong
               // to that reference, independently of their visitation order.
               if (use.role == OperandRole::kReceiver) {
                 require(!receiver_property, Error::kFlow);
                 receiver_property = MemberProperty(graph, *target);
+                if (!receiver_property && !callee_properties.empty())
+                  receiver_property = callee_properties[target->value];
                 require(receiver_property.has_value(), Error::kFlow);
                 return;
               }
