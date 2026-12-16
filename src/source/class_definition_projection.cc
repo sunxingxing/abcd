@@ -407,6 +407,13 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             [&](const auto& row, OpId id) { return row.read < id; });
         return pair != guarded.end() && pair->read == read ? &*pair : nullptr;
       };
+      // Only an original guard operand counts, including through the
+      // effect-free copies traversed by VisitCopyObservations.
+      const auto guard_use = [&](const OperandUse& use) -> const OpId* {
+        const auto* target = std::get_if<OpId>(&use.owner);
+        return target && use.purpose == ReadPurpose::kOperand && use.role == OperandRole::kGuardValue &&
+            std::holds_alternative<ValueGuard>(graph.ops[target->value].operation) ? target : nullptr;
+      };
       const auto connect = [&](OpId current, OpId allocation, std::optional<UseId> computed_key) {
         if (!HasOrderedEffect(graph.ops[current.value])) return;
         bool key_expression = false;
@@ -458,10 +465,10 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             if (pair && pair->guard == *predecessor) {
               result.guarded_operands = true;
             } else {
-              // Normal graphs have no phased guard certificate. Claim only
-              // the operand dependency here. Cell evaluation still proves
-              // initialization before removing the check from source.
-              require(graph.phases.empty() && std::holds_alternative<ValueGuard>(op.operation) &&
+              // GuardedReads owns phased lexical and sendable cells.
+              // Module checks are verified by module evaluation on both
+              // graph kinds. Keep the guard and await its actual producer.
+              require(std::holds_alternative<ValueGuard>(op.operation) &&
                   op.use_count == 1, Error::kFlow);
               pending_guards.insert(*predecessor);
             }
@@ -472,14 +479,19 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
               const auto* target = std::get_if<OpId>(&use.owner);
               // Match the actual read through copies. A check alone never
               // supplies the separate field or computed-key consumer.
-              if (target && use.role == OperandRole::kGuardValue && use.purpose == ReadPurpose::kOperand &&
-                  !private_stores.empty() && private_stores[target->value] == allocation &&
-                  std::holds_alternative<ValueGuard>(graph.ops[target->value].operation)) {
-                if (graph.phases.empty()) {
+              if (guard_use(use) && !private_stores.empty() && private_stores[target->value] == allocation) {
+                // A guard use is not the field consumer. Claim the exact
+                // dependency without granting permission to drop the check.
+                if (!graph.phases.empty())
+                  require(order->before[target->value] == EffectPredecessor{*predecessor}, Error::kFlow);
+                if (std::holds_alternative<ValueModuleRead>(op.operation)) {
+                  require(pending_guards.erase(*target), Error::kFlow);
+                } else if (graph.phases.empty()) {
                   require(std::holds_alternative<ValueLexicalLoad>(op.operation) &&
                       pending_guards.erase(*target), Error::kFlow);
                 } else {
-                  require(order->before[target->value] == EffectPredecessor{*predecessor}, Error::kFlow);
+                  const auto* pair = pair_for(*predecessor);
+                  require(pair && pair->guard == *target, Error::kFlow);
                 }
                 return;
               }
@@ -619,7 +631,18 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
               if (HasOrderedEffect(op)) {
                 operand_destinations[id.value] = *field;
                 projected = true;
-                if (const auto* pair = pair_for(id);
+                // The projected field owns the guard only when the same
+                // read supplies it and every normal path executes the pair.
+                // ModuleEvaluation still verifies the actual import and TDZ.
+                if (const auto guard = order->after[id.value];
+                    guard && std::holds_alternative<ValueModuleRead>(op.operation) &&
+                    std::holds_alternative<ValueGuard>(graph.ops[guard->value].operation) &&
+                    order->before[guard->value] == EffectPredecessor{id}) {
+                  observe(value, [&](UseId, const OperandUse& use) {
+                    if (const auto* target = guard_use(use); target && *target == *guard)
+                      operand_destinations[guard->value] = *field;
+                  });
+                } else if (const auto* pair = pair_for(id);
                     pair && order->before[pair->guard.value] == EffectPredecessor{id}) {
                   operand_destinations[pair->guard.value] = *field;
                   result.guarded_operands = true;
