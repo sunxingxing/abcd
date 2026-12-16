@@ -1,15 +1,12 @@
 # Class-self initialization evidence fixtures
 
-These are real dynamic es2abc outputs. Adjacent JS is an independent test
-oracle and is never an engine input. The Closed initializer reader still
-refuses them. Certified consumption now builds an unpublished initializer tree
-with a real class-inner scope and immutable self references. Every fixture
-asserts `kRecoveryGate`: `outer` now binds through the real creator CaptureTree
-and first requires class-initialization event ports in joint recovery. The new
-`outer_tdz` fixture retains the capture-enclosure refusal because the creator
-does not yet prove native declaration-at-store placement for its late binding.
-The other fixtures also first require class-initialization event ports.
-No published engine-output differential is claimed.
+The fixed modules are independently authored JavaScript. Only compiled ABC
+is supplied to the decompiler. Run `python3 build_o1.py` in this directory
+to build the O1 counterparts using the pinned compiler and record names.
+The original and O1 probe suites retain their V5 checks. Round trips verify
+both sides using the current export contract. The standalone adapter checks
+only the raw certificate for `completed_self`, while the exporter checks the
+full source. Early escape in `completed_early` still has a typed refusal.
 
 Compiler: DevEco Studio es2abc, SHA-256
 `4d921b123d050309231436be967860a2facb79cd2c241b5b37f3b08f74b54bca`.

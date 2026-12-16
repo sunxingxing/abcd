@@ -16,6 +16,7 @@
 #include "../../../src/source/tree_constants.h"
 #include "../../../tools/record_failure_json.h"
 #include "analysis/ssa_fixture.h"
+#include <source_location>
 
 namespace abcd::test {
 using namespace source;
@@ -27,10 +28,10 @@ template<class E> void Explain(const E& error){
   else if constexpr(requires{error.kind;})Explain(error.kind);
 }
 template <class T, class... U>
-T Take(std::variant<T, U...> result) {
+T Take(std::variant<T, U...> result, std::source_location location = std::source_location::current()) {
   if (auto* value = std::get_if<T>(&result)) return std::move(*value);
   std::visit([](const auto& e){Explain(e);},result);
-  std::cerr << "enclosure helper failure " << result.index() << '\n';
+  std::cerr << "enclosure failure at line " << location.line() << " variant " << result.index() << '\n';
   std::abort();
 }
 }  // namespace

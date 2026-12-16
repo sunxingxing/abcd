@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Completed-class uses are different from exporting an invocation's result."""
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -23,10 +24,10 @@ try {
 '''
 with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
     scratch = Path(scratch)
-    for name in ("completed", "completed_throw", "completed_self", "completed_early"):
-        destination = scratch / name
-        subprocess.run([engine, str(fixtures / f"{name}.abc"), str(destination),
-                        "--value-source", "--language-source"], check=True,
+    for name, suffix in product(("completed", "completed_throw", "completed_self", "completed_early"), ("", "-O1")):
+        destination = scratch / (name + suffix)
+        subprocess.run([engine, str(fixtures / f"{name}{suffix}.abc"), str(destination),
+                        "--workers", "8", "--value-source", "--language-source"], check=True,
                        capture_output=True, text=True)
         rows = json.loads((destination / "manifest.json").read_text())["records"]
         record, = [r for r in rows if r.get("source_status") in (0, 3)]
@@ -41,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
             assert recovery["kind"] == 13
             # Member-inner resolution and early exposure have separate gates.
             assert recovery["projection"] == (3 if name == "completed_self" else 4)
-            print(name, "typed recovery gate", recovery["projection"], flush=True)
+            print(name + suffix, "typed recovery gate", recovery["projection"], flush=True)
             continue
         assert record["source_complete"] and record["source_status"] == 0, record
         printed = destination / record["source"]
@@ -55,4 +56,4 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=output) as scratch:
         assert json.loads(observed[0]) == (
             {"name":"S", "same":True, "log":[]} if name in ("completed", "completed_self") else
             {"error":"RangeError", "log":["get"]})
-        print(name, "published; node --check and engine-output differential", flush=True)
+        print(name + suffix, "published; node --check and engine-output differential", flush=True)
