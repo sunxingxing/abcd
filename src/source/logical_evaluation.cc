@@ -2441,6 +2441,10 @@ class Domain {
     // Replay the Get, calculation and Set events in their original order.
     // The member-update proof already owns the Set's repeated base/key;
     // treating either as an operand here would evaluate the Reference twice.
+    // Native cell postfix owns its load. Both interval traversals count
+    // the conversion once and leave the load to the cell update verifier.
+    if (const auto* owner = std::get_if<OpId>(&occurrence.owner);
+        owner && AbsorbedCellPostfix(graph_, plan_, *owner)) return true;
     return MemberUpdateWire(plan_, use) || IsMemberReceiver(graph_, plan_, occurrence);
   }
   bool HasInputs(OpId id, bool field) const {
@@ -4536,8 +4540,16 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
   std::vector<std::optional<OpId>> definitions;
   if (!plan.literals) return definitions;
   const bool phased = plan.flow == EvaluationFlow::kPhased;
+  // A retained commit relocates allocation to the final data write.
+  // Descriptor methods must bind their original home and environment.
+  std::vector<bool> descriptors;
+  if (!phased && !plan.object_definitions.empty()) {
+    descriptors.resize(graph.ops.size());
+    for (const auto& site : plan.object_definitions) descriptors[site.creation.value] = true;
+  }
   const auto native_object = [&](const ObjectInit& object) {
-    return !phased && StagedNativeObject(graph, object);
+    return !phased && StagedNativeObject(graph, object) &&
+        (descriptors.empty() || !descriptors[object.allocation.value]);
   };
   const auto candidate = [&](const ObjectInit& object) {
     const auto& placement = plan.operations[object.allocation.value];

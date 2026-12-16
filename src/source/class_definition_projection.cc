@@ -439,6 +439,11 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
           if (data_definition(op)) {
             require(operand_owner == allocation, Error::kFlow);
             key_expression = false;
+          } else if (std::holds_alternative<ValueLexicalStore>(op.operation)) {
+            // Lexical writes do not publish the fresh object (completed checks
+            // every escape). Literal evaluation still owns their placement.
+            require(!op.result && op.use_count == 1 && op.first_use.value < graph.uses.size() &&
+                graph.uses[op.first_use.value].role == OperandRole::kStoredValue, Error::kFlow);
           } else if (!op.result) {
             // The guard has no result of its own. Attach it to the proved
             // read. The next iteration still checks the read's real operand
@@ -457,7 +462,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             }
           } else {
             std::optional<OpId> consumer, receiver_property;
-            bool base = false, phi_input = false, outside = false;
+            bool base = false, phi_input = false, outside = false, shared = false;
             observe(*op.result, [&](UseId id, const OperandUse& use) {
               const auto* target = std::get_if<OpId>(&use.owner);
               // Match the actual read through copies. A check alone never
@@ -491,7 +496,9 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
                 require(receiver_property.has_value(), Error::kFlow);
                 return;
               }
-              require(!consumer, Error::kFlow);
+              // Multiple observations can stay inside one field (old value
+              // and update). Only a unique base can pair with a receiver.
+              shared |= consumer.has_value();
               consumer = *target;
               base = use.role == OperandRole::kBase;
               key_expression |= key;
@@ -504,7 +511,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
               deferred_join = joined_operands = true;
               return;
             }
-            require(!outside && consumer && (!receiver_property || (base && receiver_property == consumer)), Error::kFlow);
+            require(!outside && consumer && (!receiver_property || (!shared && base && receiver_property == consumer)), Error::kFlow);
           }
           record_store(*predecessor, allocation);
           current = *predecessor;
