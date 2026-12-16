@@ -68,7 +68,8 @@ class FamilyReader {
                   FamilySourceDestination destination, IteratorSurface iterator_surface,
                   LexicalBindingMode lexical_bindings,
                   const SendableModuleSlots* sendable_slots, const ClassPrivateInstallation* private_class,
-                  PrivateEntryAttempt* private_entry, std::optional<abc::MethodPosition> module_entry) {
+                  PrivateEntryAttempt* private_entry, std::optional<abc::MethodPosition> module_entry,
+                  const ClassPrivateFieldSites* template_fields) {
     private_entry_ = private_entry;
     class_sites_ = class_sites;
     class_mode_ = classes;
@@ -138,8 +139,22 @@ class FamilyReader {
         fields = std::get<ClassPrivateFieldSites>(std::move(bound));
         private_scope = fields.scope;
       }
+      // A detached template borrows the checked installation window.
+      // Rebase it at each actual closure creation just like a class member.
+      if (template_fields) {
+        Require(!private_class && owner && owner->ClassContext() && owner->ClassContext()->TemplateSite(),
+            Error::kOccurrence);
+        const auto expected = owner->ClassContext()->PrivateFieldOwner();
+        for (const auto& field : template_fields->sites)
+          Require(expected == std::pair{field.field.creator, field.field.creation}, Error::kOccurrence);
+        private_scope = template_fields->scope;
+        if (private_scope)
+          Require(private_scope->proof && private_scope->window && expected ==
+              std::pair{private_scope->creator, private_scope->creation}, Error::kOccurrence);
+      }
+      const auto& root_fields = template_fields ? template_fields->sites : fields.sites;
       auto root_body = ReadMethod(root, owner, entry_frames, InputCaptureMode::kConditional,
-          root_modules, inherited ? &*inherited : nullptr, false, {}, fields.sites, root_creator, class_site, private_class);
+          root_modules, inherited ? &*inherited : nullptr, false, {}, root_fields, root_creator, class_site, private_class);
       return root_body;
     }();
     if (!function.Phase() && modules_ && classes == FamilyClassMode::kRetainRoot) {
@@ -1281,10 +1296,11 @@ std::variant<FileFamily, FamilyFileFailure> ReadFunctionFamily(
     const CaptureStorage* root_storage, ClassRootBinding root_binding,
     FamilySourceDestination destination, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
     const SendableModuleSlots* sendable_slots, const ClassPrivateInstallation* private_class,
-    PrivateEntryAttempt* private_entry, std::optional<abc::MethodPosition> module_entry) {
+    PrivateEntryAttempt* private_entry, std::optional<abc::MethodPosition> module_entry,
+    const ClassPrivateFieldSites* template_fields) {
   try { return FamilyReader(file, header, index, lookup, roles, sites, identity, modules, module_owner).Read(
       root, owner, classes, root_modules, first_owner, root_creator, class_sites, root_storage, root_binding,
-      destination, iterator_surface, lexical_bindings, sendable_slots, private_class, private_entry, module_entry);
+      destination, iterator_surface, lexical_bindings, sendable_slots, private_class, private_entry, module_entry, template_fields);
   } catch (const FamilyFileFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}};
   } catch (const std::length_error&) { return FamilyFileFailure{FamilyFileError::kResourceLimit, {}, {}, {}}; }

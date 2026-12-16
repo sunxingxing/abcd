@@ -55,7 +55,8 @@ class FamilyPreparation {
       const CaptureStorage* creator_storage = nullptr,
       ClassRootBinding root_binding = ClassRootBinding::kBind,
       FamilyModuleInput record_modules = {}, FamilyClassMode class_mode = FamilyClassMode::kReject,
-      const ClassPrivateInstallation* private_class = nullptr);
+      const ClassPrivateInstallation* private_class = nullptr,
+      const ClassPrivateFieldSites* template_fields = {});
   std::variant<std::monostate, FamilyTreeFailure> RebindRequirements(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       const abc::MethodLookup&, std::span<const FamilyCellDemand>);

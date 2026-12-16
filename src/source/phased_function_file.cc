@@ -3,6 +3,7 @@
 
 #include "array_pattern_normalize.h"
 #include "phased_function_file.h"
+#include "private_method_load.h"
 #include "phased_creations.h"
 #include "class_self_order.h"
 #include "class_creator.h"
@@ -276,6 +277,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
         method.code->arguments, abc::DecodeCallFlags(call.value)));
     Require(frame == context.Frame(), Error::kFrame);
     auto body = Take<abc::MethodBody>(abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint));
+    Require(ProjectPrivateMethodLoads(body, &context, private_fields) == TemplateProjection::kApplied, Error::kIdentity);
     std::optional<abc::MethodBody> original;
     std::vector<abc::CodeOffset> source_pcs;
     std::vector<analysis::AwaitSite> awaits;

@@ -42,6 +42,7 @@
 #include "class_capture_flow.h"
 #include "family_route_failure.h"
 #include "family_print.h"
+#include "prepared_family.h"
 #include "function_tree.h"
 #include "module_aliases.h"
 #include "module_store_plan.h"
@@ -327,20 +328,42 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
       MethodTiming timer(method.offset,elapsed);
       const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
       const auto* scope = context && class_name ? (method_template ? &template_scope : &class_scope) : nullptr;
+      std::ostringstream text;
+      const auto publish = [&](const auto& result) {
+        timer.Finish();
+        projected_call |= scope && scope->receiver_call_binding == &kProjectedReceiver &&
+            result.host_operations.Contains(HostOperation::kCallReceiver);
+        AppendSourceComment(bodies,text.view(),"// Recovered Ark class member bodies\n");
+      };
+      if (method_template && functions.HasCreations(method.offset)) {
+        FamilyDestination destination{Strictness::kStrict, scope, FunctionFragment::kClassMember};
+        ClassPrivateFieldSites evidence{std::move(fields), {}};
+        if (gap.template_window)
+          evidence.scope = ClassPrivateFieldScope{&cleanup, &*gap.template_window, creator,
+              installation->class_site, {}};
+        auto input = FamilyPreparation::Read(file, header, index, lookup, roles, functions,
+            FunctionContext(std::move(*context)), destination, RecoveryMode::kCompleteOnly,
+            nullptr, nullptr, nullptr, nullptr, ClassRootBinding::kBind, {}, FamilyClassMode::kReject,
+            nullptr, &evidence);
+        auto* preparation = std::get_if<FamilyPreparation>(&input);
+        if (!preparation) return;
+        auto finished = PreparedFamily::Finish(file, header, index, lookup,
+            std::move(*preparation), destination, nullptr);
+        const auto* family = std::get_if<PreparedFamily>(&finished);
+        if (!family) return;
+        const PrivateFieldPrintScope names{{creator, installation->class_site}, field_names};
+        auto draft = family->PrintDraft(destination, text, 0, nullptr, nullptr, nullptr, &names);
+        if (const auto* result = std::get_if<PrintedFamilyDraft>(&draft)) publish(*result);
+        return;
+      }
       auto prepared = context
           ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,
                 std::span<const PrefixCaptureBinding>(at.begin(),at.end()),scope)
           : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,*gap.class_signature,identity,creator,fields);
       const auto* verified = std::get_if<VerifiedFunction>(&prepared);
       if (!verified) return;
-      std::ostringstream text;
       const auto printed = PrintPrivateClassMember(*verified,field_names,text,scope);
-      timer.Finish();
-      if (const auto* result = std::get_if<PrintedFunction>(&printed)) {
-        projected_call |= scope && scope->receiver_call_binding == &kProjectedReceiver &&
-            result->host_operations.Contains(HostOperation::kCallReceiver);
-        AppendSourceComment(bodies,text.view(),"// Recovered Ark class member bodies\n");
-      }
+      if (const auto* result = std::get_if<PrintedFunction>(&printed)) publish(*result);
     } catch (const MethodTimeout&) {
       // A recoverable member gap cannot discard the verified module prefix.
     }

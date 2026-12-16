@@ -2443,7 +2443,15 @@ class TreePrinter {
       if (Tree().callable == CallableKind::kAsyncMethod) Append("async ");
       if (IsGeneratorCallable(Tree().callable)) Append("*");
       AccessorPrefix(class_root_->MemberKind());
-      if (class_key_) {
+      if (const auto* site = class_root_->TemplateSite()) {
+        if (!private_scope_ || class_root_->PrivateFieldOwner() != private_scope_->owner ||
+            !std::ranges::binary_search(private_scope_->ordinals, site->slot.value))
+          throw Error::kUnsupportedContext;
+        Append("#method");
+        Append(std::to_string(site->slot.value));
+        Result().incomplete = true;
+        Result().arkts = true;
+      } else if (class_key_) {
         written_ += class_key_->write(class_key_->context, written_);
       } else if (class_root_->ArkLiteralName()) {
         if (!scope_ || !scope_->module_enclosure ||
