@@ -898,6 +898,47 @@ def check_private_capture_slots(work):
         assert probe(changed) == ["1", "2"]
 
 
+def check_method_installations(work):
+    variants = ["this.#add(x)", "this.#add(x) + this.#add(x)", "() => this.#add(x)"]
+    for index, call in enumerate(variants):
+        original = work / f"method_install{index}.js"
+        original.write_text(f"""export class Counter {{
+  #n = 2;
+  #add(x) {{ return this.#n + x; }}
+  run(x) {{ return {call}; }}
+}}""", encoding="utf-8")
+        for level in (0, 2):
+            abc = work / f"method_install{index}-{level}.abc"
+            output = abc.with_suffix("")
+            subprocess.run([compiler, "--module", "--merge-abc", "--extension=js", "--target-api-version=18",
+                            f"--opt-level={level}", f"--output={abc}", str(original)], check=True, timeout=30)
+            subprocess.run([exporter, str(abc), str(output), "--debug-artifacts", "--workers", "8"],
+                           check=True, capture_output=True, timeout=30)
+            entry, = [method["entity"] for record in (output / "records").glob("*.record.json")
+                      for method in json.loads(record.read_text(encoding="utf-8"))["methods"]
+                      if method["encoded_name"] == "func_main_0"]
+            witness = subprocess.check_output([capture_probe, str(abc), str(entry), "private-installation-values"],
+                                              text=True, timeout=30)
+            assert witness.endswith("; 1 private installations in the full entry\n"), witness
+
+            if level == 0:
+                # Keep the lexical read. A missing check or a read of an
+                # ordinary field cannot authorize a method load, even if
+                # another occurrence of the same slot was checked.
+                depth = int(index == 2)
+                checked = bytes((0xd8, 0, depth, 0, 2, 0, 0x3c, 0x10 + depth))
+                for label, replacement in (("raw", bytes([0xd5]) * 6), ("field", checked[:4] + bytes(2))):
+                    image = bytearray(abc.read_bytes())
+                    assert image.count(checked) == 1
+                    at = image.index(checked)
+                    image[at:at + 6] = replacement
+                    image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+                    changed = abc.with_stem(abc.stem + "-" + label)
+                    changed.write_bytes(image)
+                    subprocess.run([capture_probe, str(changed), str(entry), "private-entry-refusal"],
+                                   check=True, timeout=30)
+
+
 def check_entry_installations(work):
     original = work / "two_private_classes.mjs"
     original.write_text(prefix + private_class + """
@@ -1778,6 +1819,7 @@ with tempfile.TemporaryDirectory(prefix="run-", dir=directory) as temporary:
     check_private_capture_slots(work)
     check_private_initialization_observers(work)
     check_entry_installations(work)
+    check_method_installations(work)
     check_native_private_fields(work)
     check_private_member_family(work)
     check_private_iteration(work)

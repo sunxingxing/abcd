@@ -36,6 +36,7 @@ namespace {
 struct TemplateRead {
   analysis::CapturedDepth depth;
   analysis::PrivateMethodLoad load;
+  std::uint32_t binding_site;
 };
 template<class Flow, class Ssa, class Environments, class OriginalSite>
 std::vector<std::optional<TemplateRead>> TemplateReads(const Flow& flow, const Ssa& ssa,
@@ -100,7 +101,7 @@ std::vector<std::optional<TemplateRead>> TemplateReads(const Flow& flow, const S
     if (selected) {
       observed[value->value] = true;
       selected.reset();
-    } else selected = TemplateRead{*depth,{instruction.pc,load->address}};
+    } else selected = TemplateRead{*depth,{instruction.pc,load->address},at};
   }
   return result;
 }
@@ -115,6 +116,7 @@ struct CellAccess {
   abc::MethodPosition method;
   CellAccessKind kind;
   analysis::CapturedSlot cell;
+  std::optional<std::uint16_t> private_key = {};
 };
 auto Key(analysis::CapturedSlot cell) {
   return std::tuple(cell.depth.value, cell.slot.value);
@@ -139,8 +141,8 @@ bool Exhausted(const analysis::SemanticFailure& failure) {
 
 struct CellAccessOrder {
   bool operator()(const CellAccess& left, const CellAccess& right) const {
-    return std::tuple(left.method, left.kind, Key(left.cell)) <
-           std::tuple(right.method, right.kind, Key(right.cell));
+    return std::tuple(left.method, left.kind, Key(left.cell), left.private_key) <
+           std::tuple(right.method, right.kind, Key(right.cell), right.private_key);
   }
 };
 
@@ -243,7 +245,7 @@ class CaptureProof {
           continue;
         }
         const auto depth = remaining + edge->chain.outer.value;
-        const CellAccess next{edge->parent, access.kind, {{depth}, access.cell.slot}};
+        const CellAccess next{edge->parent, access.kind, {{depth}, access.cell.slot}, access.private_key};
         const auto [position, added] = accesses_.insert(next);
         if (!added) continue;
         if (can_grow) {
@@ -290,7 +292,7 @@ class CaptureProof {
         for (auto at = accesses_.lower_bound({target, CellAccessKind::kWrite, {}});
              at != accesses_.end() && at->method == target; ++at) {
           if (at->kind == CellAccessKind::kWrite) effect.writes.push_back(at->cell);
-          else result.lexical_reads.push_back(CapturedLexicalRead{root.pc,at->cell});
+          else result.lexical_reads.push_back(CapturedLexicalRead{root.pc,at->cell,at->private_key});
         }
       }
       std::sort(effect.writes.begin(), effect.writes.end(), [&](auto a, auto b) {
@@ -305,7 +307,7 @@ class CaptureProof {
     const auto duplicates = std::ranges::unique(result.private_targets,
         [&](auto a, auto b) { return a == b; },target_key);
     result.private_targets.erase(duplicates.begin(),duplicates.end());
-    const auto read_key = [](const auto& read) { return std::tuple(read.creation,Key(read.cell)); };
+    const auto read_key = [](const auto& read) { return std::tuple(read.creation,Key(read.cell),read.private_key); };
     std::ranges::sort(result.lexical_reads,[&](auto a, auto b) { return a < b; },read_key);
     const auto repeated = std::ranges::unique(result.lexical_reads,
         [&](auto a, auto b) { return a == b; },read_key);
@@ -684,17 +686,7 @@ class CaptureProof {
       return root && detail::IsEntryRegister(ssa.Values()[root->value],this_slot)
           ? PrivateReceiver::kEntryThis : PrivateReceiver::kUnproved;
     };
-    for (const auto& binding : environments.bindings) {
-      const auto site = original_site(analysis::InstructionId{binding.instruction});
-      if (!site) return false;
-      const auto* depth = std::get_if<analysis::CapturedDepth>(&binding.binding.environment);
-      if (!depth) continue;
-      const auto& operation = instructions[site->value].operation;
-      if (std::holds_alternative<analysis::LexicalStore>(operation))
-        RecordAccess({target,CellAccessKind::kWrite,{*depth,binding.binding.slot}});
-      else if (detail_ == CaptureDetail::kPrivateAccesses && std::holds_alternative<analysis::LexicalLoad>(operation))
-        RecordAccess({target,CellAccessKind::kRead,{*depth,binding.binding.slot}});
-    }
+    std::vector<std::optional<std::uint16_t>> private_keys;
     const auto exposed = [&](analysis::SsaValueId id) {
       if (id.value >= ssa.Values().size()) return true;
       const auto* origin = std::get_if<analysis::InstructionValue>(&ssa.Values()[id.value].origin);
@@ -743,7 +735,11 @@ class CaptureProof {
                 if (!templates) templates.emplace(TemplateReads(flow,ssa,environments,instructions,original_site));
                 if (const auto write = write_after(analysis::InstructionId{i})) {
                   const auto& candidate = (*templates)[write->value];
-                  if (candidate && candidate->depth == *depth) load = candidate->load;
+                  if (candidate && candidate->depth == *depth) {
+                    load = candidate->load;
+                    if (private_keys.empty()) private_keys.resize(environments.before.size());
+                    private_keys[candidate->binding_site] = binding->slot.value;
+                  }
                 }
               }
               private_accesses_.push_back(CapturedPrivateAccess{target,site.pc,{*depth,binding->slot},
@@ -765,6 +761,20 @@ class CaptureProof {
       } else if (const auto* buffer = std::get_if<analysis::BufferedArrayCreation>(&site.operation)) {
         if (!PrimitiveBuffer(info.offset, buffer->literal)) return false;
       }
+    }
+    // Publish reads only after checking every candidate. A raw load of the
+    // same slot must remain distinct all the way through closure propagation.
+    for (const auto& binding : environments.bindings) {
+      const auto site = original_site(analysis::InstructionId{binding.instruction});
+      if (!site) return false;
+      const auto* depth = std::get_if<analysis::CapturedDepth>(&binding.binding.environment);
+      if (!depth) continue;
+      const auto& operation = instructions[site->value].operation;
+      if (std::holds_alternative<analysis::LexicalStore>(operation))
+        RecordAccess({target,CellAccessKind::kWrite,{*depth,binding.binding.slot}});
+      else if (detail_ == CaptureDetail::kPrivateAccesses && std::holds_alternative<analysis::LexicalLoad>(operation))
+        RecordAccess({target,CellAccessKind::kRead,{*depth,binding.binding.slot},
+            private_keys.empty() ? std::nullopt : private_keys[binding.instruction]});
     }
     if (constructor_frame) *constructor_frame = frame_layout();
     return true;

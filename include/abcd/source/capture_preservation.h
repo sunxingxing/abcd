@@ -28,6 +28,9 @@ struct PrivateCaptureTarget {
 struct CapturedLexicalRead {
   abc::CodeOffset creation;
   analysis::CapturedSlot cell;
+  // Candidate key in the same captured frame. The installation owner
+  // checks it against the actual instance brand and method interval.
+  std::optional<std::uint16_t> private_key = {};
 };
 struct BufferedMemberOccurrence {
   abc::CodeOffset creation;

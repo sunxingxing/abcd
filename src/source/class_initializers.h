@@ -140,6 +140,7 @@ struct ClassPrivateInstallationInput {
 // The original occurrence and wire operands were checked against this
 // unchanged arena. Keep the identities, not the original bodies or a copy of
 // the graph, when evaluation borrows this evidence.
+struct PrivateTemplateTable;
 class ClassPrivateInstallation {
  public:
   [[nodiscard]] static std::variant<ClassPrivateInstallation, ClassInitializerError> Bind(
@@ -151,6 +152,7 @@ class ClassPrivateInstallation {
   const PrivateConstructorInitialization* ConstructorInitializer(abc::EntityOffset method) const {
     return method == constructor_ ? &constructor_initializer_ : nullptr;
   }
+  const PrivateTemplateTable* Templates() const { return templates_.get(); }
   const std::optional<analysis::PrivateNameWindow>& FieldWindow() const { return window_; }
  private:
   ClassPrivateInstallation() = default;
@@ -161,6 +163,7 @@ class ClassPrivateInstallation {
   analysis::CfgRevision cfg_revision_;
   analysis::OpId creation_, store_, installation_;
   std::optional<analysis::PrivateNameWindow> window_;
+  std::shared_ptr<const PrivateTemplateTable> templates_;
   abc::EntityOffset constructor_;
   PrivateConstructorInitialization constructor_initializer_{};
 };

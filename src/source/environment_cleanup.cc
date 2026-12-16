@@ -976,7 +976,7 @@ void EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody& body,
       const auto captures = std::ranges::equal_range(summary->lexical_reads,pc,{},&CapturedLexicalRead::creation);
       for (const auto& read : captures)
         if (const auto slot = select(read.cell))
-          reads.push_back(ResolvedCaptureRead{*slot,pc,read.cell.depth,observation.phase});
+          reads.push_back(ResolvedCaptureRead{*slot,pc,read.cell.depth,observation.phase,read.private_key});
     }
     const auto order_unique = [&](auto& uses) {
       std::ranges::sort(uses, [&](const auto& a,const auto& b) { return a < b; });
@@ -985,7 +985,7 @@ void EnvironmentCleanup::PrepareCapturedAccesses(const abc::MethodBody& body,
       uses.erase(duplicates.begin(), duplicates.end());
     };
     order_unique(writes);
-    const auto read_key = [](const ResolvedCaptureRead& read) { return std::tuple(read.storage,read.creation,read.depth.value); };
+    const auto read_key = [](const ResolvedCaptureRead& read) { return std::tuple(read.storage,read.creation,read.depth.value,read.private_key); };
     std::ranges::sort(reads,[&](const auto& a,const auto& b) { return a < b; },read_key);
     const auto duplicate_reads = std::ranges::unique(reads,
         [&](const auto& a,const auto& b) { return a == b; },read_key);
@@ -1027,6 +1027,17 @@ bool EnvironmentCleanup::CapturesKeepNamesPrivate(const PrivateNamePreparation& 
     if (purpose == PrivateReadPurpose::kSignature && allocation) {
       if (observed(window.first.value, std::size_t{window.first.value} + window.fields) ||
           (window.instance_brand && observed(window.instance_brand->value, end))) return true;
+    } else if (allocation && window.instance_brand) {
+      // A checked method read observes a callable after the instance brand
+      // test. Never grant that premise to a raw read or an unresolved frame.
+      const auto first_method = std::size_t{window.first.value} + window.fields;
+      auto read = std::ranges::lower_bound(captured_reads_,PrivateSlotUse{allocation,window.first.value},
+          {},&ResolvedCaptureRead::storage);
+      for (; read != captured_reads_.end() && read->storage.first == allocation &&
+             read->storage.second < end; ++read) {
+        if (read->storage.second < first_method || read->storage.second >= first_method + window.methods ||
+            read->private_key != window.instance_brand->value) return true;
+      }
     } else if (observed(window.first.value, end)) return true;
     if (!site.retained_member) return false;
     const auto initializer = std::ranges::equal_range(captured_reads_,

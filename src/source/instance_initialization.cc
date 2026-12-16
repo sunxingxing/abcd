@@ -212,6 +212,7 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
         const auto literal = input_literal(observed.phase);
         const auto* value = literal ? std::get_if<SpecialValue>(&*literal) : nullptr;
         if (!value || *value != SpecialValue::kUndefined) return FieldError::kBinding;
+        result.brand_sites.push_back(instruction.pc);
         continue;
       }
       result.sites.push_back({instruction.pc, {{field->lexical_level}, {field->lexical_slot}}});
@@ -242,8 +243,10 @@ ProvePrivateFieldInitialization(const abc::MethodBody& body, abc::ProfileId prof
       if (node.phase == ExceptionPhase::kCatch) closed = false;
       if (node.phase == ExceptionPhase::kBefore && !PrivateDefinition(semantic)) {
         const auto& effects = instruction.effects;
-        closed &= effects.normal == LanguageEffect::kNone && effects.before_throw == LanguageEffect::kNone &&
+        const bool inert = effects.normal == LanguageEffect::kNone && effects.before_throw == LanguageEffect::kNone &&
             effects.exceptional == ExceptionalCompletion::kImpossible;
+        closed &= inert;
+        if (prefix < brand_count && !inert) result.brand_before_effects = false;
       }
       if (node.phase == ExceptionPhase::kCommit) {
         if (const auto* field = PrivateDefinition(semantic)) {

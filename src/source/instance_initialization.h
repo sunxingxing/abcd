@@ -39,6 +39,10 @@ struct PrivateFieldDeclaration {
 };
 struct PrivateFieldInitialization {
   std::vector<PrivateFieldInitializationSite> sites;
+  // Separate from source fields. Only inert work may precede an implicit
+  // native brand installation on the fresh receiver.
+  std::vector<abc::CodeOffset> brand_sites;
+  bool brand_before_effects = true;
   std::vector<analysis::LexicalSlot> order;
   // Source fragment only. Published class syntax independently needs the
   // binding lifetime and the enclosing class's members and effects.

@@ -51,7 +51,8 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveInitializer(
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitializer(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     const ClassCreator& parent, std::variant<FunctionContext, ClassInitializerReadFailure> resolved, const RecordModuleContext* modules, InputCaptureMode mode,
-    std::span<const analysis::PrivateFieldSite> fields = {}) {
+    std::span<const analysis::PrivateFieldSite> fields = {},
+    const ClassPrivateInstallation* installation = nullptr) {
   using Error = ClassInitializerError;
   if (const auto* failure = std::get_if<ClassInitializerReadFailure>(&resolved)) return *failure;
   auto context = std::get<FunctionContext>(std::move(resolved));
@@ -65,7 +66,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadInitiali
   const auto inherited = parent.Phase() ? parent.Phase()->ModuleInputBefore(*site) : std::nullopt;
   auto loaded = ReadFunctionValues(file, header, index, context.Position(), context.Identity(),
       mode, modules, &context, entry ? &*entry : nullptr, FunctionBodyMode::kOriginal,
-      inherited ? &*inherited : nullptr, nullptr, 0, fields);
+      inherited ? &*inherited : nullptr, nullptr, 0, fields, nullptr, installation);
   if (const auto* failure = std::get_if<FunctionFileFailure>(&loaded)) return ClassInitializerReadFailure{*failure};
   auto function = std::get<FileFunction>(std::move(loaded));
   if (entry || inherited) {
@@ -175,7 +176,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIns
   auto bound = ReadClassPrivateFieldSites(*parent.Normal(), *context, *private_class);
   if (const auto* error = std::get_if<ClassInitializerError>(&bound)) return ClassInitializerReadFailure{*error};
   const auto& fields = std::get<ClassPrivateFieldSites>(bound);
-  auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode, fields.sites);
+  auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode, fields.sites, private_class);
   return loaded;
 }
 
