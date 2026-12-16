@@ -2361,6 +2361,11 @@ class TreePrinter {
       Append("/* 近似恢复 (APPROXIMATE): if return-path cleanup throws, Ark may resume "
              "the loop through its inner catch. JavaScript exits through finally. */ ");
     }
+    if (Tree().approximate_rest_close) {
+      Result().approximate = true;
+      Append("/* 近似恢复 (APPROXIMATE): a failed array rest write may close the iterator "
+             "here. The original propagates that write failure without closing it. */ ");
+    }
     if (Tree().approximate_async_prelude) {
       Result().approximate = true;
       Append("/* 近似恢复 (APPROXIMATE): an exception before async entry can escape synchronously "

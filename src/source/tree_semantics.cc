@@ -87,6 +87,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
         evaluation.cells->environments.get() != admitted_environments)) return Error::kOperand;
     if (tree.generator_invocation_end != (exceptions ? exceptions->generator_invocation_end : std::nullopt) ||
         tree.generator_invocation_end != evaluation.invocation_end ||
+        tree.approximate_rest_close != (exceptions && exceptions->approximate_rest_close) ||
         tree.approximate_async_prelude != (exceptions && exceptions->approximate_async_prelude) ||
         tree.ark_async_generator_return != (exceptions && exceptions->ark_async_generator_return))
       return Error::kOperand;

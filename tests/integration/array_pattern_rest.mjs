@@ -131,7 +131,8 @@ function observe(invoke, hasPrefix, {length, failure, index, close, access, unde
 }
 
 function checkProtectedRest(probe, input, hasPrefix, catches) {
-  const source = execFileSync(probe, ['--protected-rest', input], {encoding: 'utf8'});
+  const [source, projected] = execFileSync(probe, ['--protected-rest', input], {encoding: 'utf8'}).split('\0');
+  const native = Function(`"use strict"; return (${projected});`)();
   const iteratorKey = Symbol.iterator;
   const call = Reflect.apply;
   const acquire = value => {
@@ -183,6 +184,15 @@ function checkProtectedRest(probe, input, hasPrefix, catches) {
   assert.equal(writeFailure.error, 'set');
   assert.ok(writeFailure.trace.includes(`set:${hasPrefix ? 11 : 10};`));
   assert.doesNotMatch(writeFailure.trace, /get return;/);
+  // Ordinary writes agree. A failed Set exposes the extra IteratorClose
+  // disclosed by the native projection, absent with the host bindings.
+  for (const length of [0, 1, 3]) {
+    const options = {length, close: 'normal', access: 'ordinary'};
+    assert.deepEqual(observe(native, hasPrefix, options), observe(expected, hasPrefix, options));
+  }
+  const approximateFailure = observe(native, hasPrefix, {length: 3, close: 'normal', access: 'throw'});
+  assert.equal(approximateFailure.error, 'set');
+  assert.match(approximateFailure.trace, /get return;call return;/);
   return comparisons;
 }
 

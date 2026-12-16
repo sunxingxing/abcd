@@ -2216,7 +2216,7 @@ void RestoreLiveScalarSeeds(const abc::MethodBody& body, const abc::FrameLayout&
 std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> NormalizeArrayPatterns(
     const abc::MethodBody& body, std::span<const abc::CodeOffset> pcs,
     const abc::FrameLayout& frame, const GeneratorNames& names,
-    std::optional<ArrayRestStoreGap>* store_gap) {
+    std::optional<ArrayRestStoreGap>* store_gap, RestClosePolicy rest_close) {
   try {
     ArrayPatternBody result;
     ReplayContext replay;
@@ -2292,7 +2292,7 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           }
         }
         if (!dead) continue;
-        if (match.rest_store_in_step) {
+        if (match.rest_store_in_step && rest_close == RestClosePolicy::kExact) {
           // The verified Step handler propagates the Set error without close.
           // The current strict-rest surface writes inside a native for-of,
           // which would close on the same error. Preserve the original body.
@@ -2304,6 +2304,9 @@ std::variant<NoArrayPatternFold, ArrayPatternBody, abc::MetadataError> Normalize
           continue;
         }
         replay.Publish(body, frame, names.header.profile, match);
+        // All other replay checks apply unchanged. Only a published fold
+        // may transfer the exceptional Set/IteratorClose difference.
+        result.approximate_rest_close |= match.rest_store_in_step.has_value();
         for (const auto r : match.regions) folded_regions[r] = true;
         // The rewrite retains instruction indices. Neither slot index is used after replay.
         match.normal_writes.clear();
