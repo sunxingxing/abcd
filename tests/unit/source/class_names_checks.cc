@@ -56,6 +56,39 @@ void CheckClassNames(const std::function<std::shared_ptr<abcd::source::ClassTree
     Check(moved.instance_fields && &*moved.instance_fields == second);
   }
   auto definition = create(); definition->name = u"C";
+  // An incomplete closure cannot certify a read-only class alias.
+  for (bool partial : {false, true}) for (bool write : {false, true}) {
+    auto outer = Scope(), inner = Scope(kScopeOwnerBase + 1);
+    for (auto* scope : {&outer, &inner}) {
+      scope->names = {u"saved"};
+      scope->origins = {OriginalSite{{0}, {0}}};
+      scope->callable = CallableKind::kFunction;
+      scope->strictness = Strictness::kStrict;
+      scope->body = {0};
+    }
+    Local(outer);
+    Local(inner, BindingKind::kCapture);
+    outer.closure_captures = {{0}};
+    outer.expressions = {{ClassExpr{definition, {}}, {0}}, {FunctionExpr{inner.owner, {0, 1}}, {0}}};
+    outer.statements = {{BlockStmt{{1}, 0, 2}, {0}}, {DeclarationStmt{{0}, ExprId{0}}, {0}},
+                        {ReturnStmt{ExprId{1}}, {0}}};
+    outer.children = {{1}, {2}};
+    inner.captures = {{{0}, {outer.owner, {0}}}};
+    inner.expressions = {{SymbolExpr{{0}}, {0}}};
+    if (write) inner.expressions = {{AssignmentExpr{SymbolTarget{{0}}, {1}}, {0}},
+                                    {TreeLiteral{IntegerLiteral{1}}, {0}}};
+    inner.statements = {{BlockStmt{{1}, 0, 1}, {0}}, {ReturnStmt{ExprId{0}}, {0}}};
+    inner.children = {{1}};
+    if (partial) inner.recovery_issues.push_back({RecoveryReason::kUnsupportedControl,
+                                                 abc::CodeOffset{0}, abc::CodeOffset{1}});
+    ConstructedFamily closures;
+    closures.root = {1};
+    closures.members = {{inner, {}, {}}, {outer, {}, {}}};
+    auto planned = PlanPrintedClassNames(closures, nullptr);
+    Check(std::holds_alternative<ClassNames>(planned));
+    const auto& name = closures.members.back().tree.names.front();
+    Check((std::get<ClassNames>(planned).BindingName(name) != name) == (!partial && !write));
+  }
   auto root = Scope(); root.expressions = {{ClassExpr{definition, {}}, {}}};
   Check(Names(root).Lookup(*definition).named);
   // Heritage's reference is a child even when its arena entry precedes class.

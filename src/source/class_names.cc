@@ -403,6 +403,9 @@ class NamePlan {
       return a.target.symbol < b.target.symbol;
     });
   }
+  static bool HasScopeUses(const FunctionTree& tree, const BindingInitializers& plan) {
+    return plan.scope_uses.size() == tree.symbols.size();
+  }
   // FunctionDeclarationInstantiation initializes a declaration before the
   // body runs. Only a private, single-initialization cell with no earlier
   // observation may move there. Never hoist out of a conditional or loop.
@@ -415,6 +418,7 @@ class NamePlan {
       if (!entered_[i] || tree.script_scope || tree.strictness != Strictness::kStrict ||
           tree.generator_invocation_end || !tree.recovery_issues.empty()) continue;
       const auto& plan = *projections_[i];
+      if (!plan.capture_uses_complete || !HasScopeUses(tree, plan)) continue;
       const auto* body = std::get_if<BlockStmt>(&tree.statements[tree.body.value].statement);
       if (!body || body->scope != tree.body_scope) continue;
       for (auto id : std::span(tree.children).subspan(body->first_child, body->child_count)) {
@@ -452,7 +456,7 @@ class NamePlan {
             local.scope != tree.body_scope ||
             binding.external || binding.origin != &binding || plan.Storage(symbol) != symbol ||
             use.unlocated || use.first != id || use.writes != BindingScopeUse::Writes::kOne ||
-            !plan.capture_uses_complete || use.capture_at_or_before_first_use) continue;
+            use.capture_at_or_before_first_use) continue;
         if (candidates_[*candidate].function->sendable ||
             !candidates_[*candidate].named || !candidates_[*candidate].depth) continue;
         binding.declaration = &candidates_[*candidate];
@@ -481,7 +485,7 @@ class NamePlan {
       const auto& tree = *view.tree;
       if (!view.creates_class || !entered_[i] || tree.script_scope) continue;
       const auto& plan = *projections_[i];
-      if (!plan.capture_uses_complete || plan.scope_uses.size() != tree.symbols.size()) continue;
+      if (!plan.capture_uses_complete || !HasScopeUses(tree, plan)) continue;
       std::vector<std::vector<SymbolId>> copies(tree.symbols.size());
       std::vector<std::pair<SymbolId, const ClassTree*>> pending;
       const auto define = [&](SymbolId target, ExprId rhs) {
@@ -527,11 +531,15 @@ class NamePlan {
     for (std::size_t i = 0; i < trees_.size(); ++i) {
       if (!entered_[i]) continue;
       const auto& view = trees_[i];
+      // Partial and syntax-only projections omit scope summaries. A missing
+      // write proof must veto promotion at the resolved outer binding.
+      const auto& plan = *projections_[i];
       for (const auto& capture : view.tree->captures) {
         BindingDepth(i, capture.symbol);
         auto* origin = symbols_[view.symbols + capture.symbol.value].origin;
         if (!origin) continue;
-        if (projections_[i]->scope_uses[capture.symbol.value].writes != BindingScopeUse::Writes::kNone) {
+        if (!HasScopeUses(*view.tree, plan) ||
+            plan.scope_uses[capture.symbol.value].writes != BindingScopeUse::Writes::kNone) {
           origin->declaration = nullptr;
           aliases.erase(origin);
         } else if (auto hit = aliases.find(origin); hit != aliases.end()) {
