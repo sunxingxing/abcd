@@ -511,7 +511,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
         const FlowEffectInput completion{result.expressions.evaluations,
             result.expressions.normal_stores,{},{}};
         auto analyzed = BuildFlowValueStates(result.flow,
-            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion);
+            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
         auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program);

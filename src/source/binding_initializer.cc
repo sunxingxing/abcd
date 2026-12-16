@@ -1400,7 +1400,8 @@ class Initializers {
     auto& facts=CurrentFacts();
     if(facts.liveness)return *facts.liveness;
     const auto& flow=CurrentFlow();
-    auto analyzed=AnalyzeInitializerLiveness(flow);
+    const auto& actions = CurrentProjection().binding_actions;
+    auto analyzed=AnalyzeInitializerLiveness(flow, actions ? &*actions : nullptr);
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
     facts.liveness=std::get<FlowLiveness>(std::move(analyzed));
     cost_.live_facts+=facts.liveness->live_in.size();
@@ -1410,7 +1411,9 @@ class Initializers {
     schedule_.RequireFact(RecoveryFact::kDemand);
     auto& facts=CurrentFacts();
     if(!facts.demand) {
-      auto analyzed=AnalyzeFlowDemand(CurrentFlow());
+      const auto& projection = CurrentProjection();
+      const auto& actions = projection.binding_actions;
+      auto analyzed=AnalyzeInitializerDemand(projection.flow, actions ? &*actions : nullptr);
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       facts.demand=std::get<FlowDemand>(std::move(analyzed));
     }

@@ -10,6 +10,7 @@
 #include "abcd/analysis/environment_frames.h"
 #include "phased_value_rules.h"
 #include "value_flow.h"
+#include "phased_availability_scope.h"
 
 namespace abcd::analysis {
 namespace {
@@ -25,6 +26,7 @@ bool SameThrownValue(const ScalarValue& expected, const ScalarValue& actual) {
   return MatchesValueLiteral(expected, PhaseLiteral(actual));
 }
 void CheckAvailability(const ValueProgram& graph) {
+  if (PhasedAvailabilityScope::Verified(graph)) return;
   const auto checked = VerifyPhasedValueFlow(graph);
   if (const auto* proof = std::get_if<PhasedValueFlowProof>(&checked)) {
     return;

@@ -36,17 +36,12 @@ std::variant<std::optional<IncomingCell>, FunctionCaptureError> CheckSignatureCa
   return std::optional{moved ? moved->storage : single->storage};
 }
 
-std::variant<std::uint64_t, FunctionCaptureError> VerifyFunctionCaptures(
+namespace {
+std::optional<FunctionCaptureError> CheckCaptureSites(
     const FunctionInput& input, const analysis::ValueProgram& graph,
     const analysis::ValueEnvironments& environments,
     const DefaultBody* defaults) {
   using Error = FunctionCaptureError;
-  const auto verified = analysis::VerifyValueEnvironments(graph, environments);
-  if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&verified)) {
-    if (*error == analysis::ValueEnvironmentError::kResourceLimit) return Error::kResourceLimit;
-    if (*error == analysis::ValueEnvironmentError::kWorkLimit) return Error::kWorkLimit;
-    return Error::kEnvironment;
-  }
   try {
     const auto accesses = input.CaptureAccesses();
     const auto captures = input.Captures();
@@ -100,7 +95,34 @@ std::variant<std::uint64_t, FunctionCaptureError> VerifyFunctionCaptures(
       }
     }
     if (count != captures.size()) return Error::kCoverage;
-    return std::uint64_t{};
+    return std::nullopt;
   } catch (Error error) { return error; }
+}
+}  // namespace
+
+// BuildValueEnvironments validates the graph and independently verifies the
+// environment transitions. Check the capture mapping before either can change.
+std::variant<analysis::ValueEnvironments, analysis::ValueEnvironmentError, FunctionCaptureError>
+BuildFunctionEnvironments(const FunctionInput& input, const analysis::ValueProgram& graph) {
+  auto built = analysis::BuildValueEnvironments(graph);
+  if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&built)) return *error;
+  auto& environments = std::get<analysis::ValueEnvironments>(built);
+  if (const auto error = CheckCaptureSites(input, graph, environments, nullptr)) return *error;
+  return std::move(environments);
+}
+
+std::variant<std::uint64_t, FunctionCaptureError> VerifyFunctionCaptures(
+    const FunctionInput& input, const analysis::ValueProgram& graph,
+    const analysis::ValueEnvironments& environments,
+    const DefaultBody* defaults) {
+  using Error = FunctionCaptureError;
+  const auto verified = analysis::VerifyValueEnvironments(graph, environments);
+  if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&verified)) {
+    if (*error == analysis::ValueEnvironmentError::kResourceLimit) return Error::kResourceLimit;
+    if (*error == analysis::ValueEnvironmentError::kWorkLimit) return Error::kWorkLimit;
+    return Error::kEnvironment;
+  }
+  if (const auto error = CheckCaptureSites(input, graph, environments, defaults)) return *error;
+  return std::uint64_t{};
 }
 }  // namespace abcd::source
