@@ -218,7 +218,12 @@ struct ReferenceArguments {
           parent(node) = target;
           if(owner && calls[owner->value] && graph.uses[id.value].role==OperandRole::kArgument)root(node)=owner->value+1;
         };
-        const bool follow_snapshot_assignments = evaluation.flow == EvaluationFlow::kNormal;
+        // Member updates establish their argument forest before predicate
+        // snapshots are committed. Replay must use the same original phi
+        // observations, even after a snapshot has acquired a predicate use.
+        // Selection discovery instead follows the published assignment.
+        const bool follow_snapshot_assignments =
+            member_calls.empty() && evaluation.flow == EvaluationFlow::kNormal;
         for(std::size_t i=0;i<graph.ops.size();++i) {
           if(definitions[i])continue;
           const OpId node{static_cast<std::uint32_t>(i)};const auto& op=graph.ops[i];
