@@ -70,6 +70,24 @@ export function select(values, finish) {
 programs.checkedExhaustion = checkedExhaustion('owner.accept(fallback, finish)');
 programs.checkedExhaustionPredicate = checkedExhaustion('!owner.accept(fallback, finish)');
 
+// O2 stages the outgoing value on the close path. The outer loop's
+// captured counter also has a protected lexical exit.
+for (const [name, second] of [['outerSingle', ''], ['outerMultiple',
+  "if (h.skip(x)) { found = 3; break scan; }"], ['outerLocal',
+  "if (h.skip(x)) { found = 3; break; }"]]) {
+  programs[name] = `export function select(rows, h) {
+    let found = -1;
+    scan: for (let i = 0; i < rows.length; ++i) {
+      h.save(() => i);
+      for (const x of rows[i]) {
+        if (h.stop(x)) { found = i; break scan; }
+        ${second}
+      }
+    }
+    return found;
+  }`;
+}
+
 function observe(select, keys, outcome, enabled, name) {
   const events = [];
   const bodyError = new Error('body');
@@ -111,6 +129,15 @@ function observe(select, keys, outcome, enabled, name) {
       return args;
     };
     finish.accept = finish;
+    if (name.startsWith('outer')) {
+      const saved = [];
+      const result = select([[], values, []], {
+        save(read) { saved.push(read); },
+        stop(x) { return x === 'stop'; },
+        skip(x) { return x === 'leave'; },
+      });
+      return {result, counters: saved.map(read => read()), events};
+    }
     let argument = enabled;
     if (name === 'callback') argument = callback => callback();
     if (name === 'spreadCall' || name === 'spreadMethod' || name.startsWith('checkedExhaustion')) argument = finish;
