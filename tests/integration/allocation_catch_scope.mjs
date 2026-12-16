@@ -10,6 +10,22 @@ import {join} from 'node:path';
 const [engine, compiler] = process.argv.slice(2);
 const slot = 73;
 const sources = {
+  receiver: `const target = payload.open();
+    let result = false;
+    try { const values = target.read(sink, [payload]); result = values[0] === payload; }
+    catch (error) { sink('inner', error); }
+    return result;`,
+  copied: `const original = payload.open();
+    const target = original;
+    let result = false;
+    try { const values = target.read(sink, [payload]); result = values[0] === payload; }
+    catch (error) { sink('inner', error); }
+    return result;`,
+  protected: `let result = false;
+    try { const target = payload.open();
+      const values = target.read(sink, [payload]); result = values[0] === payload; }
+    catch (error) { sink('inner', error); }
+    return result;`,
   single: `const items = payload.items || [];
     try { return sink(items[${slot}]); } catch (error) { return sink('inner', error); }`,
   nested: `try {
@@ -50,6 +66,12 @@ function observe(run, type, supplied, failure) {
   };
   const items = {get [slot]() { return effect('item', 'given'); }};
   const payload = {
+    open() { return effect('open', this); },
+    read(callback, values) {
+      assert.equal(this, payload);
+      assert.equal(callback, sink);
+      return effect('read', values);
+    },
     get type() { return effect('type', type); },
     get items() { return effect('items', supplied ? items : null); },
   };
@@ -102,12 +124,18 @@ try {
       const recovered = await load(readFileSync(join(output, record.source), 'utf8'));
       for (const type of name === 'switched' ? ['a', 'f', 'miss'] : ['a']) {
         for (const supplied of [false, true]) {
-          for (const failure of [undefined, 'type', 'items', 'item', 'fallback', 'call']) {
+          for (const failure of [undefined, 'type', 'items', 'item', 'fallback', 'call', 'open', 'read']) {
             assert.deepEqual(observe(recovered, type, supplied, failure), observe(original, type, supplied, failure),
               `${name}/O${level}: ${type}, supplied ${supplied}, ${failure}`);
             ++comparisons;
           }
         }
+      }
+      if (['receiver', 'copied', 'protected'].includes(name)) {
+        assert.deepEqual(observe(recovered, 'a', true, 'open').events,
+          name === 'protected' ? ['open', 'inner', 'open', 'inner'] : ['open', 'open']);
+        assert.deepEqual(observe(recovered, 'a', true, 'read').events,
+          ['open', 'read', 'inner', 'open', 'read', 'inner']);
       }
       if (name === 'fallible') assert.deepEqual(observe(recovered, 'a', false, 'fallback').results,
         [['outer', true], ['outer', true]]);
