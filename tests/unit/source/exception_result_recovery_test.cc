@@ -499,9 +499,12 @@ void InitializedGuardExclusion() {
     }
   }
 }
-void ActionRegionStageDemand() {
+void ThrowingActionStageDemand() {
   enum class Port { kMatched, kOtherHandler, kMissing };
-  for (const auto kind : {OriginalReadKind::kModule, OriginalReadKind::kCapture}) {
+  // An ordinary intrinsic and a folded read region each supply a physical
+  // action that must outlive the stage, independently of the save itself.
+  for (const auto kind : std::initializer_list<std::optional<OriginalReadKind>>{
+           std::nullopt, OriginalReadKind::kModule, OriginalReadKind::kCapture}) {
     for (const auto port : {Port::kMatched, Port::kOtherHandler, Port::kMissing}) {
       Fixture fixture(1, false);
       auto& original = fixture.original;
@@ -514,18 +517,25 @@ void ActionRegionStageDemand() {
       flow.events[action.before.value].expression = expression;
       flow.events[action.before.value].discarded = DiscardedId{0};
       flow.discarded.push_back({StmtId{0}, ExpressionEvaluation::kInert});
-      const analysis::WorkBlockId commit{static_cast<std::uint32_t>(original.phases.size())};
-      auto& phase = original.phases.emplace_back();
-      phase.operation = operation;
-      phase.phase = analysis::ExceptionPhase::kCommit;
-      original.action_regions.push_back({expression, operation, operation, operation, {}, commit, kind});
-      original.action_region_members.resize(original.operations.size());
-      original.action_region_members[operation.value] = OriginalActionRegionId{0};
-      flow.original_regions.resize(original.action_regions.size());
-      flow.original_actions[operation.value].reset();
-      if (port != Port::kMissing) {
-        flow.original_regions.front() = FlowAction{action.before, *action.normal, action.exceptions};
-        if (port == Port::kOtherHandler) flow.original_regions.front()->exceptions.thrown = *action.normal;
+      if (!kind) {
+        original.operations[operation.value].intrinsic_expression = expression;
+        auto& intrinsic = flow.original_actions[operation.value];
+        if (port == Port::kMissing) intrinsic.reset();
+        if (port == Port::kOtherHandler) intrinsic->exceptions.thrown = *action.normal;
+      } else {
+        const analysis::WorkBlockId commit{static_cast<std::uint32_t>(original.phases.size())};
+        auto& phase = original.phases.emplace_back();
+        phase.operation = operation;
+        phase.phase = analysis::ExceptionPhase::kCommit;
+        original.action_regions.push_back({expression, operation, operation, operation, {}, commit, *kind});
+        original.action_region_members.resize(original.operations.size());
+        original.action_region_members[operation.value] = OriginalActionRegionId{0};
+        flow.original_regions.resize(original.action_regions.size());
+        flow.original_actions[operation.value].reset();
+        if (port != Port::kMissing) {
+          flow.original_regions.front() = FlowAction{action.before, *action.normal, action.exceptions};
+          if (port == Port::kOtherHandler) flow.original_regions.front()->exceptions.thrown = *action.normal;
+        }
       }
       bool accepted = false;
       try {
@@ -679,7 +689,7 @@ int main() {
   RetainedBeforeSnapshots();
   ComposedPrefixSnapshots();
   InitializedGuardExclusion();
-  ActionRegionStageDemand();
+  ThrowingActionStageDemand();
   ResourceOnlyStageExclusion();
   IteratorCloseResult();
   for (bool coincident : {false, true}) for (bool loop : {false, true}) for (bool reverse : {false, true}) {
