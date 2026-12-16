@@ -122,7 +122,8 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
 
 std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::PreparePrivateClassMember(
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
-    ClassTreeContext&& context, std::span<const analysis::PrivateFieldSite> fields, std::span<const PrefixCaptureBinding> prefix_captures) {
+    ClassTreeContext&& context, std::span<const analysis::PrivateFieldSite> fields, std::span<const PrefixCaptureBinding> prefix_captures,
+    const GlobalScope* scope) {
   try {
     if ((fields.empty() && !context.TemplateSite()) || !context.PrivateFieldOwner() ||
         (context.Callable() != CallableKind::kMethod && context.Callable() != CallableKind::kGeneratorMethod))
@@ -143,7 +144,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       }
     }
     return Prepare(file, header, index, std::make_unique<Storage>(Storage{
-        FunctionContext(std::move(context)), {}, {}, {}}), nullptr, fields, nullptr, {}, prefix_captures);
+        FunctionContext(std::move(context)), {}, {}, {}}), scope, fields, nullptr, {}, prefix_captures);
   } catch (Error error) { return FunctionPrepareFailure{error, {}, {}};
   } catch (const std::bad_alloc&) { return FunctionPrepareFailure{Error::kResourceLimit, {}, {}}; }
 }

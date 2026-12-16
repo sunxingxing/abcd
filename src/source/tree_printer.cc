@@ -5536,10 +5536,11 @@ std::variant<PrintedFunction, TreePrintFailure> PrintFunctionTree(
 }
 
 std::variant<PrintedFunction, TreePrintFailure> PrintPrivateClassMember(
-    const VerifiedFunction& function, std::span<const std::uint16_t> fields, std::ostream& output) {
+    const VerifiedFunction& function, std::span<const std::uint16_t> fields, std::ostream& output,
+    const GlobalScope* scope) {
   if (fields.empty() && !(function.ClassContext() && function.ClassContext()->TemplateSite()))
     return Error::kUnsupportedContext;
-  return PrintVerifiedMember(function, output, nullptr, fields);
+  return PrintVerifiedMember(function, output, scope, fields);
 }
 }  // namespace abcd::source
 

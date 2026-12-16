@@ -341,14 +341,17 @@ def check_method_signatures(work):
         "transform": ("#scale(n) { return n * 3; }", "this.#scale(x)", ["arg0"]),
         "forward": ("#bias = 4; #add(n) { return this.#bias + n; }",
                     "this.#add(x)", ["arg0"]),
+        "global_read": ("#magnitude(n) { return Math.abs(n); }", "this.#magnitude(x)", ["arg0"]),
+        "global_field": ("#limit = 3; #cap(n) { return Math.min(this.#limit, n); }",
+                         "this.#cap(x)", ["arg0"]),
         "computed": ("#offset = Math.max(2, 7); #shift(n) { return n - this.#offset; }",
                      "this.#shift(x)", ["arg0"]),
         "combine": ("static #sum(a,b) { return a + b; } #next(n) { return n + 1; }",
-                    "Gauge.#sum(x, this.#next(x))", ["arg0", "arg0, arg1"]),
+                    "Unit.#sum(x, this.#next(x))", ["arg0", "arg0, arg1"]),
     }
     for name, (members, expression, arguments) in variants.items():
         original = work / f"{name}.js"
-        original.write_text(f"export class Gauge {{ {members} apply(x) {{ return {expression}; }} }}",
+        original.write_text(f"export class Unit {{ {members} apply(x) {{ return {expression}; }} }}",
                             encoding="utf-8")
         for level in (0, 2):
             abc = work / f"{name}-{level}.abc"
@@ -361,7 +364,7 @@ def check_method_signatures(work):
             record = manifest["records"][-1]
             text = (output / record["incomplete_source"]).read_text(encoding="utf-8")
             if name != "combine":
-                assert "Recovered class signatures for Gauge" in text and "apply(arg0);" in text, text
+                assert "Recovered class signatures for Unit" in text and "apply(arg0);" in text, text
             methods = re.findall(r"  (static )?#method([0-9]+)\(([^)]*)\);", text)
             assert [args for _, _, args in methods] == arguments, text
             assert len({slot for _, slot, _ in methods}) == len(arguments), text
@@ -382,15 +385,30 @@ def check_method_signatures(work):
             if name == "combine":
                 other = "#method" + methods[1][1]
                 assert f"static {other}(arg0, arg1)" in body, text
-                call = f"Gauge.{other}(x, {call})"
-            restored = f"class Gauge {{ {declarations}\n{body}\napply(x) {{ return {call}; }} }}"
+                call = f"Unit.{other}(x, {call})"
+            restored = f"class Unit {{ {declarations}\n{body}\napply(x) {{ return {call}; }} }}"
 
             def evaluate(source):
-                script = source + "\nconsole.log(JSON.stringify([-5, 0, 6].map(x => new Gauge().apply(x))))"
+                script = source + "\nconsole.log(JSON.stringify([-5, 0, 6].map(x => new Unit().apply(x))))"
                 return subprocess.check_output(["node", "--input-type=module", "-e", script],
                                                text=True, timeout=10)
 
             assert evaluate(original.read_text(encoding="utf-8")) == evaluate(restored), text
+            if name == "global_read":
+                # Keep the global load, but make its name collide with the
+                # class binding. Printing it as an identifier would capture it.
+                image = bytearray(abc.read_bytes())
+                assert image.count(b"Math") == 1
+                image = image.replace(b"Math", b"Unit")
+                image[8:12] = zlib.adler32(image[12:]).to_bytes(4, "little")
+                changed = abc.with_stem(abc.stem + "-shadowed")
+                changed.write_bytes(image)
+                target = changed.with_suffix("")
+                subprocess.run([exporter, str(changed), str(target), "--debug-artifacts", "--workers", "8"],
+                               capture_output=True, check=True, timeout=30)
+                records = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["records"]
+                partial = (target / records[-1]["incomplete_source"]).read_text(encoding="utf-8")
+                assert "Recovered private method signatures" in partial and header not in partial, partial
             if name == "forward":
                 # A method load is expected. An ordinary read of the field
                 # symbol in that same class must still invalidate the proof.
