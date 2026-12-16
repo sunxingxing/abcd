@@ -255,7 +255,7 @@ void AppendPrivateMethodSignatures(std::string& output, std::span<const PrivateM
     append("#method");
     append(std::to_string(member.slot.value));
     append("(");
-    for (std::uint32_t i = 0; i < member.parameters; ++i) {
+    for (std::uint32_t i = 0; i < member.frame.parameters; ++i) {
       if (i) append(", ");
       append("arg");
       append(std::to_string(i));
@@ -271,6 +271,63 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     abc::EntityOffset creator, RouteInputIdentity identity,
     FamilySourceDestination destination,
     bool fields_published, std::span<const PrefixCaptureBinding> captures) {
+  const auto* installation = cleanup.PrivateNamesAt(gap.failed_pc);
+  if (!installation || installation->allocation_site != gap.begin ||
+      (gap.class_signature && installation->class_site != gap.class_signature->ClassSite())) return;
+  std::vector<std::uint16_t> field_names;
+  if (fields_published) {
+    for (const auto& field : gap.private_field_declarations) field_names.push_back(field.ordinal);
+  } else if (!gap.private_methods.empty() && gap.verified_private_fields) {
+    // A bound field reference in a commented template needs its lexical
+    // identity, not a fabricated initializer or an executable declaration.
+    for (const auto& use : gap.private_field_uses)
+      if (use.creation == installation->installation && use.action) field_names.push_back(use.field);
+  }
+  std::ranges::sort(field_names);
+  const auto duplicates = std::ranges::unique(field_names);
+  field_names.erase(duplicates.begin(), duplicates.end());
+  const auto append_body = [&](abc::CodeOffset creation, const abc::MethodInfo& method,
+                              ClassTreeContext* context) {
+    const bool method_template = context && context->TemplateSite();
+    if ((!fields_published && !method_template) || (context && context->Callable() != CallableKind::kMethod &&
+        context->Callable() != CallableKind::kGeneratorMethod)) return;
+    const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{creation, method.offset}, {},
+        [](const auto& use) { return std::pair{use.creation, use.method}; });
+    if (uses.empty() && context && !method_template) return;
+    std::vector<analysis::PrivateFieldSite> fields;
+    fields.reserve(uses.size());
+    for (const auto& use : uses) if (use.action)
+      fields.push_back({use.pc, use.address, {creator, installation->class_site, use.field}, *use.action});
+    if (fields.empty() && context && !method_template) return;
+    try {
+      MethodElapsed elapsed;
+      MethodTiming timer(method.offset,elapsed);
+      const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
+      auto prepared = context
+          ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,
+                std::span<const PrefixCaptureBinding>(at.begin(),at.end()))
+          : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,*gap.class_signature,identity,creator,fields);
+      const auto* verified = std::get_if<VerifiedFunction>(&prepared);
+      if (!verified) return;
+      std::ostringstream text;
+      const auto printed = PrintPrivateClassMember(*verified,field_names,text);
+      timer.Finish();
+      if (std::holds_alternative<PrintedFunction>(printed))
+        AppendSourceComment(bodies,text.view(),"// Recovered Ark class member bodies\n");
+    } catch (const MethodTimeout&) {
+      // A recoverable member gap cannot discard the verified module prefix.
+    }
+  };
+  // A private template is installed by the private-name operation. Its
+  // body can be verified without assuming an executable class initializer.
+  for (const auto& method : gap.private_methods) {
+    if (method.target.value >= index.methods.size()) continue;
+    const auto& target = index.methods[method.target.value];
+    auto context = ClassTreeContext::PrivateTemplate(identity,creator,target.offset,*installation,method);
+    if (context) append_body(installation->installation,target,&*context);
+  }
+  if (!gap.class_signature) return;
+  fields_published = fields_published && gap.private_installation.has_value();
   const auto& signature = *gap.class_signature;
   if (signature.Constructor().value >= index.methods.size() ||
       roles.At(signature.Constructor()) != analysis::MethodRole::kConstructor) return;
@@ -334,45 +391,6 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     }
     if (!complete) output.resize(line);
     return complete;
-  };
-  std::vector<std::uint16_t> declared;
-  const auto append_body = [&](abc::CodeOffset creation, const abc::MethodInfo& method,
-                              ClassTreeContext* context) {
-    if (!fields_published || (context && context->Callable() != CallableKind::kMethod &&
-        context->Callable() != CallableKind::kGeneratorMethod)) return;
-    const auto uses = std::ranges::equal_range(gap.private_field_uses, std::pair{creation, method.offset}, {},
-        [](const auto& use) { return std::pair{use.creation, use.method}; });
-    if (uses.empty() && context) return;
-    if (declared.empty()) {
-      // The declarations retain initializer order, so keep a separate small
-      // membership index only when a member body actually needs it.
-      declared.reserve(gap.private_field_declarations.size());
-      for (const auto& field : gap.private_field_declarations) declared.push_back(field.ordinal);
-      std::ranges::sort(declared);
-    }
-    std::vector<analysis::PrivateFieldSite> fields;
-    fields.reserve(uses.size());
-    for (const auto& use : uses) if (use.action)
-      fields.push_back({use.pc, use.address, {creator, signature.ClassSite(), use.field}, *use.action});
-    if (fields.empty() && context) return;
-    try {
-      MethodElapsed elapsed;
-      MethodTiming timer(method.offset,elapsed);
-      const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
-      auto prepared = context
-          ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,
-                std::span<const PrefixCaptureBinding>(at.begin(),at.end()))
-          : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,signature,identity,creator,fields);
-      const auto* verified = std::get_if<VerifiedFunction>(&prepared);
-      if (!verified) return;
-      std::ostringstream text;
-      const auto printed = PrintPrivateClassMember(*verified,declared,text);
-      timer.Finish();
-      if (std::holds_alternative<PrintedFunction>(printed))
-        AppendSourceComment(bodies,text.view(),"// Recovered Ark class member bodies\n");
-    } catch (const MethodTimeout&) {
-      // A recoverable member gap cannot discard the verified module prefix.
-    }
   };
   append_body(signature.ClassSite(),constructor,nullptr);
   for (const auto& member : cleanup.BufferedMembersAt(signature.ClassSite())) {
@@ -1171,15 +1189,19 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       AppendPrivateFieldFragment(gap_notice,record_gap->private_field_declarations);
       const bool fields_published = gap_notice.size() != fields_begin;
       std::string key_inputs;
-      if (fields_published) {
+      if (fields_published && record_gap->private_installation) {
         auto key_scope = class_scope;
         key_scope.module_enclosure = enclosure;
         auto& elapsed = family ? family->members.front().function.Elapsed() : standalone_elapsed;
         AppendPrivateKeyInput(key_inputs,file,header,index,entry,identity,*function,key_scope,elapsed);
       }
       std::string bodies;
+      if (!fields_published && !record_gap->private_methods.empty() && record_gap->verified_private_fields &&
+          *record_gap->verified_private_fields)
+        gap_notice += ". Field initializers omitted, private field names synthesized";
       AppendPrivateMethodSignatures(gap_notice,record_gap->private_methods);
-      if (record_gap->class_signature && classes && functions && function->cleanup)
+      if ((record_gap->class_signature || !record_gap->private_methods.empty()) &&
+          classes && functions && function->cleanup)
         AppendPrivateClassSignatures(gap_notice,bodies,*record_gap,function->cleanup->Proof(),
             file,header,index,lookup,roles,*classes,*functions,entry_method.offset,identity,class_scope.family_destination,
             fields_published,prefix_bindings);

@@ -159,9 +159,9 @@ std::vector<PrivateMethodSignature> PrivateSignatures(const corpus::AbcFile& fil
       default: continue;
     }
     const auto slot = std::size_t{window.first.value} + window.fields + ordinal;
-    result.push_back({*target, {static_cast<std::uint16_t>(slot)},
+    result.push_back({*target, static_cast<std::uint16_t>(ordinal), {static_cast<std::uint16_t>(slot)},
         ordinal < templates.instance_methods ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic,
-        member.kind, frame->kind, member.length});
+        member.kind, frame->kind, frame->frame});
   }
   return result;
 }
@@ -662,12 +662,12 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
                 if (prefix->private_installation || !prefix->private_methods.empty())
                   prefix->class_signature = std::move(call->signature);
               }
-              if (prefix->private_installation && prefix->verified_private_initializer_call && !declarations.empty()) {
+              if ((prefix->private_installation || prefix->class_signature) && prefix->verified_private_initializer_call && !declarations.empty()) {
                 prefix->private_field_declarations = std::move(declarations);
               }
             }
           }
-          if (prefix && prefix->private_installation &&
+          if (prefix && (prefix->private_installation || prefix->class_signature) &&
               failure->kind == analysis::SemanticError::kUnprovedPrivateNameMemberLifetimes) {
             auto bound = BindPrivateFields(file,header,index,method,cleanup->Proof(),*site,*window);
             prefix->private_field_uses = std::move(bound);

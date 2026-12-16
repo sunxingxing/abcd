@@ -124,7 +124,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
     const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
     ClassTreeContext&& context, std::span<const analysis::PrivateFieldSite> fields, std::span<const PrefixCaptureBinding> prefix_captures) {
   try {
-    if (fields.empty() || !context.PrivateFieldOwner() ||
+    if ((fields.empty() && !context.TemplateSite()) || !context.PrivateFieldOwner() ||
         (context.Callable() != CallableKind::kMethod && context.Callable() != CallableKind::kGeneratorMethod))
       throw Error::kContext;
     if (!prefix_captures.empty()) {
@@ -360,7 +360,7 @@ std::variant<VerifiedFunction, FunctionPrepareFailure> VerifiedFunction::Prepare
       receipt->stage = SourceStage::kValuesVerified;
       receipt->coverage = Coverage::kIncomplete;
     } else {
-      values = BuildValueStage(identity, method.offset, method.owner_offset, *body, context->Frame(), private_fields.empty() && !private_constructor ? nullptr : context, private_fields,
+      values = BuildValueStage(identity, method.offset, method.owner_offset, *body, context->Frame(), private_fields.empty() && !private_constructor && !(member && member->TemplateSite()) ? nullptr : context, private_fields,
           fragment_captures);
       receipt = values.receipt;
       if (!values.graph || values.receipt.stage != SourceStage::kValuesVerified || values.receipt.failure)

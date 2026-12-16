@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "abcd/abc/call_type.h"
+#include "abcd/analysis/private_property.h"
 #include "abcd/analysis/class_method_sites.h"
 #include "abcd/analysis/function_creation_sites.h"
 #include "abcd/analysis/method_roles.h"
@@ -19,6 +20,19 @@ namespace abcd::source {
 struct FileFunction;
 struct PrivateMemberCreation;
 class PrivateClassSignature;
+struct PrivateMethodSignature;
+struct PrivateNamePreparation;
+struct PrivateTemplateSite {
+  abc::EntityOffset creator;
+  abc::EntityOffset target;
+  abc::CodeOffset class_site;
+  abc::CodeOffset installation;
+  analysis::CreatePrivateNames creation;
+  std::uint16_t ordinal;
+  analysis::LexicalSlot slot;
+  abc::ClassMethodKind kind;
+  abc::ClassPlacement placement;
+};
 class ClassCreator;
 class CreationTreeContext;
 enum class ClassContextError : std::uint8_t {
@@ -108,6 +122,9 @@ class ClassTreeContext {
   // the cleanup proof with the resolved file occurrence, without a new CFG.
   [[nodiscard]] static std::optional<ClassTreeContext> ResolvePrivateMember(
       const CreationTreeContext&, const PrivateMemberCreation&, std::optional<std::u16string> name);
+  static std::optional<ClassTreeContext> PrivateTemplate(RouteInputIdentity, abc::EntityOffset creator,
+      abc::EntityOffset target, const PrivateNamePreparation&, const PrivateMethodSignature&);
+  const PrivateTemplateSite* TemplateSite() const { return std::get_if<PrivateTemplateSite>(&site_); }
   [[nodiscard]] std::optional<abc::CodeOffset> UnresolvedMemberKey() const {
     if (const auto* member = DefinedMember())
       if (const auto* installation = std::get_if<PrivateMemberInstallation>(&member->definition))
@@ -115,6 +132,7 @@ class ClassTreeContext {
     return {};
   }
   [[nodiscard]] std::optional<std::pair<abc::EntityOffset, abc::CodeOffset>> PrivateFieldOwner() const {
+    if (const auto* method = TemplateSite()) return std::pair{method->creator, method->class_site};
     if (occurrence_) return std::pair{Site().creator, Site().pc};
     if (const auto* constructor = Constructor()) return std::pair{constructor->creator, constructor->pc};
     if (const auto* member = DefinedMember()) {
@@ -127,14 +145,26 @@ class ClassTreeContext {
   }
   const ClassDefinedMember* DefinedMember() const { return std::get_if<ClassDefinedMember>(&site_); }
   abc::ClassMethodKind MemberKind() const {
+    if (const auto* method = TemplateSite()) return method->kind;
     if (const auto* defined = DefinedMember()) return defined->kind;
     if (const auto* buffered = std::get_if<analysis::ClassMethodSite>(&site_)) return buffered->kind;
     return abc::ClassMethodKind::kOrdinary;
   }
-  abc::ClassPlacement Placement() const { return DefinedMember() ? DefinedMember()->placement : Site().placement; }
+  abc::ClassPlacement Placement() const {
+    if (const auto* method = TemplateSite()) return method->placement;
+    return DefinedMember() ? DefinedMember()->placement : Site().placement;
+  }
   const ClassConstructorSite* Constructor() const { return std::get_if<ClassConstructorSite>(&site_); }
-  abc::EntityOffset Target() const { return Constructor() ? Constructor()->target : DefinedMember() ? DefinedMember()->function.target : Site().target; }
-  std::uint32_t Length() const { return Constructor() ? Constructor()->creation.length : DefinedMember() ? DefinedMember()->function.creation.length.value : Site().length; }
+  abc::EntityOffset Target() const {
+    if (const auto* method = TemplateSite()) return method->target;
+    if (const auto* ctor = Constructor()) return ctor->target;
+    return DefinedMember() ? DefinedMember()->function.target : Site().target;
+  }
+  std::uint32_t Length() const {
+    if (TemplateSite()) return frame_.parameters;
+    if (const auto* ctor = Constructor()) return ctor->creation.length;
+    return DefinedMember() ? DefinedMember()->function.creation.length.value : Site().length;
+  }
   [[nodiscard]] const RouteInputIdentity& Identity() const { return identity_; }
   [[nodiscard]] const analysis::ClassMethodSite& Site() const { return std::get<analysis::ClassMethodSite>(site_); }
   [[nodiscard]] abc::MethodPosition Position() const { return position_; }
@@ -165,7 +195,7 @@ class ClassTreeContext {
   ClassTreeContext() = default;
   std::optional<analysis::LexicalSlot> instance_initializer_;
   RouteInputIdentity identity_;
-  std::variant<analysis::ClassMethodSite, ClassConstructorSite, ClassDefinedMember> site_;
+  std::variant<analysis::ClassMethodSite, ClassConstructorSite, ClassDefinedMember, PrivateTemplateSite> site_;
   abc::MethodPosition position_;
   std::optional<analysis::ClassSiteId> occurrence_;
   abc::FrameLayout frame_;
