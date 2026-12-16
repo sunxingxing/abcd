@@ -43,7 +43,7 @@ async function observe(module,name,options) {
   const visit=(...args)=>{
     log.push(['visit:before',...args.map(encode)]);if(options.bodyThrow)throw bodyError;
     const result=options.decision===false?false:value;
-    if(['onceSync','allReturn','allThrow','nestedTerminal','returnInWhile','nestedReturn'].includes(name))return result;
+    if(['onceSync','allReturn','allThrow','nestedTerminal','stopOnEmpty','observeEmpty','returnInWhile','nestedReturn'].includes(name))return result;
     return {then(resolve,reject){log.push(['suspend']);queueMicrotask(()=>{log.push(['visit:after',Boolean(options.reject)]);if(options.reject)reject(bodyError);else resolve(result);});}};
   };
   const args=name==='unsupported' ? [xs,visit] : [xs,rows,visit];

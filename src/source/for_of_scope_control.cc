@@ -4,6 +4,7 @@
 #include <limits>
 #include <algorithm>
 #include <memory_resource>
+#include <map>
 #include <tuple>
 
 #include "for_of_scope.h"
@@ -165,14 +166,37 @@ void PlaceSinglePassScopes(const analysis::ValueProgram& g, ExceptionControl& c,
                                                           &memory);
   std::pmr::vector<std::optional<std::uint32_t>> slots(proof.scopes.size(), {},
                                                        &memory);
+  // Exhaustion can itself enter another iterator's close. That unit
+  // replaces the physical phase only for its verified incoming edge.
+  std::pmr::map<CompletionEdge, std::optional<ControlId>> close_landings(&memory);
+  for (const auto& scope : proof.scopes) {
+    if (!scope) continue;
+    need(scope->continuation.value < raw.size());
+    if (!raw[scope->continuation.value]) close_landings.try_emplace(scope->exhausted);
+  }
+  if (!close_landings.empty()) {
+    for (std::uint32_t n = 0; n < c.units.size(); ++n) {
+      const auto* close = std::get_if<ProtocolCloseUnit>(&c.units[n]);
+      if (!close) continue;
+      const auto found = close_landings.find(close->entry);
+      if (found == close_landings.end()) continue;
+      need(!found->second);
+      found->second = ControlId{n};
+    }
+  }
   std::size_t at = 0;
   for (const auto& scope : proof.scopes)
     if (scope) {
       const auto& s = *scope;
-      need(s.entry.value < raw.size() && raw[s.entry.value] &&
-           s.continuation.value < raw.size() && raw[s.continuation.value]);
-      const auto entry = *raw[s.entry.value],
-                 follow = *raw[s.continuation.value];
+      need(s.entry.value < raw.size() && raw[s.entry.value]);
+      const auto entry = *raw[s.entry.value];
+      auto landing = raw[s.continuation.value];
+      if (!landing) {
+        const auto found = close_landings.find(s.exhausted);
+        need(found != close_landings.end() && found->second);
+        landing = found->second;
+      }
+      const auto follow = *landing;
       need(!replacements[entry.value]);
       const ControlId wrapper{static_cast<std::uint32_t>(original + at)};
       c.iterator_scopes[at] = {s.protocol, wrapper, entry, follow};

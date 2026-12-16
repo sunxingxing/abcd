@@ -39,6 +39,42 @@
         "tests/fixtures/isa/iterator_continuation/variants.js"
       ],
       "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/iterator_continuation/choose.js",
+      "path": "tests/fixtures/isa/iterator_continuation/choose-O1.abc",
+      "source_sha256": "0d955c86b4c208066bb5b4b8b598229f413b01fa100c56ff75a53c864c0b0beb",
+      "sha256": "cd1d890228f2b7b8ede67b5639f1e736bbfa76f92d9584970e07872e092392e0",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=iterator_continuation",
+        "--source-file=choose.js",
+        "--output=tests/fixtures/isa/iterator_continuation/choose-O1.abc",
+        "--opt-level=1",
+        "tests/fixtures/isa/iterator_continuation/choose.js"
+      ],
+      "profile": 6
+    },
+    {
+      "source": "tests/fixtures/isa/iterator_continuation/variants.js",
+      "path": "tests/fixtures/isa/iterator_continuation/variants-O1.abc",
+      "source_sha256": "c8429d3150457aa09540ed03dbc3b4201f3406cfb08c0b00b5be8d6af345413d",
+      "sha256": "968de9ce851b98d204ab30026e820d82db3d82ccec4971cfa5a7cdfb869ea13e",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--extension=js",
+        "--record-name=iterator_continuation_variants",
+        "--source-file=variants.js",
+        "--output=tests/fixtures/isa/iterator_continuation/variants-O1.abc",
+        "--opt-level=1",
+        "tests/fixtures/isa/iterator_continuation/variants.js"
+      ],
+      "profile": 6
     }
   ]
 }
