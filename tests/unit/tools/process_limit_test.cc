@@ -40,6 +40,8 @@ int main() {
     thrown = true;
   }
   Check(thrown && AllocationFailureObserved());
+  Check(TakeThreadAllocationFailure());
+  Check(!TakeThreadAllocationFailure());
   // Sticky: a failure the caller swallowed or recovered from stays visible.
   delete new int(2);
   Check(AllocationFailureObserved());

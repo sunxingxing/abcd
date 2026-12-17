@@ -8,6 +8,7 @@
 #include "abcd/analysis/exception_flow.h"
 
 namespace abcd::analysis {
+enum ReturnTransportSite : std::uint8_t { kPendingCopy = 1, kPendingSettlement };
 struct CompletedAsyncExit {
   InstructionId first, last;
 };
@@ -27,6 +28,8 @@ struct OriginalYieldCatchGraph {
   // incoming probe if every native bypass that can still observe this
   // slot has an independent probe in the same yield proof.
   std::span<const std::uint8_t> covered_commits = {};
+  // Original instruction coordinates, after pending-return SSA verification.
+  std::span<const std::uint8_t> return_transport = {};
 };
 
 [[nodiscard]] std::variant<AwaitCatchProof, AwaitCatchFailure>

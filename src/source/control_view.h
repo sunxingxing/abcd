@@ -33,11 +33,14 @@ struct ControlVertex {
   std::uint8_t arc_count;
   ControlTermination termination = ControlTermination::kNormal;
   ControlCompletion completion = ControlCompletion::kOrdinary;
-  ControlPrefixPlacement prefix : 6 = ControlPrefixPlacement::kLinear;
+  ControlPrefixPlacement prefix : 4 = ControlPrefixPlacement::kLinear;
   // Exit-corridor ownership is independent of decision-prefix placement.
   bool acquires_iterator : 1 = false;
   // Ordering hint only. A store does not prove a source declaration.
   bool lexical_store : 1 = false;
+  // Projection facts independent of ordinary prefix and terminal kinds.
+  bool try_transfer : 1 = false;
+  bool yield_return_test : 1 = false;
 };
 // Like the adjacency view, this borrows an already-checked ValueProgram.
 inline ControlTermination BlockTermination(const analysis::ValueProgram& graph,

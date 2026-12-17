@@ -50,7 +50,8 @@ namespace {
 using abc::Opcode;
 using Error = FunctionEmitError;
 using Check = GeneratorCompletionCheck;
-enum ReturnTransportSite : std::uint8_t { kPendingCopy = 1, kPendingSettlement };
+using analysis::kPendingCopy;
+using analysis::kPendingSettlement;
 void Require(bool value) { if (!value) throw Error::kKind; }
 bool Op(const abc::BodyInstruction& site, Opcode op) { return site.decoded.opcode == op; }
 abc::RegisterId Reg(const abc::BodyInstruction& site, std::size_t operand = 0) {
@@ -2586,7 +2587,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           }
         }
         return analysis::ProveYieldCatchInputsWithOriginalGraph(body, result.yields, profile, frame.registers,
-            code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits, covered},
+            code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits, covered, pending_transport},
             implicit_exit, await_regions);
       };
       if (original_flow && (body.handlers.size() > 1 || !bare_exits.empty()) && !result.yields.empty())

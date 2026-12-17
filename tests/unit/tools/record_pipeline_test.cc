@@ -287,6 +287,22 @@ void CheckCpuPlan() {
 }  // namespace
 
 int main() {
+  for (auto order : {abcd::tools::RecordWriteOrder::kInput, abcd::tools::RecordWriteOrder::kCompletion}) {
+    using namespace abcd::tools;
+    std::array<unsigned, 3> attempts{}, writes{};
+    const bool deferred = order == RecordWriteOrder::kCompletion;
+    Check(ExportWithSerialRetry(3, 2, [&](std::size_t i) {
+      ++attempts[i];
+      return i == 0 || (i == 1 && attempts[i] == 1);
+    }, [](bool) { return RecordCharge{1, 1}; }, [&](std::size_t i, bool failed) {
+      ++writes[i];
+      Check(failed == (i == 0 || (i == 1 && !deferred)));
+      return 0;
+    }, [](bool failed) { return failed; }, nullptr, order, {}, {}) == 0);
+    for (std::size_t i = 0; i < writes.size(); ++i) {
+      Check(writes[i] == 1 && attempts[i] == (deferred && i < 2 ? 2U : 1U));
+    }
+  }
   {
     using Slots = abcd::tools::RecordCacheSlots;
     std::vector<abcd::abc::RecordInfo> records(Slots::kCount * 2);

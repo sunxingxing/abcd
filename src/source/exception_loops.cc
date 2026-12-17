@@ -562,7 +562,10 @@ class Composition {
         const auto index = old.first_arc.value + e;
         add(t_.edges[index].target, t_.edges[index].kind, t_.mapping.arcs[index]);
       }
-      if (destinations_[n]) add(*destinations_[n], FlowEdgeKind::kTaken, {origins_[n]});
+      if (destinations_[n]) {
+        node.try_transfer = std::holds_alternative<TryExitUnit>(t_.mapping.units[n]);
+        add(*destinations_[n], FlowEdgeKind::kTaken, {origins_[n]});
+      }
       if (!nested_destinations_.empty() && nested_destinations_[n]) {
         const auto anchor = after_close ? ControlId{CloseHeader(static_cast<std::uint32_t>(n)).value} :
             t_.mapping.regions[std::get<TryExitUnit>(t_.mapping.units[n]).region.value]->wrapper;

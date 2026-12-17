@@ -87,6 +87,8 @@ class Projection {
       projected.termination = BlockTermination(graph_, original);
       ProjectPhasePrefix(graph_, {b}, projected);
       const auto operation = graph_.phases[b].operation;
+      if (operation && !return_tests_.empty() && original.edge_count == 2)
+        projected.yield_return_test = std::ranges::binary_search(return_tests_, *operation);
       // Return/throw may already be emitted in Before; its empty Commit is
       // still the end of that abrupt corridor, unlike an ordinary exit port.
       if (operation && (std::holds_alternative<ValueReturn>(graph_.ops[operation->value].operation) ||
@@ -148,6 +150,7 @@ class Projection {
     return std::move(result_);
   }
  private:
+  std::vector<OpId> return_tests_;
   void PreservingCompletions() {
     // OH7 FunctionBuilder::HandleCompletion fixes the caller payload's RETURN
     // after ControlFlowChangeReturn. Its normalized owner identifies that exact
@@ -162,22 +165,33 @@ class Projection {
     if (!count) return;
     struct Completion { abc::CodeOffset pc; WorkBlockId suspension; bool matched = false; };
     std::vector<Completion> completions;
+    std::vector<abc::CodeOffset> return_tests;
+    return_tests.reserve(count);
     completions.resize(count); count = 0;
     for (const auto& op : graph_.ops) {
       const auto* yield = std::get_if<ValueYield>(&op.operation);
-      if (yield && yield->origin.Get().return_route && yield->origin.Get().return_route->completion)
+      if (yield && yield->origin.Get().return_route && yield->origin.Get().return_route->completion) {
         completions[count++] = {*yield->origin.Get().return_route->completion, op.block};
+        return_tests.push_back(yield->origin.Get().return_route->branch);
+      }
     }
+    std::ranges::sort(return_tests);
     std::ranges::sort(completions, {}, &Completion::pc);
     result_.loops.yield_exits.reserve(count);
     preserving_.reserve(count);
     std::size_t found = 0;
     for (std::uint32_t i = 0; i < graph_.ops.size(); ++i) {
       const auto& op = graph_.ops[i];
-      if (!std::holds_alternative<ValueReturn>(op.operation)) continue;
+      const auto* branch = std::get_if<ValueBranch>(&op.operation);
+      if (!branch && !std::holds_alternative<ValueReturn>(op.operation)) continue;
       Require(op.origin.value < graph_.origins.size(), Error::kInput);
       const auto& origin = graph_.origins[op.origin.value];
       const auto pc = origin.original.value_or(origin.pc);
+      if (branch) {
+        if (branch->predicate == UnaryOperator::kFalseOrZero &&
+            std::ranges::binary_search(return_tests, pc)) return_tests_.push_back({i});
+        continue;
+      }
       const auto at = std::ranges::lower_bound(completions, pc, {}, &Completion::pc);
       if (at != completions.end() && at->pc == pc) {
         Require(!at->matched, Error::kInput);
