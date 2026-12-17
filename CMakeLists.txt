@@ -1544,6 +1544,8 @@ if(BUILD_TESTING)
   add_executable(close_completion_test tests/unit/source/close_completion_test.cc)
   target_link_libraries(close_completion_test PRIVATE abcd_source abcd_json)
   target_include_directories(close_completion_test PRIVATE tests/support)
+  add_test(NAME close_completion_o1_test COMMAND close_completion_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/O1/main.abc" --o1)
   add_test(NAME close_completion_test COMMAND close_completion_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
   add_test(NAME close_entries_nested_test COMMAND close_entries_test
