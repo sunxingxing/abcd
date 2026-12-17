@@ -1797,7 +1797,7 @@ if(BUILD_TESTING)
   add_test(NAME reference_arguments_test COMMAND reference_arguments_test)
   add_executable(local_joint_domains_test tests/integration/local_joint_domains.cc)
   target_link_libraries(local_joint_domains_test PRIVATE abcd_source)
-  foreach(profile default o0 api12-default api12-o0)
+  foreach(profile default o0 o1 api12-default api12-o0 api12-o1)
     add_test(NAME local_joint_domains_${profile}_test COMMAND local_joint_domains_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/local_joint_constructions/calls-${profile}.abc)
   endforeach()
@@ -1997,6 +1997,8 @@ if(BUILD_TESTING)
   add_test(NAME environment_cleanup_test COMMAND environment_cleanup_test)
   add_test(NAME class_self_data_buffer_test COMMAND environment_cleanup_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/static_data_initializer/source-default.abc" 525 buffer)
+  add_test(NAME class_self_data_buffer_o1_test COMMAND environment_cleanup_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/static_data_initializer/source-O1.abc" 525 buffer)
   if(EXISTS "${ABCD_PAIRED_CORPUS_ROOT}/push-kit-sample-code-clientdemo-arkts/modules.abc")
     add_test(NAME environment_cleanup_entry_test COMMAND environment_cleanup_test
       "${ABCD_PAIRED_CORPUS_ROOT}/push-kit-sample-code-clientdemo-arkts/modules.abc" 12208)
