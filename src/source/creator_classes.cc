@@ -500,6 +500,9 @@ std::variant<std::monostate, CreatorClassFailure> FinishCreatorClasses(
             diagnostic.recovery->projection ==
                 ClassSelfInitializationFailure::Projection::
                     kClassInitializationPorts) {
+          // Successful binding consumed the last (possibly nested) verification.
+          // This path transfers the context and cannot retry the deferred plan.
+          retained.evaluation = EvaluationPlan{};
           if (retained.family)
             certified_initializer.emplace(retained.initialization.Evidence().call,
                 std::move(retained.context), std::move(*retained.family));

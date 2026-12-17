@@ -95,6 +95,16 @@ BodyResult Decode(std::span<const std::uint8_t> instructions,
     for (const auto& body : bodies) Check(body == first);
     const auto second = std::get<std::shared_ptr<const MethodBody>>(BorrowMethodBody(file, profile, code));
     Check(first == second);
+    std::size_t visits = 0;
+    Check(!VisitMethodInstructions(file, profile, code, [&](const BodyInstruction& site) {
+      Check(&site == &first->instructions.at(visits++));
+      return true;
+    }));
+    Check(visits == first->instructions.size());
+    const auto stopped = VisitMethodInstructions(file, profile, code,
+        [](const BodyInstruction&) { return false; });
+    Check(stopped && stopped->kind == BodyError::kResourceLimit &&
+          stopped->offset == first->instructions.front().offset);
     auto wrong = code;
     ++wrong.registers;
     Check(std::get<BodyFailure>(BorrowMethodBody(file, profile, wrong)).kind == BodyError::kMetadataMismatch);

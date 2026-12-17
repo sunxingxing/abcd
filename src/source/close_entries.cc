@@ -1956,16 +1956,16 @@ std::variant<CloseEntries,CloseEntryFailure> Build(const abc::MethodBody& body,
       auto entries = proof.Run(reverse, known_relations);
       if (index) index->emplace(std::move(proof).ReleaseIndex());
       return entries;
-    } catch(CloseEntryFailure f) {
+    } catch (CloseEntryFailure& f) {
       // A partial raw analysis can still establish why native projection is
       // unavailable. Preserve that receipt while propagating real limits.
       if(f.kind!=CloseEntryError::kWorkLimit && f.kind!=CloseEntryError::kResourceLimit)
         if(const auto mixed=proof.MixedAdvanceFailure())return *mixed;
       if(!f.protocol)f.protocol=proof.current_protocol_;
       if(!f.read)f.read=proof.current_read_;
-      return f;
+      return std::move(f);
     }
-  }catch(CloseEntryFailure f){return f;}
+  } catch (const CloseEntryFailure& f) { return f; }
   catch(const std::bad_alloc&){return CloseEntryFailure{CloseEntryError::kResourceLimit};}
   catch(const std::length_error&){return CloseEntryFailure{CloseEntryError::kResourceLimit};}
 }

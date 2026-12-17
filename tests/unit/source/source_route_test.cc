@@ -329,6 +329,15 @@ int main() {
     mutated.replace(at, from.size(), to);
     Check(std::get<RouteReceiptError>(ParseRouteReceipt(mutated)) == expected);
   };
+  reject("\"class\":\"unsupported\"", "\"class\":\"timeout\"",
+         RouteReceiptError::kFailure);
+  for (std::size_t i = 0; i < std::size(kFailureClassNames); ++i) {
+    auto receipt = RefusedReceipt();
+    receipt.failure->failure_class = static_cast<RouteFailureClass>(i);
+    const auto encoded = std::get<std::string>(SerializeRouteReceipt(receipt));
+    const auto parsed = std::get<MethodRouteReceipt>(ParseRouteReceipt(encoded));
+    Check(parsed.failure && parsed.failure->failure_class == receipt.failure->failure_class);
+  }
   // Schema 3 carried the removed legacy-writer field and schema 4 lacked the
   // cause chain; neither is reinterpreted.
   reject("\"schema\":5", "\"schema\":3", RouteReceiptError::kSchema);

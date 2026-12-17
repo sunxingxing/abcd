@@ -44,31 +44,6 @@ bool IsClassParentIndependent(const ClassTree& tree) {
 
 namespace {
 using Error = ClassTreeError;
-struct FamilyTimeoutSite {
-  MethodTimeout timeout;
-  abc::EntityOffset root;
-  std::optional<abc::EntityOffset> parent;
-  std::optional<abc::CodeOffset> creation_pc;
-};
-
-std::optional<FamilyTimeoutSite> FamilyTimeout(const FamilyPrepareFailure& failure) {
-  if (const auto* file = std::get_if<FamilyFileFailure>(&failure.cause)) {
-    const auto* timeout = std::get_if<MethodTimeout>(&file->cause);
-    if (timeout && file->root && file->method == timeout->method &&
-        file->parent.has_value() == file->creation_pc.has_value() &&
-        (*file->root != timeout->method) == file->parent.has_value())
-      return FamilyTimeoutSite{*timeout, *file->root, file->parent, file->creation_pc};
-  }
-  if (const auto* tree = std::get_if<FamilyTreeFailure>(&failure.cause)) {
-    const auto* timeout = std::get_if<MethodTimeout>(&tree->cause);
-    if (!timeout || !tree->family_root || tree->method != timeout->method) return {};
-    if (tree->member == FileFamily::kRoot && tree->family_root == timeout->method)
-      return FamilyTimeoutSite{*timeout, *tree->family_root, {}, {}};
-    if (tree->member != FileFamily::kRoot && tree->family_root != timeout->method && tree->failure_creation)
-      return FamilyTimeoutSite{*timeout, *tree->family_root, tree->failure_creation->parent, tree->failure_creation->pc};
-  }
-  return {};
-}
 struct ClassInputOmission {
   std::variant<const analysis::SemanticProofFailure*, const analysis::ExceptionInputFailure*,
       const PhasedControlFailure*, const PhasedFlowFailure*, const analysis::SemanticFailure*> evidence;
@@ -441,7 +416,6 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
     result.next_owner = first_owner.value;
     const auto read = [&](ClassTreeContext context, bool member = true) {
       if (result.next_owner > UINT32_MAX) throw ClassTreeFailure{Error::kResourceLimit};
-      const auto method = context.Target();
       FunctionContext root{std::move(context), creator.ModuleDomain()};
       const auto site = creator.Site(root);
       if (!site) throw ClassTreeFailure{Error::kCreation};
@@ -466,11 +440,8 @@ std::variant<ClassPreparation, ClassTreeFailure> PrepareClassTree(
       auto& failure = std::get<FamilyPrepareFailure>(body);
       if (!member || recovery != RecoveryMode::kAllowPartial)
         throw ClassTreeFailure{failure};
-      const auto timeout = FamilyTimeout(failure);
-      if (!timeout || timeout->root != method) {
-        const auto* family = std::get_if<FamilyFileFailure>(&failure.cause);
-        if (!family || !FindClassInputOmission(*family)) throw ClassTreeFailure{failure};
-      }
+      const auto* family = std::get_if<FamilyFileFailure>(&failure.cause);
+      if (!family || !FindClassInputOmission(*family)) throw ClassTreeFailure{failure};
       // Keep the failed occurrence in order without reserving any owner IDs.
       result.bodies.emplace_back(std::make_unique<const FamilyPrepareFailure>(std::move(failure)));
     };
@@ -681,21 +652,6 @@ std::variant<ClassTree, ClassTreeFailure> BuildClassTree(
       // that the finished class must reject.
       if (tree.sendable) return {};
       if (!failed || recovery != RecoveryMode::kAllowPartial) return {};
-      if (const auto timeout = FamilyTimeout(*failed)) {
-        auto context = resolve();
-        if (context.Target() != timeout->root) return {};
-        ClassMemberOmission gap{std::move(context), timeout->timeout, timeout->root, timeout->timeout.method,
-            timeout->parent, timeout->creation_pc, {}};
-        const auto* tree_failure = std::get_if<FamilyTreeFailure>(&failed->cause);
-        if (tree_failure && tree_failure->first_owner) {
-          if (tree_failure->first_owner->value != next_owner)
-            throw ClassTreeFailure{Error::kMember};
-          gap.later_body = std::make_shared<FamilyTreeFailure>(*tree_failure);
-          next_owner += tree_failure->reserved_owners;
-        }
-        if (!gap.InputGap()) throw ClassTreeFailure{Error::kMember};
-        return gap;
-      }
       if (const auto* body = std::get_if<FamilyTreeFailure>(&failed->cause);
           body && body->family_root && body->method) {
         if (const auto* call = body->MemberCallRefusal(); call || body->UnresolvedCloseReturn()) {

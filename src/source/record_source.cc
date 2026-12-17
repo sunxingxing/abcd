@@ -57,8 +57,8 @@ RecordSourceResult BuildRecordSource(
         record.method_count > index.methods.size() - record.first_method)
       return fail(Error::kEntry);
     const abc::MethodInfo* entry = nullptr;
-    for (const auto& method : std::span(index.methods).subspan(
-             record.first_method, record.method_count)) {
+    const auto methods = std::span(index.methods).subspan(record.first_method, record.method_count);
+    for (const auto& method : methods) {
       if (method.owner_offset != record.offset) return fail(Error::kEntry);
       if (method.name != abc::kDefaultEntryMethod) continue;
       if (entry) return fail(Error::kEntry);
@@ -71,7 +71,7 @@ RecordSourceResult BuildRecordSource(
     if (common_js)
       return BuildCommonJsTree(file, header, index, record, context, *position,
                                identity, lookup, roles, functions, classes, host, mode);
-    if (!module) return BuildScriptTree(file,header,index,record,context,*position,identity,lookup,roles,functions,classes,host);
+    if (!module) return BuildScriptTree(file,header,index,record.offset,methods,context,*position,identity,lookup,roles,functions,classes,host);
     auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
                            lookup, roles, functions, classes, host, mode, positions);
     // Enrich a real failed occurrence only. Complete records take no extra
@@ -106,12 +106,6 @@ RecordSourceResult BuildRecordSource(
       }
     }, result);
     return result;
-  } catch (const MethodTimeout& timeout) {
-    RouteFailure failure{RouteFailureClass::kTimeout, ValueRouteError::kTreeStage};
-    failure.method = timeout.method;
-    failure.method_timeout = timeout;
-    AppendFailureCause(failure.causes, timeout.kind);
-    return RouteRefusal{std::move(failure)};
   } catch (const RecordProgramFailure& failure) {
     return failure;
   } catch (const std::bad_alloc&) {

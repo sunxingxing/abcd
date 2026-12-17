@@ -3435,7 +3435,7 @@ std::variant<ExceptionFunctionDraft, FunctionTreeFailure> BuildExceptionFunction
   try {
     return builder.Build();
   } catch (Error error) { return error;
-  } catch (FunctionTreeFailure failure) {
+  } catch (const FunctionTreeFailure& failure) {
     if (failed_syntax && (failure.cell_scope_escape ||
         (failure.tree && failure.tree->census && failure.tree->census->kind == TreeCensusError::kOrphanExpression)))
       *failed_syntax = builder.ReleaseFailedSyntax();

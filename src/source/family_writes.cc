@@ -257,8 +257,6 @@ class WriteCheck {
     } catch (TreeStructureError error) {
       Fail(error == TreeStructureError::kResourceLimit ? Error::kResourceLimit :
           error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kCapture);
-    } catch (...) {
-      throw;
     }
     std::vector<analysis::OpId>().swap(consumed_);
   }

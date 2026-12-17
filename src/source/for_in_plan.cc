@@ -606,7 +606,7 @@ class Proof {
 std::variant<ForInPlan, ForInFailure> BuildForInPlan(const ValueProgram& graph) {
   detail::ForInChecks quota;
   try { return Proof(graph, quota).Build(); }
-  catch (ForInFailure failure) { return failure; }
+  catch (const ForInFailure& failure) { return failure; }
   catch (const std::bad_alloc&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }
   catch (const std::length_error&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }
 }
@@ -652,7 +652,7 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInPlan(
     quota.Require(plan.loops == checked.loops && plan.keys == checked.keys && plan.forwarding == checked.forwarding);
     quota.Require(plan.step_transports == checked.step_transports && plan.step_prefixes == checked.step_prefixes);
     return std::uint64_t{};
-  } catch (ForInFailure failure) { return failure; }
+  } catch (const ForInFailure& failure) { return failure; }
   catch (const std::bad_alloc&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }
   catch (const std::length_error&) { quota.witness.kind = Error::kResourceLimit; return quota.witness; }
 }

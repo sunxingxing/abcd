@@ -2218,9 +2218,6 @@ class TreePrinter {
       switch (route.failure_class) {
         case RouteFailureClass::kMemoryLimit: throw Error::kResourceLimit;
         case RouteFailureClass::kWorkLimit: throw Error::kWorkLimit;
-        case RouteFailureClass::kTimeout:
-          if (route.method_timeout) throw *route.method_timeout;
-          throw Error::kUnsupportedContext;
         case RouteFailureClass::kOutputFailure: throw Error::kWrite;
         case RouteFailureClass::kUnsupported: case RouteFailureClass::kUnproved:
         case RouteFailureClass::kInvalidInput: case RouteFailureClass::kInvariantViolation:
@@ -5846,9 +5843,7 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
         append("; parent "); number(omitted.parent->value);
         append("; creation PC "); number(omitted.creation_pc->value);
       }
-      if (const auto* timeout = std::get_if<MethodTimeout>(&omitted.failure)) {
-        append("; timeout after "); number(timeout->elapsed.count()); append(" ms");
-      } else if (std::holds_alternative<CompletionError>(omitted.failure)) {
+      if (std::holds_alternative<CompletionError>(omitted.failure)) {
         append("; unresolved cleanup after iterator close");
       } else if (const auto pc = omitted.Pc()) {
         const auto* control = std::get_if<PhasedControlFailure>(&omitted.failure);

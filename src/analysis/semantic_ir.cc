@@ -4,6 +4,7 @@
 #include "abcd/analysis/semantic_ir.h"
 #include "abcd/abc/profile_capabilities.h"
 #include "capture_flow.h"
+#include "semantic_register_effect.h"
 
 #include <new>
 #include <stdexcept>
@@ -222,8 +223,8 @@ std::variant<SemanticOperation, SemanticFailure> LiftOperation(
   if(const auto* literal=std::get_if<RegExpLiteral>(&regexp))return StringLoad{literal->pattern,PoolTextKind::kRegExp,literal->flags};
   if(std::get<ScalarError>(regexp)!=ScalarError::kUnsupportedOpcode)return Fail(SemanticError::kMalformedInstruction,site.offset);
   if (decoded.opcode == Opcode::kLDA_STR_ID16 || decoded.opcode == Opcode::kLDBIGINT_ID16) {
-    if (!std::holds_alternative<RegisterEffect>(
-            LiftRegisterEffect(decoded, frame_size)))
+    if (decoded.operand_count != 1 || decoded.operands[0].kind != abc::OperandKind::kString ||
+        decoded.operands[0].raw_bits > UINT16_MAX)
       return Fail(SemanticError::kMalformedInstruction, site.offset);
     // Retain the method-relative pool reference; resolve UTF-16 only at the
     // output boundary. Never use a property-name filter for string values.
@@ -711,7 +712,8 @@ InstructionLift LiftSemanticInstruction(const abc::BodyInstruction& site,
   }
   auto operation = LiftOperation(site, frame_size, private_names);
   if (const auto* failure = std::get_if<SemanticFailure>(&operation)) return *failure;
-  const auto registers = LiftRegisterEffect(site.decoded, frame_size);
+  const auto registers = detail::SemanticRegisterEffect(
+      std::get<SemanticOperation>(operation), site.decoded, frame_size);
   if (const auto* error = std::get_if<ScalarError>(&registers))
     return Fail(*error == ScalarError::kUnsupportedOpcode
                     ? SemanticError::kUnsupportedInstruction

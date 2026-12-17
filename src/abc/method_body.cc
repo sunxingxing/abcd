@@ -284,6 +284,13 @@ std::optional<BodyFailure> detail::VisitMethodInstructions(
     void* context,
     bool (*visit)(void*, const BodyInstruction&)) {
   try {
+    if (const auto cached = file.Bodies().Find(profile, code)) {
+      if (const auto error = file.CheckReadConsistency()) return FileFailure(*error);
+      for (const auto& site : cached->instructions)
+        if (!visit(context, site)) return Failure(BodyError::kResourceLimit, site.offset.value);
+      if (const auto error = file.CheckReadConsistency()) return FileFailure(*error);
+      return {};
+    }
     const auto result = DecodeBody(file, profile, code, 0, context, visit);
     if (const auto* error = std::get_if<BodyFailure>(&result)) return *error;
     return {};

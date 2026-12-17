@@ -832,7 +832,7 @@ VerifyParameterExpressions(const analysis::ValueProgram& g,
                            const ParameterExpressionCertificate& c) {
   try {
     return Check{g, p, c}.Run();
-  } catch (ParameterExpressionFailure e) {
+  } catch (const ParameterExpressionFailure& e) {
     return e;
   } catch (TreeStructureError e) {
     return ParameterExpressionFailure{e == TreeStructureError::kWorkLimit
@@ -905,7 +905,7 @@ ParameterExpressionProof::Build(const ValueProgram& g,
     const auto cost = Check{g, parameters, p.evidence_}
         .Run(&p.evidence_.cell_reads, &p.evidence_.literal_definitions, objects, &p.evidence_.callable_entry);
     return p;
-  } catch (ParameterExpressionFailure e) {
+  } catch (const ParameterExpressionFailure& e) {
     return e;
   } catch (TreeStructureError e) {
     return ParameterExpressionFailure{e == TreeStructureError::kWorkLimit

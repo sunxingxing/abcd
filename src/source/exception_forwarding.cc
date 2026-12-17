@@ -279,7 +279,7 @@ std::variant<ExceptionForwarding, ForInFailure> AnalyzeExceptionForwarding(
       }
     }
     return result;
-  } catch (ForInFailure failure) { return failure;
+  } catch (const ForInFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { quota.witness.kind = ForInError::kResourceLimit; return quota.witness;
   } catch (const std::length_error&) { quota.witness.kind = ForInError::kResourceLimit; return quota.witness; }
 }
@@ -664,6 +664,6 @@ std::variant<ProtocolForwarding, ForInFailure> AnalyzeProtocolForwarding(
       return left < right;
     });
     return out;
-  }catch(ForInFailure f){return f;}catch(const std::bad_alloc&){return ForInFailure{ForInError::kResourceLimit};}catch(const std::length_error&){return ForInFailure{ForInError::kResourceLimit};}
+  }catch (const ForInFailure& f){return f;}catch(const std::bad_alloc&){return ForInFailure{ForInError::kResourceLimit};}catch(const std::length_error&){return ForInFailure{ForInError::kResourceLimit};}
 }
 }  // namespace abcd::source

@@ -58,15 +58,15 @@ class FamilyTrees {
     Rebind(family, demands);
     return std::monostate{};
   }
-  std::monostate PrepareInitializerSignatures(FileFamily& family) try {
+  std::monostate PrepareInitializerSignatures(FileFamily& family) {
     if (ProjectDefaults(family, nullptr)) Rebind(family);
     return std::monostate{};
-  } catch (const MethodTimeout& timeout) { Fail(timeout); }
+  }
   void Prepare(FileFamily& family, const FunctionContext* root, ClassCreator creator,
       const CaptureStorage* creator_storage, const GlobalScope* globals, bool entry,
       FamilyClassMode class_mode = FamilyClassMode::kReject,
       ClassRootBinding root_binding = ClassRootBinding::kBind,
-      const CreatorClassInput* entry_class = nullptr, const CreatorClasses* entry_plan = nullptr) try {
+      const CreatorClassInput* entry_class = nullptr, const CreatorClasses* entry_plan = nullptr) {
     // Keep the original family-stage resource gate before any nested pass.
     Require(!family.members.empty(), FamilyTreeError::kContext);
     Require(!family.root_capture || (creator && root && root->HasClassCaptureRoot() && lookup_), FamilyTreeError::kContext);
@@ -115,7 +115,7 @@ class FamilyTrees {
       auto bound = BindDescendantClasses(file_, header_, index_, *lookup_, family, classes_);
       if (const auto* error = std::get_if<FamilyTreeFailure>(&bound)) throw *error;
     }
-  } catch (const MethodTimeout& timeout) { Fail(timeout); }
+  }
   bool DeferredClasses() const { return deferred_classes_; }
   DescendantClasses ReleaseClasses() { return std::move(classes_); }
   std::unique_ptr<DescendantClasses> TakeClasses() {
@@ -125,7 +125,7 @@ class FamilyTrees {
   ConstructedFamily Build(FileFamily& family, const FunctionContext* root, std::optional<FamilyMember> entry = {},
       const ExternalFamilyCapture* external = nullptr, const GlobalScope* globals = nullptr,
       DescendantClasses* prepared_classes = nullptr, const ClassInitializerFamilyRoot* initializer = nullptr,
-      std::u16string_view sendable_class_name = {}, bool retire_inputs = false) try {
+      std::u16string_view sendable_class_name = {}, bool retire_inputs = false) {
     Require(!family.members.empty() && (root != nullptr) != entry.has_value(), FamilyTreeError::kContext);
     Require(!family.root_capture || (external && root && root->HasClassCaptureRoot() && lookup_), FamilyTreeError::kContext);
     Require(family.members.size() < std::numeric_limits<std::uint32_t>::max(), FamilyTreeError::kResourceLimit);
@@ -842,11 +842,10 @@ class FamilyTrees {
       const auto required_receivers = phase ? phase->Phases().InvocationReceiverUses() : ReceiverUses::kMemberReference;
       auto receiver_uses = SelectReceiverUses(host_operations, required_receivers);
       ensure_availability();
-      using EvaluationResult = std::variant<CheckedPhasedEvaluation, CheckedNormalEvaluation, EvaluationFailure>;
+      using EvaluationResult = std::variant<CheckedPhasedEvaluation, CheckedNormalEvaluation, EvaluationFailure, std::monostate>;
       const auto evaluation_result = [](auto built) {
         return std::visit([](auto& value) -> EvaluationResult { return std::move(value); }, built);
       };
-      // Destroy the evaluation before its temporary charge is refunded.
       // Captured loop cells can grow the name table, and draft retries
       // restore moved syntax. Borrow the current storage for each solve.
       const auto array_source = [&] {
@@ -1246,6 +1245,8 @@ class FamilyTrees {
       // correspondence; a default-signature rewrite above replaces the proof.
       Require(constructed.flow.has_value(), FamilyTreeError::kContext);
       phase_availability.reset();
+      normal_plans.reset();
+      normal_control.reset();
       auto flow = std::move(*constructed.flow);
       const auto* prefix = phase ? nullptr : function.Normal().record_prefix_gap.get();
       const auto* phased_gap = phase ? phase->CaptureGap() : nullptr;
@@ -1345,6 +1346,13 @@ class FamilyTrees {
         throw failure;
       }
       auto abi = Take<ConstructedAbi, FunctionAbiError>(std::move(abi_result));
+      // Close-frame selection only needs cell evidence after ABI verification.
+      // Unpublish the checked plan before releasing its storage.
+      if (const auto* topology = admitted_environments())
+        Require(flow.original && flow.original->environments.get() == topology, FamilyTreeError::kContext);
+      auto close_cells = constructed.tree.conditional_binding_join ? evaluation.cells : nullptr;
+      phased_check.reset();
+      evaluated.emplace<std::monostate>();
       auto sources = Take<InstructionSources, InstructionSourceError>(phase ?
           BuildInstructionSources(phase->Phases(), phase->Body(), constructed.tree) :
           BuildInstructionSources(function.Normal().input, graph, constructed.tree,
@@ -1380,7 +1388,7 @@ class FamilyTrees {
           const auto frame_entry = sendable_class && i == family.kRoot.value
               ? CloseFrameEntry::kSendableClass : CloseFrameEntry::kOrdinary;
           auto selection = ProveCloseFrameSelection(
-              *phase, constructed.tree, flow, evaluation.cells ? &evaluation.cells->cells : nullptr,
+              *phase, constructed.tree, flow, close_cells ? &close_cells->cells : nullptr,
               creator, parent, frames, cells ? &*cells : family.root_capture ? &*family.root_capture : nullptr,
               frame_entry, constructed.tree.close_frame_entry_access);
           if (std::holds_alternative<UnobservedCloseFrame>(selection)) {
@@ -1424,12 +1432,6 @@ class FamilyTrees {
       }
       PublishOrdinaryFrameApproximation(constructed.tree);
       timing.Finish();
-      // All consumers of the working plan have finished. The published flow
-      // keeps the exact environment owner, so transfer its charge before the
-      // rest of the evaluation is refunded. A retired trial never owns it.
-      if (const auto* topology = admitted_environments()) {
-        Require(flow.original && flow.original->environments.get() == topology, FamilyTreeError::kContext);
-      }
       trees.push_back({std::move(constructed.tree), std::move(flow), std::move(cells),
                        std::move(abi.abi), std::move(sources), function.Record(),
                        std::move(carried.rows), std::move(source_carried)});
@@ -1528,7 +1530,7 @@ class FamilyTrees {
       verify_writes();
     }
     return result;
-  } catch (const MethodTimeout& timeout) { Fail(timeout); }
+  }
  private:
   template <class KnownGap>
   void MarkCaptureDependents(ConstructedFamily& family, KnownGap known_gap) {
@@ -2581,8 +2583,6 @@ class FamilyTrees {
   }
   template<class T> [[noreturn]] void Fail(T error) const {
     FamilyTreeFailure failure{member_, std::move(error), default_candidates_, defaults_proved_};
-    if constexpr (std::is_same_v<T, MethodTimeout>)
-      failure.method = std::get<MethodTimeout>(failure.cause).method;
     throw failure;
   }
   void Require(bool ok, FamilyTreeError error) const { if (!ok) Fail(error); }
@@ -2611,10 +2611,9 @@ class FamilyTrees {
 };
 
 void LocateMemberFailure(FamilyTreeFailure& failure, const FileFamily& family, const FunctionContext& root) {
-  const auto* timeout = std::get_if<MethodTimeout>(&failure.cause);
-  const auto method = timeout ? std::optional{timeout->method} : failure.method;
+  const auto method = failure.method;
   const auto i = failure.member.value;
-  if ((!timeout && !failure.MemberCallRefusal() && !failure.UnresolvedCloseReturn()) || !method ||
+  if ((!failure.MemberCallRefusal() && !failure.UnresolvedCloseReturn()) || !method ||
       i >= family.members.size() || *method != family.members[i].function.Method())
     return;
   const auto& member = family.members[i];
@@ -2716,7 +2715,6 @@ std::variant<std::monostate, FamilyTreeFailure> RebindFamilyCellDemands(
     return FamilyTrees(file, header, index, nullptr, {}, &lookup,
         RecoveryMode::kCompleteOnly).RebindRequirements(family, demands);
   } catch (const FamilyTreeFailure& error) { return error;
-  } catch (const MethodTimeout& timeout) { return FamilyTreeFailure{FileFamily::kRoot, timeout};
   } catch (const std::bad_alloc&) { return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kResourceLimit};
   } catch (const std::length_error&) { return FamilyTreeFailure{FileFamily::kRoot, FamilyTreeError::kResourceLimit}; }
 }
@@ -2843,10 +2841,10 @@ std::variant<PreparedRecordFamily, FamilyTreeFailure, CreatorClassFailure> Prepa
     }
     return prepared;
   } catch (const CreatorClassFailure& failure) { return failure;
-  } catch (FamilyTreeFailure failure) {
+  } catch (FamilyTreeFailure& failure) {
     if (!failure.method && failure.member.value < family.members.size())
       failure.method = family.members[failure.member.value].function.Method();
-    return failure;
+    return std::move(failure);
   } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit};
   } catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
 }
@@ -2875,10 +2873,10 @@ std::variant<std::monostate, FamilyTreeFailure> PrepareClassInitializerSignature
   try {
     FamilyTrees builder(file, header, index, nullptr, {}, &lookup, RecoveryMode::kCompleteOnly);
     return builder.PrepareInitializerSignatures(family);
-  } catch (FamilyTreeFailure failure) {
+  } catch (FamilyTreeFailure& failure) {
     if (!failure.method && failure.member.value < family.members.size())
       failure.method = family.members[failure.member.value].function.Method();
-    return failure;
+    return std::move(failure);
   } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
     catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
 }
@@ -2916,10 +2914,10 @@ std::variant<ConstructedFamily, FamilyTreeFailure> BuildClassInitializerFamilyTr
     FamilyTrees builder(file, header, index, modules, owner, &lookup, RecoveryMode::kCompleteOnly);
     auto built = builder.Build(family, nullptr, std::move(entry), nullptr, globals, classes, &initializer);
     return built;
-  } catch (FamilyTreeFailure failure) {
+  } catch (FamilyTreeFailure& failure) {
     if (!failure.method && failure.member.value < family.members.size())
       failure.method = family.members[failure.member.value].function.Method();
-    return failure;
+    return std::move(failure);
   } catch (const std::bad_alloc&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
     catch (const std::length_error&) { return FamilyTreeFailure{{0}, FamilyTreeError::kResourceLimit}; }
 }

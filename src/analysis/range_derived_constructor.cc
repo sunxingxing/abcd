@@ -12,6 +12,7 @@
 #include "abcd/analysis/local_ssa.h"
 #include "abcd/analysis/lexical.h"
 #include "abcd/analysis/register_ssa.h"
+#include "abcd/analysis/semantic_ir.h"
 #include "abcd/analysis/scalar.h"
 
 namespace abcd::analysis {
@@ -100,7 +101,7 @@ InitializationResult ProveInitialization(
     const abc::MethodBody& body, const abc::FrameLayout& frame,
     abc::ProfileId profile,
     std::span<const CapturePreservation> preserved, CallForm form,
-    const LocalSsa* locals) {
+    const LocalSsa* locals, std::span<const SemanticInstruction> semantics) {
   using Error = DerivedConstructorError;
   if (!frame.function || !frame.new_target || !frame.this_value ||
       frame.registers < frame.locals ||
@@ -169,7 +170,7 @@ InitializationResult ProveInitialization(
     }
     if (returns == 0) return Error::kReturn;
     const auto built_ssa = RegisterSsa::Build(
-        body, graph, frame.registers);
+        body, graph, frame.registers, semantics);
     if (const auto* error = std::get_if<RegisterUseFailure>(&built_ssa))
       return error->kind == RegisterUseError::kResourceLimit ||
                      error->kind == RegisterUseError::kWorkLimit
@@ -354,7 +355,8 @@ RangeDerivedConstructorResult ProveRangeDerivedConstructor(
     const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
     std::span<const CapturePreservation> preserved, const SemanticMethod* original,
     const LocalSsa* locals) {
-  const auto result = ProveInitialization(body, frame, profile, preserved, CallForm::kRange, locals);
+  const auto result = ProveInitialization(body, frame, profile, preserved, CallForm::kRange, locals,
+      original ? std::span<const SemanticInstruction>(original->instructions) : std::span<const SemanticInstruction>{});
   if (const auto* error = std::get_if<DerivedConstructorError>(&result)) {
     if (*error == DerivedConstructorError::kResourceLimit ||
         *error == DerivedConstructorError::kFrame)
@@ -399,7 +401,7 @@ RangeDerivedConstructorResult ProveRangeDerivedConstructor(
 SpreadDerivedConstructorResult ProveSpreadDerivedConstructor(
     const abc::MethodBody& body, const abc::FrameLayout& frame, abc::ProfileId profile,
     std::span<const CapturePreservation> preserved, const LocalSsa* locals) {
-  const auto result = ProveInitialization(body, frame, profile, preserved, CallForm::kSpread, locals);
+  const auto result = ProveInitialization(body, frame, profile, preserved, CallForm::kSpread, locals, {});
   if (const auto* error = std::get_if<DerivedConstructorError>(&result)) return *error;
   return SpreadDerivedConstructor{std::get<abc::CodeOffset>(result)};
 }

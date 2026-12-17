@@ -3,6 +3,7 @@
 
 #include <array>
 #include "abcd/analysis/register_effect.h"
+#include "abcd/analysis/semantic_ir.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -120,6 +121,20 @@ int main() {
                      {{0x65}, {}, {}},
                      {{0xfe, 0}, {acc}, {}},
                      {{0xd5}, {}, {}}};
+  abc::DecodedInstruction text{};
+  text.opcode = abc::Opcode::kLDA_STR_ID16;
+  text.operand_count = 1;
+  text.operands[0].kind = abc::OperandKind::kString;
+  const auto lift_text = [&] {
+    return LiftSemanticInstruction({{0}, text}, abc::ProfileId::kDynamic1206, 4);
+  };
+  text.operands[0].raw_bits = UINT16_MAX;
+  Check(std::holds_alternative<SemanticInstruction>(lift_text()));
+  text.operands[0].raw_bits++;
+  Check(std::get<SemanticFailure>(lift_text()).kind == SemanticError::kMalformedInstruction);
+  text.operand_count = 0;
+  Check(std::get<SemanticFailure>(lift_text()).kind == SemanticError::kMalformedInstruction);
+  std::size_t compared = 0;
   for (const auto& item : cases) {
     auto decoded = Decode(item.code);
     for (const bool flip_flags : {false, true}) {
@@ -132,6 +147,16 @@ int main() {
       const auto effect =
           std::get<RegisterEffect>(LiftRegisterEffect(decoded, 4));
       Check(effect.read_count == item.reads.size() && !effect.range);
+      const auto lifted = LiftSemanticInstruction({{0}, decoded}, abc::ProfileId::kDynamic1206, 4);
+      if (const auto* semantic = std::get_if<SemanticInstruction>(&lifted)) {
+        const auto& actual = semantic->effects.normal_registers;
+        Check(actual.read_count == effect.read_count && !actual.range);
+        for (std::size_t i = 0; i < effect.read_count; ++i)
+          Check(Same(actual.reads[i], effect.reads[i]));
+        Check(actual.write.has_value() == effect.write.has_value());
+        if (effect.write) Check(Same(*actual.write, *effect.write));
+        ++compared;
+      }
       // Reads are a conservative may-read set, not evaluation order
       // (register_effect.h): compare them as a multiset.
       std::array<bool, kFixedRegisterReads> matched{};
@@ -148,6 +173,7 @@ int main() {
     Check(std::get<ScalarError>(LiftRegisterEffect(decoded, 4)) ==
           ScalarError::kMalformedInstruction);
   }
+  Check(compared > 0);
   const auto range = std::get<RegisterEffect>(
       LiftRegisterEffect(Decode({0x73, 0, 255, 255}), 510));
   Check(range.read_count == 1 && Same(range.reads[0], acc));

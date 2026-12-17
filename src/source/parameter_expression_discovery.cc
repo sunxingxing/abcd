@@ -292,7 +292,7 @@ FindParameterExpressionCandidates(const analysis::ValueProgram& g,
                                   const ParameterPlan& p, std::uint32_t length, const CellPlan* cells) {
   try {
     return Discovery{g, p, cells}.Run(length);
-  } catch (ParameterExpressionFailure e) {
+  } catch (const ParameterExpressionFailure& e) {
     return e.kind == E::kRevision ? DefaultCandidateError::kRevision
                                   : DefaultCandidateError::kInvalidGraph;
   } catch (TreeStructureError e) {
@@ -395,7 +395,7 @@ DeriveParameterRegions(const ValueProgram& g,
       expected = d.join;
     }
     return result;
-  } catch (ParameterExpressionFailure e) {
+  } catch (const ParameterExpressionFailure& e) {
     return e;
   } catch (TreeStructureError e) {
     return ParameterExpressionFailure{e == TreeStructureError::kWorkLimit

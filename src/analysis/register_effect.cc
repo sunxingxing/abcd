@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/register_effect.h"
+#include "semantic_register_effect.h"
+
+#include <type_traits>
 #include "abcd/analysis/this_property.h"
 #include "abcd/analysis/object_spread.h"
 #include "abcd/analysis/object_rest.h"
@@ -365,7 +368,7 @@ RegisterEffect EffectOf(const CoroutineRead& value) {
   effect.reads[effect.read_count++] = value.state;
   return effect;
 }
-template <class Error>
+template <class Error> requires std::is_enum_v<Error>
 ScalarError EffectOf(Error error) {
   if (error == Error::kUnsupportedOpcode)
     return ScalarError::kUnsupportedOpcode;
@@ -385,6 +388,23 @@ bool Unsupported(const EffectResult& result) {
   return error && *error == ScalarError::kUnsupportedOpcode;
 }
 }  // namespace
+
+EffectResult detail::SemanticRegisterEffect(const SemanticOperation& operation,
+    const abc::DecodedInstruction& instruction, std::uint64_t frame_size) {
+  return std::visit([&](const auto& value) -> EffectResult {
+    using T = std::decay_t<decltype(value)>;
+    if constexpr (requires { EffectOf(value); }) {
+      return EffectOf(value);
+    } else if constexpr (std::is_same_v<T, BranchOperation>) {
+      return EffectOf(value.predicate);
+    } else if constexpr (std::is_same_v<T, StringLoad> || std::is_same_v<T, RestCopy>) {
+      return AccumulatorDefinition();
+    } else {
+      // Some operations still require raw checks (e.g. jump encoding).
+      return LiftRegisterEffect(instruction, frame_size);
+    }
+  }, operation);
+}
 
 EffectResult LiftRegisterEffect(const abc::DecodedInstruction& instruction,
                                 std::uint64_t frame_size) {

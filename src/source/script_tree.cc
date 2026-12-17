@@ -20,7 +20,8 @@
 namespace abcd::source {
 RecordSourceResult BuildScriptTree(
     const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const abc::RecordInfo& record,
+    const abc::MetadataIndex& index, abc::EntityOffset record,
+    std::span<const abc::MethodInfo> methods,
     const RecordModuleContext& context, abc::MethodPosition entry,
     RouteInputIdentity identity,
     const abc::MethodLookup& lookup, const analysis::MethodRoleIndex& roles,
@@ -38,10 +39,10 @@ RecordSourceResult BuildScriptTree(
   try {
     if (!GlobalScripts(identity.contract))
       return script_fail(ScriptScopeError::kContract);
-    if (!context.GlobalScriptOwner(file, record.offset))
+    if (!context.GlobalScriptOwner(file, record))
       return script_fail(ScriptScopeError::kOwner);
     if (entry.value >= index.methods.size() ||
-        index.methods[entry.value].owner_offset != record.offset ||
+        index.methods[entry.value].owner_offset != record ||
         !functions || !classes)
       return script_fail(ScriptScopeError::kEntry);
     const auto class_failure = [&](const CreatorClassFailure& error) -> RecordSourceResult {
@@ -56,7 +57,7 @@ RecordSourceResult BuildScriptTree(
     globals.record_context = &context;
     globals.family_destination = FamilySourceDestination::kArkTsScript;
     auto read = ReadFunctionFamily(
-        file, header, index, lookup, roles, *functions, entry, identity, &context, nullptr, {record.offset.value},
+        file, header, index, lookup, roles, *functions, entry, identity, &context, nullptr, {record.value},
         FamilyClassMode::kRetainRoot, nullptr, {}, nullptr, classes, nullptr,
         ClassRootBinding::kBind, globals.family_destination, SelectIteratorSurface(&globals));
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
@@ -82,14 +83,14 @@ RecordSourceResult BuildScriptTree(
                                          object_descriptors ? &*object_descriptors : nullptr);
     if (!std::holds_alternative<TreeConstants>(resolved)) return fail(E::kRead);
     auto constants = std::get<TreeConstants>(std::move(resolved));
-    auto derived = BuildScriptScope(graph, constants, record.offset,
+    auto derived = BuildScriptScope(graph, constants, record,
                                     index.methods[entry.value].offset,
                                     identity.contract);
     if (const auto* error = std::get_if<ScriptScopeError>(&derived))
       return script_fail(*error);
     auto declarations = std::get<ScriptScope>(std::move(derived));
     auto checked =
-        VerifyScriptScope(graph, constants, declarations, record.offset,
+        VerifyScriptScope(graph, constants, declarations, record,
                           identity.contract);
     if (const auto* error = std::get_if<ScriptScopeError>(&checked))
       return script_fail(*error);
@@ -108,7 +109,7 @@ RecordSourceResult BuildScriptTree(
     syntax.owner = {0};
     syntax.callable = CallableKind::kFunction;
     syntax.strictness = Strictness::kStrict;
-    syntax.script_record = record.offset;
+    syntax.script_record = record;
     CreatorClassInput class_input{
         file,     header,
         index,    lookup,
@@ -185,9 +186,7 @@ RecordSourceResult BuildScriptTree(
     // The result already accounts for the moved syntax. Its construction
     // scratch and the caller's temporary admission end at this handoff.
     auto sealed = ScriptScopeProof::Verify(
-        graph, constants, declarations, root,
-        std::span(index.methods)
-            .subspan(record.first_method, record.method_count));
+        graph, constants, declarations, root, methods);
     if (const auto* error = std::get_if<ScriptScopeError>(&sealed))
       return script_fail(*error);
     root.tree.script_scope =
@@ -241,11 +240,11 @@ RecordSourceResult BuildScriptTree(
     retire(evaluation);
     retire(constants);
     FamilyMember seed{std::move(root.tree), std::move(*root.flow), {}, {}, std::move(instruction_sources),
-                      record.offset};
+                      record};
     tree_timing.Finish();
     auto assembled = BuildRecordFamilyTrees(
         file, header, index, std::move(family), std::move(seed), prepared_family.classes,
-        &context, {record.offset.value}, &lookup, &globals);
+        &context, {record.value}, &lookup, &globals);
     if (const auto* error = std::get_if<FamilyTreeFailure>(&assembled))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
     auto tree = std::get<ConstructedFamily>(std::move(assembled));

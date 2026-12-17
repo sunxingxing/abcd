@@ -216,8 +216,6 @@ std::variant<LocalSsa, LocalSsaError> BuildLocalSsa(
     }
     return LocalSsa{std::move(*values), unpreserved_capture, std::move(written),
                     std::move(read_states), std::move(site_order), {}};
-  } catch (LocalSsaError error) {
-    return error;
   } catch (const std::bad_alloc&) {
     return Error::kResourceLimit;
   } catch (const std::length_error&) {

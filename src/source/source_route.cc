@@ -48,9 +48,6 @@ constexpr std::string_view kStageNames[]{
     "published"};
 constexpr std::string_view kCoverageNames[]{"complete", "incomplete",
                                             "unsupported"};
-constexpr std::string_view kFailureClassNames[]{
-    "unsupported", "unproved", "invalid_input", "invariant_violation",
-    "work_limit", "memory_limit", "output_failure"};
 constexpr std::string_view kFailureReasonNames[]{"input_stage", "import_stage", "transform_stage", "context_stage", "tree_stage", "print_stage"};
 constexpr std::size_t kSha256TextBytes = 64;
 

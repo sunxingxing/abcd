@@ -53,7 +53,11 @@ void ScopeCases() {
   member.sources.emplace();
   const auto original = std::make_shared<OriginalFlow>();
   member.flow.original = original;
+  member.incoming.emplace();
+  member.carried.reserve(2);
+  member.source_carried.reserve(2);
   own.ReleaseWorkingFlows();
+  Check(!member.incoming && !member.carried.capacity() && !member.source_carried.capacity());
   Check(member.flow.expressions.empty() && member.flow.original == original && member.sources.has_value());
   Local(own.members[0].tree, {1});
   own.members[0].tree.statements[0].statement = BlockStmt{{1}, 0, 2};

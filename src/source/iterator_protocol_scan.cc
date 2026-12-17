@@ -163,7 +163,7 @@ std::variant<IteratorProtocolScan, IteratorScanFailure> ScanIteratorProtocols(
       }
     }
     return result;
-  } catch (IteratorScanFailure failure) { return failure;
+  } catch (const IteratorScanFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return IteratorScanFailure{IteratorScanError::kResourceLimit};
   } catch (const std::length_error&) { return IteratorScanFailure{IteratorScanError::kResourceLimit}; }
 }
@@ -204,7 +204,7 @@ std::variant<std::uint64_t, IteratorScanFailure> VerifyIteratorCandidates(
               input, regions.layout, q)) check(*outer, IteratorRegionRole::kEnclosingHandler);
     }
     q.Require(occurrence == scan.regions.size()); return std::uint64_t{};
-  } catch (IteratorScanFailure failure) { return failure;
+  } catch (const IteratorScanFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return IteratorScanFailure{IteratorScanError::kResourceLimit};
   } catch (const std::length_error&) { return IteratorScanFailure{IteratorScanError::kResourceLimit}; }
 }

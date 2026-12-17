@@ -372,7 +372,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
           }
         }
       }
-      catch (ControlFailure failure) {
+      catch (ControlFailure& failure) {
         const auto locate = [&](ControlLocation& location) {
           if (location.origin != ControlOriginKind::kBlock) return;
           if (location.node >= topology.mapping.units.size()) throw Error::kStructure;
@@ -393,7 +393,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
           }, topology.mapping.units[location.node]);
         };
         MapControlLocations(failure.control, locate);
-        throw ExceptionControlFailure{Translate(failure.kind), failure};
+        throw ExceptionControlFailure{Translate(failure.kind), std::move(failure)};
       }
     }();
     // Layout scratch is gone. Independent verification must fit alongside
@@ -419,7 +419,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
       result.single_pass=std::move(single_pass);
     }
     return result;
-  } catch (ExceptionControlRegionFailure failure) {
+  } catch (ExceptionControlRegionFailure& failure) {
     // All locations come from immutable input phases. PC 0 is a real value;
     // synthetic summaries have a region identity, not an invented instruction.
     if(failure.region.value>=body.tries.size())return Error::kInput;
@@ -443,7 +443,7 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
     std::optional<abc::CodeOffset> working;
     locate(regions.regions[failure.region.value].body,failure.exception_region->body_pc,working);
     locate(regions.regions[failure.region.value].handler,failure.exception_region->handler_pc,working);
-    return failure;
+    return std::move(failure);
   } catch (const ExceptionControlFailure& failure) { return failure;
   } catch (Error error) { return error;
   } catch (ControlError error) { return Translate(error);

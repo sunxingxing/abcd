@@ -71,8 +71,8 @@ void ReportSlowMethod(abc::EntityOffset, std::chrono::milliseconds) {}
 #else
 void ReportSlowMethod(abc::EntityOffset method, std::chrono::milliseconds elapsed) {
   WriteExportDiagnostic({{"warning", "slow_method"},
-                            {"baseline_exceeded", elapsed > source::kMethodTimeout},
-                            {"baseline_ms", std::chrono::milliseconds(source::kMethodTimeout).count()},
+                            {"baseline_exceeded", elapsed > source::kMethodTimeBaseline},
+                            {"baseline_ms", std::chrono::milliseconds(source::kMethodTimeBaseline).count()},
                             {"method", method.value},
                             {"elapsed_ms", elapsed.count()}});
 }
@@ -119,10 +119,6 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
             {"method", member.method.value}, {"causes", source::FailureCausesJson(chain)}};
         if (member.pc) item["pc"] = member.pc->value;
         if (member.call_reference) item["call_reference"] = DescribeReference(*member.call_reference);
-        if (member.elapsed) {
-          item["class"] = source::RouteFailureClassName(source::RouteFailureClass::kTimeout);
-          item["elapsed_ms"] = member.elapsed->count();
-        }
         if(member.protocol_location)item["protocol_location"]=source::TreeLocationJson(*member.protocol_location);
         if(member.later_causes) {
           auto& later=item["later_failure"];
@@ -155,8 +151,6 @@ void DescribeRecordFailure(const source::RecordSourceResult& result,
           {"reason", source::ValueRouteErrorName(failure.failure.reason)}};
       if (failure.failure.pc) record["source_failure"]["pc"] = failure.failure.pc->value;
       if (failure.failure.method) record["source_failure"]["method"] = failure.failure.method->value;
-      if (failure.failure.method_timeout)
-        record["source_failure"]["elapsed_ms"] = failure.failure.method_timeout->elapsed.count();
       if (failure.failure.working_pc) record["source_failure"]["working_pc"] = failure.failure.working_pc->value;
       if (failure.failure.creation_method) record["source_failure"]["creation_method"] = failure.failure.creation_method->value;
       if (failure.failure.creation_pc) record["source_failure"]["creation_pc"] = failure.failure.creation_pc->value;
