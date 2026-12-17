@@ -51,6 +51,30 @@ void Same(const ExceptionRegions& a, const ExceptionRegions& b) {
     test::Check(a.regions[i].body == b.regions[i].body && a.regions[i].handler == b.regions[i].handler &&
         same_scope(a.regions[i].parent, b.regions[i].parent) && a.regions[i].inactive == b.regions[i].inactive);
 }
+void ProtectedBackedge(abc::ProfileId profile, unsigned padding, bool copy, bool throwing) {
+  // The protected loop header is after the first instruction. A transfer
+  // outside the encoded try can reenter it only without adding dispatch.
+  std::vector<std::uint8_t> bytes{N, G, 0, 0, 0};
+  bytes.insert(bytes.end(), padding, N);
+  if (copy) bytes.insert(bytes.end(), {S, 0});
+  if (throwing) bytes.insert(bytes.end(), {G, 0, 0, 0});
+  const auto delta = 1U - static_cast<std::uint32_t>(bytes.size());
+  bytes.push_back(static_cast<std::uint8_t>(abc::Opcode::kJMP_IMM32));
+  for (unsigned shift = 0; shift < 32; shift += 8)
+    bytes.push_back(static_cast<std::uint8_t>(delta >> shift));
+  const auto handler = static_cast<unsigned>(bytes.size());
+  bytes.insert(bytes.end(), {U, R});
+  auto body = test::Body(bytes);
+  Region(body, 0, 5, handler, 2);
+  const auto result = InferRegions(body, profile);
+  if (throwing) {
+    const auto* error = std::get_if<CatchRegionFailure>(&result);
+    test::Check(error && error->kind == CatchRegionError::kNormalEntry);
+  } else {
+    const auto* regions = std::get_if<ExceptionRegions>(&result);
+    test::Check(regions && regions->regions.front().body.end.value == body.instructions.size() - 2);
+  }
+}
 void LoopEntryTail(abc::ProfileId profile, bool split, bool throwing) {
   // Normal completion skips the trailer. The loop latch enters it from
   // outside protection, then the trailer jumps to the original try entry.
@@ -552,6 +576,10 @@ int main() {
     for (const bool split : {false, true})
       for (const unsigned bypasses : {1U, 2U, 3U}) SharedHandlerSuffix(profile, bypasses, split);
     for (const bool split : {false, true}) {
+      for (unsigned padding : {0u, 1u, 200u, 201u, 400u, 800u}) {
+        ProtectedBackedge(profile, padding, split, false);
+        ProtectedBackedge(profile, padding, split, true);
+      }
       LoopEntryTail(profile, split, false);
       LoopEntryTail(profile, split, true);
     }

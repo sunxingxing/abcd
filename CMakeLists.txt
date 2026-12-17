@@ -15,6 +15,8 @@ if(BUILD_TESTING)
   function(add_abc_profiles name)
     string(REPLACE "@ABC_PROFILE@" "" baseline "${ARGN}")
     string(REPLACE "@ABC_PROFILE@" "O1/" optimized "${ARGN}")
+    string(REPLACE "@ABC_SUFFIX@" "" baseline "${baseline}")
+    string(REPLACE "@ABC_SUFFIX@" ".O1" optimized "${optimized}")
     add_test(NAME ${name}_test COMMAND ${baseline})
     add_test(NAME ${name}_o1_test COMMAND ${optimized})
   endfunction()
@@ -1304,12 +1306,12 @@ if(BUILD_TESTING)
     ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_FOR_OF_DRAFT=1 ABCD_TEST_FOR_OF_CELLS=1)
   target_link_libraries(for_of_cell_lifetime_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_cell_lifetime_test PRIVATE tests/support)
-  add_test(NAME for_of_cell_lifetime_test COMMAND for_of_cell_lifetime_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_cells/cells.abc" 396)
-  add_test(NAME for_of_cell_lifetime_scale_test COMMAND for_of_cell_lifetime_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_cells/cells.abc" 396 --scale)
-  add_test(NAME for_of_cell_lifetime_variants_test COMMAND for_of_cell_lifetime_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_cells/cells.abc" 396 --variants)
+  add_abc_profiles(for_of_cell_lifetime for_of_cell_lifetime_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_cells/@ABC_PROFILE@cells.abc" 396)
+  add_abc_profiles(for_of_cell_lifetime_scale for_of_cell_lifetime_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_cells/@ABC_PROFILE@cells.abc" 396 --scale)
+  add_abc_profiles(for_of_cell_lifetime_variants for_of_cell_lifetime_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_cells/@ABC_PROFILE@cells.abc" 396 --variants)
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME for_of_cells_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_cells.mjs"
@@ -1443,24 +1445,24 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_nested_key.mjs"
       $<TARGET_FILE:abc_structure> "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_nested_key")
   endif()
-  add_test(NAME for_of_user_try_member_draft_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/member.abc" 425)
-  add_test(NAME for_of_user_try_member_variants_test COMMAND for_of_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/member.abc" 425 --variants)
-  add_test(NAME for_of_user_try_draft_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main.abc" 419 --private-relay)
-  add_test(NAME for_of_user_try_scale_test COMMAND for_of_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main.abc" 419 --scale)
-  add_test(NAME for_of_user_try_variants_test COMMAND for_of_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main.abc" 419 --variants)
-  add_test(NAME for_of_multiple_draft_test COMMAND for_of_draft_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi.abc" 420)
-  add_test(NAME for_of_multiple_test COMMAND for_of_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi.abc" 420)
-  add_test(NAME for_of_multiple_scale_test COMMAND for_of_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi.abc" 420 --scale)
-  add_test(NAME for_of_multiple_variants_test COMMAND for_of_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi.abc" 420 --variants)
+  add_abc_profiles(for_of_user_try_member_draft for_of_draft_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/member@ABC_SUFFIX@.abc" 425)
+  add_abc_profiles(for_of_user_try_member_variants for_of_evaluation_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/member@ABC_SUFFIX@.abc" 425 --variants)
+  add_abc_profiles(for_of_user_try_draft for_of_draft_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main@ABC_SUFFIX@.abc" 419 --private-relay)
+  add_abc_profiles(for_of_user_try_scale for_of_evaluation_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main@ABC_SUFFIX@.abc" 419 --scale)
+  add_abc_profiles(for_of_user_try_variants for_of_evaluation_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/main@ABC_SUFFIX@.abc" 419 --variants)
+  add_abc_profiles(for_of_multiple_draft for_of_draft_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi@ABC_SUFFIX@.abc" 420)
+  add_abc_profiles(for_of_multiple for_of_evaluation_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi@ABC_SUFFIX@.abc" 420)
+  add_abc_profiles(for_of_multiple_scale for_of_evaluation_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi@ABC_SUFFIX@.abc" 420 --scale)
+  add_abc_profiles(for_of_multiple_variants for_of_evaluation_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/multi@ABC_SUFFIX@.abc" 420 --variants)
   add_executable(for_of_evaluation_test tests/unit/source/for_of_iteration_test.cc)
   target_compile_definitions(for_of_evaluation_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1)
   target_link_libraries(for_of_evaluation_test PRIVATE abcd_source abcd_json)
@@ -1469,12 +1471,14 @@ if(BUILD_TESTING)
   target_compile_definitions(for_of_async_evaluation_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_FOR_OF_ASYNC=1)
   target_link_libraries(for_of_async_evaluation_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_async_evaluation_test PRIVATE tests/support)
-  add_test(NAME for_of_async_evaluation_test COMMAND for_of_async_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_composition/async.abc" 392)
-  add_test(NAME for_of_async_scale_test COMMAND for_of_async_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_composition/async.abc" 392 --scale)
-  add_test(NAME for_of_async_variants_test COMMAND for_of_async_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_composition/async.abc" 392 --variants)
+  function(add_async_iteration_profile suffix input entity)
+    add_test(NAME for_of_async_evaluation${suffix}_test COMMAND for_of_async_evaluation_test "${input}" ${entity})
+    add_test(NAME for_of_async_scale${suffix}_test COMMAND for_of_async_evaluation_test "${input}" ${entity} --scale)
+    add_test(NAME for_of_async_variants${suffix}_test COMMAND for_of_async_evaluation_test "${input}" ${entity} --variants)
+  endfunction()
+  set(async_iteration_dir "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_composition")
+  add_async_iteration_profile("" "${async_iteration_dir}/async.abc" 392)
+  add_async_iteration_profile("_o1" "${async_iteration_dir}/async.O1.abc" 395)
   add_executable(for_of_iteration_test tests/unit/source/for_of_iteration_test.cc)
   target_link_libraries(for_of_iteration_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_iteration_test PRIVATE tests/support)
@@ -1546,8 +1550,8 @@ if(BUILD_TESTING)
   add_executable(protocol_topology_test tests/unit/source/protocol_topology_test.cc)
   target_link_libraries(protocol_topology_test PRIVATE abcd_source abcd_json)
   target_include_directories(protocol_topology_test PRIVATE tests/support)
-  add_test(NAME protocol_enclosure_test COMMAND protocol_topology_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/catch.abc" 416)
+  add_abc_profiles(protocol_enclosure protocol_topology_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/catch@ABC_SUFFIX@.abc" 416)
   add_executable(close_completion_test tests/unit/source/close_completion_test.cc)
   target_link_libraries(close_completion_test PRIVATE abcd_source abcd_json)
   target_include_directories(close_completion_test PRIVATE tests/support)
