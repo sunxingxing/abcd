@@ -8,6 +8,8 @@
 #include "analysis/ssa_fixture.h"
 #include <algorithm>
 #include <iostream>
+#include <optional>
+#include <string_view>
 
 using namespace abcd;
 using namespace abcd::analysis;
@@ -20,11 +22,29 @@ ExceptionNodeId Node(const ExceptionFlow& flow, unsigned pc, ExceptionPhase phas
   Check(false);return {};
 }
 enum class Mutation { kNone,kRegisters,kSplitDone,kNonNullish,kNull,kAliasSentinel,kNotEqual,kStrictEqual,kStrictNotEqual };
-void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone) {
+// Offsets checked against ark_disasm for iterator_protocol. Keep the expected
+// invocation and sentinel branch independent of the outcome analysis.
+struct Sites {
+  unsigned read, call;
+  std::optional<unsigned> sentinel;
+};
+struct Layout {
+  std::array<Sites,3> ordinary;
+  Sites throwing;
+  unsigned done, throw_done, pad, throw_pad, undefined, comparison, sentinel_load, alias_register, sentinel_compare;
+  unsigned first_register, second_register;
+};
+constexpr Layout baseline{
+  {{{105,121,142},{196,212,233},{271,287,{}}}}, {96,112,{}},
+  56,56,97,89,113,114,130,10,139,7,15};
+constexpr Layout optimized{
+  {{{98,113,144},{183,197,224},{255,269,{}}}}, {66,80,{}},
+  55,41,90,64,104,105,139,3,141,1,2};
+void Method(const Layout& layout,const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
   if(mutation==Mutation::kSplitDone) {
     const auto end=body.instructions.back().offset.value+body.instructions.back().decoded.size;
-    const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[](const auto& i){return i.offset.value==56;});
+    const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[&](const auto& i){return i.offset.value==(method.offset.value==423?layout.done:layout.throw_done);});
     const auto target=*at->branch_target;
     auto jump=test::Body({0x98,0,0,0,0}).instructions.front();jump.offset={end};
     jump.branch_target=target;
@@ -35,24 +55,25 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     body.instructions.push_back(jump);
   }
   if(mutation!=Mutation::kNone)for(auto& i:body.instructions) {
-    if(i.offset.value==113 && (mutation==Mutation::kNonNullish || mutation==Mutation::kNull))
+    if(i.offset.value==layout.undefined && (mutation==Mutation::kNonNullish || mutation==Mutation::kNull))
       i.decoded=test::Body({static_cast<std::uint8_t>(mutation==Mutation::kNull?0x01:0x02)}).instructions.front().decoded;
-    if(i.offset.value==130 && mutation==Mutation::kAliasSentinel)i.decoded.operands[0].raw_bits=10;
-    if(i.offset.value==114) {
+    if(i.offset.value==layout.sentinel_load && mutation==Mutation::kAliasSentinel)i.decoded.operands[0].raw_bits=layout.alias_register;
+    if(i.offset.value==layout.comparison) {
       if(mutation==Mutation::kNotEqual)i.decoded.opcode=abc::Opcode::kNOTEQ_IMM8_V8;
       if(mutation==Mutation::kStrictEqual)i.decoded.opcode=abc::Opcode::kSTRICTEQ_IMM8_V8;
       if(mutation==Mutation::kStrictNotEqual)i.decoded.opcode=abc::Opcode::kSTRICTNOTEQ_IMM8_V8;
     }
     if(mutation==Mutation::kRegisters)for(auto& operand:i.decoded.operands)
       if(operand.kind==abc::OperandKind::kRegister) {
-        if(operand.raw_bits==7)operand.raw_bits=15;else if(operand.raw_bits==15)operand.raw_bits=7;
+        const auto first=layout.first_register,second=layout.second_register;
+        if(operand.raw_bits==first)operand.raw_bits=second;else if(operand.raw_bits==second)operand.raw_bits=first;
       }
   }
 
   if(padding) {
     // Grow the actually traversed close path, not merely an unreachable or
     // pre-entry prefix. Test-only PCs identify the existing fixture boundary.
-    const auto at=method.offset.value==423?97u:89u;
+    const auto at=method.offset.value==423?layout.pad:layout.throw_pad;
     const auto shift=[&](std::uint32_t pc){return pc>=at?pc+padding:pc;};
     for(auto& i:body.instructions) {
       i.offset.value=shift(i.offset.value);
@@ -121,14 +142,17 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       flow, ssa, CompletionReplay::kAwaits, CloseOutcomeQuery{}.exceptions);
   for(const auto& c:derived.closes) {
     const auto read=graph.phases[graph.ops[c.read.value].block.value].input;
+    const auto read_offset=flow.instructions[flow.nodes[read.value].instruction.value].pc.value-padding;
+    const auto rows=method.offset.value==423?std::span<const Sites>(layout.ordinary):std::span<const Sites>(&layout.throwing,1);
+    const auto site=std::ranges::find(rows,read_offset,&Sites::read);
+    Check(site!=rows.end());
     std::optional<ExceptionNodeId> call;
     for(std::uint32_t o=0;o<graph.ops.size();++o) {
       const auto& v=graph.ops[o];if(!std::holds_alternative<ValueInvoke>(v.operation))continue;
       // Test oracle locates the actual fixture call independently by its PC.
       const auto n=graph.phases[v.block.value].input;
       const auto pc=flow.instructions[flow.nodes[n.value].instruction.value].pc.value;
-      const auto rpc=flow.instructions[flow.nodes[read.value].instruction.value].pc.value;
-      if(pc==rpc+16)call=n;
+      if(pc==site->call+padding)call=n;
     }
     Check(call.has_value());
     std::vector<CompletionEntry> incoming;for(const auto& e:c.entries)incoming.push_back(e.entry);
@@ -151,7 +175,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
         body, file.header.profile, frame.registers, flow, ssa, other_policy, incoming,
         c.exits, CompletionReplay::kAwaits, &inputs)).kind == CompletionRelationError::kInput);
     if(method.offset.value==423 && mutation==Mutation::kNone &&
-        flow.instructions[flow.nodes[read.value].instruction.value].pc.value==271+padding) {
+        flow.instructions[flow.nodes[read.value].instruction.value].pc.value==layout.ordinary.back().read+padding) {
       const auto& guard=flow.nodes[c.predicate.value];
       Check(guard.successor_count==2);
       const auto bypass=std::find_if(guard.successors.begin(),
@@ -230,18 +254,18 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     Check(std::includes(c.relation.leaving.begin(),c.relation.leaving.end(),projection.begin(),projection.end()));
     const auto read_pc=flow.instructions[flow.nodes[read.value].instruction.value].pc.value;
     const bool ordinary=mutation==Mutation::kNone || mutation==Mutation::kRegisters || mutation==Mutation::kSplitDone || mutation==Mutation::kNull;
-    if(method.offset.value==423 && !padding && read_pc==105) {
+    if(method.offset.value==423 && !padding && read_pc==layout.ordinary.front().read) {
       const auto fact_at=[&](unsigned pc){return std::find_if(relation.comparisons.begin(),relation.comparisons.end(),[&](const auto& f){
         return flow.instructions[flow.nodes[f.node.value].instruction.value].pc.value==pc;});};
-      const auto nullish=fact_at(114);
+      const auto nullish=fact_at(layout.comparison);
       Check((nullish!=relation.comparisons.end())==(mutation!=Mutation::kNonNullish));
       if(nullish!=relation.comparisons.end())Check(nullish->kind==ComparisonProofKind::kNullishOperand);
-      if(mutation==Mutation::kAliasSentinel)Check(fact_at(139)==relation.comparisons.end());
+      if(mutation==Mutation::kAliasSentinel)Check(fact_at(layout.sentinel_compare)==relation.comparisons.end());
       else {
-        const auto hole=fact_at(139);Check(hole!=relation.comparisons.end());
+        const auto hole=fact_at(layout.sentinel_compare);Check(hole!=relation.comparisons.end());
         Check(hole->left==ComparisonDomain::kHole && hole->right==ComparisonDomain::kHole && hole->equal==true);
       }
-      const auto bad_pc=mutation==Mutation::kNonNullish?114u:139u;
+      const auto bad_pc=mutation==Mutation::kNonNullish?layout.comparison:layout.sentinel_compare;
       Check(std::any_of(relation.leaving.begin(),relation.leaving.end(),[&](const auto& x){
         return x.outcome.gap==CloseOutcomeGap::kOtherException && x.outcome.event &&
           flow.instructions[flow.nodes[x.outcome.event->value].instruction.value].pc.value==bad_pc;}));
@@ -251,7 +275,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       Check(sentinel);
       for(const auto& x:relation.leaving)if(x.outcome.gap==CloseOutcomeGap::kSentinelPath) {
         Check(x.outcome.uncertain_at.has_value());
-        Check(flow.instructions[flow.nodes[x.outcome.uncertain_at->value].instruction.value].pc.value==read_pc+37);
+        Check(flow.instructions[flow.nodes[x.outcome.uncertain_at->value].instruction.value].pc.value==site->sentinel.value()+padding);
       }
       const auto uncertain=std::find_if(relation.leaving.begin(),relation.leaving.end(),[](const auto& x){return x.outcome.gap==CloseOutcomeGap::kSentinelPath;});
       auto cleared=relation;cleared.leaving[uncertain-relation.leaving.begin()].outcome.gap=CloseOutcomeGap::kNone;
@@ -336,7 +360,8 @@ void PriorityTable() {
 
 }
 int main(int argc,char** argv) {
-  Check(argc==2);PriorityTable();
+  Check(argc==2 || (argc==3 && std::string_view(argv[2])=="--o1"));PriorityTable();
+  const auto& layout=argc==3?optimized:baseline;
   const auto file=std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   const auto hash=std::get<corpus::FileFingerprint>(file->Fingerprint());
   const auto header=std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size));
@@ -344,12 +369,12 @@ int main(int argc,char** argv) {
   unsigned tested=0;
   for(const auto& method:index.methods) if(method.offset.value==423 || method.offset.value==451) {
     ++tested;
-    Method({*file,header,index},method);
-    Method({*file,header,index},method,0,Mutation::kRegisters);
-    Method({*file,header,index},method,0,Mutation::kSplitDone);
-    for(unsigned n:{200,201,400,800})Method({*file,header,index},method,n);
+    Method(layout,{*file,header,index},method);
+    Method(layout,{*file,header,index},method,0,Mutation::kRegisters);
+    Method(layout,{*file,header,index},method,0,Mutation::kSplitDone);
+    for(unsigned n:{200,201,400,800})Method(layout,{*file,header,index},method,n);
     if(method.offset.value==423)for(const auto m:{Mutation::kNonNullish,Mutation::kNull,Mutation::kAliasSentinel,
-        Mutation::kNotEqual,Mutation::kStrictEqual,Mutation::kStrictNotEqual})Method({*file,header,index},method,0,m);
+        Mutation::kNotEqual,Mutation::kStrictEqual,Mutation::kStrictNotEqual})Method(layout,{*file,header,index},method,0,m);
 
   }
   Check(tested==2);
