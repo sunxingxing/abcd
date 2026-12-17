@@ -8,6 +8,7 @@
 #include "flow_constants.h"
 #include "flow_dominance.h"
 #include "binding_actions.h"
+#include <utility>
 namespace abcd::source {
 struct RecoveryValueIdentities {
   std::vector<std::optional<SymbolId>> bindings;
@@ -95,11 +96,27 @@ struct RecoveryExpressionInput {
 // the actual proposal producer; effects and initialization remain independent.
 [[nodiscard]] RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree&,
     const RecoveryExpressionInput&,std::span<const std::uint8_t> initialized,std::span<const std::uint8_t> retained = {});
+struct UnpairedExceptionStages;
 struct RecoveryProjection {
   RecoveryExpressions expressions;
   RecoveryFlow flow;
   std::optional<BindingActions> binding_actions;
   std::vector<std::uint8_t> initialized_reads;
+
+  // No graph parameter: only this projection can consume its solve. A trial
+  // may move as a whole. Entry/revision checks are additional guards, not
+  // evidence that unrelated graphs of the same size have the same edges.
+  std::vector<std::uint8_t> TakeReachability() & {
+    if (reached_.empty() || entry_ != flow.entry || topology_ != flow.TopologyStamp()) return {};
+    return std::exchange(reached_, {});
+  }
+
+ private:
+  friend std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError>
+      TryPrepareRecoveryProjection(const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&);
+  FlowPoint entry_{};
+  FlowTopologyStamp topology_{};
+  std::vector<std::uint8_t> reached_;
 };
 struct UnpairedExceptionStages {
   std::size_t nodes, edges;

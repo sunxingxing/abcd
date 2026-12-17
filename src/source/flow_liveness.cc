@@ -46,7 +46,8 @@ struct LivenessResult { FlowLiveness liveness; std::vector<std::uint8_t> retaine
 std::variant<LivenessResult,TreeStructureError> Solve(
     const RecoveryFlow& flow,Roots roots, std::span<const LiveBinding> queries = {}, const FlowDefinitionIndex* batches = nullptr, bool initializer = false,
     const BindingActions* actions = nullptr,
-    const detail::Request<detail::FullBindingPaths>* shared = nullptr) {
+    const detail::Request<detail::FullBindingPaths>* shared = nullptr,
+    const detail::ProjectionInputs* solved = nullptr) {
   const MethodPerformanceScope performance(MethodPhase::kLiveness, true);
   using Error=TreeStructureError;
   try {
@@ -63,7 +64,9 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       heads.resize(flow.discarded.size());
       next.resize(flow.events.size());
     }
-    if(roots==Roots::kAllReads) {
+    if (solved && &solved->Projection().flow == &flow)
+      result.liveness.reachable = solved->TakeReachability();
+    if(roots==Roots::kAllReads && result.liveness.reachable.empty()) {
       result.liveness.reachable.resize(flow.events.size());
       std::pmr::vector<FlowPoint> reachable(&memory);
       if(!flow.events.empty()){
@@ -228,21 +231,21 @@ std::variant<LivenessResult,TreeStructureError> Solve(
 }
 }
 BindingPaths detail::FullBindingPaths::Build(const ProjectionInputs& in) {
-  const auto& p = in.projection;
+  const auto& p = in.Projection();
   if (p.binding_actions) return BindingPaths(p.flow, *p.binding_actions);
   return BindingPaths(p.flow, BindingActions(p.flow));
 }
 
 FlowLiveness detail::AllReads::Build(const ProjectionInputs& in, const Request<FullBindingPaths>& paths) {
-  const auto& p = in.projection;
-  auto solved = Solve(p.flow, Roots::kAllReads, {}, nullptr, true, nullptr, &paths);
+  const auto& p = in.Projection();
+  auto solved = Solve(p.flow, Roots::kAllReads, {}, nullptr, true, nullptr, &paths, &in);
   if (const auto* error = std::get_if<TreeStructureError>(&solved)) throw *error;
   in.cost.live_facts += std::get<LivenessResult>(solved).liveness.live_in.size();
   return std::move(std::get<LivenessResult>(solved).liveness);
 }
 
 FlowDemand detail::ObservableDemand::Build(const ProjectionInputs& in, const Request<FullBindingPaths>& paths) {
-  const auto& p = in.projection;
+  const auto& p = in.Projection();
   auto solved = Solve(p.flow, Roots::kObservable, {}, nullptr, false, nullptr, &paths);
   if (const auto* error = std::get_if<TreeStructureError>(&solved)) throw *error;
   auto facts = std::get<LivenessResult>(std::move(solved));

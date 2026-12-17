@@ -14,13 +14,13 @@ T Unwrap(std::variant<T, TreeStructureError> result) {
 
 FlowValueEquations Equations(const ProjectionInputs& in, const Request<BindingEquations>& bindings) {
   const auto& plan = in.plan;
-  return {in.equations, plan.replacements, bindings.Get(), in.projection.initialized_reads,
+  return {in.equations, plan.replacements, bindings.Get(), in.Projection().initialized_reads,
           plan.read_literals, {}, plan.transports, plan.read_sources};
 }
 }  // namespace
 
 bool PrivateReads::Build(const ProjectionInputs& in) {
-  const auto& flow = in.projection.flow;
+  const auto& flow = in.Projection().flow;
   for (const auto& reference : flow.references) {
     if (reference.kind == FlowReferenceKind::kRead &&
         flow.bindings[reference.binding.value].exposure == FlowBindingExposure::kPrivate) return true;
@@ -29,12 +29,12 @@ bool PrivateReads::Build(const ProjectionInputs& in) {
 }
 
 FlowCycles StatementCycles::Build(const ProjectionInputs& in) {
-  return Unwrap(AnalyzeFlowCycles(in.projection.flow));
+  return Unwrap(AnalyzeFlowCycles(in.Projection().flow));
 }
 
 FlowStatements StatementFacts::Build(const ProjectionInputs& in,
     const Request<StatementCycles>& cycles, const Request<ObservableDemand>& demand) {
-  const auto& flow = in.projection.flow;
+  const auto& flow = in.Projection().flow;
   const FlowCycles absent;
   const FlowCycles* repeats = &absent;
   for (const auto& statement : flow.statement_semantics) {
@@ -58,7 +58,7 @@ BindingEquations::Result BindingEquations::Build(const ProjectionInputs& in) {
 
 FlowConstants ConstantFacts::Build(const ProjectionInputs& in,
     const Request<BindingEquations>& bindings, const Request<AllReads>& live) {
-  const auto& flow = in.projection.flow;
+  const auto& flow = in.Projection().flow;
   const auto expressions = Equations(in, bindings);
   std::vector<FlowDefinitionValue> values(flow.definitions.size());
   for (std::size_t i = 0; i < values.size(); ++i) {
@@ -87,7 +87,7 @@ FlowConstants ConstantFacts::Build(const ProjectionInputs& in,
 FlowCopies CopyFacts::Build(const ProjectionInputs& in,
     const Request<BindingEquations>& bindings, const Request<AllReads>& live) {
   const auto expressions = Equations(in, bindings);
-  return Unwrap(AnalyzeFlowCopies(in.projection.flow, live.Get(), expressions));
+  return Unwrap(AnalyzeFlowCopies(in.Projection().flow, live.Get(), expressions));
 }
 }  // namespace detail
 

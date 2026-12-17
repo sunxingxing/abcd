@@ -17,20 +17,24 @@ namespace detail {
 // All views expire before any semantic edit. No builder receives the planner.
 struct ProjectionInputs {
   // Accept only lvalue owners. The descriptor itself can be copied safely.
-  ProjectionInputs(std::reference_wrapper<const RecoveryProjection> projected,
+  ProjectionInputs(RecoveryProjection& projected,
                    std::reference_wrapper<const BindingInitializers> bindings,
                    std::reference_wrapper<const FunctionTree> function,
                    std::reference_wrapper<const std::vector<FlowValueEquation>> base,
                    PrimitiveId undefined_id, RecoveryCost& counters)
-      : projection(projected.get()), plan(bindings.get()), tree(function.get()),
-        equations(base.get()), undefined(undefined_id), cost(counters) {}
+      : plan(bindings.get()), tree(function.get()),
+        equations(base.get()), undefined(undefined_id), cost(counters), owner_(projected) {}
 
-  const RecoveryProjection& projection;
+  const RecoveryProjection& Projection() const { return owner_; }
   const BindingInitializers& plan;
   const FunctionTree& tree;
   std::span<const FlowValueEquation> equations;
   PrimitiveId undefined;
   RecoveryCost& cost;
+  std::vector<std::uint8_t> TakeReachability() const { return owner_.TakeReachability(); }
+
+ private:
+  RecoveryProjection& owner_;
 };
 
 struct FullBindingPaths {
