@@ -1,5 +1,9 @@
 # 当前状态
 
+### O1 调用域与静态初始化覆盖
+
+[CMake 注册](../../../CMakeLists.txt)新增当前和 API 12 两种 O1 调用域输入，以及 O1 静态数据缓冲区初始化输入。已构建 local_joint_domains_test 和 environment_cleanup_test，含默认与 O0 对照的定向 CTest 共 8 项全部通过。尚未完成动态编译脚本的 O1 核对，续接点为 [类初始化组合测试](../../../tests/integration/class_initializer_composition.py) 的输入编译与回编译。未执行全量回归。
+
 ### O1 固定输入与导出对照
 
 [CTest 注册](../../../CMakeLists.txt) 增加 11 项 O1 测试，包含 for-in、构造参数转发、并发异步、异常域、受保护写入、延迟类与超时导出。[生成脚本](../../../tests/integration/build_cli_o1.py) 保持原有记录名和源文件信息。[打印对照](../../../tests/integration/tree_print_output.mjs) 逐版检查 CLI 和文件内容相同，两个版本均须实际检查到完整输出。增量构建后 24/24 通过，未运行外部语料。
