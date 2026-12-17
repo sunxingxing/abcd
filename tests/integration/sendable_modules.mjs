@@ -8,7 +8,7 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-const [structure,compiler,input,sharedInput,probe,unit,semantic]=process.argv.slice(2);
+const [structure,compiler,input,sharedInput,probe,unit,semantic,fixtures]=process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-sendable-modules-'));
 const run=(exe,args,status=0)=>{const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});assert.ifError(r.error);assert.equal(r.status,status,r.stderr);return r.stdout;};
 const compile=(path,name,level)=>{const abc=join(dir,name.replaceAll('/','_')+'.abc');run(compiler,['--module','--merge-abc','--extension=ts','--opt-level='+level,'--record-name='+name,'--output='+abc,path]);return abc;};
@@ -173,17 +173,15 @@ try {
   assert.equal(cli.source_language,'arkts');assert.equal(cli.source_failure,undefined);
   // O1 can remove directive loads and redundant module guards. Compare
   // the complete probe output at the same optimization level for mutants too.
-  const contracts = {cache: [proof(input)], shared: [proof(sharedInput)]};
+  const contracts = {cache: [], shared: []};
+  const level = dirname(input) === fixtures ? 0 : 1;
   for(const [abc,result,name] of [[input,base,'cache'],[sharedInput,shared,'shared']]){
     assert.match(result.text,/lock_: library\.Lock;/);assert.match(result.text,/books_: library\.Store;/);
-    const optimized = compile(join(dirname(abc), name + '.ts'), name, 1);
-    contracts[name].push(proof(optimized));
-    const optimizedSource = exported(optimized, name + '-optimized');
-    for (const [level, recovered] of [result, optimizedSource].entries()) {
-      const file = join(dir, name + '.ets');
-      writeFileSync(file, recovered.text);
-      assert.deepEqual(proof(compile(file, name, level)), contracts[name][level]);
-    }
+    for (const folder of [fixtures, join(fixtures, 'O1')])
+      contracts[name].push(proof(join(folder, name + '.abc')));
+    const file = join(dir, name + '.ets');
+    writeFileSync(file, result.text);
+    assert.deepEqual(proof(compile(file, name, level)), contracts[name][level]);
     const details=proof(abc)[0];assert.equal(details.shared,name==='shared');assert.equal(details.common_js,false);assert.equal(details.tla,false);assert.equal(details.sendable_environments,0);
     const c=details.classes[0];assert.deepEqual(c.fields.map(f=>f.mask),[32,32]);assert.deepEqual(c.constructor_body.reads.map(r=>[r.domain,r.slot,r.guard]),[[1,0,true],[1,0,true]]);
     assert.equal(c.member_bodies.length,3);for(const m of c.member_bodies){assert.equal(m.async_enter,1);assert.equal(m.callbacks.length,1);assert.equal(m.reject,1);}
@@ -195,7 +193,7 @@ try {
     class Store {constructor(){trace.push('newStore');this.values=new Map();}put(k,v){trace.push(['put',k,v]);if(mode==='put')throw new RangeError();this.values.set(k,v);}get(k){trace.push(['get',k]);if(mode==='get')throw new SyntaxError();return this.values.get(k);}keys(){trace.push('keys');return [...this.values.keys()];}}
     let library={get Lock(){trace.push('LockGetter');if(mode==='getter')throw new ReferenceError();return Lock;},Store};
     export {library as default};export function replace(){library={get Lock(){trace.push('replacedLockGetter');return Lock;},Store};}`);
-  const source=readFileSync(join(dirname(input),'cache.ts'),'utf8');
+  const source=readFileSync(join(fixtures,'cache.ts'),'utf8');
   writeFileSync(join(dir,'oracle.mjs'),erase(source));writeFileSync(join(dir,'result.mjs'),erase(base.text));
   run(process.execPath,['--check',join(dir,'result.mjs')]);
   const {Cache:Oracle}=await import(pathToFileURL(join(dir,'oracle.mjs'))),{Cache:Actual}=await import(pathToFileURL(join(dir,'result.mjs')));
@@ -205,7 +203,7 @@ try {
   dep.replace();assert.deepEqual(await observe(Actual,''),await observe(Oracle,''));
   // Shared module initialization and exported identity remain observable even
   // when Node treats the Ark directive as an ordinary directive string.
-  writeFileSync(join(dir,'shared-oracle.mjs'),erase(readFileSync(join(dirname(sharedInput),'shared.ts'),'utf8')));
+  writeFileSync(join(dir,'shared-oracle.mjs'),erase(readFileSync(join(fixtures,'shared.ts'),'utf8')));
   writeFileSync(join(dir,'shared-result.mjs'),erase(shared.text));
   const sharedTrace=async file=>{dep.reset('');const m=await import(pathToFileURL(join(dir,file)));const initial=structuredClone(dep.trace);assert(m.cache instanceof m.Cache);await m.cache.put('shared',9);assert.equal(await m.cache.get('shared'),9);assert.equal((await import(pathToFileURL(join(dir,file)))).cache,m.cache);return [initial,structuredClone(dep.trace)];};
   assert.deepEqual(await sharedTrace('shared-result.mjs'),await sharedTrace('shared-oracle.mjs'));

@@ -9,14 +9,43 @@
 #include <nlohmann/json.hpp>
 #include <iostream>
 #include "abcd/analysis/hole_guard.h"
+#include "abcd/abc/frame_layout.h"
+#include "abcd/analysis/exception_ssa.h"
 using namespace abcd;
 template<class T,class... V>T Take(std::variant<V...> v){if(auto* t=std::get_if<T>(&v))return std::move(*t);std::cerr<<"variant="<<v.index()<<'\n';std::abort();}
 static std::string Text(const std::u16string& s){return {s.begin(),s.end()};}
+// A guard consumes the module value even when the compiler saves a
+// snapshot before testing the accumulator. Index both ends of the same
+// SSA use for the read inventory and the exception-dispatch comparison.
+static std::vector<bool> ModuleGuards(const abc::MethodBody& body, abc::ProfileId profile,
+                                      const abc::MethodInfo& method) {
+  using namespace analysis;
+  const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers,method.code->arguments,{}));
+  const auto flow=Take<ExceptionFlow>(BuildExceptionFlow(body,profile,frame.registers,{},&frame));
+  const auto ssa=Take<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
+  std::vector<bool> guarded(body.instructions.size());
+  for(std::uint32_t n=0;n<flow.nodes.size();++n) {
+    const auto& node=flow.nodes[n];
+    if(node.phase!=ExceptionPhase::kBefore) continue;
+    const auto site=node.instruction.value;
+    if(!std::holds_alternative<HoleGuard>(flow.instructions[site].operation)) continue;
+    const auto reads=ssa.Reads(ExceptionNodeId{n});
+    if(reads.empty()) continue;
+    const auto& value=ssa.Values()[reads.front().value.value];
+    const auto* def=std::get_if<InstructionValue>(&value.origin);
+    if(!def) continue;
+    const auto load=flow.nodes[def->instruction.value].instruction.value;
+    if(std::holds_alternative<ModuleLoad>(flow.instructions[load].operation))
+      guarded[site]=guarded[load]=true;
+  }
+  return guarded;
+}
 static nlohmann::json Body(const corpus::AbcFile& file,const abc::Header& header,const abc::MetadataIndex& index,const abc::MethodLookup& lookup,abc::EntityOffset id) {
   const auto position=*lookup.Find(id);const auto& method=index.methods[position.value];
   const auto attr=Take<abc::MethodAttributes>(abc::DecodeMethodAttributes(method.access_flags,header.profile));
   const auto body=Take<abc::MethodBody>(abc::DecodeMethodBody(file,header.profile,*method.code));
   nlohmann::json out={{"kind",static_cast<unsigned>(attr.kind)},{"sendable",attr.sendable},{"reads",nlohmann::json::array()},{"callbacks",nlohmann::json::array()},{"events",nlohmann::json::array()},{"exception_dispatch",nlohmann::json::array()}};
+  const auto guards=ModuleGuards(body,header.profile,method);
   unsigned enters=0,resolves=0,rejects=0;
   for(std::size_t i=0;i<body.instructions.size();++i){const auto& site=body.instructions[i];
     auto operation=analysis::LiftSemanticInstruction(site,header.profile,method.code->registers+method.code->arguments);
@@ -24,11 +53,8 @@ static nlohmann::json Body(const corpus::AbcFile& file,const abc::Header& header
     // Re-emitting initialized lexical cells as native let can add redundant
     // capture HoleGuards. Their availability is proved by production recovery;
     // compare dispatch for the real effect events and module guards here.
-    bool module_guard=false;
-    if(i && std::holds_alternative<analysis::HoleGuard>(semantic->operation))
-      module_guard=std::holds_alternative<analysis::ModuleLoad>(analysis::LiftModuleLoad(body.instructions[i-1].decoded));
     if(semantic->effects.exceptional!=analysis::ExceptionalCompletion::kImpossible &&
-        (!std::holds_alternative<analysis::HoleGuard>(semantic->operation)||module_guard)) {
+        (!std::holds_alternative<analysis::HoleGuard>(semantic->operation)||guards[i])) {
       std::optional<std::uint32_t> handler;
       for(const auto& region:body.tries)if(site.offset.value>=region.offset.value &&
           site.offset.value-region.offset.value<region.length && region.handler_count){handler=region.first_handler;break;}
@@ -37,8 +63,7 @@ static nlohmann::json Body(const corpus::AbcFile& file,const abc::Header& header
       out["exception_dispatch"].push_back(dispatch);
     }
     if(const auto* read=std::get_if<analysis::ModuleLoad>(&semantic->operation)) {
-      bool guard=false;if(i+1<body.instructions.size())guard=std::holds_alternative<analysis::HoleGuard>(analysis::LiftHoleInstruction(body.instructions[i+1].decoded,method.code->registers+method.code->arguments));
-      out["reads"].push_back({{"slot",read->slot.value},{"space",static_cast<unsigned>(read->space)},{"domain",static_cast<unsigned>(read->domain)},{"guard",guard}});
+      out["reads"].push_back({{"slot",read->slot.value},{"space",static_cast<unsigned>(read->space)},{"domain",static_cast<unsigned>(read->domain)},{"guard",bool(guards[i])}});
     }
     if(const auto* creation=std::get_if<analysis::FunctionCreation>(&semantic->operation)) {
       const auto ref=Take<abc::PoolReference>(abc::ResolvePoolReference(file,header,index,id,creation->method,abc::PoolEntityKind::kMethod));
