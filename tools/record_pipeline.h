@@ -266,5 +266,27 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   return 0;
 }
 
+// With concurrent producers a worker can exhaust address space that becomes
+// available when its peers exit. Defer only unpublished results. The second
+// pass has one worker and publishes even a repeated failure exactly once.
+template<class Prepare, class Charge, class Write, class Retry>
+int ExportWithSerialRetry(std::size_t count, unsigned workers, Prepare prepare, Charge charge,
+                          Write write, Retry retry, RecordPipelineMetrics* metrics,
+                          RecordWriteOrder order, const CpuPlan& cpu, const RecordSchedule& schedule) {
+  std::vector<std::size_t> pending;
+  const auto publish = [&](std::size_t ordinal, auto& result) {
+    if (workers > 1 && order == RecordWriteOrder::kCompletion && retry(result)) {
+      pending.push_back(ordinal);
+      return 0;
+    }
+    return write(ordinal, result);
+  };
+  const int status = ExportRecords(count, workers, prepare, charge, publish, metrics, order, cpu, schedule);
+  if (status || pending.empty()) return status;
+  return ExportRecords(pending.size(), 1,
+      [&](std::size_t i) { return prepare(pending[i]); }, charge,
+      [&](std::size_t i, auto& result) { return write(pending[i], result); });
+}
+
 }  // namespace abcd::tools
 #endif  // ABCD_TOOLS_RECORD_PIPELINE_H_

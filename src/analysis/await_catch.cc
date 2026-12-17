@@ -61,13 +61,17 @@ class CatchRegisterPaths {
         if (std::ranges::binary_search(graph_.completed_exits, node.instruction, {}, &CompletedAsyncExit::first)) continue;
       }
       const auto& registers = flow.instructions[instruction].effects.normal_registers;
-      if (node.phase == ExceptionPhase::kBefore) {
+      // A proved private pending-return copy becomes a NOP. Neither its
+      // raw read nor its write is observable, but successors still are.
+      const bool erased = !graph_.return_transport.empty() &&
+          graph_.return_transport[instruction] == kPendingCopy;
+      if (!erased && node.phase == ExceptionPhase::kBefore) {
         // Raw reads are conservative. A protocol commit skipped by native
         // control, including another THROW's resume stores, cannot kill a slot.
         if (std::ranges::any_of(std::span(registers.reads).first(registers.read_count), matches) ||
             (registers.range && probe.slot.value >= registers.range->first.value &&
              probe.slot.value - registers.range->first.value < registers.range->count)) return false;
-      } else if (node.phase == ExceptionPhase::kCommit && registers.write && matches(*registers.write)) {
+      } else if (!erased && node.phase == ExceptionPhase::kCommit && registers.write && matches(*registers.write)) {
         if (!graph_.covered_commits.empty() && graph_.covered_commits[instruction]) continue;
         if (graph_.retained[instruction] &&
             (!graph_.interior[instruction] || CommitsAwait(flow.instructions[instruction].pc, probe.slot))) continue;
@@ -547,7 +551,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveAwaitCatchInputsWithOrigin
     abc::ProfileId profile, std::uint64_t frame_size, abc::CodeOffset completion_handler,
     const OriginalYieldCatchGraph& original, abc::CodeOffset settlement) {
   const auto count = body.instructions.size();
-  if ((!original.covered_commits.empty() && original.covered_commits.size() != count) ||
+  if ((!original.return_transport.empty() && original.return_transport.size() != count) ||
+      (!original.covered_commits.empty() && original.covered_commits.size() != count) ||
       original.flow.instructions.size() != count || original.retained.size() != count ||
       original.interior.size() != count) return AwaitCatchFailure{AwaitCatchError::kRegion, {}};
   return ProveCatchInputs(body, regions, profile, frame_size, completion_handler,
@@ -559,7 +564,8 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveYieldCatchInputsWithOrigin
     const OriginalYieldCatchGraph& original,
     std::optional<abc::CodeOffset> settlement, std::span<const AwaitRegion> awaits) {
   const auto count = body.instructions.size();
-  if ((!original.covered_commits.empty() && original.covered_commits.size() != count) ||
+  if ((!original.return_transport.empty() && original.return_transport.size() != count) ||
+      (!original.covered_commits.empty() && original.covered_commits.size() != count) ||
       original.flow.instructions.size() != count || original.retained.size() != count ||
       original.interior.size() != count) return AwaitCatchFailure{AwaitCatchError::kRegion, {}};
   for (const auto& site : regions) {

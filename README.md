@@ -105,6 +105,18 @@
 
 **退出码**　`0` 表示命令成功，默认允许部分或近似恢复。`1` 表示运行失败，`2` 表示参数错误，`3` 表示没有导出源码或未满足完整性要求。自动化任务可结合 `--json --require-complete` 检查结果。
 
+### 查看失败和拒绝的 Record
+
+```powershell
+.\abcd.exe d app.abc -o output --json > summary.json 2> diagnostics.log
+(Get-Content -Raw summary.json | ConvertFrom-Json).recovery
+Select-String -Path diagnostics.log -Pattern '"source_failure_domain"|"source_status"'
+```
+
+默认文本中的 `without source` 和 JSON 的 `recovery.without_source` 表示未生成源码的记录数。`counts.skipped` 还包含只提供结构的 `structural_only` 记录。`incomplete` 和 `approximate` 均已有源码。
+
+在普通 `--json` 导出的诊断中，按 `entity` 和 `planned_source` 定位记录。`source_failure_domain` 为 `route_refusal` 时查看 `source_failure.class` 和 `reason`，为 `record_program` 时查看 `source_error` 和 `source_causes`。日志也可能包含进度或警告。启用 `--debug-artifacts` 后在输出目录的 `manifest.json` 查看逐条结果。
+
 ## 从源码构建
 
 GitHub Actions 对所有分支推送中的每个提交分别构建 Windows x86、Linux x86、Linux ARM64 和 macOS ARM64，制品按提交号区分。支持手动选择平台和源码版本。普通推送不发布版本，标签推送不重复构建。流水线默认启用 PGO。每个平台使用[项目自建用例](tests/tools/release_pgo.py)训练，再用优化后的程序复验输出。Linux 使用 Clang、llvm-profdata 和 LLD ThinLTO，Windows 使用 MSVC。普通本地构建默认关闭 PGO。

@@ -413,6 +413,34 @@ void PreservingContinuation() {
   }
 }
 void YieldExitOwnership() {
+  // A branching RETURN cleanup competes with a separate normal continuation.
+  // Both start with nonterminal nodes. Only the certified dispatch overrides
+  // arc order, and an independently routed try exit is never absorbed.
+  for (unsigned mode = 0; mode < 3; ++mode) {
+    std::vector<ControlVertex> nodes(7);
+    std::vector<ControlLink> arcs;
+    const auto link = [&](unsigned from, unsigned to) {
+      auto& node = nodes[from];
+      if (!node.arc_count) node.first_arc = {static_cast<std::uint32_t>(arcs.size())};
+      const auto slot = node.arc_count++;
+      arcs.push_back({{from}, {to}, slot ? analysis::FlowEdgeKind::kFallthrough :
+          analysis::FlowEdgeKind::kTaken, slot});
+    };
+    link(0, 1); link(0, 2); link(1, 0); link(1, 3);
+    link(2, 4); link(2, 5); link(3, 6);
+    nodes[4].termination = nodes[5].termination = ControlTermination::kAbrupt;
+    nodes[0].yield_return_test = mode == 1;
+    nodes[1].try_transfer = mode == 2;
+    ControlLoopLayout loops;
+    loops.ordinary_exception_projection = true;
+    loops.loops.push_back({{0}, {}});
+    loops.owners.resize(nodes.size());
+    loops.owners[0] = loops.owners[1] = LoopId{0};
+    constexpr ControlNodeId root{0};
+    ExtendLoopExitCorridors(ControlGraphView{ControlProjection{{}, {}, nodes, arcs}}, {&root, 1}, loops);
+    test::Check(loops.owners[2].has_value() == (mode == 1));
+    test::Check(loops.owners[3].has_value() == (mode == 0));
+  }
   // A resumed RETURN may finish in the suspension loop. A loop entered
   // only during cleanup must leave its preserving return outside.
   for (const auto length : {1U, 200U, 201U, 402U}) {

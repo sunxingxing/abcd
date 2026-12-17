@@ -31,6 +31,8 @@ void ReportProcessMemory(nlohmann::json& report, const ProcessLimit& limit);
 // resource-limit error.
 void InstallAllocationFailureMonitor();
 [[nodiscard]] bool AllocationFailureObserved();
+// Consume only this worker's signal. The process diagnostic remains sticky.
+bool TakeThreadAllocationFailure();
 // Structured diagnostic for a limit that could not be established; written as
 // one JSON line {"error":"process_limit","process_limit":{...}}.
 void ReportLimitFailure(std::ostream& output, const ProcessLimit& limit);

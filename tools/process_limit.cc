@@ -13,6 +13,7 @@ ProcessLimit EstablishProcessLimit() { return {}; }
 bool ProcessLimitAcceptable(const ProcessLimit&) { return true; }
 void InstallAllocationFailureMonitor() {}
 bool AllocationFailureObserved() { return false; }
+bool TakeThreadAllocationFailure() { return false; }
 void ReportLimitFailure(std::ostream&, const ProcessLimit&) {}
 void ReportProcessMemory(nlohmann::json&, const ProcessLimit&) {}
 #else
@@ -32,7 +33,9 @@ bool ProcessLimitAcceptable(const ProcessLimit& limit) {
 
 namespace {
 std::atomic<bool> allocation_failed{false};
+thread_local bool thread_failure = false;
 void OnAllocationFailure() {
+  thread_failure = true;
   if (!allocation_failed.exchange(true, std::memory_order_relaxed))
     std::fputs("{\"warning\":\"allocation_failure_observed\"}\n", stderr);
   throw std::bad_alloc();
@@ -44,6 +47,11 @@ nlohmann::json DescribeLimit(const ProcessLimit& limit) {
 }
 }  // namespace
 
+bool TakeThreadAllocationFailure() {
+  const bool failed = thread_failure;
+  thread_failure = false;
+  return failed;
+}
 void InstallAllocationFailureMonitor() { std::set_new_handler(OnAllocationFailure); }
 bool AllocationFailureObserved() {
   return allocation_failed.load(std::memory_order_relaxed);

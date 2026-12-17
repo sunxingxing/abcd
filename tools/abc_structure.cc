@@ -254,6 +254,7 @@ struct RecoveredProgram {
   bool from_cache = false;
   std::int64_t recovery_ns = 0;
   std::string prefix;
+  bool allocation_failed = false;
 };
 using PreparedRecord = std::variant<std::monostate, source::RecordModuleFailure, RecoveredProgram>;
 
@@ -652,9 +653,11 @@ int Export(const std::filesystem::path& input,
     const auto positions = debug_artifacts ? source::RecordPositionOutput::kInclude
                                            : source::RecordPositionOutput::kOmit;
     const auto recovering = performance_summary ? ExportClock::now() : ExportClock::time_point{};
+    tools::TakeThreadAllocationFailure();
     auto result = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
         functions ? &*functions : nullptr, classes ? &*classes : nullptr, tools::ReportSlowMethod,
         host, source::RecordSourceMode::kVerified, positions);
+    const bool allocation_failed = tools::TakeThreadAllocationFailure();
     const auto recovery_ns = performance_summary ? ElapsedNs(recovering) : 0;
     session.reset();
     std::string prefix;
@@ -682,7 +685,7 @@ int Export(const std::filesystem::path& input,
       }
     }
     return RecoveredProgram{language, std::move(result), std::move(performance), std::move(record_phases),
-                            false, recovery_ns, std::move(prefix)};
+                            false, recovery_ns, std::move(prefix), allocation_failed};
   };
   auto charge = [&](const PreparedRecord& prepared) -> tools::RecordCharge {
     const auto* program = std::get_if<RecoveredProgram>(&prepared);
@@ -984,8 +987,13 @@ int Export(const std::filesystem::path& input,
       ? tools::RecordSchedule(index->records, selected, prefetched.size()) : tools::RecordSchedule{};
   const auto schedule_ns = performance_summary && bucket_records ? ElapsedNs(schedule_start) : 0;
   const auto pipeline_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
-  if (const auto status = tools::ExportRecords(selected.size(), workers,
-          prepare, charge, write, performance_summary ? &pipeline : nullptr, write_order, cpu, schedule)) return status;
+  const auto retry = [&](const PreparedRecord& prepared) {
+    const auto* program = std::get_if<RecoveredProgram>(&prepared);
+    return program && program->allocation_failed &&
+        !std::holds_alternative<source::PrintedSource>(program->result) && !file.ReadFailed();
+  };
+  if (const auto status = tools::ExportWithSerialRetry(selected.size(), workers,
+          prepare, charge, write, retry, performance_summary ? &pipeline : nullptr, write_order, cpu, schedule)) return status;
   if (const auto failed = writer.Finish()) return Fail(ExportError::kOutput, *failed);
   const auto pipeline_ns = performance_summary ? ElapsedNs(pipeline_start) : 0;
   if (const auto code = process_failed(0)) return *code;

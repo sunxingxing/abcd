@@ -32,8 +32,10 @@ ForwardOrderGroupIndex YieldOrder(const ValueProgram& graph, const PhasedValueIn
     const auto op = graph.phases[suspension].operation;
     Require(op && op->value < graph.ops.size(), Error::kStructure);
     const auto* yield = std::get_if<ValueYield>(&graph.ops[op->value].operation);
-    Require(yield && yield->origin.Get().return_route, Error::kStructure);
-    routes.push_back({yield->origin.Get().create, yield->origin.Get().return_route->payload});
+    Require(yield && yield->origin.Get().return_route && yield->origin.Get().return_route->completion, Error::kStructure);
+    // Include the preserving return itself. Scheduling NEXT after the
+    // payload load but before its return can split the cleanup across labels.
+    routes.push_back({yield->origin.Get().create, *yield->origin.Get().return_route->completion});
   }
   if (routes.empty()) return {};
   std::ranges::sort(routes, {}, &Corridor::begin);

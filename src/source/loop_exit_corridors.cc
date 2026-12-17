@@ -244,6 +244,12 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
       root[edge.target.value] = true;
     const auto owner = exit_scope(id, edge.source);
     const auto target = loops.owners[edge.target.value];
+    // A routed try transfer crosses an independent lexical entry. Reopening
+    // its continuation during convergence can give it two statement owners.
+    if (loops.ordinary_exception_projection && graph.Node(edge.source).try_transfer) {
+      const auto source = loops.owners[edge.source.value];
+      if (source && leaves_scope(*source, target)) root[edge.target.value] = true;
+    }
     if (!constrained_sources.empty()) if (const auto c = constrained_sources[edge.source.value]) {
       const auto& cut = constraints[*c];
       if (edge.kind == cut.kind) {
@@ -373,7 +379,10 @@ void ExtendLoopExitCorridors(ControlGraphView graph,
         }
       }
       const bool preserve = follows_cleanup(loop, edge.target);
-      const bool terminal = abrupt[edge.target.value];
+      // Prefer to keep the certified RETURN arm inside the suspension
+      // loop even when its cleanup branches. This only breaks layout ties.
+      const bool terminal = abrupt[edge.target.value] ||
+          (edge.kind == analysis::FlowEdgeKind::kFallthrough && graph.Node(edge.source).yield_return_test);
       if (!following || (preserve && !following_preserving) ||
           (preserve == following_preserving && ((!terminal && following_abrupt) ||
            (terminal == following_abrupt && seed->value < following->value)))) {

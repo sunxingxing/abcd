@@ -1101,7 +1101,7 @@ void AsyncYieldCatchPaths() {
     ExceptionDispatch dispatch;
     const auto flow = std::get<ExceptionFlow>(BuildCaptureFlow(body, profile, registers, nullptr, &dispatch));
     std::vector<std::uint8_t> retained(body.instructions.size(), 1), interior(body.instructions.size());
-    const OriginalYieldCatchGraph graph{flow, dispatch, retained, interior};
+    OriginalYieldCatchGraph graph{flow, dispatch, retained, interior};
     const auto prove = [&] {
       return ProveYieldCatchInputsWithOriginalGraph(body, certificates, profile, registers, completion,
           graph, implicit_exit);
@@ -1111,6 +1111,15 @@ void AsyncYieldCatchPaths() {
       test::Check(std::get<AwaitCatchFailure>(result).observation == fast.observation);
     } else {
       test::Check(std::holds_alternative<AwaitCatchProof>(result));
+      // Erasing a store cannot kill the old slot. Erasing its sole
+      // subsequent read too leaves the handler independent of that slot.
+      std::vector<std::uint8_t> transport(body.instructions.size());
+      graph.return_transport = transport;
+      transport[7] = kPendingCopy;
+      test::Check(std::get<AwaitCatchFailure>(prove()).observation == fast.observation);
+      transport[8] = kPendingCopy;
+      test::Check(std::holds_alternative<AwaitCatchProof>(prove()));
+      graph.return_transport = {};
       // A protocol or omitted store does not execute on every native path.
       const auto store = std::ranges::lower_bound(body.instructions, abc::CodeOffset{10}, {},
           &abc::BodyInstruction::offset) - body.instructions.begin();
