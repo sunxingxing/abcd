@@ -100,11 +100,12 @@ for source in sources:
     original=out/'original.mjs'
     original.write_text(source.read_text())
     row={'fixture':name,'compilations':[]}
-    for mode in ('default','O0'):
+    for mode, level in (('default', None), ('O0', 0), ('O1', 1)):
         abc=out/(mode+'.abc')
         command=[sdk.ES2ABC,'--module','--merge-abc',f'--record-name={name}',
                  '--source-file=input.js','--extension=js',f'--output={abc}']
-        if mode=='O0':command.append('--opt-level=0')
+        if level is not None:
+            command.append(f'--opt-level={level}')
         command.append(str(source))
         assert sdk.run(command, out/(mode+'.compile.log'))==0
         exported=out/(mode+'-export')
