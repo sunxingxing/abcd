@@ -16,6 +16,11 @@ void Require(bool condition, Error error) { if (!condition) throw error; }
 enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
 }  // namespace
 
+void ConstructedFamily::ReleaseWorkingFlows() {
+  for (auto& member : members)
+    member.flow = TreeFlow{.original = std::move(member.flow.original)};
+}
+
 std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
     std::vector<FamilyMember> members, FunctionOwnerId root,
     std::span<const CapturedReceiverIdentity> receivers) {

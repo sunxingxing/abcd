@@ -55,8 +55,7 @@ void RetainTemplateInputs(const analysis::ValueProgram& g,
   Copy(input.origins, g.origins);
   Copy(input.exceptional_exits, g.exceptional_exits);
   Copy(input.phases, g.phases);
-  Copy(input.input.sites, g.input.sites);
-  Copy(input.input.values, g.input.values);
+  // Replay checks the phased operations and origins, not the builder's input maps.
   Copy(retained->aliases, p.aliases);
   CopyProof(retained->proof, *p.templates);
   retained->texts.resize(p.templates->sites.size());

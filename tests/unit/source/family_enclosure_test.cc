@@ -48,6 +48,13 @@ void Expect(const ConstructedFamily& family, FamilyEnclosureError error) {
 }
 void ScopeCases() {
   auto own = Chain(1);
+  auto& member = own.members.front();
+  member.flow.expressions.resize(2);
+  member.sources.emplace();
+  const auto original = std::make_shared<OriginalFlow>();
+  member.flow.original = original;
+  own.ReleaseWorkingFlows();
+  Check(member.flow.expressions.empty() && member.flow.original == original && member.sources.has_value());
   Local(own.members[0].tree, {1});
   own.members[0].tree.statements[0].statement = BlockStmt{{1}, 0, 2};
   own.members[0].tree.children = {{2}, {1}};

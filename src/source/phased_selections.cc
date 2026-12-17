@@ -1536,11 +1536,15 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   };
   // Index adjacent scalar tests once. Mark chain children so a long shared-arm
   // decision is visited only from its maximal root, never once per suffix.
+  const auto branch_header = [&](std::size_t b) {
+    const auto& phase = graph.phases[b];
+    return phase.phase == ExceptionPhase::kCommit && phase.operation && graph.blocks[b].edge_count == 2 &&
+        std::holds_alternative<ValueBranch>(graph.ops[phase.operation->value].operation);
+  };
   std::size_t candidate_bound = 0;
   for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-    const auto& phase = graph.phases[b]; const auto& block = graph.blocks[b];
-    if (phase.phase != ExceptionPhase::kCommit || !phase.operation || block.edge_count != 2 ||
-        !std::holds_alternative<ValueBranch>(graph.ops[phase.operation->value].operation)) continue;
+    if (!branch_header(b)) continue;
+    const auto& block = graph.blocks[b];
     ++candidate_bound;
     for (std::uint32_t side = 0; side != 2; ++side) {
       const auto shared = graph.edges[block.first_edge.value + side].target;
@@ -1811,10 +1815,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     pending_prefixes.reserve(result.capacity());
     postorder = PhaseSelectionPostorder(graph);
     for (const auto id : postorder) {
-      const auto b = id.value; const auto& block = graph.blocks[b];
-      if (header_regions[b] || parent[b] || block.edge_count != 2 ||
-          graph.phases[b].phase != ExceptionPhase::kCommit || !graph.phases[b].operation ||
-          !std::holds_alternative<ValueBranch>(graph.ops[graph.phases[b].operation->value].operation)) continue;
+      const auto b = id.value;
+      if (header_regions[b] || parent[b] || !branch_header(b)) continue;
       // A later decision and its exact arm copies can complete a predicate
       // prefix of an earlier short-circuit condition in the same traversal.
       // A prelinked decision can still need a nested arm. Close it before
@@ -1837,14 +1839,34 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     header_regions.resize(graph.blocks.size());
     for (std::size_t i = 0; i < result.size(); ++i) { header_regions[result[i].header.value] = static_cast<std::uint32_t>(i + 1); }
   }
-  // Inner links first: a later header may already be found, an earlier one
-  // not. Each round adds at least one enclosing link; a constant bound keeps
-  // discovery linear (a longer chain stays opaque).
-  for (std::size_t round = 0; round < 16 && (partial || !deferred_conditions.empty()); ++round) {
+  // Preserve reverse discovery order. Only unclaimed branch headers can
+  // become nested selections. A rejected suffix already saw the last region
+  // revision unless a deferred condition advanced it or prefix owners changed.
+  std::vector<WorkBlockId> pending_headers;
+  if (partial) {
+    for (std::size_t b = graph.blocks.size(); b-- > 0;)
+      if (!header_regions[b] && !parent[b] && branch_header(b))
+        pending_headers.push_back(WorkBlockId{static_cast<std::uint32_t>(b)});
+  }
+  auto retry_count = pending_headers.size();
+  for (std::size_t round = 0; round < 16 && (retry_count || !deferred_conditions.empty()); ++round) {
     const auto before = result.size();
     if (use_enclosures) prefix_owner = predicate_prefixes();
-    if (partial)
-      for (std::size_t b = graph.blocks.size(); b-- > 0;) if (!header_regions[b]) consider(b, true);
+    std::size_t kept = 0, next_retry = 0;
+    for (std::size_t i = 0; i < pending_headers.size(); ++i) {
+      const auto id = pending_headers[i];
+      if (header_regions[id.value] || parent[id.value]) continue;
+      if (i < retry_count) consider(id.value, true);
+      if (header_regions[id.value]) {
+        next_retry = kept;
+        // A new child can also unblock the previously unchanged suffix.
+        retry_count = pending_headers.size();
+      } else {
+        pending_headers[kept++] = id;
+      }
+    }
+    pending_headers.resize(kept);
+    const auto after_headers = result.size();
     std::size_t waiting = 0;
     for (const auto& condition : deferred_conditions) {
       const auto& [first, second] = condition.prefixes;
@@ -1858,6 +1880,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     deferred_conditions.resize(waiting);
     if (result.size() == before) break;
+    retry_count = use_enclosures || result.size() != after_headers ? kept : next_retry;
   }
   // Nested selection proof consumes the published regions, not the scratch
   // links that discovered them or their tentative event prefixes.
@@ -1876,6 +1899,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   retire(parent);
   retire(scratch);
   retire(header_regions);
+  retire(pending_headers);
   retire(prefix_visits);
   retire(pending_prefixes);
   condition_owners.reset();

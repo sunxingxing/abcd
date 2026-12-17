@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <iostream>
 
+#include "../../../src/source/evaluation_plan.h"
+#include "../../../src/source/expression_constants.h"
 #include "../../../src/source/original_flow.h"
 #include "../../../src/source/template_literal.h"
 #include "../../../src/source/template_tree.h"
@@ -201,14 +203,13 @@ int main() {
   }
 
   {
-    const auto f = Make(1);
-    auto retained = std::make_shared<OriginalTemplates>();
-    retained->input = f.g;
-    retained->aliases = f.aliases;
-    retained->proof = BuildTemplateConstructions(
-        f.g, f.aliases, SourceContract::kLanguageSourceV7);
-    retained->texts = {
-        TemplateSiteText{{TemplateQuasiText{u"a", std::u16string{u"a"}}}}};
+    auto f = Make(1);
+    f.g.input.sites.push_back(OpId{0});
+    f.g.input.values.push_back(ValueId{0});
+    EvaluationPlan plan;
+    plan.aliases = f.aliases;
+    plan.templates = std::make_shared<TemplateConstructions>(BuildTemplateConstructions(
+        f.g, f.aliases, SourceContract::kLanguageSourceV7));
     FunctionTree tree;
     tree.identity.contract = SourceContract::kLanguageSourceV7;
     tree.texts = {u"a"};
@@ -220,7 +221,11 @@ int main() {
         {CallExpr{{0}, {0, 1}, CallReference::kValue, {}}, {0}}};
     tree.arguments = {{1}};
     OriginalFlow original;
-    original.templates = retained;
+    std::vector<ExpressionConstant> constants(f.g.ops.size(), TextId{0});
+    RetainTemplateInputs(f.g, plan, tree, ExpressionConstants{constants}, original);
+    Check(original.templates && original.templates->input.input.sites.empty() &&
+          original.templates->input.input.values.empty() &&
+          original.templates->input.origins.size() == f.g.origins.size());
     original.value_revision = f.g.revision;
     original.cfg_revision = f.g.cfg_revision;
     original.blocks = f.g.blocks;
@@ -231,7 +236,7 @@ int main() {
       original.operations.push_back({op.block, op.first_use, op.use_count,
                                      op.result, op.normal, op.before_throw,
                                      op.exceptional, op.life, op.origin});
-    const auto& site = retained->proof.sites.front();
+    const auto& site = original.templates->proof.sites.front();
     original.operations[site.operation.value].intrinsic_expression = ExprId{1};
     original.operations[site.call.value].intrinsic_expression = ExprId{2};
     const auto valid = [&]() {
@@ -251,8 +256,12 @@ int main() {
     original.exceptional_exits = f.g.exceptional_exits;
     original.uses[0].role = OperandRole::kCallee;
     Check(!valid());
+    original.uses.clear();
     for (const auto& use : f.g.uses) original.uses.emplace_back(use);
+    Check(valid());
+    auto retained = std::make_shared<OriginalTemplates>(*original.templates);
     retained->proof.sites[0].exceptions.pop_back();
+    original.templates = std::move(retained);
     Check(!valid());
   }
   // Check both quasi counts and the requested substitution counts (Q = S + 1).

@@ -252,6 +252,8 @@ RecordSourceResult BuildScriptTree(
     auto destination = VerifyFamilyDestination(tree, &globals);
     if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
       return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
+    tree.ReleaseWorkingFlows();
+    for (auto& member : tree.members) member.sources.reset();
     std::ostringstream output;
     auto result = PrintScriptFamilyDraft(tree, output, &globals);
     if (const auto* error = std::get_if<TreePrintFailure>(&result)) throw *error;

@@ -134,10 +134,8 @@ RecordSourceResult BuildCommonJsTree(
     // This publication consumes source text. Variable recovery still needs
     // the original correspondence, while family and instruction verification
     // have finished with the remaining per-method rows.
-    for (auto& member : tree.members) {
-      member.flow = TreeFlow{.original = std::move(member.flow.original)};
-      member.sources.reset();
-    }
+    tree.ReleaseWorkingFlows();
+    for (auto& member : tree.members) member.sources.reset();
     std::ostringstream output;
     output << kPrefix;
     auto result = PrintFamilyDraft(tree, output, &globals, FamilyPositionRetention::kWhilePrinting);
