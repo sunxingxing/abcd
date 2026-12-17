@@ -2124,6 +2124,37 @@ void CheckProjectionQueries() {
   }
 }
 
+void CheckSolvedReachability() {
+  for (const auto count : {1U, 200U, 201U, 400U}) {
+    for (bool reverse : {false, true}) {
+      Fixture f(count, reverse);
+      auto prepare = [&] {
+        return std::get<RecoveryProjection>(
+            PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
+      };
+      auto sample = prepare();
+      const auto live = std::get<FlowLiveness>(AnalyzeInitializerLiveness(sample.flow));
+      Check(!live.reachable.empty());
+      Check(sample.TakeReachability() == live.reachable);
+      Check(sample.TakeReachability().empty());
+      auto projected = prepare();
+      RecoveryCost cost{};
+      const ProjectionInputs inputs{projected, f.plan, f.tree, f.equations, {}, cost};
+      ProjectionAnalyses queries(inputs);
+      Check(queries.Liveness().reachable == live.reachable);
+      Check(projected.TakeReachability().empty());
+      queries.Retain({});
+      Check(queries.Liveness().reachable == live.reachable);
+      auto stale = prepare();
+      ++stale.flow.edge_activity_revision;
+      Check(stale.TakeReachability().empty());
+      auto changed = prepare();
+      changed.flow.entry = changed.flow.terminal;
+      Check(changed.TakeReachability().empty());
+    }
+  }
+}
+
 void CheckTransitiveQueries() {
   RecoveryProjection projection;
   auto& flow = projection.flow;
@@ -3318,6 +3349,7 @@ int main(int argc,char** argv) {
   CallbackTransport();
   manager_test::CheckLifetime();
   manager_test::CheckProjectionQueries();
+  manager_test::CheckSolvedReachability();
   manager_test::CheckTransitiveQueries();
   manager_test::CheckEffectInvalidation();
   SharedActionsKeepSeparatePaths();

@@ -1354,8 +1354,9 @@ class Initializers {
     schedule_.RequireFact(fact);
     auto& facts = CurrentFacts();
     if (!facts.analyses) {
+      (void)CurrentProjection();
       facts.analyses.emplace(detail::ProjectionInputs{
-          CurrentProjection(), plan_, tree_, value_equations_, undefined_value_, cost_});
+          *facts.projection, plan_, tree_, value_equations_, undefined_value_, cost_});
     }
     return *facts.analyses;
   }

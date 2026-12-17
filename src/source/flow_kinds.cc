@@ -460,6 +460,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     std::vector<std::uint8_t> propagated_invalidation;propagated_invalidation.resize(count);
     incoming.resize(value_count);invalidation_heads.resize(completion?flow.edges.size():0);
     std::vector<std::uint8_t> executable,reached,resolved;
+    std::size_t activated_edges = 0;
     std::vector<std::size_t> missing;
     std::vector<std::uint8_t> effect_demand;
     std::vector<FlowEventEffects> effects;
@@ -795,6 +796,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             const bool activates = !executable[*edge];
             if(activates) {
               executable[*edge]=1;
+              ++activated_edges;
               if(!initialization_edges.empty())for(auto item=initialization_edges[*edge];item;item=initialization_links[*item].completion_next) {
                 const auto& clause=initialization->clauses[*item];update_initialization(clause.target,initialization_input(clause.input));
               }
@@ -892,6 +894,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       }
     }
     result.executable=std::move(executable);
+    result.reached = std::move(reached);
+    result.activated_edges = activated_edges;
     result.initialized_reads=std::move(initialized_reads);result.read_completions=std::move(read_completions);
     return result;
   }catch(Error error){return error;}
