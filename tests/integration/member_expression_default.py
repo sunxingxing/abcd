@@ -9,12 +9,12 @@ import subprocess
 import sys
 import tempfile
 
-engine, probe, fixture, output = sys.argv[1:]
+engine, probe, fixture, output, oracle = sys.argv[1:]
 output = Path(output)
 output.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(dir=output) as scratch:
     destination = Path(scratch) / "export"
-    subprocess.run([engine, fixture, str(destination), "--value-source",
+    subprocess.run([engine, fixture, str(destination), "--workers", "8", "--value-source",
                     "--language-source"], check=True, capture_output=True)
     manifest = json.loads((destination / "manifest.json").read_text())
     records = [r for r in manifest["records"] if r.get("source_status") in (0, 3)]
@@ -24,10 +24,12 @@ with tempfile.TemporaryDirectory(dir=output) as scratch:
     source=destination/record["source"]
     subprocess.run(["node","--check",str(source)],check=True)
     text=source.read_text()
-    assert "Mode.Normal" in text and "globalThis.Alignment.Center" in text
+    signature = text.split("constructor(", 1)[1].split(")", 1)[0]
+    assert signature.count("=") == 6, signature
+    assert "Mode.Normal" in signature and "globalThis.Alignment.Center" in signature
     assert "static" in text and "new C(1)" in text
     traces=[]
-    for side,program in (("original",Path(fixture).with_suffix(".js").read_text()),("emitted",text)):
+    for side,program in (("original",Path(oracle).read_text()),("emitted",text)):
         folder=Path(scratch)/side;folder.mkdir()
         (folder/"input.mjs").write_text(program.replace("'./mode.js'","'./mode.mjs'").replace('"./mode.js"','"./mode.mjs"'))
         (folder/"mode.mjs").write_text('export const Mode=globalThis.Mode;')

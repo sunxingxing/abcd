@@ -567,7 +567,7 @@ struct Check {
         const auto* edge =
             u.incoming ? std::get_if<EdgeId>(&*u.incoming) : nullptr;
         Need(edge && u.role == OperandRole::kPhiInput, E::kControl);
-        const auto bit = *edge == d.present ? 1U : 2U;
+        const auto bit = *edge == regions.supplied[i] ? 1U : 2U;
         Need(!(phi_inputs[i] & bit), E::kControl);
         Need((bit == 1 && Equal(u.operand, d.entry)) ||
                  (bit == 2 && *edge == d.merge && Equal(u.operand, d.fallback)),

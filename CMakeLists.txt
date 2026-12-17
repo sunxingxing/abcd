@@ -2058,14 +2058,15 @@ if(BUILD_TESTING)
   add_executable(member_expression_default_test tests/unit/source/member_expression_default_test.cc)
   target_include_directories(member_expression_default_test PRIVATE tests/support)
   target_link_libraries(member_expression_default_test PRIVATE abcd_source)
-  add_test(NAME member_expression_default_test COMMAND member_expression_default_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/defaults.abc" 461)
+  add_abc_profiles(member_expression_default member_expression_default_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/@ABC_PROFILE@defaults.abc" 461)
   if(ABCD_BUILD_TOOLS)
-    add_test(NAME member_expression_default_source_test COMMAND ${Python3_EXECUTABLE}
+    add_abc_profiles(member_expression_default_source ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/member_expression_default.py"
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:member_expression_default_test>
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/defaults.abc"
-      "${CMAKE_CURRENT_BINARY_DIR}/member-expression-default")
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/@ABC_PROFILE@defaults.abc"
+      "${CMAKE_CURRENT_BINARY_DIR}/member-expression-default"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/member_expression_defaults/defaults.js")
   endif()
   add_executable(class_accessor_tree_test tests/unit/source/class_accessor_tree_test.cc
     tests/unit/source/class_names_checks.cc)

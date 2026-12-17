@@ -18,6 +18,7 @@
 #include "environment_renewal_binding.h"
 #include "lexical_stores.h"
 #include "phased_parameter_defaults.h"
+#include "parameter_expression_tree.h"
 
 namespace abcd::source {
 namespace {
@@ -208,11 +209,30 @@ class WriteCheck {
     }
     consumed_.clear();
     Classes(i, source);
-    for (const auto& placement : target.tree.signature) {
+    const auto& expressions = target.tree.parameter_expressions;
+    if (expressions)
+      Require(expressions->Certificate().events.size() == target.tree.signature.size(), Error::kStore);
+    for (std::size_t n = 0; n < target.tree.signature.size(); ++n) {
+      const auto& placement = target.tree.signature[n];
       Require(std::holds_alternative<CaptureFunction>(source.function), Error::kStore);
       Require(placement.origin.value < target.tree.origins.size(), Error::kStore);
       const auto* origin = std::get_if<OriginalSite>(&target.tree.origins[placement.origin.value]);
       Require(origin && origin->site.value < instructions.size(), Error::kStore);
+      // A projected jump or rematerialized literal can share its source
+      // instruction with another signature event. Preserve operation identity
+      // from the checked certificate, and keep lexical write ownership unique.
+      if (expressions) {
+        const auto& event = expressions->Certificate().events[n];
+        const auto& graph = expressions->Input();
+        Require(event.operation == placement.operation && event.parameter == placement.parameter.value &&
+            event.operation.value < graph.ops.size(), Error::kStore);
+        const auto& op = graph.ops[event.operation.value];
+        Require(op.origin.value == placement.origin.value && op.origin.value < graph.origins.size() &&
+            graph.origins[op.origin.value].site == origin->site, Error::kStore);
+        if (!std::holds_alternative<analysis::LexicalStore>(instructions[origin->site.value].operation) &&
+            op.normal == analysis::LanguageEffect::kNone && op.before_throw == analysis::LanguageEffect::kNone &&
+            op.exceptional == analysis::ExceptionalCompletion::kImpossible) continue;
+      }
       Require(!signature_[offsets_[i] + origin->site.value], Error::kStore);
       signature_[offsets_[i] + origin->site.value] = 1;
     }

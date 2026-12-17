@@ -272,6 +272,40 @@ void Mutations() {
     x.defaults[0].present = x.defaults[0].missing;
     reject(g, x);
   }
+  // The provided argument can reach the phi through split edges. A
+  // stale input edge or an observable operation on that path is not a copy.
+  for (unsigned count : {1u, 2u, 200u, 201u, 400u}) {
+    auto x = g;
+    const auto present = c.defaults.front().present;
+    const auto join = x.edges[present.value].target;
+    auto incoming = present;
+    for (unsigned i = 0; i < count; ++i) {
+      const WorkBlockId block{static_cast<std::uint32_t>(x.blocks.size())};
+      const EdgeId edge{static_cast<std::uint32_t>(x.edges.size())};
+      const OpId op{static_cast<std::uint32_t>(x.ops.size())};
+      x.edges[incoming.value].target = block;
+      x.edges.push_back({block, join, FlowEdgeKind::kTaken, 0});
+      x.blocks.push_back({op, 1, edge, 1});
+      x.origins.push_back({{op.value}, {op.value}, {}});
+      x.ops.push_back({ValueJump{}, block, 0,
+                       {static_cast<std::uint32_t>(x.uses.size())}, 0, {},
+                       LanguageEffect::kNone, LanguageEffect::kNone,
+                       ExceptionalCompletion::kImpossible, {op.value}});
+      incoming = edge;
+    }
+    reject(x, c);
+    for (auto& use : x.uses)
+      if (use.incoming)
+        if (auto* edge = std::get_if<EdgeId>(&*use.incoming); edge && *edge == present)
+          *edge = incoming;
+    auto split = Take<DefaultCandidates>(FindParameterExpressionCandidates(x, p, 0));
+    Check(split.values.size() == 2);
+    auto proof = Take<ParameterExpressionProof>(ParameterExpressionProof::Build(x, p, split, 0));
+    Check(std::holds_alternative<DefaultBody>(DefaultBody::BuildExpressions(x, p, split, 0)));
+    x.ops.back().normal = LanguageEffect::kUserCode;
+    reject(x, proof.Evidence());
+    Check(Take<DefaultCandidates>(FindParameterExpressionCandidates(x, p, 0)).values.empty());
+  }
   {
     auto x = g;
     const auto old = x.blocks[1];

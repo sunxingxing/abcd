@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <algorithm>
+#include <utility>
 
 #include "parameter_expression.h"
 #include "tree_checks.h"
@@ -11,6 +12,32 @@ using namespace analysis;
 using E = ParameterExpressionError;
 void Need(bool ok, E kind = E::kControl) {
   if (!ok) throw ParameterExpressionFailure{kind};
+}
+// Follow only single-entry, single-exit transfers on the supplied arm.
+// Register moves already folded by SSA have no events. Never hide a load,
+// guard, or effect here. The caller records exclusive block ownership.
+template<class Visit>
+std::optional<EdgeId> SuppliedInput(const ValueProgram& g,
+    std::span<const std::uint32_t> pred, EdgeId edge, Visit visit) {
+  while (edge.value < g.edges.size()) {
+    const auto at = g.edges[edge.value].target;
+    if (at.value >= pred.size()) return {};
+    if (pred[at.value] == 2) return edge;
+    if (pred[at.value] != 1 || !visit(at)) return {};
+    const auto& block = g.blocks[at.value];
+    if (block.edge_count != 1) return {};
+    for (std::uint32_t n = 0; n < block.op_count; ++n) {
+      const auto& op = g.ops[block.first_op.value + n];
+      if (op.life != ValueLife::kLive) continue;
+      if ((!std::holds_alternative<ValueNop>(op.operation) &&
+           !std::holds_alternative<ValueJump>(op.operation)) ||
+          op.result || op.use_count || op.normal != LanguageEffect::kNone ||
+          op.before_throw != LanguageEffect::kNone ||
+          op.exceptional != ExceptionalCompletion::kImpossible) return {};
+    }
+    edge = block.first_edge;
+  }
+  return {};
 }
 struct Discovery {
   const ValueProgram& g;
@@ -123,8 +150,12 @@ struct Discovery {
     const bool first_taken = g.edges[first.value].kind == FlowEdgeKind::kTaken;
     const auto missing = first_taken == taken ? first : second;
     const auto present = first_taken == taken ? second : first;
+    const auto supplied = SuppliedInput(g, pred, present, [&](WorkBlockId block) {
+      return !std::exchange(seen[block.value], 1);
+    });
+    if (!supplied) return {};
     const auto arm = g.edges[missing.value].target,
-               join = g.edges[present.value].target;
+               join = g.edges[supplied->value].target;
     if (arm == join || join.value >= g.blocks.size() || pred[join.value] != 2)
       return {};
     auto at = arm;
@@ -158,7 +189,7 @@ struct Discovery {
     // register or by requiring the join to have a particular physical layout.
     std::optional<ValueId> merged;
     std::optional<UseId> fallback;
-    for (auto at = phi_heads[present.value]; at; at = phi_next[at->value]) {
+    for (auto at = phi_heads[supplied->value]; at; at = phi_next[at->value]) {
       const auto& use = g.uses[at->value];
       const auto* owner = std::get_if<ValueId>(&use.owner);
       const auto* input = std::get_if<ValueId>(&use.operand);
@@ -337,9 +368,16 @@ DeriveParameterRegions(const ValueProgram& g,
       Need(d.present.value < g.edges.size() &&
            d.missing.value < g.edges.size() &&
            g.edges[d.present.value].source == d.header &&
-           g.edges[d.present.value].target == d.join &&
            g.edges[d.missing.value].source == d.header &&
            g.edges[d.missing.value].target == d.arm);
+      const auto supplied = SuppliedInput(g, pred, d.present, [&](WorkBlockId block) {
+        if (seen[block.value]) return false;
+        seen[block.value] = 1;
+        result.blocks.push_back({block, i, ParameterRegionRole::kTest});
+        return true;
+      });
+      Need(supplied && g.edges[supplied->value].target == d.join);
+      result.supplied.push_back(*supplied);
       at = d.arm;
       std::optional<EdgeId> last;
       while (at != d.join) {
