@@ -25,6 +25,23 @@ def main():
                             f"--record-name={source.stem}", f"--source-file={source.name}",
                             f"--output={output / baseline.name}", source], check=True)
 
+    for suite, filename, record in (
+        ("sendable_metadata", "classes.ts", "sendable_classes"),
+        ("sendable_metadata", "shared.ts", "shared_module"),
+        ("sendable_source", "closed.ts", "sendable_closed"),
+        ("sendable_type_reference", "chain.ts", "chain"),
+        ("sendable_modules", "cache.ts", None),
+        ("sendable_modules", "shared.ts", None),
+    ):
+        source = root / suite / filename
+        output = source.parent / "O1" / source.with_suffix(".abc").name
+        output.parent.mkdir(exist_ok=True)
+        options = [compiler, "--module", "--merge-abc", "--opt-level=1",
+                   f"--extension={source.suffix[1:]}"]
+        if record:
+            options.append(f"--record-name={record}")
+        subprocess.run([*options, f"--output={output}", source], check=True)
+
 
 if __name__ == "__main__":
     main()

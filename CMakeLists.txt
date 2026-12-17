@@ -11,6 +11,13 @@ if(NOT ABCD_RESOURCE_DIAGNOSTICS)
   add_compile_definitions(ABCD_NO_RESOURCE_DIAGNOSTICS)
 endif()
 if(BUILD_TESTING)
+  # Keep both profiles on the same assertions, with independent source oracles.
+  function(add_abc_profiles name)
+    string(REPLACE "@ABC_PROFILE@" "" baseline "${ARGN}")
+    string(REPLACE "@ABC_PROFILE@" "O1/" optimized "${ARGN}")
+    add_test(NAME ${name}_test COMMAND ${baseline})
+    add_test(NAME ${name}_o1_test COMMAND ${optimized})
+  endfunction()
   function(add_cli_profiles name)
     add_test(NAME ${name}_test COMMAND ${ARGN})
     add_test(NAME ${name}_o1_test COMMAND ${ARGN} O1)
@@ -5343,14 +5350,14 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_deferred/late.abc)
     add_executable(sendable_class_test tests/unit/source/sendable_class_test.cc)
     target_link_libraries(sendable_class_test PRIVATE abcd_source)
-    add_test(NAME sendable_class_test COMMAND sendable_class_test
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_source/closed.abc)
+    add_abc_profiles(sendable_class sendable_class_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_source/@ABC_PROFILE@closed.abc)
     if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-      add_test(NAME sendable_type_reference_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      add_abc_profiles(sendable_type_reference_cli ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_type_reference.mjs
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_type_reference/chain.abc
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_type_reference/@ABC_PROFILE@chain.abc
         $<TARGET_FILE:sendable_roundtrip_probe>)
       add_test(NAME sendable_legacy_locals_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_legacy_locals.mjs
@@ -5366,17 +5373,18 @@ if(BUILD_TESTING)
     add_test(NAME sendable_module_reads_test COMMAND sendable_module_reads_test)
     add_executable(sendable_modules_test tests/unit/source/sendable_modules_test.cc)
     target_link_libraries(sendable_modules_test PRIVATE abcd_source)
-    add_test(NAME sendable_modules_test COMMAND sendable_modules_test
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/cache.abc
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/shared.abc)
+    add_abc_profiles(sendable_modules sendable_modules_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/@ABC_PROFILE@cache.abc
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/@ABC_PROFILE@shared.abc)
     if(ABCD_NODE_EXECUTABLE)
-    add_test(NAME sendable_modules_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    add_abc_profiles(sendable_modules_cli ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_modules.mjs
       $<TARGET_FILE:abc_structure>
       /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/cache.abc
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/shared.abc
-      $<TARGET_FILE:sendable_module_probe> $<TARGET_FILE:sendable_modules_test> $<TARGET_FILE:abc_semantic>)
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/@ABC_PROFILE@cache.abc
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/@ABC_PROFILE@shared.abc
+      $<TARGET_FILE:sendable_module_probe> $<TARGET_FILE:sendable_modules_test> $<TARGET_FILE:abc_semantic>
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules)
     endif()
     add_executable(sendable_roundtrip_probe tests/unit/source/sendable_roundtrip_probe.cc)
     target_link_libraries(sendable_roundtrip_probe PRIVATE abcd_source abcd_json)
@@ -5384,9 +5392,9 @@ if(BUILD_TESTING)
     target_link_libraries(sendable_metadata_probe PRIVATE abcd_source abcd_json)
     add_executable(sendable_metadata_test tests/unit/source/sendable_metadata_test.cc tools/record_failure_json.cc)
     target_link_libraries(sendable_metadata_test PRIVATE abcd_source abcd_json)
-    add_test(NAME sendable_metadata_test COMMAND sendable_metadata_test
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_metadata/classes.abc
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_metadata/shared.abc)
+    add_abc_profiles(sendable_metadata sendable_metadata_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_metadata/@ABC_PROFILE@classes.abc
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_metadata/@ABC_PROFILE@shared.abc)
     add_executable(concurrent_failure_test tests/unit/source/concurrent_failure_test.cc tools/record_failure_json.cc)
     target_link_libraries(concurrent_failure_test PRIVATE abcd_source abcd_json)
     add_test(NAME concurrent_failure_test COMMAND concurrent_failure_test)
@@ -5469,10 +5477,10 @@ if(BUILD_TESTING)
           "${ABCD_CONCURRENT_COMPILER}")
       endif()
       if(EXISTS "${ABCD_CONCURRENT_COMPILER}")
-        add_test(NAME sendable_source_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+        add_abc_profiles(sendable_source_cli ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_source.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}"
-          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_source/closed.abc
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_source/@ABC_PROFILE@closed.abc
           $<TARGET_FILE:sendable_roundtrip_probe> $<TARGET_FILE:sendable_class_test>
           $<TARGET_FILE:sendable_metadata_probe>)
       endif()
