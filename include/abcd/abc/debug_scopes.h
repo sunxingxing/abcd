@@ -4,7 +4,6 @@
 #ifndef ABCD_ABC_DEBUG_SCOPES_H_
 #define ABCD_ABC_DEBUG_SCOPES_H_
 
-#include "abcd/memory_limit.h"
 #include "abcd/abc/debug_info.h"
 
 namespace abcd::abc {

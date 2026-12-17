@@ -4,7 +4,7 @@
 #ifndef ABCD_SOURCE_METHOD_CONTEXT_H_
 #define ABCD_SOURCE_METHOD_CONTEXT_H_
 
-#include "abcd/memory_limit.h"
+#include <cstddef>
 
 #include "abcd/abc/method_body.h"
 #include "abcd/abc/literal_array.h"

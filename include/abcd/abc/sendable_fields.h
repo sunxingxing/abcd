@@ -3,7 +3,6 @@
 
 #ifndef ABCD_ABC_SENDABLE_FIELDS_H_
 #define ABCD_ABC_SENDABLE_FIELDS_H_
-#include "abcd/memory_limit.h"
 #include "abcd/abc/class_buffer.h"
 #include <limits>
 namespace abcd::abc {

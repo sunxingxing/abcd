@@ -4,7 +4,6 @@
 #ifndef ABCD_ABC_CLASS_BUFFER_H_
 #define ABCD_ABC_CLASS_BUFFER_H_
 
-#include "abcd/memory_limit.h"
 #include "abcd/abc/literal_array.h"
 #include "abcd/abc/class_kind.h"
 

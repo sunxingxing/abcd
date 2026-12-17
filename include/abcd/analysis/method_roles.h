@@ -3,7 +3,7 @@
 
 #ifndef ABCD_ANALYSIS_METHOD_ROLES_H_
 #define ABCD_ANALYSIS_METHOD_ROLES_H_
-#include "abcd/memory_limit.h"
+#include <cstddef>
 #include "abcd/abc/literal_array.h"
 #include "abcd/abc/method_body.h"
 #include "abcd/abc/method_target.h"

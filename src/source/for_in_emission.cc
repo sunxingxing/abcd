@@ -9,6 +9,7 @@
 #include "evaluation_liveness.h"
 #include "loop_step_placement.h"
 #include "../analysis/value_flow.h"
+#include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_phi.h"
 #include <new>
 #include <stdexcept>
@@ -97,11 +98,16 @@ void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evalu
       source = ResolveEvaluationOperand(evaluation, identities.canonical[value->value]);
     return source;
   };
-  auto available = VerifyPhasedValueFlow(graph);
-  if (const auto* error = std::get_if<ValueAvailabilityError>(&available))
-    q.Fail(*error == ValueAvailabilityError::kResourceLimit ? ForInError::kResourceLimit :
-        *error == ValueAvailabilityError::kWorkLimit ? ForInError::kWorkLimit : ForInError::kCorrespondence);
-  const auto& flow = std::get<PhasedValueFlowProof>(available);
+  std::optional<PhasedValueFlowProof> owned;
+  const auto* dominators = PhasedAvailabilityScope::Dominators(graph);
+  if (!dominators) {
+    auto available = VerifyPhasedValueFlow(graph);
+    if (const auto* error = std::get_if<ValueAvailabilityError>(&available))
+      q.Fail(*error == ValueAvailabilityError::kResourceLimit ? ForInError::kResourceLimit :
+          *error == ValueAvailabilityError::kWorkLimit ? ForInError::kWorkLimit : ForInError::kCorrespondence);
+    owned.emplace(std::get<PhasedValueFlowProof>(std::move(available)));
+    dominators = &owned->dominators;
+  }
 
   struct Region { std::optional<ForwardedStageSite> save; bool refused = false; bool entered = false; };
   std::pmr::vector<Region> regions(view.loops.size(), {}, &q.memory);
@@ -146,7 +152,7 @@ void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evalu
     for (const auto& assignment : std::span{assignments}.subspan(region.save->first, region.save->count)) {
       const auto* value = std::get_if<ValueId>(&assignment.source);
       if (value && (!HasRetainedCatchSnapshotValue(graph, evaluation, *value) ||
-          !ValueAvailableAt(graph, flow.dominators, *value, edge.source, graph.ops[op->value].order))) {
+          !ValueAvailableAt(graph, *dominators, *value, edge.source, graph.ops[op->value].order))) {
         region.refused = true;
         break;
       }
@@ -183,7 +189,7 @@ void IndexForwardedStages(const ValueProgram& graph, const EvaluationPlan& evalu
     const auto& region = regions[*view.forwarded_blocks[graph.edges[stage.edge.value].source.value]];
     if (region.entered && !region.refused) view.copies[stage.edge.value] = ForInCopyPlacement::kForwardedSnapshot;
   }
-  IndexEnumerationSteps(graph, evaluation, plan, flow.dominators, normalize, view, q);
+  IndexEnumerationSteps(graph, evaluation, plan, *dominators, normalize, view, q);
   for (const auto& demand : view.step_stages.demands) {
     view.copies[demand.placement.edge.value] = ForInCopyPlacement::kStepSnapshot;
   }

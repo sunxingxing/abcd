@@ -1,5 +1,7 @@
 # 通用源码恢复设计与实施入口
 
+[方法级 AnalysisManager 设计](analysis-manager.md)规定共享分析结果的依赖、失效和独立验证边界。
+
 2026-09-28 执行更新：优先遵循 [FunctionTree 与部分输出设计](function-tree-output.md)
 及 [控制区域演进计划](../../superpowers/plans/2026-09-28-unified-control-regions.md)。
 功能开发优先，允许标记后的部分源码输出；新增预算、验证包装和发布审计设施暂缓。

@@ -3,7 +3,6 @@
 
 #ifndef ABCD_ANALYSIS_SEMANTIC_IR_H_
 #define ABCD_ANALYSIS_SEMANTIC_IR_H_
-#include "abcd/memory_limit.h"
 #include "abcd/analysis/regexp_flags.h"
 
 #include "abcd/analysis/non_executable.h"

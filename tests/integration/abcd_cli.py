@@ -225,10 +225,10 @@ def main():
         assert combined["performance"]["source_index_builds"] == 0
         assert artifacts(root / "combined") == artifacts(root / "cold")
         if diagnostics:
-            assert cold["memory_baseline_bytes"] == 1_500_000_000
+            assert cold.keys().isdisjoint({"memory_baseline_bytes", "memory_baseline_exceeded"})
             assert not cold["allocation_failure_observed"]
             if cold["peak_rss_bytes"] is not None:
-                assert cold["memory_baseline_exceeded"] == (cold["peak_rss_bytes"] > cold["memory_baseline_bytes"])
+                assert cold["peak_rss_bytes"] >= 0
         else:
             assert cold.keys().isdisjoint({"memory_baseline_bytes", "memory_baseline_exceeded",
                                           "allocation_failure_observed", "peak_rss_bytes",

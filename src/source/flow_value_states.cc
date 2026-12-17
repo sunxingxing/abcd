@@ -10,9 +10,11 @@
 #include <stdexcept>
 namespace abcd::source {
 std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
-    const RecoveryFlow& flow, FlowReachability* reached, const FunctionTree* tree, const FlowEffectInput* completion) {
+    const RecoveryFlow& flow, FlowReachability* reached, const FunctionTree* tree, const FlowEffectInput* completion,
+    std::optional<BindingActions>* retain_actions) {
   using Error=TreeStructureError;
   try {
+    if (retain_actions) retain_actions->reset();
     const MethodPerformanceScope performance(MethodPhase::kFlowValueStates, true);
     auto& memory = *std::pmr::new_delete_resource();
     FlowValueStates result;result.owner=&flow;result.topology=flow.TopologyStamp();
@@ -75,7 +77,8 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     if (queries.empty()) {
       return result;
     }
-    BindingPaths paths(flow,result.reachable,std::move(parents));
+    BindingActions actions(flow);
+    BindingPaths paths(flow,actions,result.reachable,std::move(parents));
     const auto canonical=[&](LiveBinding fact){return paths.Source(fact,true);};
     while(!queries.empty()) {
       const auto query=queries.back();queries.pop_back();
@@ -92,8 +95,8 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         if(definition&&flow.definitions[definition->value].binding==fact.binding)continue;
         // Allocation actions are value boundaries too, but only the common
         // transfer above decides whether the unit survives an allocation.
-        const auto row=paths.ActionsAt(incoming.from);
-        const auto action=std::lower_bound(row.begin(),row.end(),fact.binding,[&](const BindingPaths::Action& a,SymbolId b) {
+        const auto row=actions.ActionsAt(incoming.from);
+        const auto action=std::lower_bound(row.begin(),row.end(),fact.binding,[&](const BindingActions::Action& a,SymbolId b) {
           return a.binding<b;
         });
         if(action!=row.end()&&action->binding==fact.binding)continue;
@@ -101,14 +104,16 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         add({incoming.from,fact.binding});
       }
     }
-    // Only the canonical state maps survive into publication. The traversal
-    // vectors and action index own no facts needed by the output.
     decltype(pending){std::move(pending)};
     decltype(parents){std::move(parents)};
     decltype(queries){std::move(queries)};
     facts.Publish(result.states);
     result.canonical.resize(result.states.size());
     for(std::size_t i=0;i<result.states.size();++i){result.canonical[i]=canonical(result.states[i]).point;}
+    // Refinement can retire edges and change callback effects. Reuse only
+    // the immutable action rows, never this traversal's predecessor forest.
+    if (retain_actions && count > kDirectBindingFlowSize && actions.HasObservableBinding())
+      retain_actions->emplace(std::move(actions));
     return result;
   }catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}

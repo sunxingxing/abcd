@@ -129,15 +129,13 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
   }
   auto definitions = std::get<ClassDefinitionSites>(std::move(member_sites));
   if (needs_environments) {
-    auto built = analysis::BuildValueEnvironments(*graph);
+    auto built = BuildFunctionEnvironments(owner, *graph);
     if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&built)) {
       const auto kind = *error == analysis::ValueEnvironmentError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
           *error == analysis::ValueEnvironmentError::kWorkLimit ? RouteFailureClass::kWorkLimit : RouteFailureClass::kUnproved;
       return fail_with(kind, ValueRouteError::kTransformStage, *error);
     }
-    environments = std::get<analysis::ValueEnvironments>(std::move(built));
-    const auto captures = VerifyFunctionCaptures(owner, *graph, *environments);
-    if (const auto* error = std::get_if<FunctionCaptureError>(&captures)) {
+    if (const auto* error = std::get_if<FunctionCaptureError>(&built)) {
       auto kind = RouteFailureClass::kInvariantViolation;
       switch (*error) {
         case FunctionCaptureError::kResourceLimit: kind = RouteFailureClass::kMemoryLimit; break;
@@ -149,6 +147,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
       }
       return fail_with(kind, ValueRouteError::kTransformStage, *error);
     }
+    environments = std::get<analysis::ValueEnvironments>(std::move(built));
     if (owner.Mode() == InputCaptureMode::kConditional) {
       auto planned = BuildCellPlan(*graph, *environments);
       if (const auto* error = std::get_if<CellError>(&planned)) {

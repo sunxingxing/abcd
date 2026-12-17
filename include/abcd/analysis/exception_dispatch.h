@@ -4,7 +4,6 @@
 #ifndef ABCD_ANALYSIS_EXCEPTION_DISPATCH_H_
 #define ABCD_ANALYSIS_EXCEPTION_DISPATCH_H_
 
-#include "abcd/memory_limit.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>

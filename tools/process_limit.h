@@ -12,7 +12,6 @@
 #include <nlohmann/json.hpp>
 
 namespace abcd::tools {
-using abcd::kProcessMemoryBytes;
 
 enum class LimitKind : std::uint8_t { kAddressSpace, kNone };
 struct ProcessLimit {

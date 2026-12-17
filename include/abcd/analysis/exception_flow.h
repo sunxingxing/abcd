@@ -4,7 +4,7 @@
 #ifndef ABCD_ANALYSIS_EXCEPTION_FLOW_H_
 #define ABCD_ANALYSIS_EXCEPTION_FLOW_H_
 
-#include "abcd/memory_limit.h"
+#include <cstddef>
 #include <array>
 #include "abcd/analysis/exception_edge.h"
 #include "abcd/analysis/exception_phase.h"

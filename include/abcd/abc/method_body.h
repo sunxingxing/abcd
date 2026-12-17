@@ -4,7 +4,6 @@
 #ifndef ABCD_ABC_METHOD_BODY_H_
 #define ABCD_ABC_METHOD_BODY_H_
 
-#include "abcd/memory_limit.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
