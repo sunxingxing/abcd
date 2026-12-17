@@ -17,6 +17,8 @@ if(BUILD_TESTING)
     string(REPLACE "@ABC_PROFILE@" "O1/" optimized "${ARGN}")
     string(REPLACE "@ABC_SUFFIX@" "" baseline "${baseline}")
     string(REPLACE "@ABC_SUFFIX@" ".O1" optimized "${optimized}")
+    string(REPLACE "@ABC_DASH_SUFFIX@" "" baseline "${baseline}")
+    string(REPLACE "@ABC_DASH_SUFFIX@" "-O1" optimized "${optimized}")
     add_test(NAME ${name}_test COMMAND ${baseline})
     add_test(NAME ${name}_o1_test COMMAND ${optimized})
   endfunction()
@@ -2433,8 +2435,8 @@ if(BUILD_TESTING)
   add_executable(class_deferred_test tests/unit/source/class_deferred_test.cc)
   target_include_directories(class_deferred_test PRIVATE tests/support)
   target_link_libraries(class_deferred_test PRIVATE abcd_source)
-  add_test(NAME class_deferred_test COMMAND class_deferred_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_deferred/self.abc)
+  add_abc_profiles(class_deferred class_deferred_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_deferred/self@ABC_DASH_SUFFIX@.abc)
   add_executable(capture_plan_test tests/unit/source/capture_plan_test.cc)
   target_link_libraries(capture_plan_test PRIVATE abcd_source)
   add_test(NAME capture_plan_test COMMAND capture_plan_test)
@@ -2732,24 +2734,24 @@ if(BUILD_TESTING)
   add_test(NAME for_in_plan_test COMMAND for_in_plan_test)
   add_test(NAME for_in_evaluation_test COMMAND for_in_plan_test --evaluation)
   add_test(NAME for_in_emission_test COMMAND for_in_plan_test --emission)
-  add_test(NAME for_in_emission_fixture_test COMMAND for_in_plan_test --emission-file
-    ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/loops.abc)
-  add_test(NAME for_in_native_fixture_test COMMAND for_in_plan_test --emission-file
-    ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/native.abc)
+  add_abc_profiles(for_in_emission_fixture for_in_plan_test --emission-file
+    ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/@ABC_PROFILE@loops.abc)
+  add_abc_profiles(for_in_native_fixture for_in_plan_test --emission-file
+    ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/@ABC_PROFILE@native.abc)
   if(ABCD_NODE_EXECUTABLE)
-    add_test(NAME for_in_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    add_abc_profiles(for_in_source ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_SOURCE_DIR}/tests/integration/for_in_source.mjs $<TARGET_FILE:abc_structure>
-      ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/native.abc
+      ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/@ABC_PROFILE@native.abc
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/native.js
-      ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/key_break.abc
+      ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/@ABC_PROFILE@key_break.abc
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in/key_break.js)
     add_test(NAME for_in_guarded_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_SOURCE_DIR}/tests/integration/for_in_guarded_source.mjs $<TARGET_FILE:abc_structure>
       ${CMAKE_SOURCE_DIR}/tests/integration/fixtures/for_in)
   endif()
   add_test(NAME for_in_events_test COMMAND for_in_plan_test --events)
-  add_test(NAME for_in_fixture_test COMMAND for_in_plan_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_in/loops.abc)
+  add_abc_profiles(for_in_fixture for_in_plan_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_in/@ABC_PROFILE@loops.abc)
   add_executable(iteration_semantics_test tests/unit/analysis/iteration_semantics_test.cc)
   target_link_libraries(iteration_semantics_test PRIVATE abcd_analysis)
   target_include_directories(iteration_semantics_test PRIVATE tests/support)
@@ -2873,8 +2875,8 @@ if(BUILD_TESTING)
   add_executable(constructor_forwarding_test tests/integration/constructor_forwarding.cc)
   target_include_directories(constructor_forwarding_test PRIVATE src/source tests/support)
   target_link_libraries(constructor_forwarding_test PRIVATE abcd_source)
-  add_test(NAME constructor_forwarding_test COMMAND constructor_forwarding_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/constructor_forwarding/fields.abc")
+  add_abc_profiles(constructor_forwarding constructor_forwarding_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/constructor_forwarding/@ABC_PROFILE@fields.abc")
   add_executable(spread_derived_projection_test tests/integration/spread_derived_projection.cc)
   target_link_libraries(spread_derived_projection_test PRIVATE abcd_source abcd_corpus)
   add_executable(module_initialization_input_test tests/integration/module_initialization_input.cc)
@@ -2967,10 +2969,10 @@ if(BUILD_TESTING)
   add_executable(concurrent_async_test tests/unit/source/concurrent_async_test.cc)
   target_link_libraries(concurrent_async_test PRIVATE abcd_source)
   add_test(NAME concurrent_async_test COMMAND concurrent_async_test)
-  add_test(NAME concurrent_async_file_test COMMAND concurrent_async_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async/functions.abc 124000)
-  add_test(NAME concurrent_async_finally_test COMMAND concurrent_async_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async/finally.abc 182000)
+  add_abc_profiles(concurrent_async_file concurrent_async_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async/@ABC_PROFILE@functions.abc 124000)
+  add_abc_profiles(concurrent_async_finally concurrent_async_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/concurrent_async/@ABC_PROFILE@finally.abc 182000)
   add_executable(phased_defaults_test tests/unit/source/phased_defaults_test.cc)
   target_include_directories(phased_defaults_test PRIVATE tests/support)
   target_link_libraries(phased_defaults_test PRIVATE abcd_source)
@@ -4661,8 +4663,8 @@ if(BUILD_TESTING)
   add_executable(exception_throw_domain_test tests/unit/analysis/exception_throw_domain_test.cc)
   target_link_libraries(exception_throw_domain_test PRIVATE abcd_analysis abcd_corpus)
   target_include_directories(exception_throw_domain_test PRIVATE tests/support)
-  add_test(NAME exception_throw_domain_test COMMAND exception_throw_domain_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/exception_throw_domain/close.abc)
+  add_abc_profiles(exception_throw_domain exception_throw_domain_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/exception_throw_domain/close@ABC_SUFFIX@.abc)
   add_executable(exception_arguments_test tests/unit/analysis/exception_arguments_test.cc)
   target_link_libraries(exception_arguments_test PRIVATE abcd_analysis)
   target_include_directories(exception_arguments_test PRIVATE tests/support)
@@ -4696,8 +4698,8 @@ if(BUILD_TESTING)
   add_executable(guarded_store_test tests/unit/source/guarded_store_test.cc)
   target_link_libraries(guarded_store_test PRIVATE abcd_source)
   target_include_directories(guarded_store_test PRIVATE tests/support)
-  add_test(NAME guarded_store_test COMMAND guarded_store_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/guarded_stores/stores.abc")
+  add_abc_profiles(guarded_store guarded_store_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/guarded_stores/@ABC_PROFILE@stores.abc")
   add_executable(guarded_call_test tests/unit/source/guarded_call_test.cc)
   target_link_libraries(guarded_call_test PRIVATE abcd_source abcd_json)
   target_include_directories(guarded_call_test PRIVATE tests/support)
@@ -5353,6 +5355,10 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_class_accessors/classes-default.abc
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_compound_call/default.abc
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_deferred/late.abc)
+    add_test(NAME method_timeout_export_o1_test COMMAND class_omissions_test
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_class_accessors/classes-o1.abc
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/phased_compound_call/O1.abc
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_deferred/late-O1.abc)
     add_executable(sendable_class_test tests/unit/source/sendable_class_test.cc)
     target_link_libraries(sendable_class_test PRIVATE abcd_source)
     add_abc_profiles(sendable_class sendable_class_test
@@ -5528,6 +5534,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/tree_print_output.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/decision_guards/guards.abc
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/decision_guards/guards-O1.abc
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/approximate_import/import-O1.abc
         "${ABCD_CONCURRENT_COMPILER}")
       add_test(NAME shared_terminal_record_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
