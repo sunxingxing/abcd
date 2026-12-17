@@ -26,6 +26,7 @@ def main():
                             f"--output={output / baseline.name}", source], check=True)
 
     for suite, filename, record in (
+        ("member_expression_defaults", "defaults.js", "member_expression_defaults"),
         ("sendable_metadata", "classes.ts", "sendable_classes"),
         ("sendable_metadata", "shared.ts", "shared_module"),
         ("sendable_source", "closed.ts", "sendable_closed"),

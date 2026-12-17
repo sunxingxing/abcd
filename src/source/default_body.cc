@@ -71,7 +71,9 @@ template<class Proof> class Projection {
     }
     for (const auto& parameter : proof_.Defaults()) {
       Require(parameter.header.value < paths_.size() && parameter.arm.value < paths_.size());
-      Require(!paths_[parameter.header.value] && !paths_[parameter.arm.value]);
+      Require(!paths_[parameter.header.value]);
+      if constexpr (!std::is_same_v<Proof, ParameterExpressionProof>)
+        Require(!paths_[parameter.arm.value]);
       if constexpr ((std::is_same_v<Proof, DefaultValueProof> ||
                      std::is_same_v<Proof, ParameterExpressionProof>)) {
         if (parameter.merged) {
@@ -106,6 +108,17 @@ template<class Proof> class Projection {
         edge.successor = output.edge_count++;
         if (paths_[i]) edge.kind = FlowEdgeKind::kFallthrough;
         body.edges.push_back(edge);
+      }
+    }
+    if constexpr (std::is_same_v<Proof, ParameterExpressionProof>) {
+      // Both arms are now empty. Keep supplied-argument transfer blocks
+      // reachable after the initializer instead of leaving orphan CFG nodes.
+      for (const auto& parameter : proof_.Defaults()) {
+        const auto supplied = original_.edges[parameter.present.value].target;
+        if (supplied == parameter.join) continue;
+        const auto merge = edges_[parameter.merge.value];
+        Require(merge && body.edges[merge->value].target == parameter.join);
+        body.edges[merge->value].target = supplied;
       }
     }
     for (std::size_t i = 0; i < body.ops.size(); ++i) {

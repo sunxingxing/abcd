@@ -62,6 +62,8 @@ struct ParameterRegionBlock {
 };
 struct ParameterRegions {
   std::vector<ParameterRegionBlock> blocks;
+  // Incoming edge carrying the supplied argument into each default's join.
+  std::vector<analysis::EdgeId> supplied;
   std::size_t allocated_bytes;
   std::uint64_t work;
 };

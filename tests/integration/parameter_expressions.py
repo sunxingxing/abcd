@@ -47,6 +47,10 @@ for level, name in product(("", "O1"), (*cases, "later")):
     rows = [r for r in json.loads((exported/"manifest.json").read_text())["records"] if r.get("source_status") in (0,3)]
     assert len(rows)==1, rows
     row=rows[0]
+    if name=="earlier":
+        assert row["source_complete"],row
+        emitted=(exported/row["source"]).read_text()
+        assert "(arg0, arg1 = arg0, arg2 = arg1.x)" in emitted,emitted
     if name=="later":
         # `b = c` reads a later formal. Native syntax would add a parameter TDZ
         # the compiled bytecode does not have (it reads the register directly),
