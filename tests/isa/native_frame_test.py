@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Owner-bound frame reads; constructed ABCs are independent of JS oracles."""
+import sdk_tools
 import json, os, re, subprocess, sys, tempfile, unittest
 from dataclasses import replace
 from functools import lru_cache
@@ -15,8 +16,8 @@ sys.path[:0]=[str(ROOT/'tests/support/abc'),str(ROOT/'tests/support/isa')]
 from builder import BuildError, Catch, FunctionCode, FunctionKind, Instruction, Label, Module, Profile, build
 from oracle_evidence import sha,record_node
 BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/native_frame'
-SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
+COMPILER = sdk_tools.COMPILER
+DISASM = sdk_tools.DISASM
 @lru_cache(maxsize=1)
 def catalog():
     names={int(v):n for n,v in re.findall(r'\bk(\w+)\s*=\s*(\d+)',(BUILD/'generated/abcd/abc/generated_isa.h').read_text())}
@@ -130,8 +131,9 @@ assert.equal(reads, 2);
                                              capture_output=True, text=True)
                     self.assertEqual(checked.returncode, 0, checked.stderr)
 
+    @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
     def test_complete_oracles(self):
-        data=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(COMPILER),data['compiler_sha256']);self.assertEqual(sha(DISASM),data['disassembler_sha256'])
+        data=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(sdk_tools.PINNED_COMPILER),data['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),data['disassembler_sha256'])
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)
             for i,e in enumerate(data['fixtures']):
@@ -139,9 +141,9 @@ assert.equal(reads, 2);
                     abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
                     if e['origin']=='constructed':self.assertEqual(abc.read_bytes(),build(specimen(e['kind'],Profile[e['profile']]))[0])
                     else:
-                        cmd=[('--output='+str(root/'compiled.abc')) if a.startswith('--output=') else a for a in e['command']]
+                        cmd=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], root / 'compiled.abc')
                         subprocess.run(cmd,check=True,cwd=ROOT);self.assertEqual(sha(root/'compiled.abc'),e['sha256'])
-                    subprocess.run([DISASM,abc,root/'out.pa'],check=True,capture_output=True)
+                    subprocess.run([sdk_tools.PINNED_DISASM,abc,root/'out.pa'],check=True,capture_output=True)
                     out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
                     record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2)
                     self.assertEqual(record['source_status'],0,record)
@@ -179,4 +181,4 @@ assert.equal(reads, 2);
             data=json.loads(subprocess.check_output([tool(BUILD, "abc_decode"),index,'frame',FIX],text=True));self.assertEqual(data['failed'],0);self.assertEqual(data['failed_methods'],0)
 if __name__=='__main__':
     if '--generate' in sys.argv:generate()
-    else:unittest.main()
+    else:sdk_tools.main()

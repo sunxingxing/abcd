@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Object literals with computed and index keys."""
+import sdk_tools
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ FIX = ROOT / 'tests/fixtures/isa/computed_literals'
 HARNESS = ROOT / 'tests/integration/computed_literals.mjs'
 
 class ComputedLiterals(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.PINNED_COMPILER)
  def test_sources(self):
   manifest = json.loads((FIX / 'manifest.json').read_text())
   with tempfile.TemporaryDirectory() as temporary:
@@ -36,10 +38,10 @@ class ComputedLiterals(unittest.TestCase):
      self.assertEqual(record['source_language'], 'arkts')
      self.assertEqual(emitted.suffix, '.ets')
      self.assertNotIn('host_operations', record)
-     self.assertEqual(sha(Path(manifest['compiler'])), manifest['compiler_sha256'])
+     self.assertEqual(sha(sdk_tools.PINNED_COMPILER), manifest['compiler_sha256'])
      for level in ('0', '1', '2'):
       regenerated = Path(temporary) / f'roundtrip-{i}-{level}.abc'
-      assembly = subprocess.check_output([manifest['compiler'], '--module', '--merge-abc',
+      assembly = subprocess.check_output([sdk_tools.PINNED_COMPILER, '--module', '--merge-abc',
           '--extension=ts', '--target-api-version=18', '--record-name=keys',
           f'--opt-level={level}', f'--output={regenerated}', '--dump-assembly', emitted], text=True)
       for name in ('direct', 'call', 'caught'):
@@ -52,4 +54,4 @@ class ComputedLiterals(unittest.TestCase):
     self.assertGreaterEqual(observed['cases'], 4)
     record_node(abc, out, source, __file__, observed['cases'], STRUCTURE, dependencies=[HARNESS])
 
-if __name__ == '__main__': unittest.main()
+if __name__ == '__main__': sdk_tools.main()

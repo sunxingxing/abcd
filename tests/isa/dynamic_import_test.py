@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """V10 import promise: one specifier, one job, caller versus rejection exits."""
+import sdk_tools
 import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -24,8 +25,9 @@ class Imports(unittest.TestCase):
     harness=ROOT/'tests/integration'/('dynamic_import_operands.mjs' if source.name=='operands.js' else 'dynamic_import.mjs')
     observed=json.loads(subprocess.check_output(['node',harness,source,emitted],text=True))
     record_node(abc,out,source,__file__,observed['cases'],ABC_STRUCTURE,exclusions=observed['exclusions'],dependencies=[harness])
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_scale(self):
-  compiler=json.loads((FIX/'manifest.json').read_text())['compiler']
+  compiler=sdk_tools.COMPILER
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for n in (200,201,400,800):
@@ -40,4 +42,4 @@ const load=p=>import('data:text/javascript;base64,'+Buffer.from(readFileSync(p))
 const [original,emitted,n]=process.argv.slice(1);const modules=await Promise.all([load(original),load(emitted)]);
 for(const m of modules){const trace=[];const input={toString(){trace.push('coerce');return 'data:text/javascript,export default 17;';}};const promises=m.run(input);assert.equal(promises.length,+n);assert.equal(new Set(promises).size,+n);assert.equal(trace.length,+n);const values=await Promise.all(promises);assert.ok(values.every(v=>v.default===17));}
 ''',source,emitted,str(n)],check=True,capture_output=True)
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':sdk_tools.main()

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Deprecated encodings: measured decode/lift, never inferred execution support."""
+import sdk_tools
 import argparse
 from functools import lru_cache
 import hashlib
@@ -39,8 +40,7 @@ def catalog():
 
 FIX = ROOT/'tests/fixtures/isa/deprecated'
 SPEC = ROOT/'tests/isa/deprecated_variants.json'
-SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-DISASM = SDK/'toolchains/ark_disasm'
+DISASM = sdk_tools.DISASM
 RUNTIME = ROOT/'references/openharmony/arkcompiler/ets_runtime/ecmascript'
 PROFILES = {p: i + 1 for i, p in enumerate(builder.Profile)}
 
@@ -194,13 +194,14 @@ def generate():
 
 
 class Deprecated(unittest.TestCase):
+    @sdk_tools.requires(sdk_tools.PINNED_DISASM)
     def test_catalog_and_all_profile_fixtures(self):
         data = json.loads(SPEC.read_text())
         self.assertEqual(data['recovery_contract'], 'language_source_v10')
         specs = data['variants']
         self.assertEqual(len(specs), 47)
         self.assertEqual({s['name'] for s in specs}, set(selected()))
-        self.assertEqual(sha(DISASM), data['disassembler_sha256'])
+        self.assertEqual(sha(sdk_tools.PINNED_DISASM), data['disassembler_sha256'])
         registry = {e['path']: e for e in json.loads((ROOT/'tests/isa/coverage_manifest.json').read_text())['fixtures']}
         with tempfile.TemporaryDirectory() as d:
             temp = Path(d)
@@ -222,7 +223,7 @@ class Deprecated(unittest.TestCase):
                     self.assertEqual(entry['profile'], e['profile'])
                     self.assertEqual(entry['oracles'], {})
                     self.assertNotEqual(entry['classification'], 'NonExecutable')
-                    dis = run([DISASM, path, temp/'out.pa'])
+                    dis = run([sdk_tools.PINNED_DISASM, path, temp/'out.pa'])
                     self.assertEqual(dis.returncode, 0, dis.stderr)
                     self.assertEqual(len(re.findall(r'^\s*'+re.escape(e['disassembler']['mnemonic'])+r'(?=\s|$)',
                         (temp/'out.pa').read_text(), re.M)), 1)
@@ -320,4 +321,4 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(); parser.add_argument('--generate', action='store_true')
     args = parser.parse_args()
     if args.generate: generate()
-    else: unittest.main(argv=[sys.argv[0]])
+    else: sdk_tools.main(argv=[sys.argv[0]])

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {optionalFiles} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -11,6 +12,7 @@ const run = (exe,args,status=0) => {
   const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});
   assert.ifError(r.error);assert.equal(r.signal,null);assert.equal(r.status,status,r.stderr);return r.stdout;
 };
+optionalFiles('external sample',[abc]);
 const temp=mkdtempSync(join(tmpdir(),'abcd-for-in-evaluation-'));
 try {
   for(const [i,flags] of [['default',[]],['source',['--language-source']]]) {

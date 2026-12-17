@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """array destructuring patterns (certified GETITERATOR protocol folding), with a Node oracle."""
+import sdk_tools
 import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -17,8 +18,7 @@ CAPTURE_HARNESS=ROOT/'tests/integration/array_pattern_captured.mjs'
 PARAMETER_HARNESS=ROOT/'tests/integration/array_pattern_parameters.mjs'
 JOIN_HARNESS=ROOT/'tests/integration/array_pattern_close_join.mjs'
 MEMBER_HARNESS=ROOT/'tests/integration/array_pattern_member_targets.mjs'
-COMPILER=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/'
-              'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc')
+COMPILER = sdk_tools.COMPILER
 class ArrayPatterns(unittest.TestCase):
  def test_sources(self):
   manifest=json.loads((FIX/'manifest.json').read_text())

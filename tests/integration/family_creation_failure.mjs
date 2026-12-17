@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Evidence only: no class admission or source-body oracle is added by this round.
+import {optionalFiles} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -19,6 +20,7 @@ const cases=[
  [18,63861,64425,46,20,64341,2,1437,1443,21],
  [36,19453,20296,18,8,20296,0,250,268,undefined]
 ];
+optionalFiles('external sample',inputs.values());
 const dir=mkdtempSync(join(tmpdir(),'abcd-family-creation-'));
 const run=(tool,args,status=0)=>{
  const p=spawnSync(tool,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});

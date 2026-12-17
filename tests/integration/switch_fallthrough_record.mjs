@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Evaluation-only paired source; the engine receives the ABC, never this text.
+import {optionalFiles} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
@@ -10,8 +11,10 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 const require=createRequire(import.meta.url),acorn=require('internal/deps/acorn/acorn/dist/acorn');
 const [structure,root]=process.argv.slice(2),app='DocsSample/NetWork_Kit/NetWorkKit_Datatransmission/Socket';
-const input=join(root,'samples/applications_app_samples/harmonysample/projects',app,'artifacts/entry/default/default/modules/modules.abc');
-let original=readFileSync(join(root,'samples/applications_app_samples/code',app,'entry/src/main/ets/workers/Tcp2TwoWayTlsWorker.ets'),'utf8');
+const input=join(root,'harmonysample/projects',app,'artifacts/entry/default/default/modules/modules.abc');
+const oracle=join(root,'code',app,'entry/src/main/ets/workers/Tcp2TwoWayTlsWorker.ets');
+optionalFiles('external sample',[input,oracle]);
+let original=readFileSync(oracle,'utf8');
 original=original.replace(/function handleMessage\(message:\s*TlsTwoWayMessage\)/,'function handleMessage(message)');
 const start=original.indexOf('function handleMessage(');assert.ok(start>=0);
 const parsed=acorn.parseExpressionAt(original,start,{ecmaVersion:'latest'});original=original.slice(parsed.start,parsed.end);

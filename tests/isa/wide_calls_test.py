@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Wide range source calls: SDK provenance, receiver/order and exact raw ranges."""
+import sdk_tools
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import tool
@@ -23,15 +24,16 @@ def generate():
  for e in entries:d['fixtures'].append(dict(path=prefix+e['path'],sha256=e['sha256'],opcodes=e['opcodes'],classification='Unmeasured',oracles={},note='SDK wide calls: occurrence evidence only. WIDE_CALLRANGE requires V8.'))
  d['oracle_producers']=[e for e in d['oracle_producers'] if e['test']!='isa_wide_calls_source_test'];d['oracle_producers'].append(dict(test='isa_wide_calls_source_test',producer='tests/isa/wide_calls_test.py'));p.write_text(json.dumps(d,indent=2)+'\n')
 class WideCalls(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
  def test_complete_oracles(self):
-  data=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(COMPILER),data['compiler_sha256']);self.assertEqual(sha(DISASM),data['disassembler_sha256'])
+  data=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(sdk_tools.PINNED_COMPILER),data['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),data['disassembler_sha256'])
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for i,e in enumerate(data['fixtures']):
     with self.subTest(fixture=e['path']):
      abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-     cmd=[('--output='+str(root/'check.abc')) if a.startswith('--output=') else a for a in e['command']];subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
-     subprocess.run([DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
+     cmd=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], root / 'check.abc');subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
+     subprocess.run([sdk_tools.PINNED_DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
      rows=probe(abc);self.assertTrue(all(r['lift']['status']=='ok' for r in rows))
      if not e.get('complete',True):
       r=recover(abc,root/str(i));self.assertNotEqual(r['source_status'],0)
@@ -45,4 +47,4 @@ class WideCalls(unittest.TestCase):
      result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_wide_calls.mjs',source,emitted],text=True));record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"),exclusions=('V7: raw/cooked index descriptors and per-site identity',))
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
- else:unittest.main()
+ else:sdk_tools.main()

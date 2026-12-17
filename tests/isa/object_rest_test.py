@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """V7 object-rest construction/guard proof; originals are evaluation-only."""
+import sdk_tools
 import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from dataclasses import replace
@@ -14,8 +15,8 @@ from oracle_evidence import sha,record_node,round_trip
 from native_frame_test import catalog,encode
 from builder import Module,FunctionCode,Profile,Label,Instruction,build
 BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/object_rest'
-SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
+COMPILER = sdk_tools.COMPILER
+DISASM = sdk_tools.DISASM
 def export_fixture(abc, out):
  subprocess.run([tool(BUILD, "abcd"), abc, out, '--debug-artifacts', '--workers', '8'],
      check=True, capture_output=True)
@@ -55,8 +56,9 @@ def generate():
  for e in entries:d['fixtures'].append(dict(path=prefix+e['path'],sha256=e['sha256'],opcodes=e['opcodes'],classification='Unmeasured',oracles={},note='V7 object-rest Set and Proxy-unwrap differences; promotion requires occurrence evidence.'))
  d['oracle_producers']=[e for e in d['oracle_producers'] if e['test']!='isa_object_rest_source_test'];d['oracle_producers'].append(dict(test='isa_object_rest_source_test',producer='tests/isa/object_rest_test.py'));p.write_text(json.dumps(d,indent=2)+'\n')
 class ObjectRest(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
  def test_complete_oracles(self):
-  registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(COMPILER),registry['compiler_sha256']);self.assertEqual(sha(DISASM),registry['disassembler_sha256'])
+  registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(sdk_tools.PINNED_COMPILER),registry['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),registry['disassembler_sha256'])
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for i,e in enumerate(registry['fixtures']):
@@ -64,22 +66,24 @@ class ObjectRest(unittest.TestCase):
      abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
      if e['origin']=='constructed':self.assertEqual(build(dynamic_specimen(Profile[e['profile']]) if e['kind']=='dynamic' else specimen(e['kind'],Profile[e['profile']]))[0],abc.read_bytes())
      else:
-      command=[('--output='+str(root/'compiled.abc')) if a.startswith('--output=') else a for a in e['command']];subprocess.run(command,check=True,cwd=ROOT);self.assertEqual(sha(root/'compiled.abc'),e['sha256'])
-     subprocess.run([DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
+      command=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], root / 'compiled.abc');subprocess.run(command,check=True,cwd=ROOT);self.assertEqual(sha(root/'compiled.abc'),e['sha256'])
+     subprocess.run([sdk_tools.PINNED_DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
      hits=[r for r in probe(abc) if r['encoding']['opcode'] in e['opcodes']];self.assertTrue(hits);self.assertTrue(all(r['lift']['status']=='ok' for r in hits))
      out=root/str(i);record=export_fixture(abc, out);self.assertEqual(record['source_status'],0,record)
      emitted=out/record['source'];self.assertIn('...',emitted.read_text());subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,emitted],text=True))
      if e.get('kind')=='dynamic':
-      trip=root/(str(i)+'-trip');trip.mkdir();round_trip(trip,abc,out,emitted,tool(BUILD, "abcd"),tool(BUILD, "isa_coverage_probe"));self.assertTrue((trip/'recompiled.abc').exists());recert=root/(str(i)+'-recert');again=export_fixture(trip/'recompiled.abc', recert);self.assertEqual(again['source_status'],0,again);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,recert/again['source']],check=True,capture_output=True);default_abc=trip/'default.abc';subprocess.run([COMPILER,'--module','--merge-abc','--extension=js','--record-name=isaOracle','--source-file=input.js','--output='+str(default_abc),trip/'input.js'],check=True,capture_output=True);default_recert=root/(str(i)+'-default-recert');default_record=export_fixture(default_abc, default_recert);self.assertEqual(default_record['source_status'],0,default_record);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,default_recert/default_record['source']],check=True,capture_output=True)
+      trip=root/(str(i)+'-trip');trip.mkdir();round_trip(trip,abc,out,emitted,tool(BUILD, "abcd"),tool(BUILD, "isa_coverage_probe"));self.assertTrue((trip/'recompiled.abc').exists());recert=root/(str(i)+'-recert');again=export_fixture(trip/'recompiled.abc', recert);self.assertEqual(again['source_status'],0,again);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,recert/again['source']],check=True,capture_output=True);default_abc=trip/'default.abc';subprocess.run([sdk_tools.PINNED_COMPILER,'--module','--merge-abc','--extension=js','--record-name=isaOracle','--source-file=input.js','--output='+str(default_abc),trip/'input.js'],check=True,capture_output=True);default_recert=root/(str(i)+'-default-recert');default_record=export_fixture(default_abc, default_recert);self.assertEqual(default_record['source_status'],0,default_record);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,default_recert/default_record['source']],check=True,capture_output=True)
      record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"),exclusions=['V7 rest uses Set instead of CreateDataProperty and unwraps Proxy sources before copying. Node compares the two native sources; these two Ark observations are excluded.'])
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_scale_source(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for count in [200,201,400,800]:
-    keys=[f'k{i}' for i in range(count)];source=root/f'scale{count}.js';source.write_text('export function wide(o){const {'+','.join(keys)+',...rest}=o;return [rest,'+','.join(keys)+'];}\n');abc=root/f'{count}.abc';subprocess.run([COMPILER,'--module','--merge-abc',source,'--output='+str(abc)],check=True,capture_output=True)
+    keys=[f'k{i}' for i in range(count)];source=root/f'scale{count}.js';source.write_text('export function wide(o){const {'+','.join(keys)+',...rest}=o;return [rest,'+','.join(keys)+'];}\n');abc=root/f'{count}.abc';subprocess.run([sdk_tools.COMPILER,'--module','--merge-abc',source,'--output='+str(abc)],check=True,capture_output=True)
     out=root/str(count);record=export_fixture(abc, out);self.assertEqual(record['source_status'],0,record)
     subprocess.run(['node','--check',out/record['source']],check=True,capture_output=True);subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,out/record['source']],check=True,capture_output=True)
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_discarded_pattern_values(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);source=root/'discarded.js'
@@ -101,11 +105,12 @@ export function noResult(input) {
     for level in [0, 1, 2]:
      with self.subTest(api=api,level=level):
       out=root/f'api{api}-O{level}';abc=out.with_suffix('.abc')
-      subprocess.run([COMPILER,'--module','--merge-abc','--extension=js',
+      subprocess.run([sdk_tools.COMPILER,'--module','--merge-abc','--extension=js',
           f'--target-api-version={api}',f'--opt-level={level}',f'--output={abc}',source],check=True)
       record = export_fixture(abc, out)
       self.assertEqual(record['source_status'],0,record)
       subprocess.run(['node',ROOT/'tests/integration/isa_object_rest.mjs',source,out/record['source']],check=True)
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_default_values_and_phi_inputs(self):
   with tempfile.TemporaryDirectory() as d:
    root = Path(d)
@@ -158,7 +163,7 @@ export function run(o) {
       with self.subTest(api=api, level=level, source=input_path.name):
        out = root / f'{input_path.stem}-{api}-O{level}'
        abc = out.with_suffix('.abc')
-       subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js',
+       subprocess.run([sdk_tools.COMPILER, '--module', '--merge-abc', '--extension=js',
            f'--target-api-version={api}', f'--opt-level={level}', f'--output={abc}', input_path], check=True)
        record = export_fixture(abc, out)
        if input_path == handler:
@@ -169,11 +174,12 @@ export function run(o) {
      if source in published and effectful in published:
       subprocess.run(['node', ROOT/'tests/integration/isa_object_rest.mjs', source,
           published[source], effectful, handler, published[effectful]], check=True)
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_parameter_key(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    js=root/'unsaved-key.js';js.write_text('export function f(o,k){const {[k]:v,...rest}=o;return [v,rest];}')
-   abc=root/'unsaved-key.abc';subprocess.run([COMPILER,'--module','--merge-abc',js,'--output='+str(abc)],check=True,capture_output=True)
+   abc=root/'unsaved-key.abc';subprocess.run([sdk_tools.COMPILER,'--module','--merge-abc',js,'--output='+str(abc)],check=True,capture_output=True)
    record=export_fixture(abc,root/'unsaved-key')
    self.assertEqual(record['source_status'],0,record)
    self.assertIn('selectRestKey', (root/'unsaved-key'/record['source']).read_text())
@@ -306,4 +312,4 @@ globalThis.abcdOracleTrace = JSON.stringify(rows);
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
  elif '--ark-oracle' in sys.argv:verify_ark_keys(Path(sys.argv[sys.argv.index('--ark-oracle')+1]))
- else:unittest.main()
+ else:sdk_tools.main()

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Constructed-ABC refusal evidence; never execute a non-executable opcode."""
+import sdk_tools
 import argparse
 import dataclasses
 import hashlib
@@ -21,9 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests/support/abc'))
 from builder import BuildError, Catch, Instruction, Label, Module, build
 
-SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-DISASM = SDK / 'toolchains/ark_disasm'
-ES2ABC = SDK / 'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc'
+ES2ABC = sdk_tools.COMPILER
 FIXTURES = ROOT / 'tests/fixtures/isa/branches'
 BUILD = build_dir()
 
@@ -96,6 +95,7 @@ class BuilderTest(unittest.TestCase):
             self.assertIn('LOG_FULL(FATAL) << "not implement"',handler.group(1))
             self.assertNotIn('GET_ACC',handler.group(1))
 
+    @sdk_tools.requires(sdk_tools.DISASM)
     def test_reproducible_and_budgets(self):
         for n in (200, 201, 400, 800):
             # Both forward and backward label fixups; no execution claimed.
@@ -114,7 +114,7 @@ class BuilderTest(unittest.TestCase):
             self.assertEqual(int.from_bytes(expected[8:12], 'little'), zlib.adler32(expected[12:]) & ((1<<32)-1))
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp)/'scale.abc'; path.write_bytes(expected)
-                subprocess.run([DISASM, path, Path(tmp)/'scale.pa'], check=True, capture_output=True)
+                subprocess.run([sdk_tools.DISASM, path, Path(tmp)/'scale.pa'], check=True, capture_output=True)
                 rows = self.probe(path)
                 self.assertEqual(len(rows), n+2)
                 self.assertEqual(rows[-2]['branch_target'], 0)
@@ -127,6 +127,7 @@ class BuilderTest(unittest.TestCase):
         subprocess.run([tool(BUILD, "abcd"),path,dest,'--value-source','--language-source'],check=True,capture_output=True)
         return next(r for r in json.loads((dest/'manifest.json').read_text())['records'] if r['source_status'] != 2)
 
+    @sdk_tools.requires(sdk_tools.DISASM)
     def test_all_refusals_and_sdk(self):
         registry = json.loads((ROOT/'tests/isa/coverage_manifest.json').read_text())['fixtures']
         registry = [e for e in registry if e['path'].startswith('tests/fixtures/isa/branches/')]
@@ -139,7 +140,7 @@ class BuilderTest(unittest.TestCase):
                 self.assertEqual(data,path.read_bytes())
                 self.assertEqual(digest(path), registry[n]['sha256'])
                 asm = Path(tmp)/(name+'.pa')
-                subprocess.run([DISASM,path,asm],check=True,capture_output=True)
+                subprocess.run([sdk_tools.DISASM,path,asm],check=True,capture_output=True)
                 self.assertIn(name.split('_')[0].lower()+' ',asm.read_text())
                 rows = self.probe(path)
                 row = rows[1]
@@ -158,6 +159,7 @@ class BuilderTest(unittest.TestCase):
                 described = json.loads(cli.stdout)
                 self.assertEqual(described['source_failure']['non_executable'],evidence)
 
+    @sdk_tools.requires(sdk_tools.DISASM)
     def test_optional_catch_and_invalid_layouts(self):
         c=catalog()
         m=Module((Label(0),Instruction(c['LDUNDEFINED']),Instruction(c['THROW_PREF_NONE'],opcode_width=2),
@@ -166,7 +168,7 @@ class BuilderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'catch.abc'; path.write_bytes(build(m)[0])
             asm=Path(tmp)/'catch.pa'
-            subprocess.run([DISASM,path,asm],check=True,capture_output=True)
+            subprocess.run([sdk_tools.DISASM,path,asm],check=True,capture_output=True)
             self.assertIn('.catchall',asm.read_text())
             rows=self.probe(path)
             self.assertEqual(rows[1]['lift']['exception_exit']['handler_pc'],3)
@@ -197,4 +199,4 @@ if __name__=='__main__':
     if '--generate' in sys.argv:
         generate()
     else:
-        unittest.main()
+        sdk_tools.main()

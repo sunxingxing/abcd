@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Strict native super stores with original receiver and inert RHS timing."""
+import sdk_tools
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import tool
@@ -23,16 +24,17 @@ def generate():
  for e in entries:d['fixtures'].append(dict(path=prefix+e['path'],sha256=e['sha256'],opcodes=e['opcodes'],classification='Unmeasured',oracles={},note='Super receiver/home and primitive-key/inert-RHS proofs. No new premise.'))
  d['oracle_producers']=[e for e in d['oracle_producers'] if e['test']!='isa_super_stores_source_test'];d['oracle_producers'].append(dict(test='isa_super_stores_source_test',producer='tests/isa/super_stores_test.py'));p.write_text(json.dumps(d,indent=2)+'\n')
 class SuperStores(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
  def test_oracles_and_refusals(self):
-  registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(COMPILER),registry['compiler_sha256']);self.assertEqual(sha(DISASM),registry['disassembler_sha256'])
+  registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(sdk_tools.PINNED_COMPILER),registry['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),registry['disassembler_sha256'])
   seen=set()
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for i,e in enumerate(registry['fixtures']):
     with self.subTest(fixture=e['path']):
      abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-     cmd=[('--output='+str(root/'check.abc')) if a.startswith('--output=') else a for a in e['command']];subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
-     subprocess.run([DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
+     cmd=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], root / 'check.abc');subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
+     subprocess.run([sdk_tools.PINNED_DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
      rows=probe(abc);self.assertTrue(all(r['lift']['status']=='ok' for r in rows));out=root/str(i);r=recover(abc,out)
      if not e['complete']:
       self.assertNotEqual(r['source_status'],0,r)
@@ -47,7 +49,7 @@ class SuperStores(unittest.TestCase):
       # The Ark opcode performs key conversion and lookup in VM order.
       # Recompilation must preserve the computed store in both SDK modes.
       for level in (0,1,2):
-       assembly=subprocess.check_output([COMPILER,'--module','--merge-abc','--extension=ts',
+       assembly=subprocess.check_output([sdk_tools.PINNED_COMPILER,'--module','--merge-abc','--extension=ts',
          f'--opt-level={level}','--dump-assembly','--record-name=isaSuperKey',
          '--output='+str(root/'key-roundtrip.abc'),emitted],text=True)
        self.assertRegex(assembly,r'\bstsuperbyvalue\b')
@@ -57,4 +59,4 @@ class SuperStores(unittest.TestCase):
   for kind in ['STSUPERBYNAME_IMM8_ID16_V8','STSUPERBYNAME_IMM16_ID16_V8','STSUPERBYVALUE_IMM8_V8_V8','STSUPERBYVALUE_IMM16_V8_V8']:self.assertIn(catalog()[kind]['opcode'],seen,kind)
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
- else:unittest.main()
+ else:sdk_tools.main()

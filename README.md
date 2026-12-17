@@ -138,6 +138,19 @@ CMake 会缓存开关。复用同一构建目录时传入 `-DABCD_RESOURCE_DIAGN
 
 [依赖说明](docs/reference/dependencies.md) · [Windows 构建流程](.github/workflows/build-abcd.yml) · [恢复进度](docs/design/source-recovery/status.md) · [本地回归](tests/corpus/README.md)
 
+### 回归测试依赖
+
+配置测试构建时，CMake 从 `DEVECO_SDK_HOME`、`OHOS_SDK_HOME` 或 DevEco Studio 的常用安装位置查找 SDK。可传入 `-DABCD_TEST_SDK=<openharmony 目录>`，也可以单独指定 `-DABCD_ES2ABC=<编译器>` 和 `-DABCD_SDK_TYPESCRIPT=<typescript.js>`。WSL 可使用 Windows 默认安装目录下的编译器和解析器。单独的编译器只用于独立回编测试。
+
+要求原始工具摘要的用例使用固定版本的工具。可以用环境变量 `ABCD_PINNED_ES2ABC` 和 `ABCD_PINNED_DISASM` 指向对应原件。摘要不符时测试失败。缺少可选工具时，使用 `ctest -V` 查看跳过原因。同一 Python 测试套件中不依赖该工具的测试仍会运行。
+
+依赖外部应用的测试使用 `external-samples` 标签。用 `-DABCD_APP_SAMPLES=<applications_app_samples 目录>` 指定样本位置，默认使用仓库下的 `samples/applications_app_samples`。缺少文件时标记为跳过。已有文件损坏、输出不一致或进程出错仍算失败。
+
+```sh
+ctest --test-dir artifacts/build/release -LE external-samples --output-on-failure
+ctest --test-dir artifacts/build/release -L external-samples -V
+```
+
 ## 版权与许可
 
 Copyright 2026 sunxingxing

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """V10 namespace imports: GETMODULENAMESPACE (imm8, WIDE) -> `import * as ns`."""
+import sdk_tools
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -28,8 +29,9 @@ class Namespaces(unittest.TestCase):
     self.assertEqual(observed,expected,abc)
     record_node(abc,out,source,__file__,len(expected),tool(BUILD, "abcd"),
                 exclusions=['ark-native-cjs-namespace'],dependencies=[HARNESS])
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_scale(self):
-  compiler=json.loads((FIX/'manifest.json').read_text())['compiler']
+  compiler=sdk_tools.COMPILER
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for n in (200,201,400,800):
@@ -49,4 +51,4 @@ class Namespaces(unittest.TestCase):
     run=lambda p:subprocess.check_output(['node','--input-type=module','-e',
       "import {readFileSync} from 'node:fs';const m=await import('data:text/javascript;base64,'+Buffer.from(readFileSync(process.argv[1])).toString('base64'));console.log(m.sum());",str(p)],text=True)
     self.assertEqual(run(emitted),run(source));self.assertEqual(int(run(source)),n*(n-1)//2)
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':sdk_tools.main()

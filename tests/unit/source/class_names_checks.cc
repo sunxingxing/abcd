@@ -32,7 +32,14 @@ ClassNames Names(const FunctionTree& tree) {
   Check(std::holds_alternative<ClassNames>(result)); return std::get<ClassNames>(std::move(result));
 }
 void Local(FunctionTree& tree, BindingKind kind = BindingKind::kLocal) {
-  tree.symbols.push_back({{1}, {0}, kind, DeclarationKind::kLet, NameEvidence::kSynthesized, {}});
+  auto scope = tree.body_scope;
+  if (kind == BindingKind::kCapture) {
+    scope = ScopeId{static_cast<std::uint32_t>(tree.scopes.size())};
+    tree.capture_scope = scope;
+    tree.scopes.push_back({ScopeKind::kCaptures, {}});
+    tree.scopes[tree.parameter_scope.value].parent = scope;
+  }
+  tree.symbols.push_back({scope, {0}, kind, DeclarationKind::kLet, NameEvidence::kSynthesized, {}});
 }
 void Static(ClassTree& tree, FunctionTree body, const std::function<FunctionContext()>& context) {
   tree.initializer_site.emplace();
@@ -108,7 +115,7 @@ void CheckClassNames(const std::function<std::shared_ptr<abcd::source::ClassTree
   body.modules = {{{0}, {{0}, {0}}, ModuleAccess::kMutable, true}};
   Static(*definition, body, context);
   Check(!Names(root).Lookup(*definition).named); // Module alias is external.
-  body.modules.clear(); body.symbols[0].kind = BindingKind::kCapture;
+  body.modules.clear(); body.symbols.clear(); Local(body, BindingKind::kCapture);
   Local(root); body.captures = {{{0}, {root.owner, {0}}}};
   for (const bool write : {false, true}) {
     body.expressions = write ? std::vector<ExprNode>{{AssignmentExpr{SymbolTarget{{0}}, {1}}, {}},
@@ -128,7 +135,10 @@ void CheckClassNames(const std::function<std::shared_ptr<abcd::source::ClassTree
   family.members = {{child, {}, {}}, {root, {}, {}}};
   auto result = PlanClassNames(family, nullptr);
   Check(std::holds_alternative<ClassNames>(result) && !std::get<ClassNames>(result).Lookup(*definition).named);
-  family.members[0].tree.captures.clear(); family.members[0].tree.symbols[0].kind = BindingKind::kParameter;
+  auto& parameter_tree = family.members[0].tree;
+  parameter_tree.captures.clear();
+  parameter_tree.symbols[0] = {parameter_tree.parameter_scope, {0}, BindingKind::kParameter,
+                               DeclarationKind::kParameter, NameEvidence::kSynthesized, {}};
   result = PlanClassNames(family, nullptr);
   Check(std::holds_alternative<ClassNames>(result) && std::get<ClassNames>(result).Lookup(*definition).named);
   // A saved outer constructor can move into heritage. Class-self naming must

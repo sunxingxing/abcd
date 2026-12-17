@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Runtime throw meanings and exact current recovery boundaries, not fake support."""
+import sdk_tools
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -10,8 +11,8 @@ sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import sha,record_node
 BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/throws'
-SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony');DISASM=SDK/'toolchains/ark_disasm'
 class Throws(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.COMPILER, sdk_tools.DISASM)
  def test_emission_and_recovery(self):
   registry=json.loads((FIX/'manifest.json').read_text())
   with tempfile.TemporaryDirectory() as d:
@@ -19,7 +20,7 @@ class Throws(unittest.TestCase):
    for i,e in enumerate(registry['fixtures']):
     with self.subTest(fixture=e['path']):
      abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-     cmd=[('--output='+str(root/'check.abc')) if x.startswith('--output=') else x for x in e['command']];subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256']);subprocess.run([DISASM,abc,root/'out.pa'],check=True,capture_output=True)
+     cmd=sdk_tools.compile_command(sdk_tools.COMPILER, e['command'], root / 'check.abc');subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256']);subprocess.run([sdk_tools.DISASM,abc,root/'out.pa'],check=True,capture_output=True)
      text=(root/'out.pa').read_text()
      if source.stem=='delegate':self.assertIn('throw.notexists',text)
      if source.stem=='const':self.assertIn('throw.constassignment',text)
@@ -81,4 +82,4 @@ for (const path of process.argv.slice(1)) {
       cmd=['node','--input-type=module','-e',"import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);assert.throws(()=>new a.C().method(),ReferenceError);const x=new b.C();x.x=1;assert.equal(x.method(),true);assert.equal(Object.hasOwn(x,'x'),false);",source.as_uri(),emitted.as_uri()];subprocess.run(cmd,check=True,capture_output=True)
      else:
       subprocess.run(['node','--input-type=module','-e',"import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);for(const v of [undefined,null,0,1,'x',{}]){const x=new a.C(v),y=new b.C(v);assert.equal(x.value,y.value);assert.equal(x.extra,y.extra);}",source.as_uri(),emitted.as_uri()],check=True,capture_output=True);record_node(abc,out,source,__file__,6,tool(BUILD, "abcd"))
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':sdk_tools.main()

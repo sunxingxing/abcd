@@ -11,6 +11,7 @@ if(NOT ABCD_RESOURCE_DIAGNOSTICS)
   add_compile_definitions(ABCD_NO_RESOURCE_DIAGNOSTICS)
 endif()
 if(BUILD_TESTING)
+  include(cmake/TestEnvironment.cmake)
   # Keep both profiles on the same assertions, with independent source oracles.
   function(add_abc_profiles name)
     string(REPLACE "@ABC_PROFILE@" "" baseline "${ARGN}")
@@ -310,220 +311,220 @@ target_sources(abcd_source PRIVATE src/source/phased_module_guards.cc)
 target_sources(abcd_source PRIVATE src/source/module_evaluation.cc)
 target_sources(abcd_source PRIVATE src/source/record_tree.cc src/source/record_positions.cc src/source/script_tree.cc src/source/script_scope.cc src/source/commonjs_tree.cc)
 if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
-    EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    EXISTS "${ABCD_SDK_COMPILER}")
   add_test(NAME commonjs_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/commonjs.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     "${CMAKE_CURRENT_BINARY_DIR}")
   add_test(NAME debug_recovery_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/debug_recovery.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME source_provenance_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/source_provenance.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME bundle_entry_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/bundle_entry.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME script_class_globals_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/script_class_globals.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME script_computed_definition_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/script_computed_definition.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME computed_object_methods_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/computed_object_methods.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME array_pattern_rest_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_pattern_rest.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+    "${ABCD_SDK_COMPILER}"
+    "${ABCD_SDK_DISASM}"
     $<TARGET_FILE:array_pattern_acquisition_test>)
   add_test(NAME array_pattern_default_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_pattern_default.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME array_pattern_nested_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_pattern_nested.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME array_pattern_captured_rest_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_pattern_captured_rest.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME array_pattern_guarded_targets_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_pattern_guarded_targets.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME short_circuit_argument_stores_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/short_circuit_argument_stores.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME array_pattern_decision_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_pattern_decision.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     $<TARGET_FILE:array_pattern_acquisition_test>)
   add_test(NAME array_pattern_loop_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_pattern_loop.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME phased_reference_prefix_boundary_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_reference_prefix_boundary.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME phased_shared_test_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_shared_test_prefix.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME shared_literal_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_literal.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME literal_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_snapshot.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME function_self_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/function_self.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME nested_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_snapshot.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME assignment_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/assignment_snapshot.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME predicate_snapshot_order_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/predicate_snapshot_order.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME assignment_control_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/assignment_control.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME exception_forward_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/exception_forward.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME phased_receiver_joins_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_receiver_joins.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME lexical_receiver_checks_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/lexical_receiver_checks.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME optional_apply_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_apply_arguments.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME optional_suspension_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/optional_suspension_arguments.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME native_close_forward_roots_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/native_close_forward_roots.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME async_empty_try_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/async_empty_try.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME async_generator_join_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/async_generator_join.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME property_named_functions_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/property_named_functions.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME nested_reference_selections_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_reference_selections.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME phased_predicate_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_predicate_reference.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME completed_before_lookup_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_predicate_reference.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     completed-before-lookup)
   add_test(NAME selected_member_receiver_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/selected_member_receiver.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME object_rest_defaults_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/object_rest_defaults.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME object_rest_private_cell_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/isa_object_rest.mjs --private-cell $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME retained_array_inputs_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_array_inputs.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME entry_object_accessors_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/entry_object_accessors.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME captured_aggregate_defaults_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_aggregate_defaults.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME captured_parameter_expressions_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_parameter_expressions.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME nonfinite_parameter_defaults_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nonfinite_parameter_defaults.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME hoisted_default_inputs_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/hoisted_default_inputs.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME default_rest_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/default_rest.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME retained_phase_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_phase_selection.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME staged_literal_receiver_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/staged_literal_receiver.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME phase_selection_catch_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phase_selection_catch.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME discarded_field_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/discarded_field_selection.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME postfix_literal_fields_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/postfix_literal_fields.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME joint_literal_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/joint_literal_reference.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME initialized_cell_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/initialized_cell_reference.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME retained_literal_predicate_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_literal_predicate.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME phased_capture_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_capture_prefix.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME sendable_function_initialization_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_function_initialization.mjs
     $<TARGET_FILE:record_import_tree_test>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     $<TARGET_FILE:abc_structure>)
   add_test(NAME sendable_nested_closures_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_nested_closures.mjs
     $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME approximate_frame_boundaries_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/approximate_frames.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
-  if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
+  if(EXISTS "${ABCD_SDK_DISASM}")
     add_test(NAME captured_slot_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_slot_prefix.mjs $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+      "${ABCD_SDK_COMPILER}"
+      "${ABCD_SDK_DISASM}"
       ${CMAKE_CURRENT_BINARY_DIR})
   endif()
   add_test(NAME for_in_body_comparison_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_in_source_tests.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME array_elisions_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_elisions.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME captured_conditional_defaults_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_conditional_defaults.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+    "${ABCD_SDK_COMPILER}"
     ${CMAKE_CURRENT_BINARY_DIR})
   add_test(NAME for_in_protected_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_in_protected.mjs $<TARGET_FILE:abc_structure>
-    "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    "${ABCD_SDK_COMPILER}")
 endif()
 target_sources(abcd_source PRIVATE src/source/module_aliases.cc)
 target_sources(abcd_source PRIVATE src/source/module_alias_tree.cc)
@@ -1323,9 +1324,9 @@ if(BUILD_TESTING)
   target_compile_definitions(for_of_draft_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_FOR_OF_DRAFT=1)
   target_link_libraries(for_of_draft_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_draft_test PRIVATE tests/support)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/UI/CustomAnimationTab/artifacts/entry/default/default/modules/modules.abc")
+  if(EXISTS "${ABCD_APP_SAMPLES}/harmonysample/projects/UI/CustomAnimationTab/artifacts/entry/default/default/modules/modules.abc")
     add_test(NAME for_of_draft_test COMMAND for_of_draft_test
-      "${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/UI/CustomAnimationTab/artifacts/entry/default/default/modules/modules.abc" 7171)
+      "${ABCD_APP_SAMPLES}/harmonysample/projects/UI/CustomAnimationTab/artifacts/entry/default/default/modules/modules.abc" 7171)
   endif()
   add_executable(iteration_context_test tests/unit/source/for_of_iteration_test.cc)
   target_compile_definitions(iteration_context_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_ITERATION_CONTEXT=1)
@@ -1398,40 +1399,40 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/enumeration_composition.mjs" $<TARGET_FILE:abc_structure>
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/enumeration_composition")
   endif()
-  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_SDK_COMPILER}")
     add_test(NAME enumeration_exhaustion_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/enumeration_exhaustion.mjs" $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/enumeration_composition/exhaustion.js")
   endif()
   target_compile_definitions(for_of_selection_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_FOR_OF_DRAFT=1 ABCD_TEST_FOR_OF_SELECTION=1)
   target_link_libraries(for_of_selection_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_selection_test PRIVATE tests/support)
-  if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  if(ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_SDK_COMPILER}")
     add_test(NAME for_of_caught_iteration_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_caught_iteration.mjs" $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_user_try/caught_iteration.js")
     add_test(NAME for_of_mixed_catch_saves_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_mixed_catch_saves.mjs" $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME class_capture_iteration_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_capture_iteration.mjs" $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       "${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME for_of_enumeration_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_enumeration.mjs" $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-    if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
+      "${ABCD_SDK_COMPILER}")
+    if(EXISTS "${ABCD_SDK_DISASM}")
       add_test(NAME caller_cleanup_crossing_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/caller_cleanup_crossing.mjs" $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
+        "${ABCD_SDK_COMPILER}"
+        "${ABCD_SDK_DISASM}")
     endif()
     add_test(NAME for_of_enclosing_loop_environment_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_enclosing_break.mjs" --compile $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      "${ABCD_SDK_COMPILER}")
   endif()
   if(ABCD_NODE_EXECUTABLE)
     add_test(NAME for_of_composition_source_test COMMAND "${ABCD_NODE_EXECUTABLE}"
@@ -1511,12 +1512,12 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/${subdir}main.abc" 391 --scale)
     add_test(NAME for_of_forwarding_variants${suffix}_test COMMAND for_of_draft_test
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/${subdir}main.abc" 391 --variants)
-    if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_SDK_COMPILER}")
       add_test(NAME for_of_forwarding_cli${suffix}_test COMMAND "${ABCD_NODE_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_forwarding.mjs" $<TARGET_FILE:abc_structure> $<TARGET_FILE:for_of_draft_test>
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/${subdir}main.abc"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_forwarding/main.js"
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
     endif()
     add_test(NAME for_of_draft_fixture${suffix}_test COMMAND for_of_draft_test
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" 387)
@@ -1524,12 +1525,12 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" 387 --scale)
     add_test(NAME for_of_draft_variants${suffix}_test COMMAND for_of_draft_test
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" 387 --variants)
-    if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_SDK_COMPILER}")
       add_test(NAME for_of_source_cli${suffix}_test COMMAND "${ABCD_NODE_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_source.mjs" $<TARGET_FILE:abc_structure> $<TARGET_FILE:for_of_draft_test>
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/main.js"
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
     endif()
     add_test(NAME for_of_draft_exits_close${suffix}_test COMMAND close_completion_probe
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}exits.abc" 408 --control)
@@ -1837,28 +1838,28 @@ if(BUILD_TESTING)
     add_test(NAME named_tdz_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/named_tdz.mjs $<TARGET_FILE:tree_structure_test>)
   endif()
-  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_SDK_COMPILER}")
     add_test(NAME definite_tdz_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/definite_tdz.mjs $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/definite_tdz/source.js)
     add_test(NAME environment_renewal_arkts_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/environment_renewal_arkts.mjs $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+      "${ABCD_SDK_COMPILER}"
+      "${ABCD_SDK_DISASM}"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/environment_renewal/late-capture.js)
     add_test(NAME checked_reference_root_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/checked_reference_root.mjs $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/checked_reference_root/source.js
       ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME composed_snapshots_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/composed_snapshots.mjs $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/composed_snapshots/source.js)
     add_test(NAME deferred_capture_updates_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/deferred_capture_updates.mjs $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/deferred_capture_updates/source.js)
   endif()
   add_executable(carried_slot_test tests/unit/source/carried_slot_test.cc)
@@ -1956,27 +1957,27 @@ if(BUILD_TESTING)
     add_test(NAME class_self_outer_tdz${test_suffix}_test COMMAND class_self_initialization_test
       "${class_self_inputs}/outer_tdz${input_suffix}.abc" --tdz-gate)
   endforeach()
-  if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  if(EXISTS "${ABCD_SDK_COMPILER}")
     if(ABCD_BUILD_TOOLS)
       if(ABCD_NODE_EXECUTABLE)
         add_test(NAME class_self_async_members_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_async_members.mjs $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/async_members.js)
         add_test(NAME class_self_phased_outer_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_phased_outer.mjs $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization/phased_outer.js)
         add_test(NAME class_static_try_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_static_try.mjs $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
       endif()
       add_test(NAME class_self_consumption_source_test COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_consumption.py"
         $<TARGET_FILE:abc_structure>
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/class_self_initialization"
         "${CMAKE_CURRENT_BINARY_DIR}/class-self-consumption"
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME class_completed_source_test COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_completed.py"
         $<TARGET_FILE:abc_structure>
@@ -1991,7 +1992,7 @@ if(BUILD_TESTING)
     add_test(NAME class_self_initialization_scale_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_self_initialization_scale.py"
       $<TARGET_FILE:class_self_initialization_test>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       "${CMAKE_CURRENT_BINARY_DIR}/class-self-initialization-scale")
   endif()
   add_executable(environment_cleanup_test tests/unit/source/environment_cleanup_test.cc tools/tree_position_json.cc)
@@ -2019,7 +2020,7 @@ if(BUILD_TESTING)
   target_link_libraries(parameter_expression_test PRIVATE abcd_source)
   add_test(NAME parameter_expression_test COMMAND parameter_expression_test)
   if(ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
-      EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      EXISTS "${ABCD_SDK_COMPILER}")
     if(ABCD_NODE_EXECUTABLE)
       add_test(NAME script_construct_spread_source_test COMMAND ${Python3_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/script_construct_spread.py"
@@ -2099,7 +2100,7 @@ if(BUILD_TESTING)
   add_test(NAME class_static_installations_test COMMAND class_initializers_test --static-installations)
   add_test(NAME class_overwrite_test COMMAND class_initializers_test --overwrites)
   add_test(NAME object_definitions_test COMMAND class_initializers_test --object-definitions)
-  if(ABCD_BUILD_TOOLS AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  if(ABCD_BUILD_TOOLS AND EXISTS "${ABCD_SDK_COMPILER}")
     add_test(NAME class_initializer_composition_source_test COMMAND ${Python3_EXECUTABLE}
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_composition.py"
       $<TARGET_FILE:abc_structure>
@@ -2109,12 +2110,12 @@ if(BUILD_TESTING)
       add_test(NAME class_key_placement_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_key_placement.mjs"
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}/class-key-placement")
       add_test(NAME dynamic_generator_members_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/dynamic_generator_members.mjs"
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}/dynamic-generator-members")
     endif()
     add_test(NAME private_record_prefix_source_test COMMAND ${Python3_EXECUTABLE}
@@ -2338,24 +2339,24 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_decision_prefix.mjs
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/phased_decision_prefix)
-    if(ABCD_BUILD_TOOLS AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(ABCD_BUILD_TOOLS AND EXISTS "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_decision_statements_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_decision_statements.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/phased_decision_prefix/statements.js)
       add_test(NAME decision_local_catch_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/decision_local_catch.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME decision_native_iteration_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/decision_native_iteration.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME loop_member_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_member_selection.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
     endif()
     add_cli_profiles(decision_selection_prefix_cli ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/decision_selection_prefix.mjs
@@ -2579,10 +2580,10 @@ if(BUILD_TESTING)
   add_test(NAME record_published_capture_test COMMAND record_import_tree_test --published-capture)
   add_test(NAME record_captured_default_test COMMAND record_import_tree_test --captured-default)
   add_test(NAME record_unused_captured_default_test COMMAND record_import_tree_test --unused-captured-default)
-  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  if(ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_SDK_COMPILER}")
     add_test(NAME captured_default_tdz_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_default_tdz.mjs $<TARGET_FILE:abc_structure>
-      "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+      "${ABCD_SDK_COMPILER}"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/captured_default_tdz/defaults.js)
   endif()
   add_test(NAME record_string_default_test COMMAND record_import_tree_test --string-default)
@@ -2839,11 +2840,11 @@ if(BUILD_TESTING)
   target_link_libraries(object_creation_context_test PRIVATE abcd_source)
   add_test(NAME object_creation_context_test COMMAND object_creation_context_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/buffered_object_accessors)
-  if(Python3_Interpreter_FOUND AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  if(Python3_Interpreter_FOUND AND EXISTS "${ABCD_SDK_COMPILER}")
     add_test(NAME object_creation_context_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_creation_context_scale_test.py
       $<TARGET_FILE:object_creation_context_test>
-      /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
+      "${ABCD_SDK_COMPILER}")
   endif()
   add_executable(object_installation_flow_test tests/unit/source/object_installation_flow_test.cc)
   target_link_libraries(object_installation_flow_test PRIVATE abcd_source)
@@ -2853,11 +2854,11 @@ if(BUILD_TESTING)
   target_link_libraries(object_forest_test PRIVATE abcd_source)
   add_test(NAME object_forest_test COMMAND object_forest_test
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/isa/buffered_object_accessors)
-  if(Python3_Interpreter_FOUND AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+  if(Python3_Interpreter_FOUND AND EXISTS "${ABCD_SDK_COMPILER}")
     add_test(NAME object_forest_scale_test COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/isa/object_creation_context_scale_test.py
       $<TARGET_FILE:object_forest_test>
-      /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
+      "${ABCD_SDK_COMPILER}")
   endif()
   add_executable(object_property_order_test tests/unit/source/object_property_order_test.cc)
   target_include_directories(object_property_order_test PRIVATE tests/support)
@@ -2965,7 +2966,7 @@ if(BUILD_TESTING)
   add_test(NAME branch_condition_test COMMAND branch_condition_test)
   add_executable(concurrent_metadata_test tests/unit/abc/concurrent_metadata_test.cc)
   target_link_libraries(concurrent_metadata_test PRIVATE abcd_abc)
-  set(ABCD_CONCURRENT_INPUT "${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/DocsSample/ArkTS/ArkTsConcurrent/ApplicationMultithreadingDevelopment/PracticalCasesSecond/artifacts/entry/default/default/modules/modules.abc")
+  set(ABCD_CONCURRENT_INPUT "${ABCD_APP_SAMPLES}/harmonysample/projects/DocsSample/ArkTS/ArkTsConcurrent/ApplicationMultithreadingDevelopment/PracticalCasesSecond/artifacts/entry/default/default/modules/modules.abc")
   if(EXISTS "${ABCD_CONCURRENT_INPUT}")
     add_test(NAME concurrent_metadata_test COMMAND concurrent_metadata_test "${ABCD_CONCURRENT_INPUT}")
   endif()
@@ -3417,15 +3418,15 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_tree.mjs $<TARGET_FILE:record_tree_test>)
     add_test(NAME module_entry_initialization_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/module_entry_initialization.mjs $<TARGET_FILE:record_tree_test>)
-    if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(EXISTS "${ABCD_SDK_COMPILER}")
       add_test(NAME module_abrupt_completion_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/module_abrupt_completion.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME invocation_catch_state_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/invocation_catch_state.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
     endif()
     add_test(NAME anonymous_module_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/anonymous_module.mjs $<TARGET_FILE:record_import_tree_test>)
@@ -3472,449 +3473,449 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/rest_declarations.mjs
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/rest_declarations)
-    if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(EXISTS "${ABCD_SDK_COMPILER}")
       add_test(NAME class_initializer_captures_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_captures.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME class_field_closures_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_field_closures.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME retained_predicate_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_predicate_operands.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME local_selection_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/local_selection_reference.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME joined_call_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/joined_call_reference.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME argument_snapshot_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/argument_snapshot_prefix.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME shared_argument_immediates_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_argument_immediates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME phase_argument_immediate_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phase_argument_immediate.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME phased_reference_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_reference_selection.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME selected_predicate_call_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/selected_predicate_call.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME retained_reference_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_predicate_operands.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR} reference)
       add_test(NAME iterator_tdz_destination_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/iterator_tdz_destination.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME phased_default_boundaries_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_default_boundaries.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME initialized_literal_arms_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/initialized_literal_arms.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME nested_literal_call_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_literal_call_reference.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME completed_literal_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_literal_call_reference.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR} completed-literals)
       add_test(NAME phased_literal_children_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_literal_call_reference.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR} phased-children)
       add_test(NAME literal_member_receiver_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_member_receiver.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME captured_literal_phi_arms_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_literal_phi_arms.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME assignment_store_input_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/assignment_store_input.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME module_iterator_initialization_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/module_iterator_initialization.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME phased_phi_argument_catch_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_phi_argument_catch.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME phased_literal_field_root_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_field_root.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME literal_selection_order_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_selection_order.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME phased_deferred_scope_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_deferred_scope.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME deferred_decision_cells_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/deferred_decision_cells.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME conditional_argument_module_guard_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_argument_module_guard.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME conditional_argument_keep_edges_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_argument_keep_edges.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME selected_constructor_suffix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/selected_constructor_suffix.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME nested_reference_prefix_ownership_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_reference_prefix_ownership.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME phased_nested_literal_interval_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_nested_literal_interval.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME predicate_literal_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/predicate_literal_prefix.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME entry_loop_selections_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/entry_loop_selections.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME staged_numeric_updates_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/staged_numeric_updates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME iterator_close_transport_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/iterator_close_transport.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME iterator_exit_copies_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/iterator_exit_copies.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME iterator_close_returns_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/iterator_close_returns.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME terminal_close_frame_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/terminal_close_frame.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME nested_iterator_break_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_iterator_break.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         $<TARGET_FILE:completion_ports_test>)
       add_test(NAME projected_loop_exit_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/projected_loop_exit.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME iterator_exhaustion_sequence_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/iterator_exhaustion_sequence.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME static_field_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/static_field_selection.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME class_initializer_module_reads_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_initializer_module_reads.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
+        "${ABCD_SDK_COMPILER}"
+        "${ABCD_SDK_DISASM}")
       add_test(NAME logical_reference_ownership_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/logical_reference_ownership.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME nested_reference_shared_join_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_reference_shared_join.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME committed_selection_composition_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/committed_selection_composition.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME postfix_assignment_retry_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/postfix_assignment_retry.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME independent_assignment_retry_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/independent_assignment_retry.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_ancestor_call_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_ancestor_call_prefix.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_nested_call_scope_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_nested_call_scope.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_nested_predicate_scope_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_nested_predicate_scope.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_argument_dispatch_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_argument_dispatch.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME phased_imported_comparison_operand_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_imported_comparison_operand.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME phased_eager_argument_order_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_eager_argument_order.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME phased_literal_immediates_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_immediates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME notification_awaited_selection_compiled_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/notification_awaited_selection.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}" --compiled)
       add_test(NAME await_selection_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/await_selection_arguments.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME conditional_argument_arithmetic_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_argument_arithmetic.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME literal_field_values_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_field_values.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_nested_literal_fields_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_nested_literal_fields.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME selected_native_literal_arms_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/selected_native_literal_arms.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME phased_optional_literal_projection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_optional_literal_projection.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME guarded_literal_references_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/guarded_literal_references.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_retained_arrays_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_retained_arrays.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_mixed_literal_commits_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_mixed_literal_commits.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_BINARY_DIR})
       add_test(NAME combined_literal_staging_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/combined_literal_staging.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME phased_array_phi_ownership_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_array_phi_ownership.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME checked_literal_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/checked_literal_operands.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME uninitialized_module_exports_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/uninitialized_module_exports.mjs
         $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${ABCD_ISA_GENERATED_DIR}/abcd/abc/generated_isa.h")
       add_test(NAME module_namespace_collisions_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/module_namespace_collisions.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME buffered_method_cardinality_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/buffered_module_methods.mjs --compile-many
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME mixed_literal_construction_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/mixed_literal_construction.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME literal_catch_snapshots_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_catch_snapshots.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME array_suspension_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_suspension.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME handler_continuations_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/handler_continuations.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_array_spread_selections_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_array_spread_selections.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME array_spread_arm_effects_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/array_spread_arm_effects.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME shared_array_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_array_operands.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME sendable_class_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_class_operands.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME selected_nested_spread_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/selected_nested_spread_arguments.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME conditional_array_catch_state_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_array_catch_state.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_BINARY_DIR}")
       add_test(NAME phased_optional_array_spread_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_optional_array_spread.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_literal_predicates_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_saved_predicates_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         saved-predicate)
       add_test(NAME normal_parallel_phi_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         normal-parallel)
       add_test(NAME construction_arm_parallel_copies_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         construction-arm-copies)
       add_test(NAME retained_object_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         retained-objects)
       add_test(NAME child_construction_interval_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         child-construction)
       add_test(NAME nested_selection_parallel_copy_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         parallel-copy-suffix)
       add_test(NAME enclosing_argument_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         enclosing-references)
       add_test(NAME forwarded_predicate_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_predicates.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         forwarded-predicates)
       add_test(NAME loop_in_initializer_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_in_initializer.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_nested_array_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_nested_array_selection.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_forwarded_immediate_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_forwarded_immediate.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_argument_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_argument_prefix.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME phased_literal_arm_staging_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_literal_arm_staging.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME implicit_constructor_return_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/implicit_constructor_return.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME rest_declarations_roundtrip_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/rest_declarations.mjs
         $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
@@ -3922,7 +3923,7 @@ if(BUILD_TESTING)
       add_test(NAME captured_defaults_with_rest_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/captured_defaults_with_rest.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
     endif()
     add_test(NAME lexical_cell_correspondence_source_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/lexical_cell_correspondence.mjs
@@ -3937,6 +3938,9 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/call_spread.mjs
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/call_spread)
+    add_test(NAME test_environment_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_environment.mjs
+      $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>)
     add_test(NAME name_setting_literal_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/name_setting_literal.mjs
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:isa_coverage_probe> $<TARGET_FILE:module_family_print_test>
@@ -4238,10 +4242,10 @@ if(BUILD_TESTING)
     require_source_fixture(nullish_selection_source_test nullish_selection_test)
     add_test(NAME loop_exit_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_exits.mjs $<TARGET_FILE:loop_exit_test>)
-    if(ABCD_BUILD_TOOLS AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(ABCD_BUILD_TOOLS AND EXISTS "${ABCD_SDK_COMPILER}")
       add_test(NAME loop_exit_nesting_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/loop_exit_nesting.mjs" $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/loop_exit_nesting.js")
     endif()
     add_test(NAME shared_loop_exit_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
@@ -4320,8 +4324,8 @@ if(BUILD_TESTING)
     add_test(NAME file_await_finally_reuse_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/file_await_finally.mjs $<TARGET_FILE:loop_closure_file_test> --reuse)
     if(ABCD_BUILD_TOOLS)
-      set(suspension_sdk "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony")
-      set(suspension_compiler "${suspension_sdk}/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      set(suspension_sdk "${ABCD_TEST_SDK}")
+      set(suspension_compiler "${ABCD_SDK_COMPILER}")
       set(suspension_runtime "${suspension_sdk}/previewer/common/bin")
       set(suspension_references "${CMAKE_CURRENT_SOURCE_DIR}/references/openharmony/arkcompiler")
       if(APPLE AND EXISTS "${suspension_compiler}" AND EXISTS "${suspension_runtime}/libark_jsruntime.dylib"
@@ -4349,10 +4353,10 @@ if(BUILD_TESTING)
             --ark-oracle $<TARGET_FILE:ark_previewer_oracle>)
           set_tests_properties(isa_object_rest_ark_roundtrip_test PROPERTIES TIMEOUT 60)
         endif()
-        if(EXISTS "${suspension_sdk}/toolchains/ark_disasm")
+        if(EXISTS "${ABCD_SDK_DISASM}")
           add_test(NAME generator_destination_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_destination.mjs
-            $<TARGET_FILE:abc_structure> "${suspension_compiler}" "${suspension_sdk}/toolchains/ark_disasm"
+            $<TARGET_FILE:abc_structure> "${suspension_compiler}" "${ABCD_SDK_DISASM}"
             $<TARGET_FILE:ark_previewer_oracle> ${CMAKE_CURRENT_BINARY_DIR})
           set_tests_properties(generator_destination_source_test PROPERTIES TIMEOUT 60)
         endif()
@@ -4547,11 +4551,11 @@ if(BUILD_TESTING)
   target_link_libraries(record_function_test PRIVATE abcd_source)
   add_test(NAME record_function_test COMMAND record_function_test)
   if(ABCD_NODE_EXECUTABLE)
-    if(ABCD_BUILD_TOOLS AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(ABCD_BUILD_TOOLS AND EXISTS "${ABCD_SDK_COMPILER}")
       add_test(NAME hosted_literal_receiver_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/hosted_literal_receiver.mjs
         $<TARGET_FILE:record_function_test> $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
     endif()
     add_test(NAME record_function_js_test COMMAND ${CMAKE_COMMAND}
       "-DABCD_FIXTURE=$<TARGET_FILE:record_function_test>"
@@ -4837,44 +4841,44 @@ if(BUILD_TESTING)
       add_cli_profiles(super_read_cli ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/super_read.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/super_read $<TARGET_FILE:abc_semantic>)
-      if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      if(EXISTS "${ABCD_SDK_COMPILER}")
         add_test(NAME for_of_close_reentry_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_reentry.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME close_reentry_guard_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/close_reentry_guard.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         set_tests_properties(close_reentry_guard_source_test PROPERTIES TIMEOUT 600)
         add_test(NAME single_pass_continuations_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/single_pass_continuations.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME member_snapshot_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/member_snapshot_operands.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME literal_spread_effect_order_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/literal_spread_effect_order.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME object_spread_selected_fields_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/object_spread_selected_fields.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME cross_block_capture_tdz_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cross_block_capture_tdz.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME composed_earlier_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/composed_earlier_arguments.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME lexical_close_reentry_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/lexical_close_reentry.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           --semantic $<TARGET_FILE:abc_semantic>)
         set(renewed_frame_oracle)
         if(TARGET ark_previewer_oracle)
@@ -4883,276 +4887,276 @@ if(BUILD_TESTING)
         add_test(NAME renewed_frame_join_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/renewed_frame_join.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           ${renewed_frame_oracle})
         add_test(NAME phased_selection_edge_copies_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_selection_edge_copies.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME generator_formals_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_formals.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
-        if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/merge_abc")
+          "${ABCD_SDK_COMPILER}")
+        if(EXISTS "${ABCD_SDK_MERGER}")
           add_test(NAME phased_try_entry_selection_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/phased_try_entry_selection.mjs
             $<TARGET_FILE:abc_structure>
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/merge_abc"
+            "${ABCD_SDK_COMPILER}"
+            "${ABCD_SDK_MERGER}"
             "${CMAKE_CURRENT_BINARY_DIR}")
         endif()
-        if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
+        if(EXISTS "${ABCD_SDK_DISASM}")
           add_test(NAME async_branch_relocation_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/async_branch_relocation.mjs
             $<TARGET_FILE:abc_structure>
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+            "${ABCD_SDK_COMPILER}"
+            "${ABCD_SDK_DISASM}"
             "${CMAKE_CURRENT_BINARY_DIR}")
           add_test(NAME async_generator_initial_resume_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/async_generator_initial_resume.mjs
             $<TARGET_FILE:abc_structure>
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+            "${ABCD_SDK_COMPILER}"
+            "${ABCD_SDK_DISASM}"
             $<TARGET_FILE_DIR:abc_structure>)
           add_test(NAME async_generator_delegate_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/async_generator_delegate.mjs
             $<TARGET_FILE:abc_structure>
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+            "${ABCD_SDK_COMPILER}"
+            "${ABCD_SDK_DISASM}"
             $<TARGET_FILE_DIR:abc_structure>
             $<TARGET_FILE:loop_closure_file_test>)
           add_test(NAME conditional_computed_literal_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/conditional_computed_literal.mjs
             $<TARGET_FILE:abc_structure>
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+            "${ABCD_SDK_COMPILER}"
+            "${ABCD_SDK_DISASM}"
             "${CMAKE_CURRENT_BINARY_DIR}")
           add_test(NAME ark_class_literal_names_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/ark_class_literal_names.mjs
             $<TARGET_FILE:abc_structure>
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
+            "${ABCD_SDK_COMPILER}"
+            "${ABCD_SDK_DISASM}")
           add_test(NAME try_nested_exits_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/try_nested_exits.mjs
             $<TARGET_FILE:abc_structure>
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm")
+            "${ABCD_SDK_COMPILER}"
+            "${ABCD_SDK_DISASM}")
           add_test(NAME for_of_close_reentry_bytecode_test COMMAND ${ABCD_NODE_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_reentry.mjs
             $<TARGET_FILE:abc_structure>
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
-            "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm"
+            "${ABCD_SDK_COMPILER}"
+            "${ABCD_SDK_DISASM}"
             $<TARGET_FILE:close_completion_probe>)
         endif()
         add_test(NAME retained_computed_literal_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_computed_literal.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME forwarded_selection_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/forwarded_selection_argument.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME retained_literal_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_literal_snapshot.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME linear_member_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/linear_member_argument.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME selected_argument_write_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/selected_argument_write.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME argument_snapshot_owner_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/argument_snapshot_owner.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME for_of_close_liveout_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_liveout.mjs
           $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME for_of_close_continuation_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_continuation.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           ${CMAKE_CURRENT_BINARY_DIR})
         add_test(NAME exception_snapshot_binding_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/exception_snapshot_binding.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           ${CMAKE_CURRENT_BINARY_DIR})
         add_test(NAME for_of_forwarded_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_forwarded_snapshot.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME for_of_forwarded_catch_state_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_forwarded_catch_state.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME for_of_literal_close_snapshots_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_literal_close_snapshots.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           $<TARGET_FILE_DIR:abc_structure>)
         add_test(NAME for_of_entry_operands_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_entry_operands.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           $<TARGET_FILE_DIR:abc_structure>)
         add_test(NAME for_of_catch_arm_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_catch_arm.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME for_of_caught_continue_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_caught_continue.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME forwarded_ordinary_catch_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/forwarded_ordinary_catch.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME nested_catch_tail_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_catch_tail.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME for_of_native_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_native_snapshot.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME for_of_class_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_class_snapshot.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME for_in_exception_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_in_exception_snapshots.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME for_of_close_exception_edges_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_close_exception_edges.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME for_of_lexical_exits_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_of_lexical_exits.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME nested_phi_copy_arms_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_phi_copy_arms.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           $<TARGET_FILE_DIR:abc_structure>)
         add_test(NAME nested_phi_argument_scope_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_phi_argument_scope.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME nested_member_update_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_member_update.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME member_update_literal_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/member_update_literal_arguments.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME member_update_argument_prefixes_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/member_update_argument_prefixes.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME scoped_predicate_references_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/scoped_predicate_references.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           $<TARGET_FILE_DIR:abc_structure>)
         add_test(NAME short_circuit_reference_prefix_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/short_circuit_reference_prefix.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           $<TARGET_FILE:abc_semantic>)
         add_test(NAME nested_sealed_call_replay_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_sealed_call_replay.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME completed_reference_prefix_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/completed_reference_prefix.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME initialized_receiver_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/initialized_receiver_argument.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME concurrent_iterator_return_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/concurrent_iterator_return.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME numeric_enum_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/numeric_enum.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME receiver_spelling_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/receiver_spelling.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME nested_checked_argument_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/nested_checked_argument.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME retained_computed_field_inputs_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_computed_field_inputs.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME switch_suffix_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_suffix_reference.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME switch_dispatch_copies_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_dispatch_copies.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME later_literal_arguments_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/later_literal_arguments.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME selected_predicate_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/selected_predicate_reference.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME later_argument_composition_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/later_argument_composition.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           $<TARGET_FILE_DIR:abc_structure>)
         add_test(NAME staged_initializer_selections_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           --experimental-vm-modules
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/staged_initializer_selections.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           ${CMAKE_CURRENT_BINARY_DIR})
         add_test(NAME staged_field_eager_arms_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/staged_field_eager_arms.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+          "${ABCD_SDK_COMPILER}"
           ${CMAKE_CURRENT_BINARY_DIR})
         add_test(NAME derived_super_property_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/derived_super_property.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME derived_async_capture_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/derived_async_capture.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME async_await_continuations_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/async_await_continuations.mjs
           $<TARGET_FILE:abc_structure>
-          "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+          "${ABCD_SDK_COMPILER}")
       endif()
       add_cli_profiles(indexed_define_cli ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/indexed_define.mjs
@@ -5163,7 +5167,7 @@ if(BUILD_TESTING)
       add_test(NAME assignment_arguments_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --experimental-vm-modules
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/assignment_arguments.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/assignment_arguments $<TARGET_FILE:abc_semantic>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+        "${ABCD_SDK_COMPILER}")
       add_test(NAME call_references_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/call_references.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/call_references)
@@ -5177,7 +5181,7 @@ if(BUILD_TESTING)
       add_cli_profiles(language_source_cli ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/language_source.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/language_source)
-      set(ABCD_LANGUAGE_SOURCE_SAMPLE "${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/DocsSample/Media/Audio/AudioRoutingManagerSampleJS/artifacts/entry/default/default/modules/modules.abc")
+      set(ABCD_LANGUAGE_SOURCE_SAMPLE "${ABCD_APP_SAMPLES}/harmonysample/projects/DocsSample/Media/Audio/AudioRoutingManagerSampleJS/artifacts/entry/default/default/modules/modules.abc")
       if(EXISTS "${ABCD_LANGUAGE_SOURCE_SAMPLE}")
         add_test(NAME language_source_corpus_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/language_source_corpus.mjs
@@ -5185,7 +5189,7 @@ if(BUILD_TESTING)
       endif()
       add_test(NAME switch_fallthrough_record_cli_test COMMAND ${ABCD_NODE_EXECUTABLE} --expose-internals
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_fallthrough_record.mjs
-        $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR})
+        $<TARGET_FILE:abc_structure> "${ABCD_APP_SAMPLES}")
       add_test(NAME switch_fallthrough_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/switch_fallthrough.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/switch_fallthrough)
@@ -5347,7 +5351,7 @@ if(BUILD_TESTING)
       add_test(NAME for_in_evaluation_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/for_in_evaluation.mjs
         $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
-        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/DocsSample/ArkTS/NodeAPI/NodeAPIClassicUseCases/NodeAPILoadModuleWithInfo/artifacts/entry/default/default/modules/modules.abc)
+        ${ABCD_APP_SAMPLES}/harmonysample/projects/DocsSample/ArkTS/NodeAPI/NodeAPIClassicUseCases/NodeAPILoadModuleWithInfo/artifacts/entry/default/default/modules/modules.abc)
     endif()
     add_executable(internal_value_test tests/unit/source/internal_value_test.cc tools/record_failure_json.cc)
     target_include_directories(internal_value_test PRIVATE tests/support)
@@ -5368,17 +5372,17 @@ if(BUILD_TESTING)
     target_link_libraries(sendable_class_test PRIVATE abcd_source)
     add_abc_profiles(sendable_class sendable_class_test
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_source/@ABC_PROFILE@closed.abc)
-    if(ABCD_NODE_EXECUTABLE AND EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    if(ABCD_NODE_EXECUTABLE AND EXISTS "${ABCD_SDK_COMPILER}")
       add_abc_profiles(sendable_type_reference_cli ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_type_reference.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_type_reference/@ABC_PROFILE@chain.abc
         $<TARGET_FILE:sendable_roundtrip_probe>)
       add_test(NAME sendable_legacy_locals_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_legacy_locals.mjs
         $<TARGET_FILE:abc_structure>
-        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc"
+        "${ABCD_SDK_COMPILER}"
         $<TARGET_FILE:sendable_module_probe>)
     endif()
     add_executable(sendable_module_probe tests/unit/source/sendable_module_probe.cc)
@@ -5396,7 +5400,7 @@ if(BUILD_TESTING)
     add_abc_profiles(sendable_modules_cli ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/sendable_modules.mjs
       $<TARGET_FILE:abc_structure>
-      /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc
+      "${ABCD_ES2ABC}"
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/@ABC_PROFILE@cache.abc
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/sendable_modules/@ABC_PROFILE@shared.abc
       $<TARGET_FILE:sendable_module_probe> $<TARGET_FILE:sendable_modules_test> $<TARGET_FILE:abc_semantic>
@@ -5444,7 +5448,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/creator_classes.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/creator_classes/member.abc)
-      set(ABCD_CONCURRENT_COMPILER "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+      set(ABCD_CONCURRENT_COMPILER "${ABCD_SDK_COMPILER}")
       if(EXISTS "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME shared_lazy_modules_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/shared_lazy_modules.mjs
@@ -5515,11 +5519,11 @@ if(BUILD_TESTING)
       add_test(NAME async_failure_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/async_failure.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
-        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects)
+        ${ABCD_APP_SAMPLES}/harmonysample/projects)
       add_test(NAME family_creation_failure_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/family_creation_failure.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
-        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects)
+        ${ABCD_APP_SAMPLES}/harmonysample/projects)
       add_test(NAME cyclic_cells_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/cyclic_cells.mjs
         $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
@@ -5527,14 +5531,14 @@ if(BUILD_TESTING)
       add_test(NAME class_omissions_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/class_omissions.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
-        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects)
+        ${ABCD_APP_SAMPLES}/harmonysample/projects)
       add_test(NAME evaluation_input_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/evaluation_input.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR})
       add_test(NAME evaluation_failure_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/evaluation_failure.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
-        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects)
+        ${ABCD_APP_SAMPLES}/harmonysample/projects)
       add_test(NAME tree_print_output_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/tree_print_output.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
@@ -5548,7 +5552,7 @@ if(BUILD_TESTING)
       add_test(NAME tree_failure_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/tree_failure.mjs
         $<TARGET_FILE:abc_semantic> $<TARGET_FILE:abc_structure>
-        ${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects)
+        ${ABCD_APP_SAMPLES}/harmonysample/projects)
     endif()
     add_executable(export_directory_test tests/unit/tools/export_directory_test.cc)
     target_include_directories(export_directory_test PRIVATE tools)
@@ -5621,7 +5625,7 @@ if(BUILD_TESTING AND ABCD_NODE_EXECUTABLE)
     $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/native_arguments)
 endif()
 if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
-    EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    EXISTS "${ABCD_SDK_COMPILER}")
   add_test(NAME native_arguments_roundtrip_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/native_arguments_roundtrip.py
     $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/native_arguments
@@ -5641,13 +5645,13 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND Python3_Interpreter_FOUND AND
-    EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
+    EXISTS "${ABCD_SDK_COMPILER}")
   add_test(NAME record_pipeline_export_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/record_pipeline.py $<TARGET_FILE:abc_structure>
-    /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
+    "${ABCD_SDK_COMPILER}")
   add_test(NAME source_export_modes_test COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/source_export.py $<TARGET_FILE:abc_structure>
-    /Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc)
+    "${ABCD_SDK_COMPILER}")
 endif()
 
 # Evidence-oriented regression harnesses consume manifest and source maps.
@@ -5657,6 +5661,7 @@ if(BUILD_TESTING)
   if(ABCD_LOCAL_TEST_SUITE)
     include("${ABCD_LOCAL_TEST_SUITE}")
   endif()
+  abcd_test_environment()
   get_property(abcd_regression_tests DIRECTORY PROPERTY TESTS)
   if(abcd_regression_tests)
     set_property(TEST ${abcd_regression_tests} APPEND PROPERTY ENVIRONMENT "ABCD_DEBUG_ARTIFACTS=1")

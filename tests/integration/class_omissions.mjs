@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Typed omissions are additional diagnostics; a fully recovered member removes its gap.
+import {optionalFiles} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -9,6 +10,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 const [semantic,structure,root]=process.argv.slice(2);
 const inputs=new Map([[8, "DocsSample/InputMethod/KikaInputMethod/artifacts/entry/default/default/modules/modules.abc"], [20, "UI/CustomAnimationTab/artifacts/entry/default/default/modules/modules.abc"]].map(([i,path])=>[i,join(root,path)]));
+optionalFiles('external sample',inputs.values());
 const dir=mkdtempSync(join(tmpdir(),'abcd-class-omissions-'));
 const cases=[
  [8,10284,11969,{constructor:12788,member:12733,method:11580,pc:49,working_pc:49,creation_method:12733,creation_pc:224}],
