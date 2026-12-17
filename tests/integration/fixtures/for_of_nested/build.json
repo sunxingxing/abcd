@@ -34,6 +34,21 @@
       ],
       "abc": "main.default.abc",
       "abc_sha256": "3ac8d8f8e74f67466c09001d781aa44a25808bd802e969607f2b8b95c32ac113"
+    },
+    {
+      "mode": "O1",
+      "command": [
+        "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc",
+        "--module",
+        "--merge-abc",
+        "--record-name=for_of_nested",
+        "--source-file=main.js",
+        "--output=tests/integration/fixtures/for_of_nested/O1/main.abc",
+        "--opt-level=1",
+        "tests/integration/fixtures/for_of_nested/main.js"
+      ],
+      "abc": "O1/main.abc",
+      "abc_sha256": "3ac8d8f8e74f67466c09001d781aa44a25808bd802e969607f2b8b95c32ac113"
     }
   ]
 }

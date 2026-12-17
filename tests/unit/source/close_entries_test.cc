@@ -150,7 +150,7 @@ void GuardedCloseInputs(GuardTransport variant, unsigned copies = 1) {
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kInitializeDone,kCopyState,kObserveCopiedState,kBackedgeGuard,kSpillReturn,kExposeState };
 enum class ConstantClose { kNone, kExecutes, kExecutesInverted, kBypasses, kAllExecute, kAllExecuteInverted };
-void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned copies=0,ConstantClose constant_close=ConstantClose::kNone) {
+void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned copies=0,ConstantClose constant_close=ConstantClose::kNone,bool optimized_nested=false) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
   const bool all_normal_closes = constant_close == ConstantClose::kAllExecute ||
       constant_close == ConstantClose::kAllExecuteInverted;
@@ -474,17 +474,29 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       Check(matched);
     }
     Check(chained>0);
-    const auto proved=AnalyzeCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,SourceContract::kLanguageSourceV4);
-    Check(std::holds_alternative<CloseCompletionSummary>(proved));
-    const auto& summary=std::get<CloseCompletionSummary>(proved);
-    for(const auto& entry:summary.entries) {
-      Check(entry.obligations[static_cast<unsigned>(CloseObligation::kPriority)].state==CloseProofState::kVerified);
-      // Entry/priority evidence grants no nested storage or topology ownership.
-      Check(entry.obligations[static_cast<unsigned>(CloseObligation::kNested)].state==CloseProofState::kMissing);
+    for(const auto replay:{CompletionReplay::kAwaits,CompletionReplay::kAllProtocols}) {
+      unsigned bypasses=0;
+      const auto proved=AnalyzeCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,SourceContract::kLanguageSourceV4,{},replay);
+      Check(std::holds_alternative<CloseCompletionSummary>(proved));
+      const auto& summary=std::get<CloseCompletionSummary>(proved);
+      for(const auto& entry:summary.entries) {
+        const auto& result=entry.obligations[static_cast<unsigned>(CloseObligation::kPriority)];
+        if(result.state==CloseProofState::kMissing) {
+          // Only standalone replay lacks activation evidence for the optimized
+          // outer guard. Protocol replay must still preserve the pending return.
+          Check(optimized_nested && replay==CompletionReplay::kAwaits);
+          Check(result.missing && result.missing->priority==ClosePriorityReason::kGuardBypass);
+          Check(entry.pending.kind==PendingCompletionKind::kReturn);
+          ++bypasses;
+        } else Check(result.state==CloseProofState::kVerified);
+        // Entry/priority evidence grants no nested storage or topology ownership.
+        Check(entry.obligations[static_cast<unsigned>(CloseObligation::kNested)].state==CloseProofState::kMissing);
+      }
+      Check(bypasses==(optimized_nested && replay==CompletionReplay::kAwaits?1u:0u));
+      Check(std::holds_alternative<std::uint64_t>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,SourceContract::kLanguageSourceV4)));
+      auto forged=summary;forged.regions.erase(forged.regions.begin());
+      Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,forged,SourceContract::kLanguageSourceV4)));
     }
-    Check(std::holds_alternative<std::uint64_t>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,SourceContract::kLanguageSourceV4)));
-    auto forged=summary;forged.regions.erase(forged.regions.begin());
-    Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,forged,SourceContract::kLanguageSourceV4)));
 
     auto wrong=derived;
     const auto at=std::find_if(wrong.closes.begin(),wrong.closes.end(),[](const auto& c){return c.continuation.has_value();});
@@ -553,17 +565,18 @@ int main(int argc,char** argv) {
   for (const auto variant : {GuardTransport::kDirect, GuardTransport::kRedefined,
            GuardTransport::kCatch, GuardTransport::kReentry}) GuardedCloseInputs(variant);
   for (const unsigned copies : {1, 2, 200, 201, 400, 800}) GuardedCloseInputs(GuardTransport::kCopies, copies);
-  Check(argc==2 || argc==3);
+  const bool optimized_nested=argc==4 && std::string_view(argv[3])=="--o1";
+  Check(argc==2 || argc==3 || optimized_nested);
   const auto file=std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   const auto hash=std::get<corpus::FileFingerprint>(file->Fingerprint());
   const auto header=std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size));
   const auto index=std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file,header));
-  if(argc==3) {
+  if(argc>=3) {
     const auto entity=std::stoul(argv[2]);
     const auto method=std::find_if(index.methods.begin(),index.methods.end(),[&](const auto& m){return m.offset.value==entity;});
     Check(method!=index.methods.end());
-    for(unsigned n:{0,200,201,400,800})Method({*file,header,index},*method,n,Mutation::kNone,true);
-    Method({*file,header,index},*method,0,Mutation::kNone,true,1);
+    for(unsigned n:{0,200,201,400,800})Method({*file,header,index},*method,n,Mutation::kNone,true,0,0,ConstantClose::kNone,optimized_nested);
+    Method({*file,header,index},*method,0,Mutation::kNone,true,1,0,ConstantClose::kNone,optimized_nested);
     return 0;
   }
   unsigned tested=0;

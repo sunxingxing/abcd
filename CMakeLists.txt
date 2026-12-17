@@ -1548,8 +1548,12 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
   add_test(NAME close_entries_nested_test COMMAND close_entries_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc" 395)
+  add_test(NAME close_entries_nested_o1_test COMMAND close_entries_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/O1/main.abc" 395 --o1)
   add_test(NAME close_entries_nested_fixture_test COMMAND close_entries_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_nested/main.abc" 396)
+  add_test(NAME close_entries_nested_fixture_o1_test COMMAND close_entries_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_nested/O1/main.abc" 396 --o1)
   add_executable(close_entries_test tests/unit/source/close_entries_test.cc)
   target_link_libraries(close_entries_test PRIVATE abcd_source abcd_json)
   target_include_directories(close_entries_test PRIVATE tests/support)
