@@ -8,6 +8,7 @@
 #include "analysis_manager.h"
 #include "binding_paths.h"
 #include "flow_copies.h"
+#include "live_binding_boundaries.h"
 #include "flow_statements.h"
 #include "recovery_projection.h"
 #include "recovery_schedule.h"
@@ -72,10 +73,20 @@ struct BindingEquations {
   using Result = std::vector<FlowValueEquation>;
   static Result Build(const ProjectionInputs&);
 };
+struct ReadBoundaries {
+  using Requires = Analyses<AllReads>;
+  using Result = LiveBindingBoundaries;
+  static Result Build(const ProjectionInputs&, const Request<AllReads>&);
+};
+struct ReadCoverage {
+  using Requires = Analyses<ReadBoundaries>;
+  using Result = FlowReadCoverage;
+  static Result Build(const ProjectionInputs&, const Request<ReadBoundaries>&);
+};
 struct ConstantFacts {
-  using Requires = Analyses<BindingEquations, AllReads>;
+  using Requires = Analyses<BindingEquations, ReadBoundaries>;
   using Result = FlowConstants;
-  static Result Build(const ProjectionInputs&, const Request<BindingEquations>&, const Request<AllReads>&);
+  static Result Build(const ProjectionInputs&, const Request<BindingEquations>&, const Request<ReadBoundaries>&);
 };
 struct CopyFacts {
   using Requires = Analyses<BindingEquations, AllReads>;
@@ -85,7 +96,7 @@ struct CopyFacts {
 
 using ProjectionSlots = AnalysisManager<ProjectionInputs, FullBindingPaths,
     AllReads, ObservableDemand, PrivateReads, StatementCycles, StatementFacts,
-    BindingEquations, ConstantFacts, CopyFacts>;
+    BindingEquations, ReadBoundaries, ReadCoverage, ConstantFacts, CopyFacts>;
 }  // namespace detail
 
 // The descriptor is constructed before the slots and outlives them. The
@@ -97,6 +108,7 @@ class ProjectionAnalyses final : private detail::ProjectionInputs, private detai
   const FlowLiveness& Liveness() & { return Query<detail::AllReads>(); }
   const FlowDemand& Demand() & { return Query<detail::ObservableDemand>(); }
   const FlowStatements& Statements() & { return Query<detail::StatementFacts>(); }
+  const FlowReadCoverage& Coverage() & { return Query<detail::ReadCoverage>(); }
   const FlowConstants& Constants() & { return Query<detail::ConstantFacts>(); }
   const FlowCopies& Copies() & { return Query<detail::CopyFacts>(); }
   bool HasPrivateReads() & { return Query<detail::PrivateReads>(); }
