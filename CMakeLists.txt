@@ -1219,20 +1219,6 @@ if(BUILD_TESTING)
   add_executable(close_completion_probe tests/unit/source/close_completion_probe.cc)
   target_link_libraries(close_completion_probe PRIVATE abcd_source abcd_json)
   target_include_directories(close_completion_probe PRIVATE tests/support)
-  add_test(NAME close_completion_probe_test COMMAND close_completion_probe
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc" 423 --control)
-  set_tests_properties(close_completion_probe_test PROPERTIES
-    PASS_REGULAR_EXPRESSION "protocol-control units=")
-  add_test(NAME close_loop_body_probe_test COMMAND close_completion_probe
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc" 451 --boundary)
-  set_tests_properties(close_loop_body_probe_test PROPERTIES
-    PASS_REGULAR_EXPRESSION "entry-proof=1 port-proof=1 private-proof=1 region-proof=1")
-  # Entry derivation now cuts before the enclosing close. Ownership remains
-  # missing until shared completion storage and nested dispatch are verified.
-  add_test(NAME close_completion_nested_gap_test COMMAND close_completion_probe
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc" 395)
-  set_tests_properties(close_completion_nested_gap_test PROPERTIES
-    PASS_REGULAR_EXPRESSION "protocol=1 read=169 entry=149 completion=3 payload=V60 obligation0=1 obligation1=1 obligation2=1 obligation3=1 obligation4=0:8")
   foreach(api IN ITEMS 12 18)
     if(api EQUAL 12)
       set(awaited_methods 367 395 423 451)
@@ -1466,8 +1452,6 @@ if(BUILD_TESTING)
   target_compile_definitions(for_of_evaluation_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1)
   target_link_libraries(for_of_evaluation_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_evaluation_test PRIVATE tests/support)
-  add_test(NAME for_of_evaluation_test COMMAND for_of_evaluation_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
   add_executable(for_of_async_evaluation_test tests/unit/source/for_of_iteration_test.cc)
   target_compile_definitions(for_of_async_evaluation_test PRIVATE ABCD_TEST_FOR_OF_EVALUATION=1 ABCD_TEST_FOR_OF_ASYNC=1)
   target_link_libraries(for_of_async_evaluation_test PRIVATE abcd_source abcd_json)
@@ -1481,8 +1465,6 @@ if(BUILD_TESTING)
   add_executable(for_of_iteration_test tests/unit/source/for_of_iteration_test.cc)
   target_link_libraries(for_of_iteration_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_iteration_test PRIVATE tests/support)
-  add_test(NAME for_of_iteration_test COMMAND for_of_iteration_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
   function(add_for_of_profile suffix subdir acquisition_pc)
     add_test(NAME iterator_acquisition_inventory${suffix}_test COMMAND close_completion_probe
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_draft/${subdir}main.abc" --acquisitions)
@@ -1548,13 +1530,9 @@ if(BUILD_TESTING)
   add_executable(for_of_identity_test tests/unit/source/for_of_identity_test.cc)
   target_link_libraries(for_of_identity_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_of_identity_test PRIVATE tests/support)
-  add_test(NAME for_of_identity_test COMMAND for_of_identity_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
   add_executable(protocol_topology_test tests/unit/source/protocol_topology_test.cc)
   target_link_libraries(protocol_topology_test PRIVATE abcd_source abcd_json)
   target_include_directories(protocol_topology_test PRIVATE tests/support)
-  add_test(NAME protocol_topology_test COMMAND protocol_topology_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
   add_test(NAME protocol_enclosure_test COMMAND protocol_topology_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/for_of_multiple/catch.abc" 416)
   add_executable(close_completion_test tests/unit/source/close_completion_test.cc)
@@ -2692,8 +2670,35 @@ if(BUILD_TESTING)
   add_executable(iterator_protocol_scan_test tests/unit/source/iterator_protocol_scan_test.cc)
   target_link_libraries(iterator_protocol_scan_test PRIVATE abcd_source abcd_json)
   target_include_directories(iterator_protocol_scan_test PRIVATE tests/support)
-  add_test(NAME iterator_protocol_scan_test COMMAND iterator_protocol_scan_test
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
+  function(add_iterator_protocol_profile suffix input read entry payload)
+    add_test(NAME close_completion_probe${suffix}_test COMMAND close_completion_probe
+      "${input}" 423 --control)
+    set_tests_properties(close_completion_probe${suffix}_test PROPERTIES
+      PASS_REGULAR_EXPRESSION "protocol-control units=")
+    add_test(NAME close_loop_body_probe${suffix}_test COMMAND close_completion_probe
+      "${input}" 451 --boundary)
+    set_tests_properties(close_loop_body_probe${suffix}_test PROPERTIES
+      PASS_REGULAR_EXPRESSION "entry-proof=1 port-proof=1 private-proof=1 region-proof=1")
+    # Entry derivation now cuts before the enclosing close. Ownership remains
+    # missing until shared completion storage and nested dispatch are verified.
+    add_test(NAME close_completion_nested_gap${suffix}_test COMMAND close_completion_probe
+      "${input}" 395)
+    set_tests_properties(close_completion_nested_gap${suffix}_test PROPERTIES
+      PASS_REGULAR_EXPRESSION "protocol=1 read=${read} entry=${entry} completion=3 payload=V${payload} obligation0=1 obligation1=1 obligation2=1 obligation3=1 obligation4=0:8")
+    add_test(NAME for_of_evaluation${suffix}_test COMMAND for_of_evaluation_test
+      "${input}")
+    add_test(NAME for_of_iteration${suffix}_test COMMAND for_of_iteration_test
+      "${input}")
+    add_test(NAME for_of_identity${suffix}_test COMMAND for_of_identity_test
+      "${input}")
+    add_test(NAME protocol_topology${suffix}_test COMMAND protocol_topology_test
+      "${input}")
+    add_test(NAME iterator_protocol_scan${suffix}_test COMMAND iterator_protocol_scan_test
+      "${input}")
+  endfunction()
+  set(protocol_dir "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol")
+  add_iterator_protocol_profile("" "${protocol_dir}/main.abc" 169 149 60)
+  add_iterator_protocol_profile("_o1" "${protocol_dir}/O1/main.abc" 283 184 96)
   target_link_libraries(for_in_plan_test PRIVATE abcd_source abcd_json)
   target_include_directories(for_in_plan_test PRIVATE tests/support)
   add_test(NAME for_in_plan_test COMMAND for_in_plan_test)

@@ -1,5 +1,9 @@
 # 当前状态
 
+### 迭代协议双配置探针
+
+[自建输入](../../../tests/integration/fixtures/iterator_protocol/O1/README.md) 与原始输入复用 [CTest](../../../CMakeLists.txt) 的扫描、拓扑、身份、求值、迭代和三项探针。嵌套返回分别核对两个编译布局的读位置、入口和值身份。增量构建后 16/16 通过。嵌套外层关闭的优先级仍有缺口，另五项深层关闭测试尚未覆盖 O1。
+
 ### for-of 双配置验证
 
 [CMake 注册](../../../CMakeLists.txt) 配对检查迭代器获取、选择、转发、退出、跨循环值与组合枚举。自建 [输入](../../../tests/integration/fixtures/for_of_draft/O1/README.md) 的获取位置分别断言 32 和 18，保留原断言。增量构建后同一过滤条件由 25/25 扩展至 48/48。独立 iterator_protocol 的关闭路径仍待验证。
