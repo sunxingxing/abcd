@@ -3530,6 +3530,31 @@ void InitializationUnitCapability() {
     const std::array<std::optional<FlowPoint>,1> anchor{point(1)};
     const auto certificate=std::get<FlowInitializationCertificates>(FindFlowInitializationCertificates(flow,initialized.order,anchor));
     if(form>=1&&form<=3)Check(!certificate.clear[0]);
+    Check(certificate.incoming.empty());
+    if (form == 0) {
+      // The disconnected predecessor must not compete with a reachable one.
+      // Two parallel completions from the same source still count twice.
+      if (!split) Link(flow, point(3).value, point(2).value);
+      Link(flow, point(1).value, point(4).value);
+      Link(flow, point(1).value, point(4).value);
+      flow.edges.back().completion = FlowCompletion::kThrow;
+      const auto order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+      const auto plain = std::get<FlowInitializationCertificates>(
+          FindFlowInitializationCertificates(flow, order, anchor));
+      const auto shared = std::get<FlowInitializationCertificates>(
+          FindFlowInitializationCertificates(flow, order, anchor, InitializationCensus::kReachableIncoming));
+      Check(plain.clear == shared.clear && shared.incoming.size() == flow.events.size());
+      for (std::size_t node = 0; node < flow.events.size(); ++node) {
+        std::vector<std::uint32_t> expected;
+        for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
+          const auto& edge = flow.edges[i];
+          if (edge.active && edge.to.value == node && order.tree.nodes[edge.from.value].begin)
+            expected.push_back(i);
+        }
+        const auto only = shared.incoming[node].Only();
+        Check(expected.size() == 1 ? only && *only == expected[0] : !only);
+      }
+    }
     ++cases;
   }
   std::cout<<"initialization unit capability cases "<<cases<<'\n';
