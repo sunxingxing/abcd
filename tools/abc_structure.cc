@@ -195,10 +195,9 @@ struct MethodPerformanceReport {
       rows.push_back(std::move(row));
     }
     const auto* printed = std::get_if<source::PrintedSource>(&result);
-    const auto* refused = std::get_if<source::RouteRefusal>(&result);
     const auto outcome = printed ? (printed->incomplete ? "incomplete" :
         printed->approximate ? "approximate" : "complete") :
-        refused && refused->failure.method_timeout ? "timeout" : "refused";
+        "refused";
     tools::WriteExportDiagnostic({{"method_performance", method.value}, {"record", record.value},
         {"source_status", outcome}, {"sha256", Hex(identity.file_hash)},
         {"profile", static_cast<unsigned>(identity.profile)}, {"contract", static_cast<unsigned>(identity.contract)},

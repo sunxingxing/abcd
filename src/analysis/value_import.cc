@@ -355,7 +355,8 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
         Require(instruction.pc == body.instructions[index].offset,
                 Error::kInputMismatch, instruction.pc);
         Require(!instruction.origin, Error::kResumeFlow, instruction.pc);
-        const auto operands = Operands(instruction);
+        // Live operands are validated once below, after installing result IDs.
+        if (!proof.environments.before[index]) static_cast<void>(Operands(instruction));
         graph.origins.push_back({{index}, instruction.pc, {}});
         graph.input.sites[index] = OpId{index};
         const bool reachable = proof.environments.before[index].has_value();

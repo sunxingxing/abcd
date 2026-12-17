@@ -57,7 +57,7 @@ class LoopControlBuilder {
       // checks visibility and activation in the published tree.
       try { return BuildControlSkeleton(ControlGraphView{ControlProjection{
           graph_.Revision(), graph_.CfgRevision(), vertices_, links_}}, entries_, scopes); }
-      catch (ControlFailure failure) {
+      catch (ControlFailure& failure) {
         if (fallback == ControlFallback::kForward && failure.kind == Error::kCrossEntry) {
           // Reuse the same loop projection. Exitless wrappers are terminal
           // only in the forward layout, where they have no next destination.
@@ -79,7 +79,7 @@ class LoopControlBuilder {
           }
         };
         MapControlLocations(failure.control, locate);
-        throw failure;
+        throw;
       }
     }();
     Publish(plan);

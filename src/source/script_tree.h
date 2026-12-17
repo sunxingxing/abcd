@@ -8,7 +8,7 @@ namespace abcd::source {
 // Separate script entry: no ModuleEnclosure, imports, exports or module cells.
 RecordSourceResult BuildScriptTree(
     const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
-    const abc::RecordInfo&, const RecordModuleContext&, abc::MethodPosition,
+    abc::EntityOffset, std::span<const abc::MethodInfo>, const RecordModuleContext&, abc::MethodPosition,
     RouteInputIdentity, const abc::MethodLookup&,
     const analysis::MethodRoleIndex&, const analysis::FunctionCreationSites*,
     const analysis::ClassMethodSites*, const HostOperationBindings*);

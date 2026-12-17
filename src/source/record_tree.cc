@@ -322,55 +322,51 @@ void AppendPrivateClassSignatures(std::string& output, std::string& bodies, cons
     }
     if (fields.empty() && context && !method_template &&
         (gap.private_methods.empty() || !functions.HasCreations(method.offset))) return;
-    try {
-      MethodElapsed elapsed;
-      MethodTiming timer(method.offset,elapsed);
-      const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
-      const auto* scope = class_name ? &class_scope : nullptr;
-      std::ostringstream text;
-      const auto publish = [&](const auto& result) {
-        timer.Finish();
-        AppendSourceComment(bodies,text.view(),"// Recovered Ark class member bodies\n");
-        if (!projected_call && scope && scope->receiver_call_binding == &kProjectedReceiver &&
-            result.host_operations.Contains(HostOperation::kCallReceiver)) {
-          projected_call = true;
-          std::string helper;
-          AppendSourceComment(helper, kReceiverDeclaration, {});
-          bodies.insert(bodies_begin, helper);
-        }
-      };
-      if (context && functions.HasCreations(method.offset)) {
-        FamilyDestination destination{Strictness::kStrict, scope, FunctionFragment::kClassMember};
-        ClassPrivateFieldSites evidence{std::move(fields), {}};
-        if (gap.template_window)
-          evidence.scope = ClassPrivateFieldScope{&cleanup, &*gap.template_window, creator,
-              installation->class_site, {}, gap.private_methods};
-        auto input = FamilyPreparation::Read(file, header, index, lookup, roles, functions,
-            FunctionContext(std::move(*context)), destination, RecoveryMode::kCompleteOnly,
-            nullptr, nullptr, nullptr, nullptr, ClassRootBinding::kBind, {}, FamilyClassMode::kReject,
-            nullptr, &evidence);
-        auto* preparation = std::get_if<FamilyPreparation>(&input);
-        if (!preparation) return;
-        auto finished = PreparedFamily::Finish(file, header, index, lookup,
-            std::move(*preparation), destination, nullptr);
-        const auto* family = std::get_if<PreparedFamily>(&finished);
-        if (!family) return;
-        const PrivateFieldPrintScope names{{creator, installation->class_site}, field_names};
-        auto draft = family->PrintDraft(destination, text, 0, nullptr, nullptr, nullptr, &names);
-        if (const auto* result = std::get_if<PrintedFamilyDraft>(&draft)) publish(*result);
-        return;
+    MethodElapsed elapsed;
+    MethodTiming timer(method.offset,elapsed);
+    const auto at = std::ranges::equal_range(captures,creation,{},&PrefixCaptureBinding::creation);
+    const auto* scope = class_name ? &class_scope : nullptr;
+    std::ostringstream text;
+    const auto publish = [&](const auto& result) {
+      timer.Finish();
+      AppendSourceComment(bodies,text.view(),"// Recovered Ark class member bodies\n");
+      if (!projected_call && scope && scope->receiver_call_binding == &kProjectedReceiver &&
+          result.host_operations.Contains(HostOperation::kCallReceiver)) {
+        projected_call = true;
+        std::string helper;
+        AppendSourceComment(helper, kReceiverDeclaration, {});
+        bodies.insert(bodies_begin, helper);
       }
-      auto prepared = context
-          ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,
-                std::span<const PrefixCaptureBinding>(at.begin(),at.end()),scope)
-          : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,*gap.class_signature,identity,creator,fields,scope);
-      const auto* verified = std::get_if<VerifiedFunction>(&prepared);
-      if (!verified) return;
-      const auto printed = PrintPrivateClassMember(*verified,field_names,text,scope);
-      if (const auto* result = std::get_if<PrintedFunction>(&printed)) publish(*result);
-    } catch (const MethodTimeout&) {
-      // A recoverable member gap cannot discard the verified module prefix.
+    };
+    if (context && functions.HasCreations(method.offset)) {
+      FamilyDestination destination{Strictness::kStrict, scope, FunctionFragment::kClassMember};
+      ClassPrivateFieldSites evidence{std::move(fields), {}};
+      if (gap.template_window)
+        evidence.scope = ClassPrivateFieldScope{&cleanup, &*gap.template_window, creator,
+            installation->class_site, {}, gap.private_methods};
+      auto input = FamilyPreparation::Read(file, header, index, lookup, roles, functions,
+          FunctionContext(std::move(*context)), destination, RecoveryMode::kCompleteOnly,
+          nullptr, nullptr, nullptr, nullptr, ClassRootBinding::kBind, {}, FamilyClassMode::kReject,
+          nullptr, &evidence);
+      auto* preparation = std::get_if<FamilyPreparation>(&input);
+      if (!preparation) return;
+      auto finished = PreparedFamily::Finish(file, header, index, lookup,
+          std::move(*preparation), destination, nullptr);
+      const auto* family = std::get_if<PreparedFamily>(&finished);
+      if (!family) return;
+      const PrivateFieldPrintScope names{{creator, installation->class_site}, field_names};
+      auto draft = family->PrintDraft(destination, text, 0, nullptr, nullptr, nullptr, &names);
+      if (const auto* result = std::get_if<PrintedFamilyDraft>(&draft)) publish(*result);
+      return;
     }
+    auto prepared = context
+        ? VerifiedFunction::PreparePrivateClassMember(file,header,index,std::move(*context),fields,
+              std::span<const PrefixCaptureBinding>(at.begin(),at.end()),scope)
+        : VerifiedFunction::PreparePrivateClassConstructor(file,header,index,*gap.class_signature,identity,creator,fields,scope);
+    const auto* verified = std::get_if<VerifiedFunction>(&prepared);
+    if (!verified) return;
+    const auto printed = PrintPrivateClassMember(*verified,field_names,text,scope);
+    if (const auto* result = std::get_if<PrintedFunction>(&printed)) publish(*result);
   };
   // A private template is installed by the private-name operation. Its
   // body can be verified without assuming an executable class initializer.
@@ -746,10 +742,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     for (const auto& name : enclosure->Names()) {
       names.emplace_back(name.begin(), name.end());
     }
-    for (std::size_t slot = 0; slot < local_names.locals.size(); ++slot) {
-      const auto& name = local_names.locals[slot];
-      names.push_back(name);
-    }
+    for (auto& name : local_names.locals) names.push_back(std::move(name));
     if (names.size() != external + slots->slot_count()) return fail(Error::kExport);
     std::vector<std::size_t> order(names.size());
     std::iota(order.begin(), order.end(), 0);
@@ -1575,8 +1568,6 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
                 else return proof.kind;
               }, gap.failure),
               gap.Pc(), gap.working_pc, gap.parent, gap.creation_pc, {}, {}};
-          if (const auto* timeout = std::get_if<MethodTimeout>(&gap.failure))
-            item.elapsed = timeout->elapsed;
           if (const auto* proof = std::get_if<analysis::SemanticProofFailure>(&gap.failure))
             item.internal_value = proof->internal_value;
           if (const auto* proof = std::get_if<analysis::ExceptionInputFailure>(&gap.failure)) {
@@ -1620,7 +1611,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
           };
           if (const auto* call = std::get_if<CallPlanFailure>(&gap.failure)) {
             item.call_reference = call->reference;
-          } else if(gap.later_body && !item.elapsed) {
+          } else if(gap.later_body) {
             // The published gap stays stable. A failed refinement is separate
             // diagnostic evidence, not a replacement for verified partial text.
             const auto later=FamilyRouteFailure(*gap.later_body);
@@ -1628,7 +1619,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
             item.later_location=TreeLocation{.method=later.method,.pc=later.pc,.working_pc=later.working_pc};
             item.later_reference=later.call_reference;
           } else if (const auto* frame = std::get_if<PhasedFlowFailure>(&gap.failure);
-                     !item.elapsed && position_output == RecordPositionOutput::kInclude && frame) {
+                     position_output == RecordPositionOutput::kInclude && frame) {
             if (frame->later_control_refusal) {
               append_later([&](auto& causes) {
                 AppendFailureCause(causes, PhasedMethodError::kControl);
@@ -1845,7 +1836,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
             (record_gap && is_uninitialized(external+alias.slot.value))) continue;
         append("export { ");
         if (stores && !stores->exports[alias.slot.value].empty()) append(stores->exports[alias.slot.value]);
-        else for (const auto unit : names[external + alias.slot.value]) append(std::string(1, static_cast<char>(unit)));
+        else for (const auto unit : names[external + alias.slot.value]) output.put(static_cast<char>(unit));
         append(" as ");
         // IdentifierName preserves the public name and is accepted by the
         // dynamic Ark parser, including keywords such as default.
@@ -1954,7 +1945,7 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
   } else if (const auto* failure = std::get_if<RecordProgramFailure>(&native)) {
     if (!needs_receiver(*failure)) return native;
   } else if (const auto* refusal = std::get_if<RouteRefusal>(&native)) {
-    if (refusal->failure.method_timeout || !needs_receiver(refusal->failure)) return native;
+    if (!needs_receiver(refusal->failure)) return native;
   } else return native;
   bool unused = false;
   // Rebuild the same complete private entry under the receiver destination.
@@ -1985,10 +1976,8 @@ RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Heade
       lookup, roles, functions, classes, true, proposed, host, mode, position_output,
       mode == RecordSourceMode::kVerified && classes ? &private_entry : nullptr, route);
   if (private_entry.selected && !std::holds_alternative<PrintedSource>(result)) {
-    const auto* refused = std::get_if<RouteRefusal>(&result);
     const auto* failed = std::get_if<RecordProgramFailure>(&result);
-    if ((refused && refused->failure.method_timeout) ||
-        (failed && (failed->kind == RecordProgramError::kFileChanged || failed->kind == RecordProgramError::kRead)))
+    if (failed && (failed->kind == RecordProgramError::kFileChanged || failed->kind == RecordProgramError::kRead))
       return result;
     std::vector<PrivateEntryInput>().swap(private_entry.input);
     // The entry graph covered the entire original method. An independently

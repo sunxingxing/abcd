@@ -452,9 +452,9 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
   }
   Result Run(bool reverse) {
     try { return RunImpl(reverse); }
-    catch(CompletionRelationFailure failure) {
+    catch (CompletionRelationFailure& failure) {
       if(!failure.entry) failure.entry=current_;
-      throw failure;
+      throw;
     }
   }
   Result RunImpl(bool reverse) {
@@ -866,7 +866,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       try {
         if(const auto* value=std::get_if<SsaValueId>(&entry.pending.payload)) available(*value,entry.edge.source);
         if(entry.binding) available(*entry.binding,entry.edge.source);
-      } catch(CompletionRelationFailure failure) {failure.entry=i;failure.edge=entry.edge;throw failure;}
+      } catch (CompletionRelationFailure& failure) {failure.entry=i;failure.edge=entry.edge;throw;}
     }
   }
   void CheckPending(const PendingCompletion& p) {

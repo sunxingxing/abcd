@@ -42,7 +42,7 @@ class MethodPerformanceScope;
 class MethodPerformanceFrame;
 
 // Diagnostics belong to one synchronous export and never authorize reuse or
-// affect timeout/admission. A diagnostic session selects one method or aggregates the export.
+// affect decompilation. A diagnostic session selects one method or aggregates the export.
 class MethodPerformanceSession {
  public:
   using Observer = void (*)(void*, const MethodPerformanceSample&) noexcept;

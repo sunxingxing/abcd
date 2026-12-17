@@ -3,7 +3,6 @@
 
 #ifndef ABCD_SOURCE_PRINTED_SOURCE_H_
 #define ABCD_SOURCE_PRINTED_SOURCE_H_
-#include "abcd/source/method_limits.h"
 
 #include "abcd/analysis/internal_value_failure.h"
 #include <cstddef>
@@ -117,7 +116,7 @@ struct OmittedClassMember {
   abc::EntityOffset constructor;
   abc::EntityOffset member;
   abc::EntityOffset method;
-  std::variant<analysis::SemanticProofError, analysis::ExceptionInputError, MethodLimitError,
+  std::variant<analysis::SemanticProofError, analysis::ExceptionInputError,
       ExceptionControlError, analysis::EnvironmentFlowError, analysis::SemanticError, CallReferenceError, CompletionError> cause;
   std::optional<abc::CodeOffset> pc;
   std::optional<abc::CodeOffset> working_pc;
@@ -133,7 +132,6 @@ struct OmittedClassMember {
   std::optional<OmissionCauseId> later_causes;
   std::optional<TreeLocation> later_location;
   std::optional<CallReferenceEvidence> later_reference;
-  std::optional<std::chrono::milliseconds> elapsed;
   std::vector<FrameCloseArrival> frame_close_arrivals;
   std::optional<std::size_t> frame_binding_candidates;
   bool frame_capture_ancestry_required = false;

@@ -907,7 +907,7 @@ ControlResult BuildControlPlan(
     const auto checked = VerifyControlPlan(graph, plan);
     if (const auto* error = std::get_if<ControlError>(&checked)) return *error;
     return plan;
-  } catch (ControlFailure failure) {
+  } catch (ControlFailure& failure) {
     if (failure.control.decision) MapControlLocations(failure.control, [&](ControlLocation& location) {
       if (location.origin != ControlOriginKind::kBlock || location.source >= graph.blocks.size()) return;
       const auto& block = graph.blocks[location.source];
@@ -917,7 +917,7 @@ ControlResult BuildControlPlan(
       const auto& origin = graph.origins[op.origin.value];
       location.working_pc = origin.pc; location.pc = origin.original.value_or(origin.pc);
     });
-    return failure;
+    return std::move(failure);
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }

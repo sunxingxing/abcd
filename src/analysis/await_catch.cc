@@ -325,8 +325,6 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
       const auto* awaited = suffix_await ? &awaits[suffix_await - 1] : nullptr;
       const auto index = static_cast<std::size_t>(site.base() - body.instructions.begin() - 1);
       while (suffix_exit && index < completed_exits[suffix_exit - 1].first.value) { --suffix_exit; }
-      const auto lifted = LiftSemanticInstruction(*site, profile, frame_size);
-      const auto* instruction = std::get_if<SemanticInstruction>(&lifted);
       // A closed suffix with no possible reads proves a register dead even
       // through branches/loops. Keep the straight-prefix overwrite proof too;
       // neither proof treats a branch or an unknown register effect as an exit.
@@ -360,6 +358,13 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
       } else if (folded_protocol && ((region && site->offset == Start(*region)) || (awaited && site->offset == awaited->await))) {
         if (const auto dispatch_target = target_at(site->offset)) target(dispatch_target->handler_pc);
       }
+      // Native exits reset both proof paths without consulting the operation.
+      // For other sites both paths must use this original (pre-normalization) body.
+      std::optional<InstructionLift> lifted;
+      if (!native_exit) lifted.emplace(LiftSemanticInstruction(*site, profile, frame_size));
+      const auto* instruction = lifted ? std::get_if<SemanticInstruction>(&*lifted) : nullptr;
+      const auto coroutine = !native_exit && !instruction
+          ? std::optional{LiftCoroutineInstruction(site->decoded, frame_size)} : std::nullopt;
       // Raw operand effects can omit hidden frame windows (arguments). Only
       // full semantic lifting may declare the suffix's read set complete.
       if (folded_protocol || native_exit) {
@@ -397,14 +402,13 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         const bool protocol = region && (site->offset == Start(*region) ||
             site->offset == region->suspend || site->offset == region->resume ||
             site->offset == region->mode);
-        const auto coroutine = LiftCoroutineInstruction(site->decoded, frame_size);
         const auto read = [&](const ScalarSlot& slot) {
           if (const auto* reg = std::get_if<abc::RegisterId>(&slot))
             suffix_reads.Assign(position(reg->value), position(std::uint64_t(reg->value) + 1), FirstUse::kRead);
         };
-        if (const auto* transfer = std::get_if<CoroutineTransfer>(&coroutine); protocol && transfer) {
+        if (const auto* transfer = std::get_if<CoroutineTransfer>(&*coroutine); protocol && transfer) {
           read(transfer->state); read(transfer->value);
-        } else if (const auto* value = std::get_if<CoroutineRead>(&coroutine); protocol && value) {
+        } else if (const auto* value = std::get_if<CoroutineRead>(&*coroutine); protocol && value) {
           read(value->state);
         } else if constexpr (std::is_same_v<Certificate, YieldSite>) {
           // The owner has checked both explicit iterator-result operands.
@@ -421,8 +425,7 @@ std::variant<AwaitCatchProof, AwaitCatchFailure> ProveCatchInputs(
         // only observe this tail's own definitions; state is owner-private.
         uses.Reset(FirstUse::kExit);
       } else if (!instruction) {
-        const auto coroutine = LiftCoroutineInstruction(site->decoded, frame_size);
-        const auto* transfer = std::get_if<CoroutineTransfer>(&coroutine);
+        const auto* transfer = std::get_if<CoroutineTransfer>(&*coroutine);
         const auto next = site.base();
         // The owner proved this final settlement/return tail and private state.
         // It exits without observing other registers. Do not treat arbitrary

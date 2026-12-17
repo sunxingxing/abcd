@@ -112,7 +112,7 @@ std::variant<ForInEvents, ForInFailure> BuildForInEvents(
     q.Reserve(result.loops, plan.loops.size());
     for (const auto& loop : plan.loops) { result.loops.push_back(events.Pair(loop)); }
     return result;
-  } catch (ForInFailure failure) { return failure;
+  } catch (const ForInFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { q.witness.kind = Error::kResourceLimit; return q.witness;
   } catch (const std::length_error&) { q.witness.kind = Error::kResourceLimit; return q.witness; }
 }
@@ -127,7 +127,7 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInEvents(
       q.Require(events.Pair(plan.loops[i]) == proof.loops[i]);
     }
     return std::uint64_t{};
-  } catch (ForInFailure failure) { return failure;
+  } catch (const ForInFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { q.witness.kind = Error::kResourceLimit; return q.witness;
   } catch (const std::length_error&) { q.witness.kind = Error::kResourceLimit; return q.witness; }
 }

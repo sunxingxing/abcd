@@ -80,7 +80,7 @@ std::optional<analysis::PrivateNameWindow> ReadPrivateNameWindow(const corpus::A
 }
 
 struct PrivateMethodBody {
-  abc::MethodBody body;
+  std::shared_ptr<const abc::MethodBody> body;
   abc::FrameLayout frame;
   abc::FunctionKind kind;
 
@@ -126,15 +126,10 @@ std::optional<PrivateMethodBody> ReadPrivateMethodBody(const corpus::AbcFile& fi
   const auto& method = index.methods[position.value];
   const auto frame = ReadPrivateMethodFrame(file, header, index, method);
   if (!frame) return {};
-  auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code);
-  auto* body = std::get_if<abc::MethodBody>(&decoded);
+  auto decoded = abc::BorrowMethodBody(file, header.profile, *method.code);
+  auto* body = std::get_if<std::shared_ptr<const abc::MethodBody>>(&decoded);
   if (!body) return {};
-  try {
-    return PrivateMethodBody{std::move(*body), frame->frame, frame->kind, position};
-  } catch (const TreeStructureError&) {
-    // Failure to retain optional field evidence cannot invalidate the prefix.
-    return {};
-  }
+  return PrivateMethodBody{std::move(*body), frame->frame, frame->kind, position};
 }
 
 // Bind template ordinals to the runtime method interval, not the field
@@ -181,7 +176,7 @@ std::optional<PrivateFieldInitialization> ReadPrivateFieldInitialization(const c
   if (!target) return {};
   const auto method = ReadPrivateMethodBody(file, header, index, *target);
   if (!method) return {};
-  auto proven = ProvePrivateFieldInitialization(method->body, header.profile, method->frame,
+  auto proven = ProvePrivateFieldInitialization(*method->body, header.profile, method->frame,
       window, member.class_depth);
   auto* fields = std::get_if<PrivateFieldInitialization>(&proven);
   if (!fields) return {};
@@ -235,7 +230,7 @@ std::optional<PrivateInitializerCall> ReadPrivateInitializerCall(const corpus::A
   const bool complete = read == PrivateConstructorRead::kCompleteClass;
   const auto prefix = complete && kSourceResourceFailures == ResourceFailureScope::kExcluded
       ? BaseInitializationPrefix::kUnobservedReceiver : BaseInitializationPrefix::kInert;
-  const auto matched = ProveBaseInstanceInitialization(method->body, method->frame,
+  const auto matched = ProveBaseInstanceInitialization(*method->body, method->frame,
       site.retained_member->slot, header.profile, prefix);
   const auto* call = std::get_if<BaseInitializationCall>(&matched);
   if (!call) return {};

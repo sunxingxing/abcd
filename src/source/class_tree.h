@@ -99,7 +99,7 @@ VerifyClassSelfClassDraft(const ClassSelfInitializationInput&,
 struct ClassMemberOmission {
   ClassTreeContext context;
   std::variant<analysis::SemanticProofFailure, analysis::ExceptionInputFailure,
-      PhasedControlFailure, PhasedFlowFailure, MethodTimeout, analysis::SemanticFailure, CallPlanFailure, CompletionError> failure;
+      PhasedControlFailure, PhasedFlowFailure, analysis::SemanticFailure, CallPlanFailure, CompletionError> failure;
   abc::EntityOffset root;
   abc::EntityOffset method;
   std::optional<abc::EntityOffset> parent;
@@ -113,8 +113,7 @@ struct ClassMemberOmission {
         if (proof.input_gap) return proof.input_gap->cause.pc;
         return {};
       }
-      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout> ||
-                         std::is_same_v<std::decay_t<decltype(proof)>, CompletionError>) return {};
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, CompletionError>) return {};
       else return proof.pc;
     }, failure);
   }
@@ -138,21 +137,6 @@ struct ClassMemberOmission {
       return (method != root) == nested && creation.has_value() == nested &&
           parent.has_value() == nested && creation_pc.has_value() == nested &&
           (!creation || (parent == creation->parent && creation_pc == creation->pc));
-    }
-    if (const auto* timeout = std::get_if<MethodTimeout>(&failure)) {
-      if (timeout->kind != MethodLimitError::kTimeout || timeout->elapsed <= kMethodTimeout ||
-          timeout->method != method || root != context.Target() || context.Constructor() ||
-          parent.has_value() != creation_pc.has_value() || (method != root) != parent.has_value() ||
-          working_pc) return false;
-      if (!later_body) return true;
-      const auto* built = std::get_if<MethodTimeout>(&later_body->cause);
-      const auto& creation = later_body->failure_creation;
-      return built && built->method == method && built->elapsed == timeout->elapsed &&
-          later_body->method == method && later_body->family_root == root && later_body->first_owner &&
-          (method != root) == creation.has_value() &&
-          (!creation || (parent == creation->parent && creation_pc == creation->pc)) &&
-          later_body->reserved_owners && later_body->reserved_owners <=
-              std::uint64_t{UINT32_MAX} + 1 - later_body->first_owner->value;
     }
     if(later_body) {
       const auto* tree=std::get_if<FunctionTreeFailure>(&later_body->cause);
@@ -180,8 +164,7 @@ struct ClassMemberOmission {
             earlier->renewal->frame_join->phase == proof.renewal->frame_join->phase &&
             earlier->renewal->frame_join->frames == proof.renewal->frame_join->frames;
       }
-      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, MethodTimeout> ||
-                         std::is_same_v<std::decay_t<decltype(proof)>, CallPlanFailure>) return false;
+      else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, CallPlanFailure>) return false;
       else if constexpr (std::is_same_v<std::decay_t<decltype(proof)>, analysis::SemanticFailure>)
         return !context.Constructor() && !later_body && working_pc && (method != root) == parent.has_value() &&
             proof.kind == analysis::SemanticError::kUnnormalizedGeneratorEntry;

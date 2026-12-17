@@ -50,10 +50,10 @@ std::variant<SendableMetadata, SendableFailure> ReadSendableMetadata(
     require(position && position->value < index.methods.size(), Error::kOwner);
     const auto& owner = index.methods[position->value];
     require(owner.offset == method && owner.owner_offset == record && owner.code, Error::kOwner);
-    auto body = take(abc::DecodeMethodBody(file, header.profile, *owner.code), Error::kCreation);
-    const auto site = std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
+    auto body = take(abc::BorrowMethodBody(file, header.profile, *owner.code), Error::kCreation);
+    const auto site = std::lower_bound(body->instructions.begin(), body->instructions.end(), pc,
         [](const auto& a, abc::CodeOffset b) { return a.offset < b; });
-    require(site != body.instructions.end() && site->offset == pc, Error::kCreation);
+    require(site != body->instructions.end() && site->offset == pc, Error::kCreation);
     require(site->decoded.opcode == abc::Opcode::kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8, Error::kCreation);
     at.pc = pc;
     const auto creation = take(analysis::LiftClassCreation(site->decoded), Error::kCreation);

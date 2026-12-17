@@ -96,7 +96,7 @@ class MethodTiming {
     const auto elapsed = elapsed_.time + (now - started_);
     if (elapsed < kSlowMethodTime) return;
     const auto duration = std::chrono::ceil<std::chrono::milliseconds>(elapsed);
-    const bool over_baseline = elapsed > kMethodTimeout;
+    const bool over_baseline = elapsed > kMethodTimeBaseline;
     if (!elapsed_.warned || (over_baseline && !elapsed_.over_baseline)) {
       elapsed_.warned = true;
       elapsed_.over_baseline = over_baseline;

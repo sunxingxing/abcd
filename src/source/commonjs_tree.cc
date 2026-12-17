@@ -118,7 +118,7 @@ RecordSourceResult BuildCommonJsTree(
       auto refusal = RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
       const auto& reason = refusal.failure;
       if (host || mode != RecordSourceMode::kVerified || identity.contract != SourceContract::kLanguageSourceV10 ||
-          reason.method_timeout || !reason.call_reference || !NeedsSavedReceiver(*reason.call_reference))
+          !reason.call_reference || !NeedsSavedReceiver(*reason.call_reference))
         return refusal;
       // Building consumes the family. The explicit receiver changes the
       // evaluation plan, so rebuild once against the same loader context.

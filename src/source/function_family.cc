@@ -17,8 +17,13 @@ enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
 }  // namespace
 
 void ConstructedFamily::ReleaseWorkingFlows() {
-  for (auto& member : members)
+  for (auto& member : members) {
     member.flow = TreeFlow{.original = std::move(member.flow.original)};
+    // Instruction sources have a separate lifetime for prepared emission.
+    member.incoming.reset();
+    std::vector<CarriedCapture>().swap(member.carried);
+    std::vector<CarriedCapture>().swap(member.source_carried);
+  }
 }
 
 std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(

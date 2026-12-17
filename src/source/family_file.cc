@@ -647,7 +647,7 @@ class FamilyReader {
     }
     return false;
   }
-  void PrepareClassProjection(FileFamilyMember& member, FamilyId id, ClassRootBinding root_binding) try {
+  void PrepareClassProjection(FileFamilyMember& member, FamilyId id, ClassRootBinding root_binding) {
     auto* phase = member.function.Phase();
     const auto creator = phase ? ClassCreator{*phase} : ClassCreator{member.function.Normal()};
     const auto storage = id == FileFamily::kRoot && class_mode_ == FamilyClassMode::kRetainRoot &&
@@ -694,8 +694,6 @@ class FamilyReader {
     if (const auto* error = std::get_if<ClassInitializerError>(&projected)) Fail(*error);
     member.class_projection.emplace(std::get<ClassProjection>(std::move(projected)));
     if (timing) timing->Finish();
-  } catch (const MethodTimeout& timeout) {
-    throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
   }
   bool SupportsModuleSendableSlots(abc::EntityOffset record) const {
     return modules_ && modules_->SupportsSendableSlots(file_, record);
@@ -726,7 +724,7 @@ class FamilyReader {
     const auto* slots = ProveModuleSlots(owner.Position());
     return slots && slots->Reads(owner.Position()) ? slots : nullptr;
   }
-  const SendableModuleSlots* ProveModuleSlots(abc::MethodPosition position) try {
+  const SendableModuleSlots* ProveModuleSlots(abc::MethodPosition position) {
     if (result_.sendable_slots) return &*result_.sendable_slots;
     if (sendable_slots_checked_ || !modules_ || !class_sites_ ||
         class_mode_ != FamilyClassMode::kRetainRoot ||
@@ -746,8 +744,6 @@ class FamilyReader {
       timing.Finish();
     }
     return result_.sendable_slots ? &*result_.sendable_slots : nullptr;
-  } catch (const MethodTimeout& timeout) {
-    throw FamilyFileFailure{timeout, timeout.method, {}, {}, root_};
   }
   void InitializedModuleFunctions(const FilePhasedFunction& entry, const SendableModuleInitialization& initialized,
       SendableModuleSlots::Census& readers) {
@@ -977,17 +973,15 @@ class FamilyReader {
       const ClassPrivateInstallation* private_class = nullptr) {
     Require(position.value < index_.methods.size() && index_.methods[position.value].code, Error::kMethod);
     MethodElapsed elapsed;
-    try {
-      MethodTiming timing(index_.methods[position.value].offset, elapsed);
-      auto function = [&] {
-        const MethodPerformanceScope performance(MethodPhase::kRead);
-        return ReadMethodBody(position, owner, entry_frames, mode, modules_input, inherited, carried_environment,
-            occurrence, private_fields, root_creator, class_site, private_class);
-      }();
-      timing.Finish();
-      function.Elapsed() = elapsed;
-      return function;
-    } catch (const MethodTimeout& timeout) { Fail(timeout); }
+    MethodTiming timing(index_.methods[position.value].offset, elapsed);
+    auto function = [&] {
+      const MethodPerformanceScope performance(MethodPhase::kRead);
+      return ReadMethodBody(position, owner, entry_frames, mode, modules_input, inherited, carried_environment,
+          occurrence, private_fields, root_creator, class_site, private_class);
+    }();
+    timing.Finish();
+    function.Elapsed() = elapsed;
+    return function;
   }
   FamilyFunction ReadMethodBody(abc::MethodPosition position, const FunctionContext* owner,
       analysis::EntryFrameCount entry_frames, InputCaptureMode mode,

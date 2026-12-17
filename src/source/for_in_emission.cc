@@ -394,7 +394,7 @@ std::variant<ForInEmissionView, ForInFailure> BuildForInEmissionView(const Value
     const EvaluationPlan* evaluation) {
   detail::ForInChecks q;
   try { return Build(g, regions, control, plan, events, q, projected, evaluation); }
-  catch (ForInFailure error) { return error; }
+  catch (const ForInFailure& error) { return error; }
   catch (const std::bad_alloc&) { q.witness.kind = ForInError::kResourceLimit; return q.witness; }
   catch (const std::length_error&) { q.witness.kind = ForInError::kResourceLimit; return q.witness; }
 }
@@ -453,7 +453,7 @@ std::variant<std::uint64_t, ForInFailure> VerifyForInCopyState(const ValueProgra
       }
     }
     return std::uint64_t{};
-  } catch (ForInFailure error) { return error;
+  } catch (const ForInFailure& error) { return error;
   } catch (const std::bad_alloc&) { return ForInFailure{ForInError::kResourceLimit};
   } catch (const std::length_error&) { return ForInFailure{ForInError::kResourceLimit}; }
 }

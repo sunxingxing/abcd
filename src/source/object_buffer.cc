@@ -277,8 +277,6 @@ ObjectBufferResult ReadObjectBuffer(const analysis::BufferedObjectCreation& crea
     }
     return ObjectBuffer{std::move(std::get<abc::LiteralArray>(read)),
                         std::move(keys), std::move(values), std::move(order)};
-  } catch (ObjectBufferError error) {
-    return fail(error);
   } catch (const std::bad_alloc&) {
     return fail(ObjectBufferError::kResourceLimit);
   } catch (const std::length_error&) {

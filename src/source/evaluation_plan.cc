@@ -972,7 +972,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
                 fields.fields.resize(graph.ops.size());
                 fields.prefix_fields.resize(graph.ops.size());
                 fields.commits.resize(graph.ops.size());
-                fields.prefixes.reserve(graph.ops.size());
               }
               const auto first = fields.prefixes.size();
               auto end = serial;
@@ -1135,7 +1134,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
             if (prefixes.operands.empty()) {
               prefixes.operands.resize(graph.uses.size());
               prefixes.owners.resize(graph.ops.size());
-              prefixes.roots.reserve(graph.ops.size());
             }
             const auto attach = [&](analysis::OpId root, std::uint32_t count) {
               Require(count <= expected, Error::kInvalidGraph);
@@ -1285,7 +1283,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (const auto* error = std::get_if<EvaluationFailure>(&expressions)) return *error;
       // Only argument prefixes outlive corridor scheduling. Its private
       // indexes and provisional expression partition have ended.
-      try {
+      {
         bool guarded_argument = false;
         {
           const auto selected = BuildPhaseSelectionOperands(graph, plan, guarded_argument,
@@ -1377,8 +1375,6 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           if (retryable) *retryable = error == Error::kCatchState;
           throw;
         }
-      } catch (...) {
-        throw;
       }
       phased_dominators = {};
     }
