@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <iostream>
 #include <source_location>
+#include <string_view>
 
 using namespace abcd;
 using namespace abcd::analysis;
@@ -197,22 +198,50 @@ void CheckCloseFramePorts(const ExceptionFlow& flow, const CloseCompletionSummar
     break;
   }
 }
-void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,SourceContract contract=kSourceContract) {
+// Independent sites from ark_disasm for iterator_protocol.
+struct Sites {
+  unsigned initial, done, reset, call;
+  std::uint8_t closed, other;
+};
+constexpr Sites original_return{34,56,103,121,7,10},original_throw{34,56,94,112,7,10};
+// Reset v5 before the copy to v7 feeds the exceptional close.
+constexpr Sites optimized_return{35,55,88,113,5,3},optimized_throw{21,41,64,80,2,1};
+
+void Method(bool optimized,const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,SourceContract contract=kSourceContract) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
+  const auto& sites=method.offset.value==423?(optimized?optimized_return:original_return):
+      (optimized?optimized_throw:original_throw);
   const bool carry=mutation==Mutation::kFrameCarry || mutation==Mutation::kChangingCarry;
   if(carry) {
     // Return the carried input in the fixture's normal return-close. A
     // backedge copy creates a loop phi without changing the input identity.
-    constexpr unsigned kReturnLoad=246,kLatch=309;
-    constexpr std::uint8_t kInput=3;
-    const auto operand=mutation==Mutation::kFrameCarry?kInput:
+    const unsigned return_load=optimized?241:246;
+    const std::uint8_t input_slot=optimized?method.code->registers+3:3;
+    const auto operand=mutation==Mutation::kFrameCarry?input_slot:
         static_cast<std::uint8_t>(method.code->registers+2); // receiver, a distinct entry value
-    auto copy=test::Body({static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8),kInput,operand}).instructions.front();
-    copy.offset={kLatch};
-    const auto shift=[&](std::uint32_t pc){return pc>kLatch?pc+copy.decoded.size:pc;};
+    auto copy=test::Body({static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8),input_slot,operand}).instructions.front();
+    // O1 folds the latch into a conditional branch. Split its taken edge
+    // so the carried copy runs only on another iteration.
+    unsigned latch=309;
+    if(optimized) {
+      auto branch=std::ranges::find_if(body.instructions,[](const auto& i){return i.offset.value==161;});
+      Check(branch!=body.instructions.end() && branch->branch_target);
+      latch=body.instructions.back().offset.value+body.instructions.back().decoded.size;
+      auto jump=test::Body({0x98,0,0,0,0}).instructions.front();
+      jump.offset={latch};
+      jump.branch_target=branch->branch_target;
+      Check(latch-branch->offset.value<=INT8_MAX);
+      branch->branch_target=abc::CodeOffset{latch};
+      branch->decoded.operands[0].raw_bits=latch-branch->offset.value;
+      jump.decoded.operands[0].raw_bits=static_cast<std::uint32_t>(
+          std::int64_t(jump.branch_target->value)-latch-copy.decoded.size);
+      body.instructions.push_back(jump);
+    }
+    copy.offset={latch};
+    const auto shift=[&](std::uint32_t pc){return pc>latch?pc+copy.decoded.size:pc;};
     for(auto& instruction:body.instructions) {
-      if(instruction.offset.value==kReturnLoad)instruction.decoded.operands[0].raw_bits=kInput;
-      if(instruction.offset.value>=kLatch)instruction.offset.value+=copy.decoded.size;
+      if(instruction.offset.value==return_load)instruction.decoded.operands[0].raw_bits=input_slot;
+      if(instruction.offset.value>=latch)instruction.offset.value+=copy.decoded.size;
       if(instruction.branch_target) {
         instruction.branch_target->value=shift(instruction.branch_target->value);
         instruction.decoded.branch_delta=std::int64_t(instruction.branch_target->value)-instruction.offset.value;
@@ -232,7 +261,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   }
   if(mutation==Mutation::kSplitDone || mutation==Mutation::kCycleExit) {
     const auto end=body.instructions.back().offset.value+body.instructions.back().decoded.size;
-    const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[](const auto& i){return i.offset.value==56;});
+    const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[&](const auto& i){return i.offset.value==sites.done;});
     const auto target=*at->branch_target;
     auto jump=test::Body({0x98,0,0,0,0}).instructions.front();jump.offset={end};
     jump.branch_target=mutation==Mutation::kCycleExit?abc::CodeOffset{end}:target;
@@ -243,8 +272,8 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     body.instructions.push_back(jump);
   }
   if(mutation==Mutation::kReset) {
-    const unsigned at=method.offset.value==423?103:94;
-    auto inserted=test::Body({0x03,0x61,0x07}).instructions;
+    const unsigned at=sites.reset;
+    auto inserted=test::Body({0x03,0x61,sites.closed}).instructions;
     const auto shift=[&](std::uint32_t pc){return pc>=at?pc+3:pc;};
     for(auto& i:body.instructions) {
       i.offset.value=shift(i.offset.value);
@@ -259,11 +288,12 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   if(mutation!=Mutation::kNone)for(auto& i:body.instructions) {
     if(mutation==Mutation::kRegisters)for(auto& operand:i.decoded.operands)
       if(operand.kind==abc::OperandKind::kRegister) {
-        if(operand.raw_bits==7)operand.raw_bits=15;else if(operand.raw_bits==15)operand.raw_bits=7;
+        const auto other=optimized?sites.other:15u;
+        if(operand.raw_bits==sites.closed)operand.raw_bits=other;else if(operand.raw_bits==other)operand.raw_bits=sites.closed;
       }
-    if(mutation==Mutation::kInitiallyClosed && i.offset.value==34)i.decoded=test::Body({0x02}).instructions[0].decoded;
-    if(mutation==Mutation::kReceiver && i.offset.value==(method.offset.value==423?121:112))i.decoded.operands[1].raw_bits=10;
-    if(mutation==Mutation::kInvertedDone && i.offset.value==56) {
+    if(mutation==Mutation::kInitiallyClosed && i.offset.value==sites.initial)i.decoded=test::Body({0x02}).instructions[0].decoded;
+    if(mutation==Mutation::kReceiver && i.offset.value==sites.call)i.decoded.operands[1].raw_bits=sites.other;
+    if(mutation==Mutation::kInvertedDone && i.offset.value==sites.done) {
       i.decoded.opcode=i.decoded.opcode==abc::Opcode::kJNEZ_IMM16?abc::Opcode::kJEQZ_IMM16:abc::Opcode::kJEQZ_IMM8;
     }
   }
@@ -459,7 +489,8 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
 int main(int argc,char** argv) {
   for (const bool split : {false, true}) CheckCloseFailureDispatch(split);
   for (const auto padding : {0U, 200U, 201U, 402U}) CheckCloseFrameIngress(padding);
-  Check(argc==2);
+  const bool optimized=argc==3 && std::string_view(argv[2])=="--o1";
+  Check(argc==2 || optimized);
   const auto file=std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   const auto hash=std::get<corpus::FileFingerprint>(file->Fingerprint());
   const auto header=std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size));
@@ -467,18 +498,18 @@ int main(int argc,char** argv) {
   unsigned tested=0;
   for(const auto& method:index.methods) if(method.offset.value==423 || method.offset.value==451) {
     ++tested;
-    Method({*file,header,index},method);
-    if(method.offset.value==451)Method({*file,header,index},method,0,Mutation::kNone,SourceContract::kLanguageSourceV4);
+    Method(optimized,{*file,header,index},method);
+    if(method.offset.value==451)Method(optimized,{*file,header,index},method,0,Mutation::kNone,SourceContract::kLanguageSourceV4);
     if(method.offset.value==423)for(auto contract:{SourceContract::kLanguageSourceV1,SourceContract::kLanguageSourceV2,SourceContract::kLanguageSourceV3,SourceContract::kLanguageSourceV4})
-      Method({*file,header,index},method,0,Mutation::kNone,contract);
-    Method({*file,header,index},method,0,Mutation::kRegisters);
-    Method({*file,header,index},method,0,Mutation::kSplitDone);
+      Method(optimized,{*file,header,index},method,0,Mutation::kNone,contract);
+    Method(optimized,{*file,header,index},method,0,Mutation::kRegisters);
+    Method(optimized,{*file,header,index},method,0,Mutation::kSplitDone);
     if(method.offset.value==423) {
-      Method({*file,header,index},method,0,Mutation::kFrameCarry);
-      Method({*file,header,index},method,0,Mutation::kChangingCarry);
+      Method(optimized,{*file,header,index},method,0,Mutation::kFrameCarry);
+      Method(optimized,{*file,header,index},method,0,Mutation::kChangingCarry);
     }
-    for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method({*file,header,index},method,0,mutation);
-    for(unsigned n:{200,201,400,800}) Method({*file,header,index},method,n,
+    for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method(optimized,{*file,header,index},method,0,mutation);
+    for(unsigned n:{200,201,400,800}) Method(optimized,{*file,header,index},method,n,
         Mutation::kNone,SourceContract::kLanguageSourceV4);
   }
   Check(tested==2);
