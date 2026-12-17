@@ -12,13 +12,13 @@ import {copyFileSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-const [structure, fixtures] = process.argv.slice(2);
+const [structure, fixtures, profile = ''] = process.argv.slice(2);
 const cases = [{name: 'hoisted'}, {name: 'earlywrite'}];
 const directory = mkdtempSync(join(tmpdir(), 'abcd-language-source-'));
 try {
   const exportRecord = (name, flags) => {
     const output = join(directory, `out-${name}-${flags.length}`);
-    const run = spawnSync(structure, [join(fixtures, name + '.abc'), output, '--value-source', ...flags],
+    const run = spawnSync(structure, [join(fixtures, profile, name + '.abc'), output, '--workers', '8', '--value-source', ...flags],
         {encoding: 'utf8'});
     assert.equal(run.status, 0, run.stderr);
     const manifest = JSON.parse(readFileSync(join(output, 'manifest.json'), 'utf8'));

@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,copyFileSync,rmSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
-const [structure,semantic,fixtures]=process.argv.slice(2);
+const [structure,semantic,fixtures, profile = '']=process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-logical-coverage-'));
 try {
  const oracle=join(dir,'oracle.mjs');copyFileSync(join(fixtures,'coverage.js'),oracle);
@@ -38,8 +38,8 @@ try {
  const expected=run(oracle);assert.ok(expected.every(r=>!r.trace.includes('valueOf')));
  let comparisons=0,mutants=0;
  for(const [label,flags] of [['default',[]],['source',['--language-source']]]) {
-   const out=join(dir,label),abc=join(fixtures,'coverage.abc');
-   const p=spawnSync(structure,[abc,out,'--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(p.status,0,p.stderr);
+   const out=join(dir,label),abc=join(fixtures, profile, 'coverage.abc');
+   const p=spawnSync(structure,[abc,out,'--workers','8','--value-source',...flags],{encoding:'utf8',timeout:30000});assert.equal(p.status,0,p.stderr);
    const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
    assert.equal(records.length,1);assert.equal(records[0].source_status,0,JSON.stringify(records[0]));
    const file=join(out,records[0].source),text=readFileSync(file,'utf8');
