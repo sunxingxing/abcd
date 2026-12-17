@@ -8,6 +8,7 @@
 #include "analysis/ssa_fixture.h"
 #include <algorithm>
 #include <iostream>
+#include <string_view>
 
 using namespace abcd;
 using namespace abcd::analysis;
@@ -150,8 +151,27 @@ void GuardedCloseInputs(GuardTransport variant, unsigned copies = 1) {
 }
 enum class Mutation { kNone,kInitiallyClosed,kReset,kReceiver,kInvertedDone,kRegisters,kSplitDone,kCycleExit,kCopyDone,kInitializeDone,kCopyState,kObserveCopiedState,kBackedgeGuard,kSpillReturn,kExposeState };
 enum class ConstantClose { kNone, kExecutes, kExecutesInverted, kBypasses, kAllExecute, kAllExecuteInverted };
-void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned copies=0,ConstantClose constant_close=ConstantClose::kNone,bool optimized_nested=false) {
+// Test-only oracle from ark_disasm. O1 redirects missing-return breaks
+// straight to the exit and coalesces some of the close-state copies.
+struct OrdinarySites {
+  unsigned guard, branch, state, copy, return_guard, return_branch, return_copy, return_load;
+  unsigned read, return_read, catch_read, after, entry, value, returned, broken, header, propagate;
+  std::array<unsigned,6> exceptions;
+};
+constexpr OrdinarySites original{87,92,95,103,178,183,194,246,
+  105,196,271,312,85,61,248,155,37,307,{139,146,150,230,237,241}};
+constexpr OrdinarySites optimized_sites{77,82,86,88,163,168,181,241,
+  98,183,255,282,75,60,243,82,38,280,{141,148,150,221,232,234}};
+
+void Method(bool optimized,const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned padding=0,Mutation mutation=Mutation::kNone,bool nested=false,unsigned register_shift=0,unsigned copies=0,ConstantClose constant_close=ConstantClose::kNone) {
   auto body=std::get<abc::MethodBody>(abc::DecodeMethodBody(file.file,file.header.profile,*method.code));
+  const auto& sites=optimized?optimized_sites:original;
+  const bool ordinary=method.offset.value==423;
+  const unsigned done=optimized?(ordinary?55:41):56;
+  const unsigned advance=optimized?(ordinary?40:26):39;
+  const unsigned state_pc=ordinary?sites.state:(optimized?65:86);
+  const unsigned copy_pc=ordinary?sites.copy:(optimized?67:94);
+  const std::uint8_t closed=optimized?(ordinary?5:2):7;
   const bool all_normal_closes = constant_close == ConstantClose::kAllExecute ||
       constant_close == ConstantClose::kAllExecuteInverted;
   if (constant_close != ConstantClose::kNone) {
@@ -166,8 +186,8 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       replacement[1].offset = {start + 1};
       if (invert) {
         auto branch = at + 2;
-        Check(branch->offset.value == end && branch->decoded.opcode == abc::Opcode::kJNEZ_IMM8);
-        branch->decoded.opcode = abc::Opcode::kJEQZ_IMM8;
+        Check(branch->offset.value == end && (branch->decoded.opcode == abc::Opcode::kJNEZ_IMM8 || branch->decoded.opcode == abc::Opcode::kJNEZ_IMM16));
+        branch->decoded.opcode = branch->decoded.opcode==abc::Opcode::kJNEZ_IMM16 ? abc::Opcode::kJEQZ_IMM16 : abc::Opcode::kJEQZ_IMM8;
         // Feed the literal directly into the opposite typed branch predicate.
         for (unsigned pc = start + 2; pc < end; ++pc) {
           auto nop = replacement[1];
@@ -179,16 +199,16 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
         body.instructions.insert(body.instructions.erase(at), replacement.begin(), replacement.end());
       }
     };
-    specialize(87, 92);
+    specialize(sites.guard, sites.branch);
     // Both normal closes start while open. Only the throw continuation
     // still reads flag storage, and its predecessors follow a close write.
-    if (all_normal_closes) specialize(178, 183);
+    if (all_normal_closes) specialize(sites.return_guard, sites.return_branch);
   }
   const bool copy_state=mutation==Mutation::kCopyState || mutation==Mutation::kObserveCopiedState;
   if(mutation==Mutation::kSplitDone || mutation==Mutation::kCycleExit || mutation==Mutation::kCopyDone ||
       mutation==Mutation::kInitializeDone) {
     const auto end=body.instructions.back().offset.value+body.instructions.back().decoded.size;
-    const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[](const auto& i){return i.offset.value==56;});
+    const auto at=std::find_if(body.instructions.begin(),body.instructions.end(),[&](const auto& i){return i.offset.value==done;});
     const auto target=*at->branch_target;
     at->branch_target=abc::CodeOffset{end};at->decoded.branch_delta=std::int64_t(end)-at->offset.value;
     at->decoded.operands[0].raw_bits=static_cast<std::uint32_t>(*at->decoded.branch_delta);
@@ -239,37 +259,49 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     // the flag through a temporary, then reuse that slot for a return copy.
     using Op = abc::Opcode;
     const auto op = [](Op code) { return static_cast<std::uint8_t>(code); };
-    constexpr std::uint8_t temp = 0, flag = 7, payload = 13;
+    const std::uint8_t temp = 0, flag = optimized?4:7, payload = optimized?5:13;
     for (auto& i : body.instructions) {
-      if (i.offset.value == 178 || (i.offset.value == 246 && mutation == Mutation::kExposeState)) {
+      if (i.offset.value == sites.return_guard || (i.offset.value == sites.return_load && mutation == Mutation::kExposeState)) {
         Check(i.decoded.opcode == Op::kLDA_V8);
-        i.decoded.operands[0].raw_bits = i.offset.value == 178 ? temp : flag;
+        i.decoded.operands[0].raw_bits = i.offset.value == sites.return_guard ? temp : flag;
       }
     }
-    insert(194, test::Body({op(Op::kMOV_V8_V8), temp, payload}).instructions);
-    insert(178, test::Body({op(Op::kLDTRUE), op(Op::kSTA_V8), payload,
+    insert(sites.return_copy, test::Body({op(Op::kMOV_V8_V8), temp, payload}).instructions);
+    insert(sites.return_guard, test::Body({op(Op::kLDTRUE), op(Op::kSTA_V8), payload,
                             op(Op::kMOV_V8_V8), temp, flag}).instructions);
   }
   if(mutation==Mutation::kReset || copy_state) {
-    const unsigned at=method.offset.value==423?103:94;
-    auto inserted=mutation==Mutation::kReset?test::Body({0x03,0x61,0x07}).instructions:
+    // O1 elides the dead true store on the unconditional throw path.
+    // Reintroduce it only for variants exercising a copied state update.
+    if(optimized && !ordinary && copy_state)
+      insert(64,test::Body({0x02,0x61,closed}).instructions);
+    const unsigned at=optimized && !ordinary && !copy_state?64:copy_pc;
+    auto inserted=mutation==Mutation::kReset?test::Body({0x03,0x61,closed}).instructions:
         std::vector<abc::BodyInstruction>{};
     if(copy_state) {
-      const auto state_pc=method.offset.value==423?95u:86u;
       const auto store=std::find_if(body.instructions.begin(),body.instructions.end(),[&](const auto& i){return i.offset.value==state_pc;});
       Check(store!=body.instructions.end() && store->decoded.opcode==abc::Opcode::kSTA_V8);
-      Check(store->decoded.operands[0].raw_bits==7 && copies);
+      Check(store->decoded.operands[0].raw_bits==closed && copies);
       // Split the true update across otherwise dead locals. Any later read,
-      // including the exception handler, still sees the same state in r7.
-      store->decoded.operands[0].raw_bits=0;
+      // including the exception handler, still sees the same flag.
+      const std::uint8_t scratch=optimized && !ordinary?method.code->registers:0;
+      if(scratch) {
+        // O1 keeps the receiver live in v0. Reserve two distinct locals
+        // immediately below the argument bank for the copy chain.
+        for(auto& instruction:body.instructions)
+          for(auto& operand:instruction.decoded.operands)
+            if(operand.kind==abc::OperandKind::kRegister && operand.raw_bits>=scratch)
+              operand.raw_bits+=2;
+      }
+      store->decoded.operands[0].raw_bits=scratch;
       if(mutation==Mutation::kObserveCopiedState) {
         // An observable use of the literal prevents it from becoming
         // private iterator state, even though the copy itself is valid.
-        inserted=test::Body({0x60,0x00,0x40,0x00,0x06,0x00}).instructions;
+        inserted=test::Body({0x60,scratch,0x40,0x00,0x06,0x00}).instructions;
       }
-      std::uint8_t source=0;
+      std::uint8_t source=scratch;
       for(unsigned i=0;i<copies;++i) {
-        const auto target=static_cast<std::uint8_t>(i+1==copies?7:1-source);
+        const auto target=static_cast<std::uint8_t>(i+1==copies?closed:scratch+(source==scratch));
         inserted.push_back(test::Body({0x45,target,source}).instructions.front());
         source=target;
       }
@@ -277,21 +309,22 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     insert(at, std::move(inserted));
   }
   if(mutation!=Mutation::kNone)for(auto& i:body.instructions) {
-    if(mutation==Mutation::kBackedgeGuard && i.offset.value==92) {
+    if(mutation==Mutation::kBackedgeGuard && i.offset.value==sites.branch) {
       // The header dominates the read even on paths that never traverse this
       // backedge. The guard is identifiable; the changed continuation must
       // still fail the separate pending-break proof.
-      i.branch_target=abc::CodeOffset{37};
+      i.branch_target=abc::CodeOffset{sites.header};
       i.decoded.branch_delta=std::int64_t(i.branch_target->value)-i.offset.value;
       i.decoded.operands[0].raw_bits=static_cast<std::uint8_t>(*i.decoded.branch_delta);
     }
     if(mutation==Mutation::kRegisters)for(auto& operand:i.decoded.operands)
       if(operand.kind==abc::OperandKind::kRegister) {
-        if(operand.raw_bits==7)operand.raw_bits=15;else if(operand.raw_bits==15)operand.raw_bits=7;
+        const auto other=optimized?1u:15u;
+        if(operand.raw_bits==closed)operand.raw_bits=other;else if(operand.raw_bits==other)operand.raw_bits=closed;
       }
-    if(mutation==Mutation::kInitiallyClosed && i.offset.value==34)i.decoded=test::Body({0x02}).instructions[0].decoded;
-    if(mutation==Mutation::kReceiver && i.offset.value==(method.offset.value==423?121:112))i.decoded.operands[1].raw_bits=10;
-    if(mutation==Mutation::kInvertedDone && i.offset.value==56) {
+    if(mutation==Mutation::kInitiallyClosed && i.offset.value==(optimized?(ordinary?35:21):34))i.decoded=test::Body({0x02}).instructions[0].decoded;
+    if(mutation==Mutation::kReceiver && i.offset.value==(optimized?(ordinary?113:80):(ordinary?121:112)))i.decoded.operands[1].raw_bits=optimized?(ordinary?3:1):10;
+    if(mutation==Mutation::kInvertedDone && i.offset.value==done) {
       i.decoded.opcode=i.decoded.opcode==abc::Opcode::kJNEZ_IMM16?abc::Opcode::kJEQZ_IMM16:abc::Opcode::kJEQZ_IMM8;
     }
   }
@@ -309,14 +342,15 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     body.instructions.insert(body.instructions.begin(),padding,nop);
     for(unsigned i=0;i<padding;++i) body.instructions[i].offset={i};
   }
-  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(method.code->registers+register_shift,method.code->arguments,{}));
+  const auto locals=method.code->registers+register_shift+(optimized && !ordinary && copy_state?2:0);
+  const auto frame=std::get<abc::FrameLayout>(abc::BuildFrameLayout(locals,method.code->arguments,{}));
   const auto flow=std::get<ExceptionFlow>(BuildExceptionFlow(body,file.header.profile,frame.registers, {},&frame));
 
   const auto ssa=std::get<ExceptionSsa>(ExceptionSsa::Build(flow,frame.registers));
   std::vector<EntryValueFact> entries;
   for(std::uint32_t v=0;v<ssa.Values().size();++v)
     if(std::holds_alternative<MethodEntry>(ssa.Values()[v].origin))
-      if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=method.code->registers+register_shift)
+      if(const auto* reg=std::get_if<abc::RegisterId>(&ssa.Values()[v].slot);reg && reg->value>=locals)
         entries.push_back({{v},ValueKinds::Language()});
   const auto env=std::get<EnvironmentFlow>(AnalyzeExceptionEnvironments(flow));
   const auto values=std::get<ExceptionValueFlow>(ExceptionValueFlow::Build(flow,ssa,entries,
@@ -339,9 +373,9 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     const auto& entries = std::get<CloseEntries>(result);
     Check(entries.closes.size() == 3);
     const auto& close = entries.closes.front();
-    Check(close.predicate == Node(flow, 92 + padding, ExceptionPhase::kCommit));
+    Check(close.predicate == Node(flow, sites.branch + padding, ExceptionPhase::kCommit));
     Check(!close.state_slot);
-    Check(close.state_write == Node(flow, 95 + padding, ExceptionPhase::kCommit));
+    Check(close.state_write == Node(flow, sites.state + padding, ExceptionPhase::kCommit));
     Check(close.entries.size() == 1 && close.entries.front().entry.pending.kind == PendingCompletionKind::kBreak);
     Check(std::holds_alternative<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,entries)));
     const auto result = AnalyzeCloseCompletion(body, file.header.profile, graph, input, regions,
@@ -386,7 +420,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
       case Mutation::kCycleExit:Check(kind==CloseEntryError::kContinuation);break;
       case Mutation::kBackedgeGuard:
         Check(kind==CloseEntryError::kContinuation);
-        Check(std::get<CloseEntryFailure>(result).node==Node(flow,39+padding,ExceptionPhase::kBefore));
+        Check(std::get<CloseEntryFailure>(result).node==Node(flow,advance+padding,ExceptionPhase::kBefore));
         break;
       case Mutation::kNone:case Mutation::kRegisters:case Mutation::kSplitDone:case Mutation::kCopyDone:
       case Mutation::kInitializeDone:case Mutation::kCopyState:case Mutation::kSpillReturn:Check(false);break;
@@ -403,31 +437,34 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
   Check(std::holds_alternative<std::uint64_t>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,derived)));
   if (mutation == Mutation::kSpillReturn) {
     const auto& close = derived.closes.at(1);
-    Check(close.state_write == Node(flow, 192 + padding, ExceptionPhase::kCommit));
+    Check(close.state_write == Node(flow, (optimized?177:192) + padding, ExceptionPhase::kCommit));
     Check(close.entries.size() == 1);
     const auto& pending = close.entries.front().entry.pending;
     Check(pending.kind == PendingCompletionKind::kReturn);
-    Check(pending.payload == CompletionPayload{*ssa.Write(Node(flow, 178 + padding, ExceptionPhase::kCommit))});
+    Check(pending.payload == CompletionPayload{*ssa.Write(Node(flow, sites.return_guard + padding, ExceptionPhase::kCommit))});
     const auto summary = AnalyzeCloseCompletion(body, file.header.profile, graph, input, regions,
         keys, scan, SourceContract::kLanguageSourceV4);
     const auto& completion = std::get<CloseCompletionSummary>(summary);
     Check(completion.entries.at(1).obligations[static_cast<unsigned>(CloseObligation::kPriority)].state ==
           CloseProofState::kVerified);
     auto forged = derived;
-    forged.closes[1].state_write = Node(flow, 200 + padding, ExceptionPhase::kCommit);
+    forged.closes[1].state_write = Node(flow, sites.return_copy + 6 + padding, ExceptionPhase::kCommit);
     Check(std::holds_alternative<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,forged)));
     return;
   }
   if(mutation==Mutation::kCopyState) {
     const auto expected=method.offset.value==423?PendingCompletionKind::kBreak:PendingCompletionKind::kThrow;
-    const auto at=method.offset.value==423?103u:94u;
-    const auto store=Node(flow,at+3*(copies-1)+padding,ExceptionPhase::kCommit);
+    const auto at=copy_pc;
+    const auto tail=Node(flow,at+3*(copies-1)+padding,ExceptionPhase::kCommit);
+    const auto literal=Node(flow,state_pc+padding,ExceptionPhase::kCommit);
+    // With the split O1 flag, the literal defines the closed state and
+    // the following transfers only forward it to the handler.
+    const auto store=optimized && ordinary?literal:tail;
     const auto close=std::find_if(derived.closes.begin(),derived.closes.end(),[&](const auto& c){return c.state_write==store;});
     Check(close!=derived.closes.end() && close->entries.size()==1);
     Check(close->entries[0].entry.pending.kind==expected);
     auto forged=derived;
-    const auto literal=Node(flow,(method.offset.value==423?95u:86u)+padding,ExceptionPhase::kCommit);
-    forged.closes[std::distance(derived.closes.begin(),close)].state_write=literal;
+    forged.closes[std::distance(derived.closes.begin(),close)].state_write=store==literal?tail:literal;
     Check(std::holds_alternative<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,forged)));
     return;
   }
@@ -484,7 +521,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
         if(result.state==CloseProofState::kMissing) {
           // Only standalone replay lacks activation evidence for the optimized
           // outer guard. Protocol replay must still preserve the pending return.
-          Check(optimized_nested && replay==CompletionReplay::kAwaits);
+          Check(optimized && replay==CompletionReplay::kAwaits);
           Check(result.missing && result.missing->priority==ClosePriorityReason::kGuardBypass);
           Check(entry.pending.kind==PendingCompletionKind::kReturn);
           ++bypasses;
@@ -492,7 +529,7 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
         // Entry/priority evidence grants no nested storage or topology ownership.
         Check(entry.obligations[static_cast<unsigned>(CloseObligation::kNested)].state==CloseProofState::kMissing);
       }
-      Check(bypasses==(optimized_nested && replay==CompletionReplay::kAwaits?1u:0u));
+      Check(bypasses==(optimized && replay==CompletionReplay::kAwaits?1u:0u));
       Check(std::holds_alternative<std::uint64_t>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,summary,SourceContract::kLanguageSourceV4)));
       auto forged=summary;forged.regions.erase(forged.regions.begin());
       Check(std::holds_alternative<CloseCompletionFailure>(VerifyCloseCompletion(body,file.header.profile,graph,input,regions,keys,scan,forged,SourceContract::kLanguageSourceV4)));
@@ -504,36 +541,36 @@ void Method(const IteratorKeyInput& file,const abc::MethodInfo& method,unsigned 
     Check(std::holds_alternative<CloseEntryFailure>(VerifyCloseEntries(body,file.header.profile,graph,input,regions,keys,scan,wrong)));
 
   } else if(method.offset.value==423) {
-    const auto& breaking=find(105);const auto& returning=find(196);
+    const auto& breaking=find(sites.read);const auto& returning=find(sites.return_read);
     Check(breaking.entries.size()==1 && returning.entries.size()==1);
     Check(breaking.entries[0].entry.pending.kind==PendingCompletionKind::kBreak);
-    Check(breaking.entries[0].entry.pending.target==CompletionTarget{Node(flow,312+padding,ExceptionPhase::kBefore)});
-    Check(breaking.entries[0].entry.edge.source==Node(flow,85+padding,ExceptionPhase::kCommit));
+    Check(breaking.entries[0].entry.pending.target==CompletionTarget{Node(flow,sites.after+padding,ExceptionPhase::kBefore)});
+    Check(breaking.entries[0].entry.edge.source==Node(flow,sites.entry+padding,ExceptionPhase::kCommit));
     Check(returning.entries[0].entry.pending.kind==PendingCompletionKind::kReturn);
     Check(std::holds_alternative<CompletionCaller>(returning.entries[0].entry.pending.target));
-    Check(returning.entries[0].entry.pending.payload==CompletionPayload{*ssa.Write(Node(flow,61+padding,ExceptionPhase::kCommit))});
-    Check(returning.entries[0].origin==Node(flow,248+padding,ExceptionPhase::kBefore));
-    Check(breaking.entries[0].origin==Node(flow,155+padding,ExceptionPhase::kCommit));
-    Check(breaking.relation.leaving.size()==7 && returning.relation.leaving.size()==7);
-    Check(breaking.iteration.loop_header==Node(flow,37+padding,ExceptionPhase::kBefore));
-    const auto& rethrowing=find(271);
+    Check(returning.entries[0].entry.pending.payload==CompletionPayload{*ssa.Write(Node(flow,sites.value+padding,ExceptionPhase::kCommit))});
+    Check(returning.entries[0].origin==Node(flow,sites.returned+padding,ExceptionPhase::kBefore));
+    Check(breaking.entries[0].origin==Node(flow,sites.broken+padding,ExceptionPhase::kCommit));
+    Check(breaking.relation.leaving.size()==(optimized?8:7) && returning.relation.leaving.size()==7);
+    Check(breaking.iteration.loop_header==Node(flow,sites.header+padding,ExceptionPhase::kBefore));
+    const auto& rethrowing=find(sites.catch_read);
     Check(rethrowing.entries.size()==6 && rethrowing.relation.leaving.size()==6);
-    const std::array sources{139u,146u,150u,230u,237u,241u};
+    const auto& sources=sites.exceptions;
     for(std::size_t e=0;e<sources.size();++e) {
       Check(rethrowing.entries[e].entry.edge.source==Node(flow,sources[e]+padding,ExceptionPhase::kBefore));
       const auto& leaving=rethrowing.relation.leaving[e];
       Check(leaving.entry==e && leaving.pending==rethrowing.entries[e].entry.pending);
-      Check(leaving.exit==CompletionExit{CompletionCallerExit{Node(flow,307+padding,ExceptionPhase::kBefore)}});
+      Check(leaving.exit==CompletionExit{CompletionCallerExit{Node(flow,sites.propagate+padding,ExceptionPhase::kBefore)}});
     }
   } else {
-    const auto& throwing=find(96);Check(throwing.entries.size()==1);
+    const auto& throwing=find(optimized?66:96);Check(throwing.entries.size()==1);
     const auto& e=throwing.entries[0];
     Check(e.entry.pending.kind==PendingCompletionKind::kThrow);
-    Check(e.entry.edge.source==Node(flow,72+padding,ExceptionPhase::kBefore));
-    Check(e.catcher==Node(flow,76+padding,ExceptionPhase::kCatch));
-    Check(e.entry.pending.payload==CompletionPayload{ssa.Reads(Node(flow,72+padding,ExceptionPhase::kBefore))[0].value});
+    Check(e.entry.edge.source==Node(flow,(optimized?53:72)+padding,ExceptionPhase::kBefore));
+    Check(e.catcher==Node(flow,(optimized?55:76)+padding,ExceptionPhase::kCatch));
+    Check(e.entry.pending.payload==CompletionPayload{ssa.Reads(Node(flow,(optimized?53:72)+padding,ExceptionPhase::kBefore))[0].value});
     Check(!throwing.iteration.loop_header);
-    Check(throwing.iteration.advance==Node(flow,39+padding,ExceptionPhase::kBefore));
+    Check(throwing.iteration.advance==Node(flow,advance+padding,ExceptionPhase::kBefore));
     Check(throwing.relation.leaving.size()==2);
   }
   auto bad=derived;
@@ -565,49 +602,50 @@ int main(int argc,char** argv) {
   for (const auto variant : {GuardTransport::kDirect, GuardTransport::kRedefined,
            GuardTransport::kCatch, GuardTransport::kReentry}) GuardedCloseInputs(variant);
   for (const unsigned copies : {1, 2, 200, 201, 400, 800}) GuardedCloseInputs(GuardTransport::kCopies, copies);
-  const bool optimized_nested=argc==4 && std::string_view(argv[3])=="--o1";
-  Check(argc==2 || argc==3 || optimized_nested);
+  const bool optimized=argc>2 && std::string_view(argv[argc-1])=="--o1";
+  const auto arguments=argc-static_cast<int>(optimized);
+  Check(arguments==2 || arguments==3);
   const auto file=std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(argv[1]));
   const auto hash=std::get<corpus::FileFingerprint>(file->Fingerprint());
   const auto header=std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size),hash.size));
   const auto index=std::get<abc::MetadataIndex>(abc::BuildMetadataIndex(*file,header));
-  if(argc>=3) {
+  if(arguments==3) {
     const auto entity=std::stoul(argv[2]);
     const auto method=std::find_if(index.methods.begin(),index.methods.end(),[&](const auto& m){return m.offset.value==entity;});
     Check(method!=index.methods.end());
-    for(unsigned n:{0,200,201,400,800})Method({*file,header,index},*method,n,Mutation::kNone,true,0,0,ConstantClose::kNone,optimized_nested);
-    Method({*file,header,index},*method,0,Mutation::kNone,true,1,0,ConstantClose::kNone,optimized_nested);
+    for(unsigned n:{0,200,201,400,800})Method(optimized,{*file,header,index},*method,n,Mutation::kNone,true,0,0,ConstantClose::kNone);
+    Method(optimized,{*file,header,index},*method,0,Mutation::kNone,true,1,0,ConstantClose::kNone);
     return 0;
   }
   unsigned tested=0;
   for(const auto& method:index.methods) if(method.offset.value==423 || method.offset.value==451) {
     ++tested;
-    Method({*file,header,index},method);
-    Method({*file,header,index},method,0,Mutation::kRegisters);
-    Method({*file,header,index},method,0,Mutation::kSplitDone);
-    for(unsigned n:{1,2,200,201,400,800})Method({*file,header,index},method,0,Mutation::kCopyState,false,1,n);
-    Method({*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2);
-    for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method({*file,header,index},method,0,mutation);
+    Method(optimized,{*file,header,index},method);
+    Method(optimized,{*file,header,index},method,0,Mutation::kRegisters);
+    Method(optimized,{*file,header,index},method,0,Mutation::kSplitDone);
+    for(unsigned n:{1,2,200,201,400,800})Method(optimized,{*file,header,index},method,0,Mutation::kCopyState,false,1,n);
+    Method(optimized,{*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2);
+    for(auto mutation:{Mutation::kInitiallyClosed,Mutation::kReset,Mutation::kReceiver,Mutation::kInvertedDone,Mutation::kCycleExit})Method(optimized,{*file,header,index},method,0,mutation);
     if(method.offset.value==423) {
-      Method({*file,header,index},method,0,Mutation::kSpillReturn);
-      Method({*file,header,index},method,201,Mutation::kSpillReturn,false,1);
-      Method({*file,header,index},method,0,Mutation::kExposeState);
-      Method({*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kExecutes);
+      Method(optimized,{*file,header,index},method,0,Mutation::kSpillReturn);
+      Method(optimized,{*file,header,index},method,201,Mutation::kSpillReturn,false,1);
+      Method(optimized,{*file,header,index},method,0,Mutation::kExposeState);
+      Method(optimized,{*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kExecutes);
       for (unsigned n : {200, 201, 400, 800})
-        Method({*file,header,index},method,n,Mutation::kNone,false,1,0,ConstantClose::kExecutes);
-      Method({*file,header,index},method,0,Mutation::kNone,false,1,0,ConstantClose::kExecutesInverted);
-      Method({*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kBypasses);
-      Method({*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2,ConstantClose::kExecutes);
-      Method({*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kAllExecute);
-      Method({*file,header,index},method,201,Mutation::kCopyState,false,1,2,ConstantClose::kAllExecuteInverted);
-      Method({*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2,ConstantClose::kAllExecute);
-      Method({*file,header,index},method,0,Mutation::kReset,false,0,0,ConstantClose::kAllExecute);
-      for(unsigned n:{0,200,201}) Method({*file,header,index},method,n,Mutation::kInitializeDone,false,1);
+        Method(optimized,{*file,header,index},method,n,Mutation::kNone,false,1,0,ConstantClose::kExecutes);
+      Method(optimized,{*file,header,index},method,0,Mutation::kNone,false,1,0,ConstantClose::kExecutesInverted);
+      Method(optimized,{*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kBypasses);
+      Method(optimized,{*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2,ConstantClose::kExecutes);
+      Method(optimized,{*file,header,index},method,0,Mutation::kNone,false,0,0,ConstantClose::kAllExecute);
+      Method(optimized,{*file,header,index},method,201,Mutation::kCopyState,false,1,2,ConstantClose::kAllExecuteInverted);
+      Method(optimized,{*file,header,index},method,0,Mutation::kObserveCopiedState,false,1,2,ConstantClose::kAllExecute);
+      Method(optimized,{*file,header,index},method,0,Mutation::kReset,false,0,0,ConstantClose::kAllExecute);
+      for(unsigned n:{0,200,201}) Method(optimized,{*file,header,index},method,n,Mutation::kInitializeDone,false,1);
       for(unsigned n:{1,200,201,400,800})
-        Method({*file,header,index},method,0,Mutation::kCopyDone,false,1,n);
-      for(unsigned n:{0,200,201}) Method({*file,header,index},method,n,Mutation::kBackedgeGuard,false,1);
+        Method(optimized,{*file,header,index},method,0,Mutation::kCopyDone,false,1,n);
+      for(unsigned n:{0,200,201}) Method(optimized,{*file,header,index},method,n,Mutation::kBackedgeGuard,false,1);
     }
-    if(method.offset.value==451) for(unsigned n:{200,201,400,800}) Method({*file,header,index},method,n);
+    if(method.offset.value==451) for(unsigned n:{200,201,400,800}) Method(optimized,{*file,header,index},method,n);
   }
   Check(tested==2);
 }
