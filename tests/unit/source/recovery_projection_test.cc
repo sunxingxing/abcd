@@ -2124,6 +2124,34 @@ void CheckProjectionQueries() {
   }
 }
 
+std::vector<std::uint8_t> ReferenceCoverage(const RecoveryFlow& flow, const FlowLiveness& live) {
+  std::vector<std::size_t> counts(flow.bindings.size());
+  std::vector<std::uint8_t> result(flow.definitions.size());
+  for (std::size_t i = 0; i < result.size(); ++i)
+    counts[flow.definitions[i].binding.value] += live.live_definitions[i] != 0;
+  for (const auto fact : live.live_in)
+    if (fact.point == flow.entry || flow.ResetsBinding(fact.binding, fact.point))
+      ++counts[fact.binding.value];
+  for (const auto fact : live.unavailable) ++counts[fact.binding.value];
+  for (std::size_t i = 0; i < result.size(); ++i)
+    result[i] = counts[flow.definitions[i].binding.value] == (live.live_definitions[i] != 0);
+  return result;
+}
+
+void CheckCompetingDefinitions() {
+  RecoveryFlow flow;
+  flow.bindings.resize(1);
+  flow.definitions.resize(257);
+  for (auto& definition : flow.definitions) definition.binding = {0};
+  FlowLiveness live;
+  for (unsigned count : {0U, 1U, 2U, 256U, 257U}) {
+    live.live_definitions.assign(flow.definitions.size(), 0);
+    std::fill_n(live.live_definitions.begin(), count, 1);
+    const auto actual = std::get<FlowReadCoverage>(AnalyzeFlowReadCoverage(flow, live));
+    Check(actual.definitions == ReferenceCoverage(flow, live));
+  }
+}
+
 void CheckSolvedReachability() {
   for (const auto count : {1U, 200U, 201U, 400U}) {
     for (bool reverse : {false, true}) {
@@ -2143,7 +2171,15 @@ void CheckSolvedReachability() {
       ProjectionAnalyses queries(inputs);
       Check(queries.Liveness().reachable == live.reachable);
       Check(projected.TakeReachability().empty());
+      const auto expected = ReferenceCoverage(sample.flow, live);
+      if (reverse) (void)queries.Constants();
+      const auto& coverage = queries.Coverage();
+      Check(coverage.definitions == expected);
+      (void)queries.Constants();
+      queries.Retain({RecoveryFact::kLiveness});
+      Check(&queries.Coverage() == &coverage);
       queries.Retain({});
+      Check(queries.Coverage().definitions == expected);
       Check(queries.Liveness().reachable == live.reachable);
       auto stale = prepare();
       ++stale.flow.edge_activity_revision;
@@ -3349,6 +3385,7 @@ int main(int argc,char** argv) {
   CallbackTransport();
   manager_test::CheckLifetime();
   manager_test::CheckProjectionQueries();
+  manager_test::CheckCompetingDefinitions();
   manager_test::CheckSolvedReachability();
   manager_test::CheckTransitiveQueries();
   manager_test::CheckEffectInvalidation();

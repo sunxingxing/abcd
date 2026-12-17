@@ -56,8 +56,16 @@ BindingEquations::Result BindingEquations::Build(const ProjectionInputs& in) {
   return bindings;
 }
 
+LiveBindingBoundaries ReadBoundaries::Build(const ProjectionInputs& in, const Request<AllReads>& live) {
+  return CollectLiveBindingBoundaries(in.Projection().flow, live.Get());
+}
+
+FlowReadCoverage ReadCoverage::Build(const ProjectionInputs&, const Request<ReadBoundaries>& boundaries) {
+  return Unwrap(AnalyzeFlowReadCoverage(boundaries.Get()));
+}
+
 FlowConstants ConstantFacts::Build(const ProjectionInputs& in,
-    const Request<BindingEquations>& bindings, const Request<AllReads>& live) {
+    const Request<BindingEquations>& bindings, const Request<ReadBoundaries>& boundaries) {
   const auto& flow = in.Projection().flow;
   const auto expressions = Equations(in, bindings);
   std::vector<FlowDefinitionValue> values(flow.definitions.size());
@@ -80,7 +88,7 @@ FlowConstants ConstantFacts::Build(const ProjectionInputs& in,
         break;
     }
   }
-  return Unwrap(AnalyzeFlowConstants(flow, live.Get(), values, expressions,
+  return Unwrap(AnalyzeFlowConstants(boundaries.Get(), values, expressions,
                                     in.plan.primitives, in.tree.texts));
 }
 
@@ -101,7 +109,11 @@ void ProjectionAnalyses::Retain(RecoveryFactSet keep) & {
   if (!keep.Contains(RecoveryFact::kStatements)) Release<StatementFacts>();
   if (!keep.Contains(RecoveryFact::kCycles)) Release<StatementCycles>();
   if (!keep.Contains(RecoveryFact::kDemand)) Release<ObservableDemand>();
-  if (!keep.Contains(RecoveryFact::kLiveness)) Release<AllReads>();
+  if (!keep.Contains(RecoveryFact::kLiveness)) {
+    Release<ReadCoverage>();
+    Release<ReadBoundaries>();  // Borrows the published AllReads slot.
+    Release<AllReads>();
+  }
   if (!keep.Contains(RecoveryFact::kLiveness) && !keep.Contains(RecoveryFact::kDemand))
     Release<FullBindingPaths>();
 }
