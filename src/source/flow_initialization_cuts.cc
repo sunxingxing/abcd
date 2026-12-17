@@ -10,7 +10,7 @@
 namespace abcd::source {
 std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitializationCertificates(
     const RecoveryFlow& flow,const FlowDominance& order,
-    std::span<const std::optional<FlowPoint>> anchors) {
+    std::span<const std::optional<FlowPoint>> anchors, InitializationCensus census) {
   try {
     auto& memory = *std::pmr::new_delete_resource();
     RequireTree(anchors.size()==flow.bindings.size(),TreeStructureError::kOwnership);
@@ -107,8 +107,19 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
         if(i<scopes->events.size())physical_entry(scopes->events[i].before,scopes->events[i].after,point);
         if(i<scopes->loop_events.size())iteration_entry(scopes->loop_events[i].before,scopes->loop_events[i].after,point);
       }
-      for(const auto& edge:flow.edges) {
+      // The cut proof needs every active edge, including unreachable
+      // predecessors. Only the value-state census filters by reachability.
+      const bool collect = census == InitializationCensus::kReachableIncoming;
+      if (collect) {
+        RequireTree(order.Matches(flow) && order.tree.nodes.size() == flow.events.size(),
+                    TreeStructureError::kOwnership);
+        result.incoming.resize(flow.events.size());
+      }
+      for (std::size_t i = 0; i < flow.edges.size(); ++i) {
+        const auto& edge = flow.edges[i];
         if(!edge.active)continue;
+        if (collect && order.tree.nodes[edge.from.value].begin && order.tree.nodes[edge.to.value].begin)
+          result.incoming[edge.to.value].Add(static_cast<std::uint32_t>(i));
         if(edge.to.value<scopes->events.size())physical_entry(edge.from.value<scopes->events.size()?scopes->events[edge.from.value].after:FlowScopeContext{UnmodeledScope{}},scopes->events[edge.to.value].before,edge.to);
         if(edge.to.value<scopes->loop_events.size())iteration_entry(edge.from.value<scopes->loop_events.size()?scopes->loop_events[edge.from.value].after:FlowLoopContext{UnmodeledScope{}},scopes->loop_events[edge.to.value].before,edge.to);
       }
