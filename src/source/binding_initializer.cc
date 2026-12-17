@@ -967,9 +967,7 @@ class Initializers {
     for(std::size_t i=0;i<uses_.size();++i){candidate |= eligible(i);}
     if(!candidate)return;
     const auto& flow=CurrentFlow();
-    const auto covered=AnalyzeFlowReadCoverage(flow,CurrentLiveness());
-    if(const auto* error=std::get_if<TreeStructureError>(&covered))throw *error;
-    const auto& coverage=std::get<FlowReadCoverage>(covered);
+    const auto& coverage = CurrentAnalyses(RecoveryFact::kLiveness).Coverage();
     std::vector<const FlowDefinition*> definitions;
     definitions.resize(uses_.size());
     for(std::size_t i=0;i<flow.definitions.size();++i) {
@@ -1877,10 +1875,7 @@ class Initializers {
   BindingReadCoverage AnalyzeBindingReadCoverage() const {
     const auto& flow=CurrentFlow();
     const auto& expressions=AnalyzeExpressions();
-    const auto& live=CurrentLiveness();
-    auto analyzed=AnalyzeFlowReadCoverage(flow,live);
-    if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-    const auto& coverage=std::get<FlowReadCoverage>(analyzed);
+    const auto& coverage = CurrentAnalyses(RecoveryFact::kLiveness).Coverage();
     BindingReadCoverage result;
     result.declarations.resize(uses_.size());
     result.covered_writes.resize(uses_.size());
