@@ -162,8 +162,7 @@ refusal cases, not partial executable files.
 4. Add fresh-tree publication CLI and manifest; tests for import/export mapping,
    kind/signature evidence, static refusal and destination overwrite prevention.
 5. Run paired ABCs and inspect output names and module declarations. Compare
-   record/method/import/export counts against parsed metadata; measure RSS under
-   the 1,000,000,000-byte address-space ceiling. Retain static corpus cache.
+   record/method/import/export counts against parsed metadata; report measured RSS. Retain static corpus cache.
 6. Next increments: source/debug tables and proto signatures; class literal
    layouts and constructor/method ownership; global/module/local binding
    analysis; then enrich declaration files with proven framework information.

@@ -3,7 +3,7 @@
 
 #include "method_performance.h"
 #include "flow_liveness.h"
-#include "binding_paths.h"
+#include "projection_analyses.h"
 #include "flow_definition_index.h"
 #include "live_bindings.h"
 #include <algorithm>
@@ -44,7 +44,10 @@ namespace {
 enum class Roots { kAllReads, kObservable };
 struct LivenessResult { FlowLiveness liveness; std::vector<std::uint8_t> retained; };
 std::variant<LivenessResult,TreeStructureError> Solve(
-    const RecoveryFlow& flow,Roots roots, std::span<const LiveBinding> queries = {}, const FlowDefinitionIndex* batches = nullptr, bool initializer = false) {
+    const RecoveryFlow& flow,Roots roots, std::span<const LiveBinding> queries = {}, const FlowDefinitionIndex* batches = nullptr, bool initializer = false,
+    const BindingActions* actions = nullptr,
+    const detail::Request<detail::FullBindingPaths>* shared = nullptr,
+    const detail::ProjectionInputs* solved = nullptr) {
   const MethodPerformanceScope performance(MethodPhase::kLiveness, true);
   using Error=TreeStructureError;
   try {
@@ -61,7 +64,9 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       heads.resize(flow.discarded.size());
       next.resize(flow.events.size());
     }
-    if(roots==Roots::kAllReads) {
+    if (solved && &solved->Projection().flow == &flow)
+      result.liveness.reachable = solved->TakeReachability();
+    if(roots==Roots::kAllReads && result.liveness.reachable.empty()) {
       result.liveness.reachable.resize(flow.events.size());
       std::pmr::vector<FlowPoint> reachable(&memory);
       if(!flow.events.empty()){
@@ -160,13 +165,13 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     // Value/copy equations consume point facts only for private bindings;
     // interference consumes temporaries. Other bindings need definitions,
     // entry/reset uses and unavailable transfers, all explicit at boundaries.
-    std::optional<BindingPaths> paths;
+    std::optional<BindingPaths> local;
+    const BindingPaths* paths = nullptr;
     // Direct propagation avoids building and sorting a forest on short
     // flows. This crossover selects a representation only: both walks run
     // to convergence. Larger flows index only on a live observable fact.
-    constexpr std::size_t short_flow = 128;
     const bool use_paths = (initializer || roots == Roots::kObservable) &&
-        flow.events.size() > short_flow && !flow.bindings.empty();
+        flow.events.size() > kDirectBindingFlowSize && !flow.bindings.empty();
     while (!pending.empty()) {
       auto fact = pending.back();
       pending.pop_back();
@@ -174,7 +179,11 @@ std::variant<LivenessResult,TreeStructureError> Solve(
           flow.bindings[fact.binding.value].kind!=BindingKind::kCompilerTemporary;
       const auto jump=[&] {
         if(!summarize)return true;
-        if (!paths) paths.emplace(flow);
+        if (!paths) {
+          if (shared) paths = &shared->Get();
+          else if (actions) paths = &local.emplace(flow, *actions);
+          else paths = &local.emplace(flow, BindingActions(flow));
+        }
         const auto from=paths->Source(fact,false);
         if(from==fact)return true;
         const auto first=flow.events[fact.point.value].incoming;
@@ -211,7 +220,7 @@ std::variant<LivenessResult,TreeStructureError> Solve(
         }
       }
     }
-    paths.reset();
+    local.reset();
     if(roots==Roots::kAllReads) {
       facts.Publish(result.liveness.live_in);
       unavailable.Publish(result.liveness.unavailable);
@@ -221,8 +230,30 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   catch(const std::length_error&){return Error::kResourceLimit;}
 }
 }
-std::variant<FlowLiveness,TreeStructureError> AnalyzeInitializerLiveness(const RecoveryFlow& flow) {
-  auto solved=Solve(flow,Roots::kAllReads,{},nullptr,true);
+BindingPaths detail::FullBindingPaths::Build(const ProjectionInputs& in) {
+  const auto& p = in.Projection();
+  if (p.binding_actions) return BindingPaths(p.flow, *p.binding_actions);
+  return BindingPaths(p.flow, BindingActions(p.flow));
+}
+
+FlowLiveness detail::AllReads::Build(const ProjectionInputs& in, const Request<FullBindingPaths>& paths) {
+  const auto& p = in.Projection();
+  auto solved = Solve(p.flow, Roots::kAllReads, {}, nullptr, true, nullptr, &paths, &in);
+  if (const auto* error = std::get_if<TreeStructureError>(&solved)) throw *error;
+  in.cost.live_facts += std::get<LivenessResult>(solved).liveness.live_in.size();
+  return std::move(std::get<LivenessResult>(solved).liveness);
+}
+
+FlowDemand detail::ObservableDemand::Build(const ProjectionInputs& in, const Request<FullBindingPaths>& paths) {
+  const auto& p = in.Projection();
+  auto solved = Solve(p.flow, Roots::kObservable, {}, nullptr, false, nullptr, &paths);
+  if (const auto* error = std::get_if<TreeStructureError>(&solved)) throw *error;
+  auto facts = std::get<LivenessResult>(std::move(solved));
+  return {std::move(facts.liveness.live_definitions), std::move(facts.retained), &p.flow};
+}
+
+std::variant<FlowLiveness,TreeStructureError> AnalyzeInitializerLiveness(const RecoveryFlow& flow, const BindingActions* actions) {
+  auto solved=Solve(flow,Roots::kAllReads,{},nullptr,true,actions);
   if(const auto* error=std::get_if<TreeStructureError>(&solved))return *error;
   return std::move(std::get<LivenessResult>(solved).liveness);
 }
@@ -241,7 +272,11 @@ std::variant<FlowLiveness,TreeStructureError> AnalyzeFlowLiveness(
 }
 std::variant<FlowDemand,TreeStructureError> AnalyzeFlowDemand(
     const RecoveryFlow& flow) {
-  auto solved=Solve(flow,Roots::kObservable);
+  return AnalyzeInitializerDemand(flow, nullptr);
+}
+std::variant<FlowDemand,TreeStructureError> AnalyzeInitializerDemand(
+    const RecoveryFlow& flow, const BindingActions* actions) {
+  auto solved=Solve(flow,Roots::kObservable,{},nullptr,false,actions);
   if(const auto* error=std::get_if<TreeStructureError>(&solved))return *error;
   auto facts=std::get<LivenessResult>(std::move(solved));
   return FlowDemand{std::move(facts.liveness.live_definitions),std::move(facts.retained),&flow};

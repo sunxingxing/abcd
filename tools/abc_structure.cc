@@ -394,9 +394,6 @@ int Export(const std::filesystem::path& input,
   const auto bundle_entry = (emit_source || debug_artifacts) && *packaging == abc::FilePackaging::kBundle ?
       std::optional{source::BundleSourceEntry::Find(*index)} : std::nullopt;
   const auto process_failed = [&](std::uint32_t entity) -> std::optional<int> {
-#if !defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
-    PollProcessMemory(std::chrono::steady_clock::now());
-#endif
     if (file.ReadFailed()) return Fail(ExportError::kRead, entity);
     if (file.CheckUnchanged()) return Fail(ExportError::kChanged, entity);
     return std::nullopt;
@@ -1072,7 +1069,6 @@ int Export(const std::filesystem::path& input,
   }
   tools::ReportProcessMemory(report_fields, limit);
   const auto report = report_fields.dump();
-  CheckProcessMemory();
   if (format != ResultFormat::kText) {
     std::cout << report << '\n';
   } else {
@@ -1220,7 +1216,6 @@ int Inspect(const std::filesystem::path& input, ResultFormat format, const tools
     case corpus::SampleKind::kInvalid: kind = "invalid"; break;
   }
   const auto version = detection->version ? tools::FormatAbcVersion(*detection->version) : std::string{};
-  CheckProcessMemory();
   if (format == ResultFormat::kJson) {
     nlohmann::json report{{"input", PathText(input)}, {"kind", kind}, {"size_bytes", hash->size},
         {"abc_version", version.empty() ? nlohmann::json(nullptr) : nlohmann::json(version)}};

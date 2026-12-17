@@ -4,7 +4,6 @@
 #ifndef ABCD_SOURCE_EMISSION_H_
 #define ABCD_SOURCE_EMISSION_H_
 
-#include "abcd/memory_limit.h"
 #include <cstddef>
 
 namespace abcd::source {

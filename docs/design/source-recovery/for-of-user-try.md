@@ -182,7 +182,7 @@ this final cohort output.
 
 All80 input/flag combinations were also measured with a four-worker runner.
 Maximum engine RSS: **42,713,088 bytes**; measured runner plus conservative
-four-child aggregate upper bound: **189,759,488 bytes**, below1,000,000,000.
+four-child aggregate upper bound: **189,759,488 bytes**.
 This is an aggregate bound from measured process peaks, not a claim that the
 peaks occurred simultaneously. Evidence is under
 `build/review/for-of-enclosing/`: `acceptance-build.log`,

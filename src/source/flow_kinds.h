@@ -15,6 +15,9 @@ struct FlowNormalKinds {
   std::vector<analysis::ValueKinds> captured_inputs;
   // Present only for the coupled completion solve; indexed by input edges.
   std::vector<std::uint8_t> executable;
+  // Exactly the nodes reached from entry by the activated completions.
+  std::vector<std::uint8_t> reached;
+  std::size_t activated_edges = 0;
   std::vector<std::uint8_t> initialized_reads;
   std::vector<FlowReadCompletion> read_completions;
   std::vector<std::uint8_t> original_effects;

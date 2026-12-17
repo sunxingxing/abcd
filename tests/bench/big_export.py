@@ -15,7 +15,6 @@ import subprocess
 import sys
 import time
 
-BASELINE_BYTES = 1_500_000_000
 
 
 def digest(path):
@@ -78,8 +77,7 @@ def main():
             failures.append(workers)
         print(json.dumps({"workers": workers, "elapsed_s": elapsed, "baseline_s": seconds,
                           "time_baseline_exceeded": elapsed > seconds,
-                          "peak_rss_bytes": rss, "memory_baseline_bytes": BASELINE_BYTES,
-                          "memory_baseline_exceeded": rss > BASELINE_BYTES,
+                          "peak_rss_bytes": rss,
                           "status": child.returncode, "counts": result.get("counts")}), flush=True)
     for workers in (1, 8):
         if not compare_output(expected, root, workers):

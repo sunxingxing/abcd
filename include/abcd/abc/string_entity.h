@@ -6,7 +6,6 @@
 
 #include <string_view>
 
-#include "abcd/memory_limit.h"
 #include "abcd/abc/metadata_index.h"
 
 namespace abcd::abc {

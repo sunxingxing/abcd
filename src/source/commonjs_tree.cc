@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "abcd/memory_limit.h"
+#include <cstddef>
 #include "commonjs_tree.h"
 
 #include <algorithm>

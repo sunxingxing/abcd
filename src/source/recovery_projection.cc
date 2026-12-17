@@ -511,7 +511,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
         const FlowEffectInput completion{result.expressions.evaluations,
             result.expressions.normal_stores,{},{}};
         auto analyzed = BuildFlowValueStates(result.flow,
-            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion);
+            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
         auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program);
@@ -548,6 +548,14 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
     if (!stages_match)
       return UnpairedExceptionStages{result.flow.events.size(), result.flow.ActiveEdgeCount()};
     result.flow.normal_truths=std::move(domains.truths);
+    // Within this solve refinement only selects a subset of activated edges.
+    // Equal cardinality therefore proves that no additional exit was removed.
+    if (result.flow.ActiveEdgeCount() == domains.activated_edges &&
+        domains.reached.size() == result.flow.events.size()) {
+      result.entry_ = result.flow.entry;
+      result.topology_ = result.flow.TopologyStamp();
+      result.reached_ = std::move(domains.reached);
+    }
     return result;
   } catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}

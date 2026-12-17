@@ -17,6 +17,7 @@
 #include "phi_copy_checks.h"
 #include "../analysis/value_edits.h"
 #include "../analysis/value_flow.h"
+#include "../analysis/phased_availability_scope.h"
 #include <algorithm>
 #include <cassert>
 #include <stdexcept>
@@ -42,6 +43,7 @@ class ValueAvailability {
   ValueAvailability& operator=(const ValueAvailability&) = delete;
   const DominatorTree& Dominators() {
     if (!proof_) {
+      if (const auto* shared = PhasedAvailabilityScope::Dominators(graph_)) return *shared;
       auto built = VerifyPhasedValueFlow(graph_);
       if (const auto* failure = std::get_if<ValueAvailabilityError>(&built))
         quota_.Fail(*failure == ValueAvailabilityError::kWorkLimit ? Error::kWorkLimit :

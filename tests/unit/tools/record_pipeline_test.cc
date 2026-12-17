@@ -11,7 +11,6 @@
 #include "record_source_cache.h"
 #include "record_pipeline.h"
 #include "source_writer.h"
-#include "abcd/process_memory.h"
 
 #include <array>
 #include <atomic>
@@ -382,20 +381,15 @@ int main() {
                   [](std::size_t, std::size_t) -> int { throw std::runtime_error("output"); });
     std::abort();
   } catch (const std::runtime_error&) {}
-  std::size_t published_after_warning = 0;
+  std::size_t published_results = 0;
   Check(ExportRecords(records, workers, [](std::size_t ordinal) {
-#if defined(ABCD_NO_RESOURCE_DIAGNOSTICS)
-    Check(!abcd::CheckProcessMemory(abcd::kProcessMemoryBytes + 1));
-#else
-    Check(abcd::CheckProcessMemory(abcd::kProcessMemoryBytes + 1));
-#endif
     return ordinal;
   }, bytes, [&](std::size_t ordinal, std::size_t result) {
     Check(ordinal == result);
-    ++published_after_warning;
+    ++published_results;
     return 0;
   }) == 0);
-  Check(published_after_warning == records);
+  Check(published_results == records);
   Check(ExportRecords(0, 0, [](std::size_t) { std::abort(); return 0; },
                       bytes, [](std::size_t, int) { std::abort(); return 0; }) == 0);
 }

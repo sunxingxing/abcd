@@ -10,6 +10,7 @@
 #include "abcd/analysis/environment_renewal.h"
 #include "value_edits.h"
 #include "value_flow.h"
+#include "phased_availability_scope.h"
 
 namespace abcd::analysis {
 bool ObservesValueEnvironment(const ValueOp& op) {
@@ -59,6 +60,7 @@ bool AlternativeArrival(const ValueProgram& graph, std::size_t block, std::uint8
 
 void Flow(const ValueProgram& graph, EnvironmentGraph kind) {
   if (kind == EnvironmentGraph::kPhased) {
+    if (PhasedAvailabilityScope::Verified(graph)) return;
     const auto checked = VerifyPhasedValueFlow(graph);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
       if (*error == ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;

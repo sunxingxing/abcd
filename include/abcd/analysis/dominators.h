@@ -4,7 +4,7 @@
 #ifndef ABCD_ANALYSIS_DOMINATORS_H_
 #define ABCD_ANALYSIS_DOMINATORS_H_
 
-#include "abcd/memory_limit.h"
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <utility>
