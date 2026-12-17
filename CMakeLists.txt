@@ -1208,6 +1208,8 @@ if(BUILD_TESTING)
   target_include_directories(close_outcome_test PRIVATE tests/support)
   add_test(NAME close_outcome_test COMMAND close_outcome_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
+  add_test(NAME close_outcome_o1_test COMMAND close_outcome_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/O1/main.abc" --o1)
   add_executable(record_close_frames_test tests/unit/source/record_close_frames_test.cc)
   target_link_libraries(record_close_frames_test PRIVATE abcd_source)
   target_include_directories(record_close_frames_test PRIVATE tests/support)
