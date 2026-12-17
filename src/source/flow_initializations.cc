@@ -81,9 +81,12 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     } else {
       PrepareInitializationOrder(flow, result, output == InitializationOutput::kEquations ? nullptr : &generated);
     }
-    auto proof=FindFlowInitializationCertificates(flow,result.order,result.declarations);
+    const auto census = output == InitializationOutput::kEquations
+        ? InitializationCensus::kReachableIncoming : InitializationCensus::kNone;
+    auto proof=FindFlowInitializationCertificates(flow,result.order,result.declarations,census);
     if(const auto* error=std::get_if<TreeStructureError>(&proof))throw *error;
-    const auto& certified=std::get<FlowInitializationCertificates>(proof);
+    auto& certified=std::get<FlowInitializationCertificates>(proof);
+    auto& incoming = certified.incoming;
     const auto size = flow.events.size();
     const auto reached = [&](FlowPoint point) {
       return result.order.tree.nodes[point.value].begin != 0;
@@ -127,13 +130,14 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
           }
           return true;
         }()) {
-      // Sparse value states still consume the same conservative predecessor
-      // census even when initialization supplied only constant roots.
-      std::vector<SoleFlowEdge> incoming;
-      incoming.resize(size);
-      for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
-        const auto& edge = flow.edges[i];
-        if (edge.active && reached(edge.from) && reached(edge.to)) incoming[edge.to.value].Add(i);
+      // Invocation-only certificates skip the graph-wide reset proof.
+      // Only that path still needs a separate predecessor pass.
+      if (incoming.empty()) {
+        incoming.resize(size);
+        for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
+          const auto& edge = flow.edges[i];
+          if (edge.active && reached(edge.from) && reached(edge.to)) incoming[edge.to.value].Add(i);
+        }
       }
       program.reachability = FlowReachability::FromDominance(flow, result.order, std::move(incoming));
       *equations = std::move(program);
@@ -178,14 +182,14 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     struct Block {FlowPoint first,last;};
     std::pmr::vector<Location> locations(&memory);
     std::pmr::vector<Block> blocks(&memory);
-    std::vector<SoleFlowEdge> incoming;
     std::pmr::vector<SoleFlowEdge> outgoing(&memory);
     locations.resize(size);outgoing.resize(size);
-    incoming.resize(size);
+    const bool need_incoming = incoming.empty();
+    if (need_incoming) incoming.resize(size);
     for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
       const auto& edge = flow.edges[i];
       if (edge.active && reached(edge.from) && reached(edge.to)) {
-        incoming[edge.to.value].Add(i);
+        if (need_incoming) incoming[edge.to.value].Add(i);
         outgoing[edge.from.value].Add(i);
       }
     }
