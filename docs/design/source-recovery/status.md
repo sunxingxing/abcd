@@ -1,5 +1,9 @@
 # 当前状态
 
+### O1 固定输入与导出对照
+
+[CTest 注册](../../../CMakeLists.txt) 增加 11 项 O1 测试，包含 for-in、构造参数转发、并发异步、异常域、受保护写入、延迟类与超时导出。[生成脚本](../../../tests/integration/build_cli_o1.py) 保持原有记录名和源文件信息。[打印对照](../../../tests/integration/tree_print_output.mjs) 逐版检查 CLI 和文件内容相同，两个版本均须实际检查到完整输出。增量构建后 24/24 通过，未运行外部语料。
+
 ### 保护范围末尾的循环回跳与 O1 迭代
 
 - 共因。[异常区域分析](../../../src/analysis/exception_regions.cc) 原来只接受紧贴保护边界的回跳。两个独立的 O1 方法拆分指令后都在普通入口检查失败，[最小用例](../../../tests/unit/analysis/handler_extent_test.cc) 在插入一个空操作后复现相同拒绝。

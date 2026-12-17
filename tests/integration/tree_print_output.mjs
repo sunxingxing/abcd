@@ -6,7 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-const [semantic,structure,fixture,projects,compiler]=process.argv.slice(2);
+const [semantic,structure,original,optimized,projects,compiler]=process.argv.slice(2);
 const run=(tool,args)=>{
   const p=spawnSync(tool,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});
   assert.ifError(p.error);assert.equal(p.signal,null);return p;
@@ -18,16 +18,19 @@ try {
     assert.equal(p.status,0,p.stderr);
     return JSON.parse(readFileSync(join(out,'manifest.json'),'utf8'));
   };
-  const output=join(dir,'fixture');const manifest=exportFile(fixture,output);
   let checked=0;
-  for(const record of manifest.records.filter(r=>r.source_status===0)) {
-    const metadata=JSON.parse(readFileSync(join(output,record.metadata),'utf8'));
-    const entry=metadata.methods.find(m=>m.encoded_name==='func_main_0');assert.ok(entry);
-    const p=run(semantic,[fixture,String(entry.entity),'--record-source','--language-source']);
-    assert.equal(p.status,0,p.stderr);const report=JSON.parse(p.stdout);
-    assert.equal(report.source, readFileSync(join(output, record.source), 'utf8')); ++checked;
+  for (const [label,fixture] of [['original',original],['O1',optimized]]) {
+    const before=checked;
+    const output=join(dir,label);const manifest=exportFile(fixture,output);
+    for(const record of manifest.records.filter(r=>r.source_status===0)) {
+      const metadata=JSON.parse(readFileSync(join(output,record.metadata),'utf8'));
+      const entry=metadata.methods.find(m=>m.encoded_name==='func_main_0');assert.ok(entry);
+      const p=run(semantic,[fixture,String(entry.entity),'--record-source','--language-source']);
+      assert.equal(p.status,0,p.stderr);const report=JSON.parse(p.stdout);
+      assert.equal(report.source, readFileSync(join(output, record.source), 'utf8')); ++checked;
+    }
+    assert.ok(checked>before);
   }
-  assert.ok(checked>0);
   {
     const out=join(dir,'resource');const records=exportFile(projects,out);
     const complete = records.records.filter(r => r.source_status === 0);

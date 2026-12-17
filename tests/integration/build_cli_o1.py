@@ -25,6 +25,19 @@ def main():
                             f"--record-name={source.stem}", f"--source-file={source.name}",
                             f"--output={output / baseline.name}", source], check=True)
 
+    for suite, filename in (
+        ("for_in", "loops.js"), ("for_in", "native.js"), ("for_in", "key_break.js"),
+        ("guarded_stores", "stores.js"), ("constructor_forwarding", "fields.ts"),
+        ("concurrent_async", "functions.js"), ("concurrent_async", "finally.js"),
+    ):
+        source = root / suite / filename
+        output = source.parent / "O1" / source.with_suffix(".abc").name
+        output.parent.mkdir(exist_ok=True)
+        record = f"{suite}_{source.stem}" if suite == "concurrent_async" else source.stem
+        subprocess.run([compiler, "--module", "--merge-abc", "--opt-level=1",
+                        f"--record-name={record}", f"--source-file={filename}",
+                        f"--output={output}", source], check=True)
+
     for suite, filename, record in (
         ("member_expression_defaults", "defaults.js", "member_expression_defaults"),
         ("sendable_metadata", "classes.ts", "sendable_classes"),

@@ -44,7 +44,7 @@ function trace(fn, create, mode, throwVisit, deletion = false) {
 try {
   for (const [name, flags] of [['default', []], ['source', ['--language-source']]]) {
     const out = join(directory, name);
-    run(structure, [abc, out, '--value-source', ...flags]);
+    run(structure, [abc, out, '--workers', '8', '--value-source', ...flags]);
     const records = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.filter(r => r.source_status !== 2);
     assert.equal(records.length, 1);
     assert.equal(records[0].source_complete, true, JSON.stringify(records[0].source_failure));
@@ -77,7 +77,7 @@ try {
     assert.notDeepEqual(trace(lostKey.keys, objects[0], 'continue', false), trace(oracle.keys, objects[0], 'continue', false));
     // The exhaustion copy must preserve the latest key only on natural exit.
     const keyBreakOutput = join(directory, `${name}-key-break`);
-    run(structure, [keyBreakAbc, keyBreakOutput, '--value-source', ...flags]);
+    run(structure, [keyBreakAbc, keyBreakOutput, '--workers', '8', '--value-source', ...flags]);
     const keyBreak = JSON.parse(readFileSync(join(keyBreakOutput, 'manifest.json'))).records.find(r => r.source_status !== 2);
     assert.equal(keyBreak.source_complete, true, JSON.stringify(keyBreak.source_failure));
     const recoveredBreak = await import(pathToFileURL(join(keyBreakOutput, keyBreak.source)));
