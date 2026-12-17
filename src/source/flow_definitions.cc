@@ -1,34 +1,51 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "flow_definitions.h"
+#include "live_binding_boundaries.h"
 #include "flow_definition_index.h"
 #include <algorithm>
 #include <vector>
 #include <stdexcept>
 namespace abcd::source {
+LiveBindingBoundaries CollectLiveBindingBoundaries(const RecoveryFlow& flow, const FlowLiveness& live) {
+  LiveBindingBoundaries result{flow, live, {}};
+  result.external.resize(flow.bindings.size());
+  for (const auto fact : live.live_in) {
+    if (fact.point == flow.entry || flow.ResetsBinding(fact.binding, fact.point))
+      result.external[fact.binding.value] = 1;
+  }
+  for (const auto fact : live.unavailable) result.external[fact.binding.value] = 1;
+  return result;
+}
+
 std::variant<FlowReadCoverage,TreeStructureError> AnalyzeFlowReadCoverage(
     const RecoveryFlow& flow,const FlowLiveness& live) {
   try {
+    return AnalyzeFlowReadCoverage(CollectLiveBindingBoundaries(flow, live));
+  } catch(TreeStructureError error){return error;}
+  catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
+  catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
+}
+
+std::variant<FlowReadCoverage,TreeStructureError> AnalyzeFlowReadCoverage(
+    const LiveBindingBoundaries& boundaries) {
+  const auto& flow = boundaries.flow;
+  const auto& live = boundaries.live;
+  try {
     FlowReadCoverage result;
-    std::vector<std::optional<FlowDefinitionId>> observed;
-    std::vector<std::uint8_t> conflicting;
-    observed.resize(flow.bindings.size());conflicting.resize(flow.bindings.size());
+    // No observed definition, exactly one, or multiple. The live bit
+    // identifies the unique definition without storing its index again.
+    std::vector<std::uint8_t> observed(flow.bindings.size());
     result.definitions.resize(flow.definitions.size());
-    for(std::size_t i=0;i<flow.definitions.size();++i) {
-      if(!live.live_definitions[i])continue;
-      const auto binding=flow.definitions[i].binding;
-      if(observed[binding.value])conflicting[binding.value]=1;
-      else observed[binding.value]=FlowDefinitionId{static_cast<std::uint32_t>(i)};
+    for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
+      if (!live.live_definitions[i]) continue;
+      auto& count = observed[flow.definitions[i].binding.value];
+      if (count < 2) ++count;
     }
-    for(const auto& fact:live.live_in) {
-      if(fact.point==flow.entry||flow.ResetsBinding(fact.binding,fact.point))conflicting[fact.binding.value]=1;
-    }
-    for(const auto& fact:live.unavailable){conflicting[fact.binding.value]=1;}
-    for(std::size_t i=0;i<flow.definitions.size();++i) {
-      const auto binding=flow.definitions[i].binding;
-      result.definitions[i]=!conflicting[binding.value] &&
-          (!observed[binding.value] || observed[binding.value]->value==i);
+    for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
+      const auto b = flow.definitions[i].binding.value;
+      result.definitions[i] = !boundaries.external[b] &&
+          (!observed[b] || (observed[b] == 1 && live.live_definitions[i]));
     }
     return result;
   } catch(TreeStructureError error){return error;}

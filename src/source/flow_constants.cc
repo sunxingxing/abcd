@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "flow_constants.h"
+#include "live_binding_boundaries.h"
 #include "point_binding_index.h"
 #include "primitive_value.h"
 #include "recovery_scratch.h"
@@ -12,7 +12,7 @@
 namespace abcd::source {
 namespace {
 std::variant<FlowConstants,TreeStructureError> SolveConstants(
-    const RecoveryFlow&,const FlowLiveness&,std::span<const FlowDefinitionValue>,
+    const LiveBindingBoundaries&,std::span<const FlowDefinitionValue>,
     FlowValueEquations,std::span<const TreeLiteral>,std::span<const std::u16string>);
 }
 FlowValueEquation FlowValueEquations::operator[](std::size_t i) const {
@@ -46,14 +46,25 @@ std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
     const RecoveryFlow& flow,const FlowLiveness& live,std::span<const FlowDefinitionValue> values,
     FlowValueEquations expressions,std::span<const TreeLiteral> primitives,
     std::span<const std::u16string> texts) {
-  if(expressions.completed_reads.empty())return SolveConstants(flow,live,values,expressions,primitives,texts);
+  try {
+    return AnalyzeFlowConstants(CollectLiveBindingBoundaries(flow, live), values, expressions, primitives, texts);
+  } catch(TreeStructureError error){return error;}
+  catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}
+  catch(const std::length_error&){return TreeStructureError::kResourceLimit;}
+}
+std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
+    const LiveBindingBoundaries& boundaries, std::span<const FlowDefinitionValue> values,
+    FlowValueEquations expressions, std::span<const TreeLiteral> primitives,
+    std::span<const std::u16string> texts) {
+  const auto& flow = boundaries.flow;
+  if(expressions.completed_reads.empty())return SolveConstants(boundaries,values,expressions,primitives,texts);
   try {
     RequireTree(expressions.completed_reads.size()==expressions.size(),TreeStructureError::kOwnership);
     // Freeze binding invariants before contextual refinement. They prove all
     // retained definitions/entry demand and survive conservative unreachable
     // incoming facts. A provisional contextual value must never erase that
     // independent stronger proof. Both domains consume the same equations.
-    auto initial=SolveConstants(flow,live,values,
+    auto initial=SolveConstants(boundaries,values,
         {expressions.base,expressions.replacements,expressions.bindings,{},expressions.read_values,{},expressions.transports,expressions.read_sources},primitives,texts);
     if(const auto* error=std::get_if<TreeStructureError>(&initial))throw *error;
     auto invariant=std::get<FlowConstants>(std::move(initial));
@@ -68,7 +79,7 @@ std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
           std::holds_alternative<FlowBindingValue>(refined[id->value]);
     }
     if(!candidate){return invariant;}
-    auto analyzed=SolveConstants(flow,live,values,refined,primitives,texts);
+    auto analyzed=SolveConstants(boundaries,values,refined,primitives,texts);
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
     auto result=std::get<FlowConstants>(std::move(analyzed));
     for(std::size_t i=0;i<result.values.size();++i){if(invariant.values[i])result.values[i]=invariant.values[i];}
@@ -82,9 +93,11 @@ std::variant<FlowConstants,TreeStructureError> AnalyzeFlowConstants(
 }
 namespace {
 std::variant<FlowConstants,TreeStructureError> SolveConstants(
-    const RecoveryFlow& flow,const FlowLiveness& live,std::span<const FlowDefinitionValue> values,
+    const LiveBindingBoundaries& boundaries,std::span<const FlowDefinitionValue> values,
     FlowValueEquations expressions,std::span<const TreeLiteral> primitives,
     std::span<const std::u16string> texts) {
+  const auto& flow = boundaries.flow;
+  const auto& live = boundaries.live;
   try {
     RequireTree(live.reachable.empty()||live.reachable.size()==flow.events.size(),TreeStructureError::kOwnership);
     const auto reachable=[&](FlowPoint point){
@@ -388,9 +401,10 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       const auto target=*expression(id);
       inputs(expressions[id.value],[&](std::optional<ValueId> source){if(source)depend(*source,target);});
     }
-    for(std::size_t i=0;i<bindings;++i){if(flow.bindings[i].exposure!=FlowBindingExposure::kPrivate&&!stable[i])update(binding({static_cast<std::uint32_t>(i)}),unknown);}
-    for(const auto& fact:live.live_in){if((fact.point==flow.entry||flow.ResetsBinding(fact.binding,fact.point))&&!stable[fact.binding.value])update(binding(fact.binding),unknown);}
-    for(const auto& fact:live.unavailable){if(!stable[fact.binding.value])update(binding(fact.binding),unknown);}
+    for (std::size_t i = 0; i < bindings; ++i) {
+      if (!stable[i] && (flow.bindings[i].exposure != FlowBindingExposure::kPrivate || boundaries.external[i]))
+        update(binding({static_cast<std::uint32_t>(i)}), unknown);
+    }
     const auto truth=[&](const TreeLiteral& value){if(const auto* text=std::get_if<TextId>(&value))RequireTree(text->value<texts.size(),TreeStructureError::kOwnership);return PrimitiveTruth(value,texts);};
     const auto evaluate=[&](ValueId id) {
       return std::visit([&](const auto& value)->Value {
