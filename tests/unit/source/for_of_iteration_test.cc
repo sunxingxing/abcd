@@ -57,6 +57,7 @@ template<class T,class...U>T Take(std::variant<U...> value,const char* stage) {
   std::visit([](const auto& f){
     if constexpr(std::is_enum_v<std::decay_t<decltype(f)>>)std::cout<<" enum="<<unsigned(f);
     if constexpr(requires{f.kind;})std::cout<<" kind="<<unsigned(f.kind);
+    if constexpr(requires{f.cause.kind;f.cause.pc.value;})std::cout<<" cause="<<unsigned(f.cause.kind)<<" at="<<f.cause.pc.value;
     if constexpr(requires{f.pc;}) {if constexpr(requires{f.pc.value;})std::cout<<" pc="<<f.pc.value;else if(f.pc)std::cout<<" pc="<<f.pc->value;}
   },value);std::cout<<'\n';throw Refused{};
 }
@@ -74,28 +75,58 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     const auto call=Take<abc::CallType>(abc::ReadCallType(*file,header,index,method->annotations),"calltype");
     const auto frame=Take<abc::FrameLayout>(abc::BuildFrameLayout(method->code->registers+shift,method->code->arguments,abc::DecodeCallFlags(call.value)),"frame");
     auto body=Take<abc::MethodBody>(abc::DecodeMethodBody(*file,header.profile,*method->code),"body");
-    if(shift)for(auto& i:body.instructions)for(auto& o:std::span(i.decoded.operands).first(i.decoded.operand_count))if(o.kind==abc::OperandKind::kRegister){test::Check(o.raw_bits+shift<(std::uint64_t{1}<<o.width_bits));o.raw_bits+=shift;}
+    // Preserve register identities under translation, widening compact moves
+    // before applying the same offset map to branch and exception boundaries.
+    bool widened=false;
+    test::Check(!body.instructions.empty());
+    const auto original_end=body.instructions.back().offset.value+body.instructions.back().decoded.size;
+    if(shift) for(auto& i:body.instructions) {
+      auto& decoded=i.decoded;
+      if(decoded.opcode==abc::Opcode::kMOV_V4_V4 &&
+          std::max(decoded.operands[0].raw_bits,decoded.operands[1].raw_bits)+shift>=
+              (std::uint64_t{1}<<decoded.operands[0].width_bits)) {
+        decoded=test::Body({static_cast<std::uint8_t>(abc::Opcode::kMOV_V8_V8),
+            static_cast<std::uint8_t>(decoded.operands[0].raw_bits),
+            static_cast<std::uint8_t>(decoded.operands[1].raw_bits)}).instructions.front().decoded;
+        widened=true;
+      }
+      for(auto& o:std::span(decoded.operands).first(decoded.operand_count))
+        if(o.kind==abc::OperandKind::kRegister) {
+          test::Check(o.raw_bits+shift<(std::uint64_t{1}<<o.width_bits));
+          o.raw_bits+=shift;
+        }
+    }
     std::vector<abc::CodeOffset> origins;std::vector<AwaitSite> awaits;
-#ifdef ABCD_TEST_FOR_OF_ASYNC
-    // Exercise layout variation in the graph being certified, after the
-    // independent owner proves/removes its private resume protocol.
-    if(split)body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
-#endif
-    if(split){
+    const auto remap = [&](bool insert_nops) {
       std::map<std::uint32_t,std::uint32_t> positions;std::uint32_t end=0;
-      for(const auto& i:body.instructions){positions[i.offset.value]=end;end+=i.decoded.size+1;}
-      const auto old_end=body.instructions.back().offset.value+body.instructions.back().decoded.size;positions[old_end]=end;
+      for(const auto& i:body.instructions){positions[i.offset.value]=end;end+=i.decoded.size+unsigned(insert_nops);}
+      const auto old_end=insert_nops?body.instructions.back().offset.value+body.instructions.back().decoded.size:original_end;positions[old_end]=end;
       auto nop=test::Body({0xd5}).instructions.front();std::vector<abc::BodyInstruction> changed;
       std::vector<abc::CodeOffset> mapped_origins;std::size_t original_index=0;
       for(auto i:body.instructions){
         if(!origins.empty()){mapped_origins.push_back(origins[original_index]);mapped_origins.push_back(origins[original_index++]);}
-        const auto at=positions.at(i.offset.value);nop.offset={at};changed.push_back(nop);i.offset={at+1};if(i.branch_target){i.branch_target=abc::CodeOffset{positions.at(i.branch_target->value)};if(i.decoded.branch_delta)i.decoded.branch_delta=std::int64_t{i.branch_target->value}-i.offset.value;}changed.push_back(i);}
+        const auto at=positions.at(i.offset.value);
+        if(insert_nops){nop.offset={at};changed.push_back(nop);}
+        i.offset={at+unsigned(insert_nops)};
+        if(i.branch_target){
+          i.branch_target=abc::CodeOffset{positions.at(i.branch_target->value)};
+          if(i.decoded.branch_delta)i.decoded.branch_delta=std::int64_t{i.branch_target->value}-i.offset.value;
+        }
+        changed.push_back(i);
+      }
       for(auto& r:body.tries){const auto first=positions.at(r.offset.value),last=positions.at(r.offset.value+r.length);r.offset={first};r.length=last-first;}
       for(auto& h:body.handlers){if(h.length)h.length=positions.at(h.offset.value+h.length)-positions.at(h.offset.value);h.offset={positions.at(h.offset.value)};}
       for(auto& site:awaits){site.pc={positions.at(site.pc.value)+1};site.mode_pc={positions.at(site.mode_pc.value)+1};}
       if(!origins.empty())origins=std::move(mapped_origins);
       body.instructions=std::move(changed);
-    }
+    };
+    if(widened)remap(false);
+#ifdef ABCD_TEST_FOR_OF_ASYNC
+    // Exercise layout variation in the graph being certified, after the
+    // independent owner proves/removes its private resume protocol.
+    if(split)body=Take<abc::MethodBody>(ProveAsyncCompletion(body,frame,&origins,&awaits,header.profile,ResourceFailureScope::kExcluded),"async");
+#endif
+    if(split)remap(true);
     if(padding) {
       const auto nop=test::Body({0xd5}).instructions.front();
       for(auto& i:body.instructions){i.offset.value+=padding;if(i.branch_target)i.branch_target->value+=padding;}
@@ -825,10 +856,11 @@ int main(int argc,char**argv) {
     Case(argv[1], 0, entity, 0, false, CaseMode::kPrivateRelay);
     Case(argv[1], 0, entity, 1, false, CaseMode::kPrivateRelay);
     Case(argv[1], 0, entity, 0, true, CaseMode::kPrivateRelay);
+    Case(argv[1], 0, entity, 1, true, CaseMode::kPrivateRelay);
     return 0;
   }
 #endif
-  if(argc==4 && std::string_view(argv[3])=="--variants") {Case(argv[1],0,std::stoul(argv[2]),1);Case(argv[1],0,std::stoul(argv[2]),0,true);return 0;}
+  if(argc==4 && std::string_view(argv[3])=="--variants") {Case(argv[1],0,std::stoul(argv[2]),1);Case(argv[1],0,std::stoul(argv[2]),0,true);Case(argv[1],0,std::stoul(argv[2]),1,true);return 0;}
   if(argc==4 && std::string_view(argv[3])=="--scale") {for(unsigned padding:{200U,201U,400U,800U})Case(argv[1],padding,std::stoul(argv[2]));return 0;}
   if (argc >= 3) {
     auto mode = CaseMode::kFull;

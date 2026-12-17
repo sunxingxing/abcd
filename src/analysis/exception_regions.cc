@@ -414,22 +414,40 @@ std::variant<ExceptionRegions, CatchRegionFailure> BuildExceptionRegions(
         candidate.handler.end = {handler_extent(encoded.id, candidate.handler.begin, candidate.body)};
       }
     }
+    // An encoded try may end before a backedge. Include the transfer
+    // corridor only when it preserves dispatch and returns to the protected
+    // interior. Replay normal entries below, including entries to the gap.
+    // Index copy runs lazily so overlapping regions never rescan long runs.
+    std::vector<std::uint32_t> transfer_end;
+    const auto next_control = [&](std::uint32_t at) {
+      const auto transport = [&](std::uint32_t i) {
+        const auto& instruction = flow.instructions[i];
+        return !std::holds_alternative<JumpOperation>(instruction.operation) &&
+            IsHandlerTransport(instruction);
+      };
+      if (!transport(at)) return at;
+      if (transfer_end.empty()) {
+        transfer_end.resize(count + 1);
+        transfer_end[count] = static_cast<std::uint32_t>(count);
+        for (auto i = static_cast<std::uint32_t>(count); i-- > 0;)
+          transfer_end[i] = transport(i) ? transfer_end[i + 1] : i;
+      }
+      return transfer_end[at];
+    };
     for (auto& candidate : result.regions) {
-      // es2abc ends a protected for-of loop's range before its back-edge
-      // `jmp`, leaving that jump in the gap. An unconditional jump cannot
-      // throw, so dispatch is the same whichever scope owns it; a trailing
-      // gap jump back strictly inside the body is the body's own code.
       while (candidate.body.begin < candidate.body.end &&
              candidate.body.end < candidate.handler.begin) {
-        const auto& jump = body.instructions[candidate.body.end.value];
-        if (!jump.decoded.jump || jump.decoded.conditional || !jump.decoded.branch_delta) break;
-        const auto pc = std::int64_t(jump.offset.value) + *jump.decoded.branch_delta;
-        if (pc < 0) break;
-        const auto target = boundary(static_cast<std::uint64_t>(pc));
+        const auto at = next_control(candidate.body.end.value);
+        if (at >= candidate.handler.begin.value) break;
+        const auto& instruction = flow.instructions[at];
+        const auto* jump = std::get_if<JumpOperation>(&instruction.operation);
+        if (!jump || !IsHandlerTransport(instruction)) break;
+        const auto target = boundary(jump->target.value);
         if (!(candidate.body.begin < target && target < candidate.body.end)) break;
-        ++candidate.body.end.value;
+        candidate.body.end = {at + 1};
       }
     }
+    std::vector<std::uint32_t>().swap(transfer_end);
     // Recompute from the immutable original exception flow, not from a missing
     // CatchBinding or edited ValueProgram. Dispatch targets already implement
     // the pinned first matching file-order try (BuildExceptionFlow contract).
