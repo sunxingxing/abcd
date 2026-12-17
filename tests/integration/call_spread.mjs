@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {sdkTool} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,writeFileSync,copyFileSync,rmSync} from 'node:fs';
@@ -8,10 +9,11 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
 const [structure,probe,fixture]=process.argv.slice(2);
+const metadata=JSON.parse(readFileSync(join(fixture,'manifest.json')));
+metadata.compiler=sdkTool('ABCD_PINNED_ES2ABC',process.platform==='darwin' && process.env.ABCD_SDK_COMPILER || metadata.compiler);
 const dir=mkdtempSync(join(tmpdir(),'abcd-call-spread-'));
 const run=(exe,args)=>{const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});assert.equal(r.status,0,r.stderr);return r.stdout;};
 try {
- const metadata=JSON.parse(readFileSync(join(fixture,'manifest.json')));
  for(const [file,hash] of Object.entries(metadata.hashes)) assert.equal(createHash('sha256').update(readFileSync(join(fixture,file))).digest('hex'),hash);
  assert.equal(createHash('sha256').update(readFileSync(metadata.compiler)).digest('hex'),metadata.compiler_sha256);
  assert.ok(metadata.options.includes('--opt-level=0'));

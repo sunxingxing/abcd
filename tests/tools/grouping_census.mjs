@@ -3,13 +3,14 @@
 
 // Test-only syntax census. TS's parser covers both JS and emitted ArkTS fields.
 // Reasons describe printed grammar, not recovery support or latent IR identity.
+import {sdkTool} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {readFileSync,writeFileSync,readdirSync} from 'node:fs';
 import {resolve,relative,join} from 'node:path';
 import {createHash} from 'node:crypto';
-const parser='/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js';
+const parser=sdkTool('ABCD_SDK_TYPESCRIPT','/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js');
 const ts=createRequire(import.meta.url)(parser),K=ts.SyntaxKind;
 const canonicalTokens=['EqualsToken','CommaToken','LessThanToken','GreaterThanToken','EqualsEqualsToken','EqualsEqualsEqualsToken','ExclamationEqualsToken','ExclamationEqualsEqualsToken','PlusToken','MinusToken','AsteriskToken','SlashToken','AsteriskAsteriskToken','BarBarToken','AmpersandAmpersandToken','QuestionQuestionToken'];
 const tokenName=k=>canonicalTokens.find(name=>K[name]===k)||K[k];

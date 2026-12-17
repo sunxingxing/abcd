@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """SDK emitter boundaries and native source checks for recovered class keys."""
+import sdk_tools
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -11,6 +12,7 @@ ROOT=Path(__file__).resolve().parents[2];sys.path.insert(0,str(ROOT/'tests/suppo
 from oracle_evidence import sha
 BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/misc_evidence'
 class Evidence(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.COMPILER, sdk_tools.DISASM)
  def test_emitters(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
   with tempfile.TemporaryDirectory() as d:
@@ -18,9 +20,9 @@ class Evidence(unittest.TestCase):
    for i,e in enumerate(manifest['fixtures']):
     with self.subTest(fixture=e['path']):
      abc=ROOT/e['path'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(ROOT/e['source']),e['source_sha256'])
-     command=[('--output='+str(root/'check.abc')) if x.startswith('--output=') else x for x in e['command']]
+     command=sdk_tools.compile_command(sdk_tools.COMPILER, e['command'], root / 'check.abc')
      subprocess.run(command,cwd=ROOT,check=True,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
-     subprocess.run([manifest['disassembler'],abc,root/'check.pa'],check=True,capture_output=True)
+     subprocess.run([sdk_tools.DISASM,abc,root/'check.pa'],check=True,capture_output=True)
      rows=[json.loads(line) for line in subprocess.check_output([tool(BUILD, "isa_coverage_probe"),abc],text=True,stderr=subprocess.DEVNULL).splitlines()];self.assertEqual(set(e['opcodes']),{r['encoding']['opcode'] for r in rows if r['type']=='instruction'})
      out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
      record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],e['source_status']);self.assertEqual(record.get('source_failure',{}).get('causes',[]),e['causes'])
@@ -65,4 +67,4 @@ const key=7;assert.equal(typeof ({[key]:function(){}})[7].name,'string');
 const reads=[];const invalid={ [Symbol.iterator]:{get next(){reads.push('next');return ()=>({done:true});}} };
 assert.throws(()=>{const [x]=invalid;},TypeError);assert.deepEqual(reads,[]);
 """],check=True,capture_output=True)
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':sdk_tools.main()

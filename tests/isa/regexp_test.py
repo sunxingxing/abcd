@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Pinned RegExp literal operations. Source oracles never enter the engine."""
+import sdk_tools
 import json,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -12,8 +13,8 @@ from builder import Module,FunctionCode,Profile,Instruction,Label,build
 from native_frame_test import catalog,encode
 from oracle_evidence import sha,record_node
 BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/regexp'
-SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
+COMPILER = sdk_tools.COMPILER
+DISASM = sdk_tools.DISASM
 # Explicit runtime bits, independently paired with source flag letters.
 PATTERNS=[('basic','a+b',0,'a+b',''),('empty','',0,'(?:)',''),('slash','a/b',0,r'a\/b',''),('escaped',r'a\/b',0,r'a\/b',''),('inClass','[/]',0,r'[\/]',''),('unicode',r'\u0061\u{62}',16,r'\u0061\u{62}','u'),('escapedLines',r'\n\r\u2028\u2029',0,r'\n\r\u2028\u2029',''),('groups',r'^(?:a|b)+(?=c)c$',0,r'^(?:a|b)+(?=c)c$',''),('globalFlag','a',1,'a','g'),('ignoreFlag','a',2,'a','i'),('multiFlag','^a',4,'^a','m'),('dotFlag','a.b',8,'a.b','s'),('unicodeFlag','a',16,'a','u'),('stickyFlag','a',32,'a','y'),('indicesFlag','a',64,'a','d'),('allFlags','a.b',127,'a.b','dgimsuy')]
 def loop_specimen(profile):
@@ -49,8 +50,9 @@ export function wide(o){\n'''+''.join(f'o.p{i};\n' for i in range(140))+'''retur
  for e in entries:d['fixtures'].append(dict(path=prefix+e['path'],sha256=e['sha256'],opcodes=e['opcodes'],classification='Unmeasured',oracles={},note='RegExp runtime raw bits; only executed occurrence evidence promotes. SDK lowers literals to global RegExp construction.'))
  d['oracle_producers']=[e for e in d['oracle_producers'] if e['test']!='isa_regexp_source_test'];d['oracle_producers'].append(dict(test='isa_regexp_source_test',producer='tests/isa/regexp_test.py'));p.write_text(json.dumps(d,indent=2)+'\n')
 class RegExp(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
  def test_complete_oracles(self):
-  registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(COMPILER),registry['compiler_sha256']);self.assertEqual(sha(DISASM),registry['disassembler_sha256'])
+  registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(sdk_tools.PINNED_COMPILER),registry['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),registry['disassembler_sha256'])
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for i,e in enumerate(registry['fixtures']):
@@ -58,8 +60,8 @@ class RegExp(unittest.TestCase):
      abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
      if e['origin']=='constructed':self.assertEqual(abc.read_bytes(),build(specimen(e['kind'],Profile[e['profile']]))[0])
      else:
-      cmd=[('--output='+str(root/'check.abc')) if a.startswith('--output=') else a for a in e['command']];subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
-     subprocess.run([DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
+      cmd=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], root / 'check.abc');subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
+     subprocess.run([sdk_tools.PINNED_DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
      rows=probe(abc);self.assertTrue(all(r['lift']['status']=='ok' for r in rows))
      if e['origin']=='es2abc':self.assertFalse(any(r['encoding']['opcode'] in [catalog()[n]['opcode'] for n in ['CREATEREGEXPWITHLITERAL_IMM8_ID16_IMM8','CREATEREGEXPWITHLITERAL_IMM16_ID16_IMM8']] for r in rows))
      out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertEqual(record['source_status'],0,record)
@@ -79,4 +81,4 @@ class RegExp(unittest.TestCase):
     abc=root/f'{i}.abc';abc.write_bytes(build(specimen('CREATEREGEXPWITHLITERAL_IMM8_ID16_IMM8',Profile.DYNAMIC2400,[p]))[0]);out=root/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);record=next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2);self.assertNotEqual(record['source_status'],0)
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
- else:unittest.main()
+ else:sdk_tools.main()

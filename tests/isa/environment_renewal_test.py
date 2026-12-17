@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Certified lexical resets and carried closure semantics."""
+import sdk_tools
 import json
 import os
 from pathlib import Path
@@ -20,9 +21,8 @@ sys.path.insert(0, str(ROOT / 'tests/support/isa'))
 from oracle_evidence import sha, record_node
 BUILD = build_dir()
 STRUCTURE = Path(os.environ.get('ABCD_STRUCTURE', tool(BUILD, "abcd")))
-SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-COMPILER = SDK / 'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc'
-DISASM = SDK / 'toolchains/ark_disasm'
+COMPILER = sdk_tools.COMPILER
+DISASM = sdk_tools.DISASM
 FIX = ROOT / 'tests/fixtures/isa/environment_renewal'
 HARNESS = ROOT / 'tests/integration/environment_renewal.mjs'
 CARRY_HARNESS = ROOT / 'tests/integration/environment_renewal_carry.mjs'

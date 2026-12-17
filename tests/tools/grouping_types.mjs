@@ -3,10 +3,11 @@
 
 // Test-only lexer shadow. Never erase field types from es2abc input: Sendable
 // field masks are runtime metadata. Both sides must retain identical annotations.
+import {sdkTool} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
-const ts=require('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js');
+const ts=require(sdkTool('ABCD_SDK_TYPESCRIPT','/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js'));
 export function fieldTypeShadow(source,typed=false) {
  if(!typed)return {source,types:[]};
  const acorn=require('internal/deps/acorn/acorn/dist/acorn');

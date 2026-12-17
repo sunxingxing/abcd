@@ -3,6 +3,7 @@
 
 // ABC inputs, never paired source, drive recovery. Staged indexed arrays now
 // complete; the unrelated module-contract and decision failures remain checked.
+import {optionalFiles, cohortFile} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -21,10 +22,11 @@ const config=JSON.parse(readFileSync(join(root,'tests/corpus/source-cohorts.json
 const cohort=config.cohorts.find(c=>c.id==='harmony-exploration-2026-10-12');
 const ordinals=[8,28,15,24];
 const run=(exe,args)=>{const p=spawnSync(exe,args,{encoding:'utf8',timeout:180000,maxBuffer:32*1024*1024});assert.ifError(p.error);assert.equal(p.signal,null);return p;};
+optionalFiles('external sample',ordinals.map(i=>cohortFile(root,config,cohort,i)));
 const dir=mkdtempSync(join(tmpdir(),'abcd-evaluation-input-'));
 try {
  for(const [ci,[record,method]] of cases.entries()) {
-  const abc=join(root,config.roots[cohort.root],cohort.inputs[ordinals[ci]].path);
+  const abc=cohortFile(root,config,cohort,ordinals[ci]);
   for(const [name,flags] of [['default',[]],['source',['--language-source']]]) {
    const out=join(dir,`${ci}-${name}`),p=run(structure,[abc,out,'--value-source',...flags]);
    assert.equal(p.status,0,p.stderr);

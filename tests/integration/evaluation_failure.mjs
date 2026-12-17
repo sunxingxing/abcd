@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Diagnostic identity regression. No paired source enters the engine.
+import {optionalFiles} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
@@ -20,6 +21,7 @@ const cases=[
  ['DocsSample/ArkTS/NodeAPI/NodeAPIClassicUseCases/NodeAPILoadModuleWithInfo',41871,42137,26,13,4,'complete'],
 ];
 const run=(tool,args)=>{const p=spawnSync(tool,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});assert.ifError(p.error);assert.equal(p.signal,null);return p;};
+optionalFiles('external sample',cases.map(([app])=>join(root,app,'artifacts/entry/default/default/modules/modules.abc')));
 const dir=mkdtempSync(join(tmpdir(),'abcd-evaluation-failure-'));
 try{
  for(const [app,record,method,pc,operation,obligation,expected='evaluation'] of cases){

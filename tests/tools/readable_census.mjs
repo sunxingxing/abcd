@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Test-only grammar census; no engine input or output is rewritten.
+import {sdkTool} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync,writeFileSync} from 'node:fs';
 import {join,relative} from 'node:path';
 import {createRequire} from 'node:module';
-const ts=createRequire(import.meta.url)('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js');
+const ts=createRequire(import.meta.url)(sdkTool('ABCD_SDK_TYPESCRIPT','/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/node_modules/typescript/lib/typescript.js'));
 function count(source) {
  const scanner=ts.createScanner(ts.ScriptTarget.Latest,true,ts.LanguageVariant.Standard,source),aliases=[];let exporting=false,previous;
  for(let t=scanner.scan();t!==ts.SyntaxKind.EndOfFileToken;t=scanner.scan()) {

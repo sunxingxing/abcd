@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Current-ISA evidence only. Decode/lift evidence never implies execution."""
+import sdk_tools
 import argparse
 import hashlib
 import json
@@ -20,9 +21,8 @@ from builder import Module, Instruction, Label, build, BuildError
 BUILD = build_dir()
 FIX = ROOT/'tests/fixtures/isa/current'
 SPEC = ROOT/'tests/isa/current_variants.json'
-SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-COMPILER = SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc'
-DISASM = SDK/'toolchains/ark_disasm'
+COMPILER = sdk_tools.COMPILER
+DISASM = sdk_tools.DISASM
 RUNTIME = ROOT/'references/openharmony/arkcompiler/ets_runtime'
 FRONT = ROOT/'references/openharmony/arkcompiler/ets_frontend/es2panda'
 
@@ -134,26 +134,27 @@ def generate():
     for e in entries:registry['fixtures'].append({'path':prefix+e['path'],'sha256':e['sha256'],'profile':e.get('profile',6),'opcodes':[e['opcode']] if e['origin']=='constructed' else [],'classification':'Unmeasured','oracles':{},'note':'Decode/raw lift only; arbitrary operands are not an executable protocol or source oracle.'})
     registry_path.write_text(json.dumps(registry,indent=2)+'\n')
 class CurrentEvidence(unittest.TestCase):
+    @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
     def test_all_current(self):
       specs=json.loads(SPEC.read_text())['variants'];self.assertEqual(len(specs),127)
-      manifest=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(COMPILER),manifest['compiler_sha256'])
+      manifest=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(sdk_tools.PINNED_COMPILER),manifest['compiler_sha256'])
       with tempfile.TemporaryDirectory() as tmp:
        for e in manifest['fixtures']:
         p=FIX/e['path'];self.assertEqual(sha(p),e['sha256']);rows=probe(p)
-        dis=run([DISASM,p,Path(tmp)/'out.pa']);self.assertEqual(dis.returncode,0,dis.stderr)
+        dis=run([sdk_tools.PINNED_DISASM,p,Path(tmp)/'out.pa']);self.assertEqual(dis.returncode,0,dis.stderr)
         if e['origin']=='constructed':
           s=next(s for s in specs if s['opcode']==e['opcode']);self.assertEqual(p.read_bytes(),build(specimen(s))[0])
           hit=[r for r in rows if r['encoding']['opcode']==e['opcode']];self.assertEqual(len(hit),1)
           self.assertEqual(hit[0]['encoding'],e['encoding']);self.assertEqual(hit[0]['encoding']['prefix'],catalog()[e['name']]['prefix']);self.assertEqual(hit[0]['lift'],e['lift'])
           for ref in s['evidence']['runtime']:self.assertEqual(sha(ROOT/ref['path']),ref['sha256'])
         else:self.assertEqual(sorted({r['encoding']['opcode'] for r in rows}),e['opcodes'])
+    @sdk_tools.requires(sdk_tools.PINNED_COMPILER)
     def test_frontend_reproduction(self):
       manifest=json.loads((FIX/'manifest.json').read_text())
       with tempfile.TemporaryDirectory() as tmp:
        for a in manifest['attempts']:
         self.assertEqual(sha(FIX/a['source']),a['source_sha256'])
-        args=list(a['command'])
-        args=[('--output='+str(Path(tmp)/a['path'])) if x.startswith('--output=') else x for x in args]
+        args=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, a['command'], Path(tmp)/a['path'])
         r=run(args);self.assertEqual(r.returncode,a['exit'],r.stderr)
         self.assertEqual(sha(Path(tmp)/a['path']),a['sha256'])
     def test_budget_and_widths(self):
@@ -172,4 +173,4 @@ class CurrentEvidence(unittest.TestCase):
 if __name__=='__main__':
     p=argparse.ArgumentParser();p.add_argument('--generate',action='store_true');args=p.parse_args()
     if args.generate:generate()
-    else:unittest.main(argv=[sys.argv[0]])
+    else:sdk_tools.main(argv=[sys.argv[0]])

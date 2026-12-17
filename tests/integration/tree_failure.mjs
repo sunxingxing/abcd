@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {optionalFiles} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {sourceBody} from './source_header.mjs';
 import {spawnSync} from 'node:child_process';
@@ -26,6 +27,7 @@ const run = (exe,args) => {
   const p=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});
   assert.ifError(p.error);assert.equal(p.signal,null);return p;
 };
+optionalFiles('external sample',cases.map(([app])=>join(root,app,artifact)));
 const temp=mkdtempSync(join(tmpdir(),'abcd-tree-failure-'));
 try {
   for(const [app,entity,method,pc] of cases) {

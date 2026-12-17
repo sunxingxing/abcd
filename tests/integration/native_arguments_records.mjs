@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {optionalFiles, cohortFile} from '../support/test_inputs.mjs';
 import {recordNodeEvidence} from '../support/isa/oracle_evidence.mjs';
 // Original packaged JS is evaluation-only. Production input is always modules.abc.
 import assert from 'node:assert/strict';
@@ -12,8 +13,9 @@ import {tmpdir} from 'node:os';
 const [engine,root]=process.argv.slice(2);
 const config=JSON.parse(readFileSync(join(root,'tests/corpus/source-cohorts.json')));
 const cohort=config.cohorts.find(c=>c.id==='harmony-exploration-2026-10-12');
-const input=join(root,config.roots[cohort.root],cohort.inputs[32].path);
+const input=cohortFile(root,config,cohort,32);
 const oracle=join(dirname(input),'src/oh_modules/.ohpm/@ohos+hypium@1.0.19/oh_modules/@ohos/hypium/src/main/module/mock');
+optionalFiles('external sample',[input,join(oracle,'ExtendInterface.js'),join(oracle,'MockKit.js')]);
 const temp=mkdtempSync(join(tmpdir(),'abcd-native-argument-records-'));
 try{
  const out=join(temp,'out');execFileSync(engine,[input,out,'--value-source','--language-source']);

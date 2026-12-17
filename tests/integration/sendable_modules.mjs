@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {sdkTool} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {sourceBody} from './source_header.mjs';
 import {spawnSync} from 'node:child_process';
@@ -8,7 +9,8 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join,dirname} from 'node:path';
 import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
-const [structure,compiler,input,sharedInput,probe,unit,semantic,fixtures]=process.argv.slice(2);
+const [structure,compilerPath,input,sharedInput,probe,unit,semantic,fixtures]=process.argv.slice(2);
+const compiler=sdkTool('ABCD_ES2ABC',compilerPath);
 const dir=mkdtempSync(join(tmpdir(),'abcd-sendable-modules-'));
 const run=(exe,args,status=0)=>{const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});assert.ifError(r.error);assert.equal(r.status,status,r.stderr);return r.stdout;};
 const compile=(path,name,level)=>{const abc=join(dir,name.replaceAll('/','_')+'.abc');run(compiler,['--module','--merge-abc','--extension=ts','--opt-level='+level,'--record-name='+name,'--output='+abc,path]);return abc;};

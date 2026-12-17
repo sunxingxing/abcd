@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Complete SDK records for wide/property/pool-literal ISA occurrences."""
+import sdk_tools
 import json
 from pathlib import Path
 import subprocess
@@ -16,8 +17,8 @@ sys.path.insert(0,str(ROOT/'tests/support/isa'))
 from oracle_evidence import record_node,sha
 FIX=ROOT/'tests/fixtures/isa/recovery'
 BUILD = build_dir()
-COMPILER=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc')
-DISASM=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm')
+COMPILER = sdk_tools.COMPILER
+DISASM = sdk_tools.DISASM
 
 def probe(path):
     p=subprocess.Popen([tool(BUILD, "isa_coverage_probe"),path],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
@@ -55,19 +56,20 @@ def generate():
     registry.write_text(json.dumps(data,indent=2)+'\n')
 
 class Recovery(unittest.TestCase):
+    @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
     def test_sdk_complete_differentials(self):
         manifest=json.loads((FIX/'manifest.json').read_text())
-        self.assertEqual(sha(COMPILER),manifest['compiler_sha256']);self.assertEqual(sha(DISASM),manifest['disassembler_sha256'])
+        self.assertEqual(sha(sdk_tools.PINNED_COMPILER),manifest['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),manifest['disassembler_sha256'])
         with tempfile.TemporaryDirectory() as d:
             tmp=Path(d)
             for i,e in enumerate(manifest['fixtures']):
                 with self.subTest(fixture=e['path']):
                     abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
-                    cmd=[('--output='+str(tmp/'compiled.abc')) if arg.startswith('--output=') else arg for arg in e['command']]
+                    cmd=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], tmp / 'compiled.abc')
                     subprocess.run(cmd,check=True,cwd=ROOT);self.assertEqual(sha(tmp/'compiled.abc'),e['sha256'])
                     rows=list(probe(abc));self.assertEqual(sorted({r['encoding']['opcode'] for r in rows}),e['opcodes'])
                     self.assertTrue(all(r['lift']['status']=='ok' for r in rows))
-                    subprocess.run([DISASM,abc,tmp/'disassembled.pa'],check=True,capture_output=True)
+                    subprocess.run([sdk_tools.PINNED_DISASM,abc,tmp/'disassembled.pa'],check=True,capture_output=True)
                     out=tmp/str(i);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
                     records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
                     self.assertEqual(len(records),1)
@@ -90,4 +92,4 @@ class Recovery(unittest.TestCase):
 
 if __name__=='__main__':
     if '--generate' in sys.argv:generate()
-    else:unittest.main()
+    else:sdk_tools.main()

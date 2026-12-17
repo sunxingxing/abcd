@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Property ISA evidence. Decode/refusal is not source-semantic support."""
+import sdk_tools
 import argparse
 import hashlib
 import json
@@ -19,9 +20,7 @@ sys.path.insert(0, str(ROOT/'tests/support/abc'))
 from builder import Instruction, Module, build, BuildError
 BUILD = build_dir()
 FIX = ROOT/'tests/fixtures/isa/properties'
-SDK = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-ES2ABC = SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc'
-DISASM = SDK/'toolchains/ark_disasm'
+ES2ABC = sdk_tools.COMPILER
 FAMILIES = ('LDTHISBYNAME', 'STTHISBYNAME', 'LDTHISBYVALUE', 'STTHISBYVALUE',
             'LDSUPERBYVALUE', 'STSUPERBYVALUE', 'STSUPERBYNAME', 'STOBJBYINDEX',
             'WIDE_STOBJBYINDEX', 'STOWNBYNAMEWITHNAMESET', 'STOWNBYVALUEWITHNAMESET')
@@ -106,15 +105,16 @@ class Properties(unittest.TestCase):
             self.assertIn('INTERPRETER_RETURN_IF_ABRUPT',handler)
             self.assertIn('DISPATCH('+name+')',handler)
 
+    @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
     def test_constructed_decode_and_current_gap(self):
         manifest=json.loads((FIX/'manifest.json').read_text())
         self.assertEqual(sha(FIX/'properties.js'),manifest['source_sha256'])
         self.assertEqual((FIX/'properties.js').read_text(),source())
-        self.assertEqual(sha(ES2ABC),manifest['compiler_sha256'])
+        self.assertEqual(sha(sdk_tools.PINNED_COMPILER),manifest['compiler_sha256'])
         with tempfile.TemporaryDirectory() as tmp:
             for entry in manifest['fixtures']:
                 path=FIX/entry['path']; self.assertEqual(sha(path),entry['sha256'])
-                subprocess.run([DISASM,path,Path(tmp)/(path.stem+'.pa')],check=True,capture_output=True)
+                subprocess.run([sdk_tools.PINNED_DISASM,path,Path(tmp)/(path.stem+'.pa')],check=True,capture_output=True)
                 rows=probe(path)
                 if entry['origin']=='constructed':
                     spec=selected()[entry['name']]
@@ -151,7 +151,7 @@ class Properties(unittest.TestCase):
                     self.assertNotIn('non_executable',rows[1]['lift'])
                 else:
                     regenerated=Path(tmp)/path.name
-                    subprocess.run([ES2ABC,'--module','--merge-abc',*entry['options'],
+                    subprocess.run([sdk_tools.PINNED_COMPILER,'--module','--merge-abc',*entry['options'],
                         '--output='+str(regenerated),FIX/'properties.js'],check=True,capture_output=True)
                     self.assertEqual(sha(regenerated),entry['sha256'])
                     present={r['encoding']['opcode'] for r in rows}
@@ -178,4 +178,4 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--generate',action='store_true')
     args=parser.parse_args()
     if args.generate: generate()
-    else: unittest.main(argv=[sys.argv[0]])
+    else: sdk_tools.main(argv=[sys.argv[0]])

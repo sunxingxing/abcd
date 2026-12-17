@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Private template arrays and native tag event correspondence, test-only."""
+import sdk_tools
 import json,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -12,8 +13,8 @@ from builder import Module,FunctionCode,Profile,build
 from native_frame_test import catalog,encode
 from oracle_evidence import sha,record_node
 BUILD = build_dir();FIX=ROOT/'tests/fixtures/isa/templates'
-SDK=Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony')
-COMPILER=SDK/'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';DISASM=SDK/'toolchains/ark_disasm'
+COMPILER = sdk_tools.COMPILER
+DISASM = sdk_tools.DISASM
 EXCLUSIONS=('V7: raw/cooked indexed descriptor enumerability','V7: template identity caching across repeated evaluations')
 def specimen(kind,profile,raw='a',cooked='a'):
  c=catalog();op=lambda n,a=():encode(c[n],a)
@@ -42,8 +43,9 @@ def generate():
 def recover(abc,out):
  subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);return next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2)
 class Templates(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
  def test_complete_oracles(self):
-  registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(COMPILER),registry['compiler_sha256']);self.assertEqual(sha(DISASM),registry['disassembler_sha256'])
+  registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(sdk_tools.PINNED_COMPILER),registry['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),registry['disassembler_sha256'])
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for i,e in enumerate(registry['fixtures']):
@@ -51,20 +53,21 @@ class Templates(unittest.TestCase):
      abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
      if e['origin']=='constructed':self.assertEqual(abc.read_bytes(),build(specimen(e['kind'],Profile[e['profile']]))[0])
      else:
-      cmd=[('--output='+str(root/'check.abc')) if a.startswith('--output=') else a for a in e['command']];subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
-     subprocess.run([DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
+      cmd=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], root / 'check.abc');subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
+     subprocess.run([sdk_tools.PINNED_DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
      rows=probe(abc);self.assertTrue(all(r['lift']['status']=='ok' for r in rows));self.assertTrue(any(r['encoding']['opcode'] in [catalog()['GETTEMPLATEOBJECT_IMM8']['opcode'],catalog()['GETTEMPLATEOBJECT_IMM16']['opcode']] for r in rows))
 
      if e['path'].startswith('wide-'):self.assertIn(catalog()['GETTEMPLATEOBJECT_IMM16']['opcode'],{r['encoding']['opcode'] for r in rows})
      out=root/str(i);r=recover(abc,out);self.assertEqual(r['source_status'],0,r);emitted=out/r['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      result=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/isa_templates.mjs',source,emitted],text=True));self.assertGreater(result['cases'],0);record_node(abc,out,source,__file__,result['cases'],tool(BUILD, "abcd"),exclusions=EXCLUSIONS)
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_scale_records(self):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for count in [200,201,400,800]:
     source=root/f's{count}.js';source.write_text('export function f(tag,x){'+''.join('tag`a${x}b`;' for _ in range(count))+'return tag`'+'a'*count+'${x}q`;}\n');abc=root/f's{count}.abc';compile_source(source,abc);out=root/str(count);r=recover(abc,out);self.assertEqual(r['source_status'],0,r);emitted=out/r['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
     code="import assert from 'node:assert/strict';const a=await import(process.argv[1]),b=await import(process.argv[2]);const run=m=>{const trace=[];const tag=(s,...v)=>{const q=[[...s],[...s.raw],v];trace.push(q);return q;};return [m.f(tag,9),trace];};assert.deepEqual(run(a),run(b));";subprocess.run(['node','--input-type=module','-e',code,'data:text/javascript;base64,'+__import__('base64').b64encode(source.read_bytes()).decode(),emitted.as_uri()],check=True,capture_output=True)
- @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_async_transports(self):
   behavior = """
     import assert from 'node:assert/strict';
@@ -109,7 +112,7 @@ class Templates(unittest.TestCase):
    for level in (0, 1, 2):
     with self.subTest(level=level):
      abc = root / f'tags-{level}.abc'
-     subprocess.run([COMPILER, '--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+     subprocess.run([sdk_tools.COMPILER, '--module', '--merge-abc', '--extension=js', '--target-api-version=18',
                      f'--opt-level={level}', f'--output={abc}', source], check=True, capture_output=True)
      out = root / str(level)
      record = recover(abc, out)
@@ -124,4 +127,4 @@ class Templates(unittest.TestCase):
     abc=root/f'{i}.abc';abc.write_bytes(build(specimen('GETTEMPLATEOBJECT_IMM8',Profile.DYNAMIC2400,raw,cooked))[0]);self.assertNotEqual(recover(abc,root/str(i))['source_status'],0)
 if __name__=='__main__':
  if '--generate' in sys.argv:generate()
- else:unittest.main()
+ else:sdk_tools.main()

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Round 69 diagnostic acceptance; corpus bytecode is input, paired source is not.
+import {optionalFiles} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
@@ -17,6 +18,7 @@ const inputs=new Map([
 ].map(([n,p])=>[n,join(root,p)]));
 const cases=[[9,7596,7950,3459,3537,25,true],[32,23058,23306,99,131,13,false],
  [32,58223,58418,18],[39,21472,22136,75,348,11,true]];
+optionalFiles('external sample',inputs.values());
 const dir=mkdtempSync(join(tmpdir(),'abcd-async-failure-'));
 const run=(exe,args,status=0)=>{const r=spawnSync(exe,args,{encoding:'utf8',timeout:120000,maxBuffer:32*1024*1024});assert.ifError(r.error);assert.equal(r.status,status,r.stderr);return r.stdout;};
 try{

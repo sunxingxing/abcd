@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """V9 script entry, global identity and original checked-write error sources."""
+import sdk_tools
 import json,subprocess,sys,tempfile,unittest,os
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -40,8 +41,9 @@ assert.deepEqual(run('function TARGET() {}'),[]);
 assert.deepEqual(run('"use strict"; TARGET = undefined;'),['undefined']);
 assert.deepEqual(run('"use strict"; TARGET = function named() {};'),['function']);
 """],check=True,capture_output=True)
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_scale(self):
-  compiler=json.loads((FIX/'manifest.json').read_text())['compiler']
+  compiler=sdk_tools.COMPILER
   with tempfile.TemporaryDirectory() as d:
    root=Path(d)
    for count in (200,201,400,800):
@@ -51,4 +53,4 @@ assert.deepEqual(run('"use strict"; TARGET = function named() {};'),['function']
     export=root/(str(count)+'-out');subprocess.run([tool(BUILD, "abcd"),abc,export,'--value-source','--language-source'],check=True,capture_output=True)
     record=json.loads((export/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     emitted=export/record['source'];observed=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/global_scripts.mjs',source,emitted,'lexical_wide'],text=True));self.assertGreater(observed['cases'],0)
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':sdk_tools.main()

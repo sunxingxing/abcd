@@ -12,7 +12,10 @@ import argparse
 from isa_paths import build_dir, tool
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = build_dir()
-COMPILER = json.loads((ROOT / 'tests/fixtures/isa/environment_renewal/manifest.json').read_text())['compiler']
+from sdk_tools import COMPILER
+if not COMPILER.is_file():
+    print(f'Missing SDK tool: {COMPILER}')
+    raise SystemExit(77)
 parser = argparse.ArgumentParser()
 parser.add_argument('--opt-level', type=int, choices=(0, 1), default=0)
 level = parser.parse_args().opt_level

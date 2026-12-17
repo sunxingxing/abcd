@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Complete occurrence oracles, distinct from the earlier raw-only ISA probes."""
+import sdk_tools
 import argparse
 import hashlib
 import json
@@ -20,8 +21,8 @@ from builder import Instruction, Module, Profile, build, BuildError
 from oracle_evidence import record_node
 BUILD = build_dir()
 FIX = ROOT/'tests/fixtures/isa/verified'
-ES2ABC = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc')
-DISASM = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/ark_disasm')
+ES2ABC = sdk_tools.COMPILER
+DISASM = sdk_tools.DISASM
 
 def sha(p):
     h=hashlib.sha256()
@@ -82,20 +83,21 @@ def generate():
     p.write_text(json.dumps(registry,indent=2)+'\n')
 
 class Verified(unittest.TestCase):
+    @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
     def test_complete_differentials(self):
         c=catalog(); manifest=json.loads((FIX/'manifest.json').read_text())
-        self.assertEqual(sha(ES2ABC),manifest['compiler_sha256']);self.assertEqual(sha(DISASM),manifest['disassembler_sha256'])
+        self.assertEqual(sha(sdk_tools.PINNED_COMPILER),manifest['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),manifest['disassembler_sha256'])
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             for n,e in enumerate(manifest['fixtures']):
                 with self.subTest(fixture=e['path']):
                     abc=FIX/e['path'];source=FIX/e['source'];self.assertEqual(sha(abc),e['sha256']);self.assertEqual(sha(source),e['source_sha256'])
                     if e['origin']=='es2abc':
-                        command=[('--output='+str(root/'compiler.abc')) if a.startswith('--output=') else a for a in e['command']]
+                        command=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], root / 'compiler.abc')
                         subprocess.run(command,cwd=ROOT,check=True);self.assertEqual(sha(root/'compiler.abc'),e['sha256'])
                     else:
                         module,_=indexed(dict(c[e['variant']],name=e['variant']),Profile[e['profile']]);self.assertEqual(build(module)[0],abc.read_bytes())
-                    subprocess.run([DISASM,abc,root/'out.pa'],check=True,capture_output=True)
+                    subprocess.run([sdk_tools.PINNED_DISASM,abc,root/'out.pa'],check=True,capture_output=True)
                     out=root/str(n);subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
                     records=[r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2]
                     self.assertEqual(len(records),1);self.assertEqual(records[0]['source_status'],0,records[0].get('source_failure'))
@@ -131,4 +133,4 @@ class Verified(unittest.TestCase):
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--generate',action='store_true');args=parser.parse_args()
     if args.generate:generate()
-    else:unittest.main(argv=[sys.argv[0]])
+    else:sdk_tools.main(argv=[sys.argv[0]])

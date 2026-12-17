@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """V10 private computed own definitions: source, order, identity and oracle."""
+import sdk_tools
 import json, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from isa_paths import build_dir, tool
@@ -23,6 +24,7 @@ class Names(unittest.TestCase):
      emitted=out/record['source'];subprocess.run(['node','--check',emitted],check=True,capture_output=True)
      observed=json.loads(subprocess.check_output(['node',ROOT/'tests/integration/computed_names.mjs',source,emitted],text=True))
      record_node(abc,out,source,__file__,observed['cases'],tool(BUILD, "abcd"),exclusions=observed['exclusions'],dependencies=[ROOT/'tests/integration/computed_names.mjs'])
+ @sdk_tools.requires(sdk_tools.COMPILER)
  def test_scale(self):
   manifest=json.loads((FIX/'manifest.json').read_text())
   with tempfile.TemporaryDirectory() as d:
@@ -30,9 +32,9 @@ class Names(unittest.TestCase):
    for n in (200,201,400,800):
     source=root/(str(n)+'.js');abc=source.with_suffix('.abc')
     source.write_text('export function make(k,trace){return {[k + '+json.dumps('s'*n)+']: function(){return 17;}};}')
-    subprocess.run([manifest['compiler'],'--module','--merge-abc','--extension=js','--record-name=scaleNames','--output='+str(abc),source],check=True,capture_output=True)
+    subprocess.run([sdk_tools.COMPILER,'--module','--merge-abc','--extension=js','--record-name=scaleNames','--output='+str(abc),source],check=True,capture_output=True)
     out=root/(str(n)+'-out');subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True)
     record=json.loads((out/'manifest.json').read_text())['records'][-1];self.assertEqual(record['source_status'],0,record)
     subprocess.run(['node','--check',out/record['source']],check=True,capture_output=True)
     subprocess.run(['node',ROOT/'tests/integration/computed_names.mjs',source,out/record['source']],check=True,capture_output=True)
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':sdk_tools.main()

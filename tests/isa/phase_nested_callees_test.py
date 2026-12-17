@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Recover a selected operand of an inner plain call under a saved Reference."""
+import sdk_tools
 import json
 from pathlib import Path
 import subprocess
@@ -13,8 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS = ROOT / 'tests/integration/phase_nested_callees.mjs'
-COMPILER = Path('/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/'
-                'ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc')
+COMPILER = sdk_tools.COMPILER
 STRUCTURE = Path(sys.argv.pop(1))
 
 
@@ -33,7 +33,7 @@ def recover(directory, program, level, api):
 
 
 class PhaseNestedCallees(unittest.TestCase):
-    @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
+    @sdk_tools.requires(COMPILER)
     def test_saved_sibling_references(self):
         cases = (
             ('p.produce(p.key())', 'p.out(p.first(), EARLY, p.end(p.flag ? p.yes() : p.no()))', ''),
@@ -57,7 +57,7 @@ class PhaseNestedCallees(unittest.TestCase):
                     self.assertEqual(record['source_status'], 0, record.get('source_failure'))
                     subprocess.run(['node', HARNESS, source, out / record['source'], 'saved_siblings'], check=True)
 
-    @unittest.skipUnless(COMPILER.is_file(), 'DevEco compiler required')
+    @sdk_tools.requires(COMPILER)
     def test_selected_argument(self):
         for callee in ('parameter', 'module', 'saved_getter', 'closure', 'late_plain', 'late_member'):
             for level in (0, 1, 2):
@@ -92,4 +92,4 @@ class PhaseNestedCallees(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    sdk_tools.main()

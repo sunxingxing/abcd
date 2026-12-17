@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+import {sdkTool} from '../support/test_inputs.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
@@ -11,7 +12,7 @@ const [structure, semantic, originalAbc] = process.argv.slice(2);
 const dir=mkdtempSync(join(tmpdir(),'abcd-cell-parameter-defaults-'));
 const run=(exe,args,status=0)=>{const p=spawnSync(exe,args,{encoding:'utf8',timeout:30000});assert.equal(p.status,status,p.stderr+'\n'+p.stdout);return p.stdout;};
 const instructions=(file,method)=>run(semantic,[file,String(method),'--instructions']).trim().split('\n').map(JSON.parse).filter(x=>x.opcode!==undefined);
-const compile='/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc';
+const compile=sdkTool('ABCD_ES2ABC','es2abc');
 function exported(file,out,flags) {
   run(structure,[file,out,'--workers','8','--value-source',...flags]);
   const records=JSON.parse(readFileSync(join(out,'manifest.json'))).records.filter(r=>r.source_status!==2);
