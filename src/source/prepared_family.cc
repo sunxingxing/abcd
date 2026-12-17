@@ -345,8 +345,6 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
     const auto enclosure = Take<FamilyEnclosure, FamilyEnclosureFailure>(
         VerifyFamilyDestination(family, destination.globals,
             ModuleRole::kReader));
-    // The destination checker has released its private indexes. The family
-    // stays charged to its owner as it is moved into PreparedFamily.
     // The immutable family stores every field of the construction receipt.
     // Validate it against the original occurrence before publishing the owner.
     Require(input.members.size() == family.members.size(), Error::kReceipt);
@@ -358,6 +356,8 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
       Require(!ValidateRouteReceipt(ConstructionReceipt(member)), Error::kReceipt);
     }
     Require(!file.CheckReadConsistency(), Error::kFileChanged);
+    // Class composition can still inspect the member flow after preparation.
+    // Only terminal output routes may discard its working rows.
     // No external pointers or mutable input/SSA products survive this boundary.
     // The factory's actual passes, not FamilyWriteFacts counters, authorize it.
     return PreparedFamily(std::make_unique<const Storage>(Storage{std::move(root), std::move(family)}));

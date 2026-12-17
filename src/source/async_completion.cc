@@ -23,6 +23,7 @@
 #include "abcd/analysis/semantic_ir.h"
 #include "async_handlers.h"
 #include "coroutine_layout.h"
+#include "coroutine_try_index.h"
 #include "method_timing.h"
 #include "register_copy_facts.h"
 
@@ -873,6 +874,7 @@ std::optional<CoroutineLayout> DropEmptyTries(const abc::MethodBody& body, abc::
     return static_cast<std::size_t>(found - sites.begin());
   };
   std::vector<std::uint8_t> removed(sites.size()), dropped_try(body.tries.size()), dropped_handler(body.handlers.size());
+  std::optional<EmptyTryEntries> entries;
   bool any = false;
   for (std::size_t r = 0; r < body.tries.size(); ++r) {
     const auto& region = body.tries[r];
@@ -886,21 +888,8 @@ std::optional<CoroutineLayout> DropEmptyTries(const abc::MethodBody& body, abc::
     const auto past = index_of(jump.branch_target->value);
     if (!past || *past <= *handler) continue;
     // Nothing else may enter the dead range.
-    bool entered = false;
-    for (std::size_t i = 0; i < sites.size() && !entered; ++i)
-      if (sites[i].branch_target && (i < *begin || i >= *past)) {
-        const auto target = sites[i].branch_target->value;
-        entered = target > sites[*begin].offset.value && target < sites[*past].offset.value;
-      }
-    for (std::size_t other = 0; other < body.tries.size() && !entered; ++other) {
-      if (other == r) continue;
-      const auto& t = body.tries[other];
-      for (std::uint32_t h = 0; h < t.handler_count && !entered; ++h) {
-        const auto pc = body.handlers[t.first_handler + h].offset.value;
-        entered = pc > sites[*begin].offset.value && pc < sites[*past].offset.value;
-      }
-    }
-    if (entered) continue;
+    if (!entries) entries.emplace(body);
+    if (entries->Entered(jump.offset, sites[*past].offset, *begin, *past)) continue;
     for (auto i = *begin; i < *past; ++i) removed[i] = 1;
     dropped_try[r] = 1; dropped_handler[region.first_handler] = 1; any = true;
   }

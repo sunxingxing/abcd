@@ -1693,6 +1693,8 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       auto destination = VerifyFamilyDestination(*module_family, &class_scope, ModuleRole::kInitializer);
       if (const auto* error = std::get_if<FamilyEnclosureFailure>(&destination))
         return RouteRefusal{FamilyRouteFailure(FamilyPrepareFailure{*error})};
+      module_family->ReleaseWorkingFlows();
+      for (auto& member : module_family->members) member.sources.reset();
     }
     struct PrintPass {
       std::size_t bytes;

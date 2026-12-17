@@ -51,6 +51,9 @@ struct ConstructedFamily {
   // Full syntax namespace including prepared class-member families.
   std::size_t owner_count = 0;
   std::size_t OwnerCount() const { return owner_count ? owner_count : members.size(); }
+  // Only after capture, write and destination checks. Printing still needs
+  // original correspondences. Prepared emission also needs instruction sources.
+  void ReleaseWorkingFlows();
 };
 enum class FamilyError : std::uint8_t {
   kRoot, kOwner, kMissingChild, kMultipleParents, kCycle, kCapture,

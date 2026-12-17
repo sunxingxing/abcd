@@ -27,6 +27,7 @@
 #include "abcd/analysis/transparent_rethrow.h"
 #include "async_handlers.h"
 #include "coroutine_layout.h"
+#include "coroutine_try_index.h"
 #include "generator_async_yield.h"
 #include "generator_delegate_cleanup.h"
 #include "generator_delegate_flow.h"
@@ -1283,7 +1284,7 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
 // overwriting it. Forward may-hold-initial masks over normal
 // successors (a suspend resumes at the next instruction) and, for user
 // regions, catch handlers with the pre-instruction mask. Masks only grow, so
-// each instruction is processed at most four times. Catch replaces the
+// each instruction is processed at most three times. Catch replaces the
 // accumulator with the thrown value even when it preserves the frame slots.
 bool InitialSlotsObserved(const abc::MethodBody& body, std::size_t from, std::size_t end,
                           std::array<std::optional<abc::RegisterId>, 2> slots, const abc::FrameLayout& frame, GeneratorCompletionFailure& failure) {
@@ -1312,6 +1313,8 @@ bool InitialSlotsObserved(const abc::MethodBody& body, std::size_t from, std::si
     mask[*at] |= bits; pending.push_back(*at);
   };
   push(from, seed);
+  // The last try belongs to the generator protocol, not to user code.
+  ResumeSlotRegions regions(std::span(body.tries).first(body.tries.empty() ? 0 : body.tries.size() - 1));
   bool observed = false;
   while (!pending.empty()) {
     const auto i = pending.back(); pending.pop_back();
@@ -1334,13 +1337,10 @@ bool InitialSlotsObserved(const abc::MethodBody& body, std::size_t from, std::si
         if (window.access == abc::OperandAccess::kWrite) out &= static_cast<std::uint8_t>(~(1u << s));
       }
     }
-    for (std::size_t t = 0; t + 1 < body.tries.size(); ++t) {
-      const auto& region = body.tries[t];
-      if (code[i].offset.value < region.offset.value ||
-          code[i].offset.value - region.offset.value >= region.length) continue;
+    regions.Visit(code[i].offset, in & kSlots, [&](const abc::TryRegion& region) {
       for (std::uint32_t h = 0; h < region.handler_count; ++h)
         push(index_of(body.handlers[region.first_handler + h].offset), in & kSlots);
-    }
+    });
     const auto control = abc::GetControlTransfer(code[i].decoded.opcode);
     Require(control.has_value());
     switch (*control) {
