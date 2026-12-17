@@ -11,6 +11,10 @@ if(NOT ABCD_RESOURCE_DIAGNOSTICS)
   add_compile_definitions(ABCD_NO_RESOURCE_DIAGNOSTICS)
 endif()
 if(BUILD_TESTING)
+  function(add_cli_profiles name)
+    add_test(NAME ${name}_test COMMAND ${ARGN})
+    add_test(NAME ${name}_o1_test COMMAND ${ARGN} O1)
+  endfunction()
   find_program(ABCD_NODE_EXECUTABLE node)
 endif()
 if(WIN32)
@@ -1552,6 +1556,8 @@ if(BUILD_TESTING)
   target_link_libraries(completion_relation_abc_test PRIVATE abcd_analysis)
   add_test(NAME completion_relation_abc_test COMMAND completion_relation_abc_test
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/main.abc")
+  add_test(NAME completion_relation_abc_o1_test COMMAND completion_relation_abc_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/iterator_protocol/O1/main.abc" --o1)
   add_executable(completion_relation_test tests/unit/analysis/completion_relation_test.cc)
   target_link_libraries(completion_relation_test PRIVATE abcd_analysis)
   add_test(NAME completion_relation_test COMMAND completion_relation_test)
@@ -2322,7 +2328,7 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure>
         "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
     endif()
-    add_test(NAME decision_selection_prefix_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    add_cli_profiles(decision_selection_prefix_cli ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/decision_selection_prefix.mjs
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/decision_selection_prefix)
@@ -3091,7 +3097,7 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME expression_snapshot_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/expression_snapshot.mjs $<TARGET_FILE:logical_regions_test>)
-    add_test(NAME snapshot_candidates_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    add_cli_profiles(snapshot_candidates_cli ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/snapshot_candidates.mjs
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/snapshot_candidates)
@@ -3100,7 +3106,7 @@ if(BUILD_TESTING)
     add_test(NAME argument_prefix_snapshot_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/argument_prefix_snapshot.mjs $<TARGET_FILE:abc_structure>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/argument_prefix_snapshot)
-    add_test(NAME logical_coverage_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    add_cli_profiles(logical_coverage_cli ${ABCD_NODE_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/logical_coverage.mjs
       $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/logical_coverage)
@@ -4799,7 +4805,7 @@ if(BUILD_TESTING)
         $<TARGET_FILE:abc_structure> ${ABCD_PAIRED_CORPUS_ROOT}/Immersive/modules.abc)
     endif()
     if(ABCD_NODE_EXECUTABLE)
-      add_test(NAME super_read_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      add_cli_profiles(super_read_cli ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/super_read.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/super_read $<TARGET_FILE:abc_semantic>)
       if(EXISTS "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
@@ -5119,7 +5125,7 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure>
           "/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets/build-tools/ets-loader/bin/ark/build-mac/bin/es2abc")
       endif()
-      add_test(NAME indexed_define_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      add_cli_profiles(indexed_define_cli ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/indexed_define.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/indexed_define $<TARGET_FILE:abc_semantic>)
       add_test(NAME property_delete_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
@@ -5139,7 +5145,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/raw_generator_entry.mjs
         $<TARGET_FILE:abc_structure> $<TARGET_FILE:abc_semantic>
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/raw_generator_entry)
-      add_test(NAME language_source_cli_test COMMAND ${ABCD_NODE_EXECUTABLE}
+      add_cli_profiles(language_source_cli ${ABCD_NODE_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/language_source.mjs
         $<TARGET_FILE:abc_structure> ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/fixtures/language_source)
       set(ABCD_LANGUAGE_SOURCE_SAMPLE "${CMAKE_CURRENT_SOURCE_DIR}/samples/applications_app_samples/harmonysample/projects/DocsSample/Media/Audio/AudioRoutingManagerSampleJS/artifacts/entry/default/default/modules/modules.abc")

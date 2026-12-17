@@ -1,5 +1,9 @@
 # 当前状态
 
+### O1 关闭出口与 CLI 对照
+
+[异常完成关系](../../../tests/unit/analysis/completion_relation_abc_test.cc) 原先使用单一布局。官方反汇编确认优化后缺失 return 方法时直接退出循环，原来的七出口断言漏掉此边。分别断言 break、return、throw 的完整出口及载荷，保留篡改拒绝检查，O1 为 8、7、2 个出口。[生成脚本](../../../tests/integration/build_cli_o1.py) 为六组自建 CLI 用例提供同源 O1 输入，沿用执行对照。同步远端后增量构建并复验 30/30 通过。未覆盖其余四个关闭测试，未跑全量语料。
+
 ### 迭代协议双配置探针
 
 [自建输入](../../../tests/integration/fixtures/iterator_protocol/O1/README.md) 与原始输入复用 [CTest](../../../CMakeLists.txt) 的扫描、拓扑、身份、求值、迭代和三项探针。嵌套返回分别核对两个编译布局的读位置、入口和值身份。增量构建后 16/16 通过。嵌套外层关闭的优先级仍有缺口，另五项深层关闭测试尚未覆盖 O1。
