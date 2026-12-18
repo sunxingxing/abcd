@@ -3,6 +3,7 @@
 
 #include "tree_print_trace.h"
 #include "family_enclosure.h"
+#include "../phase_arena.h"
 
 #include <algorithm>
 #include <limits>
@@ -125,13 +126,13 @@ class EnclosureCheck {
       // descendant module aliases, not unrelated lexical shadowing. Classify by
       // the checked alias table, not BindingKind: local aliases use kLocal.
       std::vector<std::uint8_t> module_symbols;
-      module_symbols.resize(tree.symbols.size());
+      if (!tree.modules.empty()) module_symbols.resize(tree.symbols.size());
       for (const auto& alias : tree.modules) { module_symbols[alias.symbol.value] = 1; }
       std::size_t symbol_index = 0;
       for (const auto& symbol : tree.symbols) {
         const auto& interval = intervals_[offsets_[i] + symbol.scope.value];
         bindings_[next++] = {tree.names[symbol.name.value], *interval.begin, interval.end};
-        if (modules && !module_symbols[symbol_index]) {
+        if (modules && (module_symbols.empty() || !module_symbols[symbol_index])) {
           Require(local < locals_.size(), Error::kStructure);
           locals_[local++] = bindings_[next - 1];
         }
@@ -224,7 +225,7 @@ class EnclosureCheck {
             .symbol_reads = symbol_reads, .argument_snapshots = argument_snapshots};
   }
  private:
-  void Merge(std::vector<BindingInterval>& bindings) {
+  void Merge(std::pmr::vector<BindingInterval>& bindings) {
     std::sort(bindings.begin(), bindings.end(), [&](const auto& a, const auto& b) {
       const auto order = Compare(a.name, b.name);
       return order < 0 || (order == 0 && a.begin < b.begin);
@@ -239,7 +240,7 @@ class EnclosureCheck {
     }
     bindings.resize(next);
   }
-  bool Shadows(const std::vector<BindingInterval>& bindings, std::u16string_view name, std::size_t point) {
+  bool Shadows(const std::pmr::vector<BindingInterval>& bindings, std::u16string_view name, std::size_t point) {
     const auto found = std::upper_bound(bindings.begin(), bindings.end(), point,
         [&](std::size_t at, const BindingInterval& binding) {
           const auto order = Compare(name, binding.name);
@@ -298,8 +299,9 @@ class EnclosureCheck {
   void WalkScopes(std::size_t root) {
     const auto count = parents_.size();
     Require(count < std::numeric_limits<std::size_t>::max(), Error::kResourceLimit);
-    std::vector<std::size_t> starts, cursors, children;
-    std::vector<ScopeCursor> stack;
+    PhaseArena scratch;
+    std::pmr::vector<std::size_t> starts(&scratch), cursors(&scratch), children(&scratch);
+    std::pmr::vector<ScopeCursor> stack(&scratch);
     starts.resize(count + 1); cursors.resize(count); children.resize(count - 1); stack.resize(count);
     for (const auto parent : parents_) {
       if (parent) { Require(*parent < count, Error::kLayout); ++starts[*parent + 1]; }
@@ -339,13 +341,14 @@ class EnclosureCheck {
   ModuleRole root_role_;
   FamilyId member_{0};
   std::optional<NameId> name_;
-  std::vector<TreeStructure> structures_;
-  std::vector<std::size_t> offsets_;
-  std::vector<std::optional<std::size_t>> parents_;
-  std::vector<ScopeInterval> intervals_;
-  std::vector<BindingInterval> bindings_;
-  std::vector<BindingInterval> locals_;
-  std::vector<ModuleName> modules_;
+  PhaseArena memory_;
+  std::pmr::vector<TreeStructure> structures_{&memory_};
+  std::pmr::vector<std::size_t> offsets_{&memory_};
+  std::pmr::vector<std::optional<std::size_t>> parents_{&memory_};
+  std::pmr::vector<ScopeInterval> intervals_{&memory_};
+  std::pmr::vector<BindingInterval> bindings_{&memory_};
+  std::pmr::vector<BindingInterval> locals_{&memory_};
+  std::pmr::vector<ModuleName> modules_{&memory_};
 };
 std::variant<FamilyEnclosure, FamilyEnclosureFailure> VerifyEnclosure(
     const ConstructedFamily& family,

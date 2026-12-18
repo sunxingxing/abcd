@@ -9,6 +9,7 @@
 #include <span>
 #include <utility>
 
+#include "../phase_arena.h"
 #include "metadata_cursor.h"
 #include "method_body_cache.h"
 #include "register_validation.h"
@@ -175,21 +176,20 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
       return FileFailure(*error);
     bytes = buffer;
   }
-  std::vector<std::uint64_t> boundaries;
+  PhaseArena scratch;
   const auto word_count = code.instruction_bytes / kBoundaryBits + 1;
-  if (!Reserve(&boundaries, word_count))
-    return Failure(BodyError::kResourceLimit);
-  boundaries.resize(word_count);
+  std::pmr::vector<std::uint64_t> boundaries(word_count, 0, &scratch);
   MethodBody body;
   if (!visit && instruction_count_hint <= code.instruction_bytes) {
     body.instructions.reserve(instruction_count_hint);
   }
-  // Census validates branch destinations without retaining decoded operands.
+  // Both paths check destinations in instruction order after decoding,
+  // without revisiting the full operand array.
   struct Branch {
     CodeOffset source;
     CodeOffset target;
   };
-  std::vector<Branch> branches;
+  std::pmr::vector<Branch> branches(&scratch);
   const std::uint64_t frame_size =
       static_cast<std::uint64_t>(code.registers) + code.arguments;
   std::uint32_t pc = 0;
@@ -210,13 +210,9 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
         return Failure(BodyError::kBranchRange, pc);
       target = CodeOffset{
           static_cast<std::uint32_t>(static_cast<std::int64_t>(pc) + delta)};
+      branches.push_back({CodeOffset{pc}, *target});
     }
     if (visit) {
-      if (target) {
-        if (!Reserve(&branches, branches.size() + 1))
-          return Failure(BodyError::kResourceLimit, pc);
-        branches.push_back({CodeOffset{pc}, *target});
-      }
       if (!visit(context, BodyInstruction{CodeOffset{pc}, instruction, target}))
         return Failure(BodyError::kResourceLimit, pc);
     } else {
@@ -233,12 +229,6 @@ BodyResult DecodeBody(const corpus::AbcFile& file, ProfileId profile,
   for (const auto& branch : branches)
     if (!IsBoundary(boundaries, branch.target.value))
       return Failure(BodyError::kBranchBoundary, branch.source.value);
-  std::vector<Branch>().swap(branches);
-  for (const auto& instruction : body.instructions) {
-    if (instruction.branch_target &&
-        !IsBoundary(boundaries, instruction.branch_target->value))
-      return Failure(BodyError::kBranchBoundary, instruction.offset.value);
-  }
   if (const auto error =
           DecodeExceptions(file, code, boundaries, visit ? nullptr : &body))
     return *error;

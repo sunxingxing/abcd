@@ -43,6 +43,9 @@ class MethodAnalysisContext::Recovery final {
     ValueKinds left, right;
     source::TruthDomains truth;
     source::NormalValueDomain output;
+    // Fixed point of the canonical equation and its closed value cone.
+    // Only the current solve can certify that this cone is still closed.
+    source::NormalValueDomain fixed;
     bool indexed = false, valid = false, negates = false;
   };
   std::vector<Transfer> transfers;
@@ -57,7 +60,7 @@ class MethodAnalysisContext::Recovery final {
            std::span<const source::TreeLiteral> primitives)
       : inputs(source::RecoveryFlowInputs::Verify(tree, original)),
         order(source::CanonicalRecoveryOrder::Verify(tree, postorder)),
-        original_graph(original), equations_(equations), primitives_(primitives) {}
+        original_graph(original), canonical(postorder), equations_(equations), primitives_(primitives) {}
   Recovery(const Recovery&) = delete;
   Recovery& operator=(const Recovery&) = delete;
   const source::CanonicalRecoveryOrder* Order() const { return order ? &*order : nullptr; }
@@ -70,6 +73,7 @@ class MethodAnalysisContext::Recovery final {
   const source::RecoveryFlowInputs inputs;
   const std::optional<source::CanonicalRecoveryOrder> order;
   const OriginalGraph original_graph;
+  const std::span<const Expr> canonical;
   // Most candidates change graph dimensions. Avoid copying the graph and
   // dominance tree until a shape recurs. This gates storage only. A hit
   // still requires exact edge, entry and adjacency equality in Matches.

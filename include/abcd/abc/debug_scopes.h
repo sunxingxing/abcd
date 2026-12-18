@@ -48,5 +48,12 @@ using DebugScopeResult = std::variant<DebugScopes, DebugScopeFailure>;
                                                const Header& header,
                                                const DebugInfo& debug,
                                                std::uint32_t code_bytes);
+// For source identity only. Validate the same program, but retain just
+// changes of nonempty file identity at emitted positions and terminal
+// metadata. This projection has no local ranges or complete position map.
+[[nodiscard]] DebugScopeResult ReadDebugFileChanges(const corpus::AbcFile& file,
+                                                    const Header& header,
+                                                    const DebugInfo& debug,
+                                                    std::uint32_t code_bytes);
 }  // namespace abcd::abc
 #endif

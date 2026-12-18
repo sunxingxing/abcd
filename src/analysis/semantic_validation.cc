@@ -97,8 +97,8 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   if (const auto* failure = std::get_if<SemanticProofFailure>(&argument_check)) return *failure;
   const auto& argument_inputs = std::get<ArgumentInputCheck>(argument_check);
 
-  auto local_result = ProveLocalAccesses(method, *bound,
-                                        closure_writes, preserved);
+  SemanticMethodAnalysis analysis(method);
+  auto local_result = analysis.Locals(*bound, closure_writes, preserved);
   auto* locals = std::get_if<LocalAccessPlan>(&local_result);
   if (!locals) return std::get<SemanticProofFailure>(local_result);
   const auto captured_load = [&](const auto& site) -> const CapturedDepth* {
@@ -168,7 +168,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     // entry-false joins prevent a read/store cycle bootstrapping itself.
     std::optional<ModuleInitialization> candidates;
     if (local_reads) {
-      auto built = BuildModuleInitialization(method, {});
+      auto built = analysis.Modules({});
       if (const auto* error = std::get_if<ModuleInitializationError>(&built))
         return Fail(*error == ModuleInitializationError::kInput ?
             SemanticProofError::kSsaMismatch : SemanticProofError::kResourceLimit);

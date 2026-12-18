@@ -53,6 +53,25 @@ abcd::abc::DebugScopeResult Read(std::vector<std::uint8_t> program,
   header.layout = abc::DynamicLayout{};
   header.file_size = bytes.size();
   auto result = abc::ReadDebugScopes(file, header, debug, code_bytes);
+  const auto projected = abc::ReadDebugFileChanges(file, header, debug, code_bytes);
+  Check(projected.index() == result.index());
+  if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&result)) {
+    const auto& actual = std::get<abc::DebugScopeFailure>(projected);
+    Check(actual.offset == failure->offset && actual.error == failure->error);
+  } else {
+    const auto& full = std::get<abc::DebugScopes>(result);
+    const auto& files = std::get<abc::DebugScopes>(projected);
+    Check(files.locals.empty() && files.terminal_file == full.terminal_file &&
+          files.terminal_pc == full.terminal_pc && files.terminal_source_code == full.terminal_source_code);
+    std::optional<abc::EntityOffset> last;
+    std::size_t count = 0;
+    for (const auto& position : full.positions) {
+      if (!position.file || last == position.file) continue;
+      Check(count < files.positions.size() && files.positions[count++].file == position.file);
+      last = position.file;
+    }
+    Check(count == files.positions.size());
+  }
   // Unlink changes ctime; retain the input until immutable-file checks finish.
   unlink(path);
   return result;
@@ -79,6 +98,8 @@ int main() {
   Check(std::get<DebugScopes>(Read({3, 0, 5, 0, 0}, {60, 60})).locals[0].end ==
         0);
   Check(std::get<DebugScopes>(Read({7, 8, 0})).terminal_pc == 0);
+  // Intermediate SET_FILE operations do not publish a position.
+  (void)Read({9, 9, 16, 16, 9, 16, 9, 0}, {60, 61, 60, 61});
   const auto final_source = std::get<DebugScopes>(Read({9, 10, 0}, {60, 60}));
   Check(final_source.terminal_file->value == 60);
   Check(final_source.terminal_source_code->value == 60);

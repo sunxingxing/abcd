@@ -52,6 +52,11 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
     const SemanticMethod& method, const EnvironmentFlow& environments,
     ClosureWrites closure_writes,
     std::span<const CapturePreservation> preserved) {
+  return SemanticMethodAnalysis(method).Locals(environments, closure_writes, preserved);
+}
+std::variant<LocalAccessPlan, SemanticProofFailure> SemanticMethodAnalysis::Locals(
+    const EnvironmentFlow& environments, ClosureWrites closure_writes,
+    std::span<const CapturePreservation> preserved) {
   if (environments.before.size() != method.instructions.size())
     return SemanticProofFailure{SemanticProofError::kEnvironment, {}};
   const auto resource = [] {
@@ -65,11 +70,6 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
     }
     LocalAccessPlan plan;
     const auto count = environments.bindings.size();
-    std::size_t captures_count = 0;
-    for (std::size_t i = 0; i < method.instructions.size(); ++i) {
-      captures_count += environments.Reachable(i) && CapturesEnvironment(method.instructions[i].operation);
-    }
-    plan.capture_barriers.reserve(captures_count);
     plan.cells.reserve(count);
     plan.accesses.reserve(count);
     plan.stores.reserve(count);
@@ -98,14 +98,6 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
     bool acyclic = false;
     std::optional<BlockOrder> order;
     if (!plan.cells.empty()) {
-      // Ordering visits each edge at most three times, including failure on a
-      // cycle. Charge that bound even when the API returns no partial product.
-      for (const auto& region : method.flow.blocks) {
-
-        for (std::size_t edge = 0; edge < region.successor_count; ++edge) {
-
-        }
-      }
       auto ordered = OrderAcyclicBlocks(method.flow, {});
       acyclic = std::holds_alternative<BlockOrder>(ordered);
       if (!acyclic && std::get<OrderError>(ordered) != OrderError::kCycle) return resource();
@@ -113,15 +105,13 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
         order.emplace(std::get<BlockOrder>(std::move(ordered)));
       }
     }
-    std::optional<DominatorTree> dominance;
+    const DominatorTree* dominance = nullptr;
     if (acyclic && !plan.cells.empty()) {
       plan.initializations.reserve(count);
       plan.block_entries.resize(method.flow.blocks.size());
       plan.block_exits.resize(method.flow.blocks.size());
-      auto built = BuildNormalDominators(method.flow, {});
-      auto* tree = std::get_if<DominatorTree>(&built);
-      if (!tree) return resource();
-      dominance.emplace(std::move(*tree));
+      dominance = std::get_if<DominatorTree>(&Dominators());
+      if (!dominance) return resource();
       for (std::size_t i = 0; i < plan.block_entries.size(); ++i) {
         plan.block_entries[i] = dominance->nodes[i].begin;
         plan.block_exits[i] = dominance->nodes[i].end;
@@ -251,7 +241,7 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
     // Existing successful plans retain their exact facts. Only an unclosed
     // cyclic local-read obligation requests the general activation proof.
     if (cyclic_gap) {
-      auto checked = ProveCyclicLocalInitialization(method, plan, allocations, closure_writes);
+      auto checked = ProveCyclicLocalInitialization(*this, plan, allocations, closure_writes);
       if (const auto* failure = std::get_if<SemanticProofFailure>(&checked)) return *failure;
     } else if (!acyclic && !plan.cells.empty()) {
       // A loop with no unclosed local read still has capture queries. Index
@@ -259,8 +249,7 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
       // an initialized cell even when the creator never loads that cell.
       // No value is inferred from the backedge; allocation/store dominance and
       // the family-wide write contract remain separate obligations.
-      auto built = BuildNormalDominators(method.flow, {});
-      const auto* tree = std::get_if<DominatorTree>(&built);
+      const auto* tree = std::get_if<DominatorTree>(&Dominators());
       if (!tree) return resource();
       plan.block_entries.resize(method.flow.blocks.size());
       plan.block_exits.resize(method.flow.blocks.size());
@@ -312,7 +301,6 @@ std::variant<LocalAccessPlan, SemanticProofFailure> ProveLocalAccesses(
         const auto site = access.instruction;
         while (block + 1 < method.flow.blocks.size() && method.flow.blocks[block + 1].first_instruction <= site.value) { ++block; }
         const auto allocated = allocations[plan.cells[access.cell.value].environment.value];
-        // Debit the indexed query's comparison bound; exposure itself is O(1).
         const auto initialized = plan.InitializationBefore(access.cell, {static_cast<std::uint32_t>(block)}, site);
         if (!allocated || !initialized ||
             (closure_writes == ClosureWrites::kUnknown && !plan.PreservesSince(*allocated, site)))

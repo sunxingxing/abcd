@@ -1198,6 +1198,8 @@ class Initializers {
       forwards = std::count(selections.begin(), selections.end(), SnapshotSelection::kForward);
       if (forwards == selections.size())
         accepted.emplace(check(std::move(delta), std::move(trial)));
+      else
+        kind_scratch_.graph.Retire(trial.flow);
     }
     if (forwards == 0) return;
     if (!accepted) {
@@ -2459,47 +2461,50 @@ class Initializers {
   const OriginalFlow* original_;
   const GeneratorInvocationSyntax* invocation_;
   BindingInitializers plan_;
-  std::vector<BindingUses> uses_;
-  std::vector<std::optional<StmtId>> original_declarations_;
+  // Method-local census rows have a single fixed extent. The planner owns
+  // the arena before these arrays and outlives every borrowed projection.
+  // Published plan vectors retain independent storage.
+  std::pmr::vector<BindingUses> uses_{&kind_scratch_.arena};
+  std::pmr::vector<std::optional<StmtId>> original_declarations_{&kind_scratch_.arena};
   std::vector<std::optional<DeclarationSite>> declaration_sites_;
-  std::vector<std::optional<StmtId>> declaration_containers_;
-  std::vector<std::uint8_t> projected_;
-  std::vector<ContainerRange> containers_;
-  std::vector<std::optional<StmtId>> container_parents_;
-  std::vector<StmtId> container_order_;
-  std::vector<std::optional<StmtId>> lexical_, projectors_;
-  std::vector<std::optional<StmtId>> retained_bodies_;
-  std::vector<ProjectionObservation> projection_observations_;
+  std::pmr::vector<std::optional<StmtId>> declaration_containers_{&kind_scratch_.arena};
+  std::pmr::vector<std::uint8_t> projected_{&kind_scratch_.arena};
+  std::pmr::vector<ContainerRange> containers_{&kind_scratch_.arena};
+  std::pmr::vector<std::optional<StmtId>> container_parents_{&kind_scratch_.arena};
+  std::pmr::vector<StmtId> container_order_{&kind_scratch_.arena};
+  std::pmr::vector<std::optional<StmtId>> lexical_{&kind_scratch_.arena}, projectors_{&kind_scratch_.arena};
+  std::pmr::vector<std::optional<StmtId>> retained_bodies_{&kind_scratch_.arena};
+  std::pmr::vector<ProjectionObservation> projection_observations_{&kind_scratch_.arena};
   std::size_t projection_count_ = 0;
   std::size_t next_container_ = 0;
-  std::vector<ExpressionVisit> expressions_;
-  std::vector<ExprId> completions_;
+  std::pmr::vector<ExpressionVisit> expressions_{&kind_scratch_.arena};
+  std::pmr::vector<ExprId> completions_{&kind_scratch_.arena};
   std::size_t completion_count_ = 0;
-  std::vector<std::optional<StmtId>> statement_owners_;
+  std::pmr::vector<std::optional<StmtId>> statement_owners_{&kind_scratch_.arena};
   std::shared_ptr<const SourceScopeLayout> source_layout_;
-  std::vector<SourceBindingShadow> source_shadows_;
+  std::pmr::vector<SourceBindingShadow> source_shadows_{&kind_scratch_.arena};
   std::vector<std::uint8_t> unique_spellings_;
-  std::vector<std::optional<SourceRegionId>> source_scope_regions_;
-  std::vector<SourceAllocation> source_allocations_;
-  std::vector<LoopEntryOccurrence> loop_entry_occurrences_;
-  std::vector<ScopeId> canonical_scopes_;
+  std::pmr::vector<std::optional<SourceRegionId>> source_scope_regions_{&kind_scratch_.arena};
+  std::pmr::vector<SourceAllocation> source_allocations_{&kind_scratch_.arena};
+  std::pmr::vector<LoopEntryOccurrence> loop_entry_occurrences_{&kind_scratch_.arena};
+  std::pmr::vector<ScopeId> canonical_scopes_{&kind_scratch_.arena};
   std::vector<TextId> literal_texts_;
-  std::vector<std::optional<PrimitiveId>> expression_primitives_;
+  std::pmr::vector<std::optional<PrimitiveId>> expression_primitives_{&kind_scratch_.arena};
   PrimitiveId undefined_value_;
   std::vector<FlowValueEquation> value_equations_;
   std::vector<ExprId> rest_record_reads_;
   SourceCells cells_;
   mutable std::optional<analysis::MethodAnalysisContext::Recovery> method_;
   std::vector<SourceBindingScope> original_binding_scopes_;
-  std::vector<std::uint8_t> private_bindings_;
+  std::pmr::vector<std::uint8_t> private_bindings_{&kind_scratch_.arena};
   bool has_private_bindings_ = false;
   bool has_field_definitions_ = false;
   bool has_array_steps_ = false;
-  std::vector<std::uint8_t> stable_entries_;
+  std::pmr::vector<std::uint8_t> stable_entries_{&kind_scratch_.arena};
   bool mapped_arguments_=false;
-  std::vector<std::optional<StmtId>> expression_owners_;
-  std::vector<std::uint8_t> expression_projections_;
-  std::vector<StatementVisit> statements_;
+  std::pmr::vector<std::optional<StmtId>> expression_owners_{&kind_scratch_.arena};
+  std::pmr::vector<std::uint8_t> expression_projections_{&kind_scratch_.arena};
+  std::pmr::vector<StatementVisit> statements_{&kind_scratch_.arena};
   mutable std::optional<BindingPreferences> original_preferences_;
   std::optional<RecoveryWorklist> worklist_;
   std::optional<RecoveryProgress> progress_;

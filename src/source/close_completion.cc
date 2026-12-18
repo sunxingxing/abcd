@@ -722,8 +722,6 @@ class Proof {
         &*boundary_graph_);
     if(const auto* f=std::get_if<CloseCompletionFailure>(&proof))throw *f;
     r.boundary=std::get<CloseBoundaryProof>(std::move(proof));
-    for(const auto& p:r.boundary->protected_ranges) {
-    }
     if(r.boundary->missing)return {CloseProofState::kMissing,r.boundary->missing};
     for(const auto& m:r.members) {
       if(m.role==CloseMemberRole::kUnproved) {
