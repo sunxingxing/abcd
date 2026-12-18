@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/value_simplify.h"
 #include "../../../src/analysis/value_edits.h"
+#include "../../../src/analysis/value_use_topology.h"
 #include "../../../src/analysis/value_rewrite.h"
 #include "../../../src/analysis/value_phi_literals.h"
 
@@ -152,6 +153,49 @@ ValueProgram SharedPhiLiterals(std::uint32_t count, ValueOperand literal) {
                {}});
   return graph;
 }
+void NormalAvailabilityOwnership() {
+  auto graph = SharedPhiLiterals(1, IntegerLiteral{7});
+  std::shared_ptr<const DominatorTree> retained;
+  {
+    const ScopedValueUseTopology scope(graph);
+    Check(!VerifyValueUses(graph));
+    Check(!ScopedValueUseTopology::ShareNormalDominators(graph));
+    Check(!CheckNormalValueFlow(graph));
+    retained = ScopedValueUseTopology::ShareNormalDominators(graph);
+    Check(retained && retained->nodes.size() == graph.blocks.size());
+    Check(!CheckNormalValueFlow(graph));
+    Check(ScopedValueUseTopology::ShareNormalDominators(graph) == retained);
+    auto candidate = graph;
+    Check(!ScopedValueUseTopology::ShareNormalDominators(candidate));
+    Check(!CheckValueOnlyRewrite(graph, candidate));
+    // Equal cardinalities and revisions do not prove control identity.
+    candidate.edges[0].target = WorkBlockId{2};
+    Check(CheckValueOnlyRewrite(graph, candidate) == ValueAvailabilityError::kInvalidGraph);
+    candidate = graph;
+    // Even with identical edges, a repeated incoming Phi occurrence fails.
+    candidate.uses.back().incoming = EdgeId{3};
+    Check(CheckValueOnlyRewrite(graph, candidate) == ValueAvailabilityError::kInvalidPhi);
+    {
+      const ScopedValueUseTopology nested(candidate);
+      Check(CheckNormalValueFlow(candidate) == ValueAvailabilityError::kInvalidPhi);
+      Check(!ScopedValueUseTopology::ShareNormalDominators(candidate));
+    }
+    Check(ScopedValueUseTopology::ShareNormalDominators(graph) == retained);
+    ++graph.cfg_revision.value;
+    graph.blocks[0].first_edge.value = 1;
+    Check(!ScopedValueUseTopology::ShareNormalDominators(graph));
+    Check(CheckNormalValueFlow(graph) == ValueAvailabilityError::kInvalidGraph);
+  }
+  Check(retained->Dominates({0}, {3}));
+  auto linear = CopyChain(2);
+  const ScopedValueUseTopology scope(linear);
+  Check(!CheckNormalValueFlow(linear));
+  ++linear.revision.value;
+  linear.ops.front().order = 1;
+  Check(!ScopedValueUseTopology::ShareNormalDominators(linear));
+  Check(CheckNormalValueFlow(linear) == ValueAvailabilityError::kInvalidGraph);
+}
+
 void PhiLiteralOccurrences() {
   const std::array<ValueOperand, 3> literals{
       IntegerLiteral{7}, Float64Bits{UINT64_C(0x8000000000000000)},
@@ -391,6 +435,7 @@ void RewriteCertificate() {
 }  // namespace
 
 int main() {
+  NormalAvailabilityOwnership();
   EquivalentPhiEquations();
   PhiLiteralOccurrences();
   PhiLiteralScaling();

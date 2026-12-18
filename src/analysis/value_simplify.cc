@@ -27,13 +27,11 @@ template <typename T> void Reserve(std::vector<T>& items, std::size_t count) {
   Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
   items.reserve(count);
 }
-void CheckFlow(const ValueProgram& graph) {
-  // Includes the use-list proof at every checkpoint after a mutation.
-  const auto checked = VerifyValueFlow(graph);
-  if (const auto* proof = std::get_if<ValueFlowProof>(&checked)) {
-    return;  // All verifier storage is released before returning.
-  }
-  switch (std::get<ValueAvailabilityError>(checked)) {
+void CheckFlow(const ValueProgram& graph, const ValueProgram* unchanged_cfg = nullptr) {
+  const auto error = unchanged_cfg ? CheckValueOnlyRewrite(*unchanged_cfg, graph)
+                                   : CheckNormalValueFlow(graph);
+  if (!error) return;
+  switch (*error) {
     case ValueAvailabilityError::kWorkLimit: throw Error::kWorkLimit;
     case ValueAvailabilityError::kResourceLimit: throw Error::kResourceLimit;
     case ValueAvailabilityError::kUnreachableBlock:
@@ -690,7 +688,8 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
     std::optional<ScopedValueUseTopology> original;
     if (!ScopedValueUseTopology::ActiveFor(graph)) original.emplace(graph);
     CheckFlow(graph);
-    const auto* topology = ScopedValueUseTopology::Checked(graph);
+    const auto uses = VerifyValueUseTopology(graph);
+    const auto* topology = std::get_if<ValueUseTopology>(&uses);
     Require(topology != nullptr, Error::kInvalidGraph);
     const bool has_phi = topology->has_live_phi;
     ValueSimplifyStats stats{expected};
@@ -735,7 +734,7 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
     }
     // Keep only the representative map across the independent proof.
     if (stats.replaced_uses || stats.removed_ops || stats.removed_phis)
-      CheckFlow(candidate);
+      CheckFlow(candidate, &graph);
     CheckRewrite(graph, candidate, canonical);
     std::vector<ValueId>{}.swap(canonical);
     SpecializePureTails(candidate, stats);

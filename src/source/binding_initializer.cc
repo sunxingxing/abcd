@@ -25,6 +25,7 @@
 #include "flow_dominance.h"
 #include "flow_definitions.h"
 #include "flow_constants.h"
+#include "flow_kind_scratch.h"
 #include "flow_copies.h"
 #include "flow_statements.h"
 #include "primitive_value.h"
@@ -1309,7 +1310,7 @@ class Initializers {
     const RecoveryExpressionInput input{candidate,value_equations_,
         std::span<const ExprId>(completions_).first(completion_count_), original_, {},
         canonical_order_ ? &*canonical_order_ : nullptr};
-    auto prepared = TryPrepareRecoveryProjection(tree_, projection, input);
+    auto prepared = TryPrepareRecoveryProjection(tree_, projection, input, &kind_scratch_);
     if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
     std::optional<RecoveryProjection> result;
     ++cost_.projections;
@@ -2449,6 +2450,7 @@ class Initializers {
     }, node);
 
   }
+  mutable FlowKindScratch kind_scratch_;
   const FunctionTree& tree_;
   const LoopSyntax& loops_;
   const NullishSyntax& nullish_;

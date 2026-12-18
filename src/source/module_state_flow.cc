@@ -19,14 +19,12 @@ BuildWorkingModuleState(const analysis::ValueProgram& graph) {
       if (!ok) throw error;
     };
     require(graph.phases.empty(), Error::kUnsupportedProof);
-    auto verified = VerifyValueFlow(graph);
-    if (const auto* error = std::get_if<ValueAvailabilityError>(&verified)) {
+    if (const auto error = CheckNormalValueFlow(graph)) {
       if (*error == ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
       if (*error == ValueAvailabilityError::kResourceLimit)
         throw Error::kResourceLimit;
       throw Error::kRead;
     }
-    const auto& proof = std::get<ValueFlowProof>(verified);
     std::vector<ModuleStateSite> sites(graph.ops.size());
     NormalFlow flow;
     flow.blocks.resize(graph.blocks.size());

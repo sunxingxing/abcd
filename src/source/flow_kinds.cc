@@ -4,6 +4,7 @@
 #include "point_binding_index.h"
 #include "method_performance.h"
 #include "flow_kinds.h"
+#include "flow_kind_scratch.h"
 #include "recovery_projection.h"
 #include "recovery_scratch.h"
 #include "expression_children.h"
@@ -20,7 +21,7 @@ struct ValueStateView {
   std::span<const FlowPoint> canonical;
 };
 std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
-    const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live,
+    const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live, FlowKindScratch& scratch,
     const RecoveryExpressionInput& input,const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
   const MethodPerformanceScope performance(MethodPhase::kFlowNormalKinds, true);
   using K=analysis::ValueKinds;using Error=TreeStructureError;
@@ -50,17 +51,12 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         facts<=std::numeric_limits<std::uint32_t>::max()-expressions&&
         caught<=std::numeric_limits<std::uint32_t>::max()-expressions-facts&&
         events<=std::numeric_limits<std::uint32_t>::max()-expressions-facts-caught,Error::kResourceLimit);
-    struct NodeId {std::uint32_t value;};
-    enum class DependencyKind : std::uint8_t { kValue, kNumeric, kProvenance, kReadiness, kEffects, kControl };
-    struct Guard {FlowLink edge;bool user_code=false;};
+    using NodeId = FlowKindScratch::NodeId;
+    using DependencyKind = FlowKindScratch::DependencyKind;
+    using Dependency = FlowKindScratch::Dependency;
+    using Guard = FlowKindScratch::Guard;
     Guard guard;
     enum class ValueOccurrence : std::uint8_t {kUnmodeled,kRead,kNumeric};
-    struct Dependency {
-      NodeId source,target;
-      FlowLink definition,next,guarded_next,input_next;
-      Guard guard;
-      DependencyKind kind;
-    };
     const auto value_count=expressions+facts+caught;
     const auto initialization_count=initialization?initialization->states:0;
     RequireTree(initialization_count<=std::numeric_limits<std::uint32_t>::max()-value_count-events,Error::kResourceLimit);
@@ -76,14 +72,12 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     }
     std::vector<K> values,entries,original_results;
     std::vector<TruthDomains> truths;
-    std::vector<FlowLink> heads;
-    struct NodeState {
-      bool queued = false, changed = false, propagated = false;
-    };
-    std::vector<NodeState> nodes(count);
+    scratch.Reset(count);
+    auto& heads = scratch.heads;
+    auto& nodes = scratch.nodes;
+    auto& pending = scratch.pending;
     std::vector<std::uint8_t> original_entries;
     std::vector<ValueOccurrence> occurrences;
-    std::vector<NodeId> pending;
     std::vector<std::optional<NodeId>> catch_values,catch_entries;
     std::vector<FlowDefinitionId> catch_roots;
     catch_values.resize(caught?flow.definitions.size():0);catch_entries.resize(caught?events:0);
@@ -100,7 +94,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         catch_roots[root_count++]={static_cast<std::uint32_t>(i)};
       }
     }
-    values.resize(value_count);heads.resize(count);pending.reserve(count);
+    values.resize(value_count);
     truths.resize(value_count);
     occurrences.resize(expressions);entries.resize(flow.bindings.size());
     original_entries.resize(flow.bindings.size());
@@ -443,25 +437,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         guard={};
       }
     };
-    // Keep row IDs stable without moving existing dependencies at joins.
-    // A power-of-two block lets propagation use shifts and masks for lookup.
-    class Dependencies {
-     public:
-      std::size_t size() const {return size_;}
-      Dependency& Append(Dependency row) {
-        if(size_%kRows==0)blocks_.emplace_back().reserve(kRows);
-        ++size_;
-        return blocks_.back().emplace_back(std::move(row));
-      }
-      const Dependency& operator[](std::size_t index) const {
-        return blocks_[index/kRows][index%kRows];
-      }
-     private:
-      enum : std::size_t {kRows=128};
-      std::vector<std::vector<Dependency>> blocks_;
-      std::size_t size_=0;
-    };
-    Dependencies dependencies;
+    auto& dependencies = scratch.dependencies;
     // These lists are append-only. Links hold indices and a row reference
     // never survives the next append, so no per-element allocation is needed.
     std::vector<Constant> constants;
@@ -919,14 +895,18 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowLiveness& live,
     const RecoveryExpressionInput& input,
     const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
-  return SolveFlowNormalKinds(tree,flow,{live.live_in.View(),live.reachable,{}},input,completion,initialization);
+  FlowKindScratch scratch;
+  return SolveFlowNormalKinds(tree,flow,{live.live_in.View(),live.reachable,{}},scratch,input,completion,initialization);
 }
 std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowValueStates& states,
     const RecoveryExpressionInput& input,
-    const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
+    const FlowEffectInput* completion,const FlowInitializationProgram* initialization,
+    FlowKindScratch* workspace) {
   if((states.completion && (states.completion!=completion||states.tree!=&tree))||states.owner!=&flow||states.topology!=flow.TopologyStamp()||
       states.canonical.size()!=states.states.size())return TreeStructureError::kOwnership;
-  return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical},input,completion,initialization);
+  FlowKindScratch local;
+  return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical},
+                              workspace ? *workspace : local,input,completion,initialization);
 }
 }  // namespace abcd::source

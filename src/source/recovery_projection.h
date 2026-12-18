@@ -96,6 +96,7 @@ struct RecoveryExpressionInput {
 // the actual proposal producer; effects and initialization remain independent.
 [[nodiscard]] RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree&,
     const RecoveryExpressionInput&,std::span<const std::uint8_t> initialized,std::span<const std::uint8_t> retained = {});
+struct FlowKindScratch;
 struct UnpairedExceptionStages;
 struct RecoveryProjection {
   RecoveryExpressions expressions;
@@ -113,7 +114,7 @@ struct RecoveryProjection {
 
  private:
   friend std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError>
-      TryPrepareRecoveryProjection(const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&);
+      TryPrepareRecoveryProjection(const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&, FlowKindScratch*);
   FlowPoint entry_{};
   FlowTopologyStamp topology_{};
   std::vector<std::uint8_t> reached_;
@@ -133,6 +134,6 @@ struct UnpairedExceptionStages {
 // A speculative caller may decline a well-formed projection that changes
 // the exception-stage history. No flow or expression facts escape that trial.
 [[nodiscard]] std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> TryPrepareRecoveryProjection(
-    const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&);
+    const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&, FlowKindScratch*);
 }  // namespace abcd::source
 #endif

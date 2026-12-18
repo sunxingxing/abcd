@@ -69,8 +69,7 @@ void Flow(const ValueProgram& graph, EnvironmentGraph kind) {
     }
     return;
   }
-  const auto checked = VerifyValueFlow(graph);
-  if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
+  if (const auto error = CheckNormalValueFlow(graph)) {
     if (*error == ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
     if (*error == ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kFlow;
