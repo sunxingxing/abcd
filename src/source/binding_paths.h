@@ -3,6 +3,7 @@
 #ifndef ABCD_SOURCE_BINDING_PATHS_H_
 #define ABCD_SOURCE_BINDING_PATHS_H_
 #include "flow_dominance.h"
+#include <bit>
 #include "binding_actions.h"
 #include "../phase_arena.h"
 
@@ -68,6 +69,13 @@ class BindingPaths : private BindingPathIndex {
     // Path-copying array: O(log B) per actual binding action, O(log B) per
     // query. No B-element environment copy and no graph walk per binding.
     states.resize(count);
+    // Estimate one root-to-leaf update per action. Branches may need
+    // more, unreachable actions none. Grow normally beyond the estimate.
+    if (!flow.bindings.empty() && actions.Size()) {
+      const auto depth = 1 + std::bit_width(flow.bindings.size() - 1);
+      const auto sites = std::min(expected, actions.Size());
+      if (sites <= maps.max_size() / depth) maps.reserve(sites * depth);
+    }
     // Liveness includes unreachable cycles. Their predecessor chains can
     // lack a root; keep identity until a rooted traversal proves a skip.
     for (std::uint32_t i=0; i<count; ++i)

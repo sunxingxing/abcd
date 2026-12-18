@@ -185,7 +185,7 @@ class FlowBuilder {
   FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,RecoveryFlow storage,
               const MethodRecovery::OriginalGraph* base = nullptr)
       : base_(base), tree_(tree), projection_(projection), close_routes_(NativeCloseRouteLess{}, &rows_), result_(std::move(storage)) {
-    events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);edges_.clear();
+    events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
     names_=std::move(result_.names);names_.clear();
     discarded_=std::move(result_.discarded);discarded_.clear();
@@ -443,6 +443,8 @@ class FlowBuilder {
     flow_scopes->events=std::move(scope_events_);
     if(native_scopes_){IndexFlowLoopScopes(*flow_scopes,loop_scopes_);flow_scopes->loop_events=std::move(loop_scope_events_);}
     result.scopes=std::move(flow_scopes);
+    // An omitted subtree can shorten the physical edge stream.
+    edges_.resize(edge_cursor_);
     result.events=std::move(events_);result.edges=std::move(edges_);
     result.retired_edges=0;result.edge_activity_revision=0;result.linked_edges=true;
     result.definitions=std::move(definitions_);result.references=std::move(references_);result.names=std::move(names_);
@@ -707,8 +709,8 @@ class FlowBuilder {
     const auto* index = projection_.checked_inputs ? projection_.checked_inputs->CellIndex() : nullptr;
     if (!index) index = &local.emplace(tree_, *result.original);
     const auto& allocations = index->allocations;
-    std::pmr::vector<FlowUnitQuery> queries;
-    std::pmr::vector<std::size_t> selected;
+    std::pmr::vector<FlowUnitQuery> queries{&rows_};
+    std::pmr::vector<std::size_t> selected{&rows_};
     for(std::size_t i=0;i<cells.bindings.size();++i) {
       result.original_cell_units[i].reset();const auto& cell=cells.bindings[i];
       RequireTree(cell.binding.value<result.bindings.size(),Error::kOwnership);
@@ -801,8 +803,8 @@ class FlowBuilder {
   void ProjectOriginalCatchUnits() {
     auto& result=result_;
     if(!result.original||result.original->catches.empty())return;
-    std::pmr::vector<FlowUnitQuery> queries;
-    std::pmr::vector<std::size_t> definitions;
+    std::pmr::vector<FlowUnitQuery> queries{&rows_};
+    std::pmr::vector<std::size_t> definitions{&rows_};
     for(std::size_t i=0;i<result.definitions.size();++i) {
       auto& definition=result.definitions[i];
       if(!definition.original_catch)continue;
@@ -1594,9 +1596,22 @@ class FlowBuilder {
     Append(references_,{point,binding,kind,site,exceptions,owner});
   }
   void Link(Point from,Point to,FlowCompletion completion=FlowCompletion::kNormal) {
-    const FlowLink next = edges_.size();
-    Append(edges_,{from,to,completion,events_[to.value].incoming,events_[from.value].outgoing});
-    events_[to.value].incoming=events_[from.value].outgoing=next;
+    const FlowLink next = edge_cursor_;
+    auto& incoming = events_[to.value].incoming;
+    auto& outgoing = events_[from.value].outgoing;
+    if (edge_cursor_ == edges_.size()) {
+      Append(edges_, {from, to, completion, incoming, outgoing});
+    } else {
+      // Compare against the last physical row, never against a hash or
+      // an event count. Rebuild retired edges and splice changed chains
+      // into the current candidate without touching unrelated rows.
+      auto& prior = edges_[edge_cursor_];
+      if (prior.from != from || prior.to != to || prior.completion != completion ||
+          !prior.active || !prior.present || prior.incoming != incoming || prior.outgoing != outgoing)
+        prior = FlowEdge{from, to, completion, incoming, outgoing};
+    }
+    ++edge_cursor_;
+    incoming = outgoing = next;
   }
   // Before completion analysis, a result save inside a try can appear
   // to throw into its own handler. Earlier direct body declarations
@@ -2179,13 +2194,16 @@ class FlowBuilder {
     events_[effect.value].discarded=context.discarded;
     const auto resource_scope = context.parameter_initializer && std::holds_alternative<ArrayElement>(node)
         ? ResourceFailureScope::kObservable : kSourceResourceFailures;
-    const auto evaluation = NormalValueEvaluation(node,result_.normal_kinds,resource_scope);
+    const auto intrinsic = NormalValueEffects(node, result_.normal_kinds, resource_scope);
+    const auto evaluation = intrinsic.Evaluation();
     bool required=evaluation==ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert;
     if(const auto* read=std::get_if<SymbolExpr>(&node)) {
       if(!projection_.ReadLiteral(at.id,read->symbol)) {
-        events_[effect.value].read=ResolveRead(at.id,read->symbol);events_[effect.value].kind=FlowEventKind::kRead;
-        Reference(effect,ResolveRead(at.id,read->symbol),FlowReferenceKind::kRead,at.id,context.Exceptions(),context.owner);
+        const auto binding = ResolveRead(at.id, read->symbol);
+        events_[effect.value].read = binding;
+        events_[effect.value].kind = FlowEventKind::kRead;
+        Reference(effect, binding, FlowReferenceKind::kRead, at.id, context.Exceptions(), context.owner);
       }
     }
     if(const auto* name=std::get_if<GlobalNameExpr>(&node))
@@ -2227,7 +2245,7 @@ class FlowBuilder {
     // whether their result is later used. Inert private writes can be dropped;
     // initialization, getters, coercion, calls, throws and suspension remain.
     events_[effect.value].effect=required?ExpressionEvaluation::kRequired:ExpressionEvaluation::kInert;
-    events_[effect.value].effects=required?NormalValueEffects(node,result_.normal_kinds,resource_scope):SourceEffects{};
+    events_[effect.value].effects=required ? intrinsic : SourceEffects{};
     if(context.discarded && required)discarded_[context.discarded->value].effect=ExpressionEvaluation::kRequired;
     if (carry != CarryKind::kOrdinary) {
       CarriedEffect(effect, carried_write ? SourceEffects{} : CarriedRecoveryEffects(carry));
@@ -2896,12 +2914,13 @@ class FlowBuilder {
   const MethodRecovery::OriginalGraph* base_;
   const FunctionTree& tree_;LegacyFlowProjection projection_;
   std::vector<FlowEvent> events_;std::vector<FlowEdge> edges_;
-  std::vector<std::optional<FlowStatementAction>> statement_actions_;
+  std::size_t edge_cursor_ = 0;
   struct YieldThrowEntry { FlowPoint incoming; FlowExceptionContext outside; };
   std::vector<YieldThrowEntry> yield_throw_entries_;
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
   // The returned graph never borrows the builder's traversal state.
   PhaseArena rows_;
+  std::pmr::vector<std::optional<FlowStatementAction>> statement_actions_{&rows_};
   std::pmr::vector<Point> exits_{&rows_};
   std::pmr::vector<Task> tasks_{&rows_};
   std::vector<FlowOptionalId<Point>> statement_finalizers_;
@@ -3454,7 +3473,8 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
   const MethodPerformanceScope performance(MethodPhase::kFlowRefinement, true);
   try {
     RequireTree(executable.empty()||executable.size()==flow.edges.size(),TreeStructureError::kOwnership);
-    std::vector<ExpressionEvaluation> assignments;
+    PhaseArena memory;
+    std::pmr::vector<ExpressionEvaluation> assignments(&memory);
     static_assert(ExpressionEvaluation{} == ExpressionEvaluation::kRequired);
     assignments.resize(tree.expressions.size());
     for(auto& definition:flow.definitions) {

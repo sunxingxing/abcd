@@ -62,6 +62,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     if(input.original)CheckOriginalFlow(tree,*input.original);
     const auto* children=input.canonical_order && input.canonical_order->MatchesTree(tree)?input.canonical_order:nullptr;
     const auto expressions=tree.expressions.size(),facts=live.live_in.size(),events=flow.events.size();
+    auto* method = input.method && input.method->Matches(tree, input) ? input.method : nullptr;
+    if (method) method->transfers.resize(expressions);
     RequireTree(flow.captured_inputs.size()<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
     std::size_t caught=0;bool provenance_required=false;
     RequireTree(flow.original_effects.empty()||flow.original_effects.size()==expressions,Error::kOwnership);
@@ -142,8 +144,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       entries[binding.value] = entries[binding.value].Join(domain);
       original_entries[binding.value] = 1;
     };
-    if (input.method && input.method->Matches(tree, input)) {
-      for (const auto& entry : input.method->original_graph.entries)
+    if (method) {
+      for (const auto& entry : method->original_graph.entries)
         add_entry(entry.parameter, entry.domain);
     } else if (input.original) for (const auto& value : input.original->values) {
       const auto* entry = std::get_if<analysis::EntryDefinition>(&value.origin);
@@ -296,9 +298,44 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             if(provenance_required)value_operands[id.value]=ExprId{target.value};
             return K{};
           };
-          (void)ReadNormalValueKinds(node,record);
-          if(const auto* unary=std::get_if<UnaryExpr>(&node);unary&&unary->operation==TreeUnary::kNot)
-            (void)record(unary->operand);
+          if (method) {
+            auto& transfer = method->transfers[i];
+            if (!transfer.indexed) {
+              // ReadNormalValueKinds always visits all direct operands, even
+              // for bottom. Preserve their order, including repeated IDs.
+              analysis::MethodAnalysisContext::Recovery::Transfer row;
+              const auto bind = [&](ExprId id) {
+                if (!row.first) row.first = id;
+                else {
+                  RequireTree(!row.second, Error::kOwnership);
+                  row.second = id;
+                }
+                return K{};
+              };
+              const auto initial = ReadNormalValueKinds(node, bind);
+              if (const auto* unary = std::get_if<UnaryExpr>(&node); unary && unary->operation == TreeUnary::kNot) {
+                bind(unary->operand);
+                row.negates = true;
+              }
+              if (!row.first) {
+                row.output = initial;
+                if (const auto* literal = std::get_if<TreeLiteral>(&node)) {
+                  if (const auto* text = std::get_if<TextId>(literal))
+                    RequireTree(text->value < tree.texts.size(), Error::kOwnership);
+                  row.output = {initial, PrimitiveTruthDomains(*literal, tree.texts)};
+                }
+                row.valid = true;
+              }
+              row.indexed = true;
+              transfer = row;
+            }
+            if (transfer.first) record(*transfer.first);
+            if (transfer.second) record(*transfer.second);
+          } else {
+            (void)ReadNormalValueKinds(node,record);
+            if(const auto* unary=std::get_if<UnaryExpr>(&node);unary&&unary->operation==TreeUnary::kNot)
+              (void)record(unary->operand);
+          }
           VisitRecoveryChildren(tree,children,ExprId{target.value},[&](ExprId id) {
             RequireTree(id.value<expressions,Error::kOwnership);
             if(provenance_required && value_operands[id.value]!=ExprId{target.value})
@@ -506,6 +543,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       auto& value=values[id.value];auto& truth=truths[id.value];
       const auto joined=value.Join(incoming.kinds);const auto joined_truth=truth|incoming.truth;
       if(joined==value&&joined_truth==truth)return;
+      auto& state = nodes[id.value];
+      state.kinds_dirty |= joined != value;
+      state.truth_dirty |= joined_truth != truth;
       value=joined;truth=joined_truth;enqueue(id);
     };
     inputs([&](NodeId target,NormalValueDomain value) {
@@ -686,6 +726,31 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         else {static_assert(std::is_same_v<T,UnknownFlowValue>);
           if(occurrences[target.value]==ValueOccurrence::kNumeric)return domain(target.value);
           const auto& node=tree.expressions[target.value].expression;
+          // Reuse the uncapped answer only on exact inputs. A proposal may
+          // remove a producer or narrow a domain. Never join an old answer
+          // into a new one, and always reapply current provenance below.
+          if (method) {
+            auto& row = method->transfers[target.value];
+            if (!row.first) return row.output;
+            const auto left = values[row.first->value];
+            const auto right = row.second ? values[row.second->value] : K{};
+            const auto truth = row.negates ? truths[row.first->value] : TruthDomains{};
+            if (row.valid && row.left == left && row.right == right && row.truth == truth)
+              return row.output;
+            const auto result = NormalValueKinds(node, {values.data(), expressions});
+            row.left = left;
+            row.right = right;
+            row.truth = truth;
+            row.output = result;
+            if (row.negates) {
+              TruthDomains inverted;
+              if (!(truth & TruthDomains::Truthy()).Empty()) inverted |= TruthDomains::One(TruthDomain::kFalsy);
+              if (!(truth & TruthDomains::Truthy().Complement()).Empty()) inverted |= TruthDomains::Truthy();
+              row.output = {result, inverted};
+            }
+            row.valid = true;
+            return row.output;
+          }
           const auto kinds=NormalValueKinds(node,{values.data(),expressions});
           if(const auto* literal=std::get_if<TreeLiteral>(&node)) {
             if(const auto* text=std::get_if<TextId>(literal))RequireTree(text->value<tree.texts.size(),Error::kOwnership);
@@ -754,6 +819,10 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const auto solve=[&] {
       while(!pending.empty()) {
         const auto source=pending.back();pending.pop_back();nodes[source.value].queued=false;
+        // Consume only this wakeup. A self edge may enqueue a new delta
+        // while its current value is propagated.
+        const bool kinds_dirty = source.value < value_count && std::exchange(nodes[source.value].kinds_dirty, false);
+        const bool truth_dirty = source.value < value_count && std::exchange(nodes[source.value].truth_dirty, false);
         const bool withdraw=nodes[source.value].changed&&!nodes[source.value].propagated;
         if(withdraw) {
           nodes[source.value].propagated=true;
@@ -859,6 +928,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         if(first)resolved[source.value]=1;
         for(auto edge=heads[source.value];edge;edge=dependencies[*edge].next) {
           const auto& dependency=dependencies[*edge];
+          if (!withdraw) {
+            if (dependency.kind == DependencyKind::kProvenance) continue;
+            if (dependency.kind == DependencyKind::kNumeric && !kinds_dirty) continue;
+            if (dependency.kind == DependencyKind::kControl && !truth_dirty) continue;
+          }
           if(dependency.kind==DependencyKind::kEffects||dependency.kind==DependencyKind::kReadiness) {
             if(withdraw)propagate(dependency);
             const auto point=dependency.target.value-event_offset;
@@ -868,8 +942,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             // completions. Value widening alone cannot on an unconditional
             // event with no effect consumers. Provenance withdraws separately.
             const auto kind=flow.events[point].kind;
-            if(!unresolved&&reached[point]&&(first||(effect_demand[point]&&dependency.kind==DependencyKind::kEffects)||
-                kind==FlowEventKind::kTruthBranch||kind==FlowEventKind::kNullishBranch))
+            const bool predicate = kind == FlowEventKind::kTruthBranch || kind == FlowEventKind::kNullishBranch;
+            if(!unresolved && reached[point] && (first || (predicate && (truth_dirty || withdraw)) ||
+                (effect_demand[point] && dependency.kind == DependencyKind::kEffects && (kinds_dirty || withdraw))))
               enqueue(dependency.target);
           } else if(dependency.kind==DependencyKind::kControl) {
             propagate(dependency);

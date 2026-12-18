@@ -9,44 +9,71 @@
 #include "flow_constants.h"
 
 namespace abcd::source {
-// One planner owns this storage. Only capacity survives between solves.
+// One planner owns this storage. Only detached edges and capacity survive.
 // No result, tree pointer or candidate-specific proof escapes through it.
 struct FlowKindScratch {
-  // Only detached, empty arenas can cross a revision. In particular the
-  // graph owner, links, activity counters and scope proofs never move here.
+  // Detached physical edges are templates, not proof of connectivity.
+  // Link checks both endpoints and both new heads before keeping a row.
+  // Event state, activity counters and scope proofs never cross a revision.
   struct GraphStorage {
-    decltype(RecoveryFlow::events) events;
     decltype(RecoveryFlow::edges) edges;
+    decltype(RecoveryFlow::events) events;
     decltype(RecoveryFlow::definitions) definitions;
     decltype(RecoveryFlow::references) references;
     decltype(RecoveryFlow::actions) actions;
     decltype(RecoveryFlow::normal_exits) normal_exits;
     decltype(RecoveryFlow::original_actions) original_actions;
     decltype(RecoveryFlow::original_results) original_results;
+    decltype(RecoveryFlow::statements) statements;
+    decltype(RecoveryFlow::expressions) expressions;
+    decltype(RecoveryFlow::value_uses) value_uses;
+    decltype(RecoveryFlow::expression_owners) expression_owners;
+    decltype(RecoveryFlow::statement_semantics) statement_semantics;
+    decltype(RecoveryFlow::statement_order) statement_order;
+    decltype(RecoveryFlow::original_effects) original_effects;
+    decltype(RecoveryFlow::original_phases) original_phases;
+    decltype(RecoveryFlow::original_exceptions) original_exceptions;
+    decltype(RecoveryFlow::original_handlers) original_handlers;
+    decltype(RecoveryFlow::original_controls) original_controls;
+    decltype(RecoveryFlow::bindings) bindings;
+    decltype(RecoveryFlow::discarded) discarded;
+    decltype(RecoveryFlow::names) names;
 
     void Retire(RecoveryFlow& flow) {
-      const auto take = [](auto& buffer, auto& rows) {
+      edges.swap(flow.edges);
+      Exchange(flow, [](auto& buffer, auto& rows) {
         rows.clear();
         buffer.swap(rows);
-      };
-      take(events, flow.events);
-      take(edges, flow.edges);
-      take(definitions, flow.definitions);
-      take(references, flow.references);
-      take(actions, flow.actions);
-      take(normal_exits, flow.normal_exits);
-      take(original_actions, flow.original_actions);
-      take(original_results, flow.original_results);
+      });
     }
     void Supply(RecoveryFlow& fresh) {
-      fresh.events.swap(events);
       fresh.edges.swap(edges);
-      fresh.definitions.swap(definitions);
-      fresh.references.swap(references);
-      fresh.actions.swap(actions);
-      fresh.normal_exits.swap(normal_exits);
-      fresh.original_actions.swap(original_actions);
-      fresh.original_results.swap(original_results);
+      Exchange(fresh, [](auto& buffer, auto& rows) { buffer.swap(rows); });
+    }
+   private:
+    template<class Swap>
+    void Exchange(RecoveryFlow& flow, Swap swap) {
+      swap(events, flow.events);
+      swap(definitions, flow.definitions);
+      swap(references, flow.references);
+      swap(actions, flow.actions);
+      swap(normal_exits, flow.normal_exits);
+      swap(original_actions, flow.original_actions);
+      swap(original_results, flow.original_results);
+      swap(statements, flow.statements);
+      swap(expressions, flow.expressions);
+      swap(value_uses, flow.value_uses);
+      swap(expression_owners, flow.expression_owners);
+      swap(statement_semantics, flow.statement_semantics);
+      swap(statement_order, flow.statement_order);
+      swap(original_effects, flow.original_effects);
+      swap(original_phases, flow.original_phases);
+      swap(original_exceptions, flow.original_exceptions);
+      swap(original_handlers, flow.original_handlers);
+      swap(original_controls, flow.original_controls);
+      swap(bindings, flow.bindings);
+      swap(discarded, flow.discarded);
+      swap(names, flow.names);
     }
   } graph;
   // Only the allocation survives. Resolve every row for each proposal.
@@ -67,7 +94,10 @@ struct FlowKindScratch {
     Guard guard;
     DependencyKind kind;
   };
-  struct NodeState { bool queued = false, changed = false, propagated = false; };
+  struct NodeState {
+    bool queued = false, changed = false, propagated = false;
+    bool kinds_dirty = false, truth_dirty = false;
+  };
 
   // Preserve stable row IDs and never relocate a completed block. When a
   // smaller proposal follows a large one, reset only blocks actually used.

@@ -615,7 +615,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
       result.entry_ = result.flow.entry;
       result.topology_ = result.flow.TopologyStamp();
       auto prepared=BuildFlowInitializationProgram(result.flow, &result.placement_,
-          input.method ? &input.method->topology : nullptr);
+          input.method ? input.method->TopologyFor(result.flow) : nullptr);
       if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
       initialization_program=std::get<FlowInitializationProgram>(std::move(prepared));
     }
