@@ -734,15 +734,18 @@ class Derivation {
     }
     // Verifier discovery walks immutable dominance ancestors from the read,
     // rather than trusting the producer's forward mutable guard stacks.
-    auto cursor=dom_.nodes[read.value].parent;
-    while(cursor) {
-      const ExceptionNodeId write{cursor->value};const auto value=Write(write);
+    // Walk the stored parent links by reference. Keep the 32-bit node index
+    // separate from optional's engagement flag even under x64 LTCG.
+    auto write=read;
+    while(const auto& cursor=dom_.nodes[write.value].parent) {
+      write.value=cursor->value;
+      const auto value=Write(write);
       if(value && Node(write).phase==ExceptionPhase::kCommit && deps_[value->value].boolean==true) {
         const auto* slot=std::get_if<abc::RegisterId>(&in_.ssa.Values()[value->value].slot);
         if(slot) {
-          auto ancestor=dom_.nodes[write.value].parent;
-          while(ancestor) {
-            const ExceptionNodeId branch{ancestor->value};
+          auto branch=write;
+          while(const auto& ancestor=dom_.nodes[branch.value].parent) {
+            branch.value=ancestor->value;
             const auto* b=Node(branch).phase==ExceptionPhase::kCommit?std::get_if<BranchOperation>(&Instruction(branch).operation):nullptr;
             if(b) {
               const auto input=Read(*before_[Node(branch).instruction.value],b->predicate.input);
@@ -760,11 +763,9 @@ class Derivation {
                 break;
               }
             }
-            ancestor=dom_.nodes[ancestor->value].parent;
           }
         }
       }
-      cursor=dom_.nodes[cursor->value].parent;
     }
     if(const auto elided=ElidedGuard(read)){guards_[read.value]=*elided;return *elided;}
     q_.Require(false,CloseEntryError::kGuard,read);return {};
@@ -776,8 +777,10 @@ class Derivation {
     // Register allocation may also move the state: the `true` store between
     // the guard and the read can target another register than the test.
     std::optional<ExceptionNodeId> write;
-    for(auto ancestor=dom_.nodes[read.value].parent;ancestor;ancestor=dom_.nodes[ancestor->value].parent) {
-      const ExceptionNodeId branch{ancestor->value};const auto& n=Node(branch);
+    auto branch=read;
+    while(const auto& ancestor=dom_.nodes[branch.value].parent) {
+      branch.value=ancestor->value;
+      const auto& n=Node(branch);
       if(const auto value=Write(branch);!write && value && n.phase==ExceptionPhase::kCommit && deps_[value->value].boolean==true && LiteralStore(*value))
         if(std::holds_alternative<abc::RegisterId>(in_.ssa.Values()[value->value].slot)){write=branch;continue;}
       const auto* b=n.phase==ExceptionPhase::kCommit?std::get_if<BranchOperation>(&Instruction(branch).operation):nullptr;
