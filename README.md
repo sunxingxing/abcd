@@ -8,6 +8,7 @@
 
 | 平台 | 制品 | 可执行文件 |
 | --- | --- | --- |
+| Windows x64 | `abcd-windows-x64` | `abcd.exe` |
 | Windows x86 | `abcd-windows-x86` | `abcd.exe` |
 | Linux x86（i686） | `abcd-linux-x86` | `abcd` |
 | Linux ARM64 | `abcd-linux-arm64` | `abcd` |
