@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <variant>
 
@@ -117,8 +118,30 @@ constexpr bool IsHistoricalEncoding(ProfileId profile, Opcode opcode) {
   }
 }
 
+template <class T>
+T LoadUnaligned(const std::uint8_t* bytes) {
+  T value;
+  std::memcpy(&value, bytes, sizeof(value));
+  return value;
+}
+
 std::uint64_t ExtractBits(std::span<const std::uint8_t> bytes,
                           std::uint16_t offset, std::uint8_t width) {
+  // DecodeInstruction already proved this exact operand lies in the
+  // instruction. Never read padding past the last byte of a mapped method.
+  const auto* data = bytes.data() + offset / kBitsPerByte;
+  const auto shift = offset % kBitsPerByte;
+  if (width == 4 && shift <= 4) return (*data >> shift) & 0xfU;
+  if constexpr (std::endian::native == std::endian::little) {
+    if (shift == 0) {
+      switch (width) {
+        case 8: return *data;
+        case 16: return LoadUnaligned<std::uint16_t>(data);
+        case 32: return LoadUnaligned<std::uint32_t>(data);
+        case 64: return LoadUnaligned<std::uint64_t>(data);
+      }
+    }
+  }
   std::uint64_t value = 0;
   for (std::uint8_t bit = 0; bit < width; ++bit) {
     const std::size_t absolute = static_cast<std::size_t>(offset) + bit;

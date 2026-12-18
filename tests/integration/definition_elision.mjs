@@ -79,8 +79,17 @@ for(const row of rows) {
       const trace=[];const flag=input==='object'?{valueOf(){trace.push('coerce');if(fault==='coerce')throw failure;return 7;},get state(){trace.push('get');if(fault==='get')throw failure;return function(){trace.push(['receiver',this===flag]);if(fault==='method')throw failure;return 7;};}}:input;
       let value,thrown;
       const produce=i=>{trace.push(i);if(fault==='call'||fault==='second'&&i===2)throw failure;return values[i];};
-      try{value=[11,12].includes(row.form)?vm.runInNewContext('('+fn.toString()+')(produce,flag)',{produce,flag},{timeout:10}):fn(produce,flag);if(value===flag&&input==='object')value='object';}
+      // Only truthy inputs enter the intentional loops. A short watchdog
+      // on the finite path can mistake VM startup or scheduling for a loop.
+      const loopCase = row.form === 11 || row.form === 12;
+      try {
+        value = loopCase
+          ? vm.runInNewContext('('+fn.toString()+')(produce,flag)', {produce,flag}, {timeout:flag ? 10 : 1000})
+          : fn(produce,flag);
+        if(value===flag&&input==='object')value='object';
+      }
       catch(error){thrown=error.code==='ERR_SCRIPT_EXECUTION_TIMEOUT'?'nontermination':error===flag&&input==='object'?'object':error instanceof ReferenceError?'tdz':error instanceof TypeError?'type':error;}
+      if (loopCase && fn === expected) assert.equal(thrown === 'nontermination', Boolean(flag));
       return {trace,value,thrown};
     };
     for(const input of [undefined,null,false,true,0,-0,7n,Symbol.for('control'),'object'])for(const fault of (row.form===20||row.form===21?['none','call','coerce','get','method']:row.form===22?['none','call','coerce','second']:['none','call','coerce'])) {

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "flow_dominance.h"
 #include "flow_initialization_cuts.h"
 #include "method_performance.h"
@@ -66,7 +67,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     const RecoveryFlow& flow,std::span<const LiveBinding> queries,
     InitializationOutput output, FlowInitializationProgram* equations, FlowInitializationOrder* order = nullptr) {
   try {
-    auto& memory = *std::pmr::new_delete_resource();FlowInitializations result;
+    PhaseArena memory;FlowInitializations result;
     LiveBindings generated(flow.events.size(), flow.bindings.size());
     LiveBindings roots(flow.events.size(), flow.bindings.size());
     LiveBindings facts(flow.events.size(), flow.bindings.size());

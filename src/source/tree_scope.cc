@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "tree_checks.h"
 
 #include <algorithm>
@@ -306,10 +307,11 @@ std::vector<std::uint8_t> ResolveScopes(const FunctionTree& tree,
     std::span<const SourceBindingPresence> presence = {}) {
   TreeScopeCheck scopes(tree,presence);
   std::vector<std::uint8_t> resolved;
-  std::vector<std::optional<ScopeId>> heads,next;
-  std::vector<std::optional<std::size_t>> queries,following;
+  PhaseArena scratch;
+  std::pmr::vector<std::optional<ScopeId>> heads(&scratch), next(&scratch);
+  std::pmr::vector<std::optional<std::size_t>> queries(&scratch), following(&scratch);
   struct Visit { ScopeId scope; std::optional<ScopeId> child; bool entered = false; };
-  std::vector<Visit> stack;
+  std::pmr::vector<Visit> stack(&scratch);
   resolved.resize(references.size());heads.resize(tree.scopes.size());
   next.resize(tree.scopes.size());queries.resize(tree.scopes.size());
   following.resize(references.size());stack.resize(tree.scopes.size());

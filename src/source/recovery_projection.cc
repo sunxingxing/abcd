@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "method_performance.h"
 #include "numeric_update_recovery.h"
 #include "binding_normalization.h"
@@ -53,7 +54,7 @@ std::vector<ExprId> DependencyOrder(const FunctionTree& tree,const RecoveryExpre
   enum class State : std::uint8_t {kUnseen,kPending,kDone};
   struct Visit {ExprId expression;bool finish=false;};
   std::vector<State> states;states.resize(tree.expressions.size());
-  auto& memory = *std::pmr::new_delete_resource();
+  PhaseArena memory;
   std::pmr::vector<Visit> stack(&memory);
   std::vector<ExprId> order;order.resize(tree.expressions.size());
   std::size_t count=0, rank=0;
@@ -94,7 +95,7 @@ std::optional<CanonicalRecoveryOrder> CanonicalRecoveryOrder::Verify(
   std::ranges::fill(ranks, kAbsent);
   std::vector<std::uint32_t> child_offsets;
   child_offsets.resize(order.size()+1);
-  auto& memory = *std::pmr::new_delete_resource();
+  PhaseArena memory;
   std::pmr::vector<ExprId> edges(&memory);
   std::uint32_t rank = 0;
   for (const auto expression : order) {
@@ -303,7 +304,8 @@ static void ComputeRecoveryValueIdentity(const FunctionTree& tree,
 static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree& tree,
     const RecoveryExpressionInput& input, std::span<const ExprId> order,
     std::span<const std::uint8_t> initialized, std::span<const std::uint8_t> retained,
-    std::span<const FlowValueEquation> resolved = {}) {
+    std::span<const FlowValueEquation> resolved = {},
+    const RecoveryExpressionStructure* declaration_base = nullptr) {
   const MethodPerformanceScope performance(MethodPhase::kProjectionExpressions, true);
   const auto size=tree.expressions.size();
   RequireTree(input.equations.size()==size&&input.bindings.replacements.size()==size&&input.bindings.transports.size()==size&&
@@ -312,12 +314,19 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
   RequireTree(retained.empty()||retained.size()==size,TreeStructureError::kOwnership);
   const auto* children = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
   RecoveryExpressions facts;
-  facts.bindings.resize(tree.expressions.size());
-  facts.literals.resize(tree.expressions.size());
-  facts.roots.resize(tree.expressions.size());
+  if (declaration_base) {
+    RequireTree(declaration_base->bindings.size() == size && declaration_base->literals.size() == size &&
+                declaration_base->roots.size() == size && declaration_base->lexical.size() == size,
+                TreeStructureError::kOwnership);
+    static_cast<RecoveryExpressionStructure&>(facts) = *declaration_base;
+  } else {
+    facts.bindings.resize(size);
+    facts.literals.resize(size);
+    facts.roots.resize(size);
+    facts.lexical.resize(size);
+  }
   facts.normal_stores.resize(tree.expressions.size());
   facts.evaluations.resize(tree.expressions.size());
-  facts.lexical.resize(tree.expressions.size());
   facts.kinds.resize(tree.expressions.size());
   auto& stored = facts.bindings;
   // All facts describe one unchanged projection. The analysis is const and
@@ -356,8 +365,8 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
     const auto equation = resolved.empty() ? ProjectedRecoveryEquation(input,id) : resolved[id.value];
     auto evaluation = required ? ExpressionEvaluation::kRequired :
         ProjectedEvaluation(tree, id, input, facts.kinds, initialized);
-    auto lexical=IntrinsicLexicalDependency(node);
-    ComputeRecoveryValueIdentity(tree, input, id, equation, facts);
+    auto lexical = declaration_base ? facts.lexical[id.value] : IntrinsicLexicalDependency(node);
+    if (!declaration_base) ComputeRecoveryValueIdentity(tree, input, id, equation, facts);
     if (!initialized.empty() && initialized[id.value])
       facts.normal_stores[id.value] = InitializedStore(tree, node, true);
     if(literal)kinds=PrimitiveKinds(Literal(input,*literal));
@@ -370,6 +379,7 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
     VisitRecoveryChildren(tree, children, id, [&](ExprId child) {
       if (facts.evaluations[child.value] == ExpressionEvaluation::kRequired)
         evaluation = ExpressionEvaluation::kRequired;
+      if (declaration_base) return;
       switch(facts.lexical[child.value]) {
         case LexicalDependency::kReferences:break;
         case LexicalDependency::kCallableOwner:
@@ -468,12 +478,24 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
 }
 std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> TryPrepareRecoveryProjection(
     const FunctionTree& tree,LegacyFlowProjection projection,const RecoveryExpressionInput& supplied,
-    FlowKindScratch* workspace) {
+    FlowKindScratch* workspace, const DeclarationExpressionSource* declaration) {
   try {
     // Only this bootstrap may attach a completed domain product. Accepting an
     // external span here would let a trial borrow another plan's type proof.
     const MethodPerformanceScope performance(MethodPhase::kRecoveryProjection, true);
     RequireTree(supplied.normal_kinds.empty(),TreeStructureError::kOwnership);
+    if (declaration) {
+      const auto same = [](auto a, auto b) { return a.data() == b.data() && a.size() == b.size(); };
+      const BindingPlanView base{declaration->plan};
+      const auto& view = supplied.bindings;
+      RequireTree(&tree == &declaration->tree && same(declaration->equations, supplied.equations) &&
+          same(declaration->postorder, supplied.postorder) &&
+          same(base.primitives, view.primitives) && same(base.literals, view.literals) &&
+          same(base.read_literals, view.read_literals) && same(base.read_bindings, view.read_bindings) &&
+          same(base.read_sources, view.read_sources) && same(base.aliases, view.aliases) &&
+          same(base.storage, view.storage) && same(base.replacements, view.replacements) &&
+          same(base.transports, view.transports), TreeStructureError::kOwnership);
+    }
     RecoveryProjection result;auto input=supplied;
     const CanonicalBindingProjection normalized(tree.symbols.size(), input.bindings.aliases,
         input.bindings.storage);
@@ -488,14 +510,16 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
     const auto order = PrepareExpressionOrder(tree, input, built_order);
     // Initial facts, joint propagation and refinement see the same normalized
     // proposal. No equation or inferred domain is shared across revisions.
-    FlowKindScratch local;
-    const ProjectionEquations resolved(tree, input, workspace ? *workspace : local);
+    std::optional<FlowKindScratch> local;
+    const ProjectionEquations resolved(tree, input, workspace ? *workspace : local.emplace());
     {
-      result.expressions=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},{},resolved.Rows());
+      result.expressions=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},{},resolved.Rows(),
+          declaration ? &declaration->structure : nullptr);
       Apply(projection,input,result.expressions);
       projection.canonical_bindings = &normalized;
       projection.canonical_order = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
-      auto built=BuildRecoveryFlow(tree,projection);
+      if (workspace) workspace->graph.Supply(result.flow);
+      auto built=BuildRecoveryFlow(tree,projection,std::move(result.flow));
       if(const auto* error=std::get_if<TreeStructureError>(&built))throw *error;
       result.flow=std::get<RecoveryFlow>(std::move(built));
 

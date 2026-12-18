@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include <memory_resource>
 #include <limits>
 #include "method_performance.h"
@@ -123,7 +124,6 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
             source.control,source.ownership,retained.view.single_pass->activation);
         if(const auto* f=std::get_if<SinglePassFailure>(&expected))throw f->kind==SinglePassError::kResourceLimit?TreeStructureError::kResourceLimit:f->kind==SinglePassError::kWorkLimit?TreeStructureError::kWorkLimit:TreeStructureError::kOwnership;
         auto facts=std::get<SinglePassScopes>(std::move(expected));
-        std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
         retained.single_pass_facts=std::make_shared<const SinglePassScopes>(std::move(facts));
       }
       if (retained.view.continuations) {
@@ -191,7 +191,7 @@ std::variant<TreeSemantics, TreeSemanticError> VerifySemantics(
         const auto& loop=std::get<ForOfStmt>(node.statement);
         retained.bindings[l]={loop.target,loop.iterable,loop.body,node.origin,flow->for_of->exhaustion_scopes[l]};
       }
-      auto& scratch = *std::pmr::new_delete_resource();
+      PhaseArena scratch;
       std::pmr::vector<std::optional<std::uint32_t>> owners(tree.statements.size(), &scratch);
       for(std::uint32_t l=0;l<retained.statements.size();++l){
         owners[retained.statements[l].value]=l;

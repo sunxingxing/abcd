@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "method_performance.h"
 #include "flow_liveness.h"
 #include "projection_analyses.h"
@@ -51,7 +52,7 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   const MethodPerformanceScope performance(MethodPhase::kLiveness, true);
   using Error=TreeStructureError;
   try {
-    auto& memory = *std::pmr::new_delete_resource();LivenessResult result;
+    PhaseArena memory;LivenessResult result;
     result.liveness.live_definitions.resize(flow.definitions.size());
     // Value-only completion graphs can name bindings without a lexical table.
     const auto bindings = flow.bindings.empty() ? std::nullopt : std::optional{flow.bindings.size()};

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "value_operation.h"
 #include <memory_resource>
 #include "value_phi.h"
@@ -215,7 +216,7 @@ class ValueIdentityIndex {
     // the SCC pass when other members have multiple independent anchors.
     // Index distinct operand classes by consumer. Merge small-to-large so an
     // incidence moves at most O(log V) times, even inside one large cycle.
-    std::pmr::memory_resource& scratch = *std::pmr::new_delete_resource();
+    PhaseArena scratch;
     struct Class {
       ValueId parent, identity;
       std::uint32_t size = 0;

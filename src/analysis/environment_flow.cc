@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include <memory_resource>
 #include "abcd/analysis/environment_flow.h"
 #include "phase_environment.h"
@@ -101,7 +102,7 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
     const auto compare = [&](const Layout& a, const Layout& b) {
       return a < b;
     };
-    std::pmr::memory_resource& layout_memory = *std::pmr::new_delete_resource();
+    PhaseArena layout_memory;
     std::pmr::map<Layout, EnvironmentId, decltype(compare)> layouts(compare, &layout_memory);
     // Flat agreement lattice: unseen -> one environment site -> conflict.
     // A block is scheduled only on the first transition. Matching backedges

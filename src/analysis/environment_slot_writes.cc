@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include <memory_resource>
 #include "abcd/analysis/environment_slot_writes.h"
 
@@ -76,7 +77,7 @@ std::variant<EnvironmentSlotWrites, EnvironmentFrameError> AnalyzeEnvironmentSlo
     std::span<const PrivateNameInstallCheck> install_checks,
     std::span<const PrivateNameClassObservation> class_observations) {
   try {
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     EnvironmentSlotWrites result;
     if (selected_write) {
       if (selected_write->value >= flow.nodes.size()) return Error::kInput;

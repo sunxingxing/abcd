@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "method_performance.h"
 #include "flow_value_states.h"
 #include "binding_paths.h"
@@ -25,7 +26,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
   try {
     if (retain_actions) retain_actions->reset();
     const MethodPerformanceScope performance(MethodPhase::kFlowValueStates, true);
-    auto& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     FlowValueStates result;result.owner=&flow;result.topology=flow.TopologyStamp();
     result.tree=tree; result.completion=completion;
     const auto count=flow.events.size();

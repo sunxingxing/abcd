@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "flow_units.h"
 #include "flow_cycles.h"
 #include "flow_dominance.h"
@@ -13,7 +14,7 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
     const RecoveryFlow& flow,std::span<const FlowUnitQuery> queries) {
   using Error=TreeStructureError;
   try {
-    auto& memory = *std::pmr::new_delete_resource();FlowUnitRelations result;
+    PhaseArena memory;FlowUnitRelations result;
     result.queries.resize(queries.size());
     if(queries.empty())return result;
     using Key=std::tuple<ScopeId,std::optional<FlowPoint>,FlowBindingLifetime,std::optional<FlowPoint>>;
@@ -24,7 +25,6 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
     std::pmr::vector<std::optional<std::size_t>> selected(&memory);
     std::pmr::set<std::pair<SymbolId,std::size_t>,decltype(less)> requests(less,&memory);
     std::pmr::vector<std::optional<std::size_t>> heads(&memory),next(&memory);
-    selected.resize(queries.size());next.resize(queries.size());heads.resize(flow.bindings.size());
     for(std::size_t i=0;i<queries.size();++i) {
       const auto query=queries[i];
       RequireTree(query.current.value<flow.bindings.size(),Error::kBinding);
@@ -41,8 +41,15 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
         }
       }
       if(binding.MayBeChangedByUserCode()&&!flow.unit_captures_complete)continue;
+      // Identical reset functions above already settled these queries. Only
+      // an unresolved query needs the per-binding reverse observation index.
+      if (selected.empty()) {
+        selected.resize(queries.size());
+        next.resize(queries.size());
+        heads.resize(flow.bindings.size());
+      }
       const Key key{query.original,query.reset,binding.lifetime,binding.allocation};
-      const auto [at,inserted]=index.emplace(key,groups.size());
+      const auto [at,inserted]=index.try_emplace(key,groups.size());
       if(inserted)groups.push_back({query});selected[i]=at->second;
       if(requests.emplace(query.current,at->second).second){next[i]=heads[query.current.value];heads[query.current.value]=i;}
     }

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include <algorithm>
 #include <memory_resource>
 #include <new>
@@ -38,7 +39,7 @@ void IdfIndex::TraceLiveIn(std::span<const BlockId> definitions,
 std::variant<BindingLiveness, IdfError> IdfIndex::LiveIn(
     std::span<const BlockId> definitions, std::span<const BlockId> upward_uses) const {
   try {
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     detail::IdfMarks marks{&memory};
     std::pmr::vector<BlockId> live{&memory};
     BindingLiveness result;

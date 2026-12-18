@@ -531,6 +531,10 @@ class Initializers {
       if(facts_)facts_->revision=schedule_.Revision();
       return;
     }
+    if (facts_ && facts_->projection) {
+      facts_->analyses.reset();
+      kind_scratch_.graph.Retire(facts_->projection->flow);
+    }
     facts_.reset();
   }
   void RequireAnalysis() const {schedule_.RequireAnalysis();}
@@ -721,7 +725,11 @@ class Initializers {
       }
       auto view=BindingPlanView{plan_};view.statements=statements;view.omitted=omitted;
       view.declaration_values=values;view.declaration_completions=completions;
-      auto prepared = TryBuildProjectedFlow(view, sites);
+      // This overlay changes only statement placement and retirement. All
+      // expression fields still borrow plan_ under the current revision.
+      const DeclarationExpressionSource source{tree_, plan_, CurrentProjection().expressions,
+          value_equations_, std::span<const ExprId>(completions_).first(completion_count_)};
+      auto prepared = TryBuildProjectedFlow(view, sites, {}, &source);
       // The previous declaration placement has a committed proof. A new
       // throw or bypass between a snapshot and its expression rejects this
       // transaction before any declarations or revision facts are changed.
@@ -1263,7 +1271,8 @@ class Initializers {
   }
   std::optional<RecoveryProjection> TryBuildProjectedFlow(BindingPlanView candidate,
       std::span<const std::optional<DeclarationSite>> sites,
-      std::span<const std::optional<SymbolId>> transported_reads = {}) const {
+      std::span<const std::optional<SymbolId>> transported_reads = {},
+      const DeclarationExpressionSource* declaration = nullptr) const {
     RequireAnalysis();
     RequireTree(sites.size() == uses_.size() && checked_inputs_.has_value(), TreeStructureError::kOwnership);
     std::vector<SourceBindingScope> overlay;
@@ -1310,7 +1319,7 @@ class Initializers {
     const RecoveryExpressionInput input{candidate,value_equations_,
         std::span<const ExprId>(completions_).first(completion_count_), original_, {},
         canonical_order_ ? &*canonical_order_ : nullptr};
-    auto prepared = TryPrepareRecoveryProjection(tree_, projection, input, &kind_scratch_);
+    auto prepared = TryPrepareRecoveryProjection(tree_, projection, input, &kind_scratch_, declaration);
     if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
     std::optional<RecoveryProjection> result;
     ++cost_.projections;

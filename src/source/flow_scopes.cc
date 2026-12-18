@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "flow_scopes.h"
 #include "recovery_flow.h"
 #include "recovery_scratch.h"
@@ -37,7 +38,7 @@ namespace {
 template<class Id,class Parent,class Present>
 void IndexRegions(std::size_t size,const Parent& parent,const Present& present,
     std::vector<FlowScopeRegion>& regions,std::vector<FlowScopePath>& paths) {
-  regions.resize(size);auto& memory = *std::pmr::new_delete_resource();
+  regions.resize(size);PhaseArena memory;
   std::pmr::vector<std::optional<Id>> heads(&memory),next(&memory);
   std::pmr::vector<std::uint8_t> seen(&memory);
   struct Cursor {Id scope;std::optional<Id> child;};

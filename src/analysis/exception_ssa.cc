@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include <memory_resource>
 #include "abcd/analysis/exception_ssa.h"
 #include "abcd/analysis/hole_guard.h"
@@ -83,7 +84,7 @@ bool ExceptionSsa::HiddenGuardCopies(InstructionId load, InstructionId guard) co
 // can read a spill directly, without an exceptional phi. Conversely a
 // later throw after the guard commits may safely carry the same spill.
 void ExceptionSsa::IndexGuardCopies(const ExceptionFlow& flow, const DominatorTree& dom) {
-  std::pmr::memory_resource& scratch = *std::pmr::new_delete_resource();
+  PhaseArena scratch;
   struct Sites { std::optional<ExceptionNodeId> before, commit; };
   struct Pair { InstructionId load, guard; ExceptionNodeId success; bool exposed = false; };
   std::pmr::vector<Sites> sites(flow.instructions.size(), {}, &scratch);
