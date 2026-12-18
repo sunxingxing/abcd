@@ -2020,6 +2020,8 @@ void ReuseKindScratch() {
     }
     Check(scratch.equations.empty() && scratch.equations.capacity() == capacity);
     // A subsequent solve must also discard an unfinished queue.
+    scratch.constants.push_back({{0}, analysis::ValueKinds::Language(), {}, {}});
+    scratch.invalidations.push_back({{0}, {}, {}});
     scratch.pending.push_back({0});
     scratch.nodes.front().queued = true;
     scratch.heads.front() = 0U;
