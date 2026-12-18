@@ -30,20 +30,16 @@ class SourceWriter {
   ~SourceWriter() { Finish(); }
 
   static bool Write(const std::filesystem::path& path, const source::SourceText& text,
-                    std::string_view suffix,
-                    std::filesystem::path* last_directory = nullptr, std::string_view prefix = {}) {
-    const auto parent = path.parent_path();
-    const auto ensure = [&] {
-      std::error_code error;
-      std::filesystem::create_directories(parent, error);
-      if (!error && last_directory) *last_directory = parent;
-      return !error;
-    };
-    const bool known = last_directory && *last_directory == parent;
-    if (!known && !ensure()) return false;
+                    std::string_view suffix, std::string_view prefix = {}) {
+    // Successful opens need no directory lookup, even for interleaved paths.
     std::ofstream file(path, std::ios::binary);
-    // An external removal can invalidate the per-writer hint.
-    if (!file && known && ensure()) file.open(path, std::ios::binary);
+    if (!file) {
+      std::error_code error;
+      std::filesystem::create_directories(path.parent_path(), error);
+      if (error) return false;
+      file.open(path, std::ios::binary);
+      if (!file) return false;
+    }
     if (!prefix.empty()) file << prefix;
     file << text;
     if (!suffix.empty()) file << suffix;
@@ -57,24 +53,25 @@ class SourceWriter {
     if (!thread_.joinable()) return entity;
     const auto bytes = text.AllocatedBytes() + (prefix.empty() ? 0 : prefix.capacity() + 1);
     std::unique_lock lock(mutex_);
-    const auto ready = [&] {
-      return failure_ || !pending_ || (pending_ < 32 && bytes <= kQueuedSourceBytes &&
-                                      retained_ <= kQueuedSourceBytes - bytes);
-    };
+    const auto ready = [&] { return CanSubmit(bytes); };
     if (!ready()) {
       using Clock = std::chrono::steady_clock;
       const auto start = measure_ ? Clock::now() : Clock::time_point{};
-      changed_.wait(lock, ready);
+      waiting_bytes_ = bytes;
+      space_.wait(lock, ready);
+      waiting_bytes_.reset();
       if (measure_) {
         ++blocked_;
         submit_wait_ns_ += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
       }
     }
     if (failure_) return failure_;
+    const bool wake = !pending_;
     queue_.push_back({entity, std::move(path), std::move(text), suffix, bytes, std::move(prefix)});
     retained_ += bytes;
     ++pending_;
-    changed_.notify_all();
+    lock.unlock();
+    if (wake) work_.notify_one();
     return {};
   }
 
@@ -83,12 +80,16 @@ class SourceWriter {
       std::lock_guard lock(mutex_);
       closing_ = true;
     }
-    changed_.notify_all();
+    work_.notify_one();
     if (thread_.joinable()) thread_.join();
     return failure_;
   }
 
  private:
+  bool CanSubmit(std::size_t bytes) const {
+    return failure_ || !pending_ || (pending_ < 32 && bytes <= kQueuedSourceBytes &&
+                                    retained_ <= kQueuedSourceBytes - bytes);
+  }
   struct Job {
     std::uint32_t entity;
     std::filesystem::path path;
@@ -98,31 +99,45 @@ class SourceWriter {
     std::string prefix;
   };
   void Run() {
-    std::filesystem::path last_directory;
+    auto& batch = batch_;
     std::unique_lock lock(mutex_);
     for (;;) {
-      changed_.wait(lock, [&] { return closing_ || !queue_.empty(); });
+      work_.wait(lock, [&] { return closing_ || !queue_.empty(); });
       if (queue_.empty()) return;
-      auto job = std::move(queue_.front());
-      queue_.pop_front();
+      // Keep the whole batch charged until its payloads are released.
+      // The coordinator can fill the other deque while we write in FIFO order.
+      batch.swap(queue_);
       lock.unlock();
-      bool ok = false;
-      try {
-        ok = Write(job.path, job.text, job.suffix, &last_directory, job.prefix);
-      } catch (...) {
-        // Preserve the entity on filesystem and stream exceptions.
+      std::optional<std::uint32_t> failed;
+      std::size_t released = 0;
+      const auto count = batch.size();
+      while (!batch.empty()) {
+        const auto& job = batch.front();
+        bool ok = false;
+        try {
+          ok = Write(job.path, job.text, job.suffix, job.prefix);
+        } catch (...) {
+          // Preserve the entity on filesystem and stream exceptions.
+        }
+        if (!ok && !failed) failed = job.entity;
+        released += job.bytes;
+        batch.pop_front();
       }
-      job.text = {};
       lock.lock();
-      if (!ok && !failure_) failure_ = job.entity;
-      retained_ -= job.bytes;
-      --pending_;
-      changed_.notify_all();
+      if (!failure_) failure_ = failed;
+      retained_ -= released;
+      pending_ -= count;
+      if (waiting_bytes_ && CanSubmit(*waiting_bytes_)) {
+        waiting_bytes_.reset();
+        space_.notify_one();
+      }
     }
   }
   std::mutex mutex_;
-  std::condition_variable changed_;
-  std::deque<Job> queue_;
+  // One coordinator submits and finishes, one writer drains.
+  std::condition_variable work_, space_;
+  std::optional<std::size_t> waiting_bytes_;
+  std::deque<Job> queue_, batch_;
   std::thread thread_;
   const bool measure_;
   std::int64_t submit_wait_ns_ = 0;

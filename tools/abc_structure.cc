@@ -395,7 +395,7 @@ int Export(const std::filesystem::path& input,
       std::optional{source::BundleSourceEntry::Find(*index)} : std::nullopt;
   const auto process_failed = [&](std::uint32_t entity) -> std::optional<int> {
     if (file.ReadFailed()) return Fail(ExportError::kRead, entity);
-    if (file.CheckUnchanged()) return Fail(ExportError::kChanged, entity);
+    if (file.CheckReadConsistency()) return Fail(ExportError::kChanged, entity);
     return std::nullopt;
   };
   const auto bundle_owner = bundle_entry ? bundle_entry->owner() : std::nullopt;
@@ -514,7 +514,7 @@ int Export(const std::filesystem::path& input,
         }
         std::string data;
         auto fresh = Sites::CollectIndexed(file, *header, *index, {}, &data);
-        if (fresh && data.size() <= file.Size() && !file.CheckUnchanged())
+        if (fresh && data.size() <= file.Size() && !file.CheckReadConsistency())
           source_cache->StoreSites(data);
         return fresh;
       } catch (const std::bad_alloc&) {
@@ -672,7 +672,7 @@ int Export(const std::filesystem::path& input,
       if (debug_artifacts) tools::PrependSourceHeader(*printed, header->version, provenance);
       else prefix = tools::FormatSourceHeader(header->version, provenance);
       if (source_cache && slots.Owns(i) && !printed->incomplete && !printed->approximate &&
-          !tools::AllocationFailureObserved() && !file.ReadFailed() && !file.CheckUnchanged())
+          !tools::AllocationFailureObserved() && !file.ReadFailed() && !file.CheckReadConsistency())
         source_cache->Store(i, record.offset, language, prefix, printed->text.View());
       if (!debug_artifacts) {
         // The production writer owns only the payload and its completion status.
@@ -867,10 +867,30 @@ int Export(const std::filesystem::path& input,
         if (const auto code = process_failed(record.offset.value)) return *code;
         return EXIT_SUCCESS;
       }
-      const auto source_stem = std::filesystem::path(debug_artifacts ? "sources" : "") / source_record_path->stem;
-      auto source_path = source_stem.string() + ".mjs";
+      std::filesystem::path source_path;
+      if (debug_artifacts) source_path = "sources";
+      source_path /= source_record_path->stem;
+      if (program && !file_failure) {
+        switch (program->language) {
+          case SourceLanguage::kModule: source_path += ".mjs"; break;
+          case SourceLanguage::kCommonJs:
+            source_path += ".cjs";
+            if (describe) record_manifest["source_language"] = "javascript-commonjs";
+            break;
+          case SourceLanguage::kScript:
+            source_path += ".js";
+            if (describe) record_manifest["source_language"] = "javascript-script";
+            break;
+          case SourceLanguage::kArkTs:
+            source_path += ".ets";
+            if (describe) record_manifest["source_language"] = "arkts";
+            break;
+        }
+      } else {
+        source_path += ".mjs";
+      }
       if (describe) {
-        record_manifest["planned_source"] = source_path;
+        record_manifest["planned_source"] = source_path.string();
         record_manifest["source_path_origin"] = static_cast<unsigned>(source_record_path->origin);
       }
       if (file_failure) {
@@ -886,28 +906,11 @@ int Export(const std::filesystem::path& input,
             *fastest = {record.offset, source_record_path->stem, record.method_count,
                         program->recovery_ns};
         }
-        switch (program->language) {
-          case SourceLanguage::kModule: break;
-          case SourceLanguage::kCommonJs:
-            source_path = source_stem.string() + ".cjs";
-            if (describe) record_manifest["source_language"] = "javascript-commonjs";
-            break;
-          case SourceLanguage::kScript:
-            source_path = source_stem.string() + ".js";
-            if (describe) record_manifest["source_language"] = "javascript-script";
-            break;
-          case SourceLanguage::kArkTs:
-            source_path = source_stem.string() + ".ets";
-            if (describe) record_manifest["source_language"] = "arkts";
-            break;
-        }
-        if (describe) record_manifest["planned_source"] = source_path;
         if (performance_record == record.offset)
           program->performance.Write(identity, record.offset, *performance_method, built, workers);
         // Out-of-band process faults stop the export.
-        // Normal output already checked the descriptor on this record's
-        // handoff. Debug export may have read further input since then.
-        const bool process_fault = file.ReadFailed() || (debug_artifacts && file.CheckUnchanged().has_value());
+        // Snapshot readers check the backing file at final publication.
+        const bool process_fault = file.ReadFailed() || (debug_artifacts && file.CheckReadConsistency().has_value());
         if (tools::RecordFailureIsFatal(built, process_fault)) {
           // Typed diagnostic for the fatal record failure (S2).
           nlohmann::json failure;
@@ -936,7 +939,7 @@ int Export(const std::filesystem::path& input,
             if (artifact->approximate) record_manifest["source_approximate"] = true;
             const auto* key = status == SourceStatus::kWritten ? "source" :
                 status == SourceStatus::kApproximate ? "approximate_source" : "incomplete_source";
-            record_manifest[key] = source_path;
+            record_manifest[key] = source_path.string();
             const auto map_stem = std::filesystem::path("positions") / source_record_path->stem;
             if (!WritePositionMaps(output, map_stem, record.offset, *artifact, record_manifest, details))
               return Fail(ExportError::kOutput, record.offset.value);

@@ -83,6 +83,21 @@ void CheckManifestRows() {
       Check(!writer.Submit(i, dir / text, abcd::source::SourceText(text), " suffix", "prefix " + text));
     }
     Check(!writer.Finish());
+    // A job larger than the queue capacity can run alone. The next
+    // submission must resume once the writer drains it.
+    abcd::tools::SourceWriter burst;
+    const auto large = abcd::tools::kQueuedSourceBytes + 1;
+    Check(!burst.Submit(80, dir / "large", abcd::source::SourceText(std::string(large, 'x')), {}));
+    Check(!burst.Submit(81, dir / "other" / "small", {}, "ok"));
+    Check(!burst.Submit(82, dir / "last", {}, "end"));
+    Check(!burst.Finish());
+    Check(std::filesystem::file_size(dir / "large") == large);
+    Check(std::filesystem::file_size(dir / "other" / "small") == 2);
+    Check(std::filesystem::file_size(dir / "last") == 3);
+    Check(std::filesystem::remove(dir / "large"));
+    Check(std::filesystem::remove(dir / "other" / "small"));
+    Check(std::filesystem::remove(dir / "other"));
+    Check(std::filesystem::remove(dir / "last"));
     for (unsigned i = 0; i < 80; ++i) {
       const auto text = std::to_string(i);
       std::ifstream input(dir / text);

@@ -103,33 +103,49 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
   constexpr std::size_t kReadAheadPerWorker = 4;
   std::vector<Slot> slots(workers > count / kReadAheadPerWorker ? count : kReadAheadPerWorker * workers);
   std::mutex mutex;
-  std::condition_variable changed;
+  std::condition_variable input;
+  struct Admission {
+    std::condition_variable ready;
+    std::size_t ticket, bytes;
+  };
+  std::vector<Admission> admissions(workers);
+  std::vector<Admission*> blocked;
+  blocked.reserve(workers);
   std::size_t claimed = 0, completed = 0, written = 0, queued_bytes = 0;
   std::uint64_t prepared_source_capacity = 0;
   bool stopping = false;
   std::exception_ptr failure;
+  const auto fits = [&](std::size_t ticket, std::size_t bytes) {
+    return ticket == written || (bytes <= kQueuedSourceBytes && queued_bytes <= kQueuedSourceBytes - bytes);
+  };
+  const auto wake_stopped = [&] {
+    input.notify_one();
+    for (auto& worker : admissions) worker.ready.notify_one();
+  };
   auto stop = [&] {
     {
       std::lock_guard lock(mutex);
       stopping = true;
     }
-    changed.notify_all();
+    wake_stopped();
   };
   using Clock = std::chrono::steady_clock;
   const auto elapsed = [](Clock::time_point since) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - since).count();
   };
-  const auto wait = [&](std::unique_lock<std::mutex>& lock, auto ready,
+  const auto wait = [&](std::condition_variable& signal, std::unique_lock<std::mutex>& lock, auto ready,
                         std::uint64_t RecordPipelineMetrics::* metric) {
     if (ready()) return;
     const auto start = metrics ? Clock::now() : Clock::time_point{};
-    changed.wait(lock, ready);
+    signal.wait(lock, ready);
     if (metrics) metrics->*metric += elapsed(start);
   };
   std::atomic<unsigned> next_worker{0};
   RecordThreads pool([&] {
     try {
-      auto role = cpu.Role(next_worker.fetch_add(1, std::memory_order_relaxed));
+      const auto index = next_worker.fetch_add(1, std::memory_order_relaxed);
+      auto& admission = admissions[index];
+      auto role = cpu.Role(index);
       // Queue roles are independent of OS placement in automatic mode.
       if (cpu.RequestsPlacement() && !cpu.Apply(role)) role = WorkerClass::kSystem;
       const bool fast = role == WorkerClass::kPerformance;
@@ -162,12 +178,18 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
               std::max(metrics->peak_prepared_source_capacity, prepared_source_capacity);
         }
         const auto ticket = order == RecordWriteOrder::kInput ? ordinal : completed++;
-        wait(lock, [&] { return stopping || ticket - written < slots.size(); },
-             &RecordPipelineMetrics::worker_window_wait_ns);
-        wait(lock, [&] {
-          return stopping || ticket == written ||
-              (bytes <= kQueuedSourceBytes && queued_bytes <= kQueuedSourceBytes - bytes);
-        }, &RecordPipelineMetrics::worker_output_wait_ns);
+        if (ticket - written >= slots.size() || !fits(ticket, bytes)) {
+          admission.ticket = ticket;
+          admission.bytes = bytes;
+          blocked.push_back(&admission);
+          wait(admission.ready, lock, [&] { return stopping || ticket - written < slots.size(); },
+               &RecordPipelineMetrics::worker_window_wait_ns);
+          wait(admission.ready, lock, [&] { return stopping || fits(ticket, bytes); },
+               &RecordPipelineMetrics::worker_output_wait_ns);
+          const auto it = std::find(blocked.begin(), blocked.end(), &admission);
+          *it = blocked.back();
+          blocked.pop_back();
+        }
         if (stopping) return;
         auto& slot = slots[ticket % slots.size()];
         slot.result.emplace(std::move(result));
@@ -175,7 +197,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
         slot.charge = cost;
         queued_bytes += bytes;
         if (metrics) metrics->peak_output_bytes = std::max(metrics->peak_output_bytes, queued_bytes);
-        changed.notify_all();
+        if (ticket == written) input.notify_one();
       }
     } catch (...) {
       {
@@ -183,7 +205,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
         if (!failure) failure = std::current_exception();
         stopping = true;
       }
-      changed.notify_all();
+      wake_stopped();
     }
   });
   try {
@@ -191,7 +213,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     for (std::size_t ticket = 0; ticket < count; ++ticket) {
       std::unique_lock lock(mutex);
       auto& slot = slots[ticket % slots.size()];
-      wait(lock, [&] { return stopping || slot.result.has_value(); },
+      wait(input, lock, [&] { return stopping || slot.result.has_value(); },
            &RecordPipelineMetrics::writer_input_wait_ns);
       if (failure) std::rethrow_exception(failure);
       const auto ordinal = slot.ordinal;
@@ -212,8 +234,12 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
       queued_bytes -= cost.admission_bytes;
       if (metrics) prepared_source_capacity -= cost.source_capacity;
       ++written;
-      lock.unlock();
-      changed.notify_all();
+      // Only the next ticket can bypass byte admission. A single shared
+      // notify_one could wake a different producer and strand that ticket.
+      for (auto* worker : blocked) {
+        if (worker->ticket - written < slots.size() && fits(worker->ticket, worker->bytes))
+          worker->ready.notify_one();
+      }
     }
   } catch (...) {
     stop();

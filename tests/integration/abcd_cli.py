@@ -276,6 +276,13 @@ def main():
         assert artifacts(root / "measured") == artifacts(root / "warm")
         env["ABCD_CACHE_DIR"] = str(cache)
         cached_record, = cache.rglob("*.record")
+        # The file length is unchanged. Only the payload digest can reject it.
+        damaged = bytearray(cached_record.read_bytes())
+        damaged[-1] ^= 1
+        cached_record.write_bytes(damaged)
+        rejected = json.loads(run("d", unicode_input, "-o", "bad-digest", "-j8", "--json").stdout)
+        assert rejected["record_cache_hits"] == 0
+        assert artifacts(root / "bad-digest") == artifacts(root / "warm")
         cached_record.write_bytes(cached_record.read_bytes()[:-1])
         repaired = json.loads(run("d", unicode_input, "-o", "repaired", "-j8", "--performance-summary").stdout)
         assert repaired["performance"]["source_index_builds"] == 1
@@ -289,6 +296,17 @@ def main():
         assert not rebuilt["performance"]["census_cache_hit"]
         assert artifacts(root / "rebuilt") == artifacts(root / "cold")
         assert artifacts(root / "repaired") == artifacts(root / "warm")
+        if os.name == "posix":
+            # A valid payload behind a substituted directory link is still a miss.
+            shard = cached_record.parent
+            saved_shard = root / "detached-shard"
+            shard.rename(saved_shard)
+            shard.symlink_to(saved_shard, target_is_directory=True)
+            linked = json.loads(run("d", unicode_input, "-o", "linked-cache", "--json").stdout)
+            assert linked["record_cache_hits"] == 0
+            assert artifacts(root / "linked-cache") == artifacts(root / "warm")
+            shard.unlink()
+            saved_shard.rename(shard)
 
         env["ABCD_CACHE_DIR"] = str(root / "共享缓存")
         with ThreadPoolExecutor(max_workers=2) as executor:

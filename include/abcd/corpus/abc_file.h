@@ -57,6 +57,11 @@ class AbcFile {
  public:
   static std::variant<std::unique_ptr<AbcFile>, FileError> Open(
       const std::filesystem::path& path);
+#if !defined(_WIN32)
+  // Open a single regular file relative to a borrowed, pinned directory.
+  static std::variant<std::unique_ptr<AbcFile>, FileError> OpenAt(
+      int directory, const std::filesystem::path& name);
+#endif
   // Pin each directory while traversing an untrusted relative corpus path;
   // reject symlinks and parent components rather than checking then reopening.
   static std::variant<std::unique_ptr<AbcFile>, FileError> OpenBeneath(
@@ -78,14 +83,15 @@ class AbcFile {
   abc::MethodBodyCache& Bodies() const { return *bodies_; }
   std::optional<FileError> ReadAt(std::uint64_t offset,
                                   std::span<std::uint8_t> bytes) const;
-  // Inner decoders only need stable bytes. A published snapshot is immutable.
+  // Decoders and content-keyed cache stores only need stable bytes.
+  // A published snapshot is immutable.
   // Streaming readers still check the descriptor at every existing boundary.
   std::optional<FileError> CheckReadConsistency() const {
     if (snapshot_) return std::nullopt;
     return CheckUnchanged();
   }
   // Always inspect the backing descriptor, including for snapshot readers.
-  // Fingerprinting and publication must use this stronger check.
+  // Fingerprinting and final export publication use this stronger check.
   std::optional<FileError> CheckUnchanged() const;
   // Sticky: true once any positional read failed or hit early end of file.
   // Stages may fold a read error into their own typed failure; callers that
@@ -94,6 +100,10 @@ class AbcFile {
   std::variant<FileFingerprint, FileError> Fingerprint() const;
 
  private:
+#if !defined(_WIN32)
+  static std::variant<std::unique_ptr<AbcFile>, FileError> OpenPath(
+      int directory, const std::filesystem::path& path);
+#endif
   std::optional<FileError> ValidateRegular();
   AbcFile();
 #if defined(_WIN32)

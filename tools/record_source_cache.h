@@ -10,6 +10,7 @@
 #include <vector>
 #include <filesystem>
 #include <optional>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -65,10 +66,11 @@ class RecordSourceCache {
              std::string_view prefix, std::string_view text) const;
 
  private:
-  RecordSourceCache(std::filesystem::path root, corpus::Sha256 key)
-      : root_(std::move(root)), key_(key) {}
-  [[nodiscard]] std::filesystem::path Slot(std::size_t index) const;
-  std::filesystem::path root_;
+  struct Directories;
+  RecordSourceCache(std::shared_ptr<Directories> directories, corpus::Sha256 key)
+      : directories_(std::move(directories)), key_(key) {}
+  [[nodiscard]] std::size_t Slot(std::size_t index) const;
+  std::shared_ptr<Directories> directories_;
   corpus::Sha256 key_;
 };
 }  // namespace abcd::tools

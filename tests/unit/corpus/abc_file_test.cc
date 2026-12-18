@@ -4,6 +4,7 @@
 #include "abcd/corpus/abc_file.h"
 #include "abcd/corpus/content_digest.h"
 
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -247,13 +248,19 @@ void OpensBeneathRootWithoutParentOrSymlinkTraversal() {
                            std::filesystem::path("..") / fixture.path(),
                            fixture.path() / "",
                            std::filesystem::path(std::string("a\0b", 3))};
-  for (const auto& path : invalid)
-    Check(std::get<FileError>(AbcFile::OpenBeneath(".", path)) ==
-          FileError::kOpen);
+  const int directory = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  Check(directory >= 0);
+  Check(std::holds_alternative<std::unique_ptr<AbcFile>>(AbcFile::OpenAt(directory, fixture.path())));
+  for (const auto& path : invalid) {
+    Check(std::get<FileError>(AbcFile::OpenBeneath(".", path)) == FileError::kOpen);
+    Check(std::get<FileError>(AbcFile::OpenAt(directory, path)) == FileError::kOpen);
+  }
   FixtureFile alias;
   Check(std::filesystem::remove(alias.path()));
   std::filesystem::create_symlink(std::filesystem::absolute(fixture.path()),
                                   alias.path());
+  Check(std::get<FileError>(AbcFile::OpenAt(directory, alias.path())) == FileError::kOpen);
+  Check(close(directory) == 0);
   Check(std::get<FileError>(AbcFile::OpenBeneath(".", alias.path())) ==
         FileError::kOpen);
 }
