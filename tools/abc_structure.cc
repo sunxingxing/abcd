@@ -1045,7 +1045,7 @@ int Export(const std::filesystem::path& input,
                                    ? tools::CpuMechanism() : std::string_view{"system"}},
                  {"coordinator_efficiency_applied", false},
                  {"writer_efficiency_applied", false},
-                 {"available_threads", cpu.allowed_threads ? cpu.allowed_threads : tools::RecordWorkers().logical},
+                 {"available_threads", cpu.allowed_threads ? cpu.allowed_threads : tools::LogicalWorkers()},
                  {"performance_cores", cpu.performance}, {"efficiency_cores", cpu.efficiency},
                  {"performance_workers", pipeline.performance_workers},
                  {"efficiency_workers", pipeline.efficiency_workers},
@@ -1053,7 +1053,7 @@ int Export(const std::filesystem::path& input,
                  {"performance_claims", pipeline.performance_claims},
                  {"efficiency_claims", pipeline.efficiency_claims},
                  {"system_claims", selected.size() - pipeline.performance_claims - pipeline.efficiency_claims},
-                 {"priority_deferrals", pipeline.priority_deferrals}}},
+                 {"priority_deferrals", 0}}},
         {"workers", workers}, {"coordinator_threads", workers ? 1 : 0},
         {"io_workers", write_sources ? 1 : 0}, {"input_mapped", file.IsMapped()},
         {"setup_wall_ns", setup_ns}, {"export_wall_ns", ElapsedNs(started)},
@@ -1121,7 +1121,7 @@ void PrintHelp(std::ostream& out, Command command) {
          "Use --debug-artifacts to retain per-record diagnostics.\n\n"
          "Options\n"
          "  -o, --output <dir>   Output directory (default: <filename>_YYYYMMDD_HHMMSS_ffffff beside input)\n"
-         "  -j, --workers <n>   Compute workers, 1 to " << tools::RecordWorkers().maximum
+         "  -j, --workers <n>   Positive compute worker count"
       << " (default: " << tools::AutomaticWorkers(tools::DetectCpuPlan(tools::CpuPolicy::kAuto))
       << ", available logical processors, minimum 1)\n"
          "      --cpu-policy <mode>  auto (default), performance, efficiency, balanced\n"
@@ -1326,8 +1326,8 @@ int Run(std::span<const std::string_view> args) {
     } else if (option == "--workers" || option == "-j") {
       unsigned count = 0;
       if (requested_workers) return error("worker count was specified twice");
-      if (!ParseUnsigned(value(), count) || !count || count > tools::RecordWorkers().maximum)
-        return error("--workers requires an integer from 1 to " + std::to_string(tools::RecordWorkers().maximum));
+      if (!ParseUnsigned(value(), count) || !count)
+        return error("--workers requires a positive integer");
       requested_workers = count;
     } else if (option == "--cpu-policy") {
       if (cpu_policy) return error("--cpu-policy was specified twice");

@@ -214,6 +214,13 @@ std::uint64_t SnapshotVersions(std::uint32_t distance, SnapshotWrite intervening
   const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
   constexpr std::array<std::uint8_t, 1> tracked{1};
   const FlowReadVersions versions(flow, live, tracked);
+  SnapshotReadVersions lazy(flow, live, tracked);
+  for (const auto from : {earlier, end, entry}) {
+    for (const auto to : {earlier, end, entry}) {
+      test::Check(lazy.Preserved({from, binding}, {to, binding}) ==
+                  versions.Preserved({from, binding}, {to, binding}));
+    }
+  }
   test::Check(versions.Preserved({earlier, binding}, {end, binding}) == ((intervening == SnapshotWrite::kNone || intervening == SnapshotWrite::kSelf) && !bypass));
   return flow.events.size();
 }

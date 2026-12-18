@@ -15,6 +15,22 @@ struct FlowDefinitions {
   // External cells and missing entry definitions require separate identity facts.
   std::vector<ReachingDefinition> reads;
 };
+// Lazy reaching facts for exception staging. The flow and its all-read
+// liveness are borrowed from one unchanged projection. A lookup can trigger
+// another binding lookup without invalidating an earlier returned range.
+class FlowDefinitionQueries {
+ public:
+  FlowDefinitionQueries(const RecoveryFlow&, const FlowLiveness&, std::span<const LiveBinding>);
+  std::span<const ReachingDefinition> At(LiveBinding);
+ private:
+  const RecoveryFlow& flow_;
+  const FlowLiveness& live_;
+  std::vector<LiveBinding> queries_;
+  std::vector<FlowOptionalId<FlowDefinitionId>> heads_, next_, visited_;
+  std::vector<FlowPoint> pending_;
+  std::vector<std::vector<ReachingDefinition>> reads_;
+};
+
 struct FlowReadCoverage {
   // Every entry-reachable read of the binding observes this static definition,
   // or no value is read. Unreachable competing definitions may conservatively

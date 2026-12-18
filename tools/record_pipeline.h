@@ -29,26 +29,13 @@
 
 namespace abcd::tools {
 
-// Keep explicit -j8 valid on smaller
-// hosts for reproducible exports, including when detection returns zero.
-struct RecordWorkerCounts {
-  unsigned logical;
-  unsigned maximum;
-};
-
-constexpr RecordWorkerCounts RecordWorkersFor(unsigned hardware_threads) {
-  constexpr unsigned kPortableWorkerCount = 8;
-  return {std::max(1u, hardware_threads), std::max(kPortableWorkerCount, hardware_threads)};
+inline unsigned LogicalWorkers() {
+  return std::max(1u, std::thread::hardware_concurrency());
 }
 
-inline RecordWorkerCounts RecordWorkers() {
-  static const auto counts = RecordWorkersFor(std::thread::hardware_concurrency());
-  return counts;
-}
-
+// Hardware concurrency is a default, not a bound on explicit requests.
 inline unsigned AutomaticWorkers(const CpuPlan& cpu) {
-  const auto limits = RecordWorkers();
-  return std::min(limits.maximum, cpu.Automatic(limits.logical));
+  return cpu.Automatic(LogicalWorkers());
 }
 
 inline constexpr std::size_t kQueuedSourceBytes = 8 * 1024 * 1024;
@@ -60,16 +47,9 @@ struct RecordCharge {
   std::size_t source_capacity;
 };
 
-// At dispatch, ready performance workers go first at every queue depth.
-// Computing or waiting for output space does not count as ready.
-constexpr bool CanClaim(WorkerClass role, std::size_t remaining, unsigned ready_fast) {
-  return remaining && (role != WorkerClass::kEfficiency || ready_fast == 0);
-}
-
 struct RecordPipelineMetrics {
   unsigned performance_workers = 0, efficiency_workers = 0;
   std::size_t performance_claims = 0, efficiency_claims = 0;
-  std::size_t priority_deferrals = 0;
   std::uint64_t worker_window_wait_ns = 0;
   std::uint64_t worker_output_wait_ns = 0;
   std::uint64_t writer_input_wait_ns = 0;
@@ -105,7 +85,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
                   RecordWriteOrder order = RecordWriteOrder::kInput, const Placement& cpu = {},
                   const RecordSchedule& schedule = {}) {
   if (!count) return 0;
-  if (!requested || requested > RecordWorkers().maximum) throw std::invalid_argument("record workers");
+  if (!requested) throw std::invalid_argument("record workers");
   auto pending = schedule.Ordinals();
   // Input-order slots must claim sequentially. Otherwise all workers could
   // block on future slots while the next required ordinal is still pending.
@@ -146,27 +126,15 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
     changed.wait(lock, ready);
     if (metrics) metrics->*metric += elapsed(start);
   };
-  // Register initial contenders before launch. A slow worker can finish
-  // its placement call first, even though the fast role was assigned first.
-  unsigned initial_fast = 0, deferred = 0;
-  for (unsigned i = 0; i < workers; ++i)
-    initial_fast += cpu.Role(i) == WorkerClass::kPerformance;
-  std::atomic<unsigned> next_worker{0}, ready_fast{initial_fast};
+  std::atomic<unsigned> next_worker{0};
   RecordThreads pool([&] {
     try {
       auto role = cpu.Role(next_worker.fetch_add(1, std::memory_order_relaxed));
-      const bool initially_fast = role == WorkerClass::kPerformance;
       // Queue roles are independent of OS placement in automatic mode.
       if (cpu.RequestsPlacement() && !cpu.Apply(role)) role = WorkerClass::kSystem;
       const bool fast = role == WorkerClass::kPerformance;
       const bool slow = role == WorkerClass::kEfficiency;
       std::unique_lock lock(mutex);
-      const auto withdraw = [&] {
-        // Notify under the queue lock. On release the fast worker will
-        // have claimed, blocked on publication, or fallen back to system.
-        if (--ready_fast == 0 && deferred) changed.notify_all();
-      };
-      if (initially_fast) withdraw();
       if (metrics) {
         metrics->performance_workers += fast;
         metrics->efficiency_workers += slow;
@@ -174,15 +142,6 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
       // Both classes drain the same span. The lock protects the endpoints
       // and the claim count, never the recovery itself.
       while (!stopping && claimed < count) {
-        if (slow && !CanClaim(role, count - claimed, ready_fast.load())) {
-          ++deferred;
-          if (metrics) ++metrics->priority_deferrals;
-          changed.wait(lock, [&] {
-            return stopping || claimed == count || CanClaim(role, count - claimed, ready_fast.load());
-          });
-          --deferred;
-          if (stopping || claimed == count) break;
-        }
         auto ordinal = claimed++;
         if (!pending.empty()) {
           ordinal = slow ? pending.front() : pending.back();
@@ -196,10 +155,7 @@ int ExportRecords(std::size_t count, unsigned requested, Prepare prepare, Charge
         auto result = prepare(ordinal);
         const RecordCharge cost = charge(result);
         const auto bytes = cost.admission_bytes;
-        const bool announce = fast && initial_fast < workers;
-        if (announce) ++ready_fast;
         lock.lock();
-        if (announce) withdraw();
         if (metrics) {
           prepared_source_capacity += cost.source_capacity;
           metrics->peak_prepared_source_capacity =

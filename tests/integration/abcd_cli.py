@@ -39,10 +39,10 @@ def main():
         assert run().stdout == top_help
         decompile_help = run("decompile", "--help").stdout
         assert "--output" in decompile_help and "--require-complete" in decompile_help
-        limits = re.search(r"--workers <n> +Compute workers, 1 to (\d+) \(default: (\d+), available logical processors", decompile_help)
+        limits = re.search(r"--workers <n> +Positive compute worker count \(default: (\d+), available logical processors", decompile_help)
         assert limits, decompile_help
-        maximum, automatic = map(int, limits.groups())
-        assert 1 <= automatic <= maximum and maximum >= 8
+        automatic = int(limits.group(1))
+        assert automatic >= 1
         assert decompile_help == run("d", "--help").stdout == run("help", "d").stdout
         assert decompile_help == run("help", "decompile").stdout
         inspect_help = run("inspect", "-h").stdout
@@ -125,7 +125,7 @@ def main():
         assert "complete" in result.stdout
         assert any(default.rglob("*.mjs"))
         assert not (default / "manifest.json").exists()
-        for invalid in ("0", str(maximum + 1)):
+        for invalid in ("0", str(1 << 32)):
             message = run("decompile", sample.name, "-j", invalid, status=2).stderr
             assert "--workers" in message
             assert run("d", sample.name, "-j", invalid, status=2).stderr == message
@@ -147,8 +147,8 @@ def main():
         assert auto["workers"] == min(automatic, auto["recovery"]["selected"])
         single = json.loads(run("d", sample.name, "-o", "single", "-j1", "--json").stdout)
         assert single["workers"] == 1
-        upper = json.loads(run("d", sample.name, "-o", "upper", "-j", str(maximum), "--json").stdout)
-        assert upper["workers"] == min(maximum, upper["recovery"]["selected"])
+        upper = json.loads(run("d", sample.name, "-o", "upper", "-j", str(automatic + 1), "--json").stdout)
+        assert upper["workers"] == min(automatic + 1, upper["recovery"]["selected"])
         assert "--output" in run("decompile", sample.name, "-o", status=2).stderr
         assert "cannot open input" in run("decompile", "missing.abc", status=1).stderr
         run("decompile", "-odash/", "-j8", "--", "-sample.abc")

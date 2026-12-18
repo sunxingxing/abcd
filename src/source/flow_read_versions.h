@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_FLOW_READ_VERSIONS_H_
 #define ABCD_SOURCE_FLOW_READ_VERSIONS_H_
 
+#include <memory>
 #include "flow_dominance.h"
 #include "recovery_scratch.h"
 
@@ -32,6 +33,22 @@ class FlowReadVersions {
     for (const auto fact : live.live_in) {
       if (bindings[fact.binding.value] && live.reachable[fact.point.value]) facts_[used++] = fact;
     }
+    Build(flow, live, cyclic);
+  }
+
+  FlowReadVersions(const RecoveryFlow& flow, const FlowLiveness& live,
+                   SymbolId binding, std::span<const FlowPoint> points) {
+    facts_.reserve(points.size());
+    for (auto point : points) facts_.push_back({point, binding});
+    Build(flow, live, {});
+  }
+
+ private:
+  void Build(const RecoveryFlow& flow, const FlowLiveness& live, std::span<const std::uint8_t> cyclic) {
+    using namespace analysis;
+    using Error = TreeStructureError;
+    const auto count = facts_.size();
+    RequireTree(count < UINT32_MAX - 1, Error::kResourceLimit);
     auto& memory = *std::pmr::new_delete_resource();
     std::pmr::vector<std::pair<BlockId, BlockId>> edges(&memory);
     for (std::uint32_t i = 0; i < facts_.size(); ++i) {
@@ -100,6 +117,7 @@ class FlowReadVersions {
     }
   }
 
+ public:
   bool Preserved(LiveBinding earlier, LiveBinding later) const {
     const auto start = Find(earlier), end = Find(later);
     if (!start || !end) return false;
@@ -116,6 +134,49 @@ class FlowReadVersions {
   std::vector<LiveBinding> facts_;
   analysis::DominatorTree versions_;
   std::vector<analysis::BlockId> anchors_;
+};
+
+// Without cross-binding copies every path except the synthetic root stays
+// in one binding. Group live points once, preserving point order, and only
+// construct dominance for components that a snapshot actually compares.
+// Both borrowed inputs belong to this unchanged recovery projection.
+class SnapshotReadVersions {
+ public:
+  SnapshotReadVersions(const RecoveryFlow& flow, const FlowLiveness& live,
+                       std::span<const std::uint8_t> tracked)
+      : flow_(flow), live_(live), offsets_(tracked.size() + 1), versions_(tracked.size()) {
+    for (auto [point, binding] : live.live_in) {
+      if (tracked[binding.value] && live.reachable[point.value]) ++offsets_[binding.value + 1];
+    }
+    for (std::size_t i = 1; i < offsets_.size(); ++i) offsets_[i] += offsets_[i - 1];
+    points_.resize(offsets_.back());
+    // Consume starts as cursors, then restore them from the preceding ends.
+    for (auto [point, binding] : live.live_in) {
+      if (tracked[binding.value] && live.reachable[point.value])
+        points_[offsets_[binding.value]++] = point;
+    }
+    std::move_backward(offsets_.begin(), offsets_.end() - 1, offsets_.end());
+    offsets_.front() = 0;
+  }
+
+  bool Preserved(LiveBinding from, LiveBinding to) {
+    if (from.binding != to.binding) return false;
+    const auto b = from.binding.value;
+    if (offsets_[b] == offsets_[b + 1]) return false;
+    auto& graph = versions_[b];
+    if (!graph) {
+      const auto points = std::span(points_).subspan(offsets_[b], offsets_[b + 1] - offsets_[b]);
+      graph = std::make_unique<FlowReadVersions>(flow_, live_, from.binding, points);
+    }
+    return graph->Preserved(from, to);
+  }
+
+ private:
+  const RecoveryFlow& flow_;
+  const FlowLiveness& live_;
+  std::vector<std::size_t> offsets_;
+  std::vector<FlowPoint> points_;
+  std::vector<std::unique_ptr<FlowReadVersions>> versions_;
 };
 }  // namespace abcd::source
 #endif

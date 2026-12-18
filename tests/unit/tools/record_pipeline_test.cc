@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <future>
 #include <latch>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -135,7 +136,7 @@ void CheckNextAvailableWorker(abcd::tools::RecordWriteOrder order) {
 // Exercise both directions without depending on host topology or QoS.
 struct SyntheticPlacement : abcd::tools::CpuPlan {
   // Let the efficiency role enter placement first, even if its thread
-  // was launched last. Initial priority must not depend on OS start order.
+  // was launched last. Neither role owns the first task.
   mutable std::latch slow_entered{1};
   static inline thread_local abcd::tools::WorkerClass current;
   bool Apply(abcd::tools::WorkerClass role) const {
@@ -158,7 +159,7 @@ void CheckSharedQueue(abcd::tools::WorkerClass blocked, abcd::tools::RecordWrite
   RecordPipelineMetrics metrics;
   std::array<bool, count> seen{};
   Check(ExportRecords(count, 2, [&](std::size_t i) {
-    if (i == 0) Check(SyntheticPlacement::current == WorkerClass::kPerformance);
+    // Both classes may claim first. Neither waits for the other to start.
     if (i < 2) both.arrive_and_wait();
     if (SyntheticPlacement::current == blocked) {
       Check(i < 2 && ready.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
@@ -241,8 +242,6 @@ void CheckBytecodeBuckets() {
 void CheckCpuPlan() {
   using namespace abcd::tools;
   constexpr auto fast = WorkerClass::kPerformance, slow = WorkerClass::kEfficiency;
-  static_assert(CanClaim(fast, 1, 1) && !CanClaim(slow, 1, 1));
-  static_assert(CanClaim(slow, 1, 0) && !CanClaim(slow, 300, 2) && !CanClaim(slow, 2, 2));
   CpuPlan cpu;
   Check(cpu.Automatic(0) == 1);
   cpu.policy = CpuPolicy::kBalanced;
@@ -320,16 +319,17 @@ int main() {
     slots.Consider(later, records);
     Check(slots.Owns(later) && !slots.Owns(earlier));
   }
+  using namespace abcd::tools;
   CheckCpuPlan();
+  // An explicit request above hardware concurrency remains legal. Only
+  // actual records can start workers, including on small CI hosts.
+  Check(ExportRecords(1, std::numeric_limits<unsigned>::max(), [](std::size_t i) { return i; },
+      [](std::size_t) { return RecordCharge{1, 1}; },
+      [](std::size_t i, std::size_t value) { return i == value ? 0 : 1; }) == 0);
   CheckBytecodeBuckets();
   CheckManifestRows();
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kInput);
   CheckNextAvailableWorker(abcd::tools::RecordWriteOrder::kCompletion);
-  using namespace abcd::tools;
-  static_assert(RecordWorkersFor(0).logical == 1 && RecordWorkersFor(1).logical == 1);
-  static_assert(RecordWorkersFor(4).logical == 4 && RecordWorkersFor(4).maximum == 8);
-  static_assert(RecordWorkersFor(8).logical == 8);
-  static_assert(RecordWorkersFor(32).logical == 32 && RecordWorkersFor(32).maximum == 32);
   constexpr unsigned workers = 8;
   constexpr std::size_t records = 201;
   std::array<std::atomic<unsigned>, records> visits{};

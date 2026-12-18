@@ -751,16 +751,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     need(queried[query.binding.value] != QueryAvailability::kRequired);
     queried[query.binding.value] = QueryAvailability::kUnavailable;
   }
-  auto reaching_built = AnalyzeFlowDefinitions(flow, live, state_queries);
-  if (const auto* error = std::get_if<Error>(&reaching_built)) throw *error;
-  const auto& reaching = std::get<FlowDefinitions>(reaching_built);
-  std::vector<Expected> observed; observed.resize(reaching.reads.size());
-  for (std::size_t i = 0; i < reaching.reads.size(); ++i) {
-    const auto fact = reaching.reads[i];
-    observed[i] = {{fact.point, flow.definitions[fact.definition.value].binding}, fact.definition};
-  }
+  FlowDefinitionQueries reaching(flow, live, state_queries);
   const auto less = [&](const Expected& a, const Expected& b) { return a.query < b.query; };
-  std::sort(observed.begin(), observed.end(), less);
   // A verified save inside an expression can refresh an enclosing snapshot,
   // just as a projected close store can refresh a loop snapshot. A second
   // definition is equivalent only when both capture the same runtime value.
@@ -800,9 +792,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     return LiveBinding{point, *read};
   };
   const auto reaching_definition = [&](LiveBinding read) -> std::optional<FlowDefinitionId> {
-    const Expected query{read, {}};
-    const auto range = std::equal_range(observed.begin(), observed.end(), query, less);
-    return range.second - range.first == 1 ? std::optional{range.first->definition} : std::nullopt;
+    const auto range = reaching.At(read);
+    return range.size() == 1 ? std::optional{range.front().definition} : std::nullopt;
   };
   const auto input_definition = [&](const FlowDefinition& definition) -> std::optional<FlowDefinitionId> {
     const auto read = input_read(definition);
@@ -830,7 +821,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (!read || flow.events[read->point.value].expression != read_expression(definition)) return {};
     return read;
   };
-  std::optional<FlowReadVersions> versions;
+  std::optional<SnapshotReadVersions> versions;
   auto& alias_scratch = *std::pmr::new_delete_resource();
   std::pmr::vector<FlowOptionalId<FlowPoint>> read_roots(&alias_scratch);
   std::pmr::vector<FlowPoint> aliases(&alias_scratch);
@@ -970,17 +961,17 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     while (i < expected_states.size() && expected_states[i].query == expected.query) {
       need(same_saved_value(expected_states[i++].definition, expected.definition));
     }
-    const auto range = std::equal_range(observed.begin(), observed.end(), expected, less);
-    need(range.first != range.second);
-    for (auto fact = range.first; fact != range.second; ++fact) {
-      need(same_saved_value(fact->definition, expected.definition, true));
+    const auto range = reaching.At(expected.query);
+    need(!range.empty());
+    for (const auto& fact : range) {
+      need(same_saved_value(fact.definition, expected.definition, true));
     }
     // Several bytecode exits may share the same native throw port.
-    const bool unique = range.second - range.first == 1 &&
+    const bool unique = range.size() == 1 &&
         std::all_of(expected_states.begin() + first, expected_states.begin() + i,
             [&](const auto& row) { return row.definition == expected.definition; });
     for (auto j = first; j < i; ++j)
-      observe(expected_states[j].definition, unique ? std::optional{range.first->definition} : std::nullopt);
+      observe(expected_states[j].definition, unique ? std::optional{range.front().definition} : std::nullopt);
   }
   // Each definition is anchored to its original normal entry or repeat edge.
   // The same physical Before may run after different such edges. Require a
@@ -994,14 +985,14 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       const auto& next = step_expected[i++];
       need(next.slot == expected.slot && next.entry_save == expected.entry_save);
     }
-    const auto range = std::equal_range(observed.begin(), observed.end(), Expected{expected.query, {}}, less);
-    need(range.first != range.second);
-    for (auto fact = range.first; fact != range.second; ++fact) {
+    const auto range = reaching.At(expected.query);
+    need(!range.empty());
+    for (const auto& fact : range) {
       // An ordinary throwing action can save the same invariant slot along
       // the loop body. Verify that this write captured the same runtime value
       // as the entry save. A carried slot still requires its own edge refresh.
-      need(step_writes[fact->definition.value] == expected.slot ||
-          (expected.entry_save && same_saved_value(fact->definition, *expected.entry_save, true)));
+      need(step_writes[fact.definition.value] == expected.slot ||
+          (expected.entry_save && same_saved_value(fact.definition, *expected.entry_save, true)));
     }
   }
   // A native pattern cannot interrupt its iterator steps for standalone
@@ -1013,10 +1004,9 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     const auto id = *definitions[expression.value];
     const auto& definition = flow.definitions[id.value];
     if (queried[definition.binding.value] == QueryAvailability::kUnavailable) continue;
-    const Expected query{{definition.point, definition.binding}, id};
-    const auto range = std::equal_range(observed.begin(), observed.end(), query, less);
-    if (range.second - range.first != 1) continue;
-    const auto previous = range.first->definition;
+    const auto range = reaching.At({definition.point, definition.binding});
+    if (range.size() != 1) continue;
+    const auto previous = range.front().definition;
     const auto earlier = flow.definitions[previous.value].point;
     if (earlier == definition.point || !order.Dominates(earlier, definition.point) ||
         !same_saved_value(id, previous, true)) continue;
