@@ -89,12 +89,24 @@ AbcFile::~AbcFile() {
 
 std::variant<std::unique_ptr<AbcFile>, FileError> AbcFile::Open(
     const std::filesystem::path& path) {
+  return OpenPath(AT_FDCWD, path);
+}
+
+std::variant<std::unique_ptr<AbcFile>, FileError> AbcFile::OpenAt(
+    int directory, const std::filesystem::path& path) {
+  if (directory < 0 || path.has_parent_path() || path.empty() ||
+      path == "." || path == ".." || path.native().find('\0') != std::string::npos) return FileError::kOpen;
+  return OpenPath(directory, path);
+}
+
+std::variant<std::unique_ptr<AbcFile>, FileError> AbcFile::OpenPath(
+    int directory, const std::filesystem::path& path) {
   // Allocate ownership before opening: allocation failure must not leak a fd.
   auto file = std::unique_ptr<AbcFile>(new AbcFile);
   // Reject special files after fstat without hanging on a FIFO before that
   // check.
   file->fd_ =
-      open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+      openat(directory, path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
   if (file->fd_ < 0) return FileError::kOpen;
   if (const auto error = file->ValidateRegular()) return *error;
   return file;
