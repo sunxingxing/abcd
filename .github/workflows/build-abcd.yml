@@ -216,7 +216,7 @@ jobs:
           if not exist "build\abcd*.pgc" exit /b 1
           if exist build\pgort*.dll del build\pgort*.dll
           cmake -S . -B build -DABCD_PGO=USE || exit /b 1
-          cmake --build build --target abc_structure record_pipeline_test record_failure_json_test export_directory_test --parallel 3 || exit /b 1
+          cmake --build build --target abc_structure record_pipeline_test record_failure_json_test export_directory_test windows_allocator_test --parallel 3 || exit /b 1
           sccache --show-stats || exit /b 1
           sccache --stop-server
       - name: Verify and package Windows x64 executable
@@ -230,7 +230,7 @@ jobs:
             reg.exe add $key /v DumpType /t REG_DWORD /d 1 /f $view
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          ctest --test-dir build -C Release --no-tests=error -R '^(record_pipeline|record_failure_json|export_directory|abcd_cli)_test$' --output-on-failure
+          ctest --test-dir build -C Release --no-tests=error -R '^(record_pipeline|record_failure_json|export_directory|windows_allocator|abcd_cli)_test$' --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install build --config Release --prefix stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
