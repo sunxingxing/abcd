@@ -3,12 +3,22 @@
 ## Windows CLI allocation
 
 The static Windows release enables `ABCD_WIN32_MIMALLOC`. CMake pins the
-[mimalloc 2.2.3](https://github.com/microsoft/mimalloc/tree/v2.2.3) source
+[mimalloc 3.7.2](https://github.com/microsoft/mimalloc/tree/v3.7.2) source
 archive by SHA-256 in `cmake/WindowsAllocator.cmake`. Its MIT license is
 installed as `licenses/mimalloc-MIT.txt`. Only the executable overrides
 C++ allocation. Compile the allocator as C++ to preserve throwing new,
 and keep C allocation and library APIs unchanged. Offline builds can set
 `FETCHCONTENT_SOURCE_DIR_ABCD_MIMALLOC` to the verified source directory.
+
+MSVC Release builds use the standard speed optimizations and disable detailed
+allocator statistics and allocator sampling. Both CLI PGO phases include the
+heap in link-time optimization. The portable Windows x64 package keeps the
+default instruction set. For a deployment known to support AVX2, configure
+`-DABCD_MIMALLOC_AVX2=ON` in a separate build directory before training.
+This applies the upstream x64 architecture optimization to the heap only.
+The allocator boundary uses accurate C++ feature detection for aligned new
+and allows exceptions across the C linkage of the throwing allocation API.
+Rebuild and retrain when changing the allocator or architecture flags.
 
 ## Release build cache
 
