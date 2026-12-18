@@ -11,7 +11,19 @@ int main() {
   using namespace abcd;
   using source::ModuleSlotSet;
   constexpr auto kMaximumSlot = std::numeric_limits<decltype(analysis::ModuleSlot::value)>::max();
-  constexpr std::size_t kStorageBytes = 8'000'000;
+  // Insert in non-monotone order, splitting above and below existing branches.
+  ModuleSlotSet sparse_pages;
+  constexpr std::array<std::uint16_t, 10> keys{63, 64, 32768, 65535, 128, 0, 32767, 127, 32769, 1};
+  for (const auto key : keys) {
+    const auto previous = sparse_pages;
+    sparse_pages = previous.With({key});
+    test::Check(!previous.Contains({key}) && sparse_pages.With({key}).Same(sparse_pages));
+  }
+  for (unsigned i = 0; i <= kMaximumSlot; ++i) {
+    bool expected = false;
+    for (const auto key : keys) expected |= key == i;
+    test::Check(sparse_pages.Contains({static_cast<std::uint16_t>(i)}) == expected);
+  }
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
     ModuleSlotSet slots;
     std::vector<ModuleSlotSet> prefixes;

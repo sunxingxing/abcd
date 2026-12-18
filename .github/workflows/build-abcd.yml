@@ -207,7 +207,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
             -DCMAKE_JOB_POOLS=ltcg=1 -DCMAKE_JOB_POOL_LINK=ltcg ^
             "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" ^
-            -DVCPKG_TARGET_TRIPLET=x86-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded ^
+            -DVCPKG_TARGET_TRIPLET=x86-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DABCD_WIN32_MIMALLOC=ON ^
             "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF" ^
             "-DABCD_ISA_ROOT=%CD%/dependencies/runtime-core/isa" ^
             "-DABCD_JSON_ROOT=%CD%/dependencies/json" || exit /b 1
@@ -247,7 +247,7 @@ jobs:
           $package = "stage/abcd-windows-x86-$version.zip"
           Compress-Archive -LiteralPath stage/bin/abcd.exe,stage/LICENSE,stage/NOTICE,stage/licenses -DestinationPath $package
           Expand-Archive -LiteralPath $package -DestinationPath unpacked
-          foreach ($entry in 'LICENSE','NOTICE','licenses/llvm-19.1.7.txt','licenses/nlohmann-json-MIT.txt') {
+          foreach ($entry in 'LICENSE','NOTICE','licenses/llvm-19.1.7.txt','licenses/nlohmann-json-MIT.txt','licenses/mimalloc-MIT.txt') {
             if (!(Test-Path -LiteralPath "unpacked/$entry" -PathType Leaf)) { throw "Missing $entry in release" }
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
