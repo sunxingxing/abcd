@@ -49,7 +49,8 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
           text.file, text.header, *method.debug_info);
       if (const auto* error = std::get_if<abc::MetadataError>(&decoded))
         throw StructureFailure{*method.debug_info, *error};
-      auto scopes = abc::ReadDebugScopes(
+      const auto decode = details ? abc::ReadDebugScopes : abc::ReadDebugFileChanges;
+      auto scopes = decode(
           text.file, text.header, std::get<abc::DebugInfo>(decoded),
           method.code->instruction_bytes);
       if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&scopes)) {

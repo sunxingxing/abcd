@@ -185,7 +185,7 @@ class FlowBuilder {
   FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,RecoveryFlow storage,
               const MethodRecovery::OriginalGraph* base = nullptr)
       : base_(base), tree_(tree), projection_(projection), close_routes_(NativeCloseRouteLess{}, &rows_), result_(std::move(storage)) {
-    events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);
+    events_=std::move(result_.events);edges_=std::move(result_.edges);
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
     names_=std::move(result_.names);names_.clear();
     discarded_=std::move(result_.discarded);discarded_.clear();
@@ -444,6 +444,7 @@ class FlowBuilder {
     if(native_scopes_){IndexFlowLoopScopes(*flow_scopes,loop_scopes_);flow_scopes->loop_events=std::move(loop_scope_events_);}
     result.scopes=std::move(flow_scopes);
     // An omitted subtree can shorten the physical edge stream.
+    events_.resize(event_cursor_);
     edges_.resize(edge_cursor_);
     result.events=std::move(events_);result.edges=std::move(edges_);
     result.retired_edges=0;result.edge_activity_revision=0;result.linked_edges=true;
@@ -1483,14 +1484,28 @@ class FlowBuilder {
     }
     values.push_back(std::move(value));
   }
+  // Physical IDs follow emission order. Never interpret a retired row as
+  // an input. Reset its links before comparing the complete event payload,
+  // including all proof and completion fields. Splice links only via Link.
+  void PlaceEvent(const FlowEvent& event) {
+    if (event_cursor_ == events_.size()) {
+      Append(events_, event);
+    } else {
+      auto& prior = events_[event_cursor_];
+      prior.incoming.reset();
+      prior.outgoing.reset();
+      if (prior != event) prior = event;
+    }
+    ++event_cursor_;
+  }
   Point New(FlowEvent event={}) {
-    RequireTree(events_.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
+    RequireTree(event_cursor_<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
     event.provenance=FlowProvenance::kPreserved;
-    event.owner=current_owner_;event.entry_evaluation=current_entry_evaluation_;Point result{static_cast<std::uint32_t>(events_.size())};Append(events_,event);Append(scope_events_,{current_scope_,current_scope_});
+    event.owner=current_owner_;event.entry_evaluation=current_entry_evaluation_;Point result{static_cast<std::uint32_t>(event_cursor_)};PlaceEvent(event);Append(scope_events_,{current_scope_,current_scope_});
     if(native_scopes_)Append(loop_scope_events_,{current_loop_,current_loop_});return result;
   }
   void InitializeSourceEntries() {
-    RequireTree(events_.empty() && scope_events_.empty() && loop_scope_events_.empty(), Error::kOwnership);
+    RequireTree(event_cursor_ == 0 && scope_events_.empty() && loop_scope_events_.empty(), Error::kOwnership);
     terminal_ = {0};
     dispatch_ = {1};
     const auto first = static_cast<std::size_t>(dispatch_.value) + 1;
@@ -1519,7 +1534,19 @@ class FlowBuilder {
       if (rows.capacity() < size) rows.reserve(initial(rows.max_size()));
       rows.resize(size, entry);
     };
-    sized(events_, FlowEvent{.provenance = FlowProvenance::kPreserved});
+    const FlowEvent entry{.provenance = FlowProvenance::kPreserved};
+    if (events_.empty()) {
+      sized(events_, entry);
+      event_cursor_ = size;
+    } else {
+      if (events_.capacity() < size) events_.reserve(initial(events_.max_size()));
+      while (event_cursor_ < size) {
+        // The owner is installed by the current statement/expression
+        // walk. Omitted entries must not inherit a prior owner.
+        if (event_cursor_ < events_.size()) events_[event_cursor_].owner.reset();
+        PlaceEvent(entry);
+      }
+    }
     sized(scope_events_, FlowScopeEvent{current_scope_, current_scope_});
     if (native_scopes_) sized(loop_scope_events_, FlowLoopScopeEvent{current_loop_, current_loop_});
     // Cleanup can lose nested-unit facts while the invocation's body
@@ -1543,9 +1570,10 @@ class FlowBuilder {
       std::optional<DiscardedId> discarded={},std::optional<FlowExceptionContext> exceptions={},
       std::optional<StmtId> owner={}) {
     RequireTree(definitions_.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-    const auto point=New({FlowEventKind::kDefinition,{},FlowDefinitionId{static_cast<std::uint32_t>(definitions_.size())}});
-    events_[point.value].effects=SourceEffects{analysis::LanguageEffect::kLexicalWrite};
-    events_[point.value].discarded=discarded;
+    FlowEvent event{FlowEventKind::kDefinition,{},FlowDefinitionId{static_cast<std::uint32_t>(definitions_.size())}};
+    event.effects=SourceEffects{analysis::LanguageEffect::kLexicalWrite};
+    event.discarded=discarded;
+    const auto point=New(event);
     Append(definitions_,{point,Resolve(binding),kind,copy,value,declaration,write,effect});
     if(result_.original) {
       const OriginalSourceDefinition* original=nullptr;
@@ -2914,7 +2942,7 @@ class FlowBuilder {
   const MethodRecovery::OriginalGraph* base_;
   const FunctionTree& tree_;LegacyFlowProjection projection_;
   std::vector<FlowEvent> events_;std::vector<FlowEdge> edges_;
-  std::size_t edge_cursor_ = 0;
+  std::size_t event_cursor_ = 0, edge_cursor_ = 0;
   struct YieldThrowEntry { FlowPoint incoming; FlowExceptionContext outside; };
   std::vector<YieldThrowEntry> yield_throw_entries_;
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;

@@ -7,12 +7,12 @@
 #include <bit>
 namespace abcd::analysis {
 std::variant<std::uint64_t, SemanticProofFailure> ProveCyclicLocalInitialization(
-    const SemanticMethod& method, LocalAccessPlan& plan,
+    SemanticMethodAnalysis& analysis, LocalAccessPlan& plan,
     std::span<const std::optional<InstructionId>> allocations,
     ClosureWrites writes) {
   const auto resource = [] { return SemanticProofFailure{SemanticProofError::kResourceLimit, {}}; };
-  auto built = BuildNormalDominators(method.flow, {});
-  auto* dominance = std::get_if<DominatorTree>(&built);
+  const auto& method = analysis.method;
+  const auto* dominance = std::get_if<DominatorTree>(&analysis.Dominators());
   if (!dominance) return resource();
   plan.block_entries.reserve(method.flow.blocks.size());
   plan.block_exits.reserve(method.flow.blocks.size());

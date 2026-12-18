@@ -2019,7 +2019,7 @@ void IncrementalCandidates() {
       for (std::size_t i = 0; i < direct.flow.events.size(); ++i) {
         const auto& x = direct.flow.events[i];
         const auto& y = incremental.flow.events[i];
-        Check(x.incoming == y.incoming && x.outgoing == y.outgoing);
+        Check(x == y);
         Check(x.original_effect_valid == y.original_effect_valid && x.read_completion == y.read_completion);
       }
       Check(direct.flow.edges.size() == incremental.flow.edges.size());
@@ -2034,12 +2034,24 @@ void IncrementalCandidates() {
     compare();
     Check(bool(method.base));
     Check(method.transfers.at(f.results[1].value).valid);
+    Check(scratch.nodes.at(f.values[1].value).settled);
+    Check(!scratch.nodes.at(f.reads[1].value).settled);
+    Check(!scratch.nodes.at(f.results[1].value).settled);
+    const auto saved = method.transfers.at(f.values[1].value).fixed;
+    Check(!saved.kinds.IsEmpty());
     // Simulate a deleted edge, a changed target and a shorter next graph.
+    auto& events = scratch.graph.events;
+    events.front().owner = StmtId{42};
+    events.front().initialized_capture_read = true;
+    events.back().kind = FlowEventKind::kSuspend;
+    events.back().original_effect_valid = true;
+    events.push_back({});
     auto& rows = scratch.graph.edges;
     rows.front().present = rows.front().active = false;
     rows.back().to = FlowPoint{UINT32_MAX};
     rows.push_back({});
     compare();
+    events.resize(events.size() / 2);
     rows.resize(rows.size() / 2);
     compare();
     Check(std::ranges::count(method.candidate.affected, 1) == 0);
@@ -2051,9 +2063,15 @@ void IncrementalCandidates() {
     f.plan.read_literals[f.reads[2].value] = PrimitiveId{1};
     compare();
     Check(method.candidate.changed_bindings.size() == 1);
+    Check(method.transfers.at(f.values[1].value).fixed == saved);
+    Check(scratch.nodes.at(f.reads[2].value).settled);
+    Check(!scratch.nodes.at(f.reads[2].value).canonical);
+    Check(!scratch.nodes.at(f.results[2].value).canonical);
+    Check(method.transfers.at(f.results[2].value).fixed.kinds.IsEmpty());
     Check(method.candidate.affected[f.results[2].value] && !method.candidate.affected[f.results[1].value]);
     f.plan.read_literals[f.reads[2].value].reset();
     compare();
+    Check(!scratch.nodes.at(f.reads[2].value).settled);
     Check(std::ranges::count(method.candidate.affected, 1) == 0);
     auto flow = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input())).flow;
     RecoveryTopology topology;
@@ -2133,7 +2151,7 @@ void ReuseKindScratch() {
     const auto event_capacity = reused.flow.events.capacity();
     const auto edge_capacity = reused.flow.edges.capacity();
     scratch.graph.Retire(reused.flow);
-    Check(scratch.graph.events.empty() && !scratch.graph.edges.empty());
+    Check(!scratch.graph.events.empty() && !scratch.graph.edges.empty());
     // Neither a retired proof nor a stale link may leak into the candidate.
     scratch.graph.edges.front().active = false;
     scratch.graph.edges.front().present = false;
@@ -2146,7 +2164,11 @@ void ReuseKindScratch() {
     std::fill(scratch.initialization_edges.begin(), scratch.initialization_edges.end(), FlowLink(0));
     std::fill(scratch.observers.begin(), scratch.observers.end(), FlowLink(0));
     std::fill(scratch.missing.begin(), scratch.missing.end(), 123U);
-    std::fill(scratch.resolved.begin(), scratch.resolved.end(), 1U);
+    for (auto& state : scratch.nodes) {
+      state.resolved = true;
+      state.settled = true;
+      state.canonical = true;
+    }
     std::fill(scratch.normal_stores.begin(), scratch.normal_stores.end(), 1U);
     // Same tree and dimensions, different replacement. Storage can survive,
     // but the new proposal must re-resolve the affected equation.

@@ -51,6 +51,7 @@
 #include "grouping_plan.h"
 #include "tree_globals.h"
 #include "family_print.h"
+#include "prepared_family.h"
 #include "class_tree.h"
 #include "family_enclosure.h"
 #include "family_route_failure.h"
@@ -568,6 +569,12 @@ class TreePrinter {
         Result().anchors[i] = written_;
     }
   }
+  PrintedFamilyDraft PreparedDraft(std::size_t indent, const FamilyEnclosure& checked) {
+    // Only PreparedFamily::PrintDraft supplies this reader proof. All other
+    // routes (including module initializers) verify their own destination.
+    reader_enclosure_ = &checked;
+    return Draft(indent);
+  }
   PrintedFamilyDraft Draft(std::size_t indent = 0, bool module = false,
       std::optional<ModuleDefaultExport> default_export = {}, bool script = false, bool fields = false,
       bool instance = false, bool initializer_captures = false,
@@ -651,7 +658,7 @@ class TreePrinter {
         }
       }
     }
-    if (has_external_binding_) {
+    if (has_external_binding_ && !reader_enclosure_) {
       Site(TreePrintSite::kDestinationVerification);
       const auto check = VerifyFamilyDestination(*family_, scope_,
           module_body_ && !fields ? ModuleRole::kInitializer : ModuleRole::kReader);
@@ -1289,12 +1296,16 @@ class TreePrinter {
             slots[alias.symbol.value] = slot - external;
         }
       }
-      auto checked = ProgramBody() && !script_body_ && !StaticBody() && !CallableEntryBody() ?
-          VerifyModuleTreeStructure(Tree(), scope_) : VerifyTreeStructure(Tree(), scope_);
-      if(const auto* error=std::get_if<TreeStructureError>(&checked)) {
-        if(*error==TreeStructureError::kResourceLimit)throw Error::kResourceLimit;
-        if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
-        throw Error::kUnsupportedContext;
+      // VerifyFamilyDestination has already verified every member with
+      // this exact scope. Printing-specific checks still run below.
+      if (!reader_enclosure_) {
+        auto checked = ProgramBody() && !script_body_ && !StaticBody() && !CallableEntryBody() ?
+            VerifyModuleTreeStructure(Tree(), scope_) : VerifyTreeStructure(Tree(), scope_);
+        if(const auto* error=std::get_if<TreeStructureError>(&checked)) {
+          if(*error==TreeStructureError::kResourceLimit)throw Error::kResourceLimit;
+          if(*error==TreeStructureError::kWorkLimit)throw Error::kWorkLimit;
+          throw Error::kUnsupportedContext;
+        }
       }
       if (const auto* original = Original())
         Result().arkts |= original->requires_ark_generator || original->requires_ark_rest_keys;
@@ -5273,6 +5284,7 @@ class TreePrinter {
   const FunctionTree* tree_ = nullptr;
   const OriginalFlow* original_ = nullptr;
   const ConstructedFamily* family_ = nullptr;
+  const FamilyEnclosure* reader_enclosure_ = nullptr;
   enum class EnumLine { kForward, kReverse };
   std::map<std::pair<std::size_t, StmtId>, EnumLine> enum_lines_;
   std::map<StmtId, EnumDeclaration> enums_;
@@ -5476,6 +5488,29 @@ std::variant<PrintedFunction, TreePrintFailure> PrintModuleTree(
     const FunctionTree& tree, std::ostream& output, const GlobalScope* scope, std::optional<ModuleDefaultExport> default_export,const OriginalFlow* original) {
   TreePrintTrace trace;
   try { return TreePrinter(tree, output, scope,original).Direct(true, false, 0, default_export);
+  } catch (const TreePrintFailure& failure) { return failure;
+  } catch (Error error) { return trace.Capture(error);
+  } catch (const std::bad_alloc&) { return trace.Capture(Error::kResourceLimit);
+  } catch (const std::length_error&) { return trace.Capture(Error::kResourceLimit);
+  } catch (const std::ios_base::failure&) { return Error::kWrite; }
+}
+
+std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> PreparedFamily::PrintDraft(
+    FamilyDestination destination, std::ostream& output, std::size_t indent,
+    const ClassNames* prepared, const ClassKeyWriter* key, ConcurrentReferenceProof* concurrent,
+    const PrivateFieldPrintScope* private_fields) const {
+  // Verification and emission share this synchronous invocation. There is
+  // no retained proof across destination changes or independent drafts.
+  auto checked = CheckDestination(destination);
+  if (const auto* failure = std::get_if<FamilyPrepareFailure>(&checked)) return *failure;
+  const auto* member = ClassContext();
+  if (!member && indent) return TreePrintError::kUnsupportedContext;
+  TreePrintTrace trace;
+  try {
+    TreePrinter printer(Family(), output, member, destination.globals,
+                        member ? prepared : nullptr, member ? key : nullptr,
+                        member ? concurrent : nullptr, member ? private_fields : nullptr);
+    return printer.PreparedDraft(indent, std::get<FamilyEnclosure>(checked));
   } catch (const TreePrintFailure& failure) { return failure;
   } catch (Error error) { return trace.Capture(error);
   } catch (const std::bad_alloc&) { return trace.Capture(Error::kResourceLimit);

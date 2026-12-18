@@ -13,6 +13,7 @@ enum class ExpressionEvaluation : std::uint8_t { kRequired, kInert };
 // Normal/before-throw masks describe possible effects on each completion;
 // Required retention is independent of permission to mutate a captured unit.
 struct SourceEffects {
+  bool operator==(const SourceEffects&) const = default;
   analysis::LanguageEffect normal=analysis::LanguageEffect::kNone;
   analysis::LanguageEffect before_throw=analysis::LanguageEffect::kNone;
   analysis::ExceptionalCompletion exceptional=analysis::ExceptionalCompletion::kImpossible;

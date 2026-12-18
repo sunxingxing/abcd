@@ -168,11 +168,14 @@ class StructureCheck {
     std::size_t functions = 0;
     for (const auto& node : tree.expressions) {
       functions += std::holds_alternative<FunctionExpr>(node.expression);
+      if (const auto* snapshot = std::get_if<ArgumentSnapshotExpr>(&node.expression))
+        native_snapshot_ |= snapshot->form == ArgumentSnapshotForm::kNativeEntry;
     }
     functions_.resize(functions);
     RequireTree(tree.expressions.size() <= std::numeric_limits<std::size_t>::max() - tree.statements.size(),
                 Error::kResourceLimit);
-    stack_.resize(tree.expressions.size() + tree.statements.size());
+    capacity_ = tree.expressions.size() + tree.statements.size();
+    stack_.reserve(std::min<std::size_t>(capacity_, 16));
   }
   std::size_t Run() {
     if (tree_.class_scope) VerifyClassInnerScope(tree_);
@@ -182,9 +185,7 @@ class StructureCheck {
             : (!tree_.class_inner && tree_.capture_requirements.empty()),
         Error::kUnsupportedSyntax);
     CheckCallable(tree_);
-    bool native_snapshot=false;
-    for(const auto& node:tree_.expressions){if(const auto* snapshot=std::get_if<ArgumentSnapshotExpr>(&node.expression))native_snapshot|=snapshot->form==ArgumentSnapshotForm::kNativeEntry;}
-    if(native_snapshot)VerifyNativeArgumentsNames(tree_);
+    if (native_snapshot_) VerifyNativeArgumentsNames(tree_);
     VerifyAllSwitchSyntax(tree_);
     VerifyTemplateCalls(tree_);
     for (const auto& issue : tree_.recovery_issues) {
@@ -307,7 +308,7 @@ class StructureCheck {
       const auto& expression = tree_.expressions[id.value].expression;
       RequireTree(SupportedParameterInitializer(tree_, expression), Error::kUnsupportedSyntax);
       std::size_t depth = 1;
-      stack_[0] = {id, tree_.parameter_scope, 0, false};
+      Frame(0, {id, tree_.parameter_scope, 0, false});
       while (depth) {
         auto& frame = stack_[depth - 1];
         if (!frame.entered) {
@@ -315,8 +316,7 @@ class StructureCheck {
           frame.entered = true;
         }
         if (auto child = Next(frame)) {
-          RequireTree(depth < stack_.size(), Error::kOwnership);
-          stack_[depth++] = {*child, frame.scope, 0, false};
+          Frame(depth++, {*child, frame.scope, 0, false});
         } else
           --depth;
       }
@@ -325,14 +325,13 @@ class StructureCheck {
       VerifyParameterExpressionTree(tree_);
     std::size_t depth = 1;
     std::size_t maximum_depth = depth;
-    stack_[0] = {tree_.body, tree_.parameter_scope, 0, false};
+    Frame(0, {tree_.body, tree_.parameter_scope, 0, false});
     stack_[0].module_tail = module_entry_;
     while (depth != 0) {
       auto& frame = stack_[depth - 1];
       if (!frame.entered) { Enter(frame); frame.entered = true; }
       const auto child = Next(frame);
       if (child) {
-        RequireTree(depth < stack_.size(), Error::kOwnership);
         std::optional<SymbolId> caught;
         bool module_tail = false;
         bool inside_async_iteration = frame.inside_async_iteration;
@@ -358,7 +357,7 @@ class StructureCheck {
                   std::holds_alternative<SwitchCaseStmt>(owner);
           }
         }
-        stack_[depth++] = {*child, frame.scope, 0, false, frame.loop, caught, frame.breakable};
+        Frame(depth++, {*child, frame.scope, 0, false, frame.loop, caught, frame.breakable});
         stack_[depth - 1].module_tail = module_tail;
         stack_[depth - 1].inside_async_iteration = inside_async_iteration;
         maximum_depth = std::max(depth, maximum_depth);
@@ -1200,16 +1199,26 @@ class StructureCheck {
   bool class_draft_ = false;
   TreeCensusFailure* census_;
   bool module_entry_;
-  std::vector<std::uint8_t> expressions_;
-  std::vector<std::uint8_t> statements_;
-  std::vector<std::uint8_t> children_;
-  std::vector<std::uint8_t> arguments_;
-  std::vector<std::uint8_t> properties_;
-  std::vector<ArrayRole> array_elements_;
-  std::vector<SyntaxFrame> stack_;
-  std::vector<FunctionOwnerId> functions_;
-  std::vector<std::uint8_t> capture_edges_;
-  std::vector<std::uint8_t> labels_used_;
+  bool native_snapshot_ = false;
+  PhaseArena scratch_;
+  std::pmr::vector<std::uint8_t> expressions_{&scratch_};
+  std::pmr::vector<std::uint8_t> statements_{&scratch_};
+  std::pmr::vector<std::uint8_t> children_{&scratch_};
+  std::pmr::vector<std::uint8_t> arguments_{&scratch_};
+  std::pmr::vector<std::uint8_t> properties_{&scratch_};
+  std::pmr::vector<ArrayRole> array_elements_{&scratch_};
+  std::pmr::vector<SyntaxFrame> stack_{&scratch_};
+  std::pmr::vector<FunctionOwnerId> functions_{&scratch_};
+  std::pmr::vector<std::uint8_t> capture_edges_{&scratch_};
+  std::pmr::vector<std::uint8_t> labels_used_{&scratch_};
+  // Construction scales with maximum live syntax depth, not tree width.
+  // Take the frame by value before growth can invalidate its parent.
+  void Frame(std::size_t index, SyntaxFrame frame) {
+    RequireTree(index < capacity_, Error::kOwnership);
+    if (index == stack_.size()) stack_.push_back(std::move(frame));
+    else stack_[index] = std::move(frame);
+  }
+  std::size_t capacity_ = 0;
   std::size_t next_function_ = 0;
 };
 }  // namespace

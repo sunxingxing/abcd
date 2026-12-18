@@ -178,6 +178,25 @@ void BeforeStore() {
   interrupted.Check(ended, 0, 0, false);
   interrupted.Check(ended, 1, 0, true);
 }
+void SharedPrelude() {
+  for (unsigned count : {200u, 201u, 400u, 800u}) {
+    Body body;
+    for (unsigned i = 0; i < count; ++i) {
+      body.Create();
+      body.Store(static_cast<std::uint16_t>(i));
+    }
+    body.Read(0);
+    body.Create();
+    body.Store(static_cast<std::uint16_t>(count));
+    const auto input = body.Input();
+    for (auto creation : {0u, count / 2, count - 1}) {
+      body.Check(input, creation, 0, true);
+      body.Check(input, creation, static_cast<std::uint16_t>(count - 1), true);
+      body.Check(input, creation, static_cast<std::uint16_t>(count), false);
+    }
+    body.Check(input, count, static_cast<std::uint16_t>(count), true);
+  }
+}
 void UnreachableStore() {
   Body body;
   const auto jump = body.Jump();
@@ -326,6 +345,7 @@ int main() {
   CombinedSiteOrder();
   RawReads();
   BeforeStore();
+  SharedPrelude();
   UnreachableStore();
   IndependentDiamonds(200);
   IndependentDiamonds(201);

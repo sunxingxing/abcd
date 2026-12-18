@@ -8,8 +8,27 @@
 #include <tuple>
 
 #include "abcd/analysis/semantic_validation.h"
+#include "abcd/analysis/module_initialization.h"
 
 namespace abcd::analysis {
+// One proof invocation over the immutable semantic method. Normal-flow
+// consumers have the same entry; exception and value graphs never enter
+// this cache. Storage dies with verification, including every failure path.
+class SemanticMethodAnalysis {
+ public:
+  explicit SemanticMethodAnalysis(const SemanticMethod& input) : method(input) {}
+  SemanticMethodAnalysis(const SemanticMethodAnalysis&) = delete;
+  const DominatorResult& Dominators() {
+    if (!dominators_) dominators_.emplace(BuildNormalDominators(method.flow, {}));
+    return *dominators_;
+  }
+  std::variant<ModuleInitialization, ModuleInitializationError> Modules(const ModuleSlotSet&);
+  std::variant<LocalAccessPlan, SemanticProofFailure> Locals(
+      const EnvironmentFlow&, ClosureWrites, std::span<const CapturePreservation>);
+  const SemanticMethod& method;
+ private:
+  std::optional<DominatorResult> dominators_;
+};
 // Dominator intervals nest or are disjoint. Keep each cell's outermost
 // regions and the count of stores they cover. Equal intervals keep the
 // earliest in-block store.

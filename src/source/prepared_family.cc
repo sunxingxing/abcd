@@ -417,22 +417,4 @@ std::variant<FamilyEnclosure, FamilyPrepareFailure> PreparedFamily::CheckDestina
   auto enclosure = std::get<FamilyEnclosure>(std::move(result));
   return enclosure;
 }
-std::variant<PrintedFamilyDraft, FamilyPrepareFailure, TreePrintFailure> PreparedFamily::PrintDraft(
-    FamilyDestination destination, std::ostream& output, std::size_t indent,
-    const ClassNames* prepared, const ClassKeyWriter* key, ConcurrentReferenceProof* concurrent,
-    const PrivateFieldPrintScope* private_fields) const {
-  try {
-    auto checked = CheckDestination(destination);
-    if (const auto* failure = std::get_if<FamilyPrepareFailure>(&checked)) return *failure;
-    const auto& enclosure = std::get<FamilyEnclosure>(checked);
-    const auto* member = storage_->context.ClassContext();
-    if (!member && indent) return TreePrintError::kUnsupportedContext;
-    auto printed = member ? PrintClassFamilyDraft(storage_->family, *member, output, destination.globals, indent, prepared, key, concurrent, private_fields)
-                          : PrintFamilyDraft(storage_->family, output, destination.globals);
-    if (const auto* failure = std::get_if<TreePrintFailure>(&printed)) return *failure;
-    auto result = std::get<PrintedFamilyDraft>(std::move(printed));
-    return result;
-  }catch(const TreePrintFailure& failure){return failure;}
-
-}
 }  // namespace abcd::source

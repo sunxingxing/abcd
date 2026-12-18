@@ -10,6 +10,7 @@
 
 #include "abcd/corpus/abc_file.h"
 #include "metadata_cursor.h"
+#include "../phase_arena.h"
 
 namespace abcd::abc {
 namespace {
@@ -33,6 +34,7 @@ constexpr std::uint8_t kSpecialBase = 12;
 constexpr std::int32_t kLineRange = 15;
 constexpr std::int32_t kLineBase = -4;
 
+template<bool FilesOnly>
 class ScopeReader {
  public:
   ScopeReader(const corpus::AbcFile& file, const Header& header,
@@ -48,14 +50,14 @@ class ScopeReader {
   }
   DebugScopes Read() {
     Line(0);
-    scopes_.positions.push_back(position_);
+    Publish();
     for (;;) {
       const auto opcode = Take(program_.U8());
       if (opcode >= kSpecialBase) {
         const auto adjusted = opcode - kSpecialBase;
         Pc(adjusted / kLineRange);
         Line(adjusted % kLineRange + kLineBase);
-        scopes_.positions.push_back(position_);
+        Publish();
         continue;
       }
       switch (static_cast<DebugOpcode>(opcode)) {
@@ -92,7 +94,7 @@ class ScopeReader {
           break;
         case DebugOpcode::kColumn:
           position_.column = Take(pool_.Uleb());
-          scopes_.positions.push_back(position_);
+          Publish();
           break;
       }
     }
@@ -100,6 +102,15 @@ class ScopeReader {
   EntityOffset Position() const { return {program_.Position()}; }
 
  private:
+  void Publish() {
+    // Observe only emitted rows, never intermediate SET_FILE operations.
+    // Validate the entire program before the caller dereferences any name.
+    if constexpr (FilesOnly) {
+      if (!position_.file || (!scopes_.positions.empty() &&
+          scopes_.positions.back().file == position_.file)) return;
+    }
+    scopes_.positions.push_back(position_);
+  }
   template <typename T>
   T Take(std::variant<T, MetadataError> value) {
     if (const auto* error = std::get_if<MetadataError>(&value))
@@ -145,14 +156,14 @@ class ScopeReader {
     }
     if (found->second) throw DebugScopeError::kLocalState;
     const auto index = scopes_.locals.size();
-    scopes_.locals.push_back(local);
+    if constexpr (!FilesOnly) scopes_.locals.push_back(local);
     found->second = index;
   }
   void End() {
     const auto found = active_.find(Register());
     if (found == active_.end() || !found->second)
       throw DebugScopeError::kLocalState;
-    scopes_.locals[*found->second].end = position_.pc;
+    if constexpr (!FilesOnly) scopes_.locals[*found->second].end = position_.pc;
     found->second.reset();
   }
   MetadataCursor program_;
@@ -162,7 +173,8 @@ class ScopeReader {
   DebugPosition position_;
   std::int64_t line_ = 0;
   DebugScopes scopes_;
-  std::map<std::int32_t, std::optional<std::size_t>> active_;
+  PhaseArena scratch_;
+  std::pmr::map<std::int32_t, std::optional<std::size_t>> active_{&scratch_};
 };
 bool Supported(ProfileId profile) {
   switch (profile) {
@@ -179,9 +191,8 @@ bool Supported(ProfileId profile) {
   }
   return false;
 }
-}  // namespace
-
-DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file,
+template<bool FilesOnly>
+DebugScopeResult Decode(const corpus::AbcFile& file,
                                  const Header& header, const DebugInfo& debug,
                                  std::uint32_t code_bytes) {
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
@@ -196,7 +207,7 @@ DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file,
       debug.constant_pool.value > header.file_size ||
       debug.constant_pool_bytes > header.file_size - debug.constant_pool.value)
     return DebugScopeFailure{debug.line_program, MetadataError::kReference};
-  ScopeReader reader(file, header, debug, code_bytes);
+  ScopeReader<FilesOnly> reader(file, header, debug, code_bytes);
   try {
     auto scopes = reader.Read();
     if (file.CheckReadConsistency())
@@ -213,5 +224,16 @@ DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file,
     return DebugScopeFailure{reader.Position(),
                              DebugScopeError::kResourceLimit};
   }
+}
+}  // namespace
+
+DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file, const Header& header,
+                                 const DebugInfo& debug, std::uint32_t code_bytes) {
+  return Decode<false>(file, header, debug, code_bytes);
+}
+
+DebugScopeResult ReadDebugFileChanges(const corpus::AbcFile& file, const Header& header,
+                                      const DebugInfo& debug, std::uint32_t code_bytes) {
+  return Decode<true>(file, header, debug, code_bytes);
 }
 }  // namespace abcd::abc

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/analysis/module_initialization.h"
+#include "semantic_locals.h"
 
 #include <algorithm>
 #include <bit>
@@ -15,16 +16,17 @@ using Error = ModuleInitializationError;
 void Require(bool ok) {
   if (!ok) throw Error::kInput;
 }
-}  // namespace
 std::variant<ModuleInitialization, ModuleInitializationError>
-BuildModuleInitialization(std::span<const ModuleStateSite> program,
-                          const NormalFlow& flow, const ModuleSlotSet& entry) {
+BuildSites(std::span<const ModuleStateSite> program, const NormalFlow& flow,
+           const ModuleSlotSet& entry, SemanticMethodAnalysis* owner) {
   using namespace analysis;
   try {
     Require(program.size() <= UINT32_MAX && !flow.blocks.empty() &&
                   flow.blocks.size() < UINT32_MAX);
-    auto dominated =
-        BuildNormalDominators(flow, {});
+    Require(!owner || &owner->method.flow == &flow);
+    std::optional<DominatorResult> standalone;
+    const auto& dominated = owner ? owner->Dominators() :
+        standalone.emplace(BuildNormalDominators(flow, BlockId{}));
     if (const auto* error = std::get_if<DominatorError>(&dominated)) {
       if (*error == DominatorError::kResourceLimit) throw Error::kResourceLimit;
       if (*error == DominatorError::kWorkLimit) throw Error::kWorkLimit;
@@ -232,9 +234,19 @@ BuildModuleInitialization(std::span<const ModuleStateSite> program,
     return Error::kResourceLimit;
   }
 }
+}  // namespace
 std::variant<ModuleInitialization, ModuleInitializationError>
-BuildModuleInitialization(const SemanticMethod& input,
-                          const ModuleSlotSet& entry) {
+BuildModuleInitialization(std::span<const ModuleStateSite> program,
+                          const NormalFlow& flow, const ModuleSlotSet& entry) {
+  return BuildSites(program, flow, entry, nullptr);
+}
+std::variant<ModuleInitialization, ModuleInitializationError>
+BuildModuleInitialization(const SemanticMethod& input, const ModuleSlotSet& entry) {
+  return SemanticMethodAnalysis(input).Modules(entry);
+}
+std::variant<ModuleInitialization, ModuleInitializationError>
+SemanticMethodAnalysis::Modules(const ModuleSlotSet& entry) {
+  const auto& input = method;
   try {
     std::vector<ModuleStateSite> sites;
     sites.resize(input.instructions.size());
@@ -251,7 +263,7 @@ BuildModuleInitialization(const SemanticMethod& input,
           std::holds_alternative<BufferedObjectCreation>(instruction.operation);
     }
     auto built =
-        BuildModuleInitialization(sites, input.flow, entry);
+        BuildSites(sites, input.flow, entry, this);
     if (auto* result = std::get_if<ModuleInitialization>(&built)) {
       // A created function cannot run before the first instruction that can
       // execute user code. Hoisted declarations are emitted as a straight
@@ -260,9 +272,13 @@ BuildModuleInitialization(const SemanticMethod& input,
       // creation's snapshot with the module stores that follow it in its block
       // until anything other than a function creation, module store, pure
       // scalar move, lexical store (a non-exported declaration into the
-      // module environment; it runs no user code) or no-op. Each instruction is visited once per creation
-      // prelude; blocks are walked in order, so total work is O(I + B).
-      std::size_t block = 0;
+      // module environment; it runs no user code) or no-op.
+      // All creations in the same uninterrupted block segment observe its
+      // final set: stores add slots and no intervening instruction removes
+      // them. Share that immutable root instead of walking every suffix.
+      std::size_t block = 0, resume = 0;
+      const ModuleSlotSet* shared = nullptr;
+      std::size_t shared_block = 0;
       for (auto& state : result->states) {
         const auto at = state.instruction.value;
         if (at >= input.instructions.size() ||
@@ -272,9 +288,15 @@ BuildModuleInitialization(const SemanticMethod& input,
         }
         if (block >= input.flow.blocks.size()) continue;
         const auto& range = input.flow.blocks[block];
+        if (shared && block == shared_block && at < resume) {
+          state.slots = *shared;
+          continue;
+        }
         const std::size_t end = std::size_t(range.first_instruction) + range.instruction_count;
-        for (auto k = std::size_t(at) + 1; k < end && k < input.instructions.size(); ++k) {
-          const auto& operation = input.instructions[k].operation;
+        shared = &state.slots;
+        shared_block = block;
+        for (resume = std::size_t(at) + 1; resume < end && resume < input.instructions.size(); ++resume) {
+          const auto& operation = input.instructions[resume].operation;
           if (const auto* store = std::get_if<ModuleStore>(&operation)) {
             state.slots = state.slots.With(store->slot);
             continue;

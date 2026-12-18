@@ -539,6 +539,7 @@ template <class Id> class FlowOptionalId {
   Id id_{kAbsent};
 };
 struct FlowEvent {
+  bool operator==(const FlowEvent&) const = default;
   // Construction uses the typed kind/read/definition/expression/scope prefix.
   FlowEventKind kind = FlowEventKind::kControl;
   FlowOptionalId<SymbolId> read;

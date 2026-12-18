@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_TREE_CHECKS_H_
 #define ABCD_SOURCE_TREE_CHECKS_H_
 
+#include "../phase_arena.h"
 #include "tree_structure.h"
 #include "tree_print_trace.h"
 #include "method_timing.h"
@@ -40,16 +41,17 @@ class TreeScopeCheck {
   [[nodiscard]] std::optional<SymbolId> ActiveBinding(std::u16string_view name);
   const FunctionTree& tree_;
   std::span<const SourceBindingPresence> presence_;
-  std::vector<SymbolId> ordered_;
-  std::vector<std::size_t> groups_;
-  std::vector<std::size_t> group_counts_;
-  std::vector<std::optional<SymbolId>> heads_;
-  std::vector<std::optional<SymbolId>> next_;
-  std::vector<std::optional<SymbolId>> active_;
-  std::vector<std::optional<SymbolId>> previous_;
-  std::vector<std::uint8_t> declared_;
-  std::vector<std::uint8_t> entered_;
-  std::vector<std::optional<ModuleSymbol>> modules_;
+  PhaseArena scratch_;
+  std::pmr::vector<SymbolId> ordered_{&scratch_};
+  std::pmr::vector<std::size_t> groups_{&scratch_};
+  std::pmr::vector<std::size_t> group_counts_{&scratch_};
+  std::pmr::vector<std::optional<SymbolId>> heads_{&scratch_};
+  std::pmr::vector<std::optional<SymbolId>> next_{&scratch_};
+  std::pmr::vector<std::optional<SymbolId>> active_{&scratch_};
+  std::pmr::vector<std::optional<SymbolId>> previous_{&scratch_};
+  std::pmr::vector<std::uint8_t> declared_{&scratch_};
+  std::pmr::vector<std::uint8_t> entered_{&scratch_};
+  std::pmr::vector<std::optional<ModuleSymbol>> modules_{&scratch_};
 };
 
 struct TreeScopedReference { SymbolId symbol; ScopeId scope; };

@@ -9,12 +9,12 @@
 #include "flow_constants.h"
 
 namespace abcd::source {
-// One planner owns this storage. Only detached edges and capacity survive.
+// One planner owns this storage. Only detached physical templates and capacity survive.
 // No result, tree pointer or candidate-specific proof escapes through it.
 struct FlowKindScratch {
   // Detached physical edges are templates, not proof of connectivity.
   // Link checks both endpoints and both new heads before keeping a row.
-  // Event state, activity counters and scope proofs never cross a revision.
+  // Event templates must match the entire fresh payload before reuse.
   struct GraphStorage {
     decltype(RecoveryFlow::edges) edges;
     decltype(RecoveryFlow::events) events;
@@ -40,6 +40,7 @@ struct FlowKindScratch {
     decltype(RecoveryFlow::names) names;
 
     void Retire(RecoveryFlow& flow) {
+      events.swap(flow.events);
       edges.swap(flow.edges);
       Exchange(flow, [](auto& buffer, auto& rows) {
         rows.clear();
@@ -47,13 +48,13 @@ struct FlowKindScratch {
       });
     }
     void Supply(RecoveryFlow& fresh) {
+      fresh.events.swap(events);
       fresh.edges.swap(edges);
       Exchange(fresh, [](auto& buffer, auto& rows) { buffer.swap(rows); });
     }
    private:
     template<class Swap>
     void Exchange(RecoveryFlow& flow, Swap swap) {
-      swap(events, flow.events);
       swap(definitions, flow.definitions);
       swap(references, flow.references);
       swap(actions, flow.actions);
@@ -88,15 +89,26 @@ struct FlowKindScratch {
   struct Invalidation { NodeId target; Guard guard; FlowLink next; };
   std::pmr::vector<Constant> constants{&arena};
   std::pmr::vector<Invalidation> invalidations{&arena};
+  struct ProofArc { NodeId target; FlowLink next; };
+  std::pmr::vector<ProofArc> proofs{&arena};
+  std::pmr::vector<FlowLink> proof_heads{&arena};
   struct Dependency {
     NodeId source, target;
     FlowLink definition, next, guarded_next, input_next;
-    Guard guard;
+    FlowLink edge;
+    bool user_code;
     DependencyKind kind;
   };
+  // Keep hot scheduling flags together. The worklist is worker-private.
   struct NodeState {
-    bool queued = false, changed = false, propagated = false;
-    bool kinds_dirty = false, truth_dirty = false;
+    bool queued : 1 = false;
+    bool changed : 1 = false;
+    bool propagated : 1 = false;
+    bool kinds_dirty : 1 = false;
+    bool truth_dirty : 1 = false;
+    bool settled : 1 = false;
+    bool resolved : 1 = false;
+    bool canonical : 1 = false;
   };
 
   // Preserve stable row IDs and never relocate a completed block. When a
@@ -138,7 +150,7 @@ struct FlowKindScratch {
   }
   std::pmr::vector<analysis::ValueKinds> entries{&arena}, original_results{&arena};
   std::pmr::vector<ValueOccurrence> occurrences{&arena};
-  std::pmr::vector<std::uint8_t> original_entries{&arena}, resolved{&arena}, effect_demand{&arena}, normal_stores{&arena};
+  std::pmr::vector<std::uint8_t> original_entries{&arena}, effect_demand{&arena}, normal_stores{&arena};
   std::pmr::vector<FlowOptionalId<ExprId>> value_operands{&arena};
   std::pmr::vector<EdgeInputs> edge_inputs{&arena};
   std::pmr::vector<FlowLink> incoming{&arena}, observer_next{&arena};
