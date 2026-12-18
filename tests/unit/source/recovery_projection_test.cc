@@ -1958,6 +1958,31 @@ void ReuseKindScratch() {
     Check(fresh.flow.edges.size() == reused.flow.edges.size());
     for (std::size_t i = 0; i < fresh.flow.edges.size(); ++i)
       Check(fresh.flow.edges[i].active == reused.flow.edges[i].active);
+    Check(scratch.equations.empty());
+    // Same tree and dimensions, different replacement. Storage can survive,
+    // but the new proposal must re-resolve the affected equation.
+    const auto index = f.values[2].value;
+    const auto input = f.Input();
+    const auto capacity = scratch.equations.capacity();
+    f.plan.replacements[index] = f.results[1];
+    {
+      const ProjectionEquations equations(f.tree, input, scratch);
+      const auto* data = equations.Rows().data();
+      {
+        Fixture other(4, true);
+        const auto nested_input = other.Input();
+        const ProjectionEquations nested(other.tree, nested_input, scratch);
+        Check(nested.Rows().data() != data);
+      }
+      Check(equations.Rows().data() == data);
+      Check(std::get<FlowExpressionValue>(equations.Rows()[index]).expression == f.results[1]);
+    }
+    f.plan.replacements[index] = f.results[3];
+    {
+      const ProjectionEquations equations(f.tree, input, scratch);
+      Check(std::get<FlowExpressionValue>(equations.Rows()[index]).expression == f.results[3]);
+    }
+    Check(scratch.equations.empty() && scratch.equations.capacity() == capacity);
     // A subsequent solve must also discard an unfinished queue.
     scratch.pending.push_back({0});
     scratch.nodes.front().queued = true;

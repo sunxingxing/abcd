@@ -7,6 +7,7 @@
 #include "recovery_projection.h"
 #include "expression_children.h"
 #include "flow_kinds.h"
+#include "flow_kind_scratch.h"
 #include "exception_stage_recovery.h"
 #include "recovery_scratch.h"
 #include <algorithm>
@@ -26,6 +27,7 @@ FlowValueEquation Equation(const RecoveryExpressionInput& input,ExprId id) {
   if(input.bindings.read_sources[id.value])return FlowBindingValue{*input.bindings.read_sources[id.value]};
   auto equation=input.equations[id.value];
   if(const auto* read=std::get_if<FlowBindingValue>(&equation)) {
+    RequireTree(read->binding.value < input.bindings.literals.size(), TreeStructureError::kOwnership);
     if(const auto primitive=input.bindings.literals[read->binding.value])return FlowPrimitiveReference{*primitive};
     return FlowBindingValue{input.bindings.ReadBinding(read->binding)};
   }
@@ -300,7 +302,8 @@ static void ComputeRecoveryValueIdentity(const FunctionTree& tree,
 
 static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree& tree,
     const RecoveryExpressionInput& input, std::span<const ExprId> order,
-    std::span<const std::uint8_t> initialized, std::span<const std::uint8_t> retained) {
+    std::span<const std::uint8_t> initialized, std::span<const std::uint8_t> retained,
+    std::span<const FlowValueEquation> resolved = {}) {
   const MethodPerformanceScope performance(MethodPhase::kProjectionExpressions, true);
   const auto size=tree.expressions.size();
   RequireTree(input.equations.size()==size&&input.bindings.replacements.size()==size&&input.bindings.transports.size()==size&&
@@ -350,7 +353,7 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
       facts.lexical[id.value]=facts.lexical[replacement->value];
       continue;
     }
-    const auto equation=ProjectedRecoveryEquation(input,id);
+    const auto equation = resolved.empty() ? ProjectedRecoveryEquation(input,id) : resolved[id.value];
     auto evaluation = required ? ExpressionEvaluation::kRequired :
         ProjectedEvaluation(tree, id, input, facts.kinds, initialized);
     auto lexical=IntrinsicLexicalDependency(node);
@@ -385,7 +388,8 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
 // lexical dependencies depend only on the proposal and its expression order.
 static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryExpressionInput& input,
     std::span<const ExprId> order, std::span<const std::uint8_t> initialized,
-    std::span<const std::uint8_t> retained, RecoveryExpressions& facts) {
+    std::span<const std::uint8_t> retained, RecoveryExpressions& facts,
+    std::span<const FlowValueEquation> equations) {
   const MethodPerformanceScope performance(MethodPhase::kProjectionExpressions, true);
   RequireTree(initialized.size() == tree.expressions.size() &&
               input.normal_kinds.size() == tree.expressions.size() &&
@@ -412,7 +416,7 @@ static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryEx
     facts.normal_stores[id.value] = InitializedStore(tree, node, initialized[id.value]);
     if (facts.literals[id.value]) kinds = PrimitiveKinds(Literal(input, *facts.literals[id.value]));
     else {
-      const auto equation = ProjectedRecoveryEquation(input, id);
+      const auto& equation = equations[id.value];
       if (const auto* forwarded = std::get_if<FlowExpressionValue>(&equation))
         kinds = facts.kinds[forwarded->expression.value];
     }
@@ -482,8 +486,12 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
     if (input.original) CheckOriginalFlow(tree, *input.original);
     std::vector<ExprId> built_order;
     const auto order = PrepareExpressionOrder(tree, input, built_order);
+    // Initial facts, joint propagation and refinement see the same normalized
+    // proposal. No equation or inferred domain is shared across revisions.
+    FlowKindScratch local;
+    const ProjectionEquations resolved(tree, input, workspace ? *workspace : local);
     {
-      result.expressions=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},{});
+      result.expressions=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},{},resolved.Rows());
       Apply(projection,input,result.expressions);
       projection.canonical_bindings = &normalized;
       projection.canonical_order = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
@@ -515,7 +523,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
             reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
-        auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program,workspace);
+        auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program,&resolved);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));
       }
@@ -535,7 +543,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
     // The joint solve can exclude a throw without discharging the physical
     // occurrence consumed by an original handler/close correspondence.
     RefineRecoveryExpressions(tree,refined_input,order,domains.initialized_reads,
-        result.flow.original_evaluation_demand,result.expressions);
+        result.flow.original_evaluation_demand,result.expressions,resolved.Rows());
     result.initialized_reads = std::move(domains.initialized_reads);
     std::copy(result.expressions.kinds.begin(),result.expressions.kinds.end(),result.flow.normal_kinds.begin());
     auto refined=RefineRecoveryFlowEffects(result.flow,tree,result.expressions.evaluations,
