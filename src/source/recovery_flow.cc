@@ -5,6 +5,7 @@
 #include "object_installation_flow.h"
 #include "recovery_flow.h"
 #include "method_performance.h"
+#include "method_recovery.h"
 
 #include <algorithm>
 #include <bit>
@@ -178,10 +179,12 @@ struct NativeCloseRouteLess {
 };
 using Task=std::variant<Statement,Expression>;
 enum class ReadState : std::uint8_t {kUnseen,kPending,kDone};
+using MethodRecovery = analysis::MethodAnalysisContext::Recovery;
 class FlowBuilder {
  public:
-  FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,RecoveryFlow storage)
-      : tree_(tree), projection_(projection), close_routes_(NativeCloseRouteLess{}, &rows_), result_(std::move(storage)) {
+  FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,RecoveryFlow storage,
+              const MethodRecovery::OriginalGraph* base = nullptr)
+      : base_(base), tree_(tree), projection_(projection), close_routes_(NativeCloseRouteLess{}, &rows_), result_(std::move(storage)) {
     events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);edges_.clear();
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
     names_=std::move(result_.names);names_.clear();
@@ -882,16 +885,17 @@ class FlowBuilder {
     ProjectOriginalCatchUnits();
     ProjectCarriedActions();
     result.carried_opaque_values = std::move(carried_.opaque_values);
-    bool controls=false;
-    if(result.original)for(const auto& operation:result.original->operations) {
-      if(operation.life==analysis::ValueLife::kLive&&operation.control){controls=true;break;}
-    }
-    if(!controls)decltype(result.original_controls){}.swap(result.original_controls);
-    Resize(result.original_controls,controls?result.original->operations.size():0);
-    for(std::size_t i=0;i<result.original_controls.size();++i) {
-      auto& occurrence=result.original_controls[i];occurrence.reset();
-      const auto& operation=result.original->operations[i];
-      if(operation.life!=analysis::ValueLife::kLive||!operation.control)continue;
+    const bool controls = base_ ? !base_->controls.empty() :
+        result.original && std::ranges::any_of(result.original->operations, [](const auto& op) {
+          return op.life == analysis::ValueLife::kLive && op.control;
+        });
+    if (controls) ClearAndResize(result.original_controls, result.original->operations.size());
+    else decltype(result.original_controls){}.swap(result.original_controls);
+    for (std::size_t n = 0; n < (base_ ? base_->controls.size() : result.original_controls.size()); ++n) {
+      const auto i = base_ ? base_->controls[n].value : n;
+      auto& occurrence = result.original_controls[i];
+      const auto& operation = result.original->operations[i];
+      if (!base_ && (operation.life != analysis::ValueLife::kLive || !operation.control)) continue;
       const auto& input=*operation.control;
       RequireTree(input.expression.value<result.normal_exits.size(),Error::kOwnership);
       if(const auto normal=result.normal_exits[input.expression.value])
@@ -1106,7 +1110,7 @@ class FlowBuilder {
       }
     }
     if(result.invocation_values.empty())decltype(result.original_invocations){}.swap(result.original_invocations);
-    Resize(result.original_invocations,result.original&&!result.invocation_values.empty()?result.original->operations.size():0);
+    ClearAndResize(result.original_invocations,result.original&&!result.invocation_values.empty()?result.original->operations.size():0);
     // Signature creation survives a removed body read. Record its relationship
     // independently; never lend the read's physical completion to allocation.
     std::vector<std::optional<FlowDefinitionId>> invocation_definitions;
@@ -1114,10 +1118,14 @@ class FlowBuilder {
       invocation_definitions.resize(tree_.parameters.size());
       for(const auto& value:result.invocation_values){invocation_definitions[value.parameter.value]=value.definition;}
     }
-    for(std::size_t i=0;i<result.original_invocations.size();++i) {
-      auto& relation=result.original_invocations[i];relation.reset();
-      const auto& operation=result.original->operations[i];
-      if(operation.life!=analysis::ValueLife::kLive||operation.completion!=OriginalCompletionBoundary::kInvocationBinding)continue;
+    const auto invocation_count = base_ && !result.original_invocations.empty()
+        ? base_->invocations.size() : result.original_invocations.size();
+    for (std::size_t n = 0; n < invocation_count; ++n) {
+      const auto i = base_ ? base_->invocations[n].value : n;
+      auto& relation = result.original_invocations[i];
+      const auto& operation = result.original->operations[i];
+      if (!base_ && (operation.life != analysis::ValueLife::kLive ||
+          operation.completion != OriginalCompletionBoundary::kInvocationBinding)) continue;
       const auto parameter=operation.evidence.Read().invocation_parameter;
       if(parameter&&parameter->value<invocation_definitions.size()&&invocation_definitions[parameter->value])relation=parameter;
     }
@@ -1382,14 +1390,20 @@ class FlowBuilder {
         result.original_handlers[exit.handler->entry.value]=FlowOriginalRouteCoverage::kUnmodeled;
       }
     }
-    Resize(result.original_results,result.original?result.original->operations.size():0);
-    for(std::size_t i=0;i<result.original_results.size();++i) {
-      auto& occurrence=result.original_results[i];occurrence.reset();
-      if (i < result.original->carried_accesses.size() && result.original->carried_accesses[i] &&
-          result.original->carried_accesses[i]->kind == OriginalCarriedAccessKind::kSnapshot) continue;
-      const auto original=FindOriginalResult(*result.original,analysis::OpId{static_cast<std::uint32_t>(i)});
-      if(!original || (original->value.value < result.carried_opaque_values.size() &&
-          result.carried_opaque_values[original->value.value])) continue;
+    ClearAndResize(result.original_results, result.original ? result.original->operations.size() : 0);
+    for (std::size_t n = 0; n < (base_ ? base_->results.size() : result.original_results.size()); ++n) {
+      const auto i = base_ ? base_->results[n].operation.value : n;
+      auto& occurrence = result.original_results[i];
+      std::optional<OriginalResult> local;
+      if (!base_) {
+        if (i < result.original->carried_accesses.size() && result.original->carried_accesses[i] &&
+            result.original->carried_accesses[i]->kind == OriginalCarriedAccessKind::kSnapshot) continue;
+        local = FindOriginalResult(*result.original, analysis::OpId{static_cast<std::uint32_t>(i)});
+        if (!local) continue;
+      }
+      const auto* original = base_ ? &base_->results[n].value : &*local;
+      if (original->value.value < result.carried_opaque_values.size() &&
+          result.carried_opaque_values[original->value.value]) continue;
       const auto& operation=result.original->operations[i];
       if((operation.intrinsic_expression||operation.evidence.Read().intrinsic_property)&&!result.original_actions[i])continue;
       if(operation.completion==OriginalCompletionBoundary::kInvocationBinding&&(result.original_invocations.empty()||!result.original_invocations[i]))continue;
@@ -1404,9 +1418,10 @@ class FlowBuilder {
       if(normal)occurrence=FlowOriginalResult{expression,result_.expressions[expression.value],*normal};
     }
     ClearAndResize(result.original_effects,result.original?tree_.expressions.size():0);
-    if(result.original)for(std::size_t i=0;i<result.original->operations.size();++i) {
-      const auto& operation=result.original->operations[i];
-      if(operation.life!=analysis::ValueLife::kLive||!operation.intrinsic_expression)continue;
+    if (result.original) for (std::size_t n = 0; n < (base_ ? base_->effects.size() : result.original->operations.size()); ++n) {
+      const auto i = base_ ? base_->effects[n].value : n;
+      const auto& operation = result.original->operations[i];
+      if (!base_ && (operation.life != analysis::ValueLife::kLive || !operation.intrinsic_expression)) continue;
       if(!result.original_actions[i])continue;
       if(result.original->cells&&result.original->cells->references[i]&&
           !FindFlowOriginalCellReference(result,analysis::OpId{static_cast<std::uint32_t>(i)}))continue;
@@ -2878,6 +2893,7 @@ class FlowBuilder {
   bool current_entry_evaluation_=false;
   RecoveryFlowInputs::GuardIndex local_guards_;
   std::span<const FlowOptionalId<analysis::OpId>> parameter_guards_;
+  const MethodRecovery::OriginalGraph* base_;
   const FunctionTree& tree_;LegacyFlowProjection projection_;
   std::vector<FlowEvent> events_;std::vector<FlowEdge> edges_;
   std::vector<std::optional<FlowStatementAction>> statement_actions_;
@@ -3520,3 +3536,36 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
   catch(const std::length_error&){return Error::kResourceLimit;}
 }
 }
+
+namespace abcd::analysis {
+MethodAnalysisContext::Recovery::OriginalGraph::OriginalGraph(const source::OriginalFlow* raw) {
+  if (!raw) return;
+  source::RequireTree(raw->operations.size() <= UINT32_MAX, source::TreeStructureError::kResourceLimit);
+  for (std::size_t i = 0; i < raw->operations.size(); ++i) {
+    const auto& op = raw->operations[i];
+    if (op.life != ValueLife::kLive) continue;
+    const OpId id{static_cast<std::uint32_t>(i)};
+    if (op.control) controls.push_back(id);
+    if (op.intrinsic_expression) effects.push_back(id);
+    if (op.completion == source::OriginalCompletionBoundary::kInvocationBinding) invocations.push_back(id);
+    if (!op.result || (i < raw->carried_accesses.size() && raw->carried_accesses[i] &&
+        raw->carried_accesses[i]->kind == source::OriginalCarriedAccessKind::kSnapshot)) continue;
+    if (const auto result = source::FindOriginalResult(*raw, id)) results.push_back({id, *result});
+  }
+  for (const auto& value : raw->values) {
+    if (value.life != ValueLife::kLive) continue;
+    const auto* entry = std::get_if<EntryDefinition>(&value.origin);
+    if (const auto* parameter = entry ? std::get_if<ParameterEntry>(entry) : nullptr)
+      entries.push_back({parameter->index, value.domain});
+  }
+}
+
+std::variant<source::RecoveryFlow, source::TreeStructureError>
+MethodAnalysisContext::Recovery::BuildCandidate(const source::FunctionTree& tree,
+    source::LegacyFlowProjection projection, source::RecoveryFlow storage) const {
+  const source::MethodPerformanceScope performance(source::MethodPhase::kProjectionGraph, true);
+  if (projection.checked_inputs != &inputs || !inputs.Matches(tree, projection.original))
+    return source::TreeStructureError::kOwnership;
+  return source::FlowBuilder(tree, projection, std::move(storage), &original_graph).Run();
+}
+}  // namespace abcd::analysis

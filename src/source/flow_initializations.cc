@@ -42,15 +42,19 @@ void VisitInitializationDefinitions(const RecoveryFlow& flow, Visit visit) {
   }
 }
 void PrepareInitializationOrder(const RecoveryFlow& flow, FlowInitializationOrder& result,
-    LiveBindings* generated) {
+    LiveBindings* generated, const RecoveryTopology* shared = nullptr) {
   result.declarations.resize(flow.bindings.size());
   VisitInitializationDefinitions(flow, [&](const FlowDefinition& definition, bool declaration) {
     if (declaration) result.declarations[definition.binding.value] = definition.point;
     if (generated) generated->Insert({definition.point, definition.binding});
   });
-  auto analyzed = AnalyzeFlowDominance(flow);
-  if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) throw *error;
-  result.order = std::get<FlowDominance>(std::move(analyzed));
+  if (shared) {
+    result.order = FlowDominance{shared->Order(), &flow, flow.TopologyStamp()};
+  } else {
+    auto analyzed = AnalyzeFlowDominance(flow);
+    if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) throw *error;
+    result.order = std::get<FlowDominance>(std::move(analyzed));
+  }
   // An anchor describes placement. Completion still depends on scope and
   // loop resets, which can deactivate the same lexical unit and begin another.
   for (std::size_t i = 0; i < flow.bindings.size(); ++i) {
@@ -65,12 +69,13 @@ void PrepareInitializationOrder(const RecoveryFlow& flow, FlowInitializationOrde
 }
 std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     const RecoveryFlow& flow,std::span<const LiveBinding> queries,
-    InitializationOutput output, FlowInitializationProgram* equations, FlowInitializationOrder* order = nullptr) {
+    InitializationOutput output, FlowInitializationProgram* equations, FlowInitializationOrder* order = nullptr,
+    const RecoveryTopology* shared = nullptr) {
   try {
     PhaseArena memory;FlowInitializations result;
-    LiveBindings generated(flow.events.size(), flow.bindings.size());
-    LiveBindings roots(flow.events.size(), flow.bindings.size());
-    LiveBindings facts(flow.events.size(), flow.bindings.size());
+    LiveBindings generated(flow.events.size(), flow.bindings.size(), &memory);
+    LiveBindings roots(flow.events.size(), flow.bindings.size(), &memory);
+    LiveBindings facts(flow.events.size(), flow.bindings.size(), &memory);
     struct State {
       LiveBinding fact;
       FlowInitializationId id;
@@ -80,14 +85,15 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       RequireTree(order->order.Matches(flow), TreeStructureError::kOwnership);
       static_cast<FlowInitializationOrder&>(result) = std::move(*order);
     } else {
-      PrepareInitializationOrder(flow, result, output == InitializationOutput::kEquations ? nullptr : &generated);
+      PrepareInitializationOrder(flow, result, output == InitializationOutput::kEquations ? nullptr : &generated, shared);
     }
-    const auto census = output == InitializationOutput::kEquations
+    const auto census = !shared && output == InitializationOutput::kEquations
         ? InitializationCensus::kReachableIncoming : InitializationCensus::kNone;
     auto proof=FindFlowInitializationCertificates(flow,result.order,result.declarations,census);
     if(const auto* error=std::get_if<TreeStructureError>(&proof))throw *error;
     auto& certified=std::get<FlowInitializationCertificates>(proof);
     auto& incoming = certified.incoming;
+    if (shared) incoming = shared->Incoming();
     const auto size = flow.events.size();
     const auto reached = [&](FlowPoint point) {
       return result.order.tree.nodes[point.value].begin != 0;
@@ -459,7 +465,8 @@ std::variant<FlowInitializations, TreeStructureError> AnalyzeFlowInitializationQ
   return PrepareInitializations(flow, queries, InitializationOutput::kRequestedProofs, nullptr, &order);
 }
 std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
-    const RecoveryFlow& flow) {
+    const RecoveryFlow& flow, std::optional<FlowInitializationOrder>* retain, RecoveryTopology* topology) {
+  if (retain) retain->reset();
   const MethodPerformanceScope performance(MethodPhase::kFlowInitialization, true);
   FlowInitializationProgram result;
   if (flow.references.empty() && flow.entry.value < flow.events.size()) {
@@ -469,8 +476,12 @@ std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializati
     result.completions = flow.edges.size();
     return result;
   }
-  auto prepared=PrepareInitializations(flow,{},InitializationOutput::kEquations,&result);
+  const auto* shared = topology && topology->Matches(flow) ? topology : nullptr;
+  auto prepared=PrepareInitializations(flow,{},InitializationOutput::kEquations,&result,nullptr,shared);
   if(const auto* error=std::get_if<TreeStructureError>(&prepared))return *error;
+  if (topology && !shared)
+    topology->Capture(flow, std::get<FlowInitializations>(prepared).order, result.reachability);
+  if (retain) retain->emplace(std::get<FlowInitializations>(std::move(prepared)));
   return result;
 }
 }  // namespace abcd::source

@@ -8,6 +8,7 @@
 #include "../../../src/source/binding_normalization.h"
 #include "../../../src/source/expression_observation.h"
 #include "../../../src/source/recovery_projection.h"
+#include "../../../src/source/method_recovery.h"
 #include "../../../src/source/snapshot_projection.h"
 #include "../../../src/source/flow_kinds.h"
 #include "../../../src/source/flow_kind_scratch.h"
@@ -309,7 +310,16 @@ void FixedRecoveryInputs() {
   Check(!canonical->MatchesTree(foreign_tree));
   Check(std::get<TreeStructureError>(BuildRecoveryFlow(foreign_tree, mismatched)) == TreeStructureError::kOwnership);
 
-  auto initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(a.flow));
+  std::optional<FlowInitializationOrder> retained;
+  auto initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(a.flow, &retained));
+  const auto fresh = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(a.flow));
+  Check(retained && retained->order.Matches(a.flow));
+  Check(retained->declarations == fresh.declarations);
+  Check(retained->order.tree.nodes.size() == fresh.order.tree.nodes.size());
+  for (std::size_t i = 0; i < fresh.order.tree.nodes.size(); ++i) {
+    Check(retained->order.tree.nodes[i].begin == fresh.order.tree.nodes[i].begin);
+    Check(retained->order.tree.nodes[i].end == fresh.order.tree.nodes[i].end);
+  }
   const RecoveryFlow other_flow = a.flow;
   Check(std::get<TreeStructureError>(BuildFlowValueStates(other_flow, &initialization.reachability)) ==
       TreeStructureError::kOwnership);
@@ -1980,6 +1990,67 @@ void CheckPhaseArena() {
   Check(stable.front() == 42 && stable.back() == 77 && spilled.back().value == 8);
 }
 
+void IncrementalCandidates() {
+  for (bool reverse : {false, true}) {
+    Fixture f(8, reverse);
+    analysis::MethodAnalysisContext::Recovery method(f.tree, &f.original, f.order, f.equations, f.plan.primitives);
+    FlowKindScratch scratch;
+    auto compare = [&](bool rejected = false) {
+      auto input = f.Input();
+      auto projection = f.Projection();
+      auto standalone = PrepareRecoveryProjection(f.tree, projection, input);
+      projection.checked_inputs = &method.inputs;
+      input.canonical_order = method.Order();
+      input.method = &method;
+      auto candidate = TryPrepareRecoveryProjection(f.tree, projection, input, &scratch);
+      if (rejected) {
+        Check(std::get<TreeStructureError>(standalone) == std::get<TreeStructureError>(candidate));
+        return;
+      }
+      const auto& direct = std::get<RecoveryProjection>(standalone);
+      const auto& incremental = std::get<RecoveryProjection>(candidate);
+      const auto& a = direct.expressions;
+      const auto& b = incremental.expressions;
+      Check(a.roots == b.roots && a.evaluations == b.evaluations && a.lexical == b.lexical);
+      Check(a.kinds == b.kinds && a.literals == b.literals && a.bindings == b.bindings);
+      Check(a.normal_stores == b.normal_stores && direct.initialized_reads == incremental.initialized_reads);
+      Check(direct.flow.edges.size() == incremental.flow.edges.size());
+      for (std::size_t i = 0; i < direct.flow.edges.size(); ++i)
+        Check(direct.flow.edges[i].active == incremental.flow.edges[i].active);
+    };
+    compare();
+    Check(bool(method.base));
+    compare();
+    Check(std::ranges::count(method.candidate.affected, 1) == 0);
+    f.plan.replacements[f.values[2].value] = f.results[1];
+    compare(true);  // A shared source occurrence must still be rejected.
+    Check(method.candidate.changed_edges.size() == 1);
+    Check(method.candidate.affected[f.values[2].value] && !method.candidate.affected[f.results[1].value]);
+    f.plan.replacements[f.values[2].value].reset();
+    f.plan.read_literals[f.reads[2].value] = PrimitiveId{1};
+    compare();
+    Check(method.candidate.changed_bindings.size() == 1);
+    Check(method.candidate.affected[f.results[2].value] && !method.candidate.affected[f.results[1].value]);
+    f.plan.read_literals[f.reads[2].value].reset();
+    compare();
+    Check(std::ranges::count(method.candidate.affected, 1) == 0);
+    auto flow = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input())).flow;
+    RecoveryTopology topology;
+    std::optional<FlowInitializationOrder> retained;
+    auto build = [&] { return std::get<FlowInitializationProgram>(
+        BuildFlowInitializationProgram(flow, &retained, &topology)); };
+    const auto initial = build();
+    Check(topology.Matches(flow));
+    const auto again = build();
+    Check(initial.states == again.states && retained->order.Matches(flow));
+    flow.edges.front().active = !flow.edges.front().active;
+    Check(!topology.Matches(flow));
+    flow.edges.front().active = !flow.edges.front().active;
+    std::swap(flow.edges.front().to, flow.edges.front().from);
+    Check(!topology.Matches(flow));
+  }
+}
+
 void ReuseKindScratch() {
   {
     Fixture f(4, false);
@@ -2301,7 +2372,13 @@ void CheckSolvedReachability() {
         return std::get<RecoveryProjection>(
             PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
       };
-      auto sample = prepare();
+      auto original = prepare();
+      auto sample = std::move(original);
+      if (const auto* order = sample.PlacementDominance()) {
+        Check(order->Matches(sample.flow));
+        const auto moved = std::get<FlowInitializationOrder>(sample.TakePlacementOrder());
+        Check(moved.order.Matches(sample.flow) && !sample.PlacementDominance());
+      }
       const auto live = std::get<FlowLiveness>(AnalyzeInitializerLiveness(sample.flow));
       Check(!live.reachable.empty());
       Check(sample.TakeReachability() == live.reachable);
@@ -2325,9 +2402,11 @@ void CheckSolvedReachability() {
       auto stale = prepare();
       ++stale.flow.edge_activity_revision;
       Check(stale.TakeReachability().empty());
+      Check(!stale.PlacementDominance() && !stale.TakeLivenessPaths());
       auto changed = prepare();
       changed.flow.entry = changed.flow.terminal;
       Check(changed.TakeReachability().empty());
+      Check(!changed.PlacementDominance() && !changed.TakeLivenessPaths());
     }
   }
 }
@@ -2417,9 +2496,12 @@ void SharedActionsKeepSeparatePaths() {
   const std::vector<std::uint8_t> reachable{1,0,1};
   const LiveBinding join{{2},{0}};
   const BindingPaths all(flow,actions);
-  const BindingPaths executable(flow,actions,reachable);
+  BindingPaths executable(flow,actions,reachable);
   Check(all.Source(join,false)==join);
   Check(executable.Source(join,false).point==flow.entry);
+  Check(!std::move(executable).ReleaseComplete());
+  const std::vector<std::uint8_t> complete{1,1,1};
+  Check(BindingPaths(flow,actions,complete).ReleaseComplete().has_value());
   Check(all.Source(join,false)==join);
 }
 
@@ -3663,6 +3745,7 @@ int main(int argc,char** argv) {
   SharedSourceScopeLayout();
   PackedLiveness();
   CheckPhaseArena();
+  IncrementalCandidates();
   ReuseKindScratch();
   SparseStateScaling();
   // The exceptional chain stays unreachable under either event numbering.

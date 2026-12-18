@@ -6,6 +6,7 @@
 #include "flow_kinds.h"
 #include "flow_kind_scratch.h"
 #include "recovery_projection.h"
+#include "method_recovery.h"
 #include "recovery_scratch.h"
 #include "expression_children.h"
 #include "truth_domains.h"
@@ -134,14 +135,20 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // Entry domain is a type proof from the verified original SSA, not an
     // immutable value/cell identity. Mapped arguments/captures remain unknown
     // through the adapter's exposure/stable-entry contract.
-    if(input.original)for(const auto& value:input.original->values) {
-      const auto* entry=std::get_if<analysis::EntryDefinition>(&value.origin);
-      const auto* parameter=entry?std::get_if<analysis::ParameterEntry>(entry):nullptr;
-      if(!parameter||value.life!=analysis::ValueLife::kLive)continue;
-      RequireTree(parameter->index<tree.parameters.size(),Error::kOwnership);
-      const auto binding=input.bindings.Storage(tree.parameters[parameter->index].symbol);
-      RequireTree(binding.value<entries.size(),Error::kOwnership);
-      entries[binding.value]=entries[binding.value].Join(value.domain);original_entries[binding.value]=1;
+    const auto add_entry = [&](std::uint32_t parameter, K domain) {
+      RequireTree(parameter < tree.parameters.size(), Error::kOwnership);
+      const auto binding = input.bindings.Storage(tree.parameters[parameter].symbol);
+      RequireTree(binding.value < entries.size(), Error::kOwnership);
+      entries[binding.value] = entries[binding.value].Join(domain);
+      original_entries[binding.value] = 1;
+    };
+    if (input.method && input.method->Matches(tree, input)) {
+      for (const auto& entry : input.method->original_graph.entries)
+        add_entry(entry.parameter, entry.domain);
+    } else if (input.original) for (const auto& value : input.original->values) {
+      const auto* entry = std::get_if<analysis::EntryDefinition>(&value.origin);
+      const auto* parameter = entry ? std::get_if<analysis::ParameterEntry>(entry) : nullptr;
+      if (parameter && value.life == analysis::ValueLife::kLive) add_entry(parameter->index, value.domain);
     }
     const PointBindingIndex value_index(live.live_in, events, flow.bindings.size(),
         std::identity{});
@@ -891,14 +898,13 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       captured_values[i]=captured_nodes[i]?values[captured_nodes[i]->value]:K::Language();
     }
     FlowNormalKinds result;
-    // Keep only the expression prefix after reading the captured facts.
-    if(value_count==expressions) {
-      result.expressions=std::move(values);
-      result.truths=std::move(truths);
-    } else {
-      result.expressions.assign(values.begin(),values.begin()+expressions);
-      result.truths.assign(truths.begin(),truths.begin()+expressions);
-    }
+    // The projection consumes domains immediately. Transfer the prefix
+    // without a second allocation. Truths outlive the solve in the graph,
+    // so do not retain a potentially large fact tail in that result.
+    values.resize(expressions);
+    result.expressions=std::move(values);
+    if(value_count==expressions) result.truths=std::move(truths);
+    else result.truths.assign(truths.begin(),truths.begin()+expressions);
     result.captured_inputs=std::move(captured_values);
     if(completion) {
       result.original_effects.resize(events);

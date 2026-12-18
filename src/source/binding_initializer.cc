@@ -19,6 +19,7 @@
 #include "recovery_worklist.h"
 #include "recovery_progress.h"
 #include "recovery_projection.h"
+#include "method_recovery.h"
 #include "binding_interference.h"
 #include "storage_coalescing.h"
 #include "definition_elision.h"
@@ -101,8 +102,6 @@ class Initializers {
     plan_.child_counts.resize(tree.children.size() + 1);
     container_parents_.resize(tree.statements.size());
     container_order_.resize(tree.statements.size());
-    constant_heads_.resize(tree.symbols.size());constant_next_.resize(tree.symbols.size());
-    constant_queue_.resize(tree.symbols.size());
     uses_.resize(tree.symbols.size()); projected_.resize(tree.statements.size());
     original_declarations_.resize(tree.symbols.size());
     declaration_sites_.resize(tree.symbols.size());
@@ -335,9 +334,8 @@ class Initializers {
       stable_entries_[i]=!uses_[i].escaped&&!uses_[i].outside_body&&
           ((kind==BindingKind::kParameter&&!mapped_arguments_)||kind==BindingKind::kFunctionSelf);}
     PrepareBindingScopes();
-    checked_inputs_.emplace(RecoveryFlowInputs::Verify(tree_, original_));
-    canonical_order_ = CanonicalRecoveryOrder::Verify(tree_,
-        std::span<const ExprId>(completions_).first(completion_count_));
+    method_.emplace(tree_, original_, std::span<const ExprId>(completions_).first(completion_count_),
+                    value_equations_, plan_.primitives);
     if(original_&&!original_->object_rests.empty()) {
       VerifyObjectRestSurface(tree_,*original_);
       auto retained=BuildProjectedFlow(plan_,declaration_sites_);
@@ -554,7 +552,8 @@ class Initializers {
     const auto& flow=CurrentFlow();
     const auto& expressions=AnalyzeExpressions();
     {
-      std::optional<FlowDominance> order;
+      std::optional<FlowDominance> local;
+      const FlowDominance* order = nullptr;
       std::optional<SymbolId> single;
       for(const auto& definition:flow.definitions) {
         const auto& use=uses_[definition.binding.value];
@@ -577,10 +576,11 @@ class Initializers {
           selected = choice;
           continue;
         }
+        if (!order) order = CurrentFacts().projection->PlacementDominance();
         if (!order) {
           auto analyzed=AnalyzeFlowDominance(flow);
           if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-          order.emplace(std::get<FlowDominance>(std::move(analyzed)));
+          order = &local.emplace(std::get<FlowDominance>(std::move(analyzed)));
         }
         const auto position=order->tree.nodes[definition.point.value].begin;
         const auto previous=selected?order->tree.nodes[selected->completion.value].begin:0;
@@ -591,7 +591,9 @@ class Initializers {
         if(!selected || (position && (!previous || position<previous)))
           selected=choice;
       }
-      // A single completion needs only the absence of a bypass path.
+      // A single completion needs no new tree. Use the existing proof
+      // when available, otherwise search for a bypass.
+      if (single && !order) order = CurrentFacts().projection->PlacementDominance();
       // Several completions share one dominator tree and its preorder.
       if (!order) {
         if (single) {
@@ -606,8 +608,7 @@ class Initializers {
             !order->Dominates(selected->completion,reference.point))selected.reset();
       }
     }
-    // Candidates retain stable occurrence IDs. Release the placement proof
-    // before constructing the independent proposal.
+    // Only stable occurrence IDs enter the independent proposal.
     return candidates;
   }
   void Declarations(DeclarationPlacement placement) {
@@ -701,19 +702,12 @@ class Initializers {
     RetainFacts({});
     std::optional<RecoveryProjection> accepted;
     [&] {
-      std::vector<std::optional<BindingInitializer>> statements;
-      std::vector<std::optional<DeclarationSite>> sites;
-      std::vector<std::uint8_t> omitted,moved;
-      std::vector<std::optional<DeclarationValue>> values;
-      std::vector<std::optional<DeclarationCompletion>> completions;
-      statements.resize(plan_.statements.size());sites.resize(declaration_sites_.size());
-      omitted.resize(plan_.omitted.size());values.resize(plan_.declaration_values.size());
-      completions.resize(plan_.declaration_completions.size());moved.resize(uses_.size());
-      std::copy(plan_.statements.begin(),plan_.statements.end(),statements.begin());
-      std::copy(declaration_sites_.begin(),declaration_sites_.end(),sites.begin());
-      std::copy(plan_.omitted.begin(),plan_.omitted.end(),omitted.begin());
-      std::copy(plan_.declaration_values.begin(),plan_.declaration_values.end(),values.begin());
-      std::copy(plan_.declaration_completions.begin(),plan_.declaration_completions.end(),completions.begin());
+      auto statements = plan_.statements;
+      auto sites = declaration_sites_;
+      auto omitted = plan_.omitted;
+      auto values = plan_.declaration_values;
+      auto completions = plan_.declaration_completions;
+      std::vector<std::uint8_t> moved(uses_.size());
       for(const auto& edit:edits) {
         const auto binding=edit.initializer.symbol;
         statements[edit.previous.value].reset();
@@ -845,7 +839,7 @@ class Initializers {
     std::vector<OperandElision> proposed;proposed.resize(capacity);std::size_t count=0;
     const RecoveryExpressionInput input{plan_, value_equations_,
         std::span<const ExprId>(completions_).first(completion_count_), original_, {},
-        canonical_order_ ? &*canonical_order_ : nullptr};
+        method_ ? method_->Order() : nullptr};
     {
       std::vector<std::uint8_t> retained;
       const bool has_retained = !flow.original_evaluation_demand.empty() ||
@@ -1274,14 +1268,13 @@ class Initializers {
       std::span<const std::optional<SymbolId>> transported_reads = {},
       const DeclarationExpressionSource* declaration = nullptr) const {
     RequireAnalysis();
-    RequireTree(sites.size() == uses_.size() && checked_inputs_.has_value(), TreeStructureError::kOwnership);
+    RequireTree(sites.size() == uses_.size() && method_.has_value(), TreeStructureError::kOwnership);
     std::vector<SourceBindingScope> overlay;
     for (std::size_t i = 0; i < sites.size(); ++i) {
       const auto& site = sites[i];
       if (!site || !candidate.statements[site->statement.value]) continue;
       if (overlay.empty()) {
-        overlay.resize(original_binding_scopes_.size());
-        std::copy(original_binding_scopes_.begin(), original_binding_scopes_.end(), overlay.begin());
+        overlay = original_binding_scopes_;
       }
       overlay[i] = ProjectedBindingScope{SourceRegionId{site->container.value}};
     }
@@ -1294,7 +1287,7 @@ class Initializers {
         {layout.regions,layout.occurrences,source_bindings,source_shadows_,unique_spellings_,layout.spellings,layout.names,source_allocations_},candidate.read_literals,candidate.transports,transported_reads,candidate.read_bindings,stable_entries_,{},candidate.read_sources,candidate.statement_values,{},original_};
     projection.source_scopes.fixed_layout = &source_layout_;
     projection.loops=&loops_;projection.cells=&cells_;
-    projection.checked_inputs = &*checked_inputs_;
+    projection.checked_inputs = &method_->inputs;
     std::optional<LoopDeclarations> loop_declarations;
     std::optional<LoopEntryProjection> loop_entries;
     if(!loops_.initializer_roots.empty()) {
@@ -1318,7 +1311,7 @@ class Initializers {
     }
     const RecoveryExpressionInput input{candidate,value_equations_,
         std::span<const ExprId>(completions_).first(completion_count_), original_, {},
-        canonical_order_ ? &*canonical_order_ : nullptr};
+        method_->Order(), &*method_};
     auto prepared = TryPrepareRecoveryProjection(tree_, projection, input, &kind_scratch_, declaration);
     if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
     std::optional<RecoveryProjection> result;
@@ -1502,7 +1495,7 @@ class Initializers {
     if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) throw *error;
     auto facts = std::get<BindingInterference>(std::move(analyzed));
     schedule_.RequireFact(RecoveryFact::kInitializations);
-    auto order = AnalyzeFlowInitializationOrder(flow);
+    auto order = CurrentFacts().projection->TakePlacementOrder();
     if (const auto* error = std::get_if<TreeStructureError>(&order)) throw *error;
     auto initialization_order = std::get<FlowInitializationOrder>(std::move(order));
     std::vector<StorageBinding> bindings;bindings.resize(uses_.size());
@@ -1695,7 +1688,7 @@ class Initializers {
     } else {
       const RecoveryExpressionInput input{plan_, value_equations_,
           std::span<const ExprId>(completions_).first(completion_count_), original_, {},
-          canonical_order_ ? &*canonical_order_ : nullptr};
+          method_ ? method_->Order() : nullptr};
       local = AnalyzeRecoveryValueIdentities(tree_, input);
       bindings = local->bindings;
     }
@@ -2034,10 +2027,13 @@ class Initializers {
     const auto coverage=AnalyzeBindingReadCoverage();
     const auto extents=RetainedExtents();
     const auto& flow=CurrentFlow();
-    std::vector<std::optional<SymbolId>> roots;
-    std::vector<std::uint8_t> discard_rhs;
-    discard_rhs.resize(uses_.size());
-    roots.resize(uses_.size());std::size_t ready=0;
+    PhaseArena memory;
+    std::pmr::vector<std::optional<SymbolId>> roots(uses_.size(), &memory);
+    std::pmr::vector<std::uint8_t> discard_rhs(uses_.size(), &memory);
+    std::pmr::vector<std::optional<SymbolId>> heads(uses_.size(), &memory);
+    std::pmr::vector<std::optional<SymbolId>> next(uses_.size(), &memory);
+    std::pmr::vector<SymbolId> queue(uses_.size(), &memory);
+    std::size_t ready = 0;
     // ECMA-262 2024 FunctionDeclarationInstantiation: only a non-strict,
     // non-arrow simple parameter list may couple formals to mapped arguments.
     // Scope activation initializes catch/self and all body-entry parameters;
@@ -2057,13 +2053,10 @@ class Initializers {
       throw TreeStructureError::kBinding;
     };
     for(std::size_t i=0;i<uses_.size();++i) {
-      constant_heads_[i].reset();constant_next_[i].reset();
-    }
-    for(std::size_t i=0;i<uses_.size();++i) {
       const auto& use=uses_[i];
       const auto symbol=SymbolId{static_cast<std::uint32_t>(i)};
       if(!coverage.writes[i]&&!use.escaped&&implicit(tree_.symbols[i].kind)) {
-        roots[i]=symbol;constant_queue_[ready++]=symbol;continue;
+        roots[i]=symbol;queue[ready++]=symbol;continue;
       }
       // Declaration completion is another initialization event, not an opcode
       // or producer shape. Retain its original value/effects/NamedEvaluation;
@@ -2071,7 +2064,7 @@ class Initializers {
       // prevents stale copies across activation/TDZ/catch/loop boundaries.
       if(!coverage.writes[i]&&!use.escaped&&coverage.declarations[i]&&
           Confined(extents[i],lexical_[coverage.declarations[i]->value])) {
-        roots[i]=symbol;constant_queue_[ready++]=symbol;continue;
+        roots[i]=symbol;queue[ready++]=symbol;continue;
       }
       if(coverage.writes[i]!=1||use.escaped||!coverage.covered_writes[i]||plan_.literals[i])continue;
       const auto& selected=*coverage.covered_writes[i];
@@ -2080,7 +2073,7 @@ class Initializers {
         // Keep observable writes and source/cell storage as roots. Coverage
         // permits copying their successful value, not deleting their completion.
         // A deleted constant store cannot provide retained storage.
-        roots[i]=symbol;constant_queue_[ready++]=symbol;
+        roots[i]=symbol;queue[ready++]=symbol;
         continue;
       }
       const auto rhs=selected.value;
@@ -2088,15 +2081,15 @@ class Initializers {
       // Normal-result identity is shared across sequence, choice and assignment
       // composition. Eliminating storage never authorizes dropping RHS effects.
       if(const auto copy=expressions.bindings[rhs.value];copy && !uses_[copy->value].generation_storage) {
-        constant_next_[i]=constant_heads_[copy->value];constant_heads_[copy->value]=symbol;
-      } else {roots[i]=symbol;constant_queue_[ready++]=symbol;}
+        next[i]=heads[copy->value];heads[copy->value]=symbol;
+      } else {roots[i]=symbol;queue[ready++]=symbol;}
     }
     std::size_t candidates=0;
     for(std::size_t at=0;at<ready;++at) {
-      const auto source=constant_queue_[at];
-      for(auto target=constant_heads_[source.value];target;target=constant_next_[target->value]) {
-        RequireTree(!roots[target->value]&&ready<constant_queue_.size(),TreeStructureError::kOwnership);
-        roots[target->value]=roots[source.value];constant_queue_[ready++]=*target;++candidates;
+      const auto source=queue[at];
+      for(auto target=heads[source.value];target;target=next[target->value]) {
+        RequireTree(!roots[target->value]&&ready<queue.size(),TreeStructureError::kOwnership);
+        roots[target->value]=roots[source.value];queue[ready++]=*target;++candidates;
       }
     }
     if(!candidates)return;
@@ -2496,8 +2489,7 @@ class Initializers {
   std::vector<FlowValueEquation> value_equations_;
   std::vector<ExprId> rest_record_reads_;
   SourceCells cells_;
-  std::optional<RecoveryFlowInputs> checked_inputs_;
-  std::optional<CanonicalRecoveryOrder> canonical_order_;
+  mutable std::optional<analysis::MethodAnalysisContext::Recovery> method_;
   std::vector<SourceBindingScope> original_binding_scopes_;
   std::vector<std::uint8_t> private_bindings_;
   bool has_private_bindings_ = false;
@@ -2507,8 +2499,6 @@ class Initializers {
   bool mapped_arguments_=false;
   std::vector<std::optional<StmtId>> expression_owners_;
   std::vector<std::uint8_t> expression_projections_;
-  std::vector<std::optional<SymbolId>> constant_heads_, constant_next_;
-  std::vector<SymbolId> constant_queue_;
   std::vector<StatementVisit> statements_;
   mutable std::optional<BindingPreferences> original_preferences_;
   std::optional<RecoveryWorklist> worklist_;

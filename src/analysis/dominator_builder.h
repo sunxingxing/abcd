@@ -5,6 +5,7 @@
 #define ABCD_ANALYSIS_DOMINATOR_BUILDER_H_
 
 #include "abcd/analysis/dominators.h"
+#include "../phase_arena.h"
 
 #include <algorithm>
 #include <type_traits>
@@ -142,7 +143,7 @@ class DominatorBuilder {
         if constexpr (kLinkedPredecessors) {
           for (auto edge = graph_.FirstIncoming(node); edge != kAbsent; edge = graph_.NextIncoming(edge)) {
             ++tree_.work.edge_visits;
-            if (!graph_.ValidIncoming(node, edge)) return DominatorError::kInvalidEdge;
+            if (incoming == graph_.EdgeCount() || !graph_.ValidIncoming(node, edge)) return DominatorError::kInvalidEdge;
             ++incoming;
           }
         }
@@ -183,7 +184,7 @@ class DominatorBuilder {
       return std::move(tree_);
     }
     if (!Allocate(nodes_, count) || !Allocate(order_, count) ||
-        !Allocate(stack_, count) || !Allocate(path_, count))
+        !Allocate(stack_, count))
       return DominatorError::kResourceLimit;
     if constexpr (!kBidirectional) {
       if (!Allocate(predecessors_, edges)) return DominatorError::kResourceLimit;
@@ -196,8 +197,8 @@ class DominatorBuilder {
   }
 
  private:
-  template <class T>
-  bool Allocate(std::vector<T>& values, std::size_t count) {
+  template <class T, class Allocator>
+  bool Allocate(std::vector<T, Allocator>& values, std::size_t count) {
     if (count > values.max_size()) return false;
     values.resize(count);
     return true;
@@ -287,14 +288,16 @@ class DominatorBuilder {
     auto cursor = vertex;
     while (nodes_[cursor].ancestor != kAbsent &&
            nodes_[nodes_[cursor].ancestor].ancestor != kAbsent) {
-      path_[length++] = cursor;
+      // ComputeParents runs between the two DFS traversals. Neither has
+      // live frames here, and Eval never nests another Eval.
+      stack_[length++].node = cursor;
       cursor = nodes_[cursor].ancestor;
       ++tree_.work.eval_steps;
     }
     // Reverse the compress recursion. Updating ancestors on descent would lose
     // the minimum-semidominator label on the remaining path.
     while (length != 0) {
-      auto& node = nodes_[path_[--length]];
+      auto& node = nodes_[stack_[--length].node];
       const auto& ancestor = nodes_[node.ancestor];
       if (nodes_[ancestor.label].semi < nodes_[node.label].semi)
         node.label = ancestor.label;
@@ -390,9 +393,10 @@ class DominatorBuilder {
   Adjacency graph_;
   std::uint32_t entry_;
   DominatorTree tree_;
-  std::vector<std::conditional_t<kBidirectional, DfsNode, IndexedDfsNode>> nodes_;
-  std::vector<std::uint32_t> order_, path_, predecessors_;
-  std::vector<DfsFrame> stack_;
+  PhaseArena memory_;
+  std::pmr::vector<std::conditional_t<kBidirectional, DfsNode, IndexedDfsNode>> nodes_{&memory_};
+  std::pmr::vector<std::uint32_t> order_{&memory_}, predecessors_{&memory_};
+  std::pmr::vector<DfsFrame> stack_{&memory_};
   std::uint32_t reachable_ = 0;
 };
 }  // namespace abcd::analysis::detail

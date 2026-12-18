@@ -6,6 +6,7 @@
 #include "numeric_update_recovery.h"
 #include "binding_normalization.h"
 #include "recovery_projection.h"
+#include "method_recovery.h"
 #include "expression_children.h"
 #include "flow_kinds.h"
 #include "flow_kind_scratch.h"
@@ -301,11 +302,44 @@ static void ComputeRecoveryValueIdentity(const FunctionTree& tree,
   },equation);
 }
 
+using MethodRecovery = analysis::MethodAnalysisContext::Recovery;
+
+static MethodRecovery::Node ExpressionNode(const FunctionTree& tree, const RecoveryExpressionInput& input,
+                                           ExprId id, const FlowValueEquation& equation) {
+  const auto& plan = input.bindings;
+  MethodRecovery::Node key;
+  if (const auto transport = plan.transports[id.value]) {
+    key.transport = transport->replacement;
+    return key;
+  }
+  if (const auto replacement = plan.replacements[id.value]) {
+    key.replacement = *replacement;
+    return key;
+  }
+  key.override_source = plan.read_sources[id.value];
+  const auto& node = tree.expressions[id.value].expression;
+  if (const auto* read = std::get_if<SymbolExpr>(&node)) {
+    key.literal = plan.ReadLiteral(id, read->symbol);
+    if (!key.literal) key.binding = plan.ReadBinding(id, read->symbol);
+  } else if (const auto* assignment = std::get_if<AssignmentExpr>(&node)) {
+    if (const auto* target = std::get_if<SymbolTarget>(&assignment->target))
+      key.binding = plan.Storage(target->symbol);
+  } else if (const auto* update = std::get_if<UpdateExpr>(&node)) {
+    key.binding = plan.Storage(update->symbol);
+  }
+  // The planner's fixed instruction equations name syntax children. A
+  // literal override on a non-read is also a changed transfer.
+  if (const auto* primitive = std::get_if<FlowPrimitiveReference>(&equation))
+    key.literal = primitive->primitive;
+  return key;
+}
+
 static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree& tree,
     const RecoveryExpressionInput& input, std::span<const ExprId> order,
     std::span<const std::uint8_t> initialized, std::span<const std::uint8_t> retained,
     std::span<const FlowValueEquation> resolved = {},
-    const RecoveryExpressionStructure* declaration_base = nullptr) {
+    const RecoveryExpressionStructure* declaration_base = nullptr,
+    MethodRecovery* method = nullptr) {
   const MethodPerformanceScope performance(MethodPhase::kProjectionExpressions, true);
   const auto size=tree.expressions.size();
   RequireTree(input.equations.size()==size&&input.bindings.replacements.size()==size&&input.bindings.transports.size()==size&&
@@ -314,7 +348,24 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
   RequireTree(retained.empty()||retained.size()==size,TreeStructureError::kOwnership);
   const auto* children = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
   RecoveryExpressions facts;
-  if (declaration_base) {
+  // Only the bootstrap is incremental. An executable-edge or TDZ result
+  // from a prior candidate is never an input to the joint solve.
+  if (!children || order.data() != input.postorder.data() || order.size() != input.postorder.size() ||
+      resolved.size() != size || !initialized.empty() || !retained.empty() || !input.normal_kinds.empty())
+    method = nullptr;
+  std::unique_ptr<MethodRecovery::Base> building;
+  if (method && !method->base) {
+    building = std::make_unique<MethodRecovery::Base>();
+    building->nodes.resize(size);
+  }
+  auto* delta = method && method->base ? &method->candidate : nullptr;
+  if (delta) {
+    delta->affected.assign(size, 0);
+    delta->changed_edges.clear();
+    delta->changed_bindings.clear();
+    facts = method->base->facts;
+    declaration_base = nullptr;
+  } else if (declaration_base) {
     RequireTree(declaration_base->bindings.size() == size && declaration_base->literals.size() == size &&
                 declaration_base->roots.size() == size && declaration_base->lexical.size() == size,
                 TreeStructureError::kOwnership);
@@ -334,6 +385,33 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
   // Replacement dependencies join canonical child dependencies. No original
   // arena or statement ordering is required for projected value facts.
   for (const auto id:order) {
+    if (method) {
+      const auto i = id.value;
+      const auto key = ExpressionNode(tree, input, id, resolved[i]);
+      if (building) building->nodes[i] = key;
+      else {
+        const auto& previous = method->base->nodes[i];
+        if (key.replacement != previous.replacement || key.transport != previous.transport)
+          delta->changed_edges.push_back(id);
+        if (key.binding != previous.binding || key.literal != previous.literal ||
+            key.override_source != previous.override_source)
+          delta->changed_bindings.push_back(id);
+        bool dirty = key != previous;
+        if (!dirty && !key.transport) {
+          if (key.replacement) dirty = delta->affected[key.replacement->value];
+          else {
+            const auto inputs = children->Children(id);
+            RequireTree(inputs.has_value(), TreeStructureError::kOwnership);
+            for (const auto child : *inputs)
+              if (delta->affected[child.value]) { dirty = true; break; }
+          }
+        }
+        if (!dirty) continue;
+        delta->affected[i] = 1;
+        facts.bindings[i].reset();
+        facts.literals[i].reset();
+      }
+    }
     const auto& node = tree.expressions[id.value].expression;
     const bool required = !retained.empty() && retained[id.value];
     // Normal-completion fact: the result is still the value of this binding.
@@ -390,6 +468,10 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
     });
     facts.evaluations[id.value] = evaluation;
     facts.lexical[id.value]=lexical;
+  }
+  if (building) {
+    building->facts = facts;
+    method->base = std::move(building);
   }
   return facts;
 }
@@ -497,6 +579,9 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
           same(base.transports, view.transports), TreeStructureError::kOwnership);
     }
     RecoveryProjection result;auto input=supplied;
+    if (input.method)
+      RequireTree(input.method->Matches(tree, input) && projection.checked_inputs == &input.method->inputs,
+                  TreeStructureError::kOwnership);
     const CanonicalBindingProjection normalized(tree.symbols.size(), input.bindings.aliases,
         input.bindings.storage);
     input.bindings.aliases = normalized.Aliases();
@@ -514,19 +599,23 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
     const ProjectionEquations resolved(tree, input, workspace ? *workspace : local.emplace());
     {
       result.expressions=AnalyzeOrderedRecoveryExpressions(tree,input,order,{},{},resolved.Rows(),
-          declaration ? &declaration->structure : nullptr);
+          declaration ? &declaration->structure : nullptr, input.method);
       Apply(projection,input,result.expressions);
       projection.canonical_bindings = &normalized;
       projection.canonical_order = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
       if (workspace) workspace->graph.Supply(result.flow);
-      auto built=BuildRecoveryFlow(tree,projection,std::move(result.flow));
+      auto built = input.method ? input.method->BuildCandidate(tree, projection, std::move(result.flow))
+                                : BuildRecoveryFlow(tree, projection, std::move(result.flow));
       if(const auto* error=std::get_if<TreeStructureError>(&built))throw *error;
       result.flow=std::get<RecoveryFlow>(std::move(built));
 
     }
     FlowInitializationProgram initialization_program;
     {
-      auto prepared=BuildFlowInitializationProgram(result.flow);
+      result.entry_ = result.flow.entry;
+      result.topology_ = result.flow.TopologyStamp();
+      auto prepared=BuildFlowInitializationProgram(result.flow, &result.placement_,
+          input.method ? &input.method->topology : nullptr);
       if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
       initialization_program=std::get<FlowInitializationProgram>(std::move(prepared));
     }
@@ -544,7 +633,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
         const FlowEffectInput completion{result.expressions.evaluations,
             result.expressions.normal_stores,{},{}};
         auto analyzed = BuildFlowValueStates(result.flow,
-            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions);
+            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions,&result.paths_);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
         auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program,&resolved);
@@ -573,6 +662,11 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
     auto refined=RefineRecoveryFlowEffects(result.flow,tree,result.expressions.evaluations,
         result.expressions.normal_stores,domains.executable);
     if(const auto* error=std::get_if<TreeStructureError>(&refined))throw *error;
+    // Refinement may remove edges. A full-graph liveness query may consume
+    // the forest only when the original structural graph is still intact.
+    if (result.topology_ != result.flow.TopologyStamp()) result.paths_.reset();
+    if (result.placement_ && !result.placement_->order.Matches(result.flow))
+      result.placement_.reset();
     // Only the joint solve can retire TDZ/conversion exits. Correspondence was
     // checked before it ran; execution count consumes these same-revision
     // solved completions, never raw opcode effects or caller-supplied masks.

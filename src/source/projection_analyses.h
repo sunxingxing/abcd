@@ -32,6 +32,7 @@ struct ProjectionInputs {
   std::span<const FlowValueEquation> equations;
   PrimitiveId undefined;
   RecoveryCost& cost;
+  std::optional<BindingPaths> TakeLivenessPaths() const { return owner_.TakeLivenessPaths(); }
   std::vector<std::uint8_t> TakeReachability() const { return owner_.TakeReachability(); }
 
  private:

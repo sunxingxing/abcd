@@ -21,10 +21,11 @@ void FlowWrites::Observe(const FlowReference& reference, std::size_t events) {
 
 std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const RecoveryFlow& flow, FlowReachability* reached, const FunctionTree* tree, const FlowEffectInput* completion,
-    std::optional<BindingActions>* retain_actions) {
+    std::optional<BindingActions>* retain_actions, std::optional<BindingPathIndex>* retain_paths) {
   using Error=TreeStructureError;
   try {
     if (retain_actions) retain_actions->reset();
+    if (retain_paths) retain_paths->reset();
     const MethodPerformanceScope performance(MethodPhase::kFlowValueStates, true);
     PhaseArena memory;
     FlowValueStates result;result.owner=&flow;result.topology=flow.TopologyStamp();
@@ -74,7 +75,7 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         }
       }
     }
-    LiveBindings facts(flow.events.size(), flow.bindings.size());
+    LiveBindings facts(flow.events.size(), flow.bindings.size(), &memory);
     std::pmr::vector<LiveBinding> queries(&memory);
     const auto add=[&](LiveBinding fact){if(facts.Insert(fact))queries.push_back(fact);};
     for (const auto& reference : flow.references) {
@@ -123,10 +124,10 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     facts.Publish(result.states);
     result.canonical.resize(result.states.size());
     for(std::size_t i=0;i<result.states.size();++i){result.canonical[i]=canonical(result.states[i]).point;}
-    // Refinement can retire edges and change callback effects. Reuse only
-    // the immutable action rows, never this traversal's predecessor forest.
-    if (retain_actions && count > kDirectBindingFlowSize && actions.HasObservableBinding())
-      retain_actions->emplace(std::move(actions));
+    if (count > kDirectBindingFlowSize && actions.HasObservableBinding()) {
+      if (retain_paths) *retain_paths = std::move(paths).ReleaseComplete();
+      if (retain_actions) retain_actions->emplace(std::move(actions));
+    }
     return result;
   }catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
   catch(const std::length_error&){return Error::kResourceLimit;}

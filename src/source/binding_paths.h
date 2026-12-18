@@ -4,16 +4,27 @@
 #define ABCD_SOURCE_BINDING_PATHS_H_
 #include "flow_dominance.h"
 #include "binding_actions.h"
+#include "../phase_arena.h"
 
 namespace abcd::source {
-class BindingPaths {
+// Pointer-free path data can move with a projection. Callback boundaries
+// belong only to the conservative solve and are never consulted by liveness.
+struct BindingPathIndex {
+  struct MapNode {FlowLink left,right;FlowPoint value;};
+  std::vector<MapNode> maps;
+  struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
+  std::vector<State> states;
+};
+class BindingPaths : private BindingPathIndex {
  public:
   BindingPaths(const RecoveryFlow& flow, const BindingActions& actions, std::span<const std::uint8_t> reachable = {},
       std::vector<SoleFlowEdge> parents = {}) : flow(flow),reachable(reachable) {
     using Error=TreeStructureError;
     const auto count=flow.events.size();
     RequireTree(count<=UINT32_MAX,Error::kResourceLimit);
-    std::vector<FlowPoint> pending;
+    PhaseArena memory;
+    std::pmr::vector<FlowPoint> pending(&memory);
+    std::size_t expected = count;
     // Single-predecessor regions form a forest even when a node branches.
     // This is sparse evaluation graph construction, never a recovery admission:
     // every other edge is retained at an explicit join/unit boundary.
@@ -39,9 +50,12 @@ class BindingPaths {
     RequireTree((!supplied || parents.size()==count) && (reachable.empty() || reachable.size()==count), Error::kOwnership);
     if (!supplied) parents.resize(count);
     for(std::size_t i=0;i<count;++i) {
-      if(!reachable.empty()&&!reachable[i])continue;
-      RequireTree((!supplied || parents.size()==count) && (reachable.empty() || reachable.size()==count), Error::kOwnership);
-    if (!supplied) for (auto edge = flow.events[i].incoming; edge; edge = flow.edges[*edge].incoming) {
+      if (!reachable.empty() && !reachable[i]) {
+        --expected;
+        if (flow.events[i].incoming || flow.events[i].outgoing) complete_ = false;
+        continue;
+      }
+      if (!supplied) for (auto edge = flow.events[i].incoming; edge; edge = flow.edges[*edge].incoming) {
         RequireTree(flow.edges[*edge].from.value<count,Error::kTarget);
         if (reachable.empty() || reachable[flow.edges[*edge].from.value]) parents[i].Add(*edge);
       }
@@ -56,7 +70,8 @@ class BindingPaths {
     states.resize(count);
     // Liveness includes unreachable cycles. Their predecessor chains can
     // lack a root; keep identity until a rooted traversal proves a skip.
-    if(reachable.empty())for(std::uint32_t i=0;i<count;++i)states[i].root=FlowPoint{i};
+    for (std::uint32_t i=0; i<count; ++i)
+      if (reachable.empty() || !reachable[i]) states[i].root=FlowPoint{i};
     const auto set=[&](auto&& self,FlowLink prior,std::size_t first,std::size_t last,SymbolId binding,FlowPoint value)->FlowLink {
       RequireTree(first<last&&binding.value>=first&&binding.value<last,Error::kBinding);
       RequireTree(maps.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
@@ -84,16 +99,16 @@ class BindingPaths {
         if(parents[target.value].Is(*edge))pending.push_back(target);
       }
     }
-    if(!reachable.empty()) {
-      const auto reached=std::ranges::count(reachable,std::uint8_t{1});
-      RequireTree(visited==static_cast<std::size_t>(reached),Error::kOwnership);
-    }
+    if (!reachable.empty()) RequireTree(visited == expected, Error::kOwnership);
+  }
+  std::optional<BindingPathIndex> ReleaseComplete() && {
+    if (!complete_) return {};
+    return std::move(static_cast<BindingPathIndex&>(*this));
   }
   LiveBinding Source(LiveBinding fact, bool callbacks) const {
     using Error=TreeStructureError;
     const auto count=states.size();
-
-
+    RequireTree(!callbacks || !structural_only_, Error::kOwnership);
     RequireTree(fact.point.value<count&&fact.binding.value<flow.bindings.size(),Error::kOwnership);
     if(!reachable.empty()&&!reachable[fact.point.value])return fact;
     const auto& state=states[fact.point.value];
@@ -111,12 +126,13 @@ class BindingPaths {
     return LiveBinding{point,fact.binding};
   }
  private:
+  friend struct RecoveryProjection;
+  BindingPaths(const RecoveryFlow& owner, BindingPathIndex&& data)
+      : BindingPathIndex(std::move(data)), flow(owner), structural_only_(true) {}
   const RecoveryFlow& flow;
   std::span<const std::uint8_t> reachable;
-  struct MapNode {FlowLink left,right;FlowPoint value;};
-  std::vector<MapNode> maps;
-  struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
-  std::vector<State> states;
+  bool complete_ = true;
+  bool structural_only_ = false;
 };
 std::variant<FlowLiveness,TreeStructureError> AnalyzeInitializerLiveness(
     const RecoveryFlow&, const BindingActions* = nullptr);
