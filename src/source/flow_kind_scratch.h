@@ -5,11 +5,14 @@
 #define ABCD_SOURCE_FLOW_KIND_SCRATCH_H_
 
 #include "recovery_flow.h"
+#include "flow_constants.h"
 
 namespace abcd::source {
 // One planner owns this storage. Only capacity survives between solves.
 // No result, tree pointer or candidate-specific proof escapes through it.
 struct FlowKindScratch {
+  // Only the allocation survives. Resolve every row for each proposal.
+  std::vector<FlowValueEquation> equations;
   struct NodeId { std::uint32_t value; };
   enum class DependencyKind : std::uint8_t { kValue, kNumeric, kProvenance, kReadiness, kEffects, kControl };
   struct Guard { FlowLink edge; bool user_code = false; };

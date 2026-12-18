@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_FLOW_KINDS_H_
 #define ABCD_SOURCE_FLOW_KINDS_H_
+#include "flow_constants.h"
 #include "flow_liveness.h"
 #include "flow_value_states.h"
 #include "truth_domains.h"
@@ -10,6 +11,19 @@ namespace abcd::source {
 struct RecoveryExpressionInput;
 struct FlowKindScratch;
 struct FlowInitializationProgram;
+class ProjectionEquations {
+ public:
+  ProjectionEquations(const FunctionTree&, const RecoveryExpressionInput&, FlowKindScratch&);
+  ProjectionEquations(const ProjectionEquations&) = delete;
+  ProjectionEquations& operator=(const ProjectionEquations&) = delete;
+  ~ProjectionEquations();
+  const RecoveryExpressionInput& input;
+  FlowKindScratch& scratch;
+  std::span<const FlowValueEquation> Rows() const { return rows_; }
+ private:
+  // Keep the active rows private, even if a nested query borrows the scratch.
+  std::vector<FlowValueEquation> rows_;
+};
 struct FlowNormalKinds {
   std::vector<analysis::ValueKinds> expressions;
   std::vector<TruthDomains> truths;
@@ -44,6 +58,6 @@ struct FlowNormalKinds {
     const FunctionTree&,const RecoveryFlow&,const FlowValueStates&,
     const RecoveryExpressionInput&,
     const FlowEffectInput* completion = nullptr,const FlowInitializationProgram* initialization = nullptr,
-    FlowKindScratch* workspace = nullptr);
+    const ProjectionEquations* prepared = nullptr);
 }  // namespace abcd::source
 #endif

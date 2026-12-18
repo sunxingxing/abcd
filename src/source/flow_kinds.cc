@@ -14,6 +14,26 @@
 #include <stdexcept>
 #include <type_traits>
 namespace abcd::source {
+ProjectionEquations::ProjectionEquations(const FunctionTree& tree, const RecoveryExpressionInput& source,
+                                         FlowKindScratch& workspace)
+    : input(source), scratch(workspace) {
+  const auto count = tree.expressions.size();
+  const auto& plan = input.bindings;
+  RequireTree(input.equations.size() == count && plan.replacements.size() == count &&
+      plan.transports.size() == count && plan.read_literals.size() == count &&
+      plan.read_sources.size() == count, TreeStructureError::kOwnership);
+  RequireTree(count <= std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
+  rows_.swap(scratch.equations);
+  rows_.clear();
+  rows_.reserve(count);
+  for (std::uint32_t i = 0; i < count; ++i)
+    rows_.push_back(ProjectedRecoveryEquation(input, ExprId{i}));
+}
+ProjectionEquations::~ProjectionEquations() {
+  rows_.clear();
+  rows_.swap(scratch.equations);
+}
+
 namespace {
 struct ValueStateView {
   LiveBindingView live_in;
@@ -22,7 +42,8 @@ struct ValueStateView {
 };
 std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live, FlowKindScratch& scratch,
-    const RecoveryExpressionInput& input,const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
+    const RecoveryExpressionInput& input,const FlowEffectInput* completion,const FlowInitializationProgram* initialization,
+    const ProjectionEquations* prepared = nullptr) {
   const MethodPerformanceScope performance(MethodPhase::kFlowNormalKinds, true);
   using K=analysis::ValueKinds;using Error=TreeStructureError;
   try {
@@ -65,11 +86,10 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // The projection's equations stay fixed while their values and the
     // executable completions widen. Resolve aliases and overrides once for
     // dependency construction and every later worklist visit.
-    std::vector<FlowValueEquation> equations;
-    equations.reserve(expressions);
-    for (std::uint32_t i = 0; i < expressions; ++i) {
-      equations.push_back(ProjectedRecoveryEquation(input, ExprId{i}));
-    }
+    std::optional<ProjectionEquations> local;
+    if (!prepared) prepared = &local.emplace(tree, input, scratch);
+    const auto equations = prepared->Rows();
+    RequireTree(&prepared->input == &input && equations.size() == expressions, Error::kOwnership);
     std::vector<K> values,entries,original_results;
     std::vector<TruthDomains> truths;
     scratch.Reset(count);
@@ -902,11 +922,11 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,const FlowValueStates& states,
     const RecoveryExpressionInput& input,
     const FlowEffectInput* completion,const FlowInitializationProgram* initialization,
-    FlowKindScratch* workspace) {
+    const ProjectionEquations* prepared) {
   if((states.completion && (states.completion!=completion||states.tree!=&tree))||states.owner!=&flow||states.topology!=flow.TopologyStamp()||
       states.canonical.size()!=states.states.size())return TreeStructureError::kOwnership;
   FlowKindScratch local;
   return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical},
-                              workspace ? *workspace : local,input,completion,initialization);
+                              prepared ? prepared->scratch : local,input,completion,initialization,prepared);
 }
 }  // namespace abcd::source
