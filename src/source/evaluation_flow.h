@@ -6,11 +6,11 @@
 
 #include "evaluation_plan.h"
 #include "../analysis/phased_availability_scope.h"
-#include "../analysis/value_use_topology.h"
+#include "../analysis/method_analysis_context.h"
 
 namespace abcd::source {
 inline bool EvaluationHasLivePhi(const analysis::ValueProgram& graph) {
-  if (const auto* topology = analysis::ScopedValueUseTopology::Checked(graph)) {
+  if (const auto* topology = analysis::MethodAnalysisContext::Checked(graph)) {
     return topology->has_live_phi;
   }
   bool has_phi = false;

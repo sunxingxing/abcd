@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "value_operation.h"
-#include "value_use_topology.h"
+#include "method_analysis_context.h"
 
 namespace abcd::analysis {
 namespace {
@@ -138,7 +138,7 @@ std::variant<ValueUseTopology, ValueGraphError> CheckValueUseTopology(const Valu
 
 std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
     const ValueProgram& program) {
-  auto* scope = ScopedValueUseTopology::Match(program);
+  auto* scope = MethodAnalysisContext::Match(program);
   if (!scope) return CheckValueUseTopology(program);
   if (scope->checked_) return *scope->checked_;
   auto proof = CheckValueUseTopology(program);

@@ -10,7 +10,7 @@
 namespace abcd::source {
 struct ModuleEvaluationIndex;
 [[nodiscard]] const analysis::DominatorTree& NormalSelectionDominators(
-    const analysis::ValueProgram&, std::optional<analysis::ValueFlowProof>&);
+    const analysis::ValueProgram&, std::optional<analysis::MethodOrder>&);
 // Borrow the distinct scalar predicates of a verified short-circuit decision.
 // Their shared ports must include the original entry and exhaust the normal
 // incoming edges. The caller supplies the target's existing incoming census.
@@ -30,7 +30,7 @@ class SelectionArmCoverage {
   // availability proof for this graph across discovery and published replay.
   SelectionArmCoverage(const analysis::ValueProgram&, const EvaluationPlan&,
       std::span<const SelectionRegion>, const ModuleEvaluationIndex&,
-      std::optional<analysis::ValueFlowProof>&);
+      std::optional<analysis::MethodOrder>&);
   SelectionArmCoverage(const SelectionArmCoverage&) = delete;
   SelectionArmCoverage& operator=(const SelectionArmCoverage&) = delete;
   SelectionArmCoverage(SelectionArmCoverage&&) = delete;
@@ -64,7 +64,7 @@ class SelectionArmCoverage {
       std::optional<analysis::WorkBlockId> enclosing_arm = {}) const;
   [[nodiscard]] bool Owns(analysis::OpId root, analysis::OpId operation) const;
  private:
-  void CheckAvailability(std::optional<analysis::ValueFlowProof>&);
+  void CheckAvailability(std::optional<analysis::MethodOrder>&);
   void Build(const EvaluationPlan&, std::span<const SelectionRegion>, const ModuleEvaluationIndex*);
   [[nodiscard]] bool CoversRegion(analysis::WorkBlockId,
       std::span<const analysis::OpId>) const;
@@ -82,7 +82,7 @@ class SelectionArmCoverage {
   void IndexDominatedOwners();
   std::vector<OwnershipRange> dominated_owners_;
   const analysis::ValueProgram& graph_;
-  std::optional<analysis::ValueFlowProof> owned_availability_;
+  std::optional<analysis::MethodOrder> owned_availability_;
   const analysis::DominatorTree* dominators_ = nullptr;
   std::vector<Events> events_;
   std::vector<std::size_t> prefix_;

@@ -34,7 +34,7 @@
 #include "abcd/analysis/dominators.h"
 #include "../analysis/phased_availability_scope.h"
 #include "../analysis/value_flow.h"
-#include "../analysis/value_use_topology.h"
+#include "../analysis/method_analysis_context.h"
 
 #include <limits>
 #include <bit>
@@ -574,7 +574,7 @@ class FamilyTrees {
         Require(input.Proof().receiver == analysis::FrameReceiver::kUnknown || input.MatchesOwner(context), FamilyTreeError::kContext);
       } else Require(lookup_ && phase->MatchesOwner(context), FamilyTreeError::kContext);
       const auto& graph = function.Graph();
-      const analysis::ScopedValueUseTopology value_uses(graph);
+      analysis::MethodAnalysisContext method_analysis(graph);
       const bool has_carried_topology = graph.environment_renewal && graph.environment_renewal->CarriedTopology();
       Require(!has_carried_topology || IsModuleFamilyDestination(family.destination),
           FamilyTreeError::kContext);
@@ -612,11 +612,10 @@ class FamilyTrees {
         Reserve(additional_aliases, additional.size());
         additional_aliases.assign(additional.begin(), additional.end());
       }
-      std::optional<analysis::PhasedAvailabilityScope> phase_availability;
       const auto ensure_availability = [&] {
-        if (!phase || phase_availability) return;
+        if (!phase) return;
         const bool guarded_member = member.object_descriptors && member.object_descriptors->projection.guarded_operands;
-        phase_availability.emplace(graph, guarded_member ? &phase->GuardedReads() : nullptr);
+        method_analysis.EnsurePhased(guarded_member ? &phase->GuardedReads() : nullptr);
       };
       std::optional<DerivedProjection> derived;
       std::optional<PhasedDerivedProjection> phased_derived;
@@ -1244,7 +1243,7 @@ class FamilyTrees {
       // No tree mutation follows the final semantic check. Reuse its actual
       // correspondence; a default-signature rewrite above replaces the proof.
       Require(constructed.flow.has_value(), FamilyTreeError::kContext);
-      phase_availability.reset();
+      method_analysis.ReleaseFlow();
       normal_plans.reset();
       normal_control.reset();
       auto flow = std::move(*constructed.flow);

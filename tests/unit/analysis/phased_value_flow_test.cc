@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/analysis/value_flow.h"
+#include "../../../src/analysis/method_analysis_context.h"
 #include "../../../src/analysis/phased_availability_scope.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_rewrite.h"
@@ -110,6 +111,29 @@ ValueProgram HandlerJoin() {
 int main() {
   using abcd::test::Check;
   auto graph = ReadAndCatch();
+  {
+    MethodAnalysisContext method(graph);
+    method.EnsurePhased();
+    const auto proof = std::get<MethodOrder>(VerifyMethodOrder(graph));
+    Check(proof.shared && &proof.Tree() == PhasedAvailabilityScope::Dominators(graph));
+    const auto* commits = MethodAnalysisContext::Commits(graph);
+    Check(commits && commits->size() == 3 && (*commits)[0] == WorkBlockId{1} &&
+          (*commits)[1] == WorkBlockId{3} && (*commits)[2] == WorkBlockId{5});
+    auto other = graph;
+    Check(!proof.Matches(other) && !MethodAnalysisContext::Commits(other));
+    other.phases[3].operation = OpId{0};
+    {
+      const EnsureMethodAnalysis nested(other);
+      Check(!MethodAnalysisContext::Commits(other));
+      Check(!MethodAnalysisContext::Commits(graph));
+    }
+    Check(MethodAnalysisContext::Commits(graph) == commits);
+    method.ReleaseFlow();
+    Check(!PhasedAvailabilityScope::Verified(graph));
+    Check(proof.Tree().nodes.size() == graph.blocks.size());
+    Check(!MethodAnalysisContext::ShareNormalDominators(graph));
+  }
+  Check(!MethodAnalysisContext::ActiveFor(graph));
   Check(!VerifyValueUses(graph));
   const auto checked = VerifyPhasedValueFlow(graph);
   Check(std::holds_alternative<PhasedValueFlowProof>(checked));
@@ -127,6 +151,8 @@ int main() {
       Check(!PhasedAvailabilityScope::Verified(graph));
       Check(PhasedAvailabilityScope::Dominators(graph) == nullptr);
       Check(!PhasedAvailabilityScope::ShareDominators(graph));
+      Check(std::get<ValueAvailabilityError>(VerifyMethodOrder(graph)) ==
+            ValueAvailabilityError::kInvalidGraph);
       Check(std::get<ValueAvailabilityError>(VerifyPhasedValueFlow(graph)) ==
             ValueAvailabilityError::kInvalidGraph);
       --graph.revision.value;

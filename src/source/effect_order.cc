@@ -6,7 +6,7 @@
 #include "cell_evaluation.h"
 #include "recovery_scratch.h"
 #include "../analysis/phased_availability_scope.h"
-#include "../analysis/value_use_topology.h"
+#include "../analysis/method_analysis_context.h"
 #include <algorithm>
 #include <new>
 #include <stdexcept>
@@ -102,10 +102,10 @@ std::variant<EffectOrderFacts, analysis::ValueAvailabilityError> BuildOrder(
         }
         if (language_effects) result.completions[i] = completion;
       }
-    } else if (ScopedValueUseTopology::ActiveFor(graph)) {
+    } else if (MethodAnalysisContext::ActiveFor(graph)) {
       if (const auto error = CheckNormalValueFlow(graph)) return *error;
       if (language_effects)
-        result.shared_dominators = ScopedValueUseTopology::ShareNormalDominators(graph);
+        result.shared_dominators = MethodAnalysisContext::ShareNormalDominators(graph);
     } else {
       auto verified = VerifyValueFlow(graph);
       if (const auto* error = std::get_if<Error>(&verified)) return *error;

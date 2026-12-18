@@ -1,11 +1,11 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#ifndef ABCD_ANALYSIS_VALUE_USE_TOPOLOGY_H_
-#define ABCD_ANALYSIS_VALUE_USE_TOPOLOGY_H_
+#ifndef ABCD_ANALYSIS_METHOD_ANALYSIS_CONTEXT_H_
+#define ABCD_ANALYSIS_METHOD_ANALYSIS_CONTEXT_H_
 
 #include <memory>
-#include "value_flow.h"
+#include "phased_availability_scope.h"
 
 namespace abcd::analysis {
 namespace detail { class NormalValueImport; }
@@ -27,18 +27,32 @@ struct NormalFlowAnalysis {
   std::vector<std::size_t> predecessors;
 };
 
-// A method can lend one immutable graph to its candidate builders and
-// validators. Use topology and availability are separate facts. Only a
-// successful availability check can publish the latter.
-class ScopedValueUseTopology {
+// Per active method occurrence. No cache lives on the worker between
+// methods. A suspended family retains the method input, never this scratch.
+// Standalone callers establish a local context. Nested work for a different
+// graph cannot match the parent, even at the same revision.
+class MethodAnalysisContext final {
  public:
-  explicit ScopedValueUseTopology(const ValueProgram& program)
+  explicit MethodAnalysisContext(const ValueProgram& program)
       : program_(program), revision_(program.revision), cfg_(program.cfg_revision),
         previous_(active_) { active_ = this; }
-  ~ScopedValueUseTopology() { active_ = previous_; }
-  ScopedValueUseTopology(const ScopedValueUseTopology&) = delete;
-  ScopedValueUseTopology& operator=(const ScopedValueUseTopology&) = delete;
-  // Only consumers that outlive the scope promote the tree to shared storage.
+  ~MethodAnalysisContext() { active_ = previous_; }
+  MethodAnalysisContext(const MethodAnalysisContext&) = delete;
+  MethodAnalysisContext& operator=(const MethodAnalysisContext&) = delete;
+  void EnsurePhased(const GuardedReads* guarded = nullptr) {
+    if (!phased_ && Match(program_) == this && !program_.phases.empty())
+      phased_.emplace(program_, guarded);
+  }
+  // End the analysis phase as soon as its consumers have finished. The
+  // checked use topology remains valid until the method scope ends.
+  void ReleaseFlow() {
+    phased_.reset();
+    commits_.reset();
+    normal_.reset();
+  }
+  using CommitIndex = std::vector<std::optional<WorkBlockId>>;
+  [[nodiscard]] static const CommitIndex* Commits(const ValueProgram&);
+  // Promote only when a consumer needs a stable tree across other queries.
   [[nodiscard]] static std::shared_ptr<const DominatorTree> ShareNormalDominators(
       const ValueProgram& program);
   [[nodiscard]] static bool ActiveFor(const ValueProgram& program) {
@@ -53,20 +67,32 @@ class ScopedValueUseTopology {
   friend std::variant<ValueUseTopology, ValueGraphError> VerifyValueUseTopology(
       const ValueProgram&);
   friend class detail::NormalValueImport;
-  inline static thread_local ScopedValueUseTopology* active_ = nullptr;
+  inline static thread_local MethodAnalysisContext* active_ = nullptr;
   friend std::optional<ValueAvailabilityError> CheckNormalValueFlow(const ValueProgram&);
   friend std::optional<ValueAvailabilityError> CheckValueOnlyRewrite(
       const ValueProgram&, const ValueProgram&);
-  static ScopedValueUseTopology* Match(const ValueProgram& program) {
+  static MethodAnalysisContext* Match(const ValueProgram& program) {
     return active_ && &active_->program_ == &program && active_->revision_ == program.revision &&
         active_->cfg_ == program.cfg_revision ? active_ : nullptr;
   }
   const ValueProgram& program_;
   const IrRevision revision_;
   const CfgRevision cfg_;
-  ScopedValueUseTopology* const previous_;
+  MethodAnalysisContext* const previous_;
+  std::optional<PhasedAvailabilityScope> phased_;
+  mutable std::optional<CommitIndex> commits_;
   mutable std::optional<ValueUseTopology> checked_;
   mutable std::optional<NormalFlowAnalysis> normal_;
+};
+// Keep the active context if this call is inside an existing method.
+// For independent, public entry points, release the local state on return.
+class EnsureMethodAnalysis final {
+ public:
+  explicit EnsureMethodAnalysis(const ValueProgram& graph) {
+    if (!MethodAnalysisContext::ActiveFor(graph)) local_.emplace(graph);
+  }
+ private:
+  std::optional<MethodAnalysisContext> local_;
 };
 }  // namespace abcd::analysis
 

@@ -3330,7 +3330,7 @@ std::vector<std::uint8_t> LocalJointDomains(const ValueProgram& graph,
   std::vector<std::uint8_t> eligible;
   eligible.resize(proofs.size());
   {
-    std::optional<ValueFlowProof> availability;
+    std::optional<MethodOrder> availability;
     std::vector<OpId> keep_calls;
     if (!references.empty()) {
       // Only a joint keep can require the saved prefix and later predicates

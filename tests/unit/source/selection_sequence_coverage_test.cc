@@ -167,15 +167,23 @@ void Check(unsigned count,unsigned copies,bool split,bool backwards,bool final_w
     test::Check(rejected);
 
     const auto modules = std::get<ModuleEvaluationIndex>(IndexModuleEvaluations(graph, plan.modules));
-    std::optional<ValueFlowProof> availability;
+    std::optional<MethodOrder> availability;
     {
       SelectionArmCoverage shared(graph, plan, {}, modules, availability);
       test::Check(shared.CoversSequence(*entry, first_roots));
     }
-    const auto* original_tree = availability->dominators.nodes.data();
+    const auto* original_tree = availability->Tree().nodes.data();
+    auto unrelated = graph;
+    bool wrong_owner = false;
+    try {
+      (void)NormalSelectionDominators(unrelated, availability);
+    } catch (TreeStructureError error) {
+      wrong_owner = error == TreeStructureError::kOwnership;
+    }
+    test::Check(wrong_owner);
     SelectionArmCoverage reused(graph, plan, {}, modules, availability);
     test::Check(reused.CoversSequence(*entry, first_roots));
-    test::Check(availability->dominators.nodes.data() == original_tree);
+    test::Check(availability->Tree().nodes.data() == original_tree);
   }
 }
 void CheckLinearSuffix(bool backwards) {

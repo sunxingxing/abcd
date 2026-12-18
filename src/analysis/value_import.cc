@@ -481,7 +481,7 @@ detail::NormalValueImport::NormalValueImport(
 }
 
 std::variant<ValueSimplifyStats, ValueSimplifyError> detail::NormalValueImport::Simplify() {
-  if (!scope_ || ScopedValueUseTopology::Match(graph_) != &*scope_)
+  if (!scope_ || MethodAnalysisContext::Match(graph_) != &*scope_)
     return ValueSimplifyError::kStaleRevision;
   const auto revision = graph_.revision;
   const auto cfg = graph_.cfg_revision;

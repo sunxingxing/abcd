@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cell_initialization.h"
+#include "../analysis/method_analysis_context.h"
 #include "environment_renewal_binding.h"
 
 #include <limits>
@@ -44,8 +45,10 @@ bool CarriedRestore(const analysis::ValueProgram& graph, analysis::OpId id) {
       IsCarriedRestoreOperand(graph, id, use);
 }
 struct InitializationFlow {
-  analysis::DominatorTree dominance;
-  std::vector<std::optional<analysis::WorkBlockId>> commits;
+  analysis::DominatorTree owned;
+  std::shared_ptr<const analysis::DominatorTree> shared;
+  std::span<const std::optional<analysis::WorkBlockId>> commits;
+  const analysis::DominatorTree& Dominance() const { return shared ? *shared : owned; }
 };
 InitializationFlow Prepare(const analysis::ValueProgram& graph,
     const analysis::ValueEnvironments& environments, const CellPlan& cells,
@@ -76,22 +79,21 @@ InitializationFlow Prepare(const analysis::ValueProgram& graph,
   }
   InitializationFlow result;
   if (mode == InitializationMode::kPhased) {
-    result.commits.resize(graph.ops.size());
-    for (std::uint32_t block = 0; block < graph.blocks.size(); ++block) {
-      const auto& phase = graph.phases[block];
-      if (phase.phase == analysis::ExceptionPhase::kCommit) {
-        Require(phase.operation && !result.commits[phase.operation->value], Error::kCells);
-        result.commits[phase.operation->value] = analysis::WorkBlockId{block};
-      }
-    }
+    const auto* commits = analysis::MethodAnalysisContext::Commits(graph);
+    Require(commits != nullptr, Error::kCells);
+    result.commits = *commits;
+    result.shared = analysis::PhasedAvailabilityScope::ShareDominators(graph);
+  } else {
+    result.shared = analysis::MethodAnalysisContext::ShareNormalDominators(graph);
   }
+  if (result.shared) return result;
   auto built = analysis::BuildValueDominators(graph, {});
   if (const auto* error = std::get_if<analysis::DominatorError>(&built)) {
     if (*error == analysis::DominatorError::kResourceLimit) throw Error::kResourceLimit;
     if (*error == analysis::DominatorError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kCells;
   }
-  result.dominance = std::get<analysis::DominatorTree>(std::move(built));
+  result.owned = std::get<analysis::DominatorTree>(std::move(built));
   return result;
 }
 bool Before(const analysis::ValueProgram& graph, const InitializationFlow& flow,
@@ -99,10 +101,10 @@ bool Before(const analysis::ValueProgram& graph, const InitializationFlow& flow,
   const auto& first = graph.ops[a.value]; const auto& second = graph.ops[b.value];
   if (!flow.commits.empty()) {
     const auto commit = flow.commits[a.value];
-    return commit && flow.dominance.Dominates({commit->value}, {second.block.value});
+    return commit && flow.Dominance().Dominates({commit->value}, {second.block.value});
   }
   return first.block == second.block ? first.order < second.order :
-      flow.dominance.Dominates({first.block.value}, {second.block.value});
+      flow.Dominance().Dominates({first.block.value}, {second.block.value});
 }
 struct Undo { CellId cell; std::optional<analysis::OpId> previous; };
 struct Frame { std::uint32_t end; std::size_t undo; };
@@ -110,6 +112,7 @@ std::variant<std::uint64_t, CellInitializationError> VerifyInitializations(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& cells, analysis::ClosureWrites writes, const CellInitializations& plan, InitializationMode mode) {
   try {
+    const analysis::EnsureMethodAnalysis method_analysis(graph);
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
     Require(plan.closure_writes == writes && plan.reads.size() == graph.ops.size(), Error::kWitness);
     const auto dom = Prepare(graph, environments, cells, writes, mode);
@@ -145,6 +148,7 @@ std::variant<CellInitializations, CellInitializationError> BuildInitializations(
     const CellPlan& cells, analysis::ClosureWrites writes,
     InitializationMode mode) {
   try {
+    const analysis::EnsureMethodAnalysis method_analysis(graph);
     const auto dom = Prepare(graph, environments, cells, writes, mode);
     CellInitializations plan{graph.revision, graph.cfg_revision, writes}; plan.reads.resize(graph.ops.size());
     std::vector<std::optional<analysis::OpId>> state; state.resize(cells.cells.size());
@@ -158,7 +162,7 @@ std::variant<CellInitializations, CellInitializationError> BuildInitializations(
     std::vector<analysis::WorkBlockId> order; order.resize(graph.blocks.size());
     std::size_t reachable = 0;
     for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
-      const auto begin = dom.dominance.nodes[b].begin;
+      const auto begin = dom.Dominance().nodes[b].begin;
       // Fresh phased flow admits only explicit throw's provenance-only dead
       // Commit. It neither executes stores nor introduces a source binding.
       if (begin == 0 && mode == InitializationMode::kPhased) continue;
@@ -184,7 +188,7 @@ std::variant<CellInitializations, CellInitializationError> BuildInitializations(
       else { Require(state[cell.value].has_value(), Error::kUninitialized); plan.reads[id.value] = StoredInitialization{*state[cell.value]}; }
     };
     for (const auto block : order) {
-      const auto interval = dom.dominance.nodes[block.value];
+      const auto interval = dom.Dominance().nodes[block.value];
       while (!stack.empty() && stack.back().end <= interval.begin) {
         const auto marker = stack.back().undo; stack.pop_back();
         while (undo.size() > marker) { const auto old = undo.back(); undo.pop_back(); state[old.cell.value] = old.previous; }

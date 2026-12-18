@@ -43,11 +43,9 @@ inline EvaluationFlowOrder CheckPhiFlow(const analysis::ValueProgram& graph,
   std::optional<analysis::ValueAvailabilityError> failure;
   switch (kind) {
     case PhiFlow::kNormal: {
-      const auto flow = analysis::VerifyValueFlow(graph);
-      if (const auto* proof = std::get_if<analysis::ValueFlowProof>(&flow)) {
-        return {};
-      }
-      failure = std::get<analysis::ValueAvailabilityError>(flow); break;
+      failure = analysis::CheckNormalValueFlow(graph);
+      if (!failure) return {};
+      break;
     }
     case PhiFlow::kPhased: {
       EvaluationFlowOrder order;
