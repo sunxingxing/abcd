@@ -3,37 +3,56 @@
 
 #include "abcd/analysis/module_slot_set.h"
 
-#include <limits>
-#include <stdexcept>
+#include <bit>
 
 namespace abcd::analysis {
 namespace {
-constexpr unsigned kSlotBits = std::numeric_limits<decltype(analysis::ModuleSlot::value)>::digits;
+constexpr unsigned kPageSize = std::numeric_limits<std::uint64_t>::digits;
+constexpr std::uint64_t Member(std::uint16_t slot) {
+  return std::uint64_t{1} << (slot % kPageSize);
+}
 }
 struct ModuleSlotSet::Node {
-  std::shared_ptr<const Node> zero, one;
+  // Only materialize branching bits. Each leaf represents 64 consecutive
+  // slots; each branch keeps a representative page from its subtree.
+  using Ptr = std::shared_ptr<const Node>;
+  unsigned page, split;
+  std::uint64_t members;
+  Ptr zero, one;
+
+  static Ptr Insert(const Ptr& old, unsigned page, std::uint64_t member) {
+    if (!old) return std::make_shared<Node>(page, 0u, member, Ptr{}, Ptr{});
+    const auto split = std::bit_floor(page ^ old->page);
+    if (split > old->split) {
+      // The first differing bit lies in the compressed prefix. Reuse the
+      // whole subtree as one child of the new branch.
+      auto leaf = std::make_shared<Node>(page, 0u, member, Ptr{}, Ptr{});
+      const bool right = (page & split) != 0;
+      return std::make_shared<Node>(page, split, 0u, right ? old : leaf, right ? leaf : old);
+    }
+    if (!old->split) {
+      if (old->members & member) return old;
+      return std::make_shared<Node>(page, 0u, old->members | member, Ptr{}, Ptr{});
+    }
+    const bool right = (page & old->split) != 0;
+    const auto& prior = right ? old->one : old->zero;
+    auto child = Insert(prior, page, member);
+    if (child == prior) return old;
+    auto node = std::make_shared<Node>(*old);
+    (right ? node->one : node->zero) = std::move(child);
+    return node;
+  }
 };
 bool ModuleSlotSet::Contains(analysis::ModuleSlot slot) const {
-  auto node = root_;
-  for (unsigned bits = kSlotBits; node && bits; --bits)
-    node = slot.value & (std::uint16_t{1} << (bits - 1)) ? node->one : node->zero;
-  return node != nullptr;
-}
-std::shared_ptr<const ModuleSlotSet::Node> ModuleSlotSet::Insert(
-    std::shared_ptr<const Node> old, std::uint16_t slot, unsigned bits) {
-  if (!bits) return old ? old : std::make_shared<Node>();
-  const bool one = slot & (std::uint16_t{1} << (bits - 1));
-  const auto prior = old ? (one ? old->one : old->zero) : nullptr;
-  auto child = Insert(prior, slot, bits - 1);
-  if (old && prior == child) return old;
-  auto node = std::make_shared<Node>();
-  if (old) { node->zero = old->zero; node->one = old->one; }
-  (one ? node->one : node->zero) = std::move(child);
-  return node;
+  const auto page = slot.value / kPageSize;
+  auto* node = root_.get();
+  if (!node) return false;
+  while (node->split) node = (page & node->split ? node->one : node->zero).get();
+  return node->page == page && (node->members & Member(slot.value));
 }
 ModuleSlotSet ModuleSlotSet::With(analysis::ModuleSlot slot) const {
   ModuleSlotSet result;
-  result.root_ = Insert(root_, slot.value, kSlotBits);
+  result.root_ = Node::Insert(root_, slot.value / kPageSize, Member(slot.value));
   return result;
 }
 }

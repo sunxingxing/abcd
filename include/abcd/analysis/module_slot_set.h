@@ -21,8 +21,6 @@ class ModuleSlotSet {
 
  private:
   struct Node;
-  static std::shared_ptr<const Node> Insert(std::shared_ptr<const Node>,
-                                            std::uint16_t slot, unsigned bits);
   std::shared_ptr<const Node> root_;
 };
 }  // namespace abcd::analysis

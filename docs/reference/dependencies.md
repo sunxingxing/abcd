@@ -1,5 +1,15 @@
 # Dependency Baseline
 
+## Windows CLI allocation
+
+The static Windows release enables `ABCD_WIN32_MIMALLOC`. CMake pins the
+[mimalloc 2.2.3](https://github.com/microsoft/mimalloc/tree/v2.2.3) source
+archive by SHA-256 in `cmake/WindowsAllocator.cmake`. Its MIT license is
+installed as `licenses/mimalloc-MIT.txt`. Only the executable overrides
+C++ allocation. Compile the allocator as C++ to preserve throwing new,
+and keep C allocation and library APIs unchanged. Offline builds can set
+`FETCHCONTENT_SOURCE_DIR_ABCD_MIMALLOC` to the verified source directory.
+
 ## Release build cache
 
 - [Mozilla sccache v0.21.0](https://github.com/mozilla/sccache/releases/tag/v0.21.0)

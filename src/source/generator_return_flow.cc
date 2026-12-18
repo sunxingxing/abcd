@@ -69,7 +69,7 @@ std::optional<CompletedAsyncExit> AnalyzeTerminal(const abc::MethodBody& body, c
   // with the traversal. No second exception graph or SSA solve is needed.
   constexpr auto absent = std::numeric_limits<std::uint32_t>::max();
   struct Incoming { std::uint32_t site, next; };
-  struct Pending { std::uint32_t head = absent; std::uint8_t exits = 0; Suffix joined = Suffix::kUnknown; };
+  struct Pending { std::uint32_t head = std::numeric_limits<std::uint32_t>::max(); std::uint8_t exits = 0; Suffix joined = Suffix::kUnknown; };
   const auto count = last - begin + 1;
   std::pmr::vector<Pending> pending(count, &memory);
   std::pmr::vector<Incoming> incoming(&memory);
