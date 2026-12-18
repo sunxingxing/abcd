@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include <memory_resource>
 #include "value_operand_correspondence.h"
 
@@ -547,7 +548,7 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyValueOperan
   try {
     if (original.identities.size() != original.graph.values.size() ||
         lowered.identities.size() != lowered.graph.values.size()) throw Error::kInput;
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     JoinInputs left_inputs(original, &memory, joins, true);
     JoinInputs right_inputs(lowered, &memory, joins, false);
     // One peer per original identity prevents a repeated or cyclic value
@@ -635,7 +636,7 @@ std::variant<std::uint64_t, ValueOperandCorrespondenceFailure> VerifyFrameRouteO
   try {
     if (original.identities.size() != original.graph.values.size() ||
         lowered.identities.size() != lowered.graph.values.size()) throw Error::kInput;
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     std::pmr::vector<ValueOperandPair> operands(&memory);
     TruthInputs left_truth(original, sources, true, &memory), right_truth(lowered, sources, false, &memory);
     for (const auto& anchor : anchors) {

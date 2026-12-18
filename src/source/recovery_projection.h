@@ -14,11 +14,15 @@ struct RecoveryValueIdentities {
   std::vector<std::optional<SymbolId>> bindings;
   std::vector<std::optional<PrimitiveId>> literals;
 };
-struct RecoveryExpressions : RecoveryValueIdentities {
+// Moving a declaration without changing expression operands, replacements
+// or binding maps preserves these four tables. No execution facts live here.
+struct RecoveryExpressionStructure : RecoveryValueIdentities {
   std::vector<ExprId> roots;
+  std::vector<LexicalDependency> lexical;
+};
+struct RecoveryExpressions : RecoveryExpressionStructure {
   std::vector<std::uint8_t> normal_stores;
   std::vector<ExpressionEvaluation> evaluations;
-  std::vector<LexicalDependency> lexical;
   std::vector<analysis::ValueKinds> kinds;
 };
 struct RecoveryExpressionInput;
@@ -96,6 +100,16 @@ struct RecoveryExpressionInput {
 // the actual proposal producer; effects and initialization remain independent.
 [[nodiscard]] RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree&,
     const RecoveryExpressionInput&,std::span<const std::uint8_t> initialized,std::span<const std::uint8_t> retained = {});
+// Synchronous loan from the current immutable planning revision. A trial
+// may overlay declaration tables only. Neither the owner nor its expression
+// operands may be edited before the trial returns.
+struct DeclarationExpressionSource {
+  const FunctionTree& tree;
+  const BindingInitializers& plan;
+  const RecoveryExpressionStructure& structure;
+  std::span<const FlowValueEquation> equations;
+  std::span<const ExprId> postorder;
+};
 struct FlowKindScratch;
 struct UnpairedExceptionStages;
 struct RecoveryProjection {
@@ -114,7 +128,8 @@ struct RecoveryProjection {
 
  private:
   friend std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError>
-      TryPrepareRecoveryProjection(const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&, FlowKindScratch*);
+      TryPrepareRecoveryProjection(const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&,
+                                   FlowKindScratch*, const DeclarationExpressionSource*);
   FlowPoint entry_{};
   FlowTopologyStamp topology_{};
   std::vector<std::uint8_t> reached_;
@@ -134,6 +149,7 @@ struct UnpairedExceptionStages {
 // A speculative caller may decline a well-formed projection that changes
 // the exception-stage history. No flow or expression facts escape that trial.
 [[nodiscard]] std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> TryPrepareRecoveryProjection(
-    const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&, FlowKindScratch*);
+    const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&, FlowKindScratch*,
+    const DeclarationExpressionSource* declaration = nullptr);
 }  // namespace abcd::source
 #endif

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "live_binding_boundaries.h"
 #include "point_binding_index.h"
 #include "primitive_value.h"
@@ -118,7 +119,8 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     // node directly. This contracts identities without discarding any operand.
     struct Value {ValueKind kind=ValueKind::kUnresolved;const TreeLiteral* primitive=nullptr;std::optional<PrimitiveId> literal;std::optional<SymbolId> root;};
     const auto bindings=flow.bindings.size();
-    std::vector<std::uint8_t> stable;stable.resize(bindings);
+    PhaseArena scratch;
+    std::pmr::vector<std::uint8_t> stable(&scratch);stable.resize(bindings);
     for(std::size_t i=0;i<bindings;++i){const auto& source=flow.bindings[i];
       if(source.stable_entry)RequireTree(source.kind==BindingKind::kParameter||source.kind==BindingKind::kFunctionSelf,TreeStructureError::kBinding);
       stable[i]=source.stable_entry;}
@@ -137,7 +139,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     const auto fact_begin=bindings+active;
     RequireTree(fact_begin>=bindings&&fact_begin<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     const auto binding=[&](SymbolId id){RequireTree(id.value<bindings,TreeStructureError::kOwnership);return ValueId{id.value};};
-    std::vector<std::optional<ValueId>> expression_nodes;std::vector<ExprId> equations;
+    std::pmr::vector<std::optional<ValueId>> expression_nodes(&scratch);std::pmr::vector<ExprId> equations(&scratch);
     expression_nodes.resize(expressions.size());equations.resize(active);
     std::size_t at=0;
     for(std::size_t i=0;i<expressions.size();++i) {
@@ -152,7 +154,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     // Specialize normal values at actual completed private reads. Their sparse
     // incoming liveness facts are shared by every consumer; no read x definition
     // product is materialized. Observable cells keep invariant/unknown values.
-    std::vector<std::uint8_t> has_value_source;
+    std::pmr::vector<std::uint8_t> has_value_source(&scratch);
     has_value_source.resize(bindings);
     std::copy(stable.begin(),stable.end(),has_value_source.begin());
     for(std::size_t i=0;i<values.size();++i) {
@@ -174,7 +176,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       RequireTree(read->binding==reference.binding,TreeStructureError::kOwnership);
       return has_value_source[reference.binding.value] ? std::optional{*id} : std::nullopt;
     };
-    std::vector<std::uint8_t> read_bindings;read_bindings.resize(bindings);
+    std::pmr::vector<std::uint8_t> read_bindings(&scratch);read_bindings.resize(bindings);
     bool occurrence_values=false;
     for(const auto& reference:flow.references){if(read_site(reference)){read_bindings[reference.binding.value]=1;occurrence_values=true;}}
     for(const auto& definition:flow.definitions) {
@@ -188,8 +190,8 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     const auto live_facts = live.live_in.View();
     constexpr auto word_bits = std::numeric_limits<std::uint64_t>::digits;
     struct FactWord { std::uint64_t mask = 0; std::uint32_t before = 0; };
-    std::vector<FactWord> selected_facts;
-    std::vector<std::uint32_t> fact_ids;
+    std::pmr::vector<FactWord> selected_facts(&scratch);
+    std::pmr::vector<std::uint32_t> fact_ids(&scratch);
     std::size_t fact_count = 0;
     const auto selected = [&](LiveBinding fact) { return read_bindings[fact.binding.value] && reachable(fact.point); };
     if(occurrence_values) {
@@ -254,7 +256,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     // unknown at the same fixed point.
     constexpr auto representative_bit = std::uint32_t{1} << (std::numeric_limits<std::uint32_t>::digits - 1);
     RequireTree(fact_count < representative_bit, TreeStructureError::kResourceLimit);
-    std::vector<std::uint32_t> fact_states;
+    std::pmr::vector<std::uint32_t> fact_states(&scratch);
     fact_states.resize(fact_count);
     for (std::uint32_t i = 0; i < fact_states.size(); ++i) { fact_states[i] = i; }
     const auto representative = [&](std::uint32_t at) {
@@ -322,8 +324,8 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     };
     const auto expression=[&](ExprId id){RequireTree(id.value<expressions.size(),TreeStructureError::kOwnership);return expression_nodes[id.value];};
     const auto retained=[&](std::size_t i){return (flow.definitions[i].kind!=FlowDefinitionKind::kUndefined&&flow.definitions[i].kind!=FlowDefinitionKind::kIterationCopy)||live.live_definitions[i];};
-    std::vector<Value> states;std::vector<std::optional<DependencyId>> heads;
-    std::vector<std::uint8_t> queued;std::vector<ValueId> pending;std::vector<Dependency> dependencies;
+    std::pmr::vector<Value> states(&scratch);std::pmr::vector<std::optional<DependencyId>> heads(&scratch);
+    std::pmr::vector<std::uint8_t> queued(&scratch);std::pmr::vector<ValueId> pending(&scratch);std::pmr::vector<Dependency> dependencies(&scratch);
     states.resize(size);heads.resize(size);queued.resize(size);pending.resize(size);
     const auto inputs=[&](const auto& equation,const auto& visit) {
       std::visit([&](const auto& value) {

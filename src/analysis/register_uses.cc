@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "abcd/analysis/register_uses.h"
 
 #include <algorithm>
@@ -139,7 +140,7 @@ std::variant<RegisterUses, RegisterUseFailure> RegisterUses::BuildImpl(
       layout->linear = graph.Size() == 1 && graph.Count(0) == 0;
       if (!layout->linear) layout->blocks.resize(graph.Size());
     }
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     std::pmr::vector<std::uint8_t> reached(graph.Size(), 0, &memory);
     std::pmr::vector<BlockId> pending{&memory};
     std::pmr::vector<RegisterEvent> events{&memory};

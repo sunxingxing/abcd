@@ -2,6 +2,7 @@
 // llvm/include/llvm/Support/GenericIteratedDominanceFrontier.h.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // See docs/licenses/llvm-19.1.7.txt and docs/design/phi-placement.md.
+#include "../phase_arena.h"
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -30,7 +31,8 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
     detail::IdfMarks* workspace) const {
   using Marks = detail::IdfMarks;
   try {
-    auto* memory = std::pmr::new_delete_resource();
+    PhaseArena arena;
+    auto* memory = &arena;
     Marks sparse_marks{memory};
     auto& marks = workspace ? *workspace : sparse_marks;
     if (workspace) workspace->NextBinding();

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "flow_initialization_cuts.h"
 #include "tree_checks.h"
 #include "recovery_scratch.h"
@@ -12,7 +13,7 @@ std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitiali
     const RecoveryFlow& flow,const FlowDominance& order,
     std::span<const std::optional<FlowPoint>> anchors, InitializationCensus census) {
   try {
-    auto& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     RequireTree(anchors.size()==flow.bindings.size(),TreeStructureError::kOwnership);
     // A dominating gen certifies completion if its dominance subtree contains
     // no kill of THIS unit. Resets outside that subtree must revisit the gen

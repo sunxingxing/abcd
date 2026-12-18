@@ -11,6 +11,43 @@ namespace abcd::source {
 // One planner owns this storage. Only capacity survives between solves.
 // No result, tree pointer or candidate-specific proof escapes through it.
 struct FlowKindScratch {
+  // Only detached, empty arenas can cross a revision. In particular the
+  // graph owner, links, activity counters and scope proofs never move here.
+  struct GraphStorage {
+    decltype(RecoveryFlow::events) events;
+    decltype(RecoveryFlow::edges) edges;
+    decltype(RecoveryFlow::definitions) definitions;
+    decltype(RecoveryFlow::references) references;
+    decltype(RecoveryFlow::actions) actions;
+    decltype(RecoveryFlow::normal_exits) normal_exits;
+    decltype(RecoveryFlow::original_actions) original_actions;
+    decltype(RecoveryFlow::original_results) original_results;
+
+    void Retire(RecoveryFlow& flow) {
+      const auto take = [](auto& buffer, auto& rows) {
+        rows.clear();
+        buffer.swap(rows);
+      };
+      take(events, flow.events);
+      take(edges, flow.edges);
+      take(definitions, flow.definitions);
+      take(references, flow.references);
+      take(actions, flow.actions);
+      take(normal_exits, flow.normal_exits);
+      take(original_actions, flow.original_actions);
+      take(original_results, flow.original_results);
+    }
+    void Supply(RecoveryFlow& fresh) {
+      fresh.events.swap(events);
+      fresh.edges.swap(edges);
+      fresh.definitions.swap(definitions);
+      fresh.references.swap(references);
+      fresh.actions.swap(actions);
+      fresh.normal_exits.swap(normal_exits);
+      fresh.original_actions.swap(original_actions);
+      fresh.original_results.swap(original_results);
+    }
+  } graph;
   // Only the allocation survives. Resolve every row for each proposal.
   std::vector<FlowValueEquation> equations;
   struct NodeId { std::uint32_t value; };
@@ -73,6 +110,15 @@ struct FlowKindScratch {
   std::vector<std::size_t> missing;
   std::vector<FlowEventEffects> effects;
   std::vector<ExpressionEvaluation> assignments;
+  std::vector<std::optional<NodeId>> captured_nodes, catch_values, catch_entries;
+  std::vector<FlowDefinitionId> catch_roots;
+  enum class InitializationState : std::uint8_t {kUnreachable=0,kUninitialized=1,kInitialized=2,kMixed=3};
+  enum class StoreRetention : std::uint8_t {kObservable,kPrivateAssignment,kInitialization};
+  struct InitializationLink {FlowLink source_next,completion_next;};
+  std::vector<InitializationState> initialization_states;
+  std::vector<StoreRetention> store_retention;
+  std::vector<InitializationLink> initialization_links;
+  std::vector<FlowLink> initialization_heads, initialization_edges, observers;
 
   void Reset(std::size_t count) {
     dependencies.Reset();

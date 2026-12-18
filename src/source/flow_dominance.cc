@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "flow_dominance.h"
 #include "tree_checks.h"
 #include "recovery_scratch.h"
@@ -99,7 +100,7 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
   RequireTree(flow.entry.value < size && commit.value < size, TreeStructureError::kTarget);
   if (flow.entry == commit) return false;
   enum class Visit : std::uint8_t { kUnseen, kSeen, kReference };
-  auto& memory = *std::pmr::new_delete_resource();
+  PhaseArena memory;
   std::pmr::vector<Visit> visited(&memory);
   std::pmr::vector<FlowPoint> pending(&memory);
   visited.resize(size);

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "original_flow.h"
 #include "concurrent_async.h"
 #include "original_inputs.h"
@@ -44,7 +45,7 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->value_revision=graph.revision;result->cfg_revision=graph.cfg_revision;
   result->requires_ark_generator = flow.requires_ark_generator;
   result->statements=tree.statements.size();result->bindings=tree.symbols.size();
-  auto& scratch = *std::pmr::new_delete_resource();
+  PhaseArena scratch;
   const auto copy=[&](auto& target,const auto& input) {
     target.resize(input.size());std::copy(input.begin(),input.end(),target.begin());
   };

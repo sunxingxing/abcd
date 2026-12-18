@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "abcd/analysis/register_value_flow.h"
 
 #include <algorithm>
@@ -59,7 +60,7 @@ std::variant<RegisterValueFlow, ValueFlowFailure> RegisterValueFlow::Analyze(
     // this representable range cannot fit the engine's process memory bound.
     if (value_count > UINT32_MAX) throw std::bad_alloc{};
     const auto count = value_count;
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     // Values follow dominance order, writes follow instruction order. Record
     // the checked inverse while the definition is already in hand. Consume
     // these marks before reusing the array for entry facts and propagation.

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../../../src/phase_arena.h"
 #include "../../../src/source/flow_units.h"
 #include "../../../src/source/projection_analyses.h"
 #include "../../../src/source/exception_stage_recovery.h"
@@ -1957,6 +1958,28 @@ void SparseCompletionGuard(bool reverse,unsigned hops) {
   for(std::size_t i=0;i<result.executable.size();++i)Check(result.executable[i]==(i<2));
   Check(result.expressions[f.reads[0].value]==analysis::ValueKinds::Language());
 }
+void CheckPhaseArena() {
+  abcd::PhaseArena outer;
+  std::pmr::vector<int> stable(3, 42, &outer);
+  void* previous = nullptr;
+  try {
+    abcd::PhaseArena inner;
+    std::pmr::vector<int> transient(4, 1, &inner);
+    previous = transient.data();
+    stable.resize(1024, 77);  // Parent storage must survive the inner rewind.
+    throw 1;
+  } catch (int) {}
+  abcd::PhaseArena next;
+  std::pmr::vector<int> reused(4, 9, &next);
+  Check(previous == reused.data());
+  struct alignas(128) Row { int value; };
+  std::pmr::vector<Row> aligned(2, Row{7}, &next);
+  std::pmr::vector<Row> spilled(4096, Row{8}, &next);
+  Check(reinterpret_cast<std::uintptr_t>(aligned.data()) % alignof(Row) == 0);
+  Check(reinterpret_cast<std::uintptr_t>(spilled.data()) % alignof(Row) == 0);
+  Check(stable.front() == 42 && stable.back() == 77 && spilled.back().value == 8);
+}
+
 void ReuseKindScratch() {
   {
     Fixture f(4, false);
@@ -1979,8 +2002,32 @@ void ReuseKindScratch() {
     Fixture f(count, true);
     const auto fresh = std::get<RecoveryProjection>(
         PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
-    const auto reused = std::get<RecoveryProjection>(
+    auto reused = std::get<RecoveryProjection>(
         TryPrepareRecoveryProjection(f.tree, f.Projection(), f.Input(), &scratch));
+    const DeclarationExpressionSource source{f.tree, f.plan, fresh.expressions, f.equations, f.order};
+    auto overlay = f.Input();
+    auto omitted = f.plan.omitted;
+    overlay.bindings.omitted = omitted;
+    const auto trial = std::get<RecoveryProjection>(
+        TryPrepareRecoveryProjection(f.tree, f.Projection(), overlay, &scratch, &source));
+    Check(trial.expressions.kinds == fresh.expressions.kinds);
+    Check(trial.expressions.lexical == fresh.expressions.lexical);
+    Check(trial.expressions.evaluations == fresh.expressions.evaluations);
+    Check(trial.expressions.bindings == fresh.expressions.bindings);
+    // A same-size value overlay cannot borrow declaration-only identities.
+    auto replacements = f.plan.replacements;
+    replacements[f.values[2].value] = f.results[1];
+    overlay.bindings.replacements = replacements;
+    Check(std::get<TreeStructureError>(
+        TryPrepareRecoveryProjection(f.tree, f.Projection(), overlay, &scratch, &source)) ==
+        TreeStructureError::kOwnership);
+    auto full_input = f.Input();
+    full_input.normal_kinds = reused.flow.normal_kinds;
+    const auto full = AnalyzeRecoveryExpressions(f.tree, full_input, reused.initialized_reads,
+                                                 reused.flow.original_evaluation_demand);
+    Check(full.evaluations == reused.expressions.evaluations);
+    Check(full.kinds == reused.expressions.kinds);
+    Check(full.normal_stores == reused.expressions.normal_stores);
     Check(fresh.flow.normal_truths == reused.flow.normal_truths);
     Check(fresh.initialized_reads == reused.initialized_reads);
     Check(fresh.expressions.evaluations == reused.expressions.evaluations);
@@ -1991,7 +2038,16 @@ void ReuseKindScratch() {
     Check(scratch.occurrences.size() == f.tree.expressions.size());
     Check(scratch.effects.size() == reused.flow.events.size());
     Check(scratch.edge_inputs.size() == reused.flow.edges.size());
+    const auto event_capacity = reused.flow.events.capacity();
+    const auto edge_capacity = reused.flow.edges.capacity();
+    scratch.graph.Retire(reused.flow);
+    Check(scratch.graph.events.empty() && scratch.graph.edges.empty());
+    Check(scratch.graph.events.capacity() == event_capacity && scratch.graph.edges.capacity() == edge_capacity);
     // Poison the retained high-water storage. The next solve must rebuild all rows.
+    std::fill(scratch.initialization_states.begin(), scratch.initialization_states.end(),
+              FlowKindScratch::InitializationState::kMixed);
+    std::fill(scratch.initialization_edges.begin(), scratch.initialization_edges.end(), FlowLink(0));
+    std::fill(scratch.observers.begin(), scratch.observers.end(), FlowLink(0));
     std::fill(scratch.missing.begin(), scratch.missing.end(), 123U);
     std::fill(scratch.resolved.begin(), scratch.resolved.end(), 1U);
     std::fill(scratch.normal_stores.begin(), scratch.normal_stores.end(), 1U);
@@ -3606,6 +3662,7 @@ int main(int argc,char** argv) {
   FixedRecoveryInputs();
   SharedSourceScopeLayout();
   PackedLiveness();
+  CheckPhaseArena();
   ReuseKindScratch();
   SparseStateScaling();
   // The exceptional chain stays unreachable under either event numbering.

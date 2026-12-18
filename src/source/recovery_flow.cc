@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "object_installation_flow.h"
 #include "recovery_flow.h"
 #include "method_performance.h"
@@ -180,7 +181,7 @@ enum class ReadState : std::uint8_t {kUnseen,kPending,kDone};
 class FlowBuilder {
  public:
   FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,RecoveryFlow storage)
-      : tree_(tree), projection_(projection), close_routes_(NativeCloseRouteLess{}), result_(std::move(storage)) {
+      : tree_(tree), projection_(projection), close_routes_(NativeCloseRouteLess{}, &rows_), result_(std::move(storage)) {
     events_=std::move(result_.events);events_.clear();edges_=std::move(result_.edges);edges_.clear();
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
     names_=std::move(result_.names);names_.clear();
@@ -303,13 +304,14 @@ class FlowBuilder {
     RequireTree(projection_.read_sources.empty()||projection_.read_sources.size()==tree_.expressions.size(),Error::kOwnership);
     RequireTree(projection_.normal_bindings.empty()||projection_.normal_bindings.size()==tree_.expressions.size(),Error::kOwnership);
     RequireTree(projection_.source_scopes.loop_owners.empty()||projection_.source_scopes.loop_owners.size()==tree_.statements.size(),Error::kOwnership);
-    initializers_.resize(tree_.expressions.size());
-    catch_parameters_.resize(tree_.statements.size());
+    // Most functions have neither a projected initializer nor a catch parameter.
     scope_lifetimes_.resize(tree_.scopes.size());
     statement_scopes_.resize(tree_.statements.size(),UnmodeledScope{});
     for (std::size_t i=0;i<projection_.initializers.size();++i) {
-      if (const auto& initializer=projection_.initializers[i])
+      if (const auto& initializer=projection_.initializers[i]) {
+        if (initializers_.empty()) initializers_.resize(tree_.expressions.size());
         initializers_[initializer->assignment.value]=StmtId{static_cast<std::uint32_t>(i)};
+      }
     }
     ClearAndResize(result_.statement_semantics,tree_.statements.size());
     result_.statement_order.clear();
@@ -2178,7 +2180,7 @@ class FlowBuilder {
         const auto copied=CopyValue(assignment->value);
         // A native source declaration initializes a binding at this commit;
         // dead-value elimination must not erase the lexical initialization.
-        const auto declaration=initializers_[at.id.value];
+        const auto declaration = initializers_.empty() ? std::nullopt : initializers_[at.id.value];
         const auto kind=declaration?FlowDefinitionKind::kInitializer:FlowDefinitionKind::kAssignment;
         const bool private_binding=!projection_.private_bindings.empty() &&
             projection_.private_bindings[Resolve(target->symbol).value];
@@ -2542,7 +2544,7 @@ class FlowBuilder {
         if(body||tail)events_[start.value].provenance=FlowProvenance::kChanged;
         next=Sequence(at.id,first,tail.value_or(node.child_count),context.Operand(next),at.id);
         if(body&&body->retained)next=Stmt(*body->retained,context.Child(next,at.id,FlowStatementRetention::kRequired));
-        if(const auto parameter=catch_parameters_[at.id.value]) {
+        if (const auto parameter = catch_parameters_.empty() ? std::nullopt : catch_parameters_[at.id.value]) {
           const auto initialized=Define(*parameter,FlowDefinitionKind::kCatch);
           definitions_.back().catch_entry=start;
           if(result_.original&&!result_.original->catches.empty()) {
@@ -2851,7 +2853,9 @@ class FlowBuilder {
           // CatchClause creates its environment before InitializeBinding.
           // Publish the initialization inside the handler's activation, so all
           // consumers share the same ordering on every exceptional entry.
-          catch_parameters_[node.handler->body.value]=node.handler->parameter;thrown=handler;
+          if (catch_parameters_.empty()) catch_parameters_.resize(tree_.statements.size());
+          catch_parameters_[node.handler->body.value]=node.handler->parameter;
+          thrown=handler;
         }
         auto protected_body=context.Child(normal,at.id,FlowStatementRetention::kRequired);protected_body.thrown=thrown;protected_body.finalizer=cleanup;
         protected_body.throw_cleanup=node.handler ? std::nullopt : throw_cleanup;
@@ -2880,9 +2884,12 @@ class FlowBuilder {
   struct YieldThrowEntry { FlowPoint incoming; FlowExceptionContext outside; };
   std::vector<YieldThrowEntry> yield_throw_entries_;
   std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
-  std::pmr::vector<Point> exits_;std::pmr::vector<Task> tasks_;
+  // The returned graph never borrows the builder's traversal state.
+  PhaseArena rows_;
+  std::pmr::vector<Point> exits_{&rows_};
+  std::pmr::vector<Task> tasks_{&rows_};
   std::vector<FlowOptionalId<Point>> statement_finalizers_;
-  std::pmr::vector<ExprId> child_scratch_;
+  std::pmr::vector<ExprId> child_scratch_{&rows_};
   struct RetainedSyntax {
     std::optional<std::size_t> returns, guard;
     bool wrapper = false, finalizer = false;
@@ -2890,19 +2897,19 @@ class FlowBuilder {
   std::vector<std::optional<StmtId>> notified_closes_;
   std::vector<RetainedSyntax> retained_syntax_;
   std::vector<std::optional<Point>> retained_handlers_;
-  std::pmr::vector<std::uint8_t> seen_;std::vector<FlowDefinition> definitions_;
+  std::pmr::vector<std::uint8_t> seen_{&rows_};std::vector<FlowDefinition> definitions_;
   std::vector<FlowOptionalId<ExprId>> projected_reads_;
   std::vector<ReadState> projected_read_states_;
-  std::pmr::vector<std::optional<StmtId>> initializers_;
-  std::pmr::vector<std::optional<SymbolId>> catch_parameters_;
-  std::pmr::vector<std::optional<ScopeBindingLifetime>> scope_lifetimes_;
-  std::pmr::vector<FlowScopeContext> statement_scopes_;
-  std::pmr::vector<std::optional<StmtId>> loop_entries_;
-  std::pmr::vector<std::optional<NativeLoopAllocation>> native_bindings_;
-  std::pmr::vector<std::optional<SymbolId>> loop_members_,member_next_;
-  std::pmr::vector<std::optional<LoopBodyProgram>> loop_bodies_;
-  std::pmr::vector<Point> repeats_;
-  std::pmr::vector<std::optional<IterationEnclosure>> iteration_scopes_;
+  std::pmr::vector<std::optional<StmtId>> initializers_{&rows_};
+  std::pmr::vector<std::optional<SymbolId>> catch_parameters_{&rows_};
+  std::pmr::vector<std::optional<ScopeBindingLifetime>> scope_lifetimes_{&rows_};
+  std::pmr::vector<FlowScopeContext> statement_scopes_{&rows_};
+  std::pmr::vector<std::optional<StmtId>> loop_entries_{&rows_};
+  std::pmr::vector<std::optional<NativeLoopAllocation>> native_bindings_{&rows_};
+  std::pmr::vector<std::optional<SymbolId>> loop_members_{&rows_},member_next_{&rows_};
+  std::pmr::vector<std::optional<LoopBodyProgram>> loop_bodies_{&rows_};
+  std::pmr::vector<Point> repeats_{&rows_};
+  std::pmr::vector<std::optional<IterationEnclosure>> iteration_scopes_{&rows_};
   std::pmr::map<NativeCloseRouteKey,Point,NativeCloseRouteLess> close_routes_;
   std::vector<DiscardedEvaluation> discarded_;
   std::vector<FlowReference> references_;
@@ -3179,7 +3186,7 @@ void IndexOriginalEvaluationDemand(RecoveryFlow& flow) {
     }
   }
   if (!exceptional) return;
-  auto& memory = *std::pmr::new_delete_resource();
+  PhaseArena memory;
   std::pmr::vector<std::uint8_t> points(flow.events.size(), 0, &memory);
   for (const auto point : flow.original_exception_evaluations) {
     if (!point) continue;
@@ -3281,7 +3288,7 @@ void EditFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity> 
     auto operator<=>(const RowEdit&) const = default;
   };
   struct LinkWrite { FlowLink* target; FlowLink value; };
-  auto& memory = *std::pmr::new_delete_resource();
+  PhaseArena memory;
   std::array<RowEdit,2> single_rows{};
   std::array<LinkWrite,4> single_writes{};
   std::pmr::vector<RowEdit> rows(&memory);
