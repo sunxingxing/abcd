@@ -12,6 +12,8 @@
 #include "value_edits.h"
 #include "value_phi_literals.h"
 #include "value_flow.h"
+#include "value_use_topology.h"
+#include <algorithm>
 #include "value_phi.h"
 #include "value_rewrite.h"
 
@@ -43,18 +45,6 @@ void CheckFlow(const ValueProgram& graph) {
   }
 }
 
-template <typename Graph, typename F> void GraphArrays(Graph& graph, F visit) {
-  visit(graph.blocks);
-  visit(graph.edges);
-  visit(graph.ops);
-  visit(graph.values);
-  visit(graph.uses);
-  visit(graph.origins);
-  visit(graph.exceptional_exits);
-  visit(graph.input.sites);
-  visit(graph.input.values);
-}
-
 ValueProgram Clone(const ValueProgram& input) {
   ValueProgram candidate;
   candidate.revision = input.revision;
@@ -76,6 +66,16 @@ ValueProgram Clone(const ValueProgram& input) {
   return candidate;
 }
 
+void CheckRewrite(const ValueProgram& before, const ValueProgram& after,
+                  std::span<const ValueId> canonical) {
+  const auto rewritten = VerifyValueRewrite(before, after, canonical);
+  if (const auto* error = std::get_if<ValueRewriteError>(&rewritten)) {
+    if (*error == ValueRewriteError::kWorkLimit) throw Error::kWorkLimit;
+    if (*error == ValueRewriteError::kResourceLimit) throw Error::kResourceLimit;
+    throw Error::kInvalidGraph;
+  }
+}
+
 enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
 struct BatchScratch {
   std::vector<ValueId> canonical;
@@ -85,18 +85,19 @@ struct BatchScratch {
   std::vector<std::uint8_t> live_values;
   std::vector<std::optional<UseId>> phi_head;
   std::vector<std::optional<UseId>> phi_next;
-  BatchScratch(const ValueProgram& graph) {
+  BatchScratch(const ValueProgram& graph, bool has_phi) {
     const auto sized = [&](auto& items, std::size_t size) {
       Reserve(items, size);
       items.resize(size);
     };
     sized(canonical, graph.values.size());
-    sized(visit, graph.values.size());
     Reserve(pending, graph.values.size());
     sized(live_ops, graph.ops.size());
     sized(live_values, graph.values.size());
-    sized(phi_head, graph.values.size());
-    sized(phi_next, graph.uses.size());
+    if (has_phi) {
+      sized(phi_head, graph.values.size());
+      sized(phi_next, graph.uses.size());
+    }
   }
 };
 
@@ -119,8 +120,10 @@ void Canonicalize(ValueProgram& graph, BatchScratch& scratch, ValueSimplifyStats
     const auto admitted = graph.values[op.result->value].domain;
     if (domain.IsEmpty() || domain.Join(admitted) != admitted)
       continue;
+    if (scratch.visit.empty()) scratch.visit.resize(aliases.size());
     aliases[op.result->value] = *source;
   }
+  if (scratch.visit.empty()) return;
   // Functional-graph walk with path compression: each unresolved vertex is
   // entered once, including chains whose definition IDs are not topological.
   for (std::size_t i = 0; i < aliases.size(); ++i) {
@@ -178,7 +181,7 @@ void PropagateLiterals(ValueProgram& graph, ValueSimplifyStats& stats) {
 
 void MarkLive(const ValueProgram& graph, BatchScratch& scratch) {
   scratch.pending.clear();
-  for (std::size_t i = 0; i < graph.uses.size(); ++i) {
+  for (std::size_t i = 0; i < scratch.phi_next.size(); ++i) {
     const auto& use = graph.uses[i];
     const auto* phi = std::get_if<ValueId>(&use.owner);
     if (!phi || use.life != ValueLife::kLive) continue;
@@ -682,45 +685,61 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
   if (graph.revision != expected) return Error::kStaleRevision;
   if (!graph.phases.empty()) return Error::kUnsupportedFlow;
   try {
-    GraphArrays(graph, [&](const auto& items) {
-      using T = typename std::decay_t<decltype(items)>::value_type;
-    });
-    // Admit the complete original before allocating a candidate. The verifier
-    // admits its own scratch with both owners still charged.
-    // Original capacities, not sizes, remain charged while both owners coexist.
-    auto candidate = Clone(graph);
-    CheckFlow(candidate);
-    BatchScratch scratch{candidate};
+    // The original stays immutable through rewrite verification. Its use
+    // proof also tells us whether any phi scratch or SCC solve is needed.
+    std::optional<ScopedValueUseTopology> original;
+    if (!ScopedValueUseTopology::ActiveFor(graph)) original.emplace(graph);
+    CheckFlow(graph);
+    const auto* topology = ScopedValueUseTopology::Checked(graph);
+    Require(topology != nullptr, Error::kInvalidGraph);
+    const bool has_phi = topology->has_live_phi;
     ValueSimplifyStats stats{expected};
-    Canonicalize(candidate, scratch, stats);
-    const auto phis = SimplifyPhis(candidate, scratch.canonical);
-    if (const auto* error = std::get_if<ValueSimplifyError>(&phis)) throw *error;
-    const auto& collapsed = std::get<PhiSimplifyStats>(phis);
-    stats.replaced_uses += collapsed.replaced_uses;
-    PropagateLiterals(candidate, stats);
-    MarkLive(candidate, scratch);
-    for (std::size_t i = 0; i < candidate.ops.size(); ++i) {
-      if (candidate.ops[i].life == ValueLife::kLive && !scratch.live_ops[i])
-        ++stats.removed_ops;
+    if (!has_phi && graph.blocks.size() == 1 &&
+        std::none_of(graph.ops.begin(), graph.ops.end(), [](const ValueOp& op) {
+          return op.life == ValueLife::kLive && CanErasePureOp(op);
+        })) {
+      // No producer can be forwarded or deleted, and the invocation block
+      // cannot be split. Still check origin ownership and correspondence.
+      std::vector<ValueId> identity;
+      Reserve(identity, graph.values.size());
+      for (std::size_t i = 0; i < graph.values.size(); ++i)
+        identity.push_back(ValueId{static_cast<std::uint32_t>(i)});
+      CheckRewrite(graph, graph, identity);
+      return stats;
     }
-    for (std::size_t i = 0; i < candidate.values.size(); ++i) {
-      const auto& value = candidate.values[i];
-      if (value.life == ValueLife::kLive && !scratch.live_values[i] &&
-          std::holds_alternative<PhiDefinition>(value.origin)) ++stats.removed_phis;
+    auto candidate = Clone(graph);
+    std::vector<ValueId> canonical;
+    {
+      BatchScratch scratch{candidate, has_phi};
+      Canonicalize(candidate, scratch, stats);
+      if (has_phi) {
+        const auto phis = SimplifyPhis(candidate, scratch.canonical);
+        if (const auto* error = std::get_if<ValueSimplifyError>(&phis)) throw *error;
+        stats.replaced_uses += std::get<PhiSimplifyStats>(phis).replaced_uses;
+      }
+      PropagateLiterals(candidate, stats);
+      MarkLive(candidate, scratch);
+      for (std::size_t i = 0; i < candidate.ops.size(); ++i) {
+        if (candidate.ops[i].life == ValueLife::kLive && !scratch.live_ops[i])
+          ++stats.removed_ops;
+      }
+      for (std::size_t i = 0; has_phi && i < candidate.values.size(); ++i) {
+        const auto& value = candidate.values[i];
+        if (value.life == ValueLife::kLive && !scratch.live_values[i] &&
+            std::holds_alternative<PhiDefinition>(value.origin)) ++stats.removed_phis;
+      }
+      if (stats.removed_ops || stats.removed_phis)
+        Require(!EraseUnmarkedValues(candidate, scratch.live_ops, scratch.live_values),
+                Error::kInvalidGraph);
+      canonical = std::move(scratch.canonical);
     }
-    // Bound each pass inside EraseUnmarkedValues, including pure-op input
-    // unlinking. This is a single batch, not repeated erase-to-fixpoint scans.
-    Require(!EraseUnmarkedValues(candidate, scratch.live_ops, scratch.live_values),
-            Error::kInvalidGraph);
-    CheckFlow(candidate);
-    const auto rewritten = VerifyValueRewrite(graph, candidate, scratch.canonical);
-    if (const auto* error = std::get_if<ValueRewriteError>(&rewritten)) {
-      if (*error == ValueRewriteError::kWorkLimit) throw Error::kWorkLimit;
-      if (*error == ValueRewriteError::kResourceLimit) throw Error::kResourceLimit;
-      throw Error::kInvalidGraph;
-    }
+    // Keep only the representative map across the independent proof.
+    if (stats.replaced_uses || stats.removed_ops || stats.removed_phis)
+      CheckFlow(candidate);
+    CheckRewrite(graph, candidate, canonical);
+    std::vector<ValueId>{}.swap(canonical);
     SpecializePureTails(candidate, stats);
-    RematerializePhiLiterals(candidate, stats);
+    if (has_phi) RematerializePhiLiterals(candidate, stats);
     if (stats.specialized_edges) {
       Require(candidate.cfg_revision.value != std::numeric_limits<std::uint64_t>::max(), Error::kRevisionLimit);
       ++candidate.cfg_revision.value;
@@ -747,9 +766,6 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> MaterializePhiLiterals(
   if (graph.revision != expected) return Error::kStaleRevision;
   if (!graph.phases.empty()) return Error::kUnsupportedFlow;
   try {
-    GraphArrays(graph, [&](const auto& items) {
-      using T = typename std::decay_t<decltype(items)>::value_type;
-    });
     auto candidate = Clone(graph);
     CheckFlow(candidate);
     ValueSimplifyStats stats{expected};

@@ -28,7 +28,7 @@ on:
         type: choice
         options: [all, macos, linux, linux-and-macos]
       windows_only:
-        description: Build only Windows x86
+        description: Build only Windows x86 and x64
         type: boolean
         default: false
 
@@ -138,10 +138,20 @@ jobs:
 
   windows:
     if: ${{ inputs.windows_only || inputs.targets == 'all' }}
-    name: abcd-windows-x86
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            machine: '0x14c'
+            magic: '0x10b'
+          - arch: x64
+            machine: '0x8664'
+            magic: '0x20b'
+    name: abcd-windows-${{ matrix.arch }}
     runs-on: windows-2025
     concurrency:
-      group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-abcd-windows-x86
+      group: build-abcd-${{ github.run_id }}${{ inputs.suffix }}-abcd-windows-${{ matrix.arch }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -163,9 +173,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .ci-cache/objects
-          key: objects-v1-abcd-windows-x86-${{ hashFiles('tools/install_sccache.py') }}-${{ inputs.suffix || github.sha }}
+          key: objects-v1-abcd-windows-${{ matrix.arch }}-${{ hashFiles('tools/install_sccache.py') }}-${{ inputs.suffix || github.sha }}
           restore-keys: |
-            objects-v1-abcd-windows-x86-${{ hashFiles('tools/install_sccache.py') }}-
+            objects-v1-abcd-windows-${{ matrix.arch }}-${{ hashFiles('tools/install_sccache.py') }}-
       - name: Identify the Windows build environment
         id: win
         run: |
@@ -179,10 +189,10 @@ jobs:
           path: .ci-cache/vcpkg
           # Restore package archives across workflow edits. vcpkg checks
           # the package ABI before reusing any restored binary.
-          key: vcpkg-x86-static-v2-openssl-zlib-${{ steps.win.outputs.image }}
+          key: vcpkg-${{ matrix.arch }}-static-v2-openssl-zlib-${{ steps.win.outputs.image }}
           restore-keys: |
-            vcpkg-x86-static-v2-openssl-zlib-
-            vcpkg-x86-static-v1-
+            vcpkg-${{ matrix.arch }}-static-v2-openssl-zlib-
+            vcpkg-${{ matrix.arch }}-static-v1-
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973
         with:
           ruby-version: '3.2.3'
@@ -190,8 +200,8 @@ jobs:
         run: |
           $cache = New-Item -ItemType Directory -Force -Path .ci-cache/vcpkg
           $env:VCPKG_BINARY_SOURCES = "clear;files,$($cache.FullName),readwrite"
-          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openssl:x86-windows-static zlib:x86-windows-static
-      - name: Configure and build Win32 Release
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openssl:${{ matrix.arch }}-windows-static zlib:${{ matrix.arch }}-windows-static
+      - name: Configure and build Windows ${{ matrix.arch }} Release
         shell: cmd
         env:
           # Ninja launches one compiler per source. /Z7 keeps debug data in
@@ -200,14 +210,14 @@ jobs:
           SCCACHE_DIR: ${{ github.workspace }}\.ci-cache\objects
           SCCACHE_CACHE_SIZE: 2G
         run: |
-          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x86 -host_arch=x64 || exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=${{ matrix.arch }} -host_arch=x64 || exit /b 1
           cd /d "%GITHUB_WORKSPACE%" || exit /b 1
           set "PATH=%CD%\.ci-tools;%PATH%"
           python tests/tools/win32_pgo_runtime.py || exit /b 1
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DABCD_PGO=GENERATE -DCMAKE_CXX_COMPILER_LAUNCHER=sccache ^
             -DCMAKE_JOB_POOLS=ltcg=1 -DCMAKE_JOB_POOL_LINK=ltcg ^
             "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake" ^
-            -DVCPKG_TARGET_TRIPLET=x86-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DABCD_WIN32_MIMALLOC=ON ^
+            -DVCPKG_TARGET_TRIPLET=${{ matrix.arch }}-windows-static -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DABCD_WIN32_MIMALLOC=ON ^
             "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /INCREMENTAL:NO /OPT:REF /OPT:ICF" ^
             "-DABCD_ISA_ROOT=%CD%/dependencies/runtime-core/isa" ^
             "-DABCD_JSON_ROOT=%CD%/dependencies/json" || exit /b 1
@@ -219,7 +229,7 @@ jobs:
           cmake --build build --target abc_structure record_pipeline_test record_failure_json_test export_directory_test --parallel 3 || exit /b 1
           sccache --show-stats || exit /b 1
           sccache --stop-server
-      - name: Verify and package Win32 executable
+      - name: Verify and package Windows ${{ matrix.arch }} executable
         id: verify_win32
         run: |
           $dumps = New-Item -ItemType Directory -Force -Path build/win32-crashes
@@ -234,7 +244,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install build --config Release --prefix stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "from pathlib import Path; p = Path('stage/bin/abcd.exe').read_bytes(); h = int.from_bytes(p[60:64], 'little'); assert p[:2] == b'MZ' and p[h:h+4] == bytes((80, 69, 0, 0)) and int.from_bytes(p[h+4:h+6], 'little') == 0x14c and int.from_bytes(p[h+24:h+26], 'little') == 0x10b"
+          python -c "from pathlib import Path; p = Path('stage/bin/abcd.exe').read_bytes(); h = int.from_bytes(p[60:64], 'little'); assert p[:2] == b'MZ' and p[h:h+4] == bytes((80, 69, 0, 0)) and int.from_bytes(p[h+4:h+6], 'little') == ${{ matrix.machine }} and int.from_bytes(p[h+24:h+26], 'little') == ${{ matrix.magic }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $revision = git rev-parse --short=12 HEAD
           $version = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
@@ -244,7 +254,7 @@ jobs:
           python tests/tools/release_pgo.py verify stage/bin/abcd.exe build/pgo.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $version = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches[0].Groups[1].Value
-          $package = "stage/abcd-windows-x86-$version.zip"
+          $package = "stage/abcd-windows-${{ matrix.arch }}-$version.zip"
           Compress-Archive -LiteralPath stage/bin/abcd.exe,stage/LICENSE,stage/NOTICE,stage/licenses -DestinationPath $package
           Expand-Archive -LiteralPath $package -DestinationPath unpacked
           foreach ($entry in 'LICENSE','NOTICE','licenses/llvm-19.1.7.txt','licenses/nlohmann-json-MIT.txt','licenses/mimalloc-MIT.txt') {
@@ -252,14 +262,14 @@ jobs:
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: abcd-windows-x86${{ inputs.suffix }}
-          path: stage/abcd-windows-x86-*.zip
+          name: abcd-windows-${{ matrix.arch }}${{ inputs.suffix }}
+          path: stage/abcd-windows-${{ matrix.arch }}-*.zip
           if-no-files-found: error
-      - name: Upload Win32 test crash diagnostics
+      - name: Upload Windows ${{ matrix.arch }} test crash diagnostics
         if: ${{ failure() && steps.verify_win32.outcome == 'failure' && hashFiles('build/win32-crashes/*.dmp') != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: abcd-win32-test-crash${{ inputs.suffix }}
+          name: abcd-windows-${{ matrix.arch }}-test-crash${{ inputs.suffix }}
           path: |
             build/win32-crashes/*.dmp
             build/abcd.pdb

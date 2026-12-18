@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../analysis/value_operation.h"
+#include "../analysis/value_use_topology.h"
 #include "function_values.h"
 #include "function_captures.h"
 #include "array_allocation_motion.h"
@@ -51,6 +52,9 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
   }
   // Import admitted normal block-map storage and the use/view scratch. The
   // independent consumer needs original block cardinality after compaction.
+  // Import correspondence and simplification inspect the same frozen graph.
+  // The candidate has a distinct owner until publication advances the revision.
+  std::optional<analysis::ScopedValueUseTopology> imported_uses(std::in_place, *graph);
   const auto verified = analysis::VerifyImportedValues(*graph, input, proof, frame);
   if (verified)
     return fail_with(verified->kind == analysis::ValueImportError::kWorkLimit
@@ -61,6 +65,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
   stage = SourceStage::kValuesImported;
   revision = graph->revision.value;
   const auto simplified = analysis::SimplifyValues(*graph, graph->revision);
+  imported_uses.reset();
   if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&simplified)) {
     auto kind = RouteFailureClass::kInvariantViolation;
     switch (*error) {

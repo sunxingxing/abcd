@@ -224,6 +224,7 @@ OperandView Operands(const SemanticInstruction& instruction) {
   throw ValueImportFailure{error, instruction.pc};
 }
 void LinkUse(ValueProgram& graph, OperandUse use) {
+  Require(graph.uses.size() < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
   const UseId id{static_cast<std::uint32_t>(graph.uses.size())};
   if (const auto* value = std::get_if<ValueId>(&use.operand)) {
     Require(value->value < graph.values.size(), Error::kInputMismatch);
@@ -280,18 +281,16 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
       edge_count += block.successor_count;
     }
     Reserve(graph.edges, edge_count);
-    Require(count <= std::numeric_limits<std::size_t>::max() / kScalarOperandCapacity,
+    // SSA already counts every register/range read and phi input. Only
+    // immediate operands need extra slots. One per instruction is a reserve
+    // hint, never a limit: LinkUse checks the actual ID before appending.
+    const auto reads = method.ssa.AllReads();
+    const auto inputs = method.ssa.AllInputs();
+    constexpr auto max_uses = std::numeric_limits<std::uint32_t>::max();
+    Require(reads.size() <= max_uses && inputs.size() <= max_uses - reads.size(),
             Error::kResourceLimit);
-    // Scalar literals need bounded slots; variable calls need one slot per SSA
-    // read occurrence. Do not cap a range at the fixed scalar operand width.
-    const auto scalar_operands = count * kScalarOperandCapacity;
-    Require(method.ssa.AllReads().size() <= std::numeric_limits<std::size_t>::max() - scalar_operands,
-            Error::kResourceLimit);
-    const auto operands = scalar_operands + method.ssa.AllReads().size();
-    Require(method.ssa.AllInputs().size() <=
-            std::numeric_limits<std::size_t>::max() - operands, Error::kResourceLimit);
-    const auto use_capacity = operands + method.ssa.AllInputs().size();
-    Reserve(graph.uses, use_capacity);
+    const auto required = reads.size() + inputs.size();
+    Reserve(graph.uses, count <= max_uses - required ? required + count : required);
     // Preserve physical instruction/OpId identity, including dead arena slots.
     // Only executable blocks/edges enter the work CFG. Dead storage following
     // a live block belongs to that block as removed slots, never as effects or
@@ -379,7 +378,6 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
         op.result = ValueId{static_cast<std::uint32_t>(v)};
       }
     }
-    const auto reads = method.ssa.AllReads();
     std::size_t read_index = 0;
     for (std::size_t i = 0; i < count; ++i) {
       const auto& instruction = method.instructions[i];
@@ -435,7 +433,7 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
       }
     }
     Require(read_index == reads.size(), Error::kInputMismatch);
-    for (const auto& incoming : method.ssa.AllInputs()) {
+    for (const auto& incoming : inputs) {
       Require(incoming.phi.value < values.size() && incoming.value.value < values.size(), Error::kInvalidPhi);
       const auto* phi = std::get_if<PhiDefinition>(&graph.values[incoming.phi.value].origin);
       Require(phi != nullptr, Error::kInvalidPhi);

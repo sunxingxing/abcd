@@ -45,6 +45,17 @@ ValueProgram CopyChain(std::uint32_t length) {
   return graph;
 }
 
+void IdentityStillChecksOrigins() {
+  auto graph = CopyChain(0);
+  const auto result = SimplifyValues(graph, graph.revision);
+  Check(std::get<ValueSimplifyStats>(result).revision == graph.revision);
+  Check(graph.revision.value == 0 && graph.uses.size() == 1);
+  graph.ops[0].origin.value = 1;
+  Check(std::get<ValueSimplifyError>(SimplifyValues(graph, graph.revision)) ==
+        ValueSimplifyError::kInvalidGraph);
+  Check(graph.revision.value == 0 && graph.ops[0].origin.value == 1);
+}
+
 void ChainsAndRevision() {
   constexpr std::array<std::uint32_t, 4> kChainLengths{1, 200, 201, 4096};
   for (const auto length : kChainLengths) {
@@ -385,6 +396,7 @@ int main() {
   PhiLiteralScaling();
   JumpCycles();
   LiteralRoots();
+  IdentityStillChecksOrigins();
   ChainsAndRevision();
   FailureRollback();
   KeepObservable();
