@@ -9,6 +9,7 @@
 #include "../../../src/source/recovery_projection.h"
 #include "../../../src/source/snapshot_projection.h"
 #include "../../../src/source/flow_kinds.h"
+#include "../../../src/source/flow_kind_scratch.h"
 #include "../../../src/source/flow_statements.h"
 #include "../../../src/source/cell_access.h"
 #include "../../../src/source/carried_slot.h"
@@ -1943,6 +1944,27 @@ void SparseCompletionGuard(bool reverse,unsigned hops) {
   for(std::size_t i=0;i<result.executable.size();++i)Check(result.executable[i]==(i<2));
   Check(result.expressions[f.reads[0].value]==analysis::ValueKinds::Language());
 }
+void ReuseKindScratch() {
+  FlowKindScratch scratch;
+  for (const auto count : {201U, 4U, 400U, 200U, 800U, 4U}) {
+    Fixture f(count, true);
+    const auto fresh = std::get<RecoveryProjection>(
+        PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
+    const auto reused = std::get<RecoveryProjection>(
+        TryPrepareRecoveryProjection(f.tree, f.Projection(), f.Input(), &scratch));
+    Check(fresh.flow.normal_truths == reused.flow.normal_truths);
+    Check(fresh.initialized_reads == reused.initialized_reads);
+    Check(fresh.expressions.evaluations == reused.expressions.evaluations);
+    Check(fresh.flow.edges.size() == reused.flow.edges.size());
+    for (std::size_t i = 0; i < fresh.flow.edges.size(); ++i)
+      Check(fresh.flow.edges[i].active == reused.flow.edges[i].active);
+    // A subsequent solve must also discard an unfinished queue.
+    scratch.pending.push_back({0});
+    scratch.nodes.front().queued = true;
+    scratch.heads.front() = 0U;
+  }
+}
+
 void SparseStateScaling() {
   Fixture fixture(4,true);
   const auto projection=std::get<RecoveryProjection>(PrepareRecoveryProjection(fixture.tree,fixture.Projection(),fixture.Input()));
@@ -3521,6 +3543,7 @@ int main(int argc,char** argv) {
   FixedRecoveryInputs();
   SharedSourceScopeLayout();
   PackedLiveness();
+  ReuseKindScratch();
   SparseStateScaling();
   // The exceptional chain stays unreachable under either event numbering.
   for(bool reverse:{false,true})for(unsigned hops:{1U,4U,200U,201U,400U,800U})

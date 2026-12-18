@@ -5,12 +5,11 @@
 #include "caller_exit.h"
 #include "../analysis/copy_observations.h"
 #include "../analysis/value_edits.h"
-#include "../analysis/value_flow.h"
+#include "../analysis/phased_availability_scope.h"
 #include <algorithm>
 #include <bit>
 #include <new>
 #include <stdexcept>
-#include <type_traits>
 namespace abcd::source {
 namespace {
 using namespace analysis;
@@ -52,22 +51,18 @@ std::variant<ClassInitializerCalls, ClassInitializerError> FindClassInitializerC
       // Common SSA availability validates every actual home/callee occurrence.
       // Numeric operation positions and block membership grant no extra proof.
       // Phased graphs prove the same availability over Before/Commit/Catch.
-      const auto proved = [&](const auto& checked) -> std::optional<Error> {
-        if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
-          if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
-          if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
-          return Error::kFlow;
-        }
-        std::visit([&](const auto& flow) {
-          if constexpr (!std::is_same_v<std::decay_t<decltype(flow)>, ValueAvailabilityError>) {
-
-          }
-        }, checked);
-        return std::nullopt;
-      };
-      if (const auto error = graph.phases.empty() ? proved(VerifyValueFlow(graph))
-                                                  : proved(VerifyPhasedValueFlow(graph)))
-        return *error;
+      std::optional<ValueAvailabilityError> error;
+      if (graph.phases.empty()) {
+        error = CheckNormalValueFlow(graph);
+      } else if (!PhasedAvailabilityScope::Verified(graph)) {
+        const auto checked = VerifyPhasedValueFlow(graph);
+        if (const auto* failure = std::get_if<ValueAvailabilityError>(&checked)) error = *failure;
+      }
+      if (error) {
+        if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
+        if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
+        return Error::kFlow;
+      }
     }
     const auto operand = [&](OpId id, std::uint32_t ordinal, OperandRole role, ReadPurpose purpose) -> const ValueOperand& {
       Require(id.value < graph.ops.size());

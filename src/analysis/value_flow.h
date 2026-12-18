@@ -45,6 +45,13 @@ struct PhasedValueFlowProof {
 // checked by VerifyImportedPhases against immutable ExceptionFlow.
 [[nodiscard]] std::variant<PhasedValueFlowProof, ValueAvailabilityError> VerifyPhasedValueFlow(
     const ValueProgram& graph);
+// Validation-only consumers reuse a successful check of this immutable
+// graph. The owning VerifyValueFlow API remains independent.
+[[nodiscard]] std::optional<ValueAvailabilityError> CheckNormalValueFlow(const ValueProgram&);
+// A value-only candidate rechecks all value and placement facts. Only the
+// validated block/edge layout may borrow the original's dominance index.
+[[nodiscard]] std::optional<ValueAvailabilityError> CheckValueOnlyRewrite(
+    const ValueProgram& original, const ValueProgram& candidate);
 // Normal-flow availability only, not an effects/input-identity certificate.  Tombstone orders stay
 // stable. Unknown entries remain VM values, not JS locals.
 [[nodiscard]] std::variant<ValueFlowProof, ValueAvailabilityError> VerifyValueFlow(

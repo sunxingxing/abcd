@@ -211,9 +211,9 @@ template<class Proof> class Projection {
     Reserve(to, from.size()); to.assign(from.begin(), from.end());
   }
   void Flow(const ValueProgram& graph) {
-    const auto checked = VerifyValueFlow(graph);
-    if (const auto* proof = std::get_if<ValueFlowProof>(&checked)) { return; }
-    switch (std::get<ValueAvailabilityError>(checked)) {
+    const auto error = CheckNormalValueFlow(graph);
+    if (!error) return;
+    switch (*error) {
       case ValueAvailabilityError::kResourceLimit: throw Error::kResourceLimit;
       case ValueAvailabilityError::kWorkLimit: throw Error::kWorkLimit;
       case ValueAvailabilityError::kInvalidGraph:

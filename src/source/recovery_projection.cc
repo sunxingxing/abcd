@@ -463,7 +463,8 @@ RecoveryExpressions AnalyzeRecoveryExpressions(const FunctionTree& tree,
   return AnalyzeOrderedRecoveryExpressions(tree, input, order, initialized, retained);
 }
 std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> TryPrepareRecoveryProjection(
-    const FunctionTree& tree,LegacyFlowProjection projection,const RecoveryExpressionInput& supplied) {
+    const FunctionTree& tree,LegacyFlowProjection projection,const RecoveryExpressionInput& supplied,
+    FlowKindScratch* workspace) {
   try {
     // Only this bootstrap may attach a completed domain product. Accepting an
     // external span here would let a trial borrow another plan's type proof.
@@ -514,7 +515,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
             reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
-        auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program);
+        auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program,workspace);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));
       }
@@ -563,7 +564,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
 }
 std::variant<RecoveryProjection,TreeStructureError> PrepareRecoveryProjection(
     const FunctionTree& tree, LegacyFlowProjection projection, const RecoveryExpressionInput& input) {
-  auto prepared = TryPrepareRecoveryProjection(tree, projection, input);
+  auto prepared = TryPrepareRecoveryProjection(tree, projection, input, nullptr);
   if (const auto* error = std::get_if<TreeStructureError>(&prepared)) return *error;
   if (std::holds_alternative<UnpairedExceptionStages>(prepared)) return TreeStructureError::kOwnership;
   return std::get<RecoveryProjection>(std::move(prepared));

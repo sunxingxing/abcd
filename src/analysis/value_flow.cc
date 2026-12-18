@@ -81,19 +81,26 @@ struct PhiKey {
 };
 
 // Validate the original SSA control and count each incoming edge for Phi arity.
-std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph) {
+void CheckControl(const ValueProgram& graph, const ValueProgram* original,
+                  std::span<std::size_t> predecessors) {
   Require(!graph.blocks.empty(), Error::kInvalidGraph);
   const bool phased = !graph.phases.empty();
   Require(!phased || graph.phases.front().phase == ExceptionPhase::kBefore,
           Error::kInvalidGraph);
-  std::vector<std::size_t> predecessors;
+  if (original) {
+    Require(graph.blocks.size() == original->blocks.size() &&
+            graph.edges.size() == original->edges.size(), Error::kInvalidGraph);
+  }
   Require(graph.blocks.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-  predecessors.reserve(graph.blocks.size());
-  predecessors.resize(graph.blocks.size());
   std::size_t next_op = 0;
   std::size_t next_edge = 0;
   for (std::size_t b = 0; b < graph.blocks.size(); ++b) {
     const auto& block = graph.blocks[b];
+    if (original) {
+      const auto& prior = original->blocks[b];
+      Require(block.first_edge == prior.first_edge && block.edge_count == prior.edge_count,
+              Error::kInvalidGraph);
+    }
     Require(block.first_op.value == next_op &&
         block.op_count <= graph.ops.size() - next_op &&
         block.first_edge.value == next_edge &&
@@ -164,7 +171,11 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph) {
       Require(edge.kind == FlowEdgeKind::kTaken || edge.kind == FlowEdgeKind::kFallthrough ||
               (phased && edge.kind == FlowEdgeKind::kException),
               Error::kInvalidGraph);
-      ++predecessors[edge.target.value];
+      if (original) {
+        const auto& prior = original->edges[next_edge - 1];
+        Require(edge.target == prior.target && edge.kind == prior.kind, Error::kInvalidGraph);
+      }
+      if (!predecessors.empty()) ++predecessors[edge.target.value];
     }
     if (phase && phase->reachability == PhaseReachability::kUnreachable) {
       Require(block.edge_count == 0 && !last, Error::kUnreachableBlock);
@@ -232,7 +243,6 @@ std::vector<std::size_t> ReadPredecessors(const ValueProgram& graph) {
     }
   }
   Require(next_op == graph.ops.size() && next_edge == graph.edges.size(), Error::kInvalidGraph);
-  return predecessors;
 }
 
 bool Available(const ValueProgram& graph, const DominatorTree& dominators,
@@ -259,23 +269,31 @@ bool ValueAvailableAt(const ValueProgram& graph, const DominatorTree& dominators
   return Available(graph, dominators, value, block, order);
 }
 
-static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
-    const ValueProgram& graph) {
+static std::optional<Error> ValidateAvailability(const ValueProgram& graph,
+    NormalFlowAnalysis& result, const ValueProgram* original = nullptr,
+    const NormalFlowAnalysis* shared = nullptr) {
   try {
     const auto uses = VerifyValueUseTopology(graph);
     if (const auto* error = std::get_if<ValueGraphError>(&uses))
       throw *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kInvalidGraph;
-    const auto predecessors = ReadPredecessors(graph);
-    // Availability includes exception edges. Dominance borrows the same
-    // validated topology without recoding it as a second normal-flow graph.
-    auto built = BuildValueDominators(graph, {});
-    auto* dominators = std::get_if<DominatorTree>(&built);
-    if (!dominators) {
-      const auto error = std::get<DominatorError>(built);
-      if (error == DominatorError::kWorkLimit) return Error::kWorkLimit;
-      if (error == DominatorError::kResourceLimit) return Error::kResourceLimit;
-      return Error::kInvalidGraph;
+    const bool needs_counts = std::get<ValueUseTopology>(uses).has_live_phi;
+    if (needs_counts && (!shared || shared->predecessors.empty()))
+      result.predecessors.resize(graph.blocks.size());
+    // Compare candidate edges while validating the terminators and order.
+    // Equal revisions alone never authorize a different graph to borrow.
+    CheckControl(graph, original, result.predecessors);
+    const auto& predecessors = shared && !shared->predecessors.empty()
+        ? shared->predecessors : result.predecessors;
+    if (!shared) {
+      auto built = BuildValueDominators(graph, {});
+      if (const auto* error = std::get_if<DominatorError>(&built)) {
+        if (*error == DominatorError::kWorkLimit) return Error::kWorkLimit;
+        if (*error == DominatorError::kResourceLimit) return Error::kResourceLimit;
+        return Error::kInvalidGraph;
+      }
+      result.dominators = std::get<DominatorTree>(std::move(built));
     }
+    const auto* dominators = shared ? &shared->Dominators() : &result.dominators;
     for (std::size_t b = 0; b < dominators->nodes.size(); ++b) {
       const bool reachable = dominators->nodes[b].begin != 0;
       if (graph.phases.empty()) Require(reachable, Error::kUnreachableBlock);
@@ -330,8 +348,7 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
       }
     }
     Require(next == keys.size(), Error::kInvalidPhi);
-    return ValueFlowProof{graph.revision, graph.cfg_revision,
-                          {}, {}, std::move(*dominators)};
+    return {};
   } catch (Error error) {
     return error;
   } catch (const std::bad_alloc&) {
@@ -339,6 +356,43 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
   } catch (const std::length_error&) {
     return Error::kResourceLimit;
   }
+}
+
+static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
+    const ValueProgram& graph) {
+  NormalFlowAnalysis result;
+  if (const auto error = ValidateAvailability(graph, result)) return *error;
+  return ValueFlowProof{graph.revision, graph.cfg_revision, {}, {}, std::move(result.dominators)};
+}
+
+std::optional<ValueAvailabilityError> CheckNormalValueFlow(const ValueProgram& graph) {
+  if (!graph.phases.empty()) return Error::kInvalidGraph;
+  auto* scope = ScopedValueUseTopology::Match(graph);
+  if (scope && scope->normal_) return {};
+  NormalFlowAnalysis result;
+  if (const auto error = ValidateAvailability(graph, result)) return error;
+  if (scope) scope->normal_.emplace(std::move(result));
+  return {};
+}
+
+std::shared_ptr<const DominatorTree> ScopedValueUseTopology::ShareNormalDominators(
+    const ValueProgram& graph) {
+  auto* scope = Match(graph);
+  if (!scope || !scope->normal_) return {};
+  auto& flow = *scope->normal_;
+  if (!flow.retained)
+    flow.retained = std::make_shared<const DominatorTree>(std::move(flow.dominators));
+  return flow.retained;
+}
+
+std::optional<ValueAvailabilityError> CheckValueOnlyRewrite(
+    const ValueProgram& original, const ValueProgram& candidate) {
+  if (!original.phases.empty() || !candidate.phases.empty() ||
+      original.cfg_revision != candidate.cfg_revision) return Error::kInvalidGraph;
+  const auto* scope = ScopedValueUseTopology::Match(original);
+  const auto* shared = scope && scope->normal_ ? &*scope->normal_ : nullptr;
+  NormalFlowAnalysis independent;
+  return ValidateAvailability(candidate, independent, &original, shared);
 }
 
 std::variant<ValueFlowProof, ValueAvailabilityError> VerifyValueFlow(

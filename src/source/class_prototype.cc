@@ -41,17 +41,11 @@ std::variant<ClassPrototypeReads, ClassPrototypeError> FindClassPrototypeReads(
   try {
     std::optional<ValueIdentities> identities;
     if (graph.phases.empty()) {
-      auto verified = VerifyValueFlow(graph);
-      if (const auto* error = std::get_if<ValueAvailabilityError>(&verified)) {
+      if (const auto error = CheckNormalValueFlow(graph)) {
         if (*error == ValueAvailabilityError::kResourceLimit) return Error::kResourceLimit;
         if (*error == ValueAvailabilityError::kWorkLimit) return Error::kWorkLimit;
         return Error::kFlow;
       }
-      const auto& flow = std::get<ValueFlowProof>(verified);
-
-
-      if (const auto error = VerifyValueUses(graph))
-        return *error == ValueGraphError::kResourceLimit ? Error::kResourceLimit : Error::kFlow;
       auto analyzed = AnalyzeValueIdentities(graph);
       if (const auto* error = std::get_if<ValueSimplifyError>(&analyzed)) {
         if (*error == ValueSimplifyError::kResourceLimit) return Error::kResourceLimit;

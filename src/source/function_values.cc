@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../analysis/value_operation.h"
-#include "../analysis/value_use_topology.h"
+#include "../analysis/normal_value_import.h"
 #include "function_values.h"
 #include "function_captures.h"
 #include "array_allocation_motion.h"
@@ -31,10 +31,10 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     AppendFailureCause(failure.cause.causes, cause);
     return failure;
   };
-  auto imported = analysis::ImportNormalValues(body, input, proof, frame);
-  auto* graph = std::get_if<analysis::ValueProgram>(&imported);
+  analysis::detail::NormalValueImport imported(body, input, proof, frame);
+  auto* graph = imported.Graph();
   if (!graph) {
-    const auto& error = std::get<analysis::ValueImportFailure>(imported);
+    const auto& error = imported.Failure();
     auto kind = RouteFailureClass::kInvariantViolation;
     switch (error.kind) {
       case analysis::ValueImportError::kUnsupportedOperation:
@@ -50,11 +50,6 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
     }
     return fail_with(kind, ValueRouteError::kImportStage, error.kind, error.pc);
   }
-  // Import admitted normal block-map storage and the use/view scratch. The
-  // independent consumer needs original block cardinality after compaction.
-  // Import correspondence and simplification inspect the same frozen graph.
-  // The candidate has a distinct owner until publication advances the revision.
-  std::optional<analysis::ScopedValueUseTopology> imported_uses(std::in_place, *graph);
   const auto verified = analysis::VerifyImportedValues(*graph, input, proof, frame);
   if (verified)
     return fail_with(verified->kind == analysis::ValueImportError::kWorkLimit
@@ -64,8 +59,7 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
                      ValueRouteError::kImportStage, verified->kind, verified->pc);
   stage = SourceStage::kValuesImported;
   revision = graph->revision.value;
-  const auto simplified = analysis::SimplifyValues(*graph, graph->revision);
-  imported_uses.reset();
+  const auto simplified = imported.Simplify();
   if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&simplified)) {
     auto kind = RouteFailureClass::kInvariantViolation;
     switch (*error) {
@@ -103,6 +97,8 @@ std::variant<FunctionValues, FunctionValueFailure> BuildFunctionValues(
         *error == ArrayMotionError::kResourceLimit ? RouteFailureClass::kMemoryLimit :
         RouteFailureClass::kInvariantViolation, ValueRouteError::kTransformStage);
   revision = graph->revision.value;
+  // All remaining consumers borrow the post-motion graph read-only.
+  imported.ResumeAfterMotion();
   auto guarded = BuildModuleGuards(owner, *graph);
   if (const auto* error = std::get_if<ModuleGuardError>(&guarded)) {
     const auto kind = *error == ModuleGuardError::kResourceLimit ? RouteFailureClass::kMemoryLimit :

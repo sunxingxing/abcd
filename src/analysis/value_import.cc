@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "abcd/analysis/value_import.h"
+#include "normal_value_import.h"
 
 #include <limits>
 #include <new>
@@ -245,7 +245,7 @@ EntryDefinition ImportEntryValue(const ScalarSlot& slot, const abc::FrameLayout&
   return Entry(slot, frame, frame_locals);
 }
 
-std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
+detail::NormalValueImport::NormalValueImport(
     const abc::MethodBody& body, const SemanticMethod& method,
     const SemanticProof& proof, const abc::FrameLayout& frame) {
   try {
@@ -265,7 +265,7 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
           ? Error::kWorkLimit : Error::kInputMismatch, failure->pc};
     const auto& argument_inputs = std::get<ArgumentInputCheck>(checked);
     Require(argument_inputs.fact == proof.arguments, Error::kInputMismatch);
-    ValueProgram graph;
+    auto& graph = graph_;
     graph.arguments = argument_inputs.fact;
     Reserve(graph.ops, count);
     Reserve(graph.origins, count);
@@ -456,8 +456,8 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
     }
     // Availability validates the occurrence lists before walking
     // the CFG. This is the same private graph that will be published below.
-    const auto flow = VerifyValueFlow(graph);
-    if (const auto* error = std::get_if<ValueAvailabilityError>(&flow)) {
+    scope_.emplace(graph);
+    if (const auto error = CheckNormalValueFlow(graph)) {
       switch (*error) {
         case ValueAvailabilityError::kWorkLimit: throw ValueImportFailure{Error::kWorkLimit, {}};
         case ValueAvailabilityError::kResourceLimit: throw ValueImportFailure{Error::kResourceLimit, {}};
@@ -470,13 +470,42 @@ std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
           throw ValueImportFailure{Error::kInvalidGraph, {}};
       }
     }
-    return graph;
   } catch (const ValueImportFailure& failure) {
-    return failure;
+    failure_ = failure;
   } catch (const std::bad_alloc&) {
-    return ValueImportFailure{Error::kResourceLimit, {}};
+    failure_ = ValueImportFailure{Error::kResourceLimit, {}};
   } catch (const std::length_error&) {
-    return ValueImportFailure{Error::kResourceLimit, {}};
+    failure_ = ValueImportFailure{Error::kResourceLimit, {}};
   }
+  if (failure_) scope_.reset();
+}
+
+std::variant<ValueSimplifyStats, ValueSimplifyError> detail::NormalValueImport::Simplify() {
+  if (!scope_ || ScopedValueUseTopology::Match(graph_) != &*scope_)
+    return ValueSimplifyError::kStaleRevision;
+  const auto revision = graph_.revision;
+  const auto cfg = graph_.cfg_revision;
+  auto result = SimplifyValues(graph_, revision);
+  if (graph_.revision != revision) {
+    // SimplifyValues verifies the candidate independently before publication.
+    // Only a value-only commit has also checked every edge against this
+    // owner's CFG. Its use chains have changed and must be read afresh.
+    auto prior = std::move(scope_->normal_);
+    scope_.reset();
+    scope_.emplace(graph_);
+    if (graph_.cfg_revision == cfg) scope_->normal_ = std::move(prior);
+  }
+  return result;
+}
+
+std::variant<ValueProgram, ValueImportFailure> ImportNormalValues(
+    const abc::MethodBody& body, const SemanticMethod& method,
+    const SemanticProof& proof, const abc::FrameLayout& frame) {
+  detail::NormalValueImport imported(body, method, proof, frame);
+  if (auto* graph = imported.Graph()) {
+    imported.FinishVerification();
+    return std::move(*graph);
+  }
+  return imported.Failure();
 }
 }  // namespace abcd::analysis

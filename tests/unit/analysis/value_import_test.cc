@@ -6,13 +6,35 @@
 #include "abcd/analysis/value_environment.h"
 #include "../../../src/analysis/value_edits.h"
 #include "../../../src/analysis/value_heritage.h"
-#include "../../../src/analysis/value_use_topology.h"
+#include "../../../src/analysis/normal_value_import.h"
 
 #include "analysis/ssa_fixture.h"
 
 int main() {
   using namespace abcd;
   using namespace abcd::analysis;
+  {
+    const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
+    const auto body = test::Body({op(abc::Opcode::kLDAI_IMM32), 1, 0, 0, 0,
+                                  op(abc::Opcode::kRETURNUNDEFINED)});
+    const auto frame = std::get<abc::FrameLayout>(abc::BuildFrameLayout(0,0,{false,false,false,false}));
+    const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body,abc::ProfileId::kDynamic1202,0));
+    const auto proof = std::get<SemanticProof>(VerifySemanticSource(body,input,0,0));
+    analysis::detail::NormalValueImport imported(body,input,proof,frame);
+    auto* graph = imported.Graph();
+    test::Check(graph != nullptr);
+    const auto tree = ScopedValueUseTopology::ShareNormalDominators(*graph);
+    test::Check(tree && !VerifyImportedValues(*graph,input,proof,frame));
+    test::Check(std::get<ValueSimplifyStats>(imported.Simplify()).removed_ops == 1);
+    test::Check(graph->revision.value == 1 && !ScopedValueUseTopology::Checked(*graph));
+    test::Check(ScopedValueUseTopology::ShareNormalDominators(*graph) == tree);
+    test::Check(!VerifyValueUses(*graph) && !CheckNormalValueFlow(*graph));
+    ++graph->revision.value;
+    imported.ResumeAfterMotion();
+    test::Check(!ScopedValueUseTopology::ShareNormalDominators(*graph));
+    test::Check(!CheckNormalValueFlow(*graph));
+    test::Check(ScopedValueUseTopology::ShareNormalDominators(*graph) != tree);
+  }
   for (const auto profile : {abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301}) {
     const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
     constexpr auto kThrow = static_cast<std::uint16_t>(abc::Opcode::kTHROW_PREF_NONE);

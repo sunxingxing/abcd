@@ -8,6 +8,7 @@
 #include "truth_domains.h"
 namespace abcd::source {
 struct RecoveryExpressionInput;
+struct FlowKindScratch;
 struct FlowInitializationProgram;
 struct FlowNormalKinds {
   std::vector<analysis::ValueKinds> expressions;
@@ -42,6 +43,7 @@ struct FlowNormalKinds {
 [[nodiscard]] std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree&,const RecoveryFlow&,const FlowValueStates&,
     const RecoveryExpressionInput&,
-    const FlowEffectInput* completion = nullptr,const FlowInitializationProgram* initialization = nullptr);
+    const FlowEffectInput* completion = nullptr,const FlowInitializationProgram* initialization = nullptr,
+    FlowKindScratch* workspace = nullptr);
 }  // namespace abcd::source
 #endif
