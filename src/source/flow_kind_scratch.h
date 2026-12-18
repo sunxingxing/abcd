@@ -16,6 +16,10 @@ struct FlowKindScratch {
   struct NodeId { std::uint32_t value; };
   enum class DependencyKind : std::uint8_t { kValue, kNumeric, kProvenance, kReadiness, kEffects, kControl };
   struct Guard { FlowLink edge; bool user_code = false; };
+  struct Constant { NodeId target; NormalValueDomain value; Guard guard; FlowLink next; };
+  struct Invalidation { NodeId target; Guard guard; FlowLink next; };
+  std::vector<Constant> constants;
+  std::vector<Invalidation> invalidations;
   struct Dependency {
     NodeId source, target;
     FlowLink definition, next, guarded_next, input_next;
