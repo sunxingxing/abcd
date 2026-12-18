@@ -629,11 +629,24 @@ struct FlowEdgeActivity {
 };
 // Only fixed tree/original inputs are certified here. Each proposal still
 // establishes its own event ownership, executable edges and binding lifetimes.
+// Immutable original operation -> expression/binding incidences. Each candidate
+// supplies its own projected reference IDs and checks its own unit relations.
+struct OriginalCellIndex {
+  struct Site { FlowOptionalId<SymbolId> read, write; };
+  struct Access { analysis::OpId operation; ExprId expression; bool load; };
+  std::vector<FlowOptionalId<analysis::EnvironmentId>> allocations;
+  std::vector<Site> sites;
+  std::vector<Access> accesses;
+  OriginalCellIndex(const FunctionTree&, const OriginalFlow&);
+};
 class RecoveryFlowInputs {
  public:
   [[nodiscard]] static RecoveryFlowInputs Verify(const FunctionTree&,
       const OriginalFlow*);
   [[nodiscard]] bool Matches(const FunctionTree&, const OriginalFlow*) const;
+  using GuardIndex = std::vector<FlowOptionalId<analysis::OpId>>;
+  [[nodiscard]] const GuardIndex& ParameterGuards() const { return parameter_guards_; }
+  [[nodiscard]] const OriginalCellIndex* CellIndex() const { return cells_.get(); }
   [[nodiscard]] const std::shared_ptr<const LexicalFlowIndex>& LexicalIndex() const { return lexical_; }
  private:
   RecoveryFlowInputs(const FunctionTree& tree, const OriginalFlow* original,
@@ -645,6 +658,8 @@ class RecoveryFlowInputs {
   analysis::IrRevision value_;
   analysis::CfgRevision cfg_;
   std::shared_ptr<const LexicalFlowIndex> lexical_;
+  std::shared_ptr<const OriginalCellIndex> cells_;
+  GuardIndex parameter_guards_;
 };
 // Temporary migration adapter, explicitly not the canonical semantic input.
 // Effect summaries bootstrap conservatively and refine from shared flow

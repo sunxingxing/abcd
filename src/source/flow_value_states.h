@@ -7,6 +7,19 @@
 #include "binding_actions.h"
 namespace abcd::source {
 class FlowReachability;
+// The kind solver requires a unique binding per write event. General value
+// states allow multiple bindings, so defer rejection to that consumer.
+class FlowWrites {
+ public:
+  void Observe(const FlowReference&, std::size_t events);
+  bool SupportsKindSolver() const { return unique_; }
+  bool Contains(FlowPoint point, SymbolId binding) const {
+    return point.value < writes_.size() && writes_[point.value] == binding;
+  }
+ private:
+  bool unique_ = true;
+  std::vector<FlowOptionalId<SymbolId>> writes_;
+};
 // Sparse evaluation states, not storage liveness. A forwarding state keeps
 // its own last completion guard; its source skips only unchanged unit/value
 // transport. Joins, successful writes and callback clobbers remain explicit.
@@ -15,6 +28,7 @@ struct FlowValueStates {
   const FlowEffectInput* completion=nullptr;
   const RecoveryFlow* owner=nullptr;
   FlowTopologyStamp topology{};
+  FlowWrites writes;
   std::vector<LiveBinding> states;
   // Canonical source point for the same binding. A self entry keeps the
   // original state, so no optional tag or repeated binding is needed.

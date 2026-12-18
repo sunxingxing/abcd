@@ -889,10 +889,23 @@ void InitializedCaptureReference() {
       throws |= model.flow.edges[*edge].active && model.flow.edges[*edge].completion == FlowCompletion::kThrow;
     Check(throws != proved);
   }
+  // Reuse the immutable cell incidence graph across read substitutions.
+  const auto inputs = RecoveryFlowInputs::Verify(tree, &f.original);
+  Check(inputs.CellIndex() && inputs.CellIndex()->accesses.size() == 1);
+  auto shared = f.Projection();
+  shared.checked_inputs = &inputs;
+  const auto first = std::get<RecoveryProjection>(PrepareRecoveryProjection(tree, shared, f.Input()));
+  Check(FindFlowOriginalCellReference(first.flow, {0}));
   // Keeping the same read ID cannot transfer the proof to another binding.
   f.plan.read_sources[read.value] = SymbolId{0};
   const auto trial = std::get<RecoveryProjection>(PrepareRecoveryProjection(tree, f.Projection(), f.Input()));
   Check(!FindFlowOriginalCellReference(trial.flow, {0}));
+  const auto changed = std::get<RecoveryProjection>(PrepareRecoveryProjection(tree, shared, f.Input()));
+  Check(!FindFlowOriginalCellReference(changed.flow, {0}));
+  Check(FindFlowOriginalCellReference(first.flow, {0}));
+  f.plan.read_sources[read.value].reset();
+  const auto restored = std::get<RecoveryProjection>(PrepareRecoveryProjection(tree, shared, f.Input()));
+  Check(FindFlowOriginalCellReference(restored.flow, {0}));
   Check(std::ranges::none_of(trial.flow.events, &FlowEvent::initialized_capture_read));
 }
 // Reference identity is independent of value replacement and InitializeBinding.
@@ -1945,6 +1958,22 @@ void SparseCompletionGuard(bool reverse,unsigned hops) {
   Check(result.expressions[f.reads[0].value]==analysis::ValueKinds::Language());
 }
 void ReuseKindScratch() {
+  {
+    Fixture f(4, false);
+    auto model = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
+    auto& flow = model.flow;
+    const auto states = std::get<FlowValueStates>(BuildFlowValueStates(flow));
+    const auto write = std::ranges::find(flow.references, FlowReferenceKind::kWrite, &FlowReference::kind);
+    Check(write != flow.references.end());
+    Check(states.writes.Contains(write->point, write->binding));
+    auto conflict = *write;
+    conflict.binding = SymbolId{write->binding.value == 0 ? 1U : 0U};
+    flow.references.push_back(conflict);
+    const auto multi = std::get<FlowValueStates>(BuildFlowValueStates(flow));
+    Check(!multi.writes.SupportsKindSolver());
+    Check(std::get<TreeStructureError>(AnalyzeFlowNormalKinds(f.tree, flow, multi, f.Input())) ==
+          TreeStructureError::kOwnership);
+  }
   FlowKindScratch scratch;
   for (const auto count : {201U, 4U, 400U, 200U, 800U, 4U}) {
     Fixture f(count, true);
@@ -1959,6 +1988,13 @@ void ReuseKindScratch() {
     for (std::size_t i = 0; i < fresh.flow.edges.size(); ++i)
       Check(fresh.flow.edges[i].active == reused.flow.edges[i].active);
     Check(scratch.equations.empty());
+    Check(scratch.occurrences.size() == f.tree.expressions.size());
+    Check(scratch.effects.size() == reused.flow.events.size());
+    Check(scratch.edge_inputs.size() == reused.flow.edges.size());
+    // Poison the retained high-water storage. The next solve must rebuild all rows.
+    std::fill(scratch.missing.begin(), scratch.missing.end(), 123U);
+    std::fill(scratch.resolved.begin(), scratch.resolved.end(), 1U);
+    std::fill(scratch.normal_stores.begin(), scratch.normal_stores.end(), 1U);
     // Same tree and dimensions, different replacement. Storage can survive,
     // but the new proposal must re-resolve the affected equation.
     const auto index = f.values[2].value;

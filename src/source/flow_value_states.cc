@@ -9,6 +9,15 @@
 #include <limits>
 #include <stdexcept>
 namespace abcd::source {
+void FlowWrites::Observe(const FlowReference& reference, std::size_t events) {
+  if (reference.point.value >= events) { unique_ = false; return; }
+  if (reference.kind != FlowReferenceKind::kWrite) return;
+  if (writes_.empty()) writes_.resize(events);
+  auto& slot = writes_[reference.point.value];
+  if (slot && *slot != reference.binding) { unique_ = false; return; }
+  slot = reference.binding;
+}
+
 std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const RecoveryFlow& flow, FlowReachability* reached, const FunctionTree* tree, const FlowEffectInput* completion,
     std::optional<BindingActions>* retain_actions) {
@@ -67,7 +76,10 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     LiveBindings facts(flow.events.size(), flow.bindings.size());
     std::pmr::vector<LiveBinding> queries(&memory);
     const auto add=[&](LiveBinding fact){if(facts.Insert(fact))queries.push_back(fact);};
-    for(const auto& reference:flow.references){if(reference.kind==FlowReferenceKind::kRead)add({reference.point,reference.binding});}
+    for (const auto& reference : flow.references) {
+      result.writes.Observe(reference, count);
+      if (reference.kind == FlowReferenceKind::kRead) add({reference.point, reference.binding});
+    }
     for(std::size_t i=0;i<count;++i){if(flow.events[i].read)add({FlowPoint{static_cast<std::uint32_t>(i)},*flow.events[i].read});}
     for(const auto& definition:flow.definitions){if(definition.input)add({definition.input->point,definition.input->binding});}
     for(const auto& input:flow.captured_inputs) {

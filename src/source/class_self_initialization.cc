@@ -3,6 +3,7 @@
 
 #include "class_self_initialization.h"
 #include "../analysis/value_edits.h"
+#include "../analysis/method_analysis_context.h"
 
 #include <algorithm>
 #include <bit>
@@ -533,6 +534,8 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
         continue;
       }
       q.Require(environments, Error::kStorage);
+      // The plan, captures and effect order all inspect this same immutable member.
+      const analysis::EnsureMethodAnalysis member_analysis(g);
       const auto verified =
           function.Phase()
               ? VerifyPhasedCellPlan(g, *environments, *cells)
