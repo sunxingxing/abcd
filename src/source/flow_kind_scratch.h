@@ -50,6 +50,26 @@ struct FlowKindScratch {
     std::size_t size_ = 0;
   };
 
+  enum class ValueOccurrence : std::uint8_t { kUnmodeled, kRead, kNumeric };
+  struct EdgeInputs { FlowLink dependencies, constants, invalidations; };
+  // Reconstruct every element, including after an interrupted solve. Nothing
+  // moved into FlowNormalKinds may borrow these arrays.
+  template<class T>
+  static std::vector<T>& Fresh(std::vector<T>& rows, std::size_t count = 0) {
+    rows.clear();
+    rows.resize(count);
+    return rows;
+  }
+  std::vector<analysis::ValueKinds> entries, original_results;
+  std::vector<ValueOccurrence> occurrences;
+  std::vector<std::uint8_t> original_entries, resolved, effect_demand, normal_stores;
+  std::vector<FlowOptionalId<ExprId>> value_operands;
+  std::vector<EdgeInputs> edge_inputs;
+  std::vector<FlowLink> incoming, observer_next;
+  std::vector<std::size_t> missing;
+  std::vector<FlowEventEffects> effects;
+  std::vector<ExpressionEvaluation> assignments;
+
   void Reset(std::size_t count) {
     dependencies.Reset();
     nodes.clear();

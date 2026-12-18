@@ -37,6 +37,20 @@
 #include "template_tree.h"
 namespace abcd::source {
 namespace {
+RecoveryFlowInputs::GuardIndex IndexParameterGuards(const FunctionTree& tree) {
+  RecoveryFlowInputs::GuardIndex guards;
+  if (!tree.parameter_expressions) return guards;
+  const auto& parameters = *tree.parameter_expressions;
+  for (const auto& event : parameters.Certificate().events) {
+    const auto& op = parameters.Input().ops[event.operation.value];
+    if (!std::holds_alternative<analysis::ValueGuard>(op.operation)) continue;
+    const auto id = parameters.Operations()[event.operation.value];
+    if (guards.empty()) guards.resize(tree.expressions.size());
+    RequireTree(id && id->value < guards.size() && !guards[id->value], TreeStructureError::kOwnership);
+    guards[id->value] = event.operation;
+  }
+  return guards;
+}
 void VerifyRecoveryFlowInputs(const FunctionTree& tree,
     const OriginalFlow* original) {
   if (tree.class_inner) VerifyClassInnerScope(tree);
@@ -58,7 +72,11 @@ RecoveryFlowInputs RecoveryFlowInputs::Verify(const FunctionTree& tree,
     const OriginalFlow* original) {
   VerifyRecoveryFlowInputs(tree, original);
   auto lexical=BuildLexicalFlowIndex(tree);
-  return RecoveryFlowInputs(tree,original,std::move(lexical));
+  RecoveryFlowInputs inputs(tree,original,std::move(lexical));
+  inputs.parameter_guards_ = IndexParameterGuards(tree);
+  if (original && original->cells)
+    inputs.cells_ = std::make_shared<const OriginalCellIndex>(tree, *original);
+  return inputs;
 }
 bool RecoveryFlowInputs::Matches(const FunctionTree& tree, const OriginalFlow* original) const {
   return tree_ == &tree && original_ == original &&
@@ -74,6 +92,37 @@ const OriginalCarriedAccess* PendingOriginalCellAccess(const OriginalFlow& origi
   const auto& access = original.carried_accesses[operation.value];
   return access && access->pending ? &*access : nullptr;
 }
+}  // namespace
+OriginalCellIndex::OriginalCellIndex(const FunctionTree& tree, const OriginalFlow& original) {
+  RequireTree(static_cast<bool>(original.cells), Error::kOwnership);
+  const auto& cells = *original.cells;
+  if (original.environments && !original.environments->flow.allocations.empty()) {
+    allocations.resize(original.operations.size());
+    for (const auto& item : original.environments->flow.allocations) {
+      RequireTree(item.instruction < allocations.size(), Error::kOwnership);
+      allocations[item.instruction] = item.environment;
+    }
+  }
+  for (std::size_t i = 0; i < cells.references.size(); ++i) {
+    const auto& ref = cells.references[i];
+    if (!ref) continue;
+    RequireTree(i < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+    RequireTree(ref->cell.value < cells.bindings.size() && ref->expression.value < tree.expressions.size(),
+                Error::kOwnership);
+    if (sites.empty()) sites.resize(tree.expressions.size());
+    const analysis::OpId op{static_cast<std::uint32_t>(i)};
+    const auto* pending = PendingOriginalCellAccess(original, op);
+    RequireTree(!pending || pending->cell == ref->cell, Error::kOwnership);
+    const auto binding = pending ? pending->binding : cells.bindings[ref->cell.value].binding;
+    const bool load = ref->kind == CellAccessKind::kLoad;
+    auto& site = sites[ref->expression.value];
+    auto& slot = load ? site.read : site.write;
+    RequireTree(!slot || slot == binding, Error::kOwnership);
+    slot = binding;
+    accesses.push_back({op, ref->expression, load});
+  }
+}
+namespace {
 struct HeaderProgram {
   StmtId loop;
   LoopCompletionTransfer transfer;
@@ -295,19 +344,12 @@ class FlowBuilder {
     }
     native_scopes_=projection_.loops&&!native_bindings_.empty();
     if(native_scopes_){Resize(loop_scopes_,tree_.statements.size());}
-    Resize(parameter_guards_,
-           tree_.parameter_expressions ? tree_.expressions.size() : 0);
-    if (tree_.parameter_expressions)
-      for (const auto& e : tree_.parameter_expressions->Certificate().events) {
-        const auto& op =
-            tree_.parameter_expressions->Input().ops[e.operation.value];
-        if (std::holds_alternative<analysis::ValueGuard>(op.operation)) {
-          const auto id =
-              tree_.parameter_expressions->Operations()[e.operation.value];
-          RequireTree(id && !parameter_guards_[id->value], Error::kOwnership);
-          parameter_guards_[id->value] = e.operation;
-        }
-      }
+    if (projection_.checked_inputs) {
+      parameter_guards_ = projection_.checked_inputs->ParameterGuards();
+    } else {
+      local_guards_ = IndexParameterGuards(tree_);
+      parameter_guards_ = local_guards_;
+    }
     current_loop_=IncomingScope{};
     exits_.resize(tree_.statements.size());seen_.resize(tree_.expressions.size());
     static_assert(FlowValueUse{} == FlowValueUse::kUnmodeled);
@@ -656,14 +698,10 @@ class FlowBuilder {
     // Verified allocation membership and successful state are separate from
     // the source marker. CellDeclarations established that marker while
     // matching the original control program, before any recovery projection.
-    std::pmr::vector<std::optional<analysis::EnvironmentId>> allocations;
-    if(result.original->environments) {
-      allocations.resize(result.original->operations.size());
-      for(const auto& item:result.original->environments->flow.allocations) {
-        RequireTree(item.instruction<allocations.size(),Error::kOwnership);
-        allocations[item.instruction]=item.environment;
-      }
-    }
+    std::optional<OriginalCellIndex> local;
+    const auto* index = projection_.checked_inputs ? projection_.checked_inputs->CellIndex() : nullptr;
+    if (!index) index = &local.emplace(tree_, *result.original);
+    const auto& allocations = index->allocations;
     std::pmr::vector<FlowUnitQuery> queries;
     std::pmr::vector<std::size_t> selected;
     for(std::size_t i=0;i<cells.bindings.size();++i) {
@@ -724,33 +762,28 @@ class FlowBuilder {
       result.original_cell_units[selected[i]]=FlowOriginalUnit{queries[i].original,binding.lifetime,binding.allocation,cells.bindings[selected[i]].activation};
     }
     ClearAndResize(result.original_cell_references,cells.references.size());
-    struct ReferenceSlot {std::optional<SymbolId> binding;std::optional<FlowReferenceId> current;};
-    std::pmr::vector<ReferenceSlot> reads,writes;
-    reads.resize(tree_.expressions.size());writes.resize(tree_.expressions.size());
-    for (std::size_t i = 0; i < cells.references.size(); ++i) {
-      const auto& reference = cells.references[i];
-      if(!reference)continue;
-      RequireTree(reference->cell.value<cells.bindings.size()&&reference->expression.value<reads.size(),Error::kOwnership);
-      auto& slot=reference->kind==CellAccessKind::kLoad?reads[reference->expression.value]:writes[reference->expression.value];
-      // A pending generation reads and writes its checked private binding
-      // before installation. Index that occurrence so scope validation can see it.
-      const auto* pending = PendingOriginalCellAccess(*result.original, analysis::OpId{static_cast<std::uint32_t>(i)});
-      RequireTree(!pending || pending->cell == reference->cell, Error::kOwnership);
-      const auto binding = pending ? pending->binding : cells.bindings[reference->cell.value].binding;
-      RequireTree(!slot.binding||slot.binding==binding,Error::kOwnership);slot.binding=binding;
+    if (index->accesses.empty()) return;
+    struct ProjectedSite { FlowOptionalId<FlowReferenceId> read, write; };
+    std::vector<ProjectedSite> projected_sites(index->sites.size());
+    for (std::size_t i = 0; i < result.references.size(); ++i) {
+      const auto& reference = result.references[i];
+      const auto* site = std::get_if<ExprId>(&reference.site);
+      if (!site) continue;
+      RequireTree(site->value < index->sites.size(), Error::kOwnership);
+      const auto& source = index->sites[site->value];
+      const bool read = reference.kind == FlowReferenceKind::kRead;
+      if ((read ? source.read : source.write) != reference.binding) continue;
+      RequireTree(i < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+      auto& target = projected_sites[site->value];
+      auto& slot = read ? target.read : target.write;
+      RequireTree(!slot, Error::kOwnership);
+      slot = FlowReferenceId{static_cast<std::uint32_t>(i)};
     }
-    for(std::size_t i=0;i<result.references.size();++i) {
-      const auto& reference=result.references[i];const auto* site=std::get_if<ExprId>(&reference.site);
-      if(!site)continue;
-      RequireTree(i<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      auto& slot=reference.kind==FlowReferenceKind::kRead?reads[site->value]:writes[site->value];
-      if(slot.binding!=reference.binding)continue;
-      RequireTree(!slot.current,Error::kOwnership);slot.current=FlowReferenceId{static_cast<std::uint32_t>(i)};
-    }
-    for(std::size_t i=0;i<cells.references.size();++i) {
-      const auto& reference=cells.references[i];if(!reference)continue;
-      auto& current=result.original_cell_references[i];
-      current=(reference->kind==CellAccessKind::kLoad?reads[reference->expression.value]:writes[reference->expression.value]).current;
+    for (const auto& access : index->accesses) {
+      const auto i = access.operation.value;
+      auto& current = result.original_cell_references[i];
+      const auto& site = projected_sites[access.expression.value];
+      current = access.load ? site.read : site.write;
       if (const auto* projected = FindFlowOriginalCellReference(result, {static_cast<std::uint32_t>(i)})) {
         if (i < result.original->operations.size() && result.original->operations[i].initialized_capture_read) {
           auto& event = result.events[projected->point.value];
@@ -2839,7 +2872,8 @@ class FlowBuilder {
   std::vector<std::optional<FlowLoopScope>> loop_scopes_;
   std::optional<StmtId> current_owner_;
   bool current_entry_evaluation_=false;
-  std::vector<std::optional<analysis::OpId>> parameter_guards_;
+  RecoveryFlowInputs::GuardIndex local_guards_;
+  std::span<const FlowOptionalId<analysis::OpId>> parameter_guards_;
   const FunctionTree& tree_;LegacyFlowProjection projection_;
   std::vector<FlowEvent> events_;std::vector<FlowEdge> edges_;
   std::vector<std::optional<FlowStatementAction>> statement_actions_;

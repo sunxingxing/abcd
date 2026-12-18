@@ -39,6 +39,7 @@ struct ValueStateView {
   LiveBindingView live_in;
   std::span<const std::uint8_t> reachable;
   std::span<const FlowPoint> canonical;
+  const FlowWrites* writes = nullptr;
 };
 std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live, FlowKindScratch& scratch,
@@ -77,7 +78,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     using Dependency = FlowKindScratch::Dependency;
     using Guard = FlowKindScratch::Guard;
     Guard guard;
-    enum class ValueOccurrence : std::uint8_t {kUnmodeled,kRead,kNumeric};
+    using ValueOccurrence = FlowKindScratch::ValueOccurrence;
     const auto value_count=expressions+facts+caught;
     const auto initialization_count=initialization?initialization->states:0;
     RequireTree(initialization_count<=std::numeric_limits<std::uint32_t>::max()-value_count-events,Error::kResourceLimit);
@@ -90,14 +91,12 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     if (!prepared) prepared = &local.emplace(tree, input, scratch);
     const auto equations = prepared->Rows();
     RequireTree(&prepared->input == &input && equations.size() == expressions, Error::kOwnership);
-    std::vector<K> values,entries,original_results;
+    std::vector<K> values;
     std::vector<TruthDomains> truths;
     scratch.Reset(count);
     auto& heads = scratch.heads;
     auto& nodes = scratch.nodes;
     auto& pending = scratch.pending;
-    std::vector<std::uint8_t> original_entries;
-    std::vector<ValueOccurrence> occurrences;
     std::vector<std::optional<NodeId>> catch_values,catch_entries;
     std::vector<FlowDefinitionId> catch_roots;
     catch_values.resize(caught?flow.definitions.size():0);catch_entries.resize(caught?events:0);
@@ -116,9 +115,10 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     }
     values.resize(value_count);
     truths.resize(value_count);
-    occurrences.resize(expressions);entries.resize(flow.bindings.size());
-    original_entries.resize(flow.bindings.size());
-    original_results.resize(expressions);
+    auto& occurrences = FlowKindScratch::Fresh(scratch.occurrences, expressions);
+    auto& entries = FlowKindScratch::Fresh(scratch.entries, flow.bindings.size());
+    auto& original_entries = FlowKindScratch::Fresh(scratch.original_entries, flow.bindings.size());
+    auto& original_results = FlowKindScratch::Fresh(scratch.original_results, expressions);
     RequireTree(flow.original_results.empty()||(input.original&&flow.original_results.size()==input.original->operations.size()),Error::kOwnership);
     for(std::size_t i=0;i<flow.original_results.size();++i) {
       const auto& occurrence=flow.original_results[i];if(!occurrence)continue;
@@ -171,18 +171,16 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       // externally mutable units lose precision at actual user-code completions.
       return entry_domain(binding)||flow.BindingUnit(binding)==FlowUnitCapability::kCurrent;
     };
-    std::vector<std::optional<SymbolId>> writes;writes.resize(flow.events.size());
-    for(const auto& reference:flow.references) {
-      RequireTree(reference.point.value<flow.events.size(),Error::kOwnership);
-      if(reference.kind==FlowReferenceKind::kWrite) {
-        auto& write=writes[reference.point.value];RequireTree(!write||*write==reference.binding,Error::kOwnership);write=reference.binding;
-      }
+    FlowWrites local_writes;
+    if (!live.writes) {
+      for (const auto& reference : flow.references) local_writes.Observe(reference, events);
+      live.writes = &local_writes;
     }
+    RequireTree(live.writes->SupportsKindSolver(), Error::kOwnership);
     // A source operand can affect the result category, the raw proof, or
     // both. Use the same transfer function to identify operands that affect
     // the category, and keep the remaining syntax edges only for proof loss.
-    std::vector<FlowOptionalId<ExprId>> value_operands;
-    if(provenance_required)value_operands.resize(expressions);
+    auto& value_operands = FlowKindScratch::Fresh(scratch.value_operands, provenance_required ? expressions : 0);
     // Each input is an expression edge or a sparse incoming liveness fact.
     // No read x definition relation, per-binding graph walk or layout test.
     struct Constant {NodeId target;NormalValueDomain value;Guard guard;FlowLink next;};
@@ -450,7 +448,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
               constant(target,K::Language());invalidate(target);continue;
             }
           }
-          if(writes[predecessor.value]==fact.binding){constant(target,K::Language());invalidate(target);continue;}
+          if(live.writes->Contains(predecessor, fact.binding)){constant(target,K::Language());invalidate(target);continue;}
           if(const auto source=fact_node({predecessor,fact.binding}))dependency(*source,target,DependencyKind::kValue,{});
           else {constant(target,K::Language());invalidate(target);}
         }
@@ -463,19 +461,15 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     std::vector<Constant> constants;
     struct Invalidation {NodeId target;Guard guard;FlowLink next;};
     std::vector<Invalidation> invalidations;
-    struct EdgeInputs {
-      FlowLink dependencies, constants, invalidations;
-    };
-    std::vector<EdgeInputs> edge_inputs(completion ? flow.edges.size() : 0);
-    std::vector<FlowLink> incoming(value_count);
-    std::vector<std::uint8_t> executable,reached,resolved;
+    auto& edge_inputs = FlowKindScratch::Fresh(scratch.edge_inputs, completion ? flow.edges.size() : 0);
+    auto& incoming = FlowKindScratch::Fresh(scratch.incoming, value_count);
+    auto& resolved = FlowKindScratch::Fresh(scratch.resolved, completion ? value_count : 0);
+    auto& missing = FlowKindScratch::Fresh(scratch.missing, completion ? events : 0);
+    auto& effect_demand = FlowKindScratch::Fresh(scratch.effect_demand, completion ? events : 0);
+    auto& effects = FlowKindScratch::Fresh(scratch.effects, completion ? events : 0);
+    std::vector<std::uint8_t> executable,reached;
     std::size_t activated_edges = 0;
-    std::vector<std::size_t> missing;
-    std::vector<std::uint8_t> effect_demand;
-    std::vector<FlowEventEffects> effects;
     executable.resize(completion?flow.edges.size():0);reached.resize(completion?events:0);
-    resolved.resize(completion?value_count:0);missing.resize(completion?events:0);
-    effect_demand.resize(completion?events:0);effects.resize(completion?events:0);
     if(completion)for(const auto& edge:flow.edges) {
       if(!edge.active||edge.completion!=FlowCompletion::kThrow)continue;
       RequireTree(edge.from.value<events,Error::kOwnership);
@@ -555,20 +549,21 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     enum class StoreRetention : std::uint8_t {kObservable,kPrivateAssignment,kInitialization};
     struct InitializationLink {FlowLink source_next,completion_next;};
     std::vector<InitializationState> initialization_states;
-    std::vector<std::uint8_t> initialization_resolved,initialized_reads,normal_stores;
+    std::vector<std::uint8_t> initialization_resolved,initialized_reads;
     std::vector<FlowReadCompletion> read_completions;
     static_assert(ExpressionEvaluation{} == ExpressionEvaluation::kRequired);
-    std::vector<ExpressionEvaluation> assignments;
+    auto& assignments = FlowKindScratch::Fresh(scratch.assignments, initialization ? expressions : 0);
     std::vector<StoreRetention> store_retention;
     std::vector<InitializationLink> initialization_links;
-    std::vector<FlowLink> initialization_heads,initialization_edges,observers,observer_next;
+    std::vector<FlowLink> initialization_heads,initialization_edges,observers;
     initialization_states.resize(initialization_count);initialization_resolved.resize(initialization_count);
     initialization_heads.resize(initialization_count);observers.resize(initialization_count);
     initialization_links.resize(initialization?initialization->clauses.size():0);
     initialization_edges.resize(initialization && !initialization->clauses.empty() ? flow.edges.size() : 0);
-    observer_next.resize(initialization?flow.references.size():0);
-    initialized_reads.resize(initialization?expressions:0);normal_stores.resize(initialization?expressions:0);
-    assignments.resize(initialization?expressions:0);store_retention.resize(initialization?expressions:0);
+    auto& observer_next = FlowKindScratch::Fresh(scratch.observer_next, initialization ? flow.references.size() : 0);
+    initialized_reads.resize(initialization?expressions:0);
+    auto& normal_stores = FlowKindScratch::Fresh(scratch.normal_stores, initialization ? expressions : 0);
+    store_retention.resize(initialization?expressions:0);
     read_completions.resize(initialization?events:0);
     const auto initialization_value=[](FlowInitializationValue value) {
       return value==FlowInitializationValue::kInitialized?InitializationState::kInitialized:InitializationState::kUninitialized;
@@ -926,7 +921,7 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
   if((states.completion && (states.completion!=completion||states.tree!=&tree))||states.owner!=&flow||states.topology!=flow.TopologyStamp()||
       states.canonical.size()!=states.states.size())return TreeStructureError::kOwnership;
   FlowKindScratch local;
-  return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical},
+  return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical,&states.writes},
                               prepared ? prepared->scratch : local,input,completion,initialization,prepared);
 }
 }  // namespace abcd::source
