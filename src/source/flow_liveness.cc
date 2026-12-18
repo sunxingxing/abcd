@@ -17,14 +17,14 @@ void LiveBindingFacts::Prepare(std::size_t count, std::size_t points,
   if (bindings && *bindings && *bindings - 1 <= std::numeric_limits<std::uint16_t>::max() &&
       count <= std::numeric_limits<std::uint32_t>::max() && count) {
     const auto samples = (count - 1) / LiveBindingView::kFactsPerSample + 1;
-    // The row IDs and samples must fit within the actual one-word savings,
+    // The row ends and samples must fit within the actual one-word savings,
     // including a conservative upper bound of one row per input point.
     if (points && samples <= count / 2 &&
         points <= (std::uint64_t{count} * sizeof(std::uint16_t) -
-            std::uint64_t{samples} * sizeof(std::uint32_t)) / sizeof(LiveBindingRow)) {
+            std::uint64_t{samples} * sizeof(std::uint32_t)) / sizeof(std::uint32_t)) {
       auto& rows = facts_.emplace<Rows>();
       reserve(rows.bindings, count);
-      reserve(rows.rows, points);
+      reserve(rows.ends, points);
       reserve(rows.samples, samples);
       return;
     }

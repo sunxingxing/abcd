@@ -4093,7 +4093,7 @@ static void BindingWordRows() {
   expected.clear();
   constexpr std::size_t row_points = 48;
   for (std::uint32_t point = 0; point < row_points; ++point) {
-    if (point >= 14 && point < 21) continue;
+    if (point < 3 || (point >= 14 && point < 21) || point >= row_points - 3) continue;
     for (std::uint32_t binding = 0; binding < point * 3 + 1; ++binding)
       expected.push_back({{point}, {binding}});
   }
@@ -4105,7 +4105,23 @@ static void BindingWordRows() {
   Check(std::equal(expected.begin(), expected.end(), rows.begin(), rows.end()));
   Check(rows.StorageBytes() < rows.size() * sizeof(std::uint32_t));
   Check(rows.Contains(expected[127]) && rows.Contains(expected[128]));
-  Check(!rows.Contains({{14}, {0}}));
+  for (const auto gap : {0U, 2U, 14U, 20U, 45U, 47U, 48U})
+    Check(!rows.Contains({{gap}, {0}}));
+  const auto view = rows.View();
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    Check(rows[i] == expected[i]);
+    Check(view.Find(expected[i], std::less<LiveBinding>{}) == i);
+  }
+  // At one fixed point the lookup cost is independent of all other rows.
+  std::size_t comparisons = 0;
+  Check(view.Find(expected.front(), [&](LiveBinding a, LiveBinding b) {
+    ++comparisons;
+    Check(a.point == b.point);
+    return a < b;
+  }) == 0);
+  Check(comparisons > 0);
+  rows.clear();
+  Check(rows.begin() == rows.end() && !rows.Contains(expected.front()));
 
   constexpr std::size_t binding_count = 4096;
   for (const std::uint32_t point_count : {1U << 20U, (1U << 20U) + 1U}) {

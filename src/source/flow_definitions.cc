@@ -76,11 +76,12 @@ static std::variant<FlowDefinitions,TreeStructureError> SolveDefinitions(
       const FlowDefinitionId id{static_cast<std::uint32_t>(i)};
       const auto& definition = flow.definitions[i];
       const auto binding = definition.binding;
+      const auto transfer_binding = flow.TransferForBinding(binding);
       const auto propagate = [&](const auto& event) {
         for (auto edge = event.outgoing; edge; edge = flow.edges[*edge].outgoing) {
           const auto& transfer = flow.edges[*edge];
           auto& stamp = visited[transfer.to.value];
-          if (stamp == id || flow.TransferBinding(binding, transfer) == FlowUnitTransfer::kEnded)
+          if (stamp == id || transfer_binding(transfer) == FlowUnitTransfer::kEnded)
             continue;
           // Liveness is fixed per destination, but an ended edge must not
           // hide a later incoming edge that still carries the binding.
