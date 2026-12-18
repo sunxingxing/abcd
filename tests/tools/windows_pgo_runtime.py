@@ -32,8 +32,8 @@ def main():
                         "/link", "/LTCG", "/GENPROFILE:EXACT"], cwd=temp, check=True)
         exe = probe.with_suffix(".exe")
         machine = pe_machine(exe)
-        if machine not in (0x14c, 0x8664):
-            raise RuntimeError("Expected x86 or x64 Windows probe")
+        if machine != 0x8664:
+            raise RuntimeError("Expected x64 Windows probe")
         imports = subprocess.check_output(["dumpbin", "/dependents", exe])
         # Host tools are x64. Put only the target runtime beside the training
         # executable, leaving PATH and the compiler/linker architecture intact.
