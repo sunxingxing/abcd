@@ -6,7 +6,7 @@
 #include "value_flow.h"
 #include "phased_availability_scope.h"
 #include "guarded_reads.h"
-#include "value_use_topology.h"
+#include "method_analysis_context.h"
 
 #include <algorithm>
 #include <limits>
@@ -367,7 +367,7 @@ static std::variant<ValueFlowProof, ValueAvailabilityError> VerifyAvailability(
 
 std::optional<ValueAvailabilityError> CheckNormalValueFlow(const ValueProgram& graph) {
   if (!graph.phases.empty()) return Error::kInvalidGraph;
-  auto* scope = ScopedValueUseTopology::Match(graph);
+  auto* scope = MethodAnalysisContext::Match(graph);
   if (scope && scope->normal_) return {};
   NormalFlowAnalysis result;
   if (const auto error = ValidateAvailability(graph, result)) return error;
@@ -375,7 +375,7 @@ std::optional<ValueAvailabilityError> CheckNormalValueFlow(const ValueProgram& g
   return {};
 }
 
-std::shared_ptr<const DominatorTree> ScopedValueUseTopology::ShareNormalDominators(
+std::shared_ptr<const DominatorTree> MethodAnalysisContext::ShareNormalDominators(
     const ValueProgram& graph) {
   auto* scope = Match(graph);
   if (!scope || !scope->normal_) return {};
@@ -385,11 +385,52 @@ std::shared_ptr<const DominatorTree> ScopedValueUseTopology::ShareNormalDominato
   return flow.retained;
 }
 
+const MethodAnalysisContext::CommitIndex* MethodAnalysisContext::Commits(
+    const ValueProgram& graph) {
+  auto* context = Match(graph);
+  if (!context || graph.phases.empty() || graph.blocks.size() != graph.phases.size()) return nullptr;
+  if (!context->commits_) {
+    CommitIndex index(graph.ops.size());
+    for (std::size_t b = 0; b < graph.phases.size(); ++b) {
+      const auto& phase = graph.phases[b];
+      if (phase.phase != ExceptionPhase::kCommit) continue;
+      if (!phase.operation || phase.operation->value >= index.size() ||
+          index[phase.operation->value] || b > std::numeric_limits<std::uint32_t>::max())
+        return nullptr;
+      index[phase.operation->value] = WorkBlockId{static_cast<std::uint32_t>(b)};
+    }
+    context->commits_.emplace(std::move(index));
+  }
+  return &*context->commits_;
+}
+
+std::variant<MethodOrder, ValueAvailabilityError> VerifyMethodOrder(const ValueProgram& graph) {
+  try {
+    MethodOrder result{&graph, graph.revision, graph.cfg_revision, {}, {}};
+    if (!graph.phases.empty()) {
+      result.shared = PhasedAvailabilityScope::ShareDominators(graph);
+      if (!result.shared) {
+        auto proof = VerifyPhasedValueFlow(graph);
+        if (auto* error = std::get_if<ValueAvailabilityError>(&proof)) return *error;
+        result.owned = std::move(std::get<PhasedValueFlowProof>(proof).dominators);
+      }
+    } else if (MethodAnalysisContext::ActiveFor(graph)) {
+      if (auto error = CheckNormalValueFlow(graph)) return *error;
+      result.shared = MethodAnalysisContext::ShareNormalDominators(graph);
+    } else {
+      auto proof = VerifyAvailability(graph);
+      if (auto* error = std::get_if<ValueAvailabilityError>(&proof)) return *error;
+      result.owned = std::move(std::get<ValueFlowProof>(proof).dominators);
+    }
+    return result;
+  } catch (const std::bad_alloc&) { return Error::kResourceLimit; }
+}
+
 std::optional<ValueAvailabilityError> CheckValueOnlyRewrite(
     const ValueProgram& original, const ValueProgram& candidate) {
   if (!original.phases.empty() || !candidate.phases.empty() ||
       original.cfg_revision != candidate.cfg_revision) return Error::kInvalidGraph;
-  const auto* scope = ScopedValueUseTopology::Match(original);
+  const auto* scope = MethodAnalysisContext::Match(original);
   const auto* shared = scope && scope->normal_ ? &*scope->normal_ : nullptr;
   NormalFlowAnalysis independent;
   return ValidateAvailability(candidate, independent, &original, shared);

@@ -3,6 +3,7 @@
 
 #include "../analysis/value_operation.h"
 #include "cell_evaluation.h"
+#include "../analysis/method_analysis_context.h"
 
 #include <algorithm>
 #include <bit>
@@ -254,6 +255,7 @@ std::variant<CellEvaluation, CellEvaluationError> BuildEvaluation(
     std::span<const IncomingCell> entry_demands, EvaluationInputSite* failure,
     std::span<const CellStorage> binding_demands) {
   try {
+    const analysis::EnsureMethodAnalysis method_analysis(graph);
     const auto build_environments = flow == CellFlow::kPhased
         ? analysis::BuildPhasedValueEnvironments : analysis::BuildValueEnvironments;
     auto environments = Take(build_environments(graph), Error::kEnvironment);

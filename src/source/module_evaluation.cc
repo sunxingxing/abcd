@@ -10,7 +10,7 @@
 #include "literal_plan.h"
 #include "object_rest_plan.h"
 #include "tree_checks.h"
-#include "../analysis/value_use_topology.h"
+#include "../analysis/method_analysis_context.h"
 #include <bit>
 
 #include <new>
@@ -93,7 +93,7 @@ std::variant<ModuleEvaluationIndex, EvaluationFailure> IndexModuleEvaluations(
   using Error = EvaluationError;
   try {
     if (modules.empty()) {
-      const auto* topology = analysis::ScopedValueUseTopology::Checked(graph);
+      const auto* topology = analysis::MethodAnalysisContext::Checked(graph);
       if (topology && !topology->has_module_reads) {
         ModuleEvaluationIndex result;
         return result;

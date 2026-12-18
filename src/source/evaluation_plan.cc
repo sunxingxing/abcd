@@ -1868,8 +1868,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationPlan(
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   // An enclosing method may already own the use-list proof. Standalone
   // callers also share it with retries and the independent plan verifier.
-  std::optional<analysis::ScopedValueUseTopology> local_topology;
-  if (!analysis::ScopedValueUseTopology::ActiveFor(graph)) local_topology.emplace(graph);
+  const analysis::EnsureMethodAnalysis method_analysis(graph);
   return BuildEvaluation(
       graph, declarations, object_definitions, incoming, functions, modules, EvaluationFlow::kNormal,
       demands, initializers, closure_writes, definitions, receiver_guards,
@@ -1895,8 +1894,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildPhasedEvaluationPlan(
   const MethodPerformanceScope performance(MethodPhase::kEvaluation);
   // An enclosing method may already own the use-list proof. Standalone
   // callers also share it with retries and the independent plan verifier.
-  std::optional<analysis::ScopedValueUseTopology> local_topology;
-  if (!analysis::ScopedValueUseTopology::ActiveFor(graph)) local_topology.emplace(graph);
+  const analysis::EnsureMethodAnalysis method_analysis(graph);
   const analysis::PhasedAvailabilityScope availability(graph);
   const ScopedExceptionLayout catch_layout(graph, exception_regions);
   const ScopedForInPlan enumeration(graph);

@@ -6,7 +6,7 @@
 #include "../../../src/source/module_evaluation.h"
 #include "../../../src/source/function_tree.h"
 #include "../../../src/source/tree_semantics.h"
-#include "../../../src/analysis/value_use_topology.h"
+#include "../../../src/analysis/method_analysis_context.h"
 #include "analysis/ssa_fixture.h"
 #include "source/action_regions.h"
 
@@ -45,7 +45,7 @@ test::ActionRegionCost Run(std::uint32_t count, bool external, bool barrier = tr
       InputCaptureMode::kClosed));
   const auto values = std::get<FunctionValues>(BuildFunctionValues(input, body, frame));
   const auto& graph = values.graph;
-  const ScopedValueUseTopology topology(graph);
+  const MethodAnalysisContext topology(graph);
   test::Check(!VerifyValueUses(graph));
   if (!count) {
     const auto empty = IndexModuleEvaluations(graph, {});

@@ -66,17 +66,22 @@ std::vector<std::uint8_t> InitializedReceiverChecks(const analysis::ValueProgram
   }
   return initialized;
 }
-analysis::DominatorTree Flow(const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, const CellEvaluation* cells) {
+analysis::MethodOrder Flow(const analysis::ValueProgram& graph, const EvaluationPlan* evaluation, const CellEvaluation* cells) {
   if (evaluation) {
     Require(evaluation->flow == EvaluationFlow::kPhased && !graph.phases.empty() &&
         evaluation->operations.size() == graph.ops.size(), Error::kFlow);
-    auto proof = analysis::VerifyPhasedValueFlow(graph);
-    if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&proof)) {
-      if (*error == analysis::ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
-      if (*error == analysis::ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
-      throw Error::kFlow;
-    }
-    auto& dominators = std::get<analysis::PhasedValueFlowProof>(proof).dominators;
+  } else {
+    Require(graph.phases.empty(), Error::kFlow);
+  }
+  auto proof = analysis::VerifyMethodOrder(graph);
+  if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&proof)) {
+    if (*error == analysis::ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
+    if (*error == analysis::ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
+    throw Error::kFlow;
+  }
+  auto& order = std::get<analysis::MethodOrder>(proof);
+  if (evaluation) {
+    const auto& dominators = order.Tree();
     // Guard omission requires a fresh completed-store/owner witness, not merely
     // a caller-supplied placement. Keep catch edges and original PC identities.
     std::optional<VerifiedCellEvaluation> verified_cells;
@@ -101,15 +106,8 @@ analysis::DominatorTree Flow(const analysis::ValueProgram& graph, const Evaluati
       if (*error == EvaluationError::kWorkLimit) throw Error::kWorkLimit;
       throw Error::kFlow;
     }
-    return std::move(dominators);
+    return std::move(order);
   }
-  auto proof = analysis::VerifyValueFlow(graph);
-  if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&proof)) {
-    if (*error == analysis::ValueAvailabilityError::kResourceLimit) throw Error::kResourceLimit;
-    if (*error == analysis::ValueAvailabilityError::kWorkLimit) throw Error::kWorkLimit;
-    throw Error::kFlow;
-  }
-  auto& dominators = std::get<analysis::ValueFlowProof>(proof).dominators;
   if (cells) {
     const auto checked = VerifyCellEvaluation(graph, *cells);
     if (const auto* error = std::get_if<CellEvaluationError>(&checked)) {
@@ -118,7 +116,7 @@ analysis::DominatorTree Flow(const analysis::ValueProgram& graph, const Evaluati
       throw Error::kFlow;
     }
   }
-  return std::move(dominators);
+  return std::move(order);
 }
 struct LiteralPosition { std::optional<analysis::WorkBlockId> head; std::size_t order = 0; };
 class LiteralPath {
@@ -1083,11 +1081,11 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
       if (guards[i]) Require(guards[i]->value < graph.ops.size() &&
           guards[guards[i]->value] == analysis::OpId{static_cast<std::uint32_t>(i)}, Error::kDefinition);
     }
-    std::optional<analysis::DominatorTree> dominators;
+    std::optional<analysis::MethodOrder> dominators;
     std::optional<LiteralPath> owned_path;
     if (!checked_path) {
       dominators.emplace(Flow(graph, evaluation, cells));
-      owned_path.emplace(graph, evaluation, *dominators, cells);
+      owned_path.emplace(graph, evaluation, dominators->Tree(), cells);
       checked_path = &*owned_path;
     }
     const auto& path = *checked_path;
@@ -1487,7 +1485,7 @@ std::variant<LiteralPlan, LiteralError> BuildWithStaging(
     // checked aliases, dominance and effect order are the same through this
     // build and verification. A standalone verifier still checks its inputs.
     const auto dominators = Flow(graph, evaluation, cells);
-    const LiteralPath path(graph, evaluation, dominators, cells);
+    const LiteralPath path(graph, evaluation, dominators.Tree(), cells);
     LiteralStaging staging;
     auto result = BuildLiterals(graph, evaluation, path, guards, projected,
         receiver_guards, cells, failure, contract, buffers, &staging);

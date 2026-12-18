@@ -3,7 +3,7 @@
 
 #include "abcd/analysis/value_simplify.h"
 #include "../../../src/analysis/value_edits.h"
-#include "../../../src/analysis/value_use_topology.h"
+#include "../../../src/analysis/method_analysis_context.h"
 #include "../../../src/analysis/value_rewrite.h"
 #include "../../../src/analysis/value_phi_literals.h"
 
@@ -157,16 +157,22 @@ void NormalAvailabilityOwnership() {
   auto graph = SharedPhiLiterals(1, IntegerLiteral{7});
   std::shared_ptr<const DominatorTree> retained;
   {
-    const ScopedValueUseTopology scope(graph);
+    const MethodAnalysisContext scope(graph);
     Check(!VerifyValueUses(graph));
-    Check(!ScopedValueUseTopology::ShareNormalDominators(graph));
+    Check(!MethodAnalysisContext::ShareNormalDominators(graph));
     Check(!CheckNormalValueFlow(graph));
-    retained = ScopedValueUseTopology::ShareNormalDominators(graph);
+    retained = MethodAnalysisContext::ShareNormalDominators(graph);
     Check(retained && retained->nodes.size() == graph.blocks.size());
+    const auto order = std::get<MethodOrder>(VerifyMethodOrder(graph));
+    Check(order.Matches(graph) && order.shared == retained);
+    {
+      const EnsureMethodAnalysis nested(graph);
+      Check(MethodAnalysisContext::ShareNormalDominators(graph) == retained);
+    }
     Check(!CheckNormalValueFlow(graph));
-    Check(ScopedValueUseTopology::ShareNormalDominators(graph) == retained);
+    Check(MethodAnalysisContext::ShareNormalDominators(graph) == retained);
     auto candidate = graph;
-    Check(!ScopedValueUseTopology::ShareNormalDominators(candidate));
+    Check(!MethodAnalysisContext::ShareNormalDominators(candidate));
     Check(!CheckValueOnlyRewrite(graph, candidate));
     // Equal cardinalities and revisions do not prove control identity.
     candidate.edges[0].target = WorkBlockId{2};
@@ -176,23 +182,24 @@ void NormalAvailabilityOwnership() {
     candidate.uses.back().incoming = EdgeId{3};
     Check(CheckValueOnlyRewrite(graph, candidate) == ValueAvailabilityError::kInvalidPhi);
     {
-      const ScopedValueUseTopology nested(candidate);
+      const MethodAnalysisContext nested(candidate);
       Check(CheckNormalValueFlow(candidate) == ValueAvailabilityError::kInvalidPhi);
-      Check(!ScopedValueUseTopology::ShareNormalDominators(candidate));
+      Check(!MethodAnalysisContext::ShareNormalDominators(candidate));
     }
-    Check(ScopedValueUseTopology::ShareNormalDominators(graph) == retained);
+    Check(MethodAnalysisContext::ShareNormalDominators(graph) == retained);
     ++graph.cfg_revision.value;
+    Check(!order.Matches(graph));
     graph.blocks[0].first_edge.value = 1;
-    Check(!ScopedValueUseTopology::ShareNormalDominators(graph));
+    Check(!MethodAnalysisContext::ShareNormalDominators(graph));
     Check(CheckNormalValueFlow(graph) == ValueAvailabilityError::kInvalidGraph);
   }
   Check(retained->Dominates({0}, {3}));
   auto linear = CopyChain(2);
-  const ScopedValueUseTopology scope(linear);
+  const MethodAnalysisContext scope(linear);
   Check(!CheckNormalValueFlow(linear));
   ++linear.revision.value;
   linear.ops.front().order = 1;
-  Check(!ScopedValueUseTopology::ShareNormalDominators(linear));
+  Check(!MethodAnalysisContext::ShareNormalDominators(linear));
   Check(CheckNormalValueFlow(linear) == ValueAvailabilityError::kInvalidGraph);
 }
 

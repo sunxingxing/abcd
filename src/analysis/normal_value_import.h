@@ -6,7 +6,7 @@
 
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
-#include "value_use_topology.h"
+#include "method_analysis_context.h"
 
 namespace abcd::analysis::detail {
 // The importer verifies its final graph at the same address used by the
@@ -20,14 +20,14 @@ class NormalValueImport final {
   const ValueImportFailure& Failure() const & { return failure_.value(); }
   [[nodiscard]] std::variant<ValueSimplifyStats, ValueSimplifyError> Simplify();
   void ResumeAfterMotion() {
-    if (!ScopedValueUseTopology::ActiveFor(graph_)) scope_.emplace(graph_);
+    if (!MethodAnalysisContext::ActiveFor(graph_)) scope_.emplace(graph_);
   }
   void FinishVerification() { scope_.reset(); }
 
  private:
   ValueProgram graph_;
   std::optional<ValueImportFailure> failure_;
-  std::optional<ScopedValueUseTopology> scope_;
+  std::optional<MethodAnalysisContext> scope_;
 };
 }  // namespace abcd::analysis::detail
 #endif

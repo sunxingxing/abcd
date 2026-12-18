@@ -257,7 +257,7 @@ namespace {
 
 std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& graph, const ControlPlan& control,
     const EvaluationPlan& evaluation, const ModuleEvaluationIndex& modules, std::span<const JointSelectionUse> joints, ConstructionArmDiscovery construction_mode,
-    std::optional<ValueFlowProof>& availability, std::vector<DiscardedSelection>* discarded_selections) {
+    std::optional<MethodOrder>& availability, std::vector<DiscardedSelection>* discarded_selections) {
   std::vector<SelectionRegion> result;
   std::vector<const ConstructionSelection*> published;
   if (construction_mode == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty()) {
@@ -1937,7 +1937,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
     return {};
   }
   if (joints.empty() && committed_joints) joints = evaluation.joint_selection_uses;
-  std::optional<ValueFlowProof> availability;
+  std::optional<MethodOrder> availability;
   const bool verify_constructions =
       constructions == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty();
   auto conditional = FindConditionalExpressions(graph, control, evaluation, *modules, joints,

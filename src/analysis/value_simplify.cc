@@ -12,7 +12,7 @@
 #include "value_edits.h"
 #include "value_phi_literals.h"
 #include "value_flow.h"
-#include "value_use_topology.h"
+#include "method_analysis_context.h"
 #include <algorithm>
 #include "value_phi.h"
 #include "value_rewrite.h"
@@ -685,8 +685,7 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
   try {
     // The original stays immutable through rewrite verification. Its use
     // proof also tells us whether any phi scratch or SCC solve is needed.
-    std::optional<ScopedValueUseTopology> original;
-    if (!ScopedValueUseTopology::ActiveFor(graph)) original.emplace(graph);
+    const EnsureMethodAnalysis method_analysis(graph);
     CheckFlow(graph);
     const auto uses = VerifyValueUseTopology(graph);
     const auto* topology = std::get_if<ValueUseTopology>(&uses);

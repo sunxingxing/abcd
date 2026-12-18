@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cell_plan.h"
+#include "../analysis/method_analysis_context.h"
 #include "abcd/analysis/environment_renewal.h"
 #include "function_object.h"
 
@@ -248,6 +249,7 @@ std::variant<CellPlan, CellError> BuildPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments, CellFlow flow, std::span<const CellDemand> demands = {},
     std::span<const IncomingCell> entry_demands = {}, std::span<const CellStorage> binding_demands = {}) {
   try {
+    const analysis::EnsureMethodAnalysis method_analysis(graph);
     Environment(graph, environments, flow);
     Require(environments.flow.bindings.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     auto allocations = Allocations(environments);

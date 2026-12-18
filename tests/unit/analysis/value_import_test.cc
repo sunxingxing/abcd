@@ -23,17 +23,17 @@ int main() {
     analysis::detail::NormalValueImport imported(body,input,proof,frame);
     auto* graph = imported.Graph();
     test::Check(graph != nullptr);
-    const auto tree = ScopedValueUseTopology::ShareNormalDominators(*graph);
+    const auto tree = MethodAnalysisContext::ShareNormalDominators(*graph);
     test::Check(tree && !VerifyImportedValues(*graph,input,proof,frame));
     test::Check(std::get<ValueSimplifyStats>(imported.Simplify()).removed_ops == 1);
-    test::Check(graph->revision.value == 1 && !ScopedValueUseTopology::Checked(*graph));
-    test::Check(ScopedValueUseTopology::ShareNormalDominators(*graph) == tree);
+    test::Check(graph->revision.value == 1 && !MethodAnalysisContext::Checked(*graph));
+    test::Check(MethodAnalysisContext::ShareNormalDominators(*graph) == tree);
     test::Check(!VerifyValueUses(*graph) && !CheckNormalValueFlow(*graph));
     ++graph->revision.value;
     imported.ResumeAfterMotion();
-    test::Check(!ScopedValueUseTopology::ShareNormalDominators(*graph));
+    test::Check(!MethodAnalysisContext::ShareNormalDominators(*graph));
     test::Check(!CheckNormalValueFlow(*graph));
-    test::Check(ScopedValueUseTopology::ShareNormalDominators(*graph) != tree);
+    test::Check(MethodAnalysisContext::ShareNormalDominators(*graph) != tree);
   }
   for (const auto profile : {abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301}) {
     const auto op = [](abc::Opcode value) { return static_cast<std::uint8_t>(value); };
@@ -226,7 +226,7 @@ int main() {
       test::Check(operation.use_count == count && operation.result && operation.exceptional == ExceptionalCompletion::kMayThrow);
       if (count == 1) {
         auto scoped = graph;
-        const ScopedValueUseTopology scope(scoped);
+        const MethodAnalysisContext scope(scoped);
         test::Check(!VerifyValueUses(scoped));
         test::Check(!VerifyValueUses(scoped));
         auto changed = scoped;

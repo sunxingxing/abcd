@@ -4,6 +4,7 @@
 #ifndef ABCD_ANALYSIS_VALUE_FLOW_H_
 #define ABCD_ANALYSIS_VALUE_FLOW_H_
 
+#include <memory>
 #include "abcd/analysis/value_ir.h"
 #include "abcd/analysis/dominators.h"
 
@@ -30,6 +31,21 @@ struct PhasedValueFlowProof {
   std::size_t allocated_bytes = 0;
   DominatorTree dominators;
 };
+// A result returned to a read-only consumer either retains the method's
+// verified tree or owns the tree produced by a standalone verification.
+struct MethodOrder {
+  const ValueProgram* graph;
+  IrRevision revision;
+  CfgRevision cfg_revision;
+  std::shared_ptr<const DominatorTree> shared;
+  DominatorTree owned;
+  const DominatorTree& Tree() const & { return shared ? *shared : owned; }
+  bool Matches(const ValueProgram& g) const {
+    return graph == &g && revision == g.revision && cfg_revision == g.cfg_revision;
+  }
+};
+[[nodiscard]] std::variant<MethodOrder, ValueAvailabilityError> VerifyMethodOrder(
+    const ValueProgram& graph);
 // Result type on normal completion, inferred from the value domain or the
 // producing operation. This does not prove purity or execution availability.
 [[nodiscard]] bool IsBooleanValue(const ValueProgram&, const ValueOperand&);

@@ -49,7 +49,7 @@
 #include <set>
 #include "module_default_export.h"
 #include "module_binding_name.h"
-#include "../analysis/value_flow.h"
+#include "../analysis/method_analysis_context.h"
 #include "abcd/source/module_enclosure.h"
 #include "tree_constants.h"
 #include "tree_globals.h"
@@ -784,6 +784,9 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     MethodTiming timing(index.methods[entry.value].offset,
         family ? family->members.front().function.Elapsed() : standalone_elapsed);
     const auto& graph = function->values.graph;
+    // The record entry is a separate occurrence from its family members.
+    // Drop its verification state before transferring the family below.
+    std::optional<analysis::MethodAnalysisContext> entry_analysis(std::in_place, graph);
     if (function->frame.parameters) return fail(Error::kFrame);
     if (function->cleanup) {
       auto sites = function->cleanup->Sites(record_gap ? std::optional{record_gap->begin} : std::nullopt);
@@ -929,16 +932,17 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     // write; physical entry/same-block placement is not an admission rule.
     // This normal-only route does not authorize catch or conditional first
     // initialization. Root declaration placement is checked by tree flow.
-    std::optional<analysis::ValueFlowProof> initialization_flow;
+    std::optional<analysis::MethodOrder> initialization_flow;
     if (placed != stores) {
-      auto checked = analysis::VerifyValueFlow(graph);
+      if (!graph.phases.empty()) return fail_with(Error::kValue, analysis::ValueAvailabilityError::kInvalidGraph);
+      auto checked = analysis::VerifyMethodOrder(graph);
       if (const auto* error = std::get_if<analysis::ValueAvailabilityError>(&checked)) {
         if (*error == analysis::ValueAvailabilityError::kResourceLimit) return fail_with(Error::kResourceLimit, *error);
         if (*error == analysis::ValueAvailabilityError::kWorkLimit)
           return RouteRefusal{{RouteFailureClass::kWorkLimit, ValueRouteError::kContextStage, {}}};
         return fail_with(Error::kValue, *error);
       }
-      initialization_flow.emplace(std::get<analysis::ValueFlowProof>(std::move(checked)));
+      initialization_flow.emplace(std::get<analysis::MethodOrder>(std::move(checked)));
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
@@ -950,13 +954,14 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       if (!initialized || !initialization_flow) return fail(Error::kInitializer);
       const auto& declaration = graph.ops[initialized->value];
       if (declaration.block == op.block ? declaration.order >= op.order :
-          !initialization_flow->dominators.Dominates({declaration.block.value}, {op.block.value}))
+          !initialization_flow->Tree().Dominates({declaration.block.value}, {op.block.value}))
         return fail(Error::kInitializer);
       constants->operations[i] = ModuleStoreConstant{store->slot,
           {owner, {static_cast<std::uint32_t>(external + store->slot.value)}}, false};
       ++placed;
     }
     if (placed != stores) return fail(Error::kInitializer);
+    initialization_flow.reset();
     // A metadata slot with no store has no executable declaration. Preserve
     // the export in ArkTS only when no verified code uses the uninitialized
     // slot. A failed placement or a conditional first write remains a refusal.
@@ -1272,6 +1277,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       gap_notice += bodies;
     }
     std::vector<PrefixCaptureBinding>().swap(prefix_bindings);
+    entry_analysis.reset();
     if (prepared_family) {
       // Final construction/default/class correspondence already owns the
       // original facts. Do not replay verification or retain a second copy.
