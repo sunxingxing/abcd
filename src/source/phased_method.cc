@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/module_initialization.h"
 #include "phased_method.h"
+#include "../analysis/phased_method_import.h"
 #include "prefix_capture.h"
 #include "../analysis/guarded_reads.h"
 
@@ -1726,8 +1727,8 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
       auto proof = std::get<ExceptionInputProof>(std::move(verified));
       proof.module_reads = module_reads;
       const PhasedValueInput input{flow, ssa, environments, values, proof, frame, frame_locals};
-      auto built_import = BuildPhasedValues(input);
-      if (const auto* failure = std::get_if<ValueImportFailure>(&built_import)) {
+      analysis::detail::PhasedMethodImport built_import(input);
+      if (const auto* failure = built_import.Failure()) {
         auto original = *failure;
         // Import PCs belong to the working body. A creation PC is never a
         // substitute for a failed child site, including site-less quota errors.
@@ -1742,7 +1743,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         return PhasedImportFailure{PhaseError(*failure, Error::kImport), original,
             context.Target(), failure->pc};
       }
-      auto imported = std::get<ImportedPhases>(std::move(built_import));
+      const auto& imported = built_import.Values();
 
       auto classes = PhaseResult<PhasedClassSites>(
           BuildPhasedClassSites(imported.graph),
@@ -1890,7 +1891,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
                                               std::move(initialized),
                                               std::move(modules.guarded_sendable_slots),
                                               std::move(modules.initialized_sendable_loads),
-                                              std::move(imported.graph),
+                                              std::move(built_import).TakeGraph(),
                                               std::move(classes),
                                               std::move(cell_environments),
                                               std::move(sendable_environments),

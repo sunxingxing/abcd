@@ -8,6 +8,8 @@
 
 #include <algorithm>
 
+#include "../../../src/analysis/phased_method_import.h"
+
 namespace {
 using namespace abcd;
 using namespace abcd::analysis;
@@ -147,6 +149,22 @@ void Snapshot(std::uint32_t parameters, abc::ProfileId profile,
     changed.values[value.value].origin = OpResult{{2}, WorkBlockId{graph.ops[2].block.value + 1}};
     changed.ops[2].result = value;
     test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(changed, input)));
+    {
+      analysis::detail::PhasedMethodImport attempt(input);
+      test::Check(!attempt.Failure());
+      const auto& active = attempt.Values().graph;
+      const auto tree = PhasedAvailabilityScope::ShareDominators(active);
+      test::Check(tree && MethodAnalysisContext::ActiveFor(active));
+      test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(active, input)));
+      test::Check(PhasedAvailabilityScope::ShareDominators(active) == tree);
+      auto invalid = active;
+      invalid.input.sites.clear();
+      test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(invalid, input)));
+      const auto detached = std::move(attempt).TakeGraph();
+      test::Check(!MethodAnalysisContext::ActiveFor(active));
+      test::Check(!PhasedAvailabilityScope::Verified(active));
+      test::Check(!PhasedAvailabilityScope::Verified(detached));
+    }
     const auto built = std::get<ImportedPhases>(BuildPhasedValues(input));
     const auto capacity_bytes = []<class T>(const std::vector<T>& arena) {
       return arena.capacity() * sizeof(T);

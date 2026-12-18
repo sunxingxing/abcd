@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "phased_value_import.h"
+#include "phased_method_import.h"
 
 #include <new>
 #include <stdexcept>
@@ -24,15 +24,15 @@ void LinkUse(ValueProgram& graph, OperandUse use) {
   graph.uses.push_back(use);
 }
 }
-static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
-    const PhaseImportInput& input) {
+static std::optional<ValueImportFailure> PopulatePhaseGraph(
+    const PhaseImportInput& input, ValueProgram& graph,
+    std::optional<MethodAnalysisContext>* context) {
   try {
     const auto reachable = CheckPhaseInput(input);
     const auto* reset = input.bound ? ResetProjection(*input.bound) : nullptr;
     const auto& flow = input.flow;
     const auto values = input.ssa.Values();
     RequirePhase(!flow.instructions.empty(), Error::kInvalidGraph);
-    ValueProgram graph;
     if (input.bound) {
       graph.arguments = input.bound->proof.arguments;
       const auto loads = input.bound->proof.initialized_modules;
@@ -184,15 +184,25 @@ static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
       LinkUse(graph, {ValueId{incoming.phi.value}, OperandRole::kPhiInput, ReadPurpose::kOperand,
           ValueId{incoming.value.value}, key, {}, {}, {}, graph.values[incoming.phi.value].life});
     }
+    // All writes are complete. Validate availability once at the final
+    // address and retain it only for an active method, never a detached IR.
+    if (context) context->emplace(graph).EnsurePhased();
     const auto verified = VerifyPhaseGraph(graph, input);
     if (const auto* error = std::get_if<ValueImportFailure>(&verified)) return *error;
-    // The verifier admits its scratch alongside the live graph. Only the
-    // graph crosses this boundary; keeping that scratch charged accumulates
-    // it for every imported method in a family.
-    return ImportedPhases{std::move(graph), {}, {}};
+    return {};
   } catch (const ValueImportFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return ValueImportFailure{Error::kResourceLimit, {}};
   } catch (const std::length_error&) { return ValueImportFailure{Error::kResourceLimit, {}}; }
+}
+detail::PhasedMethodImport::PhasedMethodImport(const PhasedValueInput& input)
+    : failure_(PopulatePhaseGraph(PhaseImportInput{input}, values_.graph, &analysis_)) {
+  if (failure_) analysis_.reset();
+}
+static std::variant<ImportedPhases, ValueImportFailure> BuildPhaseGraph(
+    const PhaseImportInput& input) {
+  ImportedPhases values;
+  if (auto failure = PopulatePhaseGraph(input, values.graph, nullptr)) return *failure;
+  return values;
 }
 std::variant<ImportedPhases, ValueImportFailure> BuildPhasedValues(
     const PhasedValueInput& input) {
