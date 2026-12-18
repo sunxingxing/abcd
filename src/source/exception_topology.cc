@@ -291,10 +291,11 @@ class Projection {
     return outer.begin <= inner.begin && inner.begin < outer.end;
   }
   void Forwarders() {
+    if (entries_.empty()) return;
     struct Forwarder {
       std::uint32_t pending = 0;
       Scope incoming;
-      bool candidate = false, seen = false, conflict = false;
+      bool candidate = false, seen = false, examined = false;
     };
     std::vector<Forwarder> nodes;
     std::vector<WorkBlockId> queue;
@@ -339,9 +340,14 @@ class Projection {
       }
       return a;
     };
-    for (std::size_t b = 0; b < nodes.size(); ++b) {
+    // An owner change must start at an edge leaving a protected scope.
+    // Walk only potential forwarding chains from those targets. A candidate
+    // has exactly one successor, so even a cycle is examined at most once.
+    // Incoming edges from untouched blocks still participate in the join.
+    const auto candidate = [&](std::uint32_t b) {
       const auto& phase = graph_.phases[b];
-      if (phase.phase == ExceptionPhase::kCatch || !phase.operation) continue;
+      if (phase.phase == ExceptionPhase::kCatch || !phase.operation ||
+          graph_.blocks[b].edge_count != 1) return false;
       const auto& op = graph_.ops[phase.operation->value];
       // Pure temporary transport can belong to the arm that uniquely enters
       // it: compiler finally initializes its pending sentinel outside the
@@ -394,15 +400,26 @@ class Projection {
                                        phi_transport())) ||
           std::holds_alternative<ValueHole>(op.operation);
       const bool jump = std::holds_alternative<ValueJump>(op.operation) && op.use_count == 0 && !op.result;
-      nodes[b].candidate = (jump || transport) && op.normal == LanguageEffect::kNone &&
+      return (jump || transport) && op.normal == LanguageEffect::kNone &&
           op.before_throw == LanguageEffect::kNone &&
-          op.exceptional == ExceptionalCompletion::kImpossible &&
-          graph_.blocks[b].edge_count == 1;
+          op.exceptional == ExceptionalCompletion::kImpossible;
+    };
+    nodes.front().examined = true;
+    for (const auto& entry : entries_) nodes[entry.block.value].examined = true;
+    bool any_candidate = false;
+    for (const auto& edge : graph_.edges) {
+      auto b = edge.target.value;
+      const auto& source = owners_[edge.source.value];
+      if (!source || source == owners_[b]) continue;
+      while (!nodes[b].examined) {
+        nodes[b].examined = true;
+        if (!candidate(b)) break;
+        nodes[b].candidate = true;
+        any_candidate = true;
+        b = graph_.edges[graph_.blocks[b].first_edge.value].target.value;
+      }
     }
-    nodes.front().candidate = false;
-    for (const auto& entry : entries_) {
-      nodes[entry.block.value].candidate = false;
-    }
+    if (!any_candidate) return;
     for (const auto& edge : graph_.edges) {
       if (nodes[edge.target.value].candidate) ++nodes[edge.target.value].pending;
     }

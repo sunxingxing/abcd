@@ -3965,6 +3965,11 @@ void DefinitionQueries() {
     const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(flow,queries));
     const auto definitions=std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,queries));
     Check(definitions.reads==expected);
+    FlowDefinitionQueries lazy(flow, live, queries);
+    for (auto query : queries) {
+      const auto matches = std::ranges::equal_range(expected, query.point, {}, &ReachingDefinition::point);
+      Check(std::ranges::equal(lazy.At(query), matches));
+    }
     const FlowDefinitionIndex batches(flow);
     const auto indexed = std::get<FlowDefinitions>(AnalyzeFlowDefinitions(flow,live,batches,queries));
     Check(indexed.reads == expected);

@@ -84,7 +84,7 @@
 
 | 选项 | 用途 |
 | --- | --- |
-| `-j, --workers <n>` | 指定计算线程数，范围为 1 至 max(8, 逻辑处理器数)，实际数量不超过选中记录数。调度和源码写入各有一个独立线程 |
+| `-j, --workers <n>` | 指定正整数计算线程数，可超过硬件线程数，实际数量不超过选中记录数。调度和源码写入各有一个独立线程 |
 | `--cpu-policy <mode>` | 默认 `auto`。支持 `balanced`、`performance` 和 `efficiency` |
 | `--debug-artifacts` | 同时输出 `manifest.json`、结构信息和源码位置映射 |
 | `--json` | 将结果以 JSON 写到标准输出，诊断写到标准错误 |
@@ -97,7 +97,7 @@
 
 默认 `auto` 由操作系统调度全部线程。未指定 `-j` 时使用可用逻辑处理器数，至少 1 个，不为协调和异步写入扣减计算线程。可用 `performance.source_submit_wait_ns` 和 `performance.source_blocked_submissions` 查看等待写入队列空位的总纳秒数和次数。
 
-多线程反编译按 Record 内的方法字节码总量分档。识别到两类核心时，性能组优先领取大任务，能效组领取小任务，空闲时两组共享剩余任务。预读命中放在最小档。同档内不精排，运行中的记录由原线程完成。`performance.record_schedule` 和 `performance.record_schedule_wall_ns` 分别报告调度方式和分档耗时。
+多线程反编译按 Record 内的方法字节码总量分档。识别到两类核心时，性能组从大任务端领取，能效组从小任务端领取。任一空闲线程可直接领取剩余任务。预读命中放在最小档。同档内不精排，运行中的记录由原线程完成。`performance.record_schedule` 和 `performance.record_schedule_wall_ns` 分别报告调度方式和分档耗时。
 
 显式选择 `balanced`、`performance`、`efficiency` 时，仅对计算线程请求混合、性能核或能效核调度，默认并发数使用对应的物理核数。无法区分时按可用逻辑处理器数调度。Linux 使用 CPU 亲和性，Windows 使用 CPU Sets，macOS 使用 QoS 偏好。协调和写入始终沿用系统调度。`performance.cpu.mechanism` 表示采用的系统接口，`*_workers` 和 `*_claims` 统计队列分组及其领取数，不能用于判断物理核驻留位置。
 
