@@ -2008,18 +2008,39 @@ void IncrementalCandidates() {
         return;
       }
       const auto& direct = std::get<RecoveryProjection>(standalone);
-      const auto& incremental = std::get<RecoveryProjection>(candidate);
+      auto& incremental = std::get<RecoveryProjection>(candidate);
       const auto& a = direct.expressions;
       const auto& b = incremental.expressions;
       Check(a.roots == b.roots && a.evaluations == b.evaluations && a.lexical == b.lexical);
       Check(a.kinds == b.kinds && a.literals == b.literals && a.bindings == b.bindings);
       Check(a.normal_stores == b.normal_stores && direct.initialized_reads == incremental.initialized_reads);
+      Check(direct.flow.normal_truths == incremental.flow.normal_truths);
+      Check(direct.flow.events.size() == incremental.flow.events.size());
+      for (std::size_t i = 0; i < direct.flow.events.size(); ++i) {
+        const auto& x = direct.flow.events[i];
+        const auto& y = incremental.flow.events[i];
+        Check(x.incoming == y.incoming && x.outgoing == y.outgoing);
+        Check(x.original_effect_valid == y.original_effect_valid && x.read_completion == y.read_completion);
+      }
       Check(direct.flow.edges.size() == incremental.flow.edges.size());
-      for (std::size_t i = 0; i < direct.flow.edges.size(); ++i)
-        Check(direct.flow.edges[i].active == incremental.flow.edges[i].active);
+      for (std::size_t i = 0; i < direct.flow.edges.size(); ++i) {
+        const auto& x = direct.flow.edges[i];
+        const auto& y = incremental.flow.edges[i];
+        Check(x.active == y.active && x.present == y.present && x.completion == y.completion);
+        Check(x.from == y.from && x.to == y.to && x.incoming == y.incoming && x.outgoing == y.outgoing);
+      }
+      scratch.graph.Retire(incremental.flow);
     };
     compare();
     Check(bool(method.base));
+    Check(method.transfers.at(f.results[1].value).valid);
+    // Simulate a deleted edge, a changed target and a shorter next graph.
+    auto& rows = scratch.graph.edges;
+    rows.front().present = rows.front().active = false;
+    rows.back().to = FlowPoint{UINT32_MAX};
+    rows.push_back({});
+    compare();
+    rows.resize(rows.size() / 2);
     compare();
     Check(std::ranges::count(method.candidate.affected, 1) == 0);
     f.plan.replacements[f.values[2].value] = f.results[1];
@@ -2112,7 +2133,12 @@ void ReuseKindScratch() {
     const auto event_capacity = reused.flow.events.capacity();
     const auto edge_capacity = reused.flow.edges.capacity();
     scratch.graph.Retire(reused.flow);
-    Check(scratch.graph.events.empty() && scratch.graph.edges.empty());
+    Check(scratch.graph.events.empty() && !scratch.graph.edges.empty());
+    // Neither a retired proof nor a stale link may leak into the candidate.
+    scratch.graph.edges.front().active = false;
+    scratch.graph.edges.front().present = false;
+    scratch.graph.edges.back().incoming = FlowLink(0);
+    scratch.graph.edges.back().outgoing = FlowLink(0);
     Check(scratch.graph.events.capacity() == event_capacity && scratch.graph.edges.capacity() == edge_capacity);
     // Poison the retained high-water storage. The next solve must rebuild all rows.
     std::fill(scratch.initialization_states.begin(), scratch.initialization_states.end(),

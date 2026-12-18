@@ -25,7 +25,8 @@ class BindingActions {
           binding.kind!=BindingKind::kCompilerTemporary) observable=true;
     }
     const auto action_less=[&](const Action& a,const Action& b){return a<b;};
-    std::sort(actions.begin(),actions.end(),action_less);
+    if (!std::is_sorted(actions.begin(),actions.end(),action_less))
+      std::sort(actions.begin(),actions.end(),action_less);
     actions.erase(std::unique(actions.begin(),actions.end()),actions.end());
     // Every forest edge examines only the actions at its predecessor.
     // Keep point order, but find its row without searching all action sites.
@@ -47,6 +48,7 @@ class BindingActions {
     const auto last=action_offsets[static_cast<std::size_t>(point.value)+1];
     return std::span<const Action>{actions}.subspan(first,last-first);
   }
+  std::size_t Size() const { return actions.size(); }
   bool HasObservableBinding() const { return observable; }
  private:
   bool observable=false;
