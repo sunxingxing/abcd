@@ -4,7 +4,7 @@
 #ifndef ABCD_SOURCE_FLOW_VALUE_STATES_H_
 #define ABCD_SOURCE_FLOW_VALUE_STATES_H_
 #include "flow_liveness.h"
-#include "binding_actions.h"
+#include "binding_paths.h"
 namespace abcd::source {
 class FlowReachability;
 // The kind solver requires a unique binding per write event. General value
@@ -37,6 +37,7 @@ struct FlowValueStates {
 };
 [[nodiscard]] std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const RecoveryFlow&, FlowReachability* = nullptr, const FunctionTree* = nullptr, const FlowEffectInput* = nullptr,
-    std::optional<BindingActions>* retain_actions = nullptr);
+    std::optional<BindingActions>* retain_actions = nullptr,
+    std::optional<BindingPathIndex>* retain_paths = nullptr);
 }
 #endif

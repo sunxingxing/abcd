@@ -56,8 +56,8 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     result.liveness.live_definitions.resize(flow.definitions.size());
     // Value-only completion graphs can name bindings without a lexical table.
     const auto bindings = flow.bindings.empty() ? std::nullopt : std::optional{flow.bindings.size()};
-    LiveBindings facts(flow.events.size(), bindings);
-    LiveBindings unavailable(flow.events.size(), bindings);
+    LiveBindings facts(flow.events.size(), bindings, &memory);
+    LiveBindings unavailable(flow.events.size(), bindings, &memory);
     std::pmr::vector<LiveBinding> pending(&memory);
     std::pmr::vector<std::optional<FlowPoint>> heads(&memory),next(&memory);
     if(roots==Roots::kObservable) {
@@ -233,6 +233,7 @@ std::variant<LivenessResult,TreeStructureError> Solve(
 }
 BindingPaths detail::FullBindingPaths::Build(const ProjectionInputs& in) {
   const auto& p = in.Projection();
+  if (auto paths = in.TakeLivenessPaths()) return std::move(*paths);
   if (p.binding_actions) return BindingPaths(p.flow, *p.binding_actions);
   return BindingPaths(p.flow, BindingActions(p.flow));
 }

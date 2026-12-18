@@ -134,23 +134,22 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
 
     RequireTree(expressions.size()<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     const auto transfer=[](const FlowValueEquation& equation){return !std::holds_alternative<UnknownFlowValue>(equation)&&!std::holds_alternative<FlowPrimitiveReference>(equation)&&!std::holds_alternative<FlowBindingValue>(equation);};
-    std::size_t active=0;
-    for(std::size_t i=0;i<expressions.size();++i){active+=transfer(expressions[i]);}
-    const auto fact_begin=bindings+active;
-    RequireTree(fact_begin>=bindings&&fact_begin<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     const auto binding=[&](SymbolId id){RequireTree(id.value<bindings,TreeStructureError::kOwnership);return ValueId{id.value};};
     std::pmr::vector<std::optional<ValueId>> expression_nodes(&scratch);std::pmr::vector<ExprId> equations(&scratch);
-    expression_nodes.resize(expressions.size());equations.resize(active);
-    std::size_t at=0;
+    expression_nodes.resize(expressions.size());
+    constexpr auto max_nodes = std::numeric_limits<std::uint32_t>::max();
+    RequireTree(bindings <= max_nodes, TreeStructureError::kResourceLimit);
     for(std::size_t i=0;i<expressions.size();++i) {
       const auto equation=expressions[i];
       if(const auto* literal=std::get_if<FlowPrimitiveReference>(&equation))
         RequireTree(literal->primitive.value<primitives.size(),TreeStructureError::kOwnership);
       if(const auto* read=std::get_if<FlowBindingValue>(&equation))expression_nodes[i]=binding(read->binding);
       if(!transfer(equation))continue;
-      expression_nodes[i]=ValueId{static_cast<std::uint32_t>(bindings+at)};
-      equations[at++]={static_cast<std::uint32_t>(i)};
+      RequireTree(equations.size() < max_nodes - bindings, TreeStructureError::kResourceLimit);
+      expression_nodes[i]=ValueId{static_cast<std::uint32_t>(bindings+equations.size())};
+      equations.push_back({static_cast<std::uint32_t>(i)});
     }
+    const auto fact_begin = bindings + equations.size();
     // Specialize normal values at actual completed private reads. Their sparse
     // incoming liveness facts are shared by every consumer; no read x definition
     // product is materialized. Observable cells keep invariant/unknown values.
@@ -177,8 +176,17 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       return has_value_source[reference.binding.value] ? std::optional{*id} : std::nullopt;
     };
     std::pmr::vector<std::uint8_t> read_bindings(&scratch);read_bindings.resize(bindings);
-    bool occurrence_values=false;
-    for(const auto& reference:flow.references){if(read_site(reference)){read_bindings[reference.binding.value]=1;occurrence_values=true;}}
+    struct CompletedRead { ExprId id; LiveBinding source; };
+    std::pmr::vector<CompletedRead> reads(&scratch);
+    if (!expressions.completed_reads.empty()) {
+      for (const auto& reference : flow.references) {
+        if (const auto id = read_site(reference)) {
+          reads.push_back({*id, {reference.point, reference.binding}});
+          read_bindings[reference.binding.value] = 1;
+        }
+      }
+    }
+    bool occurrence_values = !reads.empty();
     for(const auto& definition:flow.definitions) {
       if(!definition.input)continue;
       RequireTree(definition.input->binding.value<bindings&&definition.input->point.value<flow.events.size(),TreeStructureError::kOwnership);
@@ -298,14 +306,13 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     }
     const auto read_begin=fact_begin+state_count;std::size_t size=read_begin;
     RequireTree(read_begin>=fact_begin&&read_begin<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-    for(const auto& reference:flow.references) {
-      if(const auto id=read_site(reference)) {
-        auto& node=expression_nodes[id->value];RequireTree(node.has_value(),TreeStructureError::kOwnership);
-        if(node->value<bindings) {
-          RequireTree(size<std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-          node=ValueId{static_cast<std::uint32_t>(size++)};
-        }else RequireTree(node->value>=read_begin,TreeStructureError::kOwnership);
-      }
+    for (const auto& read : reads) {
+      auto& node = expression_nodes[read.id.value];
+      RequireTree(node.has_value(), TreeStructureError::kOwnership);
+      if (node->value < bindings) {
+        RequireTree(size < max_nodes, TreeStructureError::kResourceLimit);
+        node = ValueId{static_cast<std::uint32_t>(size++)};
+      } else RequireTree(node->value >= read_begin, TreeStructureError::kOwnership);
     }
     const auto fact_node=[&](LiveBinding fact)->std::optional<ValueId> {
       const auto found = find_fact(fact);
@@ -338,18 +345,16 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         else static_assert(std::is_same_v<T,UnknownFlowValue>||std::is_same_v<T,FlowPrimitiveReference>||std::is_same_v<T,FlowPrimitiveValue>);
       },equation);
     };
-    std::size_t count=0;
-    const auto count_input=[&](std::optional<ValueId> id){count+=id.has_value();};
-    for(std::size_t i=0;i<values.size();++i){if(retained(i))inputs(values[i],count_input);}
-    for(const auto id:equations){inputs(expressions[id.value],count_input);}
-    visit_facts([&](std::uint32_t i, std::size_t live_id) {
-      if(fact_states[i]&representative_bit)
-        fact_inputs(live_id,count_input,[&](const auto& value){inputs(value,count_input);});
-    });
-    for(const auto& reference:flow.references){if(read_site(reference))count_input(fact_node({reference.point,reference.binding}));}
-    RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-    dependencies.resize(count);std::size_t next=0,ready=0;
-    const auto depend=[&](ValueId source,ValueId target){const DependencyId id{static_cast<std::uint32_t>(next++)};dependencies[id.value]={target,heads[source.value]};heads[source.value]=id;};
+    // Links are indices, so growth cannot invalidate the worklist. Build
+    // them in one pass without repeating predecessor and captured-fact lookups.
+    dependencies.reserve(size);
+    std::size_t ready = 0;
+    const auto depend = [&](ValueId source, ValueId target) {
+      RequireTree(dependencies.size() < max_nodes, TreeStructureError::kResourceLimit);
+      const DependencyId id{static_cast<std::uint32_t>(dependencies.size())};
+      dependencies.push_back({target, heads[source.value]});
+      heads[source.value] = id;
+    };
     const Value unknown{ValueKind::kUnknown,nullptr,{}};
     const auto read_expression=[&](ExprId id) {
       if(const auto source=expression(id))return states[source->value];
@@ -386,18 +391,22 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       },value);
     };
     for(std::size_t i=0;i<bindings;++i){if(stable[i])update(binding({static_cast<std::uint32_t>(i)}),{ValueKind::kBinding,nullptr,{},SymbolId{static_cast<std::uint32_t>(i)}});}
-    for(std::size_t i=0;i<values.size();++i){if(retained(i)&&!stable[flow.definitions[i].binding.value])connect_value(values[i],binding(flow.definitions[i].binding));}
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (!retained(i)) continue;
+      const auto target = binding(flow.definitions[i].binding);
+      if (stable[target.value]) inputs(values[i], [](auto) {});  // Validate even unused operands.
+      else connect_value(values[i], target);
+    }
     visit_facts([&](std::uint32_t i, std::size_t live_id) {
       if(!(fact_states[i]&representative_bit))return;
       const ValueId target{static_cast<std::uint32_t>(fact_begin+(fact_states[i]&~representative_bit))};
       fact_inputs(live_id,[&](std::optional<ValueId> source){if(source)depend(*source,target);else update(target,unknown);},
           [&](const FlowDefinitionValue& value){connect_value(value,target);});
     });
-    for(const auto& reference:flow.references) {
-      if(const auto id=read_site(reference)) {
-        const auto target=*expression(*id);const auto source=fact_node({reference.point,reference.binding});
-        if(source)depend(*source,target);else update(target,unknown);
-      }
+    for (const auto& read : reads) {
+      const auto target = *expression(read.id);
+      if (const auto source = fact_node(read.source)) depend(*source, target);
+      else update(target, unknown);
     }
     for(const auto id:equations) {
       const auto target=*expression(id);
@@ -462,17 +471,18 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     for(std::size_t i=bindings;i<size;++i){if(states[i].kind==ValueKind::kUnresolved)update({static_cast<std::uint32_t>(i)},unknown);}
     solve();
     FlowConstants result;result.values.resize(bindings);result.bindings.resize(bindings);
-    std::size_t read_count=0,binding_count=0;
-    for(const auto node:expression_nodes){if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kPrimitive&&states[node->value].literal)++read_count;}
-    for(const auto node:expression_nodes){if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kBinding)++binding_count;}
-    result.reads.resize(read_count);result.binding_reads.resize(binding_count);
-    std::size_t read_next=0,binding_next=0;
-    for(std::size_t i=0;i<expression_nodes.size();++i) {
-      const auto node=expression_nodes[i];
-      if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kPrimitive&&states[node->value].literal)
-        result.reads[read_next++]={{static_cast<std::uint32_t>(i)},*states[node->value].literal};
-      else if(node&&node->value>=read_begin&&states[node->value].kind==ValueKind::kBinding)
-        result.binding_reads[binding_next++]={{static_cast<std::uint32_t>(i)},*states[node->value].root};
+    // Preserve expression order and emit each read once even for shared sites.
+    if (!reads.empty()) {
+      for (std::size_t i = 0; i < expression_nodes.size(); ++i) {
+        const auto node = expression_nodes[i];
+        if (!node || node->value < read_begin) continue;
+        const auto& state = states[node->value];
+        const ExprId id{static_cast<std::uint32_t>(i)};
+        if (state.kind == ValueKind::kPrimitive && state.literal)
+          result.reads.push_back({id, *state.literal});
+        else if (state.kind == ValueKind::kBinding)
+          result.binding_reads.push_back({id, *state.root});
+      }
     }
     for(std::size_t i=0;i<bindings;++i){if(states[i].kind==ValueKind::kPrimitive)result.values[i]=FlowPrimitiveValue{*states[i].primitive,states[i].literal};
       else if(states[i].kind==ValueKind::kBinding)result.bindings[i]=states[i].root;}

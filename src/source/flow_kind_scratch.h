@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_FLOW_KIND_SCRATCH_H_
 #define ABCD_SOURCE_FLOW_KIND_SCRATCH_H_
 
+#include "../phase_arena.h"
 #include "recovery_flow.h"
 #include "flow_constants.h"
 
@@ -50,13 +51,16 @@ struct FlowKindScratch {
   } graph;
   // Only the allocation survives. Resolve every row for each proposal.
   std::vector<FlowValueEquation> equations;
+  // This planner never leaves its worker. Only private scratch rows use
+  // the arena. Graph storage and published solver products keep ownership.
+  PhaseArena arena;
   struct NodeId { std::uint32_t value; };
   enum class DependencyKind : std::uint8_t { kValue, kNumeric, kProvenance, kReadiness, kEffects, kControl };
   struct Guard { FlowLink edge; bool user_code = false; };
   struct Constant { NodeId target; NormalValueDomain value; Guard guard; FlowLink next; };
   struct Invalidation { NodeId target; Guard guard; FlowLink next; };
-  std::vector<Constant> constants;
-  std::vector<Invalidation> invalidations;
+  std::pmr::vector<Constant> constants{&arena};
+  std::pmr::vector<Invalidation> invalidations{&arena};
   struct Dependency {
     NodeId source, target;
     FlowLink definition, next, guarded_next, input_next;
@@ -69,6 +73,7 @@ struct FlowKindScratch {
   // smaller proposal follows a large one, reset only blocks actually used.
   class Dependencies {
    public:
+    explicit Dependencies(PhaseArena& memory) : blocks_(&memory) {}
     std::size_t size() const { return size_; }
     void Reset() { size_ = 0; }
     Dependency& Append(Dependency row) {
@@ -87,7 +92,7 @@ struct FlowKindScratch {
 
    private:
     static constexpr std::size_t kRows = 128;
-    std::vector<std::vector<Dependency>> blocks_;
+    std::pmr::vector<std::pmr::vector<Dependency>> blocks_;
     std::size_t size_ = 0;
   };
 
@@ -96,29 +101,29 @@ struct FlowKindScratch {
   // Reconstruct every element, including after an interrupted solve. Nothing
   // moved into FlowNormalKinds may borrow these arrays.
   template<class T>
-  static std::vector<T>& Fresh(std::vector<T>& rows, std::size_t count = 0) {
+  static std::pmr::vector<T>& Fresh(std::pmr::vector<T>& rows, std::size_t count = 0) {
     rows.clear();
     rows.resize(count);
     return rows;
   }
-  std::vector<analysis::ValueKinds> entries, original_results;
-  std::vector<ValueOccurrence> occurrences;
-  std::vector<std::uint8_t> original_entries, resolved, effect_demand, normal_stores;
-  std::vector<FlowOptionalId<ExprId>> value_operands;
-  std::vector<EdgeInputs> edge_inputs;
-  std::vector<FlowLink> incoming, observer_next;
-  std::vector<std::size_t> missing;
-  std::vector<FlowEventEffects> effects;
-  std::vector<ExpressionEvaluation> assignments;
-  std::vector<std::optional<NodeId>> captured_nodes, catch_values, catch_entries;
-  std::vector<FlowDefinitionId> catch_roots;
+  std::pmr::vector<analysis::ValueKinds> entries{&arena}, original_results{&arena};
+  std::pmr::vector<ValueOccurrence> occurrences{&arena};
+  std::pmr::vector<std::uint8_t> original_entries{&arena}, resolved{&arena}, effect_demand{&arena}, normal_stores{&arena};
+  std::pmr::vector<FlowOptionalId<ExprId>> value_operands{&arena};
+  std::pmr::vector<EdgeInputs> edge_inputs{&arena};
+  std::pmr::vector<FlowLink> incoming{&arena}, observer_next{&arena};
+  std::pmr::vector<std::size_t> missing{&arena};
+  std::pmr::vector<FlowEventEffects> effects{&arena};
+  std::pmr::vector<ExpressionEvaluation> assignments{&arena};
+  std::pmr::vector<std::optional<NodeId>> captured_nodes{&arena}, catch_values{&arena}, catch_entries{&arena};
+  std::pmr::vector<FlowDefinitionId> catch_roots{&arena};
   enum class InitializationState : std::uint8_t {kUnreachable=0,kUninitialized=1,kInitialized=2,kMixed=3};
   enum class StoreRetention : std::uint8_t {kObservable,kPrivateAssignment,kInitialization};
   struct InitializationLink {FlowLink source_next,completion_next;};
-  std::vector<InitializationState> initialization_states;
-  std::vector<StoreRetention> store_retention;
-  std::vector<InitializationLink> initialization_links;
-  std::vector<FlowLink> initialization_heads, initialization_edges, observers;
+  std::pmr::vector<InitializationState> initialization_states{&arena};
+  std::pmr::vector<StoreRetention> store_retention{&arena};
+  std::pmr::vector<InitializationLink> initialization_links{&arena};
+  std::pmr::vector<FlowLink> initialization_heads{&arena}, initialization_edges{&arena}, observers{&arena};
 
   void Reset(std::size_t count) {
     dependencies.Reset();
@@ -129,10 +134,10 @@ struct FlowKindScratch {
     pending.clear();
     pending.reserve(count);
   }
-  std::vector<NodeState> nodes;
-  std::vector<FlowLink> heads;
-  std::vector<NodeId> pending;
-  Dependencies dependencies;
+  std::pmr::vector<NodeState> nodes{&arena};
+  std::pmr::vector<FlowLink> heads{&arena};
+  std::pmr::vector<NodeId> pending{&arena};
+  Dependencies dependencies{arena};
 };
 }  // namespace abcd::source
 #endif

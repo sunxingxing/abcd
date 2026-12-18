@@ -130,6 +130,35 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
   return false;
 }
 
+void RecoveryTopology::Capture(const RecoveryFlow& flow, const FlowDominance& order,
+                               const FlowReachability& reachability) {
+  if (!heads_.empty() || !order.Matches(flow) || reachability.owner_ != &flow) return;
+  RecoveryTopology base;
+  base.entry_ = flow.entry;
+  base.heads_.reserve(flow.events.size());
+  for (const auto& event : flow.events) base.heads_.push_back({event.incoming, event.outgoing});
+  base.edges_ = flow.edges;
+  base.order_ = order.tree;
+  base.incoming_ = reachability.adjacency_.incoming;
+  *this = std::move(base);
+}
+
+bool RecoveryTopology::Matches(const RecoveryFlow& flow) const {
+  if (heads_.empty() || entry_ != flow.entry || heads_.size() != flow.events.size() ||
+      edges_.size() != flow.edges.size() || incoming_.size() != heads_.size()) return false;
+  for (std::size_t i = 0; i < edges_.size(); ++i) {
+    const auto& a = edges_[i];
+    const auto& b = flow.edges[i];
+    if (a.from != b.from || a.to != b.to || a.completion != b.completion ||
+        a.active != b.active || a.present != b.present ||
+        a.incoming != b.incoming || a.outgoing != b.outgoing) return false;
+  }
+  for (std::size_t i = 0; i < heads_.size(); ++i)
+    if (heads_[i].incoming != flow.events[i].incoming ||
+        heads_[i].outgoing != flow.events[i].outgoing) return false;
+  return true;
+}
+
 FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
     const FlowDominance& dominance, std::vector<SoleFlowEdge>&& incoming) {
   RequireTree(dominance.Matches(flow) && dominance.tree.nodes.size() == flow.events.size() &&

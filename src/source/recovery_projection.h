@@ -3,11 +3,12 @@
 
 #ifndef ABCD_SOURCE_RECOVERY_PROJECTION_H_
 #define ABCD_SOURCE_RECOVERY_PROJECTION_H_
+#include "../analysis/method_analysis_context.h"
 #include "binding_plan_view.h"
 #include "expression_children.h"
 #include "flow_constants.h"
 #include "flow_dominance.h"
-#include "binding_actions.h"
+#include "binding_paths.h"
 #include <utility>
 namespace abcd::source {
 struct RecoveryValueIdentities {
@@ -85,6 +86,7 @@ struct RecoveryExpressionInput {
   // a supplied span, computes its own facts, and never borrows a prior plan.
   std::span<const analysis::ValueKinds> normal_kinds;
   const CanonicalRecoveryOrder* canonical_order = nullptr;
+  analysis::MethodAnalysisContext::Recovery* method = nullptr;
 };
 [[nodiscard]] FlowValueEquation ProjectedRecoveryEquation(const RecoveryExpressionInput&,ExprId);
 // Mark current expression subtrees that still own a checked source action or
@@ -118,6 +120,28 @@ struct RecoveryProjection {
   std::optional<BindingActions> binding_actions;
   std::vector<std::uint8_t> initialized_reads;
 
+  // A projection can move before publication. Rebind only its own completed
+  // order, and only if refinement preserved every edge and the entry.
+  const FlowDominance* PlacementDominance() & {
+    if (!placement_ || entry_ != flow.entry || placement_->order.topology != flow.TopologyStamp())
+      return nullptr;
+    placement_->order.owner = &flow;
+    return &placement_->order;
+  }
+  std::variant<FlowInitializationOrder, TreeStructureError> TakePlacementOrder() & {
+    if (!PlacementDominance()) return AnalyzeFlowInitializationOrder(flow);
+    auto result = std::move(*placement_);
+    placement_.reset();
+    return result;
+  }
+
+  std::optional<BindingPaths> TakeLivenessPaths() & {
+    if (!paths_ || entry_ != flow.entry || topology_ != flow.TopologyStamp()) return {};
+    BindingPaths result(flow, std::move(*paths_));
+    paths_.reset();
+    return result;
+  }
+
   // No graph parameter: only this projection can consume its solve. A trial
   // may move as a whole. Entry/revision checks are additional guards, not
   // evidence that unrelated graphs of the same size have the same edges.
@@ -130,6 +154,8 @@ struct RecoveryProjection {
   friend std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError>
       TryPrepareRecoveryProjection(const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&,
                                    FlowKindScratch*, const DeclarationExpressionSource*);
+  std::optional<FlowInitializationOrder> placement_;
+  std::optional<BindingPathIndex> paths_;
   FlowPoint entry_{};
   FlowTopologyStamp topology_{};
   std::vector<std::uint8_t> reached_;

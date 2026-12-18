@@ -81,7 +81,24 @@ class FlowReachability {
   const RecoveryFlow* owner_ = nullptr;
   FlowTopologyStamp topology_{};
   FlowPoint entry_;
+  friend class RecoveryTopology;
   Adjacency adjacency_;
+};
+// An immutable conservative topology. Reuse is structural only: no
+// initialization, binding or exception proof is stored with the adjacency.
+class RecoveryTopology {
+ public:
+  void Capture(const RecoveryFlow&, const FlowDominance&, const FlowReachability&);
+  [[nodiscard]] bool Matches(const RecoveryFlow&) const;
+  [[nodiscard]] const analysis::DominatorTree& Order() const { return order_; }
+  [[nodiscard]] const std::vector<SoleFlowEdge>& Incoming() const { return incoming_; }
+ private:
+  struct Heads { FlowLink incoming, outgoing; };
+  FlowPoint entry_;
+  std::vector<Heads> heads_;
+  std::vector<FlowEdge> edges_;
+  analysis::DominatorTree order_;
+  std::vector<SoleFlowEdge> incoming_;
 };
 struct FlowInitializationId {std::uint32_t value;auto operator<=>(const FlowInitializationId&)const=default;};
 enum class FlowInitializationValue : std::uint8_t {kUninitialized,kInitialized};
@@ -139,6 +156,7 @@ struct FlowInitializations : FlowInitializationOrder {
 [[nodiscard]] std::variant<FlowInitializations,TreeStructureError> AnalyzeFlowInitializationQueries(
     const RecoveryFlow&,std::span<const LiveBinding>,FlowInitializationOrder&&);
 [[nodiscard]] std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
-    const RecoveryFlow&);
+    const RecoveryFlow&, std::optional<FlowInitializationOrder>* retain = nullptr,
+    RecoveryTopology* topology = nullptr);
 }
 #endif

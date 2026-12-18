@@ -15,6 +15,7 @@ class BindingActions {
   explicit BindingActions(const RecoveryFlow& flow) {
     using Error=TreeStructureError;
     const auto count=flow.events.size();
+    actions.reserve(flow.definitions.size());
     for(const auto& definition:flow.definitions){actions.push_back({definition.point,definition.binding});}
     for(const auto& reference:flow.references){if(reference.kind==FlowReferenceKind::kWrite)actions.push_back({reference.point,reference.binding});}
     for (std::size_t i=0;i<flow.bindings.size();++i) {

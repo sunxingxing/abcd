@@ -21,9 +21,10 @@ namespace abcd::source {
 // domains and graphs without a binding table.
 class LiveBindings {
  public:
-  LiveBindings(std::size_t points, std::optional<std::size_t> bindings)
+  LiveBindings(std::size_t points, std::optional<std::size_t> bindings,
+               std::pmr::memory_resource* memory = std::pmr::new_delete_resource())
       : points_(points), bindings_(bindings), row_words_(IndexedWords(points, bindings)),
-        wide_words_(row_words_ ? 0 : WideWords(points, bindings)) {}
+        wide_words_(row_words_ ? 0 : WideWords(points, bindings)), rows_(memory) {}
   LiveBindings(const LiveBindings&) = delete;
   LiveBindings& operator=(const LiveBindings&) = delete;
   bool Insert(LiveBinding fact) {
@@ -73,7 +74,7 @@ class LiveBindings {
     Clear();
   }
   void Clear() {
-    std::vector<std::uint64_t>{}.swap(rows_);
+    decltype(rows_)(rows_.get_allocator()).swap(rows_);
     slabs_.clear();
     ClearWords();
     size_ = 0;
@@ -246,7 +247,7 @@ class LiveBindings {
   }
   std::size_t points_;
   std::optional<std::size_t> bindings_;
-  std::vector<std::uint64_t> rows_;
+  std::pmr::vector<std::uint64_t> rows_;
   std::vector<std::unique_ptr<Slab>> slabs_;
   // Open binding domains have no finite bitmap width.
   std::pmr::monotonic_buffer_resource word_storage_;

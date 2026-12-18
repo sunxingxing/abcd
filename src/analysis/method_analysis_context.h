@@ -33,6 +33,9 @@ struct NormalFlowAnalysis {
 // graph cannot match the parent, even at the same revision.
 class MethodAnalysisContext final {
  public:
+  // The source planner may run after ValueProgram has been released.
+  // Its continuation is scoped to one immutable FunctionTree, never TLS.
+  class Recovery;
   explicit MethodAnalysisContext(const ValueProgram& program)
       : program_(program), revision_(program.revision), cfg_(program.cfg_revision),
         previous_(active_) { active_ = this; }
