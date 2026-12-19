@@ -658,6 +658,12 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       auto& node = nodes[id.value];
       if (node.changed) return;
       node.changed = true;
+      // A dormant forwarding edge samples both domain and proof on first
+      // activation. With no active consumers and no suspended contribution
+      // this withdrawal is already complete. Never suppress a cap replay.
+      const auto fact = id.value - expressions;
+      if (fact < forward_heads.size() && !forward_heads[fact] && !heads[id.value] &&
+          (!provenance_required || !proof_heads[id.value]) && (fact >= withheld.size() || withheld[fact].kinds.IsEmpty())) return;
       // Before first readiness no outgoing edge has fired. With no proof
       // consumers there is nothing to propagate until reachability and the
       // final input meet. Both paths consult the same persistent changed bit.
@@ -994,8 +1000,13 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // Withdrawing a raw cap restores suspended contributions even when
     // no operand has widened since the last propagation.
     const auto forward = [&](const FlowKindScratch::Forward& row) {
-      if (nodes[row.source.value].changed) invalidate(row.target);
-      update(row.target, domain(row.source.value));
+      const auto source = row.source.value;
+      const auto target = row.target.value;
+      if (nodes[source].changed && !nodes[target].changed) invalidate(row.target);
+      // Proof loss is independent of the value delta. A redundant arm of
+      // a join stays subscribed in case its source widens later.
+      if (values[source] == values[target] && truths[source] == truths[target]) return;
+      update(row.target, domain(source));
     };
     const auto propagate=[&](const Dependency& dependency) {
       if(dependency.edge && !executable[*dependency.edge])return;
@@ -1111,9 +1122,12 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             if(initialization) {
               facts.normal_stores=normal_stores;facts.assignments=assignments;
             }
-            effects=EvaluateFlowEventEffects(flow,tree,event,facts,{
-                initialization?read_completions[point]:event.read_completion,
-                event.expression&&!nodes[source.value].changed&&!nodes[event.expression->value].changed});
+            const FlowEventProof proof{
+                initialization ? read_completions[point] : event.read_completion,
+                event.expression && !nodes[source.value].changed && !nodes[event.expression->value].changed};
+            effects = method && event.kind == FlowEventKind::kRead && event.expression
+                ? method->reads.Resolve(flow, tree, event, facts, proof)
+                : EvaluateFlowEventEffects(flow, tree, event, facts, proof);
           }
           for(auto edge=event.outgoing;edge;edge=flow.edges[*edge].outgoing) {
             const auto& route=flow.edges[*edge];
