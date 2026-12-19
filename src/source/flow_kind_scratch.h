@@ -142,6 +142,12 @@ struct FlowKindScratch {
   // An identity transfer is dormant until its one guard activates. Its
   // link then moves to the source's use chain for the rest of this solve.
   struct Forward { NodeId source, target; FlowLink next; };
+  struct ExpressionState {
+    ValueOccurrence occurrence : 2 = ValueOccurrence::kUnmodeled;
+    bool base_equation : 1 = false;
+    bool wakes_parent : 1 = false;
+    bool dirty_input : 1 = false;
+  };
   std::pmr::vector<Forward> forwards{&arena};
   std::pmr::vector<FlowLink> forward_heads{&arena};
   struct EdgeInputs { FlowLink dependencies, constants, invalidations, forwards, callbacks, commits; };
@@ -154,7 +160,7 @@ struct FlowKindScratch {
     return rows;
   }
   std::pmr::vector<analysis::ValueKinds> entries{&arena}, original_results{&arena};
-  std::pmr::vector<ValueOccurrence> occurrences{&arena};
+  std::pmr::vector<ExpressionState> occurrences{&arena};
   std::pmr::vector<std::uint8_t> original_entries{&arena}, effect_demand{&arena}, normal_stores{&arena};
   // Completion edges always retain their own execution bit. Only those
   // guarding contributions need input lists.

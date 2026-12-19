@@ -174,9 +174,16 @@ ProjectionEquations::ProjectionEquations(const FunctionTree& tree, const Recover
   for (std::uint32_t i = 0; i < count; ++i) {
     VisitEquationOverride(input, ExprId{i}, [&](FlowValueEquation changed) {
       if (rows_.empty()) {
-        rows_.swap(scratch.equations);
-        rows_.assign(input.equations.begin(), input.equations.end());
+        if (input.method && input.method->Matches(tree, input)) {
+          owner_ = &input.method->overlay;
+          rows_.swap(owner_->rows);
+          changed_.swap(owner_->changed);
+        } else {
+          rows_.swap(scratch.equations);
+        }
+        if (!owner_ || rows_.empty()) rows_.assign(input.equations.begin(), input.equations.end());
       }
+      if (owner_) changed_.push_back(ExprId{i});
       rows_[i] = changed;
     });
   }
@@ -186,8 +193,17 @@ std::span<const FlowValueEquation> ProjectionEquations::Rows() const {
 }
 ProjectionEquations::~ProjectionEquations() {
   if (rows_.empty()) return;
-  rows_.clear();
-  rows_.swap(scratch.equations);
+  if (owner_) {
+    // Roll back only the overrides. If construction threw, the detached
+    // vectors died with the incomplete object and the next trial starts cold.
+    for (const auto id : changed_) rows_[id.value] = input.equations[id.value];
+    changed_.clear();
+    rows_.swap(owner_->rows);
+    changed_.swap(owner_->changed);
+  } else {
+    rows_.clear();
+    rows_.swap(scratch.equations);
+  }
 }
 std::vector<std::uint8_t> IndexRetainedRecoverySubtrees(const FunctionTree& tree,
     const RecoveryExpressionInput& input, const RecoveryFlow& flow) {
@@ -674,7 +690,8 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
             reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions,&result.paths_);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
-        auto typed=SolveProjectionDomains(tree,result.flow,value_states,completion,initialization_program,resolved);
+        auto typed=SolveProjectionDomains(tree,result.flow,value_states,completion,initialization_program,resolved,
+            input.method ? ResultCoverage::kMethodIndex : ResultCoverage::kIndependent);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));
       }

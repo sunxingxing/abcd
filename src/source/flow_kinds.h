@@ -11,6 +11,12 @@ namespace abcd::source {
 struct RecoveryExpressionInput;
 struct FlowKindScratch;
 struct FlowInitializationProgram;
+// Detached while an active projection reads it. The method retains one
+// pristine workspace between trials. Nested solves own independent rows.
+struct EquationOverlay {
+  std::vector<FlowValueEquation> rows;
+  std::vector<ExprId> changed;
+};
 class ProjectionEquations {
  public:
   ProjectionEquations(const FunctionTree&, const RecoveryExpressionInput&, FlowKindScratch&);
@@ -23,6 +29,8 @@ class ProjectionEquations {
  private:
   // Only edited candidates detach their rows. Nested queries cannot overwrite them.
   std::vector<FlowValueEquation> rows_;
+  std::vector<ExprId> changed_;
+  EquationOverlay* owner_ = nullptr;
 };
 struct FlowNormalKinds {
   std::vector<analysis::ValueKinds> expressions;
@@ -61,8 +69,12 @@ struct FlowNormalKinds {
 // The projection exclusively owns the candidate. Successful joint solving
 // publishes read completions and original effect validity to its events
 // instead of returning those two arrays in FlowNormalKinds.
+// Only BuildCandidate with this method's original graph enumerates
+// exactly its indexed operations. External graphs can supply extra rows.
+enum class ResultCoverage { kIndependent, kMethodIndex };
 [[nodiscard]] std::variant<FlowNormalKinds, TreeStructureError> SolveProjectionDomains(
     const FunctionTree&, RecoveryFlow&, const FlowValueStates&, const FlowEffectInput&,
-    const FlowInitializationProgram&, const ProjectionEquations&);
+    const FlowInitializationProgram&, const ProjectionEquations&,
+    ResultCoverage = ResultCoverage::kIndependent);
 }  // namespace abcd::source
 #endif

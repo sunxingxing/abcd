@@ -25,7 +25,8 @@ struct ValueStateView {
 std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live, FlowKindScratch& scratch,
     const RecoveryExpressionInput& input,const FlowEffectInput* completion,const FlowInitializationProgram* initialization,
-    const ProjectionEquations* prepared = nullptr, RecoveryFlow* publish = nullptr) {
+    const ProjectionEquations* prepared = nullptr, RecoveryFlow* publish = nullptr,
+    ResultCoverage coverage = ResultCoverage::kIndependent) {
   const MethodPerformanceScope performance(MethodPhase::kFlowNormalKinds, true);
   using K=analysis::ValueKinds;using Error=TreeStructureError;
   try {
@@ -103,8 +104,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     auto& original_entries = FlowKindScratch::Fresh(scratch.original_entries, flow.bindings.size());
     auto& original_results = FlowKindScratch::Fresh(scratch.original_results, expressions);
     RequireTree(flow.original_results.empty()||(input.original&&flow.original_results.size()==input.original->operations.size()),Error::kOwnership);
+    const bool indexed = method && coverage == ResultCoverage::kMethodIndex && !flow.original_results.empty();
     provenance_required |= analysis::MethodAnalysisContext::Recovery::OriginalGraph::CollectDomains(
-        flow, original_results, method ? &method->original_graph : nullptr);
+        flow, original_results, method ? &method->original_graph : nullptr, indexed);
     // Entry domain is a type proof from the verified original SSA, not an
     // immutable value/cell identity. Mapped arguments/captures remain unknown
     // through the adapter's exposure/stable-entry contract.
@@ -220,11 +222,19 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         bool closed = ordered, canonical = true;
         const NodeId target{static_cast<std::uint32_t>(i)};
         const auto& equation=equations[target.value];
-        // Syntax operands never change while this equation is active.
-        // Retain one reverse arc per child, even if its value is fixed only
-        // for this proposal. A later mutable operand keeps its value edge.
+        // Share only unguarded arcs of the original equation. Additional
+        // users and replacement operands stay in the current dependency list.
+        const bool base = method && method->UsesBaseEquation(i, equation);
+        occurrences[i].base_equation = base;
+        // Canonical postorder ensures each changed producer has already
+        // invalidated this equation. No candidate guard or binding is cached.
+        if (ordered && base && method->transfers[i].closed_index && !occurrences[i].dirty_input) {
+          settle(i, true);
+          return;
+        }
+        bool indexed_inputs = base;
         const auto retain_parent = [&](ExprId id) {
-          if (!method) return false;
+          if (!base) return false;
           auto& parent = method->transfers[id.value].proof_parent;
           if (!parent) parent = ExprId{target.value};
           return parent->value == target.value;
@@ -236,8 +246,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           const auto& operand = nodes[id.value];
           closed &= operand.Settled();
           canonical &= operand.Canonical();
-          if (operand.Settled() && std::holds_alternative<UnknownFlowValue>(equation) &&
-              retain_parent(id)) return;
+          if (retain_parent(id)) {
+            occurrences[id.value].wakes_parent = !operand.Settled();
+            return;
+          }
+          indexed_inputs = false;
           dependency(NodeId{id.value}, target,
                      operand.Settled() ? DependencyKind::kProvenance : DependencyKind::kValue, {});
         };
@@ -317,13 +330,17 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
               dependency(NodeId{id.value}, target, DependencyKind::kProvenance, {});
             });
             if (method) method->transfers[i].proof_children_indexed = complete;
+            indexed_inputs &= complete;
           }
         } else {
           static_assert(std::variant_size_v<FlowValueEquation> == 6);
           RequireTree(std::holds_alternative<FlowPrimitiveReference>(equation) ||
                       std::holds_alternative<FlowBindingValue>(equation), Error::kOwnership);
         }
-        if (closed) settle(i, canonical);
+        if (closed) {
+          settle(i, canonical);
+          if (indexed_inputs && nodes[i].Canonical()) method->transfers[i].closed_index = true;
+        }
       };
       const auto* order = method ? method->Order() : nullptr;
       if (!order) {
@@ -332,8 +349,10 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       // A result range can depend on the path reaching its evaluation. This
       // edge joins the shared invalidation graph; predicates are completion
       // dependencies, never value operands or a per-operation backward walk.
-      for(const auto& occurrence:flow.original_results) {
-        if(!occurrence)continue;
+      const auto sites = indexed ? method->original_graph.results.size() : flow.original_results.size();
+      for (std::size_t n = 0; n < sites; ++n) {
+        const auto& occurrence = flow.original_results[indexed ? method->original_graph.results[n].operation.value : n];
+        if (!occurrence) continue;
         dependency(event_node(occurrence->entry),NodeId{occurrence->expression.value},DependencyKind::kProvenance,{});
       }
       // Numeric updates have one captured input, a throwing conversion and a
@@ -345,7 +364,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         RequireTree(definition.write->value<expressions&&definition.input->point.value<events&&
             definition.input->binding.value<flow.bindings.size(),Error::kOwnership);
         const NodeId target{definition.write->value};
-        occurrences[target.value]=ValueOccurrence::kNumeric;
+        occurrences[target.value].occurrence=ValueOccurrence::kNumeric;
         dependency(event_node(definition.point),target,DependencyKind::kProvenance,{});
         if(const auto source=fact_node({definition.input->point,definition.input->binding}))
           dependency(*source,target,DependencyKind::kNumeric,{});
@@ -360,7 +379,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         const auto* read=std::get_if<FlowBindingValue>(&equation);
         if(!read)continue;
         RequireTree(read->binding==reference.binding,Error::kOwnership);
-        const NodeId target{expression->value};occurrences[expression->value]=ValueOccurrence::kRead;
+        const NodeId target{expression->value};occurrences[expression->value].occurrence=ValueOccurrence::kRead;
         if(tracked_binding(reference.binding)) {
           if(const auto source=fact_node({reference.point,reference.binding})){dependency(*source,target,DependencyKind::kValue,{});continue;}
         }
@@ -441,7 +460,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
                     }
                     dependency(event_node(generated.point),target,DependencyKind::kProvenance,{});
                     if(generated.write)dependency(NodeId{generated.write->value},target,DependencyKind::kProvenance,{});
-                    if(const auto owner=OriginalDefinitionControl(flow,*generated.original))
+                    const auto* proof = method && flow.original ?
+                        method->proofs.Resolve(flow, generated, method->original_graph) : nullptr;
+                    if(const auto owner = proof ? proof->control : OriginalDefinitionControl(flow,*generated.original))
                       if(const auto control=FindFlowOriginalControl(flow,*owner);control&&control->test) {
                         // Domain/certificate changes replay existing value
                         // contributions; a predicate is never the stored value.
@@ -498,7 +519,14 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         // Walk the verified base order once. Replacements may introduce
         // forward references or cycles. Unsettled operands keep their full
         // value edges. Unranked rows still receive all validation and edges.
-        for (const auto id : method->canonical) index_expression(id.value, true);
+        for (const auto id : method->canonical) {
+          index_expression(id.value, true);
+          const auto& row = method->transfers[id.value];
+          // Only an earlier canonical producer can be an input to a
+          // reusable cone. Unchanged proof edges still propagate withdrawal.
+          if (!nodes[id.value].Canonical() && !row.fixed.kinds.IsEmpty() && row.proof_parent)
+            occurrences[row.proof_parent->value].dirty_input = true;
+        }
         if (method->canonical.size() != expressions) {
           for (std::uint32_t i = 0; i < expressions; ++i)
             if (!order->Children(ExprId{i})) index_expression(i, false);
@@ -607,7 +635,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       truth = joined_truth;
       // Mutable users of an early fixed seed read its domain directly.
       // Definition and control consumers are already indexed at that point.
-      if (heads[id.value] || (id.value - expressions < forward_heads.size() &&
+      if (heads[id.value] || (id.value < expressions && occurrences[id.value].wakes_parent) ||
+          (id.value - expressions < forward_heads.size() &&
                               forward_heads[id.value - expressions])) enqueue(id);
     };
     const auto domain=[&](std::size_t id){return NormalValueDomain{values[id],truths[id]};};
@@ -634,9 +663,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           const auto& literal=input.bindings.primitives[value.primitive.value];
           if(const auto* text=std::get_if<TextId>(&literal))RequireTree(text->value<tree.texts.size(),Error::kOwnership);
           return {PrimitiveKinds(literal),PrimitiveTruthDomains(literal,tree.texts)};
-        } else if constexpr(std::is_same_v<T,FlowBindingValue>)return occurrences[target.value]==ValueOccurrence::kRead?K{}:K::Language();
+        } else if constexpr(std::is_same_v<T,FlowBindingValue>)return occurrences[target.value].occurrence==ValueOccurrence::kRead?K{}:K::Language();
         else {static_assert(std::is_same_v<T,UnknownFlowValue>);
-          if(occurrences[target.value]==ValueOccurrence::kNumeric)return domain(target.value);
+          if(occurrences[target.value].occurrence==ValueOccurrence::kNumeric)return domain(target.value);
           const auto& node=tree.expressions[target.value].expression;
           // Reuse the uncapped answer only on exact inputs. A proposal may
           // remove a producer or narrow a domain. Never join an old answer
@@ -691,7 +720,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const auto certify = [&](std::size_t i, bool canonical) {
       // Read and numeric occurrences have external inputs in addition to
       // expression operands. They always stay in the joint solver.
-      if (occurrences[i] != ValueOccurrence::kUnmodeled ||
+      if (occurrences[i].occurrence != ValueOccurrence::kUnmodeled ||
           std::holds_alternative<FlowBindingValue>(equations[i])) return;
       canonical &= !std::holds_alternative<FlowBindingValue>(input.equations[i]) &&
           !input.bindings.replacements[i] && !input.bindings.transports[i] &&
@@ -784,7 +813,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       for (std::size_t i = 0; i < expressions; ++i) {
         if (boundaries) RequireTree(flow.expressions[i].value < events, Error::kOwnership);
         if ((boundaries && flow.events[flow.expressions[i].value].provenance != FlowProvenance::kPreserved) ||
-            (std::holds_alternative<FlowBindingValue>(equations[i]) && occurrences[i] == ValueOccurrence::kUnmodeled))
+            (std::holds_alternative<FlowBindingValue>(equations[i]) && occurrences[i].occurrence == ValueOccurrence::kUnmodeled))
           invalidate(NodeId{static_cast<std::uint32_t>(i)});
       }
       // Value-only clients without boundary evidence lose raw path precision.
@@ -925,7 +954,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         K original;
         if(definition.original) {
           RequireTree(input.original!=nullptr,Error::kOwnership);
-          const auto proof=OriginalDefinitionProof(flow,*definition.original,{truths.data(),expressions});
+          auto* row = method ? method->proofs.Resolve(flow, definition, method->original_graph) : nullptr;
+          const auto proof = analysis::MethodAnalysisContext::Recovery::ProofIndex::Evaluate(
+              flow, definition, row, {truths.data(), expressions});
           switch(proof.state) {
             case FlowOriginalProofState::kPending:
             case FlowOriginalProofState::kUnreachable:
@@ -972,8 +1003,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           // equation. Its proof must then depend solely on current inputs.
           if (method && source.value < expressions) {
             const auto parent = method->transfers[source.value].proof_parent;
-            if (parent && !nodes[parent->value].changed &&
-                std::holds_alternative<UnknownFlowValue>(equations[parent->value]))
+            if (parent && occurrences[parent->value].base_equation)
               invalidate(NodeId{parent->value});
           }
           for (auto link = proof_heads[source.value]; link; link = proofs[*link].next)
@@ -1120,6 +1150,13 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           }
           continue;
         }
+        // Fixed inputs were already read when the parent was seeded. A
+        // mutable input may widen or lose a cap after activation.
+        if (source.value < expressions && occurrences[source.value].wakes_parent &&
+            (kinds_dirty || truth_dirty || state.kinds_dirty || state.truth_dirty)) {
+          const NodeId target{method->transfers[source.value].proof_parent->value};
+          update(target, expression(target));
+        }
         const auto fact_index = source.value - expressions;
         if (fact_index < forward_heads.size()) {
           for (auto item = forward_heads[fact_index]; item; item = forwards[*item].next)
@@ -1232,10 +1269,10 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
 std::variant<FlowNormalKinds,TreeStructureError> SolveProjectionDomains(
     const FunctionTree& tree, RecoveryFlow& flow, const FlowValueStates& states,
     const FlowEffectInput& completion, const FlowInitializationProgram& initialization,
-    const ProjectionEquations& prepared) {
+    const ProjectionEquations& prepared, ResultCoverage coverage) {
   if (!MatchesStates(tree, flow, states, &completion)) return TreeStructureError::kOwnership;
   return SolveFlowNormalKinds(tree, flow,
       {LiveBindingView{states.states}, states.reachable, states.canonical, &states.writes},
-      prepared.scratch, prepared.input, &completion, &initialization, &prepared, &flow);
+      prepared.scratch, prepared.input, &completion, &initialization, &prepared, &flow, coverage);
 }
 }  // namespace abcd::source
