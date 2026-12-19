@@ -65,6 +65,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     using Dependency = FlowKindScratch::Dependency;
     FlowLink guard;
     bool bypass = false;
+    using Grounded = analysis::MethodAnalysisContext::Recovery::Grounded;
+    struct Alias { std::uint32_t root; FlowLink join; };
+    struct Join { std::uint32_t first, end; bool admitted = false; };
+    std::pmr::vector<Alias> aliases(&scratch.arena);
+    std::pmr::vector<Join> joins(&scratch.arena);
     using ValueOccurrence = FlowKindScratch::ValueOccurrence;
     using ActionUse = FlowKindScratch::ActionUse;
     const auto value_count=expressions+facts+caught;
@@ -427,10 +432,14 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         } else constant(target, K::Language());
         invalidate(target);
       }
-      for(std::size_t i=0;i<facts;++i) {
+      if (method && initialization) aliases.reserve(facts);
+      for(std::uint32_t i=0;i<facts;++i) {
+        if (method && initialization) aliases.push_back({i, {}});
         const auto& fact=live.live_in[i];
         const NodeId target{static_cast<std::uint32_t>(expressions+i)};
-        if(!tracked_binding(fact.binding)||!live.reachable[fact.point.value]){constant(target,K::Language());invalidate(target);continue;}
+        if(!tracked_binding(fact.binding)||!live.reachable[fact.point.value]){
+          constant(target,K::Language());invalidate(target);continue;
+        }
         const auto& event=flow.events[fact.point.value];
         if(!live.canonical.empty()&&live.canonical[i]!=fact.point) {
           // The sparse index proves unchanged transport, not execution. Keep
@@ -445,12 +454,19 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           }
           guard={};continue;
         }
+        const auto start = scratch.forwards.size();
+        const auto transfer = flow.TransferForBinding(fact.binding);
+        std::optional<NodeId> last_source;
+        FlowPoint last_point{};
+        std::size_t arms = 0;
+        bool copied = false;
         if(fact.point==flow.entry||!event.incoming){constant(target,K::Language());invalidate(target);}
         for(auto edge=event.incoming;edge;edge=flow.edges[*edge].incoming) {
           const auto predecessor=flow.edges[*edge].from;
           if(!live.reachable[predecessor.value])continue;
+          ++arms;
           guard=completion?FlowLink(*edge):FlowLink{};
-          if(flow.TransferBinding(fact.binding,flow.edges[*edge])!=FlowUnitTransfer::kPreserved){constant(target,K::Language());invalidate(target);continue;}
+          if(transfer(flow.edges[*edge])!=FlowUnitTransfer::kPreserved){constant(target,K::Language());invalidate(target);continue;}
           const auto& prior=flow.events[predecessor.value];
           const auto definition=prior.definition;
           if(definition) {
@@ -459,6 +475,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             if(generated.binding==fact.binding) {
               switch(generated.kind) {
                 case FlowDefinitionKind::kIterationCopy:
+                  copied = true;
                   if(generated.input)if(const auto source=fact_node({generated.input->point,generated.input->binding})) {
                     dependency(*source,target,DependencyKind::kValue,{});continue;
                   }
@@ -553,7 +570,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           LiveBinding prior_binding{predecessor, fact.binding};
           if (live.forwarding && *live.forwarding)
             prior_binding = (*live.forwarding)->Forward(flow, prior_binding);
-          if (const auto source = fact_node(prior_binding)) {
+          if (!last_source || last_point != prior_binding.point) {
+            last_point = prior_binding.point;
+            last_source = fact_node(prior_binding);
+          }
+          if (const auto source = last_source) {
             bypass = prior_binding.point != predecessor;
             dependency(*source,target,DependencyKind::kValue,{});
             bypass = false;
@@ -561,6 +582,46 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           else {constant(target,K::Language());invalidate(target);}
         }
         guard={};
+        if (!aliases.empty() && !copied && arms && fact.point != flow.entry &&
+            scratch.forwards.size() - start == arms &&
+            !flow.bindings[fact.binding.value].MayBeChangedByUserCode()) {
+          if (arms == 1) {
+            aliases[i].root = static_cast<std::uint32_t>(scratch.forwards[start].source.value - expressions);
+          } else {
+            aliases[i].join = FlowLink{joins.size()};
+            joins.push_back({static_cast<std::uint32_t>(start),
+                             static_cast<std::uint32_t>(scratch.forwards.size())});
+          }
+        }
+      }
+      if (!joins.empty()) {
+        if (!method->grounded) method->grounded = std::make_unique<Grounded>();
+        auto& graph = method->grounded->bindings;
+        graph.Begin(joins.size());
+        // Collapse single-parent transports. Only the join-to-join equations
+        // persist. Names of external producers are local to the equation set.
+        for (std::uint32_t j = 0; j < joins.size(); ++j) {
+          const auto& join = joins[j];
+          std::uint32_t last = UINT32_MAX;
+          for (auto n = join.first; n < join.end; ++n) {
+            auto id = static_cast<std::uint32_t>(scratch.forwards[n].source.value - expressions);
+            while (aliases[id].root != id) {
+              aliases[id].root = aliases[aliases[id].root].root;
+              id = aliases[id].root;
+            }
+            if (last == id) continue;
+            last = id;
+            if (aliases[id].join) graph.Connect(*aliases[id].join, j);
+            else graph.Seed(j, {id+1});
+          }
+        }
+        graph.Solve();
+        for (std::uint32_t j = 0; j < joins.size(); ++j) {
+          const auto origin = graph.Value(j).id;
+          if (!origin || origin == UINT32_MAX) continue;
+          for (auto n = joins[j].first; n < joins[j].end; ++n)
+            scratch.forwards[n].common = true;
+        }
       }
       // Value inputs (including update and binding occurrences) are now
       // complete. Install stable domains before indexing event readiness.
@@ -1099,6 +1160,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       const bool read=target.value<expressions&&std::holds_alternative<FlowBindingValue>(equations[target.value]);
       update(target,target.value>=expressions||read||dependency.kind==DependencyKind::kNumeric?incoming:expression(target));
     };
+    // Active edges in a one-origin component form a rooted forest:
+    // first reach supplies the parent, so a backedge cannot self-support.
+    // Keep the redundant subscriptions dormant until cycle grounding,
+    // when a previously inactive path can introduce Language independently.
+    FlowLink deferred;
     bool grounding = false;
     const auto reach = [&](FlowPoint point) {
       // Contract a ready straight-line segment without allocating worklist
@@ -1168,6 +1234,15 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         const auto item = dormant;
         auto& row = forwards[*item];
         dormant = row.next;
+        if (row.common && !grounding) {
+          auto& join = joins[*aliases[row.target.value - expressions].join];
+          if (join.admitted) {
+            row.next = deferred;
+            deferred = item;
+            continue;
+          }
+          join.admitted = true;
+        }
         auto& head = forward_heads[row.source.value - expressions];
         row.next = head;
         head = item;
@@ -1446,6 +1521,14 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // widens; work is bounded by dependency edges times finite domain height.
     for(std::size_t i=0;i<value_count;++i){if(values[i].IsEmpty()||truths[i].Empty())
       update(NodeId{static_cast<std::uint32_t>(i)},values[i].IsEmpty()?K::Language():values[i]);}
+    while (deferred && !pending.empty()) {
+      const auto item = deferred;
+      auto& row = forwards[*item];
+      deferred = row.next;
+      auto& head = forward_heads[row.source.value - expressions];
+      row.next = head;
+      head = item;
+    }
     grounding = true;
     solve();
     if(initialization)for(std::size_t i=0;i<flow.references.size();++i) {
