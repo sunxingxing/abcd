@@ -732,16 +732,38 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
   }
   if(count==1) {
     auto truths=model.flow.normal_truths;truths[condition.value]=TruthDomains::One(TruthDomain::kFalsy);
+    using Recovery = analysis::MethodAnalysisContext::Recovery;
+    Recovery::OriginalGraph graph(&f.original);
+    Recovery::ProofIndex proofs;
+    FlowDefinition site{};
+    site.write = first;
+    site.original = f.original.definitions.Find(first);
+    auto* row = proofs.Resolve(model.flow, site, graph);
+    Check(row && row->control == analysis::OpId{copies});
+    const auto compare_proof = [&](const RecoveryFlow& candidate) {
+      Check(proofs.Resolve(candidate, site, graph) == row);
+      const auto indexed = proofs.Evaluate(candidate, site, row, truths);
+      const auto cold = OriginalDefinitionProof(candidate, *site.original, truths);
+      Check(indexed.state == cold.state && indexed.kinds == cold.kinds);
+    };
+    compare_proof(model.flow);
+    compare_proof(gap);
     Check(OriginalDefinitionControl(model.flow,saved)==analysis::OpId{copies});
     Check(OriginalDefinitionKinds(model.flow,saved,truths).IsEmpty());
     Check(OriginalDefinitionKinds(model.flow,*f.original.definitions.Find(first),truths).IsEmpty());
     Check(OriginalDefinitionProof(model.flow,saved,truths).state==FlowOriginalProofState::kUnreachable);
     Check(OriginalDefinitionProof(gap,saved,truths).state==FlowOriginalProofState::kUnavailable);
     truths[condition.value]={};
+    compare_proof(model.flow);
     Check(OriginalDefinitionProof(model.flow,saved,truths).state==FlowOriginalProofState::kPending);
     Check(OriginalDefinitionProof(model.flow,*f.original.definitions.Find(first),truths).state==FlowOriginalProofState::kPending);
     truths[condition.value]=TruthDomains::Truthy();
     Check(OriginalDefinitionKinds(model.flow,saved,truths).IsFiniteNumber());
+    compare_proof(model.flow);
+    compare_proof(gap);
+    compare_proof(model.flow);
+    site.original = &saved;
+    Check(!proofs.Resolve(model.flow, site, graph));
     Check(OriginalDefinitionProof(model.flow,saved,truths).state==FlowOriginalProofState::kAvailable);
     const auto* branch=std::get_if<IfStmt>(&tree.statements[body[1+copies].value].statement);Check(branch&&branch->alternate);
     const auto& block=std::get<BlockStmt>(tree.statements[branch->alternate->value].statement);
@@ -2151,6 +2173,10 @@ void IncrementalCandidates() {
     Check(scratch.nodes.at(f.values[1].value).Settled());
     Check(!scratch.nodes.at(f.reads[1].value).Settled());
     Check(!scratch.nodes.at(f.results[1].value).Settled());
+    Check(method.transfers.at(f.reads[2].value).proof_parent == f.results[2]);
+    Check(scratch.occurrences.at(f.reads[2].value).wakes_parent);
+    Check(method.transfers.at(f.values[1].value).closed_index);
+    Check(method.transfers.at(f.stores[1].value).closed_index);
     const auto saved = method.transfers.at(f.values[1].value).fixed;
     Check(!saved.kinds.IsEmpty());
     // Simulate a deleted edge, a changed target and a shorter next graph.
@@ -2200,6 +2226,7 @@ void IncrementalCandidates() {
     Check(!scratch.nodes.at(f.reads[2].value).Canonical());
     Check(!scratch.nodes.at(f.results[2].value).Canonical());
     Check(method.transfers.at(f.reads[2].value).proof_parent == f.results[2]);
+    Check(!scratch.occurrences.at(f.reads[2].value).wakes_parent);
     // A fixed operand no longer needs a value wakeup. Proof withdrawal
     // remains independently observable through the existing cold oracle.
     for (std::size_t i = 0; i < scratch.dependencies.size(); ++i) {
@@ -2213,16 +2240,43 @@ void IncrementalCandidates() {
     f.plan.read_literals[f.reads[2].value].reset();
     compare();
     Check(!scratch.nodes.at(f.reads[2].value).Settled());
+    Check(scratch.occurrences.at(f.reads[2].value).wakes_parent);
     Check(std::ranges::count(method.candidate.affected, 1) == 0);
     // A replacement bypasses the original syntax cone. Restore it and
     // check withdrawal from a changed callee against the independent solve.
     f.plan.replacements[f.values[1].value] = call;
     compare();
+    Check(!scratch.occurrences.at(f.values[1].value).base_equation);
+    {
+      auto input = f.Input();
+      input.method = &method;
+      input.canonical_order = method.Order();
+      const auto* initial = method.overlay.rows.data();
+      Check(initial && method.overlay.changed.empty());
+      Check(std::holds_alternative<UnknownFlowValue>(initial[f.values[1].value]));
+      {
+        const ProjectionEquations outer(f.tree, input, scratch);
+        Check(outer.Rows().data() == initial);
+        Check(std::get<FlowExpressionValue>(outer.Rows()[f.values[1].value]).expression == call);
+        {
+          const ProjectionEquations nested(f.tree, input, scratch);
+          Check(nested.Rows().data() != initial);
+        }
+        Check(outer.Rows().data() == initial);
+      }
+      Check(method.overlay.rows.data() == initial && method.overlay.changed.empty());
+      Check(std::holds_alternative<UnknownFlowValue>(initial[f.values[1].value]));
+    }
+    Check(scratch.occurrences.at(f.stores[1].value).dirty_input);
+    Check(!scratch.nodes.at(f.stores[1].value).Canonical());
     f.plan.replacements[f.values[1].value].reset();
     f.plan.read_literals[callee.value] = PrimitiveId{1};
     compare();
     f.plan.read_literals[callee.value].reset();
     compare();
+    Check(scratch.occurrences.at(f.values[1].value).base_equation);
+    Check(!scratch.occurrences.at(f.stores[1].value).dirty_input);
+    Check(scratch.nodes.at(f.stores[1].value).Canonical());
     Check(method.transfers.at(callee.value).proof_parent == call);
     auto flow = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input())).flow;
     RecoveryTopology topology;

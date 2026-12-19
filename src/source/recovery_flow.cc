@@ -3655,19 +3655,80 @@ MethodAnalysisContext::Recovery::OriginalGraph::OriginalGraph(const source::Orig
   }
 }
 
+auto MethodAnalysisContext::Recovery::ProofIndex::Resolve(
+    const source::RecoveryFlow& flow, const source::FlowDefinition& site, const OriginalGraph& graph) -> Row* {
+  const auto& raw = *flow.original;
+  const auto& definition = *site.original;
+  const auto lookup = [&](auto& rows, const auto& table, auto id) -> Row* {
+    const auto index = table.RowIndex(id, definition);
+    if (!index) return nullptr;
+    if (rows.empty()) rows.resize(table.RowCount());
+    return &rows[*index];
+  };
+  auto* row = site.write && !raw.definitions.empty() ? lookup(writes, raw.definitions, *site.write) :
+      site.declaration ? lookup(declarations, raw.declarations, *site.declaration) : nullptr;
+  if (!row || row->indexed) return row;
+  if (const auto* result = std::get_if<source::OriginalResultDefinition>(&definition.origin)) {
+    const auto it = std::lower_bound(graph.results.begin(), graph.results.end(), result->operation.value,
+        [](const auto& entry, auto id) { return entry.operation.value < id; });
+    // Some independent adapters admit results outside the canonical index.
+    if (it == graph.results.end() || it->operation != result->operation) return nullptr;
+    row->result = &*it;
+    if (it->value.value == result->value && it->value.expression == definition.input)
+      row->domain = it->value.kinds;
+  } else if (const auto* phi = std::get_if<source::OriginalPhiDefinition>(&definition.origin)) {
+    row->opaque = phi->value;
+    row->incoming = &phi->incoming;
+  } else if (const auto* saved = std::get_if<source::OriginalSavedDefinition>(&definition.origin)) {
+    if (const auto* value = std::get_if<ValueId>(&saved->operand)) row->opaque = *value;
+    row->incoming = std::get_if<IncomingKey>(&saved->placement);
+  } else {
+    row->handler = std::get<source::OriginalCatchDefinition>(definition.origin).handler;
+  }
+  if (row->incoming) row->control = source::OriginalDefinitionControl(flow, definition);
+  row->indexed = true;
+  return row;
+}
+
+source::FlowOriginalDefinitionProof MethodAnalysisContext::Recovery::ProofIndex::Evaluate(
+    const source::RecoveryFlow& flow, const source::FlowDefinition& site, Row* row,
+    std::span<const source::TruthDomains> truths) {
+  using State = source::FlowOriginalProofState;
+  if (!row) return source::OriginalDefinitionProof(flow, *site.original, truths);
+  if (row->result) {
+    const auto op = row->result->operation;
+    if (!row->domain || op.value >= flow.original_results.size() || !flow.original_results[op.value] ||
+        !source::MatchesResultOccurrence(flow, op, row->result->value)) return {};
+  }
+  if (row->opaque && row->opaque->value < flow.carried_opaque_values.size() &&
+      flow.carried_opaque_values[row->opaque->value]) return {};
+  if (row->handler && !source::OriginalHandlerAvailable(flow, *row->handler)) return {};
+  if (row->incoming) {
+    const auto state = source::OriginalIncomingState(flow, *row->incoming, truths);
+    if (state != State::kAvailable) return {state, {}};
+  }
+  // Read a raw operand only after its first admissible occurrence.
+  if (!row->domain) row->domain = source::OriginalDefinitionKinds(*flow.original, *site.original);
+  return {State::kAvailable, *row->domain};
+}
+
 bool MethodAnalysisContext::Recovery::OriginalGraph::CollectDomains(
-    const source::RecoveryFlow& flow, std::span<ValueKinds> domains, const OriginalGraph* index) {
+    const source::RecoveryFlow& flow, std::span<ValueKinds> domains,
+    const OriginalGraph* index, bool indexed) {
   bool any = false;
   std::size_t next = 0;
   // Merge by exact OpId. An independent graph can contain a row outside
   // the method index, so unmatched rows still use the full raw adapter.
-  for (std::size_t i = 0; i < flow.original_results.size(); ++i) {
+  const auto count = indexed ? index->results.size() : flow.original_results.size();
+  for (std::size_t n = 0; n < count; ++n) {
+    const auto i = indexed ? index->results[n].operation.value : n;
     const auto& occurrence = flow.original_results[i];
     if (!occurrence) continue;
     const OpId op{static_cast<std::uint32_t>(i)};
     std::optional<source::OriginalResult> local;
     const source::OriginalResult* raw = nullptr;
-    if (index) {
+    if (indexed) raw = &index->results[n].value;
+    else if (index) {
       while (next < index->results.size() && index->results[next].operation.value < i) ++next;
       if (next < index->results.size() && index->results[next].operation == op)
         raw = &index->results[next++].value;

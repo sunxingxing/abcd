@@ -198,6 +198,13 @@ class OriginalDefinitions {
     if (site.value >= indices_.size() || !indices_[site.value]) return nullptr;
     return &rows_[indices_[site.value] - 1];
   }
+  // Only the frozen table can certify a dense row identity. A matching
+  // site in an independently built projection is insufficient.
+  std::optional<std::size_t> RowIndex(Site site, const OriginalSourceDefinition& expected) const {
+    if (Find(site) != &expected) return {};
+    return indices_[site.value] - 1;
+  }
+  std::size_t RowCount() const { return rows_.size(); }
   OriginalSourceDefinition* Find(Site site) {
     return const_cast<OriginalSourceDefinition*>(std::as_const(*this).Find(site));
   }

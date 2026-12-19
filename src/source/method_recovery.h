@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_METHOD_RECOVERY_H_
 
 #include "recovery_projection.h"
+#include "flow_kinds.h"
 
 namespace abcd::analysis {
 // The planner owns this method stage. The tree, instruction equations,
@@ -31,8 +32,28 @@ class MethodAnalysisContext::Recovery final {
     std::vector<Result> results;
     std::vector<Entry> entries;
     explicit OriginalGraph(const source::OriginalFlow*);
-    static bool CollectDomains(const source::RecoveryFlow&, std::span<ValueKinds>, const OriginalGraph*);
+    static bool CollectDomains(const source::RecoveryFlow&, std::span<ValueKinds>,
+                               const OriginalGraph*, bool indexed);
   };
+  // Indexed by immutable definition ordinal, never by candidate FlowPoint.
+  // A row borrows only the frozen method input and OriginalGraph.
+  struct ProofIndex {
+    struct Row {
+      const IncomingKey* incoming = nullptr;
+      const OriginalGraph::Result* result = nullptr;
+      std::optional<ValueId> opaque;
+      std::optional<WorkBlockId> handler;
+      std::optional<OpId> control;
+      std::optional<ValueKinds> domain;
+      bool indexed = false;
+    };
+    std::vector<Row> writes, declarations;
+    Row* Resolve(const source::RecoveryFlow&, const source::FlowDefinition&, const OriginalGraph&);
+    static source::FlowOriginalDefinitionProof Evaluate(
+        const source::RecoveryFlow&, const source::FlowDefinition&, Row*, std::span<const source::TruthDomains>);
+  };
+  ProofIndex proofs;
+  source::EquationOverlay overlay;
   struct Base {
     // The bootstrap has no initialized stores. Keep only the pure
     // expression fields, next to the key checked on every later trial.
@@ -61,12 +82,27 @@ class MethodAnalysisContext::Recovery final {
     bool indexed : 1 = false;
     bool valid : 1 = false;
     bool negates : 1 = false;
-    // Reverse syntax edge for a child whose proof can outlive a value wakeup.
-    // The solver admits it only while the parent uses its syntax equation.
+    // Inline one immutable reverse edge. Value operands also propagate
+    // proof loss, while other syntax operands only propagate proof loss.
     bool proof_children_indexed : 1 = false;
+    // Every operand of this canonical fixed point has a permanent reverse
+    // edge. An input leaving its fixed point marks this row before use.
+    bool closed_index : 1 = false;
     source::FlowOptionalId<Expr> proof_parent;
   };
   std::vector<Transfer> transfers;
+  // Overrides can introduce an alias even where the original equation
+  // was an alias already. Compare its producer, not just its variant tag.
+  bool UsesBaseEquation(std::size_t i, const source::FlowValueEquation& current) const {
+    const auto& original = equations_[i];
+    if (original.index() != current.index()) return false;
+    if (const auto* alias = std::get_if<source::FlowExpressionValue>(&current))
+      return std::get<source::FlowExpressionValue>(original).expression == alias->expression;
+    // Choice, logical and syntax equations have no same-kind overrides.
+    return std::holds_alternative<source::UnknownFlowValue>(current) ||
+        std::holds_alternative<source::FlowChoiceValue>(current) ||
+        std::holds_alternative<source::FlowLogicalValue>(current);
+  }
   struct Candidate {
     // Indexed by canonical ExprId. A replaced edge points to its new
     // producer. Only nodes in the affected closure need reevaluation.
