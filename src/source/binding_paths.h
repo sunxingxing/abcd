@@ -11,7 +11,9 @@ namespace abcd::source {
 // Pointer-free path data can move with a projection. Callback boundaries
 // belong only to the conservative solve and are never consulted by liveness.
 struct BindingPathIndex {
-  struct MapNode {FlowLink left,right;FlowPoint value;};
+  // Internal links name branch rows. At a singleton interval the link
+  // itself names a point, so no leaf allocation or leaf load is needed.
+  struct MapNode {FlowLink left,right;};
   std::vector<MapNode> maps;
   struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
   std::vector<State> states;
@@ -30,7 +32,7 @@ struct BindingPathIndex {
     auto point=state.root;auto node=state.map;
     std::size_t first=0,last=flow.bindings.size();
     while(node) {
-      if(last-first==1){point=maps[*node].value;break;}
+      if(last-first==1){point=FlowPoint{*node};break;}
       const auto middle=first+(last-first)/2;
       if(fact.binding.value<middle){node=maps[*node].left;last=middle;}
       else {node=maps[*node].right;first=middle;}
@@ -100,16 +102,16 @@ class BindingPaths : private BindingPathIndex {
     // query. No B-element environment copy and no graph walk per binding.
     // Estimate one root-to-leaf update per action. Branches may need
     // more, unreachable actions none. Grow normally beyond the estimate.
-    if (!flow.bindings.empty() && actions.Size()) {
-      const auto depth = 1 + std::bit_width(flow.bindings.size() - 1);
+    if (flow.bindings.size() > 1 && actions.Size()) {
+      const auto depth = std::bit_width(flow.bindings.size() - 1);
       const auto sites = std::min(expected, actions.Size());
       if (sites <= maps.max_size() / depth) maps.reserve(sites * depth);
     }
     const auto set=[&](auto&& self,FlowLink prior,std::size_t first,std::size_t last,SymbolId binding,FlowPoint value)->FlowLink {
       RequireTree(first<last&&binding.value>=first&&binding.value<last,Error::kBinding);
+      if (last-first == 1) return FlowLink{value.value};
       RequireTree(maps.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
       const auto id=maps.size();maps.push_back(prior?maps[*prior]:MapNode{});
-      if(last-first==1){maps[id].value=value;return FlowLink{id};}
       const auto middle=first+(last-first)/2;
       if(binding.value<middle){const auto child=self(self,maps[id].left,first,middle,binding,value);maps[id].left=child;}
       else {const auto child=self(self,maps[id].right,middle,last,binding,value);maps[id].right=child;}

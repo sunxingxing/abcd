@@ -3081,6 +3081,69 @@ void GroundedForwarding() {
   }
 }
 
+// Both arms are private forwarding paths, with distinct definitions behind
+// them. Delete the second ingress, change its definition and restore it.
+void MixedJoinTransitions() {
+  Fixture f(1, false);
+  auto input = f.Input();
+  input.original = nullptr;
+  analysis::MethodAnalysisContext::Recovery method(f.tree, nullptr, f.order, f.equations, f.plan.primitives);
+  method.candidate.affected.resize(f.equations.size());
+  auto warm_input = input;
+  warm_input.method = &method;
+  warm_input.canonical_order = method.Order();
+  std::vector<ExpressionEvaluation> effects(f.equations.size(), ExpressionEvaluation::kRequired);
+  std::vector<std::uint8_t> stores(f.equations.size());
+  FlowEffectInput completion{effects, stores, effects, {}};
+  const auto run = [&](bool second, bool defined) {
+    RecoveryFlow flow;
+    flow.events.resize(5);
+    flow.bindings.resize(f.tree.symbols.size());
+    flow.bindings[1].exposure = FlowBindingExposure::kPrivate;
+    flow.definitions.push_back({{0}, {1}, FlowDefinitionKind::kUndefined});
+    flow.definitions.push_back({{2}, {1}, defined ? FlowDefinitionKind::kClassInner : FlowDefinitionKind::kUndefined});
+    flow.events[0].definition = FlowDefinitionId{0};
+    flow.events[2].definition = FlowDefinitionId{1};
+    flow.references.push_back({{4}, {1}, FlowReferenceKind::kRead, f.reads.front()});
+    const auto link = [&](unsigned from, unsigned to) {
+      const auto id = flow.edges.size();
+      flow.edges.push_back({{from}, {to}, FlowCompletion::kNormal,
+                            flow.events[to].incoming, flow.events[from].outgoing});
+      flow.events[to].incoming = id;
+      flow.events[from].outgoing = id;
+    };
+    link(0,1); link(1,4); link(1,2); link(2,3);
+    if (second) link(3,4);
+    FlowInitializationProgram program;
+    program.owner = &flow;
+    program.topology = flow.TopologyStamp();
+    program.events = flow.events.size();
+    program.completions = flow.edges.size();
+    program.observations.emplace_back(FlowInitializationValue::kInitialized);
+    const auto solve = [&](bool warm) {
+      const auto states = std::get<FlowValueStates>(
+          BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, warm));
+      return std::get<FlowNormalKinds>(AnalyzeFlowNormalKinds(
+          f.tree, flow, states, warm ? warm_input : input, &completion, &program));
+    };
+    const auto reference = solve(false);
+    const auto actual = solve(true);
+    Check(actual.expressions == reference.expressions && actual.truths == reference.truths);
+    Check(actual.executable == reference.executable && actual.reached == reference.reached);
+    const auto truth = actual.truths[f.reads.front().value];
+    Check((truth & TruthDomains::Truthy()).Empty() == !(second && defined));
+    if (second && defined) {
+      Check(method.grounded && !method.grounded->mixed.empty());
+      Check(method.grounded->mixed.front().output.truth == truth);
+    }
+  };
+  run(true, true);
+  run(true, true);
+  run(false, true);
+  run(true, false);
+  run(true, true);
+}
+
 void CanonicalBoundaries() {
   for (bool loop : {false, true}) {
     RecoveryFlow flow;
@@ -4215,6 +4278,7 @@ int main(int argc,char** argv) {
   manager_test::CheckEffectInvalidation();
   SharedActionsKeepSeparatePaths();
   IncrementalJoinRetraction();
+  MixedJoinTransitions();
   GroundedForwarding();
   CanonicalBoundaries();
   SharedPhysicalPredecessors();
