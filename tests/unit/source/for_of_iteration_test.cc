@@ -788,9 +788,9 @@ void Case(const char* path,unsigned padding,unsigned entity=451,unsigned shift=0
     test::Check(std::holds_alternative<ForOfIterationFailure>(BuildForOfEvents(body,missing_exit,input,plan,control,owner,SourceContract::kLanguageSourceV4,protocol,iteration)));
     // Reusing per-block visit rows must not admit a repeated seed after
     // unrelated iterator queries have traversed the same blocks.
-    auto duplicate = protocol;
-    duplicate.loops.push_back(protocol.loops.front());
-    const auto repeated = ProveOriginalForOfReferences(graph, duplicate, owner.Summary());
+    auto duplicate_protocol = protocol;
+    duplicate_protocol.loops.push_back(protocol.loops.front());
+    const auto repeated = ProveOriginalForOfReferences(graph, duplicate_protocol, owner.Summary());
     test::Check(std::get<ForOfIterationFailure>(repeated).kind == ForOfIterationError::kIdentity);
     auto wrong_identity=protocol;wrong_identity.loops[0].next=wrong_identity.loops[0].advance;
     test::Check(std::holds_alternative<ForOfIterationFailure>(ProveForOfIterations(body,graph,input,plan,control,owner,SourceContract::kLanguageSourceV4,wrong_identity)));
