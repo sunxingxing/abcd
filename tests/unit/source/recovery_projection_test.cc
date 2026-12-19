@@ -2166,7 +2166,10 @@ void IncrementalCandidates() {
     };
     compare();
     Check(bool(method.base));
+    Check(method.refinement.ready);
     compare();
+    Check(method.refinement.ready && method.refinement.rows.size() == f.tree.expressions.size());
+    for (const auto id : f.order) Check(!method.refinement.rows.at(id.value).changed);
     Check(method.candidate.changed_edges.empty() && method.candidate.changed_bindings.empty());
     Check(std::ranges::count(method.candidate.affected, 1) == 0);
     Check(!scratch.forwards.empty());
@@ -2376,6 +2379,16 @@ void ReuseKindScratch() {
     const auto owned = std::get<FlowNormalKinds>(
         AnalyzeFlowNormalKinds(f.tree, flow, states, input, &completion, &init));
     Check(before == flow.events);
+    auto compact = std::get<FlowValueStates>(
+        BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, true));
+    Check(compact.states.size() <= states.states.size());
+    Check(compact.read_sources.size() == flow.references.size());
+    const auto joined = std::get<FlowNormalKinds>(
+        AnalyzeFlowNormalKinds(f.tree, flow, compact, input, &completion, &init));
+    Check(joined.expressions == owned.expressions && joined.truths == owned.truths);
+    Check(joined.executable == owned.executable && joined.reached == owned.reached);
+    Check(joined.initialized_reads == owned.initialized_reads && joined.original_effects == owned.original_effects);
+    Check(joined.read_completions == owned.read_completions && joined.captured_inputs == owned.captured_inputs);
     auto foreign = flow;
     Check(std::get<TreeStructureError>(SolveProjectionDomains(
         f.tree, foreign, states, completion, init, equations)) == TreeStructureError::kOwnership);
@@ -2882,6 +2895,50 @@ void SharedActionsKeepSeparatePaths() {
   const std::vector<std::uint8_t> complete{1,1,1};
   Check(BindingPaths(flow,actions,complete).ReleaseComplete().has_value());
   Check(all.Source(join,false)==join);
+}
+
+// A dormant arm has no value at the first fixed point. When its predicate
+// is grounded later, its intermediate binding already contains Language.
+// A shortcut must not replace that contribution with the earlier undefined.
+void GroundedForwarding() {
+  for (bool late : {false, true}) {
+    Fixture f(1, false);
+    const auto selector = f.values.front();
+    if (late) f.equations[selector.value] = FlowExpressionValue{selector};
+    auto input = f.Input();
+    input.original = nullptr;
+    RecoveryFlow flow;
+    flow.events.resize(5);
+    flow.bindings.resize(f.tree.symbols.size());
+    flow.bindings[1].exposure = FlowBindingExposure::kPrivate;
+    flow.definitions.push_back({{0}, {1}, FlowDefinitionKind::kUndefined});
+    flow.events[0].definition = FlowDefinitionId{0};
+    flow.events[2].expression = selector;
+    flow.references.push_back({{4}, {1}, FlowReferenceKind::kRead, f.reads.front()});
+    const auto link = [&](unsigned from, unsigned to) {
+      const auto id = flow.edges.size();
+      flow.edges.push_back({{from}, {to}, FlowCompletion::kNormal,
+                            flow.events[to].incoming, flow.events[from].outgoing});
+      flow.events[to].incoming = id;
+      flow.events[from].outgoing = id;
+    };
+    link(0,1); link(1,4); link(1,2); link(2,3); link(3,4);
+    std::vector<ExpressionEvaluation> effects(f.equations.size(), ExpressionEvaluation::kRequired);
+    std::vector<std::uint8_t> stores(f.equations.size());
+    FlowEffectInput completion{effects, stores, effects, {}};
+    const auto run = [&](bool project) {
+      const auto states = std::get<FlowValueStates>(
+          BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, project));
+      Check(std::ranges::count(states.states, LiveBinding{{3},{1}}) == (project ? 0 : 1));
+      return std::get<FlowNormalKinds>(AnalyzeFlowNormalKinds(f.tree, flow, states, input, &completion));
+    };
+    const auto cold = run(false);
+    const auto compact = run(true);
+    Check(cold.truths == compact.truths && cold.expressions == compact.expressions);
+    Check(cold.executable == compact.executable && cold.reached == compact.reached);
+    Check(cold.reached[3]);
+    Check((cold.truths[f.reads.front().value] == TruthDomains::One(TruthDomain::kUndefined)) != late);
+  }
 }
 
 void CanonicalBoundaries() {
@@ -4017,6 +4074,7 @@ int main(int argc,char** argv) {
   manager_test::CheckTransitiveQueries();
   manager_test::CheckEffectInvalidation();
   SharedActionsKeepSeparatePaths();
+  GroundedForwarding();
   CanonicalBoundaries();
   SharedPhysicalPredecessors();
   CheckCarriedRecovery();

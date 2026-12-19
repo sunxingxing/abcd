@@ -6,6 +6,28 @@
 
 #include "recovery_projection.h"
 #include "flow_kinds.h"
+#include "tree_checks.h"
+
+namespace abcd::source {
+inline bool InitializedStore(const FunctionTree& tree, const TreeExpression& node, bool initialized) {
+  const auto* assignment = std::get_if<AssignmentExpr>(&node);
+  const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
+  return initialized && target && WritableRecoveryBinding(tree, target->symbol);
+}
+
+// A cached intrinsic never carries the previous occurrence's certificate.
+inline FlowEventEffects ApplyRecoveryEffectProof(const RecoveryFlow& flow, ExprId id, FlowEventProof proof,
+                                                 ExpressionEvaluation retention, SourceEffects effects) {
+  if (proof.original_effect_valid && !flow.original_effects.empty()) {
+    RequireTree(id.value < flow.original_effects.size(), TreeStructureError::kOwnership);
+    if (const auto& raw = flow.original_effects[id.value]) {
+      effects = IntersectSourceEffects(effects, *raw);
+      retention = effects.Evaluation();
+    }
+  }
+  return {retention, effects};
+}
+}  // namespace abcd::source
 
 namespace abcd::analysis {
 // The planner owns this method stage. The tree, instruction equations,
@@ -154,8 +176,50 @@ class MethodAnalysisContext::Recovery final {
     // Every operand of this canonical fixed point has a permanent reverse
     // edge. An input leaving its fixed point marks this row before use.
     bool closed_index : 1 = false;
+    // Only these invariant intrinsic effects are compiled. A different
+    // physical phase, capture or definition always uses its own adapter.
+    enum class Gate : std::uint8_t { kUnseen, kDynamic, kInert, kCallback };
+    Gate gate : 2 = Gate::kUnseen;
+    Gate Completion(const source::TreeExpression& node) {
+      if (gate != Gate::kUnseen) return gate;
+      gate = Gate::kDynamic;
+      if (std::holds_alternative<source::BinaryExpr>(node) ||
+          std::holds_alternative<source::UnaryExpr>(node) ||
+          std::holds_alternative<source::AssignmentExpr>(node) ||
+          std::holds_alternative<source::UpdateExpr>(node)) return gate;
+      const auto effect = source::NormalValueEffects(node, {}, source::kSourceResourceFailures);
+      if (effect == source::SourceEffects{}) gate = Gate::kInert;
+      else if (effect == source::CallbackEffects()) gate = Gate::kCallback;
+      return gate;
+    }
   };
   std::vector<Transfer> transfers;
+  // Only pure expression facts are carried between projections. Execution
+  // and raw proofs enter through current solved kinds, initialization and
+  // retention. Never publish a partially refreshed postorder.
+  struct Refinement {
+    struct Row {
+      ValueKinds kinds;
+      bool canonical : 1 = false;
+      bool initialized : 1 = false;
+      bool retained : 1 = false;
+      bool normal_store : 1 = false;
+      bool required : 1 = false;
+      bool changed : 1 = false;
+      bool native : 1 = false;
+    };
+    std::vector<Row> rows;
+    bool ready = false;
+    // The assignment target and binding mutability belong to the tree.
+    // The TDZ observation belongs to this activation. Only a previously
+    // initialized, unmodified syntax node supplies the writable result.
+    bool NormalStore(const source::FunctionTree& tree, Expr id, bool initialized) const {
+      if (!initialized) return false;
+      if (ready && rows[id.value].native && rows[id.value].initialized)
+        return rows[id.value].normal_store;
+      return source::InitializedStore(tree, tree.expressions[id.value].expression, true);
+    }
+  } refinement;
   // Overrides can introduce an alias even where the original equation
   // was an alias already. Compare its producer, not just its variant tag.
   bool UsesBaseEquation(std::size_t i, const source::FlowValueEquation& current) const {

@@ -15,6 +15,30 @@ struct BindingPathIndex {
   std::vector<MapNode> maps;
   struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
   std::vector<State> states;
+  LiveBinding Forward(const RecoveryFlow& flow, LiveBinding fact) const {
+    if (flow.bindings[fact.binding.value].MayBeChangedByUserCode()) return fact;
+    const auto edge = flow.events[fact.point.value].incoming;
+    if (!edge || flow.edges[*edge].incoming ||
+        flow.TransferBinding(fact.binding, flow.edges[*edge]) != FlowUnitTransfer::kPreserved)
+      return fact;
+    return Lookup(flow, fact, true);
+  }
+  // Caller has verified point, binding and reachability in this projection.
+  LiveBinding Lookup(const RecoveryFlow& flow, LiveBinding fact, bool callbacks) const {
+    const auto& state=states[fact.point.value];
+    if(state.root==fact.point)return fact;
+    auto point=state.root;auto node=state.map;
+    std::size_t first=0,last=flow.bindings.size();
+    while(node) {
+      if(last-first==1){point=maps[*node].value;break;}
+      const auto middle=first+(last-first)/2;
+      if(fact.binding.value<middle){node=maps[*node].left;last=middle;}
+      else {node=maps[*node].right;first=middle;}
+    }
+    if(callbacks&&state.callback&&flow.bindings[fact.binding.value].MayBeChangedByUserCode()&&
+        states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
+    return LiveBinding{point,fact.binding};
+  }
 };
 class BindingPaths : private BindingPathIndex {
  public:
@@ -112,6 +136,11 @@ class BindingPaths : private BindingPathIndex {
     }
     if (!reachable.empty()) RequireTree(visited == expected, Error::kOwnership);
   }
+  LiveBinding Forward(LiveBinding fact) const { return BindingPathIndex::Forward(flow, fact); }
+  bool Complete() const { return complete_; }
+  BindingPathIndex ReleaseReachable() && {
+    return std::move(static_cast<BindingPathIndex&>(*this));
+  }
   std::optional<BindingPathIndex> ReleaseComplete() && {
     if (!complete_) return {};
     return std::move(static_cast<BindingPathIndex&>(*this));
@@ -122,19 +151,7 @@ class BindingPaths : private BindingPathIndex {
     RequireTree(!callbacks || !structural_only_, Error::kOwnership);
     RequireTree(fact.point.value<count&&fact.binding.value<flow.bindings.size(),Error::kOwnership);
     if(!reachable.empty()&&!reachable[fact.point.value])return fact;
-    const auto& state=states[fact.point.value];
-    if(state.root==fact.point)return fact;
-    auto point=state.root;auto node=state.map;
-    std::size_t first=0,last=flow.bindings.size();
-    while(node) {
-      if(last-first==1){point=maps[*node].value;break;}
-      const auto middle=first+(last-first)/2;
-      if(fact.binding.value<middle){node=maps[*node].left;last=middle;}
-      else {node=maps[*node].right;first=middle;}
-    }
-    if(callbacks&&state.callback&&flow.bindings[fact.binding.value].MayBeChangedByUserCode()&&
-        states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
-    return LiveBinding{point,fact.binding};
+    return Lookup(flow, fact, callbacks);
   }
  private:
   friend struct RecoveryProjection;

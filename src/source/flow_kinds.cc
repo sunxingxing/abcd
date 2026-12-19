@@ -21,6 +21,8 @@ struct ValueStateView {
   std::span<const std::uint8_t> reachable;
   std::span<const FlowPoint> canonical;
   const FlowWrites* writes = nullptr;
+  std::span<const FlowPoint> read_sources{};
+  const std::optional<BindingPathIndex>* forwarding = nullptr;
 };
 std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     const FunctionTree& tree,const RecoveryFlow& flow,ValueStateView live, FlowKindScratch& scratch,
@@ -62,6 +64,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     using DependencyKind = FlowKindScratch::DependencyKind;
     using Dependency = FlowKindScratch::Dependency;
     FlowLink guard;
+    bool bypass = false;
     using ValueOccurrence = FlowKindScratch::ValueOccurrence;
     using ActionUse = FlowKindScratch::ActionUse;
     const auto value_count=expressions+facts+caught;
@@ -313,6 +316,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
               // A parent may have been indexed before this child (an
               // earlier candidate may have replaced the child's equation).
               row.dependencies.proof_parent = transfer.dependencies.proof_parent;
+              row.gate = transfer.gate;
               transfer = row;
             }
             first = transfer.dependencies.first;
@@ -384,7 +388,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           dependency(*source,target,DependencyKind::kNumeric,{});
         else {constant(target,K::Language());invalidate(target);}
       }
-      for(const auto& reference:flow.references) {
+      RequireTree(live.read_sources.empty() || live.read_sources.size() == flow.references.size(), Error::kOwnership);
+      for (std::size_t index = 0; index < flow.references.size(); ++index) {
+        const auto& reference = flow.references[index];
         const auto* expression=std::get_if<ExprId>(&reference.site);
         if(reference.kind!=FlowReferenceKind::kRead||!expression)continue;
         RequireTree(expression->value<expressions,Error::kOwnership);
@@ -395,7 +401,16 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         RequireTree(read->binding==reference.binding,Error::kOwnership);
         const NodeId target{expression->value};occurrences[expression->value].occurrence=ValueOccurrence::kRead;
         if(tracked_binding(reference.binding)) {
-          if(const auto source=fact_node({reference.point,reference.binding})){dependency(*source,target,DependencyKind::kValue,{});continue;}
+          const auto point = live.read_sources.empty() ? reference.point : live.read_sources[index];
+          if (const auto source = fact_node({point, reference.binding})) {
+            if (point != reference.point) {
+              guard = flow.events[reference.point.value].incoming;
+              RequireTree(completion && guard && !flow.edges[*guard].incoming, Error::kOwnership);
+            }
+            dependency(*source, target, DependencyKind::kValue, {});
+            guard = {};
+            continue;
+          }
         }
         constant(target,K::Language());invalidate(target);
       }
@@ -522,7 +537,14 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             }
           }
           if(live.writes->Contains(predecessor, fact.binding)){constant(target,K::Language());invalidate(target);continue;}
-          if(const auto source=fact_node({predecessor,fact.binding}))dependency(*source,target,DependencyKind::kValue,{});
+          LiveBinding prior_binding{predecessor, fact.binding};
+          if (live.forwarding && *live.forwarding)
+            prior_binding = (*live.forwarding)->Forward(flow, prior_binding);
+          if (const auto source = fact_node(prior_binding)) {
+            bypass = prior_binding.point != predecessor;
+            dependency(*source,target,DependencyKind::kValue,{});
+            bypass = false;
+          }
           else {constant(target,K::Language());invalidate(target);}
         }
         guard={};
@@ -640,7 +662,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // proof suffices when that proof is withdrawn. Never carry it to a trial.
     const auto& withheld = scratch.withheld;
     auto& forwards = FlowKindScratch::Fresh(scratch.forwards);
-    auto& forward_heads = FlowKindScratch::Fresh(scratch.forward_heads, method && completion ? facts : 0);
+    const bool projected = live.forwarding && live.forwarding->has_value();
+    auto& forward_heads = FlowKindScratch::Fresh(scratch.forward_heads, (method || projected) && completion ? facts : 0);
     forwards.reserve(forward_heads.size());
     // Values and initialization nodes have disjoint IDs in the same worklist.
     // Each releases waiting consumers exactly once, on its first non-bottom result.
@@ -818,13 +841,13 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       // A binding read consumes the same domain and withdrawal as an
       // identity copy. It is immediately live, whereas a forwarded fact
       // first waits for its own completion. Neither needs an equation row.
-      if (method && completion && kind == DependencyKind::kValue && !definition &&
+      if ((method || projected) && completion && kind == DependencyKind::kValue && !definition &&
           source.value - expressions < facts &&
           ((guard && target.value - expressions < facts) ||
-           (!guard && target.value < expressions && occurrences[target.value].occurrence == ValueOccurrence::kRead))) {
+           (target.value < expressions && occurrences[target.value].occurrence == ValueOccurrence::kRead))) {
         auto& head = guard ? inputs_for(*guard).forwards : forward_heads[source.value - expressions];
         const FlowLink id{forwards.size()};
-        forwards.push_back({source, target, head});
+        forwards.push_back({source, target, head, bypass});
         head = id;
         return;
       }
@@ -925,9 +948,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       if(const auto* expression=std::get_if<ExprId>(&reference.site)) {
         const auto id=expression->value;initialized_reads[id]=initialized;
         if(reference.kind==FlowReferenceKind::kWrite) {
-          const auto* assignment=std::get_if<AssignmentExpr>(&tree.expressions[id].expression);
-          const auto* target=assignment?std::get_if<SymbolTarget>(&assignment->target):nullptr;
-          normal_stores[id]=initialized&&target&&WritableRecoveryBinding(tree,target->symbol);
+          normal_stores[id] = method ? method->refinement.NormalStore(tree, *expression, initialized)
+              : InitializedStore(tree, tree.expressions[id].expression, initialized);
           switch(store_retention[id]) {
             case StoreRetention::kObservable:assignments[id]=ExpressionEvaluation::kRequired;break;
             case StoreRetention::kPrivateAssignment:
@@ -1052,10 +1074,30 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       const bool read=target.value<expressions&&std::holds_alternative<FlowBindingValue>(equations[target.value]);
       update(target,target.value>=expressions||read||dependency.kind==DependencyKind::kNumeric?incoming:expression(target));
     };
+    bool grounding = false;
     const auto reach = [&](FlowPoint point) {
-      if (reached[point.value]) return;
-      reached[point.value] = 1;
-      if (!missing[point.value]) enqueue(event_node(point));
+      // Contract a ready straight-line segment without allocating worklist
+      // slots. Inspect only the current candidate's edges. A later proof
+      // withdrawal still enters the ordinary queue and crosses active edges.
+      while (!reached[point.value]) {
+        reached[point.value] = 1;
+        if (missing[point.value]) return;
+        const auto id = event_node(point);
+        // For events, resolved records first reach after cycle grounding.
+        nodes[id.value].resolved = grounding;
+        const auto& event = flow.events[point.value];
+        const auto edge = event.outgoing;
+        if (nodes[id.value].changed || event.input || effect_demand[point.value] ||
+            !edge || flow.edges[*edge].outgoing || edge_rows[*edge] ||
+            (!initialization_edges.empty() && initialization_edges[*edge]) ||
+            flow.edges[*edge].completion != FlowCompletion::kNormal) {
+          enqueue(id);
+          return;
+        }
+        executable[*edge] = 1;
+        ++activated_edges;
+        point = flow.edges[*edge].to;
+      }
     };
     if (completion) reach(flow.entry);
     const auto solve=[&] {
@@ -1125,9 +1167,26 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             const FlowEventProof proof{
                 initialization ? read_completions[point] : event.read_completion,
                 event.expression && !nodes[source.value].changed && !nodes[event.expression->value].changed};
-            effects = method && event.kind == FlowEventKind::kRead && event.expression
-                ? method->reads.Resolve(flow, tree, event, facts, proof)
-                : EvaluateFlowEventEffects(flow, tree, event, facts, proof);
+            using Gate = analysis::MethodAnalysisContext::Recovery::Transfer::Gate;
+            auto gate = Gate::kDynamic;
+            if (method && event.kind == FlowEventKind::kEvaluation && event.expression &&
+                !event.definition && !event.carried_intrinsic && !event.initialized_receiver_read && !event.input) {
+              const auto i = event.expression->value;
+              gate = method->transfers[i].Completion(tree.expressions[i].expression);
+            }
+            if (gate != Gate::kDynamic) {
+              const auto id = event.expression->value;
+              auto intrinsic = gate == Gate::kCallback && facts.evaluations[id] == ExpressionEvaluation::kRequired
+                  ? CallbackEffects() : SourceEffects{};
+              // The intrinsic is permanent, but its raw proof is revocable
+              // independently of both operand kinds and the incoming path.
+              effects = ApplyRecoveryEffectProof(flow, *event.expression, proof,
+                                                 intrinsic.Evaluation(), intrinsic);
+            } else {
+              effects = method && event.kind == FlowEventKind::kRead && event.expression
+                  ? method->reads.Resolve(flow, tree, event, facts, proof)
+                  : EvaluateFlowEventEffects(flow, tree, event, facts, proof);
+            }
           }
           for(auto edge=event.outgoing;edge;edge=flow.edges[*edge].outgoing) {
             const auto& route=flow.edges[*edge];
@@ -1176,6 +1235,11 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
                 auto& head = forward_heads[row.source.value - expressions];
                 row.next = head;
                 head = item;
+                // Before this event was reachable, its elided input was at
+                // bottom. Grounding gave that input the language domain,
+                // even when the upstream producer had a precise value.
+                // Keep forwarding later proof loss independently.
+                if (row.bypass && state.resolved) update(row.target, K::Language());
                 forward(row);
               }
               // A withdrawal before activation already invalidates this
@@ -1291,6 +1355,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // widens; work is bounded by dependency edges times finite domain height.
     for(std::size_t i=0;i<value_count;++i){if(values[i].IsEmpty()||truths[i].Empty())
       update(NodeId{static_cast<std::uint32_t>(i)},values[i].IsEmpty()?K::Language():values[i]);}
+    grounding = true;
     solve();
     if(initialization)for(std::size_t i=0;i<flow.references.size();++i) {
       if(!reached[flow.references[i].point.value])publish_initialization(i,InitializationState::kInitialized);
@@ -1351,7 +1416,7 @@ std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FlowEffectInput* completion,const FlowInitializationProgram* initialization) {
   if (!MatchesStates(tree, flow, states, completion)) return TreeStructureError::kOwnership;
   FlowKindScratch local;
-  return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical,&states.writes},
+  return SolveFlowNormalKinds(tree,flow,{LiveBindingView{states.states},states.reachable,states.canonical,&states.writes,states.read_sources, &states.forwarding},
                               local,input,completion,initialization);
 }
 std::variant<FlowNormalKinds,TreeStructureError> SolveProjectionDomains(
@@ -1360,7 +1425,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveProjectionDomains(
     const ProjectionEquations& prepared, ResultCoverage coverage) {
   if (!MatchesStates(tree, flow, states, &completion)) return TreeStructureError::kOwnership;
   return SolveFlowNormalKinds(tree, flow,
-      {LiveBindingView{states.states}, states.reachable, states.canonical, &states.writes},
+      {LiveBindingView{states.states}, states.reachable, states.canonical, &states.writes, states.read_sources, &states.forwarding},
       prepared.scratch, prepared.input, &completion, &initialization, &prepared, &flow, coverage);
 }
 }  // namespace abcd::source
