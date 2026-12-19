@@ -143,7 +143,7 @@ struct FlowKindScratch {
   enum class ValueOccurrence : std::uint8_t { kUnmodeled, kRead, kNumeric };
   // A guarded identity transfer moves to the same use chain as binding
   // reads once its completion activates. The links belong to this solve.
-  struct Forward { NodeId source, target; FlowLink next; bool bypass = false, common = false; };
+  struct Forward { NodeId source, target; FlowLink next; bool bypass = false, common = false, mixed = false; };
   enum class ActionUse : std::uint8_t { kNone, kProof, kReadiness, kEffects };
   struct ExpressionState {
     ValueOccurrence occurrence : 2 = ValueOccurrence::kUnmodeled;

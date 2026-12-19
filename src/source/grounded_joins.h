@@ -26,6 +26,26 @@ class GroundedJoins {
     std::vector<Arc> arcs;
   };
   Program settled_, trial_;
+  // Compare the ordered edge stream directly. Until a mismatch we need
+  // neither a second physical index nor a copy of the old adjacency.
+  std::size_t matched_ = 0;
+  bool comparing_ = false;
+  bool unchanged_ = false;
+  void Append(std::uint32_t from, std::uint32_t to) {
+    auto& inputs = trial_.rows[to].inputs;
+    auto& users = trial_.rows[from].users;
+    const FlowLink id{trial_.arcs.size()};
+    trial_.arcs.push_back({from, to, inputs, users});
+    inputs = users = id;
+  }
+  void Materialize() {
+    comparing_ = false;
+    trial_.arcs.reserve(matched_);
+    for (std::size_t i = 0; i < matched_; ++i) {
+      const auto& arc = settled_.arcs[i];
+      Append(arc.from, arc.to);
+    }
+  }
   // One storage location per solved equation, independent of the two
   // adjacency buffers. Unchanged regions are never copied or cleared.
   std::vector<Domain> solution_;
@@ -52,31 +72,63 @@ class GroundedJoins {
     trial_.rows.resize(count);
     trial_.arcs.clear();
     pending_.clear();
+    matched_ = 0;
+    comparing_ = count == settled_.rows.size();
   }
   void Seed(std::uint32_t to, Domain value) {
     auto& row = trial_.rows[to];
     row.seed = row.seed.Join(value);
   }
   void Connect(std::uint32_t from, std::uint32_t to) {
-    auto& inputs = trial_.rows[to].inputs;
-    auto& users = trial_.rows[from].users;
-    const FlowLink id{trial_.arcs.size()};
-    trial_.arcs.push_back({from, to, inputs, users});
-    inputs = users = id;
+    if (comparing_) {
+      if (matched_ < settled_.arcs.size()) {
+        const auto& arc = settled_.arcs[matched_];
+        if (arc.from == from && arc.to == to) {
+          ++matched_;
+          return;
+        }
+      }
+      Materialize();
+    }
+    Append(from, to);
   }
   // Deleting an edge changes the destination equation even if the source
   // vanished. Traversing NEW users from all changed destinations therefore
   // also covers split cycles. Invalidate before admitting any old value.
   void Solve() {
-    auto& rows = trial_.rows;
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-      if (SameInputs(i)) continue;
-      rows[i].dirty = true;
-      pending_.push_back(static_cast<std::uint32_t>(i));
+    unchanged_ = false;
+    const bool same_edges = comparing_ && matched_ == settled_.arcs.size();
+    if (comparing_ && !same_edges) Materialize();  // Deleted trailing edges.
+    auto& program = same_edges ? settled_ : trial_;
+    auto& rows = program.rows;
+    if (same_edges) {
+      // Changed definitions can alter the seeds without altering a single
+      // dependency. Keep both directions of the physical index in place.
+      std::size_t first = 0;
+      while (first < rows.size() && rows[first].seed == trial_.rows[first].seed) ++first;
+      if (first == rows.size()) {
+        unchanged_ = true;
+        return;
+      }
+      pending_.reserve(rows.size());
+      for (std::size_t i = 0; i < rows.size(); ++i) {
+        auto& row = rows[i];
+        row.dirty = i >= first && row.seed != trial_.rows[i].seed;
+        if (row.dirty) {
+          row.seed = trial_.rows[i].seed;
+          pending_.push_back(static_cast<std::uint32_t>(i));
+        }
+      }
+    } else {
+      for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (SameInputs(i)) continue;
+        rows[i].dirty = true;
+        pending_.push_back(static_cast<std::uint32_t>(i));
+      }
     }
     for (std::size_t n = 0; n < pending_.size(); ++n) {
-      for (auto a = rows[pending_[n]].users; a; a = trial_.arcs[*a].user) {
-        const auto target = trial_.arcs[*a].to;
+      for (auto a = rows[pending_[n]].users; a; a = program.arcs[*a].user) {
+        const auto target = program.arcs[*a].to;
         if (rows[target].dirty) continue;
         rows[target].dirty = true;
         pending_.push_back(target);
@@ -90,8 +142,8 @@ class GroundedJoins {
       auto& row = rows[id];
       auto& value = solution_[id];
       value = row.seed;
-      for (auto a = row.inputs; a; a = trial_.arcs[*a].input) {
-        const auto input = trial_.arcs[*a].from;
+      for (auto a = row.inputs; a; a = program.arcs[*a].input) {
+        const auto input = program.arcs[*a].from;
         if (!rows[input].dirty) value = value.Join(solution_[input]);
       }
       row.queued = true;
@@ -101,8 +153,8 @@ class GroundedJoins {
       pending_.pop_back();
       auto& row = rows[id];
       row.queued = false;
-      for (auto a = row.users; a; a = trial_.arcs[*a].user) {
-        const auto target = trial_.arcs[*a].to;
+      for (auto a = row.users; a; a = program.arcs[*a].user) {
+        const auto target = program.arcs[*a].to;
         auto& user = rows[target];
         auto& value = solution_[target];
         const auto next = value.Join(solution_[id]);
@@ -114,10 +166,10 @@ class GroundedJoins {
         }
       }
     }
-    std::swap(settled_, trial_);
+    if (!same_edges) std::swap(settled_, trial_);
   }
   Domain Value(std::size_t id) const { return solution_[id]; }
-  bool Recomputed(std::size_t id) const { return settled_.rows[id].dirty; }
+  bool Recomputed(std::size_t id) const { return !unchanged_ && settled_.rows[id].dirty; }
 };
 }  // namespace abcd::source
 #endif

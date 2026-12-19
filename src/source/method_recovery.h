@@ -214,6 +214,9 @@ class MethodAnalysisContext::Recovery final {
         return {UINT32_MAX};
       }
     };
+    // Pure transitions on already executable contributions. A trial may
+    // populate these rows, never an executable bit or a proof certificate.
+    std::vector<SettledAnalysis> mixed;
     source::GroundedJoins<Origin> bindings;
     source::GroundedJoins<Initialization> initialization;
   };

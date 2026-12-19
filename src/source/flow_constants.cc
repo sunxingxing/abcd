@@ -112,12 +112,26 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     RequireTree(expressions.read_sources.empty()||expressions.read_sources.size()==expressions.size(),TreeStructureError::kOwnership);
     RequireTree(expressions.transports.empty()||expressions.transports.size()==expressions.size(),TreeStructureError::kOwnership);
     struct ValueId {std::uint32_t value;};
-    struct DependencyId {std::uint32_t value;};
-    struct Dependency {ValueId target;std::optional<DependencyId> next;};
+    struct Dependency {ValueId target; FlowLink next;};
     enum class ValueKind : std::uint8_t {kUnresolved,kPrimitive,kBinding,kUnknown};
     // Terminal values need no mutable node, and binding reads use their binding
     // node directly. This contracts identities without discarding any operand.
-    struct Value {ValueKind kind=ValueKind::kUnresolved;const TreeLiteral* primitive=nullptr;std::optional<PrimitiveId> literal;std::optional<SymbolId> root;};
+    // A primitive and a binding never coexist. Store one identity alongside
+    // the tag, with an independent presence bit for unnumbered literals.
+    struct Value {
+      const TreeLiteral* primitive = nullptr;
+      std::uint32_t identity = 0;
+      ValueKind kind = ValueKind::kUnresolved;
+      bool numbered = false;
+      Value() = default;
+      Value(ValueKind tag, const TreeLiteral* data, std::optional<PrimitiveId> id)
+          : primitive(data), identity(id ? id->value : 0), kind(tag), numbered(id.has_value()) {}
+      explicit Value(SymbolId symbol) : identity(symbol.value), kind(ValueKind::kBinding), numbered(true) {}
+      std::optional<PrimitiveId> Literal() const {
+        if (numbered && kind == ValueKind::kPrimitive) return PrimitiveId{identity};
+        return {};
+      }
+    };
     const auto bindings=flow.bindings.size();
     PhaseArena scratch;
     std::pmr::vector<std::uint8_t> stable(&scratch);stable.resize(bindings);
@@ -322,18 +336,19 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     const auto fact_inputs=[&](std::size_t id,const auto& node,const auto& definition) {
       const auto fact=live_facts[id];const auto& event=flow.events[fact.point.value];
       if(fact.point==flow.entry||!event.incoming)node(std::optional<ValueId>{});
+      const auto transfer = flow.TransferForBinding(fact.binding);
       for(auto edge=event.incoming;edge;edge=flow.edges[*edge].incoming) {
         const auto predecessor=flow.edges[*edge].from;if(!reachable(predecessor))continue;const auto defined=flow.events[predecessor.value].definition;
-        if(flow.TransferBinding(fact.binding,flow.edges[*edge])!=FlowUnitTransfer::kPreserved)node(std::optional<ValueId>{});
+        if(transfer(flow.edges[*edge])!=FlowUnitTransfer::kPreserved)node(std::optional<ValueId>{});
         else if(defined&&flow.definitions[defined->value].binding==fact.binding)definition(values[defined->value]);
         else node(fact_node({predecessor,fact.binding}));
       }
     };
     const auto expression=[&](ExprId id){RequireTree(id.value<expressions.size(),TreeStructureError::kOwnership);return expression_nodes[id.value];};
     const auto retained=[&](std::size_t i){return (flow.definitions[i].kind!=FlowDefinitionKind::kUndefined&&flow.definitions[i].kind!=FlowDefinitionKind::kIterationCopy)||live.live_definitions[i];};
-    std::pmr::vector<Value> states(&scratch);std::pmr::vector<std::optional<DependencyId>> heads(&scratch);
+    std::pmr::vector<Value> states(&scratch);std::pmr::vector<FlowLink> heads(&scratch);
     std::pmr::vector<std::uint8_t> queued(&scratch);std::pmr::vector<ValueId> pending(&scratch);std::pmr::vector<Dependency> dependencies(&scratch);
-    states.resize(size);heads.resize(size);queued.resize(size);pending.resize(size);
+    states.resize(size);heads.resize(size);queued.resize(size);pending.reserve(size);
     const auto inputs=[&](const auto& equation,const auto& visit) {
       std::visit([&](const auto& value) {
         using T=std::decay_t<decltype(value)>;
@@ -348,10 +363,9 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     // Links are indices, so growth cannot invalidate the worklist. Build
     // them in one pass without repeating predecessor and captured-fact lookups.
     dependencies.reserve(size);
-    std::size_t ready = 0;
     const auto depend = [&](ValueId source, ValueId target) {
       RequireTree(dependencies.size() < max_nodes, TreeStructureError::kResourceLimit);
-      const DependencyId id{static_cast<std::uint32_t>(dependencies.size())};
+      const FlowLink id{dependencies.size()};
       dependencies.push_back({target, heads[source.value]});
       heads[source.value] = id;
     };
@@ -369,16 +383,16 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       if(b.kind==ValueKind::kUnknown)return unknown;
       if(a.kind==ValueKind::kUnresolved)return b;
       if(a.kind!=b.kind)return unknown;
-      if(a.kind==ValueKind::kBinding)return a.root==b.root?a:unknown;
+      if(a.kind==ValueKind::kBinding)return a.identity==b.identity?a:unknown;
       if(!SamePrimitiveValue(*a.primitive,*b.primitive))return unknown;
-      if(!a.literal)a.literal=b.literal;
+      if (!a.numbered && b.numbered) { a.identity = b.identity; a.numbered = true; }
       return a;
     };
     const auto update=[&](ValueId id,const Value& value) {
       auto& current=states[id.value];const auto merged=join(current,value);
-      if(merged.kind==current.kind&&(merged.kind!=ValueKind::kPrimitive||merged.literal==current.literal)&&
-          (merged.kind!=ValueKind::kBinding||merged.root==current.root))return;
-      current=merged;if(!queued[id.value]){queued[id.value]=1;pending[ready++]=id;}
+      if (merged.kind == current.kind && merged.numbered == current.numbered &&
+          merged.identity == current.identity) return;
+      current=merged;if(!queued[id.value]){queued[id.value]=1;pending.push_back(id);}
     };
     const auto connect_value=[&](const FlowDefinitionValue& value,ValueId target) {
       std::visit([&](const auto& source) {
@@ -390,7 +404,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         else {static_assert(std::is_same_v<T,UnknownFlowValue>);update(target,unknown);}
       },value);
     };
-    for(std::size_t i=0;i<bindings;++i){if(stable[i])update(binding({static_cast<std::uint32_t>(i)}),{ValueKind::kBinding,nullptr,{},SymbolId{static_cast<std::uint32_t>(i)}});}
+    for(std::size_t i=0;i<bindings;++i){if(stable[i])update(binding({static_cast<std::uint32_t>(i)}),Value(SymbolId{static_cast<std::uint32_t>(i)}));}
     for (std::size_t i = 0; i < values.size(); ++i) {
       if (!retained(i)) continue;
       const auto target = binding(flow.definitions[i].binding);
@@ -428,7 +442,10 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
           if(condition.kind==ValueKind::kPrimitive)return truth(*condition.primitive)?a:b;
           // Equal known arms ground the result independently of the predicate.
           if(condition.kind==ValueKind::kUnresolved) {
-            if(a.kind!=ValueKind::kUnresolved&&a.kind!=ValueKind::kUnknown&&a.kind==b.kind&&join(a,b).kind!=ValueKind::kUnknown)return join(a,b);
+            if (a.kind != ValueKind::kUnresolved && a.kind != ValueKind::kUnknown && a.kind == b.kind) {
+              const auto merged = join(a, b);
+              if (merged.kind != ValueKind::kUnknown) return merged;
+            }
             return {};
           }
           return join(a,b);
@@ -455,10 +472,12 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
     // a printable identity adds at most one notification. Incremental joins
     // avoid rescanning all definitions when one dependency changes.
     const auto solve=[&] {
-      while(ready) {
-        const auto source=pending[--ready];queued[source.value]=0;
-        for(auto edge=heads[source.value];edge;edge=dependencies[edge->value].next) {
-          const auto target=dependencies[edge->value].target;
+      while (!pending.empty()) {
+        const auto source = pending.back();
+        pending.pop_back();
+        queued[source.value] = 0;
+        for(auto edge=heads[source.value];edge;edge=dependencies[*edge].next) {
+          const auto target=dependencies[*edge].target;
           update(target,target.value<bindings||target.value>=fact_begin?states[source.value]:evaluate(target));
         }
       }
@@ -478,14 +497,14 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
         if (!node || node->value < read_begin) continue;
         const auto& state = states[node->value];
         const ExprId id{static_cast<std::uint32_t>(i)};
-        if (state.kind == ValueKind::kPrimitive && state.literal)
-          result.reads.push_back({id, *state.literal});
+        if (state.kind == ValueKind::kPrimitive && state.numbered)
+          result.reads.push_back({id, PrimitiveId{state.identity}});
         else if (state.kind == ValueKind::kBinding)
-          result.binding_reads.push_back({id, *state.root});
+          result.binding_reads.push_back({id, SymbolId{state.identity}});
       }
     }
-    for(std::size_t i=0;i<bindings;++i){if(states[i].kind==ValueKind::kPrimitive)result.values[i]=FlowPrimitiveValue{*states[i].primitive,states[i].literal};
-      else if(states[i].kind==ValueKind::kBinding)result.bindings[i]=states[i].root;}
+    for(std::size_t i=0;i<bindings;++i){if(states[i].kind==ValueKind::kPrimitive)result.values[i]=FlowPrimitiveValue{*states[i].primitive,states[i].Literal()};
+      else if(states[i].kind==ValueKind::kBinding)result.bindings[i]=SymbolId{states[i].identity};}
     return result;
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}

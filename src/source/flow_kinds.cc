@@ -616,12 +616,23 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           }
         }
         graph.Solve();
+        std::uint32_t mixed = 0;
         for (std::uint32_t j = 0; j < joins.size(); ++j) {
           const auto origin = graph.Value(j).id;
-          if (!origin || origin == UINT32_MAX) continue;
+          if (origin == UINT32_MAX) {
+            const auto target = scratch.forwards[joins[j].first].target;
+            // Alias compression is over. Reuse its root field as a dense
+            // index for dynamic transitions, not a physical node identity.
+            aliases[target.value - expressions].root = mixed++;
+            for (auto n = joins[j].first; n < joins[j].end; ++n)
+              scratch.forwards[n].mixed = true;
+            continue;
+          }
+          if (!origin) continue;
           for (auto n = joins[j].first; n < joins[j].end; ++n)
             scratch.forwards[n].common = true;
         }
+        method->grounded->mixed.resize(mixed);
       }
       // Value inputs (including update and binding occurrences) are now
       // complete. Install stable domains before indexing event readiness.
@@ -769,9 +780,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           !proof_heads[id.value] && (id.value >= heads.size() || !heads[id.value])) return;
       enqueue(id);
     };
-    const auto update=[&](NodeId id,NormalValueDomain incoming) {
+    const auto publish_domain=[&](NodeId id, K joined, TruthDomains joined_truth) {
       auto& value=values[id.value];auto& truth=truths[id.value];
-      const auto joined=value.Join(incoming.kinds);const auto joined_truth=truth|incoming.truth;
       if(joined==value&&joined_truth==truth)return;
       auto& state = nodes[id.value];
       state.kinds_dirty |= joined != value;
@@ -785,7 +795,17 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
           (id.value - expressions < forward_heads.size() &&
                               forward_heads[id.value - expressions])) enqueue(id);
     };
-    const auto domain=[&](std::size_t id){return NormalValueDomain{values[id],truths[id]};};
+    const auto update=[&](NodeId id,NormalValueDomain incoming) {
+      publish_domain(id, values[id.value].Join(incoming.kinds), truths[id.value] | incoming.truth);
+    };
+    // Every contribution is normalized before publication. Join only widens
+    // the permitted truth set, so reading a stored pair needs no new meet.
+    const auto domain = [&](std::size_t id) {
+      NormalValueDomain result;
+      result.kinds = values[id];
+      result.truth = truths[id];
+      return result;
+    };
     const auto expression=[&](NodeId target, bool apply_cap = true) {
       const auto& equation=equations[target.value];
       auto incoming=std::visit([&](const auto& value)->NormalValueDomain {
@@ -1210,6 +1230,15 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         enqueue(row.target);
         return;
       }
+      if (row.mixed && !values[target].IsEmpty()) {
+        // Active-arm state is the join of the contributions admitted so
+        // far. A deleted/dormant arm contributes nothing. Reuse a transition
+        // only on its actual operands, never on a stale activation mask.
+        auto& state = method->grounded->mixed[aliases[target - expressions].root];
+        const auto next = state.Merge(domain(target), domain(source));
+        publish_domain(row.target, next.kinds, next.truth);
+        return;
+      }
       update(row.target, domain(source));
     };
     // Both resumed and newly solved completions bind their current users.
@@ -1364,6 +1393,15 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             const auto id=event.input->value;
             captured_values[id]=captured_nodes[id]?values[captured_nodes[id]->value]:K::Language();
           }
+          // All completions and callbacks are monotone. Once every arm is
+          // live and its callbacks have fired, only a withdrawal can matter.
+          // The proof consumers above and the current successors still see it.
+          if (state.Settled()) {
+            if (withdraw && provenance_required)
+              for (auto e = event.outgoing; e; e = flow.edges[*e].outgoing)
+                invalidate(event_node(flow.edges[*e].to));
+            continue;
+          }
           // The fixed point only observes throwable completions and callback
           // guards on exposed cells. Final source retention is computed from
           // the solved domains by RefineRecoveryFlowEffects.
@@ -1400,6 +1438,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
                   : EvaluateFlowEventEffects(flow, tree, event, facts, proof);
             }
           }
+          bool settled = true;
           for(auto edge=event.outgoing;edge;edge=flow.edges[*edge].outgoing) {
             const auto& route=flow.edges[*edge];
             // Reachability only grows and readiness never regresses. Thus an
@@ -1415,13 +1454,18 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
               RequireTree(event.expression.has_value(),Error::kOwnership);
               const auto taken=event.kind==FlowEventKind::kTruthBranch?TruthDomains::Truthy():TruthDomains::Nullish();
               const auto admitted=route.completion==FlowCompletion::kTaken?taken:taken.Complement();
-              if((truths[event.expression->value]&admitted).Empty())continue;
+              if ((truths[event.expression->value] & admitted).Empty()) {
+                settled = false;
+                continue;
+              }
             }
             if (route.completion == FlowCompletion::kThrow &&
                 (event.NonThrowingIterationBinding() ||
                  (event.expression && effects.intrinsic &&
-                  effects.intrinsic->exceptional == analysis::ExceptionalCompletion::kImpossible)))
+                  effects.intrinsic->exceptional == analysis::ExceptionalCompletion::kImpossible))) {
+              settled = false;
               continue;
+            }
             if (activates) activate(source, edge);
             const auto row_id = edge_rows[*edge];
             if (!row_id) continue;
@@ -1437,7 +1481,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
                 update(row.target, K::Language());
               }
             }
+            if (seeds.callbacks) settled = false;
           }
+          if (settled && !event.input) state.result = FlowKindScratch::NodeState::Result::kFixed;
           continue;
         }
         if(source.value>=value_count) {
@@ -1477,7 +1523,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             RequireTree(unresolved > 0, Error::kOwnership);
             --unresolved;
           }
-          if (unresolved || !reached[point]) return;
+          if (unresolved || !reached[point] || nodes[target.value].Settled()) return;
           if (first && resume(source, target)) return;
           const auto kind = flow.events[point].kind;
           const bool predicate = kind == FlowEventKind::kTruthBranch || kind == FlowEventKind::kNullishBranch;
