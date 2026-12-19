@@ -2943,6 +2943,65 @@ void SharedActionsKeepSeparatePaths() {
   Check(all.Source(join,false)==join);
 }
 
+void IncrementalJoinRetraction() {
+  using Cell = analysis::MethodAnalysisContext::Recovery::Grounded::Initialization;
+  GroundedJoins<Cell> joins;
+  // Two independent cyclic components. An external arm, never a backedge,
+  // is the support for each bit. Check narrowing, deletion, splitting and
+  // restoration, including removal of the last node from the program.
+  const auto run = [&](unsigned first, bool second, bool back, bool fresh) {
+    joins.Begin(second ? 8 : 7);
+    if (first) joins.Seed(0, {static_cast<std::uint8_t>(first)});
+    joins.Connect(0, 1);
+    joins.Connect(1, 2);
+    if (back) joins.Connect(2, 1);
+    joins.Connect(2, 3);
+    if (second) {
+      joins.Seed(7, {2});
+      joins.Connect(7, 2);
+    }
+    joins.Seed(4, {1});
+    joins.Connect(4, 5);
+    joins.Connect(5, 6);
+    joins.Connect(6, 5);
+    joins.Solve();
+    const auto mask = first | (second ? 2U : 0U);
+    Check(joins.Value(1).bits == (back ? mask : first));
+    Check(joins.Value(2).bits == mask && joins.Value(3).bits == mask);
+    for (unsigned i : {4U, 5U, 6U}) {
+      Check(joins.Value(i).bits == 1);
+      Check(joins.Recomputed(i) == fresh);
+    }
+  };
+  run(1, true, true, true);
+  run(1, true, true, false);
+  Check(!joins.Recomputed(1) && !joins.Recomputed(3));
+  run(1, false, true, false);
+  Check(joins.Recomputed(1) && !joins.Recomputed(0));
+  run(0, false, true, false);
+  run(0, true, false, false);
+  run(1, true, true, false);
+
+  // Exhaust all edge sets on three vertices, including self loops. Change
+  // one edge at a time and compare to independent cold path propagation.
+  for (unsigned seeds : {1U, 3U, 0U, 2U}) {
+    for (unsigned n = 0; n < 512; ++n) {
+      const auto edges = n ^ (n >> 1);
+      unsigned cold[] = {seeds & 1U, 0U, seeds & 2U};
+      joins.Begin(3);
+      for (unsigned i = 0; i < 3; ++i)
+        joins.Seed(i, {static_cast<std::uint8_t>(cold[i])});
+      for (unsigned e = 0; e < 9; ++e)
+        if (edges & (1U << e)) joins.Connect(e / 3, e % 3);
+      joins.Solve();
+      for (unsigned pass = 0; pass < 3; ++pass)
+        for (unsigned e = 0; e < 9; ++e)
+          if (edges & (1U << e)) cold[e % 3] |= cold[e / 3];
+      for (unsigned i = 0; i < 3; ++i) Check(joins.Value(i).bits == cold[i]);
+    }
+  }
+}
+
 // A dormant arm has no value at the first fixed point. When its predicate
 // is grounded later, its intermediate binding already contains Language.
 // A shortcut must not replace that contribution with the earlier undefined.
@@ -4155,6 +4214,7 @@ int main(int argc,char** argv) {
   manager_test::CheckTransitiveQueries();
   manager_test::CheckEffectInvalidation();
   SharedActionsKeepSeparatePaths();
+  IncrementalJoinRetraction();
   GroundedForwarding();
   CanonicalBoundaries();
   SharedPhysicalPredecessors();

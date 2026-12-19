@@ -6,6 +6,7 @@
 
 #include "recovery_projection.h"
 #include "flow_kinds.h"
+#include "grounded_joins.h"
 #include "tree_checks.h"
 
 namespace abcd::source {
@@ -194,6 +195,29 @@ class MethodAnalysisContext::Recovery final {
     }
   };
   std::vector<Transfer> transfers;
+  struct Grounded {
+    struct Initialization {
+      std::uint8_t bits{};
+      bool operator==(const Initialization&) const = default;
+      Initialization Join(Initialization other) const {
+        return {static_cast<std::uint8_t>(bits | other.bits)};
+      }
+    };
+    // Transport only the identity of an external producer. Zero means
+    // unsupported, and conflicting producers require a real join.
+    struct Origin {
+      std::uint32_t id{};
+      bool operator==(const Origin&) const = default;
+      Origin Join(Origin other) const {
+        if (!id || id == other.id) return other;
+        if (!other.id) return *this;
+        return {UINT32_MAX};
+      }
+    };
+    source::GroundedJoins<Origin> bindings;
+    source::GroundedJoins<Initialization> initialization;
+  };
+  std::unique_ptr<Grounded> grounded;
   // Only pure expression facts are carried between projections. Execution
   // and raw proofs enter through current solved kinds, initialization and
   // retention. Never publish a partially refreshed postorder.

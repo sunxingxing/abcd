@@ -16,12 +16,12 @@ struct BindingPathIndex {
   struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
   std::vector<State> states;
   LiveBinding Forward(const RecoveryFlow& flow, LiveBinding fact) const {
-    if (flow.bindings[fact.binding.value].MayBeChangedByUserCode()) return fact;
+    if (states[fact.point.value].root == fact.point || flow.bindings[fact.binding.value].MayBeChangedByUserCode()) return fact;
     const auto edge = flow.events[fact.point.value].incoming;
     if (!edge || flow.edges[*edge].incoming ||
         flow.TransferBinding(fact.binding, flow.edges[*edge]) != FlowUnitTransfer::kPreserved)
       return fact;
-    return Lookup(flow, fact, true);
+    return Lookup(flow, fact, false);
   }
   // Caller has verified point, binding and reachability in this projection.
   LiveBinding Lookup(const RecoveryFlow& flow, LiveBinding fact, bool callbacks) const {

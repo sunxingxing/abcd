@@ -137,9 +137,11 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
       // resolves to itself. Process it here only on first insertion.
       const auto fact=canonical(query);
       if(fact!=query&&!facts.Insert(fact))continue;
+      const auto transfer = flow.TransferForBinding(fact.binding);
+      FlowOptionalId<FlowPoint> last;
       for(auto edge=flow.events[fact.point.value].incoming;edge;edge=flow.edges[*edge].incoming) {
         const auto& incoming=flow.edges[*edge];
-        if(!result.reachable[incoming.from.value]||flow.TransferBinding(fact.binding,incoming)!=FlowUnitTransfer::kPreserved)continue;
+        if(!result.reachable[incoming.from.value]||transfer(incoming)!=FlowUnitTransfer::kPreserved)continue;
         const auto definition=flow.events[incoming.from.value].definition;
         if(definition&&flow.definitions[definition->value].binding==fact.binding)continue;
         // Allocation actions are value boundaries too, but only the common
@@ -153,7 +155,10 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         // Activation of this edge implies that its predecessor was reached.
         // Within a single-parent region its incoming guard is then redundant.
         const LiveBinding prior{incoming.from,fact.binding};
-        add(contract ? paths.Forward(prior) : prior);
+        const auto source = contract ? paths.Forward(prior) : prior;
+        if (last == source.point) continue;
+        last = source.point;
+        add(source);
       }
     }
     decltype(pending){std::move(pending)};

@@ -3791,6 +3791,64 @@ source::FlowInitializationProgram MethodAnalysisContext::Recovery::BuildCandidat
   auto prepared = source::BuildFlowInitializationProgram(flow, &placement,
       method ? method->TopologyFor(flow) : nullptr, &topology);
   if (const auto* error = std::get_if<source::TreeStructureError>(&prepared)) throw *error;
-  return std::get<source::FlowInitializationProgram>(std::move(prepared));
+  auto program = std::get<source::FlowInitializationProgram>(std::move(prepared));
+  if (!method || !program.states) return program;
+  if (!method->grounded) method->grounded = std::make_unique<Grounded>();
+  auto& possible = method->grounded->initialization;
+  possible.Begin(program.states);
+  using Id = source::FlowInitializationId;
+  using Literal = source::FlowInitializationValue;
+  for (const auto& clause : program.clauses) {
+    if (const auto* id = std::get_if<Id>(&clause.input))
+      possible.Connect(id->value, clause.target.value);
+    else possible.Seed(clause.target.value, Grounded::Initialization{
+        static_cast<std::uint8_t>(std::get<Literal>(clause.input) == Literal::kInitialized ? 2 : 1)});
+  }
+  possible.Solve();
+  // Generated observations name the entry of the current linear block.
+  // A reached read has a finite path from a seed. If every possible path
+  // supplies the same bit, filtering by executable edges cannot change it.
+  // Never promote a rootless cycle, mixed result or conditional store.
+  const auto fold = [&](source::FlowInitializationInput& input) {
+    const auto* id = std::get_if<Id>(&input);
+    if (!id) return;
+    const auto bits = possible.Value(id->value).bits;
+    if (bits == 1 || bits == 2)
+      input = bits == 2 ? Literal::kInitialized : Literal::kUninitialized;
+  };
+  std::vector<source::FlowLink> slots(program.states);
+  std::uint32_t count = 0;
+  const auto retain = [&](source::FlowInitializationInput& input) {
+    if (auto* id = std::get_if<Id>(&input)) {
+      auto& slot = slots[id->value];
+      if (!slot) slot = source::FlowLink{count++};
+      id->value = *slot;
+    }
+  };
+  for (std::size_t i = 0; i < program.observations.size(); ++i) {
+    auto& input = program.observations[i];
+    if (flow.references[i].kind == source::FlowReferenceKind::kRead) fold(input);
+    retain(input);
+  }
+  // Every generated transfer reads the incoming block of its predecessor.
+  // Its completion itself witnesses that block's execution. Fold only the
+  // payload, never the guard. Number all remaining inputs before remapping
+  // targets, including forward references and strongly connected regions.
+  if (count) {
+    for (auto& clause : program.clauses) {
+      if (clause.completion) fold(clause.input);
+      retain(clause.input);
+    }
+  }
+  std::size_t kept = 0;
+  for (auto& clause : program.clauses) {
+    const auto target = slots[clause.target.value];
+    if (!target) continue;
+    clause.target.value = *target;
+    program.clauses[kept++] = clause;
+  }
+  program.clauses.resize(kept);
+  program.states = count;
+  return program;
 }
 }  // namespace abcd::analysis
