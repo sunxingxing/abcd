@@ -141,14 +141,18 @@ struct FlowKindScratch {
   };
 
   enum class ValueOccurrence : std::uint8_t { kUnmodeled, kRead, kNumeric };
-  // An identity transfer is dormant until its one guard activates. Its
-  // link then moves to the source's use chain for the rest of this solve.
+  // A guarded identity transfer moves to the same use chain as binding
+  // reads once its completion activates. The links belong to this solve.
   struct Forward { NodeId source, target; FlowLink next; };
+  enum class ActionUse : std::uint8_t { kNone, kProof, kReadiness, kEffects };
   struct ExpressionState {
     ValueOccurrence occurrence : 2 = ValueOccurrence::kUnmodeled;
     bool base_equation : 1 = false;
     bool wakes_parent : 1 = false;
     bool dirty_input : 1 = false;
+    bool wakes_effect : 1 = false;
+    ActionUse action : 2 = ActionUse::kNone;
+    bool WakesAction() const { return action == ActionUse::kReadiness || action == ActionUse::kEffects; }
   };
   std::pmr::vector<Forward> forwards{&arena};
   std::pmr::vector<FlowLink> forward_heads{&arena};
