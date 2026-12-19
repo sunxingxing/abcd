@@ -237,8 +237,15 @@ class FlowBuilder {
       CheckCarriedProjection();
     }
     RequireTree(projection_.normal_kinds.empty()||projection_.normal_kinds.size()==tree_.expressions.size(),Error::kOwnership);
-    Resize(result_.normal_kinds,projection_.normal_kinds.size());
-    std::copy(projection_.normal_kinds.begin(),projection_.normal_kinds.end(),result_.normal_kinds.begin());
+    // A standalone caller may pass the previous graph's own domain span.
+    // Only a private candidate is guaranteed to have independent inputs.
+    if (base_) {
+      result_.normal_kinds.assign(projection_.normal_kinds.begin(), projection_.normal_kinds.end());
+    } else {
+      Resize(result_.normal_kinds, projection_.normal_kinds.size());
+      if (projection_.normal_kinds.data() != result_.normal_kinds.data())
+        std::copy(projection_.normal_kinds.begin(), projection_.normal_kinds.end(), result_.normal_kinds.begin());
+    }
     ClearAndResize(result_.normal_exits,projection_.original?tree_.expressions.size():0);
     // Native events/properties already own source-only completion semantics.
     // Normal SSA and phased SSA share action/result withdrawal. Source-only
@@ -438,7 +445,6 @@ class FlowBuilder {
       tasks_.pop_back();
       std::visit([&](const auto& at) { Build(at); }, task);
     }
-    decltype(projected_read_states_){}.swap(projected_read_states_);
     auto& result=result_;
     result.identity=tree_.identity;result.value_revision=tree_.value_revision;result.cfg_revision=tree_.cfg_revision;
     result.entry=entry_;result.terminal=terminal_;
@@ -608,7 +614,6 @@ class FlowBuilder {
     result.stage_boundaries = VerifyExceptionStageRecovery(result, &tree_, &projection_, &topology,
         close_arrivals, projected_reads_);
     decltype(close_arrivals){}.swap(close_arrivals);
-    decltype(projected_reads_){}.swap(projected_reads_);
     // The expression port builder already runs the same check and publishes
     // its result for this flow. The verifier remains available for edits.
     RequireTree(!tree_.parameter_expressions || !tree_.phased_defaults,
@@ -2987,8 +2992,8 @@ class FlowBuilder {
   std::vector<RetainedSyntax> retained_syntax_;
   std::vector<std::optional<Point>> retained_handlers_;
   std::pmr::vector<std::uint8_t> seen_{&rows_};std::vector<FlowDefinition> definitions_;
-  std::vector<FlowOptionalId<ExprId>> projected_reads_;
-  std::vector<ReadState> projected_read_states_;
+  std::pmr::vector<FlowOptionalId<ExprId>> projected_reads_{&rows_};
+  std::pmr::vector<ReadState> projected_read_states_{&rows_};
   std::pmr::vector<std::optional<StmtId>> initializers_{&rows_};
   std::pmr::vector<std::optional<SymbolId>> catch_parameters_{&rows_};
   std::pmr::vector<std::optional<ScopeBindingLifetime>> scope_lifetimes_{&rows_};

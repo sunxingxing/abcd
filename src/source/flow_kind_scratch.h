@@ -22,6 +22,7 @@ struct FlowKindScratch {
     decltype(RecoveryFlow::references) references;
     decltype(RecoveryFlow::actions) actions;
     decltype(RecoveryFlow::normal_exits) normal_exits;
+    decltype(RecoveryFlow::normal_kinds) normal_kinds;
     decltype(RecoveryFlow::original_actions) original_actions;
     decltype(RecoveryFlow::original_results) original_results;
     decltype(RecoveryFlow::statements) statements;
@@ -58,6 +59,7 @@ struct FlowKindScratch {
       swap(references, flow.references);
       swap(actions, flow.actions);
       swap(normal_exits, flow.normal_exits);
+      swap(normal_kinds, flow.normal_kinds);
       swap(original_actions, flow.original_actions);
       swap(original_results, flow.original_results);
       swap(statements, flow.statements);
@@ -153,8 +155,13 @@ struct FlowKindScratch {
   struct EdgeInputs { FlowLink dependencies, constants, invalidations, forwards, callbacks, commits; };
   // Reconstruct every element, including after an interrupted solve. Nothing
   // moved into FlowNormalKinds may borrow these arrays.
-  template<class T>
-  static std::pmr::vector<T>& Fresh(std::pmr::vector<T>& rows, std::size_t count = 0) {
+  // The private projection returns these buffers after refinement. Public
+  // callers retain their own vectors. Rebuild even after a rejected trial.
+  std::vector<analysis::ValueKinds> work_values;
+  std::vector<TruthDomains> work_truths;
+  std::vector<std::uint8_t> work_edges;
+  template<class T, class Allocator>
+  static auto& Fresh(std::vector<T, Allocator>& rows, std::size_t count = 0) {
     rows.clear();
     rows.resize(count);
     return rows;

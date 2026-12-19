@@ -75,8 +75,6 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     if (!prepared) prepared = &local.emplace(tree, input, scratch);
     const auto equations = prepared->Rows();
     RequireTree(&prepared->input == &input && equations.size() == expressions, Error::kOwnership);
-    std::vector<K> values;
-    std::vector<TruthDomains> truths;
     scratch.Reset(count, value_count);
     auto& heads = scratch.heads;
     auto& nodes = scratch.nodes;
@@ -97,8 +95,8 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         catch_roots[root_count++]={static_cast<std::uint32_t>(i)};
       }
     }
-    values.resize(value_count);
-    truths.resize(value_count);
+    auto& values = FlowKindScratch::Fresh(scratch.work_values, value_count);
+    auto& truths = FlowKindScratch::Fresh(scratch.work_truths, value_count);
     auto& occurrences = FlowKindScratch::Fresh(scratch.occurrences, expressions);
     auto& entries = FlowKindScratch::Fresh(scratch.entries, flow.bindings.size());
     auto& original_entries = FlowKindScratch::Fresh(scratch.original_entries, flow.bindings.size());
@@ -603,9 +601,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // Each releases waiting consumers exactly once, on its first non-bottom result.
     auto& missing = FlowKindScratch::Fresh(scratch.missing, completion ? events : 0);
     auto& effect_demand = FlowKindScratch::Fresh(scratch.effect_demand, completion ? events : 0);
-    std::vector<std::uint8_t> executable,reached;
+    auto& executable = FlowKindScratch::Fresh(scratch.work_edges, completion ? flow.edges.size() : 0);
+    std::vector<std::uint8_t> reached(completion ? events : 0);
     std::size_t activated_edges = 0;
-    executable.resize(completion?flow.edges.size():0);reached.resize(completion?events:0);
     if(completion)for(const auto& edge:flow.edges) {
       if(!edge.active||edge.completion!=FlowCompletion::kThrow)continue;
       RequireTree(edge.from.value<events,Error::kOwnership);

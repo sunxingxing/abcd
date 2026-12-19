@@ -712,6 +712,13 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
     auto refined=RefineRecoveryFlowEffects(result.flow,tree,result.expressions.evaluations,
         result.expressions.normal_stores,domains.executable);
     if(const auto* error=std::get_if<TreeStructureError>(&refined))throw *error;
+    if (workspace) {
+      // Refine consumed both spans synchronously. Published domains and
+      // reachability live in the projection and never alias these buffers.
+      refined_input.normal_kinds = {};
+      workspace->work_values = std::move(domains.expressions);
+      workspace->work_edges = std::move(domains.executable);
+    }
     // Refinement may remove edges. A full-graph liveness query may consume
     // the forest only when the original structural graph is still intact.
     if (result.topology_ != result.flow.TopologyStamp()) result.paths_.reset();
