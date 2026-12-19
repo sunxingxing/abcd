@@ -3392,13 +3392,10 @@ FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const Functio
       !(std::get_if<SymbolExpr>(&node) && std::get<SymbolExpr>(node).loading==analysis::ModuleLoading::kLazy)) {
     required=false;effects=SourceEffects{};
   }
-  if(proof.original_effect_valid&&event.kind==FlowEventKind::kEvaluation&&!flow.original_effects.empty()) {
-    RequireTree(id.value<flow.original_effects.size(),Error::kOwnership);
-    if(const auto& proof=flow.original_effects[id.value]) {
-      effects=IntersectSourceEffects(effects,*proof);required=effects.Evaluation()==ExpressionEvaluation::kRequired;
-    }
-  }
-  return {required?ExpressionEvaluation::kRequired:ExpressionEvaluation::kInert,effects};
+  const auto retention = required ? ExpressionEvaluation::kRequired : ExpressionEvaluation::kInert;
+  if (event.kind == FlowEventKind::kEvaluation)
+    return ApplyRecoveryEffectProof(flow, id, proof, retention, effects);
+  return {retention, effects};
 }
 namespace {
 enum class FlowEdgeEditDomain { kStructural, kProof };

@@ -33,11 +33,17 @@ struct FlowValueStates {
   // Canonical source point for the same binding. A self entry keeps the
   // original state, so no optional tag or repeated binding is needed.
   std::vector<FlowPoint> canonical;
+  // A projected read can subscribe directly to the reaching binding state.
+  // Its own completion remains the guard, even across a long identity path.
+  std::vector<FlowPoint> read_sources;
+  // Retain the original sparse path map until the joint solve ends.
+  std::optional<BindingPathIndex> forwarding;
+  bool complete_paths = false;
   std::vector<std::uint8_t> reachable;
 };
 [[nodiscard]] std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const RecoveryFlow&, FlowReachability* = nullptr, const FunctionTree* = nullptr, const FlowEffectInput* = nullptr,
     std::optional<BindingActions>* retain_actions = nullptr,
-    std::optional<BindingPathIndex>* retain_paths = nullptr);
+    std::optional<BindingPathIndex>* retain_paths = nullptr, bool project_reads = false);
 }
 #endif

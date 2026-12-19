@@ -21,7 +21,8 @@ void FlowWrites::Observe(const FlowReference& reference, std::size_t events) {
 
 std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     const RecoveryFlow& flow, FlowReachability* reached, const FunctionTree* tree, const FlowEffectInput* completion,
-    std::optional<BindingActions>* retain_actions, std::optional<BindingPathIndex>* retain_paths) {
+    std::optional<BindingActions>* retain_actions, std::optional<BindingPathIndex>* retain_paths,
+    bool project_reads) {
   using Error=TreeStructureError;
   try {
     if (retain_actions) retain_actions->reset();
@@ -78,22 +79,56 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     LiveBindings facts(flow.events.size(), flow.bindings.size(), &memory);
     std::pmr::vector<LiveBinding> queries(&memory);
     const auto add=[&](LiveBinding fact){if(facts.Insert(fact))queries.push_back(fact);};
+    project_reads = project_reads && completion && !flow.references.empty();
+    bool has_reads = false;
     for (const auto& reference : flow.references) {
       result.writes.Observe(reference, count);
-      if (reference.kind == FlowReferenceKind::kRead) add({reference.point, reference.binding});
+      if (reference.kind != FlowReferenceKind::kRead) continue;
+      has_reads = true;
+      if (!project_reads) add({reference.point, reference.binding});
     }
-    for(std::size_t i=0;i<count;++i){if(flow.events[i].read)add({FlowPoint{static_cast<std::uint32_t>(i)},*flow.events[i].read});}
+    project_reads &= has_reads;
+    if (!project_reads) {
+      for (std::uint32_t i = 0; i < count; ++i)
+        if (flow.events[i].read) add({FlowPoint{i}, *flow.events[i].read});
+    }
     for(const auto& definition:flow.definitions){if(definition.input)add({definition.input->point,definition.input->binding});}
     for(const auto& input:flow.captured_inputs) {
       RequireTree(input.value.point.value<count&&input.value.binding.value<flow.bindings.size(),Error::kOwnership);
       add({input.value.point,input.value.binding});
     }
-    if (queries.empty()) {
+    if (queries.empty() && !project_reads) {
       return result;
     }
     BindingActions actions(flow);
     BindingPaths paths(flow,actions,result.reachable,std::move(parents));
     const auto canonical=[&](LiveBinding fact){return paths.Source(fact,true);};
+    if (project_reads) {
+      const auto source = [&](LiveBinding fact) {
+        const auto root = canonical(fact);
+        if (root == fact) return fact;
+        const auto edge = flow.events[fact.point.value].incoming;
+        if (!edge || flow.edges[*edge].incoming ||
+            !result.reachable[flow.edges[*edge].from.value] ||
+            flow.TransferBinding(fact.binding, flow.edges[*edge]) != FlowUnitTransfer::kPreserved)
+          return fact;
+        return root;
+      };
+      result.read_sources.resize(flow.references.size());
+      for (std::size_t i = 0; i < flow.references.size(); ++i) {
+        const auto& ref = flow.references[i];
+        if (ref.kind != FlowReferenceKind::kRead) continue;
+        const auto root = source({ref.point, ref.binding});
+        result.read_sources[i] = root.point;
+        add(root);
+      }
+      // The private solver reads only reference, capture and definition
+      // ports. A physical read without a reference has no independent value
+      // consumer. Validate its binding without materializing a shadow query.
+      for (const auto& event : flow.events)
+        if (event.read) RequireTree(event.read->value < flow.bindings.size(), Error::kOwnership);
+    }
+    const bool contract = project_reads;
     while(!queries.empty()) {
       const auto query=queries.back();queries.pop_back();
       if(!result.reachable[query.point.value])continue;
@@ -115,7 +150,10 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
         });
         if(action!=row.end()&&action->binding==fact.binding)continue;
         if(flow.bindings[fact.binding.value].MayBeChangedByUserCode() && clobbers(incoming))continue;
-        add({incoming.from,fact.binding});
+        // Activation of this edge implies that its predecessor was reached.
+        // Within a single-parent region its incoming guard is then redundant.
+        const LiveBinding prior{incoming.from,fact.binding};
+        add(contract ? paths.Forward(prior) : prior);
       }
     }
     decltype(pending){std::move(pending)};
@@ -124,8 +162,12 @@ std::variant<FlowValueStates,TreeStructureError> BuildFlowValueStates(
     facts.Publish(result.states);
     result.canonical.resize(result.states.size());
     for(std::size_t i=0;i<result.states.size();++i){result.canonical[i]=canonical(result.states[i]).point;}
+    if (contract) {
+      result.complete_paths = paths.Complete();
+      result.forwarding = std::move(paths).ReleaseReachable();
+    }
     if (count > kDirectBindingFlowSize && actions.HasObservableBinding()) {
-      if (retain_paths) *retain_paths = std::move(paths).ReleaseComplete();
+      if (!contract && retain_paths) *retain_paths = std::move(paths).ReleaseComplete();
       if (retain_actions) retain_actions->emplace(std::move(actions));
     }
     return result;

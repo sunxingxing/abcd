@@ -16,6 +16,7 @@
 #include <new>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 namespace abcd::source {
 namespace {
 const TreeLiteral& Literal(const RecoveryExpressionInput& input,PrimitiveId id) {
@@ -285,12 +286,6 @@ static ExpressionEvaluation ProjectedEvaluation(const FunctionTree& tree, ExprId
   return NormalValueEvaluation(node, kinds, kSourceResourceFailures);
 }
 
-static bool InitializedStore(const FunctionTree& tree, const TreeExpression& node, bool initialized) {
-  const auto* assignment = std::get_if<AssignmentExpr>(&node);
-  const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
-  return initialized && target && WritableRecoveryBinding(tree, target->symbol);
-}
-
 // A binding identity is a successful completion value. A retained GetValue,
 // write, conversion or exception still needs independent execution proof.
 static void ComputeRecoveryValueIdentity(const FunctionTree& tree,
@@ -535,6 +530,7 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
           facts.bindings[i], facts.literals[i], facts.roots[i], facts.lexical[i],
           facts.evaluations[i], facts.kinds[i]});
     }
+    method->candidate.affected.assign(size, 0);
     method->base = std::move(building);
   }
   return facts;
@@ -551,36 +547,64 @@ static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryEx
               input.normal_kinds.size() == tree.expressions.size() &&
               (retained.empty() || retained.size() == tree.expressions.size()), TreeStructureError::kOwnership);
   const auto* children = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
+  // The base comparison certifies syntax, read bindings and overrides.
+  // A producer that re-solves to the same domain and retention stops the
+  // dirty closure here. Current edge/TDZ decisions are always supplied.
+  auto* method = input.method;
+  if (!method || !method->base || !children || order.data() != method->canonical.data() ||
+      order.size() != method->canonical.size()) method = nullptr;
+  bool warm = false;
+  if (method) {
+    warm = std::exchange(method->refinement.ready, false);
+    method->refinement.rows.resize(tree.expressions.size());
+  }
   for (const auto id : order) {
     const bool required = !retained.empty() && retained[id.value];
     auto& kinds = facts.kinds[id.value];
     auto& evaluation = facts.evaluations[id.value];
+    auto* row = method ? &method->refinement.rows[id.value] : nullptr;
+    const bool canonical = method && !method->candidate.affected[id.value];
+    const bool init = initialized[id.value] != 0;
     if (const auto transport = input.bindings.transports[id.value]) {
       kinds = PrimitiveKinds(Literal(input, transport->replacement));
       evaluation = required ? ExpressionEvaluation::kRequired : ExpressionEvaluation::kInert;
-      continue;
-    }
-    if (const auto replacement = input.bindings.replacements[id.value]) {
+    } else if (const auto replacement = input.bindings.replacements[id.value]) {
       kinds = facts.kinds[replacement->value];
       evaluation = required ? ExpressionEvaluation::kRequired : facts.evaluations[replacement->value];
-      continue;
-    }
-    kinds = input.normal_kinds[id.value];
-    evaluation = required ? ExpressionEvaluation::kRequired :
-        ProjectedEvaluation(tree, id, input, facts.kinds, initialized);
-    const auto& node = tree.expressions[id.value].expression;
-    facts.normal_stores[id.value] = InitializedStore(tree, node, initialized[id.value]);
-    if (facts.literals[id.value]) kinds = PrimitiveKinds(Literal(input, *facts.literals[id.value]));
-    else {
-      const auto& equation = equations[id.value];
-      if (const auto* forwarded = std::get_if<FlowExpressionValue>(&equation))
+    } else {
+      kinds = input.normal_kinds[id.value];
+      bool reuse = warm && canonical && row->canonical && row->initialized == init && row->retained == required;
+      if (reuse) {
+        const auto operands = children->Children(id);
+        RequireTree(operands.has_value(), TreeStructureError::kOwnership);
+        for (const auto child : *operands) {
+          if (method->refinement.rows[child.value].changed) { reuse = false; break; }
+        }
+      }
+      if (reuse) {
+        evaluation = row->required ? ExpressionEvaluation::kRequired : ExpressionEvaluation::kInert;
+        facts.normal_stores[id.value] = row->normal_store;
+      } else {
+        evaluation = required ? ExpressionEvaluation::kRequired :
+            ProjectedEvaluation(tree, id, input, facts.kinds, initialized);
+        facts.normal_stores[id.value] = InitializedStore(tree, tree.expressions[id.value].expression, init);
+        if (evaluation == ExpressionEvaluation::kInert) VisitRecoveryChildren(tree, children, id, [&](ExprId child) {
+          if (facts.evaluations[child.value] == ExpressionEvaluation::kRequired)
+            evaluation = ExpressionEvaluation::kRequired;
+        });
+      }
+      if (facts.literals[id.value]) kinds = PrimitiveKinds(Literal(input, *facts.literals[id.value]));
+      else if (const auto* forwarded = std::get_if<FlowExpressionValue>(&equations[id.value]))
         kinds = facts.kinds[forwarded->expression.value];
     }
-    if (evaluation == ExpressionEvaluation::kInert) VisitRecoveryChildren(tree, children, id, [&](ExprId child) {
-      if (facts.evaluations[child.value] == ExpressionEvaluation::kRequired)
-        evaluation = ExpressionEvaluation::kRequired;
-    });
+    if (row) {
+      const bool keep = evaluation == ExpressionEvaluation::kRequired;
+      const bool changed = !warm || row->kinds != kinds || row->required != keep;
+      *row = {kinds, canonical, init, required, facts.normal_stores[id.value] != 0, keep, changed,
+              !input.bindings.transports[id.value] && !input.bindings.replacements[id.value]};
+    }
   }
+  if (method) method->refinement.ready = true;
 }
 RecoveryValueIdentities AnalyzeRecoveryValueIdentities(const FunctionTree& tree,
     const RecoveryExpressionInput& supplied) {
@@ -687,13 +711,16 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
         const FlowEffectInput completion{result.expressions.evaluations,
             result.expressions.normal_stores,{},{}};
         auto analyzed = BuildFlowValueStates(result.flow,
-            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions,&result.paths_);
+            reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions,&result.paths_,
+            input.method != nullptr);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-        const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
+        auto value_states=std::get<FlowValueStates>(std::move(analyzed));
         auto typed=SolveProjectionDomains(tree,result.flow,value_states,completion,initialization_program,resolved,
             input.method ? ResultCoverage::kMethodIndex : ResultCoverage::kIndependent);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));
+        if (result.binding_actions && value_states.complete_paths)
+          result.paths_ = std::move(value_states.forwarding);
       }
     }
     initialization_program = {};
