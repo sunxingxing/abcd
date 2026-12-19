@@ -3116,7 +3116,8 @@ std::optional<OriginalResult> FindFlowOriginalResult(const RecoveryFlow& flow,an
   return result;
 }
 namespace {
-FlowOriginalProofState OriginalIncomingState(const RecoveryFlow& flow,const analysis::IncomingKey& incoming,std::span<const TruthDomains> truths) {
+FlowOriginalProofState OriginalIncomingState(const RecoveryFlow& flow, const analysis::IncomingKey& incoming,
+    std::span<const TruthDomains> truths, analysis::MethodAnalysisContext::Recovery::ProofIndex::Row* prior = nullptr) {
   using State=FlowOriginalProofState;
   // Consume the verified decision-owner correspondence. This withdraws an
   // incoming certificate when its controlling input has no current occurrence;
@@ -3139,13 +3140,19 @@ FlowOriginalProofState OriginalIncomingState(const RecoveryFlow& flow,const anal
   if(!control->test)return State::kAvailable;
   if(truths.empty())truths=flow.normal_truths;
   if(control->expression.value>=truths.size())return State::kUnavailable;
-  if(truths[control->expression.value].Empty())return State::kPending;
-  const auto domains = ControlDomains(*control, truths[control->expression.value]);
-  switch(flow.original->edges[edge->value].kind) {
-    case analysis::FlowEdgeKind::kTaken:return domains.true_values.Empty()?State::kUnreachable:State::kAvailable;
-    case analysis::FlowEdgeKind::kFallthrough:return domains.false_values.Empty()?State::kUnreachable:State::kAvailable;
-    default:return State::kAvailable;
+  const auto truth = truths[control->expression.value];
+  if (truth.Empty()) return State::kPending;
+  if (prior && prior->evaluated == truth) return prior->decision;
+  const auto domains = ControlDomains(*control, truth);
+  const auto kind = flow.original->edges[edge->value].kind;
+  const bool excluded = (kind == analysis::FlowEdgeKind::kTaken && domains.true_values.Empty()) ||
+      (kind == analysis::FlowEdgeKind::kFallthrough && domains.false_values.Empty());
+  const auto decision = excluded ? State::kUnreachable : State::kAvailable;
+  if (prior) {
+    prior->evaluated = truth;
+    prior->decision = decision;
   }
+  return decision;
 }
 bool OriginalHandlerAvailable(const RecoveryFlow& flow,analysis::WorkBlockId handler) {
   return FindOriginalPhase(flow,handler,analysis::ExceptionPhase::kCatch)&&handler.value<flow.original_handlers.size()&&
@@ -3722,7 +3729,7 @@ source::FlowOriginalDefinitionProof MethodAnalysisContext::Recovery::ProofIndex:
       flow.carried_opaque_values[row->opaque->value]) return {};
   if (row->handler && !source::OriginalHandlerAvailable(flow, *row->handler)) return {};
   if (row->incoming) {
-    const auto state = source::OriginalIncomingState(flow, *row->incoming, truths);
+    const auto state = source::OriginalIncomingState(flow, *row->incoming, truths, row);
     if (state != State::kAvailable) return {state, {}};
   }
   // Read a raw operand only after its first admissible occurrence.

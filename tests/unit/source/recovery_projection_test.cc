@@ -2079,6 +2079,33 @@ void SuspendedDefinitionContributions() {
 }
 void IncrementalCandidates() {
   {
+    // The same expression may move between points, gain or lose a TDZ
+    // proof, or be evaluated for a different retention demand.
+    Fixture f(4, false);
+    const auto a = f.reads[1], b = f.reads[2];
+    std::get<SymbolExpr>(f.tree.expressions[b.value].expression).loading = analysis::ModuleLoading::kLazy;
+    analysis::MethodAnalysisContext::Recovery::ReadTransitions transitions;
+    RecoveryFlow flow;
+    std::vector<ExpressionEvaluation> demand(f.tree.expressions.size());
+    const FlowEffectInput input{demand, {}, {}, {}};
+    for (const auto id : {a, b, a}) {
+      FlowEvent event{FlowEventKind::kRead, {}, {}, id};
+      for (const auto use : {ExpressionEvaluation::kRequired, ExpressionEvaluation::kInert}) {
+        demand[id.value] = use;
+        for (const auto state : {FlowReadCompletion::kInitialized, FlowReadCompletion::kUnproved,
+                                 FlowReadCompletion::kInitialized}) {
+          for (bool receiver : {false, true, false}) {
+            event.initialized_receiver_read = receiver;
+            const FlowEventProof proof{state, !receiver};
+            const auto cold = EvaluateFlowEventEffects(flow, f.tree, event, input, proof);
+            const auto warm = transitions.Resolve(flow, f.tree, event, input, proof);
+            Check(cold.retention == warm.retention && cold.intrinsic == warm.intrinsic);
+          }
+        }
+      }
+    }
+  }
+  {
     using Recovery = analysis::MethodAnalysisContext::Recovery;
     using K = analysis::ValueKinds;
     const NormalValueDomain number{K::Number()}, boolean{K::Boolean()};

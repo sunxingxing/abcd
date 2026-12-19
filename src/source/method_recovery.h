@@ -45,6 +45,10 @@ class MethodAnalysisContext::Recovery final {
       std::optional<WorkBlockId> handler;
       std::optional<OpId> control;
       std::optional<ValueKinds> domain;
+      // The incoming edge and test belong to this immutable definition.
+      // A different control occurrence or phase must fail before this lookup.
+      source::TruthDomains evaluated;
+      source::FlowOriginalProofState decision = source::FlowOriginalProofState::kPending;
       bool indexed = false;
       // Only the pure, active contribution survives. The row's raw domain
       // is immutable once resolved. A new guard must still prove availability
@@ -65,6 +69,26 @@ class MethodAnalysisContext::Recovery final {
         const source::RecoveryFlow&, const source::FlowDefinition&, Row*, std::span<const source::TruthDomains>);
   };
   ProofIndex proofs;
+  // Lexical GetValue depends on loading mode, retention and initialization.
+  // These are semantic ports, not block numbers. A moved read must rebind
+  // its current observation before it can use this transition. Never intern
+  // a write, a captured conversion, or a raw-effect intersection here.
+  struct ReadTransitions {
+    std::optional<source::FlowEventEffects> rows[2][2][2];
+    source::FlowEventEffects Resolve(const source::RecoveryFlow& flow,
+        const source::FunctionTree& tree, const source::FlowEvent& event,
+        const source::FlowEffectInput& input, source::FlowEventProof proof) {
+      const auto id = event.expression->value;
+      const auto* symbol = std::get_if<source::SymbolExpr>(&tree.expressions[id].expression);
+      if (!symbol || event.carried_intrinsic || event.initialized_receiver_read || event.definition)
+        return source::EvaluateFlowEventEffects(flow, tree, event, input, proof);
+      auto& row = rows[symbol->loading == ModuleLoading::kLazy]
+                      [input.evaluations[id] == source::ExpressionEvaluation::kInert]
+                      [proof.read_completion == source::FlowReadCompletion::kInitialized];
+      if (!row) row = source::EvaluateFlowEventEffects(flow, tree, event, input, proof);
+      return *row;
+    }
+  } reads;
   source::EquationOverlay overlay;
   struct Base {
     // The bootstrap has no initialized stores. Keep only the pure
