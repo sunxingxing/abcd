@@ -541,7 +541,8 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
 static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryExpressionInput& input,
     std::span<const ExprId> order, std::span<const std::uint8_t> initialized,
     std::span<const std::uint8_t> retained, RecoveryExpressions& facts,
-    std::span<const FlowValueEquation> equations) {
+    std::span<const FlowValueEquation> equations, const RecoveryFlow& flow,
+    const FlowNormalKinds& solution) {
   const MethodPerformanceScope performance(MethodPhase::kProjectionExpressions, true);
   RequireTree(initialized.size() == tree.expressions.size() &&
               input.normal_kinds.size() == tree.expressions.size() &&
@@ -601,7 +602,19 @@ static void RefineRecoveryExpressions(const FunctionTree& tree, const RecoveryEx
       const bool keep = evaluation == ExpressionEvaluation::kRequired;
       const bool changed = !warm || row->kinds != kinds || row->required != keep;
       *row = {kinds, canonical, init, required, facts.normal_stores[id.value] != 0, keep, changed,
-              !input.bindings.transports[id.value] && !input.bindings.replacements[id.value]};
+              !input.bindings.transports[id.value] && !input.bindings.replacements[id.value], false, solution.truths[id.value]};
+      if (canonical && init && std::holds_alternative<FlowBindingValue>(equations[id.value]) &&
+          id.value < flow.actions.size() && flow.actions[id.value]) {
+        const auto& action = *flow.actions[id.value];
+        const auto& event = flow.events[action.before.value];
+        const auto* symbol = std::get_if<SymbolExpr>(&tree.expressions[id.value].expression);
+        if (symbol && symbol->loading == analysis::ModuleLoading::kOrdinary &&
+            event.kind == FlowEventKind::kRead && event.expression == id && !event.definition &&
+            !event.carried_intrinsic && !event.input && !event.initialized_receiver_read &&
+            solution.reached[action.before.value] && event.read_completion == FlowReadCompletion::kInitialized) {
+          row->read = true;
+        }
+      }
     }
   }
   if (method) method->refinement.ready = true;
@@ -733,7 +746,7 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
     // The joint solve can exclude a throw without discharging the physical
     // occurrence consumed by an original handler/close correspondence.
     RefineRecoveryExpressions(tree,refined_input,order,domains.initialized_reads,
-        result.flow.original_evaluation_demand,result.expressions,resolved.Rows());
+        result.flow.original_evaluation_demand,result.expressions,resolved.Rows(),result.flow,domains);
     result.initialized_reads = std::move(domains.initialized_reads);
     std::copy(result.expressions.kinds.begin(),result.expressions.kinds.end(),result.flow.normal_kinds.begin());
     auto refined=RefineRecoveryFlowEffects(result.flow,tree,result.expressions.evaluations,
