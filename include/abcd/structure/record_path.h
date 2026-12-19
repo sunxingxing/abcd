@@ -69,5 +69,11 @@ using RecordSourcePath = std::variant<RecordPath, PathError>;
 PlanRecordSourcePathSet(const corpus::AbcFile& file, const abc::Header& header,
                         const abc::MetadataIndex& index,
                         std::optional<abc::EntityOffset> bundle_owner = {});
+// Only independent filename evidence is collected concurrently. Namespace
+// qualification and failure reporting retain the original record order.
+[[nodiscard]] std::variant<std::vector<RecordSourcePath>, PathError>
+PlanRecordSourcePathSet(const corpus::AbcFile& file, const abc::Header& header,
+                        const abc::MetadataIndex& index,
+                        std::optional<abc::EntityOffset> bundle_owner, unsigned workers);
 }  // namespace abcd::structure
 #endif

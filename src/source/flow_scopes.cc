@@ -7,6 +7,11 @@
 #include "recovery_scratch.h"
 #include <limits>
 namespace abcd::source {
+namespace {
+bool Contains(const FlowScopeRegion& region, ScopePosition position) {
+  return region.first <= position && position < region.last;
+}
+}
 FlowUnitPresence FlowScopes::Presence(ScopeId unit,FlowPoint point,FlowScopePhase phase) const {
   if(point.value>=events.size())return FlowUnitPresence::kUnmodeled;
   const auto& context=phase==FlowScopePhase::kBefore?events[point.value].before:events[point.value].after;
@@ -21,13 +26,27 @@ FlowUnitPresence FlowScopes::Presence(ScopeId unit,FlowPoint point,FlowScopePhas
       const auto regions=Regions();
       if(unit.value>=regions.size()||active.value>=regions.size())return FlowUnitPresence::kUnmodeled;
       const auto& region=regions[unit.value];const auto& nested=regions[active.value];
-      if(region.first<=nested.first&&nested.first<region.last)return FlowUnitPresence::kActive;
+      if(Contains(region, nested.first))return FlowUnitPresence::kActive;
       if constexpr(std::is_same_v<T,EnclosingScope>)return FlowUnitPresence::kUnmodeled;
       else return FlowUnitPresence::kInactive;
     }
   },context);
 }
 FlowUnitTransfer FlowScopes::Transfer(ScopeId unit,FlowPoint from,FlowPoint to) const {
+  // Straight-line edges usually stay in one concrete lexical context.
+  // Check the scope interval once. Equal contexts do not by themselves
+  // establish that the queried unit is active.
+  if (from.value < events.size() && to.value < events.size()) {
+    const auto* after = std::get_if<ScopeId>(&events[from.value].after);
+    const auto* before = std::get_if<ScopeId>(&events[to.value].before);
+    if (after && before && *after == *before) {
+      const auto regions = Regions();
+      if (unit.value >= regions.size() || after->value >= regions.size())
+        return FlowUnitTransfer::kUnmodeled;
+      return Contains(regions[unit.value], regions[after->value].first)
+          ? FlowUnitTransfer::kPreserved : FlowUnitTransfer::kEnded;
+    }
+  }
   const auto prior=Presence(unit,from,FlowScopePhase::kAfter),next=Presence(unit,to,FlowScopePhase::kBefore);
   if(prior==FlowUnitPresence::kInactive||next==FlowUnitPresence::kInactive)return FlowUnitTransfer::kEnded;
   if(prior==FlowUnitPresence::kActive&&next==FlowUnitPresence::kActive)return FlowUnitTransfer::kPreserved;

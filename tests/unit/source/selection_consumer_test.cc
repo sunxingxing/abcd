@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/selection_consumer.h"
+#include "../../../src/source/evaluation_sequence.h"
 #include "../../../src/source/tree_checks.h"
 #include "../../../src/source/evaluation_failure_json.h"
 #include "../../../src/source/logical_evaluation.h"
@@ -29,6 +30,44 @@ ValueProgram Graph() {
 SelectionRegion Region() { SelectionRegion region{}; region.merged={0};region.join={1};return region; }
 SelectionConsumer Find(const ValueProgram& graph, const SelectionRegion* next=nullptr) {
   return FindSelectionConsumer(graph,Region(),next);
+}
+void CorridorOwnership() {
+  ValueProgram graph;
+  // 0 -> 3 -> 1, plus a detached 2 <-> 4 cycle.
+  graph.blocks.resize(5);
+  graph.ops.resize(5);
+  for (std::uint32_t i = 0; i < 5; ++i) {
+    graph.ops[i].block = {i};
+    graph.ops[i].order = 0;
+    graph.blocks[i] = {{i}, 1, {static_cast<std::uint32_t>(graph.edges.size())}, 0};
+    if (i == 1) continue;
+    graph.blocks[i].edge_count = 1;
+    graph.edges.push_back({{i}, {i == 0 ? 3U : i == 3 ? 1U : i == 2 ? 4U : 2U},
+                           FlowEdgeKind::kFallthrough, 0});
+  }
+  const SelectionCorridors index(graph);
+  Check(index.tails[0] == WorkBlockId{1} && !index.tails[3] && !index.tails[1]);
+  Check(index.Follows({0},{1}) && index.position[1] == 2);
+  for (auto i : {2U,4U})
+    Check(!index.previous[i] && !index.corridor[i] && !index.tails[i] && index.position[i] == 0);
+  EvaluationPlan plan;
+  plan.flow = EvaluationFlow::kNormal;
+  const EvaluationSequence sequence(graph, plan);
+  Check(sequence.Groups() == 3 && sequence.End(0) == 3 && sequence.End(2) == 5);
+  Check(sequence.At(1) == OpId{3} && sequence.At(2) == OpId{1});
+  Check(sequence.At(3) == OpId{2} && sequence.At(4) == OpId{4});
+  auto& phis = plan.phis.emplace();
+  for (const auto source : {2U, 3U}) {
+    auto& bundle = phis.bundles.emplace_back();
+    bundle.incoming = graph.blocks[source].first_edge;
+    bundle.schedule.steps.push_back({ValueId{0}, ValueOperand{SpecialValue::kUndefined}});
+  }
+  const EvaluationSequence split(graph, plan);
+  // Splitting the rooted chain leaves 0 -> 3. The copy on 2 -> 4 must
+  // not turn the other half of the detached cycle into a linear chain.
+  Check(split.Groups() == 4 && split.End(0) == 2 && split.End(3) == 5);
+  Check(split.At(1) == OpId{3} && split.At(2) == OpId{1});
+  Check(split.At(3) == OpId{2} && split.At(4) == OpId{4});
 }
 void Classification() {
   auto graph=Graph(); auto exit=Find(graph);
@@ -157,4 +196,4 @@ void Json() {
   }
 }
 }
-int main() {Classification();KeepEdge();ProjectedKeep();Scale();Routes();Json();}
+int main() {CorridorOwnership();Classification();KeepEdge();ProjectedKeep();Scale();Routes();Json();}

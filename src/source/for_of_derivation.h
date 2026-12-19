@@ -16,11 +16,8 @@ class ForOfEvaluationProofs {
       const analysis::ValueProgram&, const ForOfEvaluationInput&);
   ForOfEvaluationProofs(const analysis::ValueProgram& graph, const ForOfEvaluationInput& input,
       const ForOfIdentityIndex& identity) : graph_(graph), input_(input), identity_(identity) {}
-  std::variant<ForOfIterationProof, ForOfIterationFailure> ProveIterations() const;
-  std::variant<std::uint64_t, ForOfIterationFailure> VerifyIterations(
-      const ForOfIterationProof&) const;
-  std::variant<ForOfEvents, ForOfIterationFailure> BuildEvents(
-      const ForOfIterationProof&) const;
+  std::variant<ForOfIterationProof, ForOfIterationFailure> ProveAndVerifyIterations() const;
+  std::variant<ForOfEvents, ForOfIterationFailure> BuildEvents(ForOfIterationProof& output) const;
   const analysis::ValueProgram& graph_;
   const ForOfEvaluationInput& input_;
   const ForOfIdentityIndex& identity_;

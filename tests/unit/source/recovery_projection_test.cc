@@ -107,7 +107,13 @@ std::variant<FlowNormalKinds,TreeStructureError> CheckedFlowNormalKinds(
   auto dense=AnalyzeFlowNormalKinds(tree,flow,live,input,completion,initialization);
   if(const auto* expected=std::get_if<FlowNormalKinds>(&dense)) {
     auto prepared=BuildFlowValueStates(flow,nullptr,&tree,completion);Check(std::holds_alternative<FlowValueStates>(prepared));
-    const auto sparse=AnalyzeFlowNormalKinds(tree,flow,std::get<FlowValueStates>(prepared),input,completion,initialization);
+    const auto& states = std::get<FlowValueStates>(prepared);
+    const BindingActions actions(flow);
+    const BindingPaths paths(flow, actions, states.reachable);
+    Check(states.canonical.size() == states.states.size());
+    for (std::size_t i = 0; i < states.states.size(); ++i)
+      Check(states.canonical[i] == paths.Source(states.states[i], true).point);
+    const auto sparse=AnalyzeFlowNormalKinds(tree,flow,states,input,completion,initialization);
     Check(std::holds_alternative<FlowNormalKinds>(sparse));const auto& actual=std::get<FlowNormalKinds>(sparse);
     Check(actual.expressions==expected->expressions);Check(actual.truths==expected->truths);Check(actual.executable==expected->executable);
     Check(actual.initialized_reads==expected->initialized_reads);Check(actual.read_completions==expected->read_completions);
@@ -917,7 +923,8 @@ void InitializedCaptureReference() {
   f.plan.read_sources[read.value].reset();
   const auto restored = std::get<RecoveryProjection>(PrepareRecoveryProjection(tree, shared, f.Input()));
   Check(FindFlowOriginalCellReference(restored.flow, {0}));
-  Check(std::ranges::none_of(trial.flow.events, &FlowEvent::initialized_capture_read));
+  Check(std::ranges::none_of(trial.flow.events,
+      [](const FlowEvent& event) { return event.initialized_capture_read; }));
 }
 // Reference identity is independent of value replacement and InitializeBinding.
 // The same producer must rebuild these facts for a candidate even when its
@@ -1168,9 +1175,9 @@ void SnapshotPlan(bool reverse,bool native,bool outlined=false) {
   Check(trial.flow.binding_presence[binding.value]==SourceBindingPresence::kElided);
   const auto call=std::get<UnaryExpr>(f.tree.expressions[f.values[0].value].expression).operand;
   Check(std::count_if(trial.flow.events.begin(),trial.flow.events.end(),[&](const auto& event){return event.expression==call&&event.kind==FlowEventKind::kEvaluation;})==1);
-  Check(!delta.statements[store.value]&&!delta.completions[store.value]);
+  Check(!input.bindings.statements[store.value]&&!input.bindings.declaration_completions[store.value]);
   if(residual) {
-    Check(!delta.completions[declaration.value]&&delta.values[declaration.value]->value==*residual);
+    Check(!input.bindings.declaration_completions[declaration.value]&&input.bindings.declaration_values[declaration.value]->value==*residual);
     Check(trial.flow.normal_exits[residual->value].has_value());
     Check(std::count_if(trial.flow.events.begin(),trial.flow.events.end(),[&](const auto& event){return event.expression==*residual&&event.kind==FlowEventKind::kEvaluation;})==1);
     Check(f.plan.declaration_completions[declaration.value].has_value());
@@ -1178,11 +1185,31 @@ void SnapshotPlan(bool reverse,bool native,bool outlined=false) {
   Check(f.plan.statements[store.value].has_value()==native&&!f.plan.replacements[f.reads[0].value]);
   const std::array retained{SnapshotSelection::kRetain};
   const auto kept=std::get<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,retained,PrimitiveId{0}));
-  Check(kept.statements[store.value].has_value()==native&&!kept.replacements[f.reads[0].value]);
+  const auto borrowed = kept.View(f.plan);
+  Check(borrowed.statements.data() == f.plan.statements.data() &&
+        borrowed.omitted.data() == f.plan.omitted.data() &&
+        borrowed.declaration_values.data() == f.plan.declaration_values.data() &&
+        borrowed.declaration_completions.data() == f.plan.declaration_completions.data() &&
+        borrowed.replacements.data() == f.plan.replacements.data() &&
+        borrowed.forwarded_values.data() == f.plan.forwarded_values.data() &&
+        borrowed.transports.data() == f.plan.transports.data() && kept.transported_reads.empty());
+  RecoveryChanges changes;
+  std::size_t commits = 0;
+  const auto invalidate = [&]{ ++commits; };
+  kept.Publish(f.plan, changes, invalidate);
+  Check(changes.Empty() && commits == 0);
   Check(std::holds_alternative<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0})));
   Check(std::get<TreeStructureError>(PlanSnapshotProjection(f.plan,moves,{},PrimitiveId{0}))==TreeStructureError::kOwnership);
-  auto published=std::get<SnapshotProjection>(PlanSnapshotProjection(f.plan,moves,forward,PrimitiveId{0}));
-  std::move(published).Publish(f.plan);
+  const std::array repeated{move, move};
+  const std::array twice{SnapshotSelection::kForward, SnapshotSelection::kForward};
+  const auto published = std::get<SnapshotProjection>(PlanSnapshotProjection(f.plan, repeated, twice, PrimitiveId{0}));
+  published.Publish(f.plan, changes, invalidate);
+  Check(!changes.Empty() && changes.Entries().size() == commits);
+  Check(borrowed.replacements.data() == f.plan.replacements.data() &&
+        f.plan.replacements[f.reads[0].value] == f.values[0]);
+  changes.Clear();
+  delta.Publish(f.plan, changes, invalidate);
+  Check(changes.Empty());
   const auto committed=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
   Check(committed.flow.expression_transports.empty());
   Check(trial.flow.edges.size()==committed.flow.edges.size());
@@ -1198,7 +1225,7 @@ void SnapshotPlan(bool reverse,bool native,bool outlined=false) {
         before.carried_intrinsic==after.carried_intrinsic&&before.original_effect_valid==after.original_effect_valid);
   }
   Check(trial.initialized_reads==committed.initialized_reads&&
-      trial.flow.expression_owners==committed.flow.expression_owners&&
+      trial.flow.expressions==committed.flow.expressions&&
       trial.expressions.kinds==committed.expressions.kinds);
   Check(std::none_of(committed.flow.definitions.begin(),committed.flow.definitions.end(),[&](const auto& definition){return definition.binding==binding;}));
   Check(std::count_if(committed.flow.events.begin(),committed.flow.events.end(),[&](const auto& event){return event.expression==call&&event.kind==FlowEventKind::kEvaluation;})==1);
@@ -1967,6 +1994,24 @@ void SparseCompletionGuard(bool reverse,unsigned hops) {
   Check(result.executable.size()==flow.edges.size());
   for(std::size_t i=0;i<result.executable.size();++i)Check(result.executable[i]==(i<2));
   Check(result.expressions[f.reads[0].value]==analysis::ValueKinds::Language());
+
+  // The exceptional edge alone reaches the read. A callback confined to
+  // normal completion must not widen it. Vary the guard in both directions.
+  // Track the synthetic slot and expose its cell to user code independently.
+  flow.bindings[1].cell_access = CellVisibility::kExternal;
+  auto& boundary = flow.events[point(1).value];
+  boundary.expression.reset();
+  boundary.effect = ExpressionEvaluation::kRequired;
+  using L = analysis::LanguageEffect;
+  for (bool before_throw : {false, true, false}) {
+    boundary.effects = SourceEffects{before_throw ? L::kNone : L::kUserCode,
+        before_throw ? L::kUserCode : L::kNone, analysis::ExceptionalCompletion::kMayThrow};
+    const auto current = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
+    const auto answer = std::get<FlowNormalKinds>(CheckedFlowNormalKinds(f.tree, flow, current, f.Input(), &completion));
+    Check(answer.executable[2]);
+    const auto observed = answer.expressions[f.reads[0].value];
+    Check(before_throw ? observed == analysis::ValueKinds::Language() : observed.IsNumber());
+  }
 }
 void CheckPhaseArena() {
   abcd::PhaseArena outer;
@@ -1990,6 +2035,26 @@ void CheckPhaseArena() {
   Check(stable.front() == 42 && stable.back() == 77 && spilled.back().value == 8);
 }
 
+void SuspendedDefinitionContributions() {
+  using K = analysis::ValueKinds;
+  FlowKindScratch scratch;
+  scratch.Reset(4, 4);
+  scratch.Suspend(3, 1, {});
+  Check(scratch.withheld.empty());
+  const NormalValueDomain number{K::Number()};
+  const NormalValueDomain boolean{K::Boolean()};
+  const auto narrowed = number.Meet(K::FiniteNumber());
+  Check(narrowed != number);
+  scratch.Suspend(3, 1, number);
+  scratch.Suspend(3, 1, boolean);
+  scratch.Suspend(3, 1, number);
+  Check(narrowed.Join(scratch.withheld[1]) == number.Join(boolean));
+  Check(scratch.withheld[0] == NormalValueDomain{} && scratch.withheld[2] == NormalValueDomain{});
+  // Rejection and a smaller trial must not transfer any earlier contribution.
+  scratch.Reset(2, 2);
+  scratch.Suspend(1, 0, boolean);
+  Check(scratch.withheld.size() == 1 && scratch.withheld.front() == boolean);
+}
 void IncrementalCandidates() {
   for (bool reverse : {false, true}) {
     Fixture f(8, reverse);
@@ -2033,18 +2098,85 @@ void IncrementalCandidates() {
     };
     compare();
     Check(bool(method.base));
+    compare();
+    Check(method.candidate.changed_edges.empty() && method.candidate.changed_bindings.empty());
+    Check(std::ranges::count(method.candidate.affected, 1) == 0);
+    Check(!scratch.forwards.empty());
+    Check(std::ranges::any_of(scratch.forward_heads, [](auto id) { return id.has_value(); }));
+    // Neither active nor dormant links can escape the candidate.
+    for (auto& row : scratch.forwards) row.next = FlowLink(0);
+    Check(scratch.edge_rows.size() > scratch.edge_inputs.size());
+    std::fill(scratch.edge_rows.begin(), scratch.edge_rows.end(), FlowLink(0));
+    for (auto& edge : scratch.edge_inputs) edge.commits = edge.forwards = edge.callbacks = FlowLink(0);
+    std::fill(scratch.forward_heads.begin(), scratch.forward_heads.end(), FlowLink(0));
+    const auto call = std::get<UnaryExpr>(f.tree.expressions[f.values[1].value].expression).operand;
+    const auto callee = std::get<CallExpr>(f.tree.expressions[call.value].expression).callee;
+    Check(method.transfers.at(callee.value).proof_parent == call);
+    Check(method.transfers.at(call.value).proof_children_indexed);
+    {
+      // Isolate proof propagation from the source adapter's own edits.
+      // An unmodeled callee invalidates the call, but not a replacement
+      // whose only value input is an independent primitive.
+      RecoveryFlow graph;
+      graph.original = &f.original;
+      graph.events.resize(1);
+      // Observe the enclosing unary operation. The call event itself
+      // would also depend on its callee through effect readiness.
+      graph.events[0].expression = f.values[1];
+      graph.events[0].provenance = FlowProvenance::kPreserved;
+      graph.expressions.resize(f.tree.expressions.size());
+      graph.statements.resize(f.tree.statements.size());
+      graph.original_effects.resize(graph.expressions.size());
+      graph.original_effects[f.values[1].value] = SourceEffects{};
+      std::vector<ExpressionEvaluation> evaluations(graph.expressions.size(), ExpressionEvaluation::kRequired);
+      std::vector<std::uint8_t> stores(graph.expressions.size());
+      const FlowEffectInput completion{evaluations, stores, evaluations, {}};
+      const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(graph));
+      const auto literal = *std::get<DeclarationStmt>(f.tree.statements[f.declarations[0].value].statement).initializer;
+      for (bool replaced : {false, true, false}) {
+        if (replaced) f.plan.replacements[call.value] = literal;
+        else f.plan.replacements[call.value].reset();
+        auto input = f.Input();
+        const auto independent = std::get<FlowNormalKinds>(
+            AnalyzeFlowNormalKinds(f.tree, graph, live, input, &completion));
+        input.canonical_order = method.Order();
+        input.method = &method;
+        const auto shared = std::get<FlowNormalKinds>(
+            AnalyzeFlowNormalKinds(f.tree, graph, live, input, &completion));
+        Check(shared.original_effects == independent.original_effects);
+        Check(shared.original_effects.at(0) == replaced);
+      }
+    }
     Check(method.transfers.at(f.results[1].value).valid);
-    Check(scratch.nodes.at(f.values[1].value).settled);
-    Check(!scratch.nodes.at(f.reads[1].value).settled);
-    Check(!scratch.nodes.at(f.results[1].value).settled);
+    Check(scratch.nodes.at(f.values[1].value).Settled());
+    Check(!scratch.nodes.at(f.reads[1].value).Settled());
+    Check(!scratch.nodes.at(f.results[1].value).Settled());
     const auto saved = method.transfers.at(f.values[1].value).fixed;
     Check(!saved.kinds.IsEmpty());
     // Simulate a deleted edge, a changed target and a shorter next graph.
     auto& events = scratch.graph.events;
     events.front().owner = StmtId{42};
+    events.front().SetProperty({FlowPropertyId{UINT32_MAX - 1}, FlowPropertyPhase::kKey});
+    Check(events.front().Property() == FlowPropertySite{FlowPropertyId{UINT32_MAX - 1}, FlowPropertyPhase::kKey});
+    auto changed_phase = events.front();
+    changed_phase.SetProperty({FlowPropertyId{UINT32_MAX - 1}, FlowPropertyPhase::kAccess});
+    Check(changed_phase != events.front());
     events.front().initialized_capture_read = true;
     events.back().kind = FlowEventKind::kSuspend;
     events.back().original_effect_valid = true;
+    // Even a matching read and owner must not transfer its old proof,
+    // input capture, discard site or intrinsic completion to this plan.
+    bool found_read = false;
+    for (auto& event : events) {
+      if (event.kind != FlowEventKind::kRead) continue;
+      found_read = true;
+      event.input = FlowInputId{42};
+      event.discarded = DiscardedId{42};
+      event.original_effect_valid = !event.original_effect_valid;
+      event.initialized_receiver_read = !event.initialized_receiver_read;
+      event.effects.reset();
+    }
+    Check(found_read);
     events.push_back({});
     auto& rows = scratch.graph.edges;
     rows.front().present = rows.front().active = false;
@@ -2064,15 +2196,34 @@ void IncrementalCandidates() {
     compare();
     Check(method.candidate.changed_bindings.size() == 1);
     Check(method.transfers.at(f.values[1].value).fixed == saved);
-    Check(scratch.nodes.at(f.reads[2].value).settled);
-    Check(!scratch.nodes.at(f.reads[2].value).canonical);
-    Check(!scratch.nodes.at(f.results[2].value).canonical);
+    Check(scratch.nodes.at(f.reads[2].value).Settled());
+    Check(!scratch.nodes.at(f.reads[2].value).Canonical());
+    Check(!scratch.nodes.at(f.results[2].value).Canonical());
+    Check(method.transfers.at(f.reads[2].value).proof_parent == f.results[2]);
+    // A fixed operand no longer needs a value wakeup. Proof withdrawal
+    // remains independently observable through the existing cold oracle.
+    for (std::size_t i = 0; i < scratch.dependencies.size(); ++i) {
+      const auto& dep = scratch.dependencies[i];
+      if (dep.kind == FlowKindScratch::DependencyKind::kValue &&
+          dep.target.value < f.tree.expressions.size() && dep.source.value < f.tree.expressions.size())
+        Check(!scratch.nodes[dep.source.value].Settled() || !scratch.nodes[dep.target.value].Settled());
+    }
     Check(method.transfers.at(f.results[2].value).fixed.kinds.IsEmpty());
     Check(method.candidate.affected[f.results[2].value] && !method.candidate.affected[f.results[1].value]);
     f.plan.read_literals[f.reads[2].value].reset();
     compare();
-    Check(!scratch.nodes.at(f.reads[2].value).settled);
+    Check(!scratch.nodes.at(f.reads[2].value).Settled());
     Check(std::ranges::count(method.candidate.affected, 1) == 0);
+    // A replacement bypasses the original syntax cone. Restore it and
+    // check withdrawal from a changed callee against the independent solve.
+    f.plan.replacements[f.values[1].value] = call;
+    compare();
+    f.plan.replacements[f.values[1].value].reset();
+    f.plan.read_literals[callee.value] = PrimitiveId{1};
+    compare();
+    f.plan.read_literals[callee.value].reset();
+    compare();
+    Check(method.transfers.at(callee.value).proof_parent == call);
     auto flow = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input())).flow;
     RecoveryTopology topology;
     std::optional<FlowInitializationOrder> retained;
@@ -2096,6 +2247,41 @@ void ReuseKindScratch() {
     auto model = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
     auto& flow = model.flow;
     const auto states = std::get<FlowValueStates>(BuildFlowValueStates(flow));
+    // A standalone flow may retain physical reads without their reference
+    // rows. The sparse builder proof must not follow a copied graph.
+    auto sparse = flow;
+    const auto removed = std::erase_if(sparse.references, [](const FlowReference& reference) {
+      return reference.kind == FlowReferenceKind::kRead;
+    });
+    Check(removed != 0);
+    const auto recovered = std::get<FlowValueStates>(BuildFlowValueStates(sparse));
+    Check(recovered.states == states.states && recovered.canonical == states.canonical);
+    const auto input = f.Input();
+    const auto init = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+    const FlowEffectInput completion{model.expressions.evaluations, model.expressions.normal_stores, {}, {}};
+    FlowKindScratch local;
+    ProjectionEquations equations(f.tree, input, local);
+    for (auto& event : flow.events) {
+      event.original_effect_valid = !event.original_effect_valid;
+      event.read_completion = FlowReadCompletion::kUnproved;
+    }
+    const auto before = flow.events;
+    const auto owned = std::get<FlowNormalKinds>(
+        AnalyzeFlowNormalKinds(f.tree, flow, states, input, &completion, &init));
+    Check(before == flow.events);
+    auto foreign = flow;
+    Check(std::get<TreeStructureError>(SolveProjectionDomains(
+        f.tree, foreign, states, completion, init, equations)) == TreeStructureError::kOwnership);
+    Check(before == foreign.events);
+    const auto published = std::get<FlowNormalKinds>(
+        SolveProjectionDomains(f.tree, flow, states, completion, init, equations));
+    Check(published.original_effects.empty() && published.read_completions.empty());
+    Check(owned.expressions == published.expressions && owned.truths == published.truths);
+    Check(owned.executable == published.executable && owned.initialized_reads == published.initialized_reads);
+    for (std::size_t i = 0; i < flow.events.size(); ++i) {
+      Check(flow.events[i].original_effect_valid == owned.original_effects.at(i));
+      Check(flow.events[i].read_completion == owned.read_completions.at(i));
+    }
     const auto write = std::ranges::find(flow.references, FlowReferenceKind::kWrite, &FlowReference::kind);
     Check(write != flow.references.end());
     Check(states.writes.Contains(write->point, write->binding));
@@ -2146,8 +2332,12 @@ void ReuseKindScratch() {
       Check(fresh.flow.edges[i].active == reused.flow.edges[i].active);
     Check(scratch.equations.empty());
     Check(scratch.occurrences.size() == f.tree.expressions.size());
-    Check(scratch.effects.size() == reused.flow.events.size());
-    Check(scratch.edge_inputs.size() == reused.flow.edges.size());
+    Check(scratch.effect_demand.size() == reused.flow.events.size());
+    for (std::size_t i = 0; i < reused.flow.events.size(); ++i)
+      Check(reused.flow.events[i].read_completion == fresh.flow.events[i].read_completion);
+    Check(scratch.edge_rows.size() == reused.flow.edges.size());
+    Check(std::ranges::count_if(scratch.edge_rows, [](auto row) { return row.has_value(); }) ==
+          static_cast<std::ptrdiff_t>(scratch.edge_inputs.size()));
     const auto event_capacity = reused.flow.events.capacity();
     const auto edge_capacity = reused.flow.edges.capacity();
     scratch.graph.Retire(reused.flow);
@@ -2163,24 +2353,34 @@ void ReuseKindScratch() {
               FlowKindScratch::InitializationState::kMixed);
     std::fill(scratch.initialization_edges.begin(), scratch.initialization_edges.end(), FlowLink(0));
     std::fill(scratch.observers.begin(), scratch.observers.end(), FlowLink(0));
+    Check(scratch.read_completions.size() == fresh.flow.events.size());
+    std::fill(scratch.read_completions.begin(), scratch.read_completions.end(),
+              FlowReadCompletion::kInitialized);
+    if (scratch.initialization_states.empty()) Check(scratch.observer_next.empty());
     std::fill(scratch.missing.begin(), scratch.missing.end(), 123U);
+    std::fill(scratch.withheld.begin(), scratch.withheld.end(),
+              NormalValueDomain{analysis::ValueKinds::Language()});
     for (auto& state : scratch.nodes) {
       state.resolved = true;
-      state.settled = true;
-      state.canonical = true;
+      state.result = FlowKindScratch::NodeState::Result::kCanonical;
     }
     std::fill(scratch.normal_stores.begin(), scratch.normal_stores.end(), 1U);
     // Same tree and dimensions, different replacement. Storage can survive,
     // but the new proposal must re-resolve the affected equation.
     const auto index = f.values[2].value;
     const auto input = f.Input();
-    const auto capacity = scratch.equations.capacity();
+    {
+      const ProjectionEquations unchanged(f.tree, input, scratch);
+      Check(unchanged.Rows().data() == input.equations.data());
+    }
     f.plan.replacements[index] = f.results[1];
     {
       const ProjectionEquations equations(f.tree, input, scratch);
       const auto* data = equations.Rows().data();
+      Check(data != input.equations.data());
       {
         Fixture other(4, true);
+        other.plan.replacements[other.values[2].value] = other.results[1];
         const auto nested_input = other.Input();
         const ProjectionEquations nested(other.tree, nested_input, scratch);
         Check(nested.Rows().data() != data);
@@ -2188,6 +2388,7 @@ void ReuseKindScratch() {
       Check(equations.Rows().data() == data);
       Check(std::get<FlowExpressionValue>(equations.Rows()[index]).expression == f.results[1]);
     }
+    const auto capacity = scratch.equations.capacity();
     f.plan.replacements[index] = f.results[3];
     {
       const ProjectionEquations equations(f.tree, input, scratch);
@@ -2195,8 +2396,8 @@ void ReuseKindScratch() {
     }
     Check(scratch.equations.empty() && scratch.equations.capacity() == capacity);
     // A subsequent solve must also discard an unfinished queue.
-    scratch.constants.push_back({{0}, analysis::ValueKinds::Language(), {}, {}});
-    scratch.invalidations.push_back({{0}, {}, {}});
+    scratch.constants.push_back({{0}, analysis::ValueKinds::Language(), {}});
+    scratch.invalidations.push_back({{0}, {}});
     scratch.pending.push_back({0});
     scratch.nodes.front().queued = true;
     scratch.heads.front() = 0U;
@@ -2529,6 +2730,29 @@ void CheckEffectInvalidation() {
 }  // namespace manager_test
 
 void SharedActionsKeepSeparatePaths() {
+  // A single binding stores the point at the root. Uneven trees mix
+  // terminal and internal links. Branches must retain their own versions.
+  for (unsigned width : {1U, 2U, 3U, 5U, 200U, 201U, 1024U}) {
+    RecoveryFlow tree;
+    tree.events.resize(5);
+    tree.bindings.resize(width);
+    tree.entry = {0};
+    const auto link = [&](unsigned from, unsigned to) {
+      const FlowLink id{tree.edges.size()};
+      tree.edges.push_back(FlowEdge{{from}, {to}, FlowCompletion::kNormal,
+          tree.events[to].incoming, tree.events[from].outgoing});
+      tree.events[to].incoming = tree.events[from].outgoing = id;
+    };
+    link(0, 1); link(1, 2); link(1, 3); link(3, 4);
+    for (unsigned i = 0; i < width; ++i)
+      tree.bindings[i].allocation = FlowPoint{i % 2 ? 1U : 3U};
+    const BindingActions actions(tree);
+    const BindingPaths paths(tree, actions);
+    for (unsigned i = 0; i < width; ++i) {
+      Check(paths.Source({{2}, {i}}, false).point.value == (i % 2 ? 2U : 0U));
+      Check(paths.Source({{4}, {i}}, false).point.value == (i % 2 ? 3U : 4U));
+    }
+  }
   RecoveryFlow flow;
   flow.events.resize(3);
   flow.bindings.resize(2);
@@ -3104,6 +3328,29 @@ void RawConditionalClosure(bool reverse) {
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(model.flow));
   const auto final=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(t,model.flow,live,f.Input()));
   Check(final.expressions[result.value].IsNumber());
+
+  // Switching the guard back must reconnect the unresolved read even
+  // when the intervening proposal was retired.
+  projection.original = nullptr;
+  analysis::MethodAnalysisContext::Recovery method(t, nullptr, f.order, f.equations, f.plan.primitives);
+  FlowKindScratch scratch;
+  const auto control = std::get<ConditionalExpr>(t.expressions[result.value].expression).condition;
+  for (bool use_literal : {false, true, false, true}) {
+    f.plan.transports[control.value].reset();
+    if (use_literal) f.plan.transports[control.value] = ExpressionTransport{control, PrimitiveId{3}};
+    RecoveryExpressionInput input{f.plan, f.equations, f.order, nullptr};
+    auto direct = std::get<RecoveryProjection>(PrepareRecoveryProjection(t, projection, input));
+    input.method = &method;
+    input.canonical_order = method.Order();
+    auto checked = projection;
+    checked.checked_inputs = &method.inputs;
+    auto reused = std::get<RecoveryProjection>(TryPrepareRecoveryProjection(t, checked, input, &scratch));
+    if (!use_literal) Check(!scratch.nodes[result.value].Settled());
+    Check(reused.flow.normal_truths == direct.flow.normal_truths);
+    Check(reused.flow.normal_kinds == direct.flow.normal_kinds);
+    Check(reused.flow.events == direct.flow.events);
+    scratch.graph.Retire(reused.flow);
+  }
 }
 void ReadPhaseInitialization(bool reverse,bool early,bool emit=false) {
   Fixture f(1,reverse);auto& tree=f.tree;
@@ -3793,6 +4040,7 @@ int main(int argc,char** argv) {
   SharedSourceScopeLayout();
   PackedLiveness();
   CheckPhaseArena();
+  SuspendedDefinitionContributions();
   IncrementalCandidates();
   ReuseKindScratch();
   SparseStateScaling();

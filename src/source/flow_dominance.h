@@ -31,6 +31,8 @@ class FlowDominanceCache {
   FlowDominanceCache(const RecoveryFlow& flow)
       : flow_(flow) {}
   ~FlowDominanceCache();
+  // Consume only an existing proof for this exact entry and revision.
+  [[nodiscard]] std::optional<FlowDominance> Take(const RecoveryFlow&);
   FlowDominanceCache(const FlowDominanceCache&) = delete;
   FlowDominanceCache& operator=(const FlowDominanceCache&) = delete;
   [[nodiscard]] const FlowDominance& For(const RecoveryFlow&);
@@ -157,6 +159,6 @@ struct FlowInitializations : FlowInitializationOrder {
     const RecoveryFlow&,std::span<const LiveBinding>,FlowInitializationOrder&&);
 [[nodiscard]] std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
     const RecoveryFlow&, std::optional<FlowInitializationOrder>* retain = nullptr,
-    RecoveryTopology* topology = nullptr);
+    RecoveryTopology* topology = nullptr, FlowDominanceCache* local = nullptr);
 }
 #endif

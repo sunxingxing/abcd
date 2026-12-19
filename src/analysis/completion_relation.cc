@@ -342,10 +342,10 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       CompletionReplay replay,CloseOutcomeQuery query={},
       const CompletionRelationInputs* shared = nullptr)
       : flow_(flow),ssa_(ssa),entries_(entries),raw_(body,arena_),
-        values_(std::in_place,arena_,ssa.Values().size()),
+        values_(std::in_place,arena_,scratch_,ssa.Values().size()),
         exits_(detail::CompletionLess<CompletionExit>{&arena_},arena_.Resource()),
-        seen_(detail::CompletionLess<State>{&arena_},arena_.Resource()),
-        queue_(arena_.Resource()),leaving_(detail::CompletionLess<Leaving>{&arena_},arena_.Resource()),
+        seen_(detail::CompletionLess<State>{&arena_},&scratch_),
+        queue_(&scratch_),leaving_(detail::CompletionLess<Leaving>{&arena_},arena_.Resource()),
         comparisons_(detail::CompletionLess<NonThrowingComparison>{&arena_},arena_.Resource()),
         owned_payloads_(arena_.Resource()),
         events_(detail::CompletionLess<ExceptionNodeId>{&arena_},arena_.Resource()),query_(query),
@@ -459,7 +459,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
   }
   Result RunImpl(bool reverse) {
     // No transition changes its original entry. Keep output correlations
-    // and the single cumulative state/work limits, but release explored
+    // and cumulative state counts, but release explored
     // states and dynamic SSA environments before solving the next entry.
     for (std::uint32_t ordinal = 0; ordinal < entries_.size(); ++ordinal) {
       const auto e = reverse ? static_cast<std::uint32_t>(entries_.size() - 1) - ordinal : ordinal;
@@ -1354,6 +1354,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
   }
   const ExceptionFlow& flow_;const ExceptionSsa& ssa_;
   std::span<const CompletionEntry> entries_;
+  PhaseArena scratch_;
   RawEventArena arena_;RawEventGraph raw_;std::optional<detail::BasicCompletionValues<Value>> values_;
   std::span<const RawEventNode> nodes_;
   std::optional<CompletionRelationInputs::Index> owned_index_;

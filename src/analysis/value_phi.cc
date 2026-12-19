@@ -19,7 +19,7 @@
 namespace abcd::analysis {
 namespace {
 using Error = ValueSimplifyError;
-template <typename T> void Reserve(std::vector<T>& items, std::size_t count) {
+template <typename T, typename A> void Reserve(std::vector<T, A>& items, std::size_t count) {
   if (count > std::numeric_limits<std::uint32_t>::max()) throw Error::kResourceLimit;
   items.reserve(count);
 }
@@ -331,15 +331,16 @@ class ValueIdentityIndex {
   }
   const ValueProgram& graph_;
   IdentityDomain domain_;
-  std::vector<std::uint8_t> equations_;
+  PhaseArena workspace_;
+  std::pmr::vector<std::uint8_t> equations_{&workspace_};
   PhiSimplifyStats stats_;
   bool mixed_ = false;
   std::uint32_t next_index_ = 0;
-  std::vector<IdentityNode> nodes_;
+  std::pmr::vector<IdentityNode> nodes_{&workspace_};
   std::vector<ValueId> canonical_;
-  std::vector<std::optional<UseId>> head_, next_;
-  std::vector<IdentityFrame> frames_;
-  std::vector<ValueId> active_, members_;
+  std::pmr::vector<std::optional<UseId>> head_{&workspace_}, next_{&workspace_};
+  std::pmr::vector<IdentityFrame> frames_{&workspace_};
+  std::pmr::vector<ValueId> active_{&workspace_}, members_{&workspace_};
 };
 // Phis in one block observe the same incoming edge and activation. Sort by
 // the complete equation after trivial aliases, including the edge identities.

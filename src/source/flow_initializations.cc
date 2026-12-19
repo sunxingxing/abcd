@@ -42,13 +42,16 @@ void VisitInitializationDefinitions(const RecoveryFlow& flow, Visit visit) {
   }
 }
 void PrepareInitializationOrder(const RecoveryFlow& flow, FlowInitializationOrder& result,
-    LiveBindings* generated, const RecoveryTopology* shared = nullptr) {
+    LiveBindings* generated, const RecoveryTopology* shared = nullptr, FlowDominanceCache* local = nullptr) {
   result.declarations.resize(flow.bindings.size());
   VisitInitializationDefinitions(flow, [&](const FlowDefinition& definition, bool declaration) {
     if (declaration) result.declarations[definition.binding.value] = definition.point;
     if (generated) generated->Insert({definition.point, definition.binding});
   });
-  if (shared) {
+  auto checked = local ? local->Take(flow) : std::nullopt;
+  if (checked) {
+    result.order = std::move(*checked);
+  } else if (shared) {
     result.order = FlowDominance{shared->Order(), &flow, flow.TopologyStamp()};
   } else {
     auto analyzed = AnalyzeFlowDominance(flow);
@@ -70,22 +73,16 @@ void PrepareInitializationOrder(const RecoveryFlow& flow, FlowInitializationOrde
 std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     const RecoveryFlow& flow,std::span<const LiveBinding> queries,
     InitializationOutput output, FlowInitializationProgram* equations, FlowInitializationOrder* order = nullptr,
-    const RecoveryTopology* shared = nullptr) {
+    const RecoveryTopology* shared = nullptr, FlowDominanceCache* local = nullptr) {
   try {
     PhaseArena memory;FlowInitializations result;
     LiveBindings generated(flow.events.size(), flow.bindings.size(), &memory);
     LiveBindings roots(flow.events.size(), flow.bindings.size(), &memory);
-    LiveBindings facts(flow.events.size(), flow.bindings.size(), &memory);
-    struct State {
-      LiveBinding fact;
-      FlowInitializationId id;
-    };
-    std::pmr::vector<State> states(&memory);
     if (order) {
       RequireTree(order->order.Matches(flow), TreeStructureError::kOwnership);
       static_cast<FlowInitializationOrder&>(result) = std::move(*order);
     } else {
-      PrepareInitializationOrder(flow, result, output == InitializationOutput::kEquations ? nullptr : &generated, shared);
+      PrepareInitializationOrder(flow, result, output == InitializationOutput::kEquations ? nullptr : &generated, shared, local);
     }
     const auto census = !shared && output == InitializationOutput::kEquations
         ? InitializationCensus::kReachableIncoming : InitializationCensus::kNone;
@@ -125,7 +122,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     program.completions = flow.edges.size();
     if (output == InitializationOutput::kEquations) {
       RequireTree(equations != nullptr, TreeStructureError::kOwnership);
-      program.observations.resize(flow.references.size());
+      program.observations.reserve(flow.references.size());
     }
     if (output == InitializationOutput::kEquations &&
         [&] {
@@ -133,7 +130,7 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
             const auto& reference = flow.references[i];
             const auto answer = at_cut({reference.point, reference.binding});
             if (!answer) return false;
-            program.observations[i] = *answer;
+            program.observations.emplace_back(*answer);
           }
           return true;
         }()) {
@@ -285,21 +282,60 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
       if(certified.clear[fact.binding.value]&&result.order.Dominates(*result.declarations[fact.binding.value],fact.point)){constant(true);return;}
       dependency(LiveBinding{blocks[at.block->value].first,fact.binding});
     };
-    const auto add = [&](LiveBinding fact) {
-      if (!facts.Insert(fact)) return;
-      RequireTree(states.size() < std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
-      states.push_back({fact, {static_cast<std::uint32_t>(states.size())}});
+    // Discovery order is also the program's stable state numbering. Keep
+    // only IDs in the probing table. A collision must match both the block
+    // entry and the binding before it can reuse a state.
+    std::pmr::vector<LiveBinding> states(&memory);
+    std::pmr::vector<FlowLink> index(&memory);
+    const auto slot = [&](LiveBinding fact) {
+      std::uint64_t key = (std::uint64_t{fact.point.value} << 32) | fact.binding.value;
+      key ^= key >> 30;
+      key *= 0xbf58476d1ce4e5b9ULL;
+      key ^= key >> 27;
+      key *= 0x94d049bb133111ebULL;
+      key ^= key >> 31;
+      auto pos = static_cast<std::size_t>(key) & (index.size() - 1);
+      while (index[pos] && states[*index[pos]] != fact)
+        pos = (pos + 1) & (index.size() - 1);
+      return pos;
     };
-    const auto root=[&](LiveBinding fact) {
-      RequireTree(fact.point.value<size&&fact.binding.value<flow.bindings.size(),TreeStructureError::kOwnership);
-      if(roots.Insert(fact))local(fact,[](bool){},add);
+    const auto intern = [&](LiveBinding fact) -> FlowInitializationId {
+      RequireTree(fact.point.value < size && fact.binding.value < flow.bindings.size(),
+                  TreeStructureError::kOwnership);
+      if (index.empty()) index.resize(16);
+      auto pos = slot(fact);
+      if (index[pos]) return {*index[pos]};
+      if (states.size() >= index.size() - index.size() / 4) {
+        RequireTree(index.size() <= index.max_size() / 2, TreeStructureError::kResourceLimit);
+        index.assign(index.size() * 2, FlowLink{});
+        for (std::size_t i = 0; i < states.size(); ++i) index[slot(states[i])] = FlowLink{i};
+        pos = slot(fact);
+      }
+      const FlowLink id{states.size()};
+      states.push_back(fact);
+      index[pos] = id;
+      return {*id};
     };
-    if (output == InitializationOutput::kEquations)
-      for (const auto& reference : flow.references) {
+    const auto literal = [](bool initialized) {
+      return initialized ? FlowInitializationValue::kInitialized : FlowInitializationValue::kUninitialized;
+    };
+    const auto observation = [&](LiveBinding fact) {
+      FlowInitializationInput input;
+      local(fact, [&](bool value) { input = literal(value); },
+            [&](LiveBinding source) { input = intern(source); });
+      return input;
+    };
+    const auto root = [&](LiveBinding fact) { roots.Insert(fact); };
+    if (output == InitializationOutput::kEquations) {
+      // Earlier cuts are independent of executable completions. Preserve
+      // the certified prefix when one later reference needs a block state.
+      for (std::size_t i = program.observations.size(); i < flow.references.size(); ++i) {
+        const auto& reference = flow.references[i];
         RequireTree(reference.point.value < size && reference.binding.value < flow.bindings.size(),
                     TreeStructureError::kOwnership);
-        local({reference.point, reference.binding}, [](bool) {}, add);
+        program.observations.push_back(observation({reference.point, reference.binding}));
       }
+    }
     // The joint solver observes this program through the reference table.
     // Standalone placement proofs also query definition and transport points.
     if (output == InitializationOutput::kProofs) {
@@ -319,84 +355,39 @@ std::variant<FlowInitializations,TreeStructureError> PrepareInitializations(
     // Block-entry states form an intersection lattice. Starting at true,
     // entry/reset/unknown transfer counterexamples propagate once. A reachable
     // ungrounded cycle always has such an incoming source; gen cuts are explicit.
-    using ClauseInput = std::variant<FlowInitializationValue, LiveBinding>;
-    struct PendingClause {
-      FlowInitializationId target;
-      ClauseInput input;
-      FlowLink completion;
-    };
-    std::pmr::vector<PendingClause> pending(&memory);
-    const auto literal = [](bool initialized) {
-      return initialized ? FlowInitializationValue::kInitialized : FlowInitializationValue::kUninitialized;
-    };
-    // Discover dependencies and emit their clauses together. Distinct edges
-    // between the same points can have different executable completion guards.
-    for (std::size_t i = 0; i < states.size(); ++i) {
-      const auto [fact, target] = states[i];
-      bool predecessor = false;
-      if (fact.point != flow.entry) {
-        for (auto edge = flow.events[fact.point.value].incoming; edge; edge = flow.edges[*edge].incoming) {
-          const auto& incoming = flow.edges[*edge];
-          if (!reached(incoming.from)) continue;
-          predecessor = true;
-          const auto constant = [&](bool value) { pending.push_back({target, literal(value), edge}); };
-          if (flow.TransferBinding(fact.binding, incoming) != FlowUnitTransfer::kPreserved) {
-            constant(false);
-          } else {
-            local({incoming.from, fact.binding}, constant, [&](LiveBinding source) {
-              pending.push_back({target, source, edge});
-              add(source);
-            });
-          }
-        }
-      }
-      if (!predecessor) pending.push_back({target, literal(false), std::nullopt});
-    }
-    facts.Clear();
-    std::sort(states.begin(), states.end(), [&](const State& left, const State& right) {
-      return left.fact < right.fact;
-    });
-    const auto find = [&](LiveBinding fact) {
-      const auto position = std::lower_bound(states.begin(), states.end(), fact,
-          [&](const State& state, LiveBinding key) {
-            return state.fact < key;
-          });
-      RequireTree(position != states.end() && position->fact == fact, TreeStructureError::kOwnership);
-      return position->id;
-    };
-    program.states = states.size();
-    program.clauses.resize(pending.size());
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-      const auto& clause = pending[i];
-      const auto* value = std::get_if<FlowInitializationValue>(&clause.input);
-      const FlowInitializationInput input = value ? FlowInitializationInput{*value}
-          : FlowInitializationInput{find(std::get<LiveBinding>(clause.input))};
-      const auto completion = clause.completion ? std::optional{*clause.completion} : std::nullopt;
-      program.clauses[i] = {clause.target, input, completion};
-    }
-    std::pmr::vector<PendingClause>(&memory).swap(pending);
-    const auto observation = [&](LiveBinding fact) {
-      FlowInitializationInput input;
-      local(fact, [&](bool value) { input = literal(value); },
-          [&](LiveBinding source) { input = find(source); });
-      return input;
-    };
-    if(output==InitializationOutput::kEquations) {
-      for (std::size_t i = 0; i < flow.references.size(); ++i) {
-        const auto& reference = flow.references[i];
-        program.observations[i] = observation({reference.point, reference.binding});
-      }
-      std::pmr::vector<State>(&memory).swap(states);
-      program.reachability = FlowReachability::FromDominance(flow, result.order, std::move(incoming));
-      *equations=std::move(program);
-      return result;
-    }
     struct Observation { LiveBinding fact; FlowInitializationInput input; };
     std::pmr::vector<Observation> observations(&memory);
     observations.reserve(roots.Size());
     roots.ForEach([&](LiveBinding fact) { observations.push_back({fact, observation(fact)}); });
     roots.Clear();
-    std::pmr::vector<State>(&memory).swap(states);
+    // Discover dependencies and emit their clauses together. Distinct edges
+    // between the same points can have different executable completion guards.
+    for (std::size_t i = 0; i < states.size(); ++i) {
+      // Interning a predecessor can relocate the state vector.
+      const auto fact = states[i];
+      const FlowInitializationId target{static_cast<std::uint32_t>(i)};
+      bool predecessor = false;
+      if (fact.point != flow.entry) {
+        for (auto edge = flow.events[fact.point.value].incoming; edge; edge = flow.edges[*edge].incoming) {
+          const auto& link = flow.edges[*edge];
+          if (!reached(link.from)) continue;
+          predecessor = true;
+          const FlowInitializationInput input =
+              flow.TransferBinding(fact.binding, link) == FlowUnitTransfer::kPreserved
+                  ? observation({link.from, fact.binding}) : FlowInitializationInput{literal(false)};
+          program.clauses.push_back({target, input, *edge});
+        }
+      }
+      if (!predecessor) program.clauses.push_back({target, literal(false), std::nullopt});
+    }
+    program.states = states.size();
+    std::pmr::vector<LiveBinding>(&memory).swap(states);
+    std::pmr::vector<FlowLink>(&memory).swap(index);
+    if (output == InitializationOutput::kEquations) {
+      program.reachability = FlowReachability::FromDominance(flow, result.order, std::move(incoming));
+      *equations = std::move(program);
+      return result;
+    }
     struct Dependency {std::uint32_t target;std::optional<std::uint32_t> next;};
     std::pmr::vector<Dependency> dependencies(&memory);
     std::pmr::vector<std::optional<std::uint32_t>> heads(&memory);
@@ -465,7 +456,8 @@ std::variant<FlowInitializations, TreeStructureError> AnalyzeFlowInitializationQ
   return PrepareInitializations(flow, queries, InitializationOutput::kRequestedProofs, nullptr, &order);
 }
 std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializationProgram(
-    const RecoveryFlow& flow, std::optional<FlowInitializationOrder>* retain, RecoveryTopology* topology) {
+    const RecoveryFlow& flow, std::optional<FlowInitializationOrder>* retain, RecoveryTopology* topology,
+    FlowDominanceCache* local) {
   if (retain) retain->reset();
   const MethodPerformanceScope performance(MethodPhase::kFlowInitialization, true);
   FlowInitializationProgram result;
@@ -477,7 +469,7 @@ std::variant<FlowInitializationProgram,TreeStructureError> BuildFlowInitializati
     return result;
   }
   const auto* shared = topology && topology->Matches(flow) ? topology : nullptr;
-  auto prepared=PrepareInitializations(flow,{},InitializationOutput::kEquations,&result,nullptr,shared);
+  auto prepared=PrepareInitializations(flow,{},InitializationOutput::kEquations,&result,nullptr,shared,local);
   if(const auto* error=std::get_if<TreeStructureError>(&prepared))return *error;
   if (topology && !shared)
     topology->Capture(flow, std::get<FlowInitializations>(prepared).order, result.reachability);

@@ -15,16 +15,13 @@ namespace abcd::analysis::detail {
 constexpr std::uint32_t kAbsent = UINT32_MAX;
 constexpr std::uint32_t kFirstTreeStamp = 1;
 struct DfsNode {
-  std::uint32_t number = 0;
-  std::uint32_t parent = kAbsent;
   std::uint32_t semi = 0;
   std::uint32_t label = kAbsent;
   std::uint32_t ancestor = kAbsent;
-  std::uint32_t idom = kAbsent;
-  std::uint32_t bucket_head = kAbsent;
-  std::uint32_t bucket_next = kAbsent;
-  std::uint32_t child_head = kAbsent;
-  std::uint32_t child_next = kAbsent;
+  // Semidominator buckets are drained before child indexing starts.
+  // Both phases append a vertex to at most one intrusive list.
+  std::uint32_t head = kAbsent;
+  std::uint32_t next = kAbsent;
 };
 struct IndexedDfsNode : DfsNode {
   std::uint32_t pred_begin = 0;
@@ -129,30 +126,25 @@ class DominatorBuilder {
     if (count >= kAbsent) return DominatorError::kResourceLimit;
     std::size_t edges = 0;
     bool entry_reaches_other = false;
-    if constexpr (kLinkedSuccessors) {
+    if constexpr (kLinkedPredecessors) {
+      edges = graph_.EdgeCount();
+      if (edges >= kAbsent || !Allocate(tree_.nodes, count)) return DominatorError::kResourceLimit;
+      // The adapter verifies both chains in physical order. Before DFS
+      // it can use the result intervals as scratch and restore zeroes.
+      if (!graph_.ValidateLinks(tree_.nodes, entry_, entry_reaches_other))
+        return DominatorError::kInvalidEdge;
+      tree_.work.edge_visits += edges;
+    } else if constexpr (kLinkedSuccessors) {
       if (graph_.EdgeCount() >= kAbsent) return DominatorError::kResourceLimit;
-      std::size_t outgoing = 0, incoming = 0;
       for (std::uint32_t node = 0; node < count; ++node) {
         for (auto edge = graph_.FirstOutgoing(node); edge != kAbsent; edge = graph_.NextOutgoing(edge)) {
           ++tree_.work.edge_visits;
-          if (outgoing == graph_.EdgeCount() || !graph_.ValidOutgoing(node, edge))
+          if (edges == graph_.EdgeCount() || !graph_.ValidOutgoing(node, edge))
             return DominatorError::kInvalidEdge;
-          ++outgoing;
+          ++edges;
           entry_reaches_other |= node == entry_ && graph_.Successor(edge) != entry_;
         }
-        if constexpr (kLinkedPredecessors) {
-          for (auto edge = graph_.FirstIncoming(node); edge != kAbsent; edge = graph_.NextIncoming(edge)) {
-            ++tree_.work.edge_visits;
-            if (incoming == graph_.EdgeCount() || !graph_.ValidIncoming(node, edge)) return DominatorError::kInvalidEdge;
-            ++incoming;
-          }
-        }
       }
-      if constexpr (kLinkedPredecessors) {
-        if (outgoing != graph_.EdgeCount() || incoming != graph_.EdgeCount())
-          return DominatorError::kInvalidEdge;
-      }
-      edges = outgoing;
     } else {
       for (std::size_t from=0;from<graph_.Size();++from) {
         if (!graph_.Valid(from))
@@ -171,8 +163,9 @@ class DominatorBuilder {
         edges += graph_.Count(from);
       }
     }
-    if (edges >= kAbsent || !Allocate(tree_.nodes, count))
-      return DominatorError::kResourceLimit;
+    if constexpr (!kLinkedPredecessors) {
+      if (edges >= kAbsent || !Allocate(tree_.nodes, count)) return DominatorError::kResourceLimit;
+    }
     // With no exit from the entry, self-edges and disconnected components
     // cannot add a reachable node. All edges still passed validation above.
     if (!entry_reaches_other) {
@@ -183,13 +176,18 @@ class DominatorBuilder {
       else tree_.entry_reaches_cycle = graph_.Count(entry_) != 0;
       return std::move(tree_);
     }
-    if (!Allocate(nodes_, count) || !Allocate(order_, count) ||
-        !Allocate(stack_, count))
+    if (!Allocate(order_, count) || !Allocate(stack_, count))
       return DominatorError::kResourceLimit;
+    // An edge to a previously visited vertex may bypass its DFS parent.
+    // If every edge respects that parent, no path can enter a proper
+    // descendant of a subtree root without visiting the root first.
+    // Each DFS parent then dominates its child and is a direct predecessor,
+    // hence its immediate dominator. DFS intervals are already final.
+    if (Discover()) return std::move(tree_);
+    if (!Allocate(nodes_, count)) return DominatorError::kResourceLimit;
     if constexpr (!kBidirectional) {
       if (!Allocate(predecessors_, edges)) return DominatorError::kResourceLimit;
     }
-    Discover();
     if constexpr (!kBidirectional) IndexPredecessors();
     ComputeParents();
     IndexTree();
@@ -204,13 +202,12 @@ class DominatorBuilder {
     return true;
   }
 
-  void Discover() {
+  bool Discover() {
+    bool parents_dominate = true;
     tree_.entry_reaches_cycle = false;
     const auto discover = [&](std::uint32_t node) {
       order_[reachable_++] = node;
-      nodes_[node].number = reachable_;
-      nodes_[node].semi = reachable_;
-      nodes_[node].label = node;
+      tree_.nodes[node].begin = reachable_;
     };
     discover(entry_);
     std::size_t depth = 1;
@@ -226,9 +223,7 @@ class DominatorBuilder {
         else return frame.next == graph_.Count(frame.node);
       };
       if (end()) {
-        // `end` has no tree-interval meaning until IndexTree. Reuse it to
-        // distinguish a completed DFS vertex from one still on the stack.
-        tree_.nodes[frame.node].end = kFirstTreeStamp;
+        tree_.nodes[frame.node].end = reachable_ + kFirstTreeStamp;
         --depth;
         continue;
       }
@@ -241,14 +236,20 @@ class DominatorBuilder {
       };
       const auto target = next();
       ++tree_.work.edge_visits;
-      if (nodes_[target].number != 0) {
-        tree_.entry_reaches_cycle |= tree_.nodes[target].end == 0;
+      auto& successor = tree_.nodes[target];
+      if (successor.begin != 0) {
+        // The active stack is exactly the ancestor chain of the source.
+        // Back edges (including self loops) cannot bypass a parent.
+        if (!successor.end) tree_.entry_reaches_cycle = true;
+        else if (parents_dominate && tree_.nodes[successor.parent->value].end)
+          parents_dominate = false;
         continue;
       }
-      nodes_[target].parent = frame.node;
+      successor.parent = BlockId{frame.node};
       discover(target);
       stack_[depth++] = {target, first(target)};
     }
+    return parents_dominate;
   }
 
   template<class Visit>
@@ -311,6 +312,8 @@ class DominatorBuilder {
     for (std::uint32_t i = reachable_ - 1; i != 0; --i) {
       const auto vertex = order_[i];
       auto& node = nodes_[vertex];
+      const auto dfs_parent = tree_.nodes[vertex].parent->value;
+      node.label = vertex;
       const auto single = [&] {
         if constexpr (kLinkedPredecessors) {
           const auto edge = graph_.FirstIncoming(vertex);
@@ -323,13 +326,18 @@ class DominatorBuilder {
         // A reachable non-entry vertex with one incoming edge is discovered
         // through that edge. Its DFS parent is its semidominator and immediate
         // dominator. Other vertices still use the same LINK and parent bucket.
-        node.semi = nodes_[node.parent].number;
-        node.idom = node.parent;
+        node.semi = tree_.nodes[dfs_parent].begin;
+        // The provisional DFS parent is already final.
       } else {
+        node.semi = i + 1;
         const auto consider = [&](std::uint32_t pred) {
           ++tree_.work.edge_visits;
-          if (nodes_[pred].number != 0)
-            node.semi = std::min(node.semi, nodes_[Eval(pred)].semi);
+          // Earlier vertices (including the root) are still unlinked.
+          // Their EVAL is their own DFS number. Later vertices already
+          // have a label and semidominator from this descending pass.
+          const auto rank = tree_.nodes[pred].begin;
+          if (rank != 0)
+            node.semi = std::min(node.semi, rank <= i + 1 ? rank : nodes_[Eval(pred)].semi);
         };
         if constexpr (kLinkedPredecessors) {
           for (auto edge = graph_.FirstIncoming(vertex); edge != kAbsent; edge = graph_.NextIncoming(edge))
@@ -341,27 +349,29 @@ class DominatorBuilder {
           for (std::uint32_t j = 0; j < node.pred_count; ++j)
             consider(predecessors_[node.pred_begin + j]);
         }
-        auto& bucket = nodes_[order_[node.semi - 1]].bucket_head;
-        node.bucket_next = bucket;
+        auto& bucket = nodes_[order_[node.semi - 1]].head;
+        node.next = bucket;
         bucket = vertex;
       }
-      node.ancestor = node.parent;  // LINK(parent, vertex), simple LT variant.
-      auto& parent = nodes_[node.parent];
-      auto pending = parent.bucket_head;
-      parent.bucket_head = kAbsent;
+      node.ancestor = dfs_parent;  // LINK(parent, vertex), simple LT variant.
+      auto& parent = nodes_[dfs_parent];
+      auto pending = parent.head;
+      parent.head = kAbsent;
       while (pending != kAbsent) {
         auto& candidate = nodes_[pending];
         const auto label = Eval(pending);
-        candidate.idom =
-            nodes_[label].semi < candidate.semi ? label : node.parent;
-        pending = candidate.bucket_next;
+        // LINK has consumed this vertex's DFS parent. Use the result
+        // slot for its tentative dominator until the forward correction.
+        tree_.nodes[pending].parent = BlockId{
+            nodes_[label].semi < candidate.semi ? label : dfs_parent};
+        pending = candidate.next;
       }
     }
     for (std::uint32_t i = 1; i < reachable_; ++i) {
-      auto& node = nodes_[order_[i]];
-      if (node.idom != order_[node.semi - 1])
-        node.idom = nodes_[node.idom].idom;
-      tree_.nodes[order_[i]].parent = BlockId{node.idom};
+      const auto vertex = order_[i];
+      auto& parent = tree_.nodes[vertex].parent;
+      if (parent->value != order_[nodes_[vertex].semi - 1])
+        parent = tree_.nodes[parent->value].parent;
     }
   }
 
@@ -369,13 +379,14 @@ class DominatorBuilder {
     for (std::uint32_t i = reachable_; i > 1; --i) {
       const auto vertex = order_[i - 1];
       auto& node = nodes_[vertex];
-      node.child_next = nodes_[node.idom].child_head;
-      nodes_[node.idom].child_head = vertex;
+      auto& first = nodes_[tree_.nodes[vertex].parent->value].head;
+      node.next = first;
+      first = vertex;
     }
     std::uint32_t stamp = kFirstTreeStamp;
     tree_.nodes[entry_].begin = stamp++;
     std::size_t depth = 1;
-    stack_[0] = {entry_, nodes_[entry_].child_head};
+    stack_[0] = {entry_, nodes_[entry_].head};
     while (depth != 0) {
       auto& frame = stack_[depth - 1];
       if (frame.next == kAbsent) {
@@ -383,9 +394,9 @@ class DominatorBuilder {
         --depth;
       } else {
         const auto child = frame.next;
-        frame.next = nodes_[child].child_next;
+        frame.next = nodes_[child].next;
         tree_.nodes[child].begin = stamp++;
-        stack_[depth++] = {child, nodes_[child].child_head};
+        stack_[depth++] = {child, nodes_[child].head};
       }
     }
   }

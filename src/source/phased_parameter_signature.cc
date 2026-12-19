@@ -421,9 +421,10 @@ void VerifyPhasedDefaultRecovery(const FunctionTree& tree,
            flow.actions[access.base.value]);
       const auto& base = *flow.actions[access.base.value];
       edges(start, {{flow.expressions[access.base.value], FlowCompletion::kNormal}});
-      Need(event.property && event.property->phase == FlowPropertyPhase::kReceiver &&
-           event.property->reference.value < flow.properties.size());
-      const auto& reference = flow.properties[event.property->reference.value];
+      const auto site = event.Property();
+      Need(site && site->phase == FlowPropertyPhase::kReceiver &&
+           site->reference.value < flow.properties.size());
+      const auto& reference = flow.properties[site->reference.value];
       Need(reference.kind == FlowReferenceKind::kRead && reference.site == ports.initializer &&
            reference.base == access.base && base.normal == reference.acquisition &&
            reference.receiver == action.before && reference.normal == ports.missing &&

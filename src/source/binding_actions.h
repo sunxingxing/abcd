@@ -27,23 +27,24 @@ class BindingActions {
     const auto action_less=[&](const Action& a,const Action& b){return a<b;};
     if (!std::is_sorted(actions.begin(),actions.end(),action_less))
       std::sort(actions.begin(),actions.end(),action_less);
-    actions.erase(std::unique(actions.begin(),actions.end()),actions.end());
-    // Every forest edge examines only the actions at its predecessor.
-    // Keep point order, but find its row without searching all action sites.
-    if(!actions.empty()) {
-      RequireTree(actions.size()<=std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      action_offsets.resize(count+1);
-      for(const auto& action:actions) {
-        RequireTree(action.point.value<count,Error::kOwnership);
-        ++action_offsets[static_cast<std::size_t>(action.point.value)+1];
-      }
-      for(std::size_t i=1;i<action_offsets.size();++i) {
-        action_offsets[i]+=action_offsets[i-1];
-      }
+    // Sorted actions already delimit every row. Fill skipped points with
+    // the current offset as we compact duplicates, including empty gaps.
+    if (actions.empty()) return;
+    RequireTree(actions.back().point.value < count, Error::kOwnership);
+    action_offsets.reserve(static_cast<std::size_t>(actions.back().point.value) + 2);
+    std::uint32_t used = 0;
+    for (const auto action : actions) {
+      if (used && actions[used - 1] == action) continue;
+      RequireTree(used < UINT32_MAX, Error::kResourceLimit);
+      if (action.point.value >= action_offsets.size())
+        action_offsets.resize(static_cast<std::size_t>(action.point.value) + 1, used);
+      actions[used++] = action;
     }
+    actions.resize(used);
+    action_offsets.push_back(used);
   }
   std::span<const Action> ActionsAt(FlowPoint point) const {
-    if(action_offsets.empty())return {};
+    if(action_offsets.empty() || point.value >= action_offsets.size() - 1)return {};
     const auto first=action_offsets[point.value];
     const auto last=action_offsets[static_cast<std::size_t>(point.value)+1];
     return std::span<const Action>{actions}.subspan(first,last-first);

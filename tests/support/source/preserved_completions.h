@@ -48,7 +48,7 @@ inline std::size_t CheckPreservedCompletions(const source::FunctionTree& tree,co
           std::holds_alternative<SuperCallExpr>(tree.expressions[event.expression->value].expression);
       if(!paused&&!super)continue;
       ++observed;PreservationCheck(event.expression&&event.effect==ExpressionEvaluation::kRequired);
-      const auto owner=flow.expression_owners[event.expression->value];
+      const auto owner=flow.ExpressionOwner(*event.expression);
       if(owner)PreservationCheck(std::find(elisions.statements.begin(),elisions.statements.end(),*owner)==elisions.statements.end());
       if(super) {
         PreservationCheck(event.MayInvokeUserCode(FlowCompletion::kNormal)&&event.MayInvokeUserCode(FlowCompletion::kThrow));

@@ -490,6 +490,7 @@ int Export(const std::filesystem::path& input,
   }
   const bool cache_complete = verified_hit && prefetched.size() == selected.size();
   const auto probe_ns = performance_summary && probe_cache ? ElapsedNs(probe_start) : 0;
+  const auto workers = static_cast<unsigned>(std::min<std::size_t>(requested_workers, selected.size()));
   const bool build_indexes = emit_source && !file_failure && !selected.empty() && !cache_complete;
   const auto index_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   std::int64_t census_ns = 0;
@@ -500,7 +501,8 @@ int Export(const std::filesystem::path& input,
     // scans when a complete census could not be retained.
     const auto scanned = [&]() -> std::optional<analysis::CreationSiteInstructions> {
       using Sites = analysis::CreationSiteInstructions;
-      if (!source_cache || file.Snapshot().empty()) return Sites::Collect(file, *header, *index);
+      if (!source_cache || file.Snapshot().empty())
+        return Sites::CollectIndexed(file, *header, *index, {}, nullptr, workers);
       try {
         {
           const auto saved = source_cache->LoadSites(file.Size());
@@ -513,7 +515,7 @@ int Export(const std::filesystem::path& input,
           }
         }
         std::string data;
-        auto fresh = Sites::CollectIndexed(file, *header, *index, {}, &data);
+        auto fresh = Sites::CollectIndexed(file, *header, *index, {}, &data, workers);
         if (fresh && data.size() <= file.Size() && !file.CheckReadConsistency())
           source_cache->StoreSites(data);
         return fresh;
@@ -553,7 +555,7 @@ int Export(const std::filesystem::path& input,
   std::vector<structure::RecordSourcePath> source_paths;
   if (emit_source) {
     // Plan the shared file namespace once, before starting record workers.
-    auto planned = structure::PlanRecordSourcePathSet(file, *header, *index, bundle_owner);
+    auto planned = structure::PlanRecordSourcePathSet(file, *header, *index, bundle_owner, workers);
     if (const auto code = process_failed(0)) return *code;
     if (const auto* error = std::get_if<structure::PathError>(&planned)) {
       if (!file_failure) {
@@ -603,7 +605,6 @@ int Export(const std::filesystem::path& input,
   const auto setup_ns = ElapsedNs(started);
   PhaseTotals phases;
   std::size_t source_bytes = 0;
-  const auto workers = static_cast<unsigned>(std::min<std::size_t>(requested_workers, selected.size()));
   auto prepare = [&](std::size_t ordinal) -> PreparedRecord {
     const auto i = selected[ordinal];
     const auto& record = index->records[i];

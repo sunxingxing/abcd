@@ -8,6 +8,7 @@
 #include <limits>
 #include <type_traits>
 
+#include "../phase_arena.h"
 #include "edge_copies.h"
 
 namespace abcd::source {
@@ -15,12 +16,16 @@ inline void RequireCopy(bool condition, CopyError error) { if (!condition) throw
 struct CopyDestination { analysis::ValueId value; std::uint32_t row; };
 class CopyIndex {
  public:
-  explicit CopyIndex(std::span<const ParallelCopy> copies) {
+  explicit CopyIndex(std::span<const ParallelCopy> copies, PhaseArena& arena) : copies_(copies), items_(&arena) {
     RequireCopy(copies.size() <= std::numeric_limits<std::uint32_t>::max(), CopyError::kResourceLimit);
     items_.reserve(copies.size());
+    bool ordered = true;
     for (std::size_t i = 0; i < copies.size(); ++i) {
-      items_.push_back({copies[i].destination, static_cast<std::uint32_t>(i)});
+      const auto value = copies[i].destination;
+      if (i && !(items_.back().value < value)) ordered = false;
+      items_.push_back({value, static_cast<std::uint32_t>(i)});
     }
+    if (ordered) return;  // Strict order already proves uniqueness.
     std::sort(items_.begin(), items_.end(), [&](auto a, auto b) { return a.value < b.value; });
     for (std::size_t i = 1; i < items_.size(); ++i) {
       RequireCopy(items_[i - 1].value != items_[i].value, CopyError::kDuplicateDestination);
@@ -32,8 +37,13 @@ class CopyIndex {
     if (found == items_.end() || found->value != value) return {};
     return found->row;
   }
+  // Replay only the immutable parallel assignment that built this index.
+  // No scheduler state participates in the independent token simulation.
+  void Verify(const EdgeCopies& plan) const;
+
  private:
-  std::vector<CopyDestination> items_;
+  std::span<const ParallelCopy> copies_;
+  std::pmr::vector<CopyDestination> items_;
 };
 inline bool SameCopyValue(const analysis::ValueOperand& a, const analysis::ValueOperand& b) {
   if (a.index() != b.index()) return false;

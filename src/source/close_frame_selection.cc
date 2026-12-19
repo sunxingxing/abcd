@@ -1018,9 +1018,9 @@ std::optional<FrameMarkerPlacement> PlaceFrameMarkers(const FunctionTree& tree, 
       return true;
     };
     if (!claim(before)) return {};
-    if (source.property) {
-      if (source.property->reference.value >= flow.properties.size()) return {};
-      const auto& property = flow.properties[source.property->reference.value];
+    if (const auto site = source.Property()) {
+      if (site->reference.value >= flow.properties.size()) return {};
+      const auto& property = flow.properties[site->reference.value];
       if (property.owner != source.owner || property.exceptions.thrown != port->thrown ||
           (action ? property.exceptions != action->exceptions : bool(property.exceptions.finalizer)) ||
           property.site != source.expression)

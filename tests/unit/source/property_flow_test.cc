@@ -97,6 +97,27 @@ void PropertyState(bool emit,bool computed,bool read,bool reverse) {
   Check(flow.properties.size()==1);
   const auto& property=flow.properties[0];Check(property.site==access&&property.base==base);
   Check(flow.actions.empty()); // No unused raw-phase bridge on source-only input.
+  // Each property phase is independently replaceable. All untouched rows
+  // and links must still agree with a fresh physical graph.
+  for (const auto point : {property.acquisition, property.receiver, property.key_conversion, property.access}) {
+    RecoveryFlow retired;
+    retired.events = flow.events;
+    retired.edges = flow.edges;
+    auto& stale = retired.events[point.value];
+    stale.SetProperty({FlowPropertyId{17}, FlowPropertyPhase::kAccess});
+    stale.discarded = DiscardedId{31};
+    stale.effects.reset();
+    stale.original_effect_valid = true;
+    const auto rebuilt = std::get<RecoveryFlow>(BuildRecoveryFlow(f.tree, projection, std::move(retired)));
+    Check(rebuilt.events == flow.events && rebuilt.edges.size() == flow.edges.size());
+    for (std::size_t i = 0; i < flow.edges.size(); ++i) {
+      const auto& a = flow.edges[i];
+      const auto& b = rebuilt.edges[i];
+      Check(a.from == b.from && a.to == b.to && a.completion == b.completion &&
+            a.incoming == b.incoming && a.outgoing == b.outgoing &&
+            a.present == b.present && a.active == b.active);
+    }
+  }
   // A model adapter supplies phase identities explicitly. Receiver checking
   // begins after operand/RHS evaluation; acquisition cannot stand in for it.
   OriginalFlow raw{};raw.identity=f.tree.identity;raw.method=f.tree.method;
@@ -135,7 +156,8 @@ void PropertyState(bool emit,bool computed,bool read,bool reverse) {
   Check(source_only.original_handlers.empty()&&source_only.original_handlers.capacity()==0);
   Check(property.kind==(read?FlowReferenceKind::kRead:FlowReferenceKind::kWrite));
   Check(flow.events[property.acquisition.value].kind==FlowEventKind::kPropertyReference);
-  Check(flow.events[property.access.value].property==FlowPropertySite{FlowPropertyId{0},FlowPropertyPhase::kAccess});
+  Check(flow.events[property.acquisition.value].Property()==FlowPropertySite{FlowPropertyId{0},FlowPropertyPhase::kAcquisition});
+  Check(flow.events[property.access.value].Property()==FlowPropertySite{FlowPropertyId{0},FlowPropertyPhase::kAccess});
   Check(flow.events[property.acquisition.value].effect==ExpressionEvaluation::kInert);
   Check(property.exceptions.thrown!=flow.terminal&&property.owner==inside[0]);
   const auto isThrow=[&](const auto& graph){return std::any_of(graph.edges.begin(),graph.edges.end(),[&](const auto& edge){return edge.active&&edge.from==property.key_conversion&&edge.to==property.exceptions.thrown&&edge.completion==FlowCompletion::kThrow;});};

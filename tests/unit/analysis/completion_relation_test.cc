@@ -5,6 +5,7 @@
 #include "abcd/analysis/exception_value_flow.h"
 #include "../../../src/analysis/capture_flow.h"
 #include "../../../src/analysis/completion_relation_inputs.h"
+#include "../../../src/analysis/completion_values.h"
 #include "../../../src/analysis/numeric_completion.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include <algorithm>
@@ -960,5 +961,34 @@ void Scale() {
   }
 }
 }
-int main(){PrivateEffectReplay();NormalizedYieldReplay();NormalizedPatternReplay();CapturedClosePrefix();CapturedCloseAwait();CapturedReturnForwarding();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
+static void PersistentEnvironments() {
+  RawEventArena raw;
+  PhaseArena scratch;
+  constexpr std::uint32_t count = 2049;
+  analysis::detail::CompletionValues values(raw, scratch, count);
+  const auto value = [](std::uint32_t i) {
+    analysis::detail::CompletionValue v{};
+    v.payload = SsaValueId{i};
+    return v;
+  };
+  for (auto size : {count, 1u, 2u, count}) {
+    std::uint32_t forward = 0, reverse = 0;
+    for (std::uint32_t i = 0; i < size; ++i) {
+      const auto previous = forward;
+      forward = values.Set(previous, {i}, value(i));
+      Check(!values.Get(previous, {i}));
+      Check(values.Set(forward, {i}, value(i)) == forward);
+    }
+    for (auto i = size; i != 0; --i) {
+      Check(values.Get(forward, {i - 1}) == value(i - 1));
+      reverse = values.Set(reverse, {i - 1}, value(i - 1));
+    }
+    Check(reverse == forward);
+    const auto changed = values.Set(forward, {0}, value(size));
+    Check(changed != forward && values.Get(forward, {0}) == value(0));
+    Check(values.Set(changed, {0}, value(0)) == forward);
+    values.Clear();
+  }
+}
+int main(){PersistentEnvironments();PrivateEffectReplay();NormalizedYieldReplay();NormalizedPatternReplay();CapturedClosePrefix();CapturedCloseAwait();CapturedReturnForwarding();Correlation();RefinedCompletions();ClosePriority();MaterializedUndefined();TerminalScopeExit();Nested();Targets();Variants();Cycles();SharedCloseSuffix();Scale();}
 

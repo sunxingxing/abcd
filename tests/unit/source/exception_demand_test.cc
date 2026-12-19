@@ -84,6 +84,15 @@ int main() {
     }
     const auto empty=std::get<FlowDemand>(AnalyzeFlowDemand(f));
     for(auto value:empty.retained)Check(!value);
+    // One region may own many nonadjacent reads. Activation must visit
+    // every saved point once, even when the first read is the only root.
+    for (unsigned i = 0; i < count; ++i) f.events[3*i+2].discarded = DiscardedId{0};
+    f.original_exception_evaluations = {FlowPoint{2}};
+    const auto shared = std::get<FlowDemand>(AnalyzeFlowDemand(f));
+    Check(shared.retained.front());
+    for (auto live : shared.definitions) Check(live);
+    f.original_exception_evaluations.clear();
+    for (unsigned i = 0; i < count; ++i) f.events[3*i+2].discarded = DiscardedId{i};
     for(unsigned kind=0;kind<6;++kind) {
       f.original_exceptions.clear();
       f.original_exception_evaluations.assign(count,std::nullopt);

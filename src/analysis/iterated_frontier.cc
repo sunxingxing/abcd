@@ -16,19 +16,31 @@
 namespace abcd::analysis {
 std::variant<PhiPlacement, IdfError> IdfIndex::Place(
     std::span<const BlockId> definitions, std::optional<std::span<const BlockId>> live_in) const {
-  return PlaceImpl(definitions, live_in, {}, nullptr);
+  try {
+    PhaseArena arena;
+    std::pmr::vector<BlockId> placed{&arena};
+    auto marked = PlaceInto(definitions, live_in, {}, nullptr, placed);
+    if (const auto* error = std::get_if<IdfError>(&marked)) return *error;
+    PhiPlacement result;
+    result.marked_blocks = std::get<std::size_t>(marked);
+    std::sort(placed.begin(), placed.end());
+    result.count_ = placed.size();
+    if (!placed.empty()) {
+      result.blocks_ = std::make_unique<BlockId[]>(placed.size());
+      std::copy(placed.begin(), placed.end(), result.blocks_.get());
+    }
+    return result;
+  } catch (const std::bad_alloc&) {
+    return IdfError::kResourceLimit;
+  }
 }
 
-std::variant<PhiPlacement, IdfError> IdfIndex::PlacePruned(
-    std::span<const BlockId> definitions, std::span<const BlockId> upward_uses, detail::IdfMarks* workspace) const {
-  return PlaceImpl(definitions, {}, upward_uses, workspace);
-}
-
-std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
+std::variant<std::size_t, IdfError> IdfIndex::PlaceInto(
     std::span<const BlockId> definitions,
     std::optional<std::span<const BlockId>> live_in,
     std::optional<std::span<const BlockId>> upward_uses,
-    detail::IdfMarks* workspace) const {
+    detail::IdfMarks* workspace, std::pmr::vector<BlockId>& placed) const {
+  placed.clear();
   using Marks = detail::IdfMarks;
   try {
     PhaseArena arena;
@@ -42,7 +54,7 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
     }
     const bool pruned = live_in || upward_uses;
     std::pmr::map<std::uint32_t, std::uint32_t> covered{memory};
-    std::pmr::vector<BlockId> roots{memory}, placed{memory};
+    std::pmr::vector<BlockId> roots{memory};
     const auto count = nodes_ ? count_ : 0;
     const auto shallower = [&](BlockId a, BlockId b) {
       return std::tie(nodes_[a.value].depth, nodes_[a.value].preorder) <
@@ -64,7 +76,6 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
         if (id.value >= count) return IdfError::kInvalidBlock;
         if (nodes_[id.value].preorder != 0) marks.Mark(id, Marks::kLive);
       }
-    PhiPlacement result;
     const auto report = [&](std::uint32_t begin, std::uint32_t end,
                             std::uint32_t depth) {
       if (begin == end) return;
@@ -77,7 +88,7 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
       // The bound follows the address-sized leaf domain, not input recursion.
       constexpr auto kRangeFrames =
           std::numeric_limits<std::size_t>::digits + 1;
-      std::array<Range, kRangeFrames> stack{};
+      std::array<Range, kRangeFrames> stack;
       std::size_t size = 1;
       stack[0] = {1, 0, leaves_};
       while (size != 0) {
@@ -126,14 +137,7 @@ std::variant<PhiPlacement, IdfError> IdfIndex::PlaceImpl(
       report(cursor, end, node.depth);
       covered.emplace(begin, end);
     }
-    result.marked_blocks = marks.Size();
-    std::sort(placed.begin(), placed.end());
-    result.count_ = placed.size();
-    if (!placed.empty()) {
-      result.blocks_ = std::make_unique<BlockId[]>(placed.size());
-      std::copy(placed.begin(), placed.end(), result.blocks_.get());
-    }
-    return result;
+    return marks.Size();
   } catch (IdfError error) {
     return error;
   } catch (const std::bad_alloc&) {

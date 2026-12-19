@@ -31,10 +31,22 @@ class MethodAnalysisContext::Recovery final {
     std::vector<Result> results;
     std::vector<Entry> entries;
     explicit OriginalGraph(const source::OriginalFlow*);
+    static bool CollectDomains(const source::RecoveryFlow&, std::span<ValueKinds>, const OriginalGraph*);
   };
   struct Base {
-    std::vector<Node> nodes;
-    source::RecoveryExpressions facts;
+    // The bootstrap has no initialized stores. Keep only the pure
+    // expression fields, next to the key checked on every later trial.
+    struct Row {
+      Node key;
+      std::optional<Symbol> binding;
+      std::optional<Literal> literal;
+      Expr root;
+      source::LexicalDependency lexical;
+      source::ExpressionEvaluation evaluation;
+      ValueKinds kinds;
+    };
+    std::vector<Row> rows;
+    std::size_t property_sites = 0;
   };
   // Only the pure transfer belongs to the syntax node. Original result
   // caps, reads, guards and numeric updates belong to the current solve.
@@ -46,7 +58,13 @@ class MethodAnalysisContext::Recovery final {
     // Fixed point of the canonical equation and its closed value cone.
     // Only the current solve can certify that this cone is still closed.
     source::NormalValueDomain fixed;
-    bool indexed = false, valid = false, negates = false;
+    bool indexed : 1 = false;
+    bool valid : 1 = false;
+    bool negates : 1 = false;
+    // Reverse syntax edge for a child whose proof can outlive a value wakeup.
+    // The solver admits it only while the parent uses its syntax equation.
+    bool proof_children_indexed : 1 = false;
+    source::FlowOptionalId<Expr> proof_parent;
   };
   std::vector<Transfer> transfers;
   struct Candidate {
@@ -85,8 +103,9 @@ class MethodAnalysisContext::Recovery final {
     previous_shape = shape;
     return recurring ? &topology : nullptr;
   }
-  std::variant<source::RecoveryFlow, source::TreeStructureError> BuildCandidate(
-      const source::FunctionTree&, source::LegacyFlowProjection, source::RecoveryFlow) const;
+  static source::FlowInitializationProgram BuildCandidate(
+      const source::FunctionTree&, source::LegacyFlowProjection, Recovery*, source::RecoveryFlow&,
+      std::optional<source::FlowInitializationOrder>&);
   std::unique_ptr<const Base> base;
   Candidate candidate;
  private:

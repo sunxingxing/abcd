@@ -627,8 +627,6 @@ std::variant<ForOfEvaluationPlan,ForOfIterationFailure> BuildForOfEvaluationPlan
     if(const auto* f=std::get_if<ForOfIdentityFailure>(&x))return ForOfIterationFailure{f->kind==ForOfIdentityError::kResourceLimit?Error::kResourceLimit:f->kind==ForOfIdentityError::kWorkLimit?Error::kWorkLimit:f->kind==ForOfIdentityError::kAcquisitionSemantics?Error::kAcquisitionSemantics:Error::kIdentity,{},f->operation};
     p.identity=std::get<ForOfIdentityIndex>(std::move(x));
     const ForOfEvaluationProofs proofs(g, i, p.identity);
-    auto y=proofs.ProveIterations();if(const auto* f=std::get_if<ForOfIterationFailure>(&y))return *f;
-    p.iteration=std::get<ForOfIterationProof>(std::move(y));
     auto z=proofs.BuildEvents(p.iteration);if(const auto* f=std::get_if<ForOfIterationFailure>(&z))return *f;
     p.events=std::get<ForOfEvents>(std::move(z));
     IndexDelegateReturns(g,i,p,q);
