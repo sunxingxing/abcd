@@ -46,6 +46,18 @@ class MethodAnalysisContext::Recovery final {
       std::optional<OpId> control;
       std::optional<ValueKinds> domain;
       bool indexed = false;
+      // Only the pure, active contribution survives. The row's raw domain
+      // is immutable once resolved. A new guard must still prove availability
+      // and install its own withdrawal before consuming this value.
+      source::NormalValueDomain operand, contribution;
+      source::NormalValueDomain Restrict(source::NormalValueDomain current) {
+        if (current.kinds.IsEmpty()) return {};
+        if (operand != current) {
+          operand = current;
+          contribution = current.Meet(*domain);
+        }
+        return contribution;
+      }
     };
     std::vector<Row> writes, declarations;
     Row* Resolve(const source::RecoveryFlow&, const source::FlowDefinition&, const OriginalGraph&);
@@ -69,26 +81,55 @@ class MethodAnalysisContext::Recovery final {
     std::vector<Row> rows;
     std::size_t property_sites = 0;
   };
-  // Only the pure transfer belongs to the syntax node. Original result
-  // caps, reads, guards and numeric updates belong to the current solve.
-  struct Transfer {
-    source::FlowOptionalId<Expr> first, second;
+  // One row per original ExprId. Only unguarded uses of this equation
+  // belong here. A second user or a changed producer uses the candidate list.
+  struct DependencyIndex {
+    source::FlowOptionalId<Expr> first, second, proof_parent;
+    bool Connect(Expr parent) {
+      if (!proof_parent) proof_parent = parent;
+      return *proof_parent == parent;
+    }
+  };
+  // Retain a pure equation solution, not an executable edge or proof bit.
+  // For a join, effective operands already exclude the inactive arms. The
+  // joined truth set and ordered kinds completely determine its result.
+  struct SettledAnalysis {
     ValueKinds left, right;
     source::TruthDomains truth;
-    source::NormalValueDomain output;
-    // Fixed point of the canonical equation and its closed value cone.
-    // Only the current solve can certify that this cone is still closed.
-    source::NormalValueDomain fixed;
+    source::NormalValueDomain output, fixed;
+    bool Matches(ValueKinds a, ValueKinds b, source::TruthDomains t) const {
+      return left == a && right == b && truth == t;
+    }
+    source::NormalValueDomain Merge(source::NormalValueDomain a, source::NormalValueDomain b) {
+      if (a.kinds.IsEmpty()) return b;
+      if (b.kinds.IsEmpty()) return a;
+      const auto mask = a.truth | b.truth;
+      if (!Matches(a.kinds, b.kinds, mask)) {
+        left = a.kinds;
+        right = b.kinds;
+        truth = mask;
+        output = a.Join(b);
+      }
+      return output;
+    }
+  };
+  // Co-locate keys and results. Candidate activation and invalidation bits
+  // are reset separately, including on rejected or interrupted proposals.
+  struct Transfer {
+    DependencyIndex dependencies;
+    SettledAnalysis settled;
     bool indexed : 1 = false;
     bool valid : 1 = false;
     bool negates : 1 = false;
+    // Strict transfers stay at bottom until every value operand arrives.
+    // Keep the last non-bottom solution across this activation barrier.
+    bool strict : 1 = false;
     // Inline one immutable reverse edge. Value operands also propagate
     // proof loss, while other syntax operands only propagate proof loss.
     bool proof_children_indexed : 1 = false;
     // Every operand of this canonical fixed point has a permanent reverse
     // edge. An input leaving its fixed point marks this row before use.
     bool closed_index : 1 = false;
-    source::FlowOptionalId<Expr> proof_parent;
   };
   std::vector<Transfer> transfers;
   // Overrides can introduce an alias even where the original equation

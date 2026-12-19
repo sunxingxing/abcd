@@ -3068,13 +3068,23 @@ std::optional<FlowPoint> FindOriginalPhase(const RecoveryFlow& flow,analysis::Wo
   if(current)if(const auto* point=std::get_if<FlowPoint>(&*current))return *point;
   return {};
 }
+static bool MatchesControlPhase(const RecoveryFlow& flow,analysis::WorkBlockId block,
+    analysis::ExceptionPhase phase,analysis::OpId operation) {
+  if(!flow.original||block.value>=flow.original->phases.size()||block.value>=flow.original_phases.size())return false;
+  const auto& original=flow.original->phases[block.value];const auto& current=flow.original_phases[block.value];
+  if(original.phase!=phase||original.operation!=operation||!current)return false;
+  const auto* control=std::get_if<FlowControlPhase>(&*current);
+  if(!control||control->operation!=operation)return false;
+  return true;
+}
+static FlowControlDomains ControlDomains(const FlowOriginalControl& control, TruthDomains truth) {
+  const auto& test = *control.test;
+  const auto evaluated = truth & test.evaluated;
+  return {evaluated, evaluated & test.true_values, evaluated & test.true_values.Complement()};
+}
 std::optional<FlowOriginalControl> FindOriginalControlPhase(const RecoveryFlow& flow,analysis::WorkBlockId block,
     analysis::ExceptionPhase phase,analysis::OpId operation) {
-  if(!flow.original||block.value>=flow.original->phases.size()||block.value>=flow.original_phases.size())return {};
-  const auto& original=flow.original->phases[block.value];const auto& current=flow.original_phases[block.value];
-  if(original.phase!=phase||original.operation!=operation||!current)return {};
-  const auto* control=std::get_if<FlowControlPhase>(&*current);
-  if(!control||control->operation!=operation)return {};
+  if (!MatchesControlPhase(flow, block, phase, operation)) return {};
   const auto occurrence=FindFlowOriginalControl(flow,operation);
   if(!occurrence||!occurrence->test)return {};
   return occurrence;
@@ -3118,10 +3128,11 @@ FlowOriginalProofState OriginalIncomingState(const RecoveryFlow& flow,const anal
       flow.original->edge_controls.size()!=flow.original->edges.size())return State::kUnavailable;
   const auto owner=flow.original->edge_controls[edge->value];
   if(!owner)return State::kAvailable;
-  auto control=FindFlowOriginalControl(flow,*owner);
-  if(control&&control->test&&!flow.original->phases.empty())
-    control=FindOriginalControlPhase(flow,flow.original->edges[edge->value].source,analysis::ExceptionPhase::kCommit,*owner);
-  if(!control)return State::kUnavailable;
+  const auto control = FindFlowOriginalControl(flow, *owner);
+  if (!control) return State::kUnavailable;
+  if (control->test && !flow.original->phases.empty() &&
+      !MatchesControlPhase(flow, flow.original->edges[edge->value].source,
+                           analysis::ExceptionPhase::kCommit, *owner)) return State::kUnavailable;
   // Unmodeled tests retain the coarse input-identity contract. A proved pure
   // component instead consumes its qualified input/path domain. Source guard,
   // occurrence count, completion and provenance remain joint-solver duties.
@@ -3129,10 +3140,10 @@ FlowOriginalProofState OriginalIncomingState(const RecoveryFlow& flow,const anal
   if(truths.empty())truths=flow.normal_truths;
   if(control->expression.value>=truths.size())return State::kUnavailable;
   if(truths[control->expression.value].Empty())return State::kPending;
-  const auto domains=OriginalControlDomains(flow,*owner,truths);if(!domains)return State::kUnavailable;
+  const auto domains = ControlDomains(*control, truths[control->expression.value]);
   switch(flow.original->edges[edge->value].kind) {
-    case analysis::FlowEdgeKind::kTaken:return domains->true_values.Empty()?State::kUnreachable:State::kAvailable;
-    case analysis::FlowEdgeKind::kFallthrough:return domains->false_values.Empty()?State::kUnreachable:State::kAvailable;
+    case analysis::FlowEdgeKind::kTaken:return domains.true_values.Empty()?State::kUnreachable:State::kAvailable;
+    case analysis::FlowEdgeKind::kFallthrough:return domains.false_values.Empty()?State::kUnreachable:State::kAvailable;
     default:return State::kAvailable;
   }
 }
@@ -3187,22 +3198,24 @@ std::optional<FlowControlDomains> OriginalControlDomains(const RecoveryFlow& flo
   const auto control=FindFlowOriginalControl(flow,id);if(!control||!control->test)return {};
   if(truths.empty())truths=flow.normal_truths;
   if(control->expression.value>=truths.size())return {};
-  const auto& test=*control->test;const auto evaluated=truths[control->expression.value]&test.evaluated;
-  return FlowControlDomains{evaluated,evaluated&test.true_values,evaluated&test.true_values.Complement()};
+  return ControlDomains(*control, truths[control->expression.value]);
 }
 NormalValueDomain OriginalControlResultDomains(const RecoveryFlow& flow,analysis::OpId id,std::span<const TruthDomains> truths) {
   const auto control=FindFlowOriginalControl(flow,id);
   if(!control||!control->test)return {};
-  const auto domains=OriginalControlDomains(flow,id,truths);if(!domains||domains->evaluated.Empty())return {};
+  if (truths.empty()) truths = flow.normal_truths;
+  if (control->expression.value >= truths.size()) return {};
+  const auto domains = ControlDomains(*control, truths[control->expression.value]);
+  if (domains.evaluated.Empty()) return {};
   switch(control->test->outcome) {
     case PureTruthOutcome::kDecision:return {};
     case PureTruthOutcome::kInput:
       if(control->expression.value>=flow.normal_kinds.size())return {};
-      return {flow.normal_kinds[control->expression.value],domains->evaluated};
+      return {flow.normal_kinds[control->expression.value],domains.evaluated};
     case PureTruthOutcome::kBoolean: {
       TruthDomains result;
-      if(!domains->true_values.Empty())result|=TruthDomains::Truthy();
-      if(!domains->false_values.Empty())result|=TruthDomains::One(TruthDomain::kFalsy);
+      if(!domains.true_values.Empty())result|=TruthDomains::Truthy();
+      if(!domains.false_values.Empty())result|=TruthDomains::One(TruthDomain::kFalsy);
       return {analysis::ValueKinds::Boolean(),result};
     }
   }

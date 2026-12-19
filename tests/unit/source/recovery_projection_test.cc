@@ -2078,6 +2078,25 @@ void SuspendedDefinitionContributions() {
   Check(scratch.withheld.size() == 1 && scratch.withheld.front() == boolean);
 }
 void IncrementalCandidates() {
+  {
+    using Recovery = analysis::MethodAnalysisContext::Recovery;
+    using K = analysis::ValueKinds;
+    const NormalValueDomain number{K::Number()}, boolean{K::Boolean()};
+    const auto both = number.Join(boolean);
+    Recovery::SettledAnalysis join;
+    Check(join.Merge(number, boolean) == both);
+    Check(join.Merge(number, {}) == number);
+    Check(join.Merge({}, boolean) == boolean);
+    Check(join.Merge(number, number) == number);
+    Check(join.Merge(number, boolean) == both);
+    Recovery::ProofIndex::Row proof;
+    proof.domain = K::Number();
+    Check(proof.Restrict(both) == number);
+    Check(proof.Restrict({}) == NormalValueDomain{});
+    Check(proof.operand == both);
+    Check(proof.Restrict(boolean) == NormalValueDomain{});
+    Check(proof.Restrict(both) == number);
+  }
   for (bool reverse : {false, true}) {
     Fixture f(8, reverse);
     analysis::MethodAnalysisContext::Recovery method(f.tree, &f.original, f.order, f.equations, f.plan.primitives);
@@ -2133,8 +2152,15 @@ void IncrementalCandidates() {
     std::fill(scratch.forward_heads.begin(), scratch.forward_heads.end(), FlowLink(0));
     const auto call = std::get<UnaryExpr>(f.tree.expressions[f.values[1].value].expression).operand;
     const auto callee = std::get<CallExpr>(f.tree.expressions[call.value].expression).callee;
-    Check(method.transfers.at(callee.value).proof_parent == call);
+    Check(method.transfers.at(callee.value).dependencies.proof_parent == call);
     Check(method.transfers.at(call.value).proof_children_indexed);
+    Check(scratch.occurrences.at(f.reads[1].value).WakesAction());
+    Check(!scratch.occurrences.at(f.values[1].value).WakesAction());
+    for (auto& state : scratch.occurrences) {
+      state.action = FlowKindScratch::ActionUse::kEffects;
+      state.wakes_parent = true;
+    }
+    compare();
     {
       // Isolate proof propagation from the source adapter's own edits.
       // An unmodeled callee invalidates the call, but not a replacement
@@ -2173,11 +2199,11 @@ void IncrementalCandidates() {
     Check(scratch.nodes.at(f.values[1].value).Settled());
     Check(!scratch.nodes.at(f.reads[1].value).Settled());
     Check(!scratch.nodes.at(f.results[1].value).Settled());
-    Check(method.transfers.at(f.reads[2].value).proof_parent == f.results[2]);
+    Check(method.transfers.at(f.reads[2].value).dependencies.proof_parent == f.results[2]);
     Check(scratch.occurrences.at(f.reads[2].value).wakes_parent);
     Check(method.transfers.at(f.values[1].value).closed_index);
     Check(method.transfers.at(f.stores[1].value).closed_index);
-    const auto saved = method.transfers.at(f.values[1].value).fixed;
+    const auto saved = method.transfers.at(f.values[1].value).settled.fixed;
     Check(!saved.kinds.IsEmpty());
     // Simulate a deleted edge, a changed target and a shorter next graph.
     auto& events = scratch.graph.events;
@@ -2221,11 +2247,11 @@ void IncrementalCandidates() {
     f.plan.read_literals[f.reads[2].value] = PrimitiveId{1};
     compare();
     Check(method.candidate.changed_bindings.size() == 1);
-    Check(method.transfers.at(f.values[1].value).fixed == saved);
+    Check(method.transfers.at(f.values[1].value).settled.fixed == saved);
     Check(scratch.nodes.at(f.reads[2].value).Settled());
     Check(!scratch.nodes.at(f.reads[2].value).Canonical());
     Check(!scratch.nodes.at(f.results[2].value).Canonical());
-    Check(method.transfers.at(f.reads[2].value).proof_parent == f.results[2]);
+    Check(method.transfers.at(f.reads[2].value).dependencies.proof_parent == f.results[2]);
     Check(!scratch.occurrences.at(f.reads[2].value).wakes_parent);
     // A fixed operand no longer needs a value wakeup. Proof withdrawal
     // remains independently observable through the existing cold oracle.
@@ -2235,7 +2261,7 @@ void IncrementalCandidates() {
           dep.target.value < f.tree.expressions.size() && dep.source.value < f.tree.expressions.size())
         Check(!scratch.nodes[dep.source.value].Settled() || !scratch.nodes[dep.target.value].Settled());
     }
-    Check(method.transfers.at(f.results[2].value).fixed.kinds.IsEmpty());
+    Check(method.transfers.at(f.results[2].value).settled.fixed.kinds.IsEmpty());
     Check(method.candidate.affected[f.results[2].value] && !method.candidate.affected[f.results[1].value]);
     f.plan.read_literals[f.reads[2].value].reset();
     compare();
@@ -2277,7 +2303,7 @@ void IncrementalCandidates() {
     Check(scratch.occurrences.at(f.values[1].value).base_equation);
     Check(!scratch.occurrences.at(f.stores[1].value).dirty_input);
     Check(scratch.nodes.at(f.stores[1].value).Canonical());
-    Check(method.transfers.at(callee.value).proof_parent == call);
+    Check(method.transfers.at(callee.value).dependencies.proof_parent == call);
     auto flow = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input())).flow;
     RecoveryTopology topology;
     std::optional<FlowInitializationOrder> retained;
@@ -3399,7 +3425,9 @@ void RawConditionalClosure(bool reverse) {
     auto checked = projection;
     checked.checked_inputs = &method.inputs;
     auto reused = std::get<RecoveryProjection>(TryPrepareRecoveryProjection(t, checked, input, &scratch));
-    if (!use_literal) Check(!scratch.nodes[result.value].Settled());
+    Check(scratch.nodes[result.value].Settled() == use_literal);
+    const auto dynamic = std::get<ConditionalExpr>(t.expressions[result.value].expression).consequent;
+    Check(scratch.occurrences[dynamic.value].wakes_parent == !use_literal);
     Check(reused.flow.normal_truths == direct.flow.normal_truths);
     Check(reused.flow.normal_kinds == direct.flow.normal_kinds);
     Check(reused.flow.events == direct.flow.events);
