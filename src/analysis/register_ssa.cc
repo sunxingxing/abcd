@@ -10,6 +10,7 @@
 #include "register_ssa_builder.h"
 #include "dominator_builder.h"
 #include "idf_marks.h"
+#include "../phase_arena.h"
 
 namespace abcd::analysis {
 DominatorResult detail::RegisterFlow::RawDominators(BlockId entry) const {
@@ -129,13 +130,16 @@ std::size_t RegisterSsa::AllocatedBytes() const {
 
 std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
                                                     const IdfIndex& index) {
-  std::pmr::vector<std::uint32_t> rows{&memory};
+  // One generation table for the whole builder, including the first
+  // nonempty query. Reuse the output vector across bindings.
+  PhaseArena arena;
+  std::pmr::vector<std::uint32_t> rows{&arena};
+  std::pmr::vector<BlockId> placed{&arena};
   std::optional<detail::IdfMarks> workspace;
-  bool promote = false;
   bool allow_workspace = true;
   const auto release_workspace = [&] {
     workspace.reset();
-    std::pmr::vector<std::uint32_t>{&memory}.swap(rows);
+    std::pmr::vector<std::uint32_t>{&arena}.swap(rows);
     allow_workspace = false;
   };
   for (std::size_t binding = 0; binding < uses.Bindings().size(); ++binding) {
@@ -145,26 +149,19 @@ std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
     // Complete placement supports sparse state queries through persistent
     // snapshots without fabricating a read of every binding at every query.
     // It uses the same indexed IDF; no per-binding whole-CFG walk is added.
-    if (placement == SsaPlacement::kComplete) {
-      auto placed_result = index.Place(definitions, {});
-      if (const auto* error = std::get_if<IdfError>(&placed_result)) return *error;
-      const auto& placed = std::get<PhiPlacement>(placed_result);
-      for (const auto block : placed.Blocks()) {
-        phis.push_back({block, id, {}});
-      }
-      continue;
-    }
-    if (upward.empty()) continue;
-    if (allow_workspace && !workspace && promote) {
+    const bool complete = placement == SsaPlacement::kComplete;
+    if (!complete && upward.empty()) continue;
+    if (allow_workspace && !workspace) {
       try {
         rows.resize(index.count_);
-        workspace.emplace(&memory, rows);
+        workspace.emplace(&arena, rows);
       } catch (const std::bad_alloc&) {
         release_workspace();
       }
     }
     const auto place = [&] {
-      return index.PlacePruned(definitions, upward, workspace ? &*workspace : nullptr);
+      return index.PlaceInto(definitions, {}, complete ? std::nullopt : std::optional{upward},
+                             workspace ? &*workspace : nullptr, placed);
     };
     auto placed_result = place();
     if (const auto* error = std::get_if<IdfError>(&placed_result);
@@ -174,9 +171,7 @@ std::optional<IdfError> RegisterSsa::Builder::Place(const RegisterUses& uses,
     }
     if (const auto* error = std::get_if<IdfError>(&placed_result))
       return *error;
-    const auto& placed = std::get<PhiPlacement>(placed_result);
-    if (!workspace) promote = placed.marked_blocks > index.count_ / 2;
-    for (const auto block : placed.Blocks()) {
+    for (const auto block : placed) {
       try {
         phis.push_back({block, id, {}});
       } catch (const std::bad_alloc&) {

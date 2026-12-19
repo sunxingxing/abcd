@@ -27,7 +27,6 @@ struct FlowKindScratch {
     decltype(RecoveryFlow::statements) statements;
     decltype(RecoveryFlow::expressions) expressions;
     decltype(RecoveryFlow::value_uses) value_uses;
-    decltype(RecoveryFlow::expression_owners) expression_owners;
     decltype(RecoveryFlow::statement_semantics) statement_semantics;
     decltype(RecoveryFlow::statement_order) statement_order;
     decltype(RecoveryFlow::original_effects) original_effects;
@@ -64,7 +63,6 @@ struct FlowKindScratch {
       swap(statements, flow.statements);
       swap(expressions, flow.expressions);
       swap(value_uses, flow.value_uses);
-      swap(expression_owners, flow.expression_owners);
       swap(statement_semantics, flow.statement_semantics);
       swap(statement_order, flow.statement_order);
       swap(original_effects, flow.original_effects);
@@ -84,9 +82,8 @@ struct FlowKindScratch {
   PhaseArena arena;
   struct NodeId { std::uint32_t value; };
   enum class DependencyKind : std::uint8_t { kValue, kNumeric, kProvenance, kReadiness, kEffects, kControl };
-  struct Guard { FlowLink edge; bool user_code = false; };
-  struct Constant { NodeId target; NormalValueDomain value; Guard guard; FlowLink next; };
-  struct Invalidation { NodeId target; Guard guard; FlowLink next; };
+  struct Constant { NodeId target; NormalValueDomain value; FlowLink next; };
+  struct Invalidation { NodeId target; FlowLink next; };
   std::pmr::vector<Constant> constants{&arena};
   std::pmr::vector<Invalidation> invalidations{&arena};
   struct ProofArc { NodeId target; FlowLink next; };
@@ -94,9 +91,8 @@ struct FlowKindScratch {
   std::pmr::vector<FlowLink> proof_heads{&arena};
   struct Dependency {
     NodeId source, target;
-    FlowLink definition, next, guarded_next, input_next;
+    FlowLink definition, next, guarded_next;
     FlowLink edge;
-    bool user_code;
     DependencyKind kind;
   };
   // Keep hot scheduling flags together. The worklist is worker-private.
@@ -106,9 +102,13 @@ struct FlowKindScratch {
     bool propagated : 1 = false;
     bool kinds_dirty : 1 = false;
     bool truth_dirty : 1 = false;
-    bool settled : 1 = false;
     bool resolved : 1 = false;
-    bool canonical : 1 = false;
+    // Only a dynamic equation can have lost part of its domain to an
+    // original proof. Fixed rows are certified against the unrestricted value.
+    enum class Result : std::uint8_t { kDynamic, kRestricted, kFixed, kCanonical };
+    Result result : 2 = Result::kDynamic;
+    bool Settled() const { return result == Result::kFixed || result == Result::kCanonical; }
+    bool Canonical() const { return result == Result::kCanonical; }
   };
 
   // Preserve stable row IDs and never relocate a completed block. When a
@@ -139,7 +139,12 @@ struct FlowKindScratch {
   };
 
   enum class ValueOccurrence : std::uint8_t { kUnmodeled, kRead, kNumeric };
-  struct EdgeInputs { FlowLink dependencies, constants, invalidations; };
+  // An identity transfer is dormant until its one guard activates. Its
+  // link then moves to the source's use chain for the rest of this solve.
+  struct Forward { NodeId source, target; FlowLink next; };
+  std::pmr::vector<Forward> forwards{&arena};
+  std::pmr::vector<FlowLink> forward_heads{&arena};
+  struct EdgeInputs { FlowLink dependencies, constants, invalidations, forwards, callbacks, commits; };
   // Reconstruct every element, including after an interrupted solve. Nothing
   // moved into FlowNormalKinds may borrow these arrays.
   template<class T>
@@ -151,28 +156,39 @@ struct FlowKindScratch {
   std::pmr::vector<analysis::ValueKinds> entries{&arena}, original_results{&arena};
   std::pmr::vector<ValueOccurrence> occurrences{&arena};
   std::pmr::vector<std::uint8_t> original_entries{&arena}, effect_demand{&arena}, normal_stores{&arena};
-  std::pmr::vector<FlowOptionalId<ExprId>> value_operands{&arena};
+  // Completion edges always retain their own execution bit. Only those
+  // guarding contributions need input lists.
+  std::pmr::vector<FlowLink> edge_rows{&arena};
   std::pmr::vector<EdgeInputs> edge_inputs{&arena};
-  std::pmr::vector<FlowLink> incoming{&arena}, observer_next{&arena};
+  // Each active contribution is monotone within one joint solve. Once a
+  // fact loses provenance its entire suspended join becomes admissible.
+  void Suspend(std::size_t facts, std::size_t fact, NormalValueDomain contribution) {
+    if (contribution.kinds.IsEmpty()) return;
+    if (withheld.empty()) withheld.resize(facts);
+    withheld[fact] = withheld[fact].Join(contribution);
+  }
+  std::pmr::vector<NormalValueDomain> withheld{&arena};
+  std::pmr::vector<FlowLink> observer_next{&arena};
   std::pmr::vector<std::size_t> missing{&arena};
-  std::pmr::vector<FlowEventEffects> effects{&arena};
   std::pmr::vector<ExpressionEvaluation> assignments{&arena};
   std::pmr::vector<std::optional<NodeId>> captured_nodes{&arena}, catch_values{&arena}, catch_entries{&arena};
   std::pmr::vector<FlowDefinitionId> catch_roots{&arena};
   enum class InitializationState : std::uint8_t {kUnreachable=0,kUninitialized=1,kInitialized=2,kMixed=3};
   enum class StoreRetention : std::uint8_t {kObservable,kPrivateAssignment,kInitialization};
   struct InitializationLink {FlowLink source_next,completion_next;};
+  std::vector<FlowReadCompletion> read_completions;
   std::pmr::vector<InitializationState> initialization_states{&arena};
   std::pmr::vector<StoreRetention> store_retention{&arena};
   std::pmr::vector<InitializationLink> initialization_links{&arena};
   std::pmr::vector<FlowLink> initialization_heads{&arena}, initialization_edges{&arena}, observers{&arena};
 
-  void Reset(std::size_t count) {
+  void Reset(std::size_t count, std::size_t value_count) {
     dependencies.Reset();
+    withheld.clear();
     nodes.clear();
     nodes.resize(count);
     heads.clear();
-    heads.resize(count);
+    heads.resize(value_count);
     pending.clear();
     pending.reserve(count);
   }

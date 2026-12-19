@@ -59,7 +59,14 @@ void SmallExhaustive() {
       analysis::ValueId{2}, analysis::ValueId{3}, analysis::IntegerLiteral{7}};
   for (const auto& a : sources) for (const auto& b : sources) for (const auto& c : sources) {
     const std::array copies{ParallelCopy{{0}, a}, ParallelCopy{{1}, b}, ParallelCopy{{2}, c}};
-    static_cast<void>(Plan(copies));
+    const auto ordered = Plan(copies);
+    const std::array shuffled{copies[2], copies[0], copies[1]};
+    const auto reordered = Plan(shuffled);
+    Check(std::holds_alternative<std::uint64_t>(VerifyEdgeCopies(shuffled, ordered)));
+    Check(std::holds_alternative<std::uint64_t>(VerifyEdgeCopies(copies, reordered)));
+    const std::array duplicate{copies[2], copies[0], copies[2]};
+    Check(std::get<CopyError>(VerifyEdgeCopies(duplicate, ordered)) == CopyError::kDuplicateDestination);
+    Check(std::get<CopyError>(BuildEdgeCopies(duplicate)) == CopyError::kDuplicateDestination);
   }
 }
 enum class Shape { kChain, kCycle, kFanout, kDisjointSwaps };
@@ -78,7 +85,6 @@ void Scaling() {
         copies.push_back({{i}, analysis::ValueId{source}});
       }
       const auto plan = Plan(copies);
-      constexpr std::uint64_t kWorkPerCopyLogBound = 64;
       Check(plan.temporaries == (shape == Shape::kCycle ? 1U : shape == Shape::kDisjointSwaps ? count / 2 : 0U));
     }
   }

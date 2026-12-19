@@ -26,16 +26,25 @@ auto Key(const CellStorage& storage) {
   const auto& incoming = std::get<IncomingCell>(storage);
   return std::tuple(storage.index(), incoming.depth.value, incoming.slot.value);
 }
-void Environment(const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments, CellFlow flow) {
-  const auto checked = flow == CellFlow::kPhased
-      ? analysis::VerifyPhasedValueEnvironments(graph, environments)
-      : analysis::VerifyValueEnvironments(graph, environments);
-  if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&checked)) {
-    if (*error == analysis::ValueEnvironmentError::kResourceLimit) throw Error::kResourceLimit;
-    if (*error == analysis::ValueEnvironmentError::kWorkLimit) throw Error::kWorkLimit;
-    throw Error::kEnvironment;
+// One immutable input pair per build or standalone verification. Never
+// carry this proof into a later call, even with the same revision numbers.
+struct CheckedEnvironment {
+  const analysis::ValueProgram& graph;
+  const analysis::ValueEnvironments& environments;
+  const CellFlow flow;
+
+  CheckedEnvironment(const analysis::ValueProgram& program, const analysis::ValueEnvironments& values,
+                     CellFlow kind) : graph(program), environments(values), flow(kind) {
+    const auto checked = flow == CellFlow::kPhased
+        ? analysis::VerifyPhasedValueEnvironments(graph, environments)
+        : analysis::VerifyValueEnvironments(graph, environments);
+    if (const auto* error = std::get_if<analysis::ValueEnvironmentError>(&checked)) {
+      if (*error == analysis::ValueEnvironmentError::kResourceLimit) throw Error::kResourceLimit;
+      if (*error == analysis::ValueEnvironmentError::kWorkLimit) throw Error::kWorkLimit;
+      throw Error::kEnvironment;
+    }
   }
-}
+};
 std::vector<analysis::OpId> Allocations(const analysis::ValueEnvironments& environments) {
   std::vector<analysis::OpId> result;
   result.resize(environments.flow.environments.Size());
@@ -163,82 +172,89 @@ std::size_t RenewalBindingCount(const analysis::ValueProgram& graph) {
   return proof.resets.size() + proof.carries.size();
 }
 
+void CheckPlan(const CheckedEnvironment& input, const CellPlan& plan) {
+  const auto& [graph, environments, flow] = input;
+  Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
+  Require(plan.operations.size() == graph.ops.size() && plan.accesses.size() == environments.flow.bindings.size(),
+          Error::kCoverage);
+  // Environment verification proves a bijection of allocation IDs. Verify
+  // the plan's inverse directly against each original allocation site.
+  const auto& allocations = plan.allocations;
+  Require(allocations.size() == environments.flow.allocations.size(), Error::kStorage);
+  for (const auto& site : environments.flow.allocations)
+    Require(site.environment.value < allocations.size() &&
+            allocations[site.environment.value].value == site.instruction, Error::kStorage);
+  std::vector<std::uint8_t> seen;
+  if (!plan.accesses.empty()) seen.resize(graph.ops.size());
+  std::vector<std::uint8_t> demanded;
+  demanded.resize(plan.cells.size());
+  // Validate sort order before binary searching caller-supplied cells.
+  for (std::size_t c = 1; c < plan.cells.size(); ++c) {
+    Require(Key(plan.cells[c - 1].storage) < Key(plan.cells[c].storage), Error::kStorage);
+  }
+  for (const auto& demand : plan.demands) {
+    const auto storage = DemandStorage(graph, environments, allocations, demand);
+    const auto cell = FindCell(plan, storage);
+    Require(cell.has_value(), Error::kStorage);
+    demanded[cell->value] = 1;
+  }
+  for (const auto& demand : plan.entry_demands) {
+    const auto cell = FindCell(plan, demand);
+    Require(cell.has_value(), Error::kStorage);
+    demanded[cell->value] = 1;
+  }
+  Require(flow==CellFlow::kNormal||plan.binding_demands.empty(),Error::kAccess);
+  for(const auto& demand:plan.binding_demands) {
+    BindingStorage(graph,environments,demand);
+    const auto cell=FindCell(plan,demand);Require(cell.has_value(),Error::kStorage);demanded[cell->value]=1;
+  }
+  std::size_t next = 0;
+  for (std::size_t c = 0; c < plan.cells.size(); ++c) {
+    const auto& cell = plan.cells[c];
+    Require(c <= std::numeric_limits<std::uint32_t>::max() && cell.first == next && (cell.count != 0 || demanded[c]) &&
+        cell.count <= plan.accesses.size() - next, Error::kCoverage);
+    std::optional<analysis::OpId> previous;
+    bool observed = demanded[c] != 0;
+    for (std::uint32_t i = 0; i < cell.count; ++i) {
+      const auto& access = plan.accesses[next++];
+      Require(access.operation.value < graph.ops.size() && !seen[access.operation.value] &&
+          (!previous || *previous < access.operation), Error::kAccess);
+      const auto& op = graph.ops[access.operation.value];
+      Require(access.kind == Kind(op) && plan.operations[access.operation.value] == CellId{static_cast<std::uint32_t>(c)}, Error::kAccess);
+      if (access.kind == CellAccessKind::kStore) {
+        const auto& use = graph.uses[op.first_use.value];
+        Require(use.role == analysis::OperandRole::kStoredValue && use.purpose == analysis::ReadPurpose::kOperand, Error::kAccess);
+      }
+      observed |= access.kind == CellAccessKind::kLoad;
+      seen[access.operation.value] = 1; previous = access.operation;
+    }
+    Require(cell.observed == observed, Error::kCoverage);
+  }
+  Require(next == plan.accesses.size(), Error::kCoverage);
+  for (const auto& binding : environments.flow.bindings) {
+    const auto cell = plan.operations[binding.instruction];
+    Require(cell && cell->value < plan.cells.size() && !seen.empty() && seen[binding.instruction] &&
+        Key(plan.cells[cell->value].storage) == Key(Storage(binding.binding, allocations)), Error::kStorage);
+  }
+  for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+    Require(plan.operations[i].has_value() == (!seen.empty() && seen[i] != 0), Error::kCoverage);
+  }
+  Require(plan.renewals.size() == RenewalBindingCount(graph), Error::kCoverage);
+  for (std::size_t i = 1; i < plan.renewals.size(); ++i) {
+    Require(plan.renewals[i - 1].cell < plan.renewals[i].cell, Error::kStorage);
+  }
+  RenewalBindings(graph, plan, [&](const RenewedCellBinding& expected) {
+    const auto* actual = FindRenewedCell(plan, expected.cell);
+    Require(actual && *actual == expected, Error::kStorage);
+  });
+}
+
 std::variant<std::uint64_t, CellError> VerifyPlan(
     const analysis::ValueProgram& graph, const analysis::ValueEnvironments& environments,
     const CellPlan& plan, CellFlow flow) {
   try {
     Require(plan.revision == graph.revision && plan.cfg_revision == graph.cfg_revision, Error::kRevision);
-    Environment(graph, environments, flow);
-    Require(plan.operations.size() == graph.ops.size() && plan.accesses.size() == environments.flow.bindings.size(), Error::kCoverage);
-    auto allocations = Allocations(environments);
-    Require(plan.allocations.size() == allocations.size(), Error::kStorage);
-    for (std::size_t i = 0; i < allocations.size(); ++i) {
-      Require(plan.allocations[i] == allocations[i], Error::kStorage);
-    }
-    std::vector<std::uint8_t> seen;
-    seen.resize(graph.ops.size());
-    std::vector<std::uint8_t> demanded;
-    demanded.resize(plan.cells.size());
-    // Validate sort order before binary searching caller-supplied cells.
-    for (std::size_t c = 1; c < plan.cells.size(); ++c) {
-      Require(Key(plan.cells[c - 1].storage) < Key(plan.cells[c].storage), Error::kStorage);
-    }
-    for (const auto& demand : plan.demands) {
-      const auto storage = DemandStorage(graph, environments, allocations, demand);
-      const auto cell = FindCell(plan, storage);
-      Require(cell.has_value(), Error::kStorage);
-      demanded[cell->value] = 1;
-    }
-    for (const auto& demand : plan.entry_demands) {
-      const auto cell = FindCell(plan, demand);
-      Require(cell.has_value(), Error::kStorage);
-      demanded[cell->value] = 1;
-    }
-    Require(flow==CellFlow::kNormal||plan.binding_demands.empty(),Error::kAccess);
-    for(const auto& demand:plan.binding_demands) {
-      BindingStorage(graph,environments,demand);
-      const auto cell=FindCell(plan,demand);Require(cell.has_value(),Error::kStorage);demanded[cell->value]=1;
-    }
-    std::size_t next = 0;
-    for (std::size_t c = 0; c < plan.cells.size(); ++c) {
-      const auto& cell = plan.cells[c];
-      Require(c <= std::numeric_limits<std::uint32_t>::max() && cell.first == next && (cell.count != 0 || demanded[c]) &&
-          cell.count <= plan.accesses.size() - next, Error::kCoverage);
-      Require(c == 0 || Key(plan.cells[c - 1].storage) < Key(cell.storage), Error::kStorage);
-      std::optional<analysis::OpId> previous;
-      bool observed = demanded[c] != 0;
-      for (std::uint32_t i = 0; i < cell.count; ++i) {
-        const auto& access = plan.accesses[next++];
-        Require(access.operation.value < graph.ops.size() && !seen[access.operation.value] &&
-            (!previous || *previous < access.operation), Error::kAccess);
-        const auto& op = graph.ops[access.operation.value];
-        Require(access.kind == Kind(op) && plan.operations[access.operation.value] == CellId{static_cast<std::uint32_t>(c)}, Error::kAccess);
-        if (access.kind == CellAccessKind::kStore) {
-          const auto& use = graph.uses[op.first_use.value];
-          Require(use.role == analysis::OperandRole::kStoredValue && use.purpose == analysis::ReadPurpose::kOperand, Error::kAccess);
-        }
-        observed |= access.kind == CellAccessKind::kLoad;
-        seen[access.operation.value] = 1; previous = access.operation;
-      }
-      Require(cell.observed == observed, Error::kCoverage);
-    }
-    Require(next == plan.accesses.size(), Error::kCoverage);
-    for (const auto& binding : environments.flow.bindings) {
-      const auto cell = plan.operations[binding.instruction];
-      Require(cell && cell->value < plan.cells.size() && seen[binding.instruction] &&
-          Key(plan.cells[cell->value].storage) == Key(Storage(binding.binding, allocations)), Error::kStorage);
-    }
-    for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-      Require(plan.operations[i].has_value() == (seen[i] != 0), Error::kCoverage);
-    }
-    Require(plan.renewals.size() == RenewalBindingCount(graph), Error::kCoverage);
-    for (std::size_t i = 1; i < plan.renewals.size(); ++i) {
-      Require(plan.renewals[i - 1].cell < plan.renewals[i].cell, Error::kStorage);
-    }
-    RenewalBindings(graph, plan, [&](const RenewedCellBinding& expected) {
-      const auto* actual = FindRenewedCell(plan, expected.cell);
-      Require(actual && *actual == expected, Error::kStorage);
-    });
+    CheckPlan(CheckedEnvironment(graph, environments, flow), plan);
     return std::uint64_t{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -250,7 +266,7 @@ std::variant<CellPlan, CellError> BuildPlan(
     std::span<const IncomingCell> entry_demands = {}, std::span<const CellStorage> binding_demands = {}) {
   try {
     const analysis::EnsureMethodAnalysis method_analysis(graph);
-    Environment(graph, environments, flow);
+    const CheckedEnvironment input(graph, environments, flow);
     Require(environments.flow.bindings.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     auto allocations = Allocations(environments);
     std::vector<Candidate> candidates;
@@ -310,8 +326,7 @@ std::variant<CellPlan, CellError> BuildPlan(
     std::sort(plan.renewals.begin(), plan.renewals.end(), [&](const auto& a, const auto& b) {
       return a.cell < b.cell;
     });
-    const auto checked = VerifyPlan(graph, environments, plan, flow);
-    if (const auto* error = std::get_if<Error>(&checked)) return *error;
+    CheckPlan(input, plan);
     return plan;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

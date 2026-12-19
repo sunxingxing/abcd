@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <memory_resource>
+#include "../phase_arena.h"
 #include "for_of_events.h"
 #include "for_of_derivation.h"
 #include <stdexcept>
@@ -10,7 +11,7 @@ namespace {
 using namespace analysis;
 using Error=ForOfIterationError;
 struct EventChecks {
-  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+  PhaseArena memory;
   ForOfIterationFailure witness{Error::kCorrespondence};
   [[noreturn]] void Fail(Error e){witness.kind=e;throw witness;}
   template<class T>void Require(const T& v,Error e=Error::kCorrespondence){if(!v)Fail(e);}
@@ -18,9 +19,7 @@ struct EventChecks {
 };
 std::variant<ForOfEvents,ForOfIterationFailure> Project(
     const ValueProgram& g,const ExceptionControl& control,const ForOfIdentityIndex& identity,
-    const ForOfIterationProof& iteration,
-    const std::variant<std::uint64_t,ForOfIterationFailure>& verified) {
-  if(const auto* f=std::get_if<ForOfIterationFailure>(&verified))return *f;
+    const ForOfIterationProof& iteration) {
   try {
     EventChecks q;
     // Verification completed against the original flow and sealed ownership.
@@ -70,11 +69,16 @@ std::variant<ForOfEvents,ForOfIterationFailure> BuildForOfEvents(
     const abc::MethodBody& b,const ValueProgram& g,const PhasedValueInput& i,const ExceptionPlan& r,
     const ExceptionControl& c,const VerifiedProtocolRegionOwnership& o,SourceContract s,
     const ForOfIdentityIndex& x,const ForOfIterationProof& p){
-  return Project(g,c,x,p,VerifyForOfIterations(b,g,i,r,c,o,s,x,p));
+  auto verified=VerifyForOfIterations(b,g,i,r,c,o,s,x,p);
+  if(const auto* f=std::get_if<ForOfIterationFailure>(&verified))return *f;
+  return Project(g,c,x,p);
 }
 std::variant<ForOfEvents, ForOfIterationFailure> ForOfEvaluationProofs::BuildEvents(
-    const ForOfIterationProof& iteration) const {
-  return Project(graph_, input_.control, identity_, iteration, VerifyIterations(iteration));
+    ForOfIterationProof& output) const {
+  auto checked = ProveAndVerifyIterations();
+  if (const auto* f = std::get_if<ForOfIterationFailure>(&checked)) return *f;
+  output = std::get<ForOfIterationProof>(std::move(checked));
+  return Project(graph_, input_.control, identity_, output);
 }
 std::variant<std::uint64_t,ForOfIterationFailure> VerifyForOfEvents(
     const abc::MethodBody& b,const ValueProgram& g,const PhasedValueInput& i,const ExceptionPlan& r,

@@ -59,11 +59,13 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     LiveBindings facts(flow.events.size(), bindings, &memory);
     LiveBindings unavailable(flow.events.size(), bindings, &memory);
     std::pmr::vector<LiveBinding> pending(&memory);
-    std::pmr::vector<std::optional<FlowPoint>> heads(&memory),next(&memory);
+    // Only discarded reads wait for region activation. Keep each region's
+    // first read inline and link additional reads in reverse input order.
+    struct DeferredRead { FlowOptionalId<FlowPoint> point; FlowLink next; };
+    std::pmr::vector<DeferredRead> heads(&memory), extra(&memory);
     if(roots==Roots::kObservable) {
       result.retained.resize(flow.discarded.size());
       heads.resize(flow.discarded.size());
-      next.resize(flow.events.size());
     }
     if (solved && &solved->Projection().flow == &flow)
       result.liveness.reachable = solved->TakeReachability();
@@ -103,8 +105,11 @@ std::variant<LivenessResult,TreeStructureError> Solve(
     const auto retain=[&](DiscardedId id) {
       if(result.retained[id.value])return;
       result.retained[id.value]=1;
-      for(auto point=heads[id.value];point;point=next[point->value]) {
-        add({*point,*flow.events[point->value].read});
+      auto read = heads[id.value];
+      while (read.point) {
+        add({*read.point, *flow.events[read.point->value].read});
+        if (!read.next) break;
+        read = extra[*read.next];
       }
     };
     const auto retain_definition = [&](FlowDefinitionId id, const FlowEvent& event) {
@@ -124,7 +129,14 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       if(event.kind==FlowEventKind::kCopyInput)continue;
       const FlowPoint point{static_cast<std::uint32_t>(i)};
       if(roots==Roots::kObservable && event.discarded) {
-        next[i]=heads[event.discarded->value];heads[event.discarded->value]=point;
+        RequireTree(event.discarded->value < heads.size(), Error::kOwnership);
+        auto& head = heads[event.discarded->value];
+        if (head.point) {
+          const FlowLink previous{extra.size()};
+          extra.push_back(head);
+          head.next = previous;
+        }
+        head.point = point;
       } else add({point,*event.read});
     }
     if(roots==Roots::kObservable)for(std::size_t i=0;i<flow.discarded.size();++i) {

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "evaluation_members.h"
 #include "sendable_module_binding.h"
@@ -243,15 +244,18 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
     auto module_index = std::get<ModuleEvaluationIndex>(std::move(indexed_modules));
 
 
-    std::vector<std::uint8_t> pinned(graph.ops.size());
+    // These rows belong only to this planning or verification invocation.
+    // The published plan and the verifier have disjoint scratch lifetimes.
+    PhaseArena scratch;
+    std::pmr::vector<std::uint8_t> pinned(graph.ops.size(), 0, &scratch);
 
-    std::vector<std::uint8_t> literal_allocations;
+    std::pmr::vector<std::uint8_t> literal_allocations{&scratch};
     const auto mark_literal = [&](std::size_t i) {
       if (literal_allocations.empty()) literal_allocations.resize(graph.ops.size());
       literal_allocations[i] = 1;
     };
     std::vector<EvaluationUses> visible;
-    std::vector<std::size_t> environment_epochs;
+    std::pmr::vector<std::size_t> environment_epochs{&scratch};
     std::size_t environment_epoch = 0;
     if (plan.sendable_environments) {
       Require(flow == EvaluationFlow::kPhased && !plan.class_projection.sendable_stores.empty(), Error::kOwnership);
@@ -426,7 +430,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       }
     }
     Require(!has_spread || ArrayInitializations(plan), Error::kOwnership);
-    std::vector<std::optional<analysis::OpId>> literal_projection;
+    std::pmr::vector<std::optional<analysis::OpId>> literal_projection{&scratch};
     auto projected_literals = EvaluationMemberOwners(plan);
     Require(has_template==bool(plan.templates),Error::kOwnership);
     if(plan.templates){Require(VerifyTemplateConstructions(graph,plan.aliases,plan.call_spread_contract,*plan.templates),Error::kOwnership);
@@ -632,10 +636,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
 
     // Reuse the deepest expression stack across roots. No frame reference
     // survives a push. The visit marks still enforce acyclic ownership.
-    std::vector<EvaluationFrame> stack;
+    std::pmr::vector<EvaluationFrame> stack{&scratch};
     // Reserve a shallow expression path once, then grow on demand.
     stack.reserve(std::min<std::size_t>(graph.ops.size(), 16));
-    std::vector<EvaluationVisit> visits(graph.ops.size());
+    std::pmr::vector<EvaluationVisit> visits(graph.ops.size(), EvaluationVisit::kUnseen, &scratch);
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
       witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kPlan);

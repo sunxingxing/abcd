@@ -20,10 +20,10 @@ struct CopyDependency {
 std::variant<EdgeCopies, CopyError> BuildEdgeCopies(
     std::span<const ParallelCopy> copies) {
   try {
-    CopyIndex index(copies);
-    std::vector<CopyDependency> dependencies;
-    std::vector<std::uint32_t> ready;
-    dependencies.resize(copies.size());
+    PhaseArena scratch;
+    const CopyIndex index(copies, scratch);
+    std::pmr::vector<CopyDependency> dependencies(copies.size(), &scratch);
+    std::pmr::vector<std::uint32_t> ready{&scratch};
     ready.reserve(copies.size());
     EdgeCopies result;
     constexpr std::size_t kMaximumStepsPerCopy = 2; // One write plus at most one cycle save.
@@ -79,8 +79,7 @@ std::variant<EdgeCopies, CopyError> BuildEdgeCopies(
         if (source.pending && source.users == 0) ready.push_back(*row.source);
       }
     }
-    const auto checked = VerifyEdgeCopies(copies, result);
-    if (const auto* error = std::get_if<CopyError>(&checked)) return *error;
+    index.Verify(result);
     return result;
   } catch (CopyError error) { return error;
   } catch (const std::bad_alloc&) { return CopyError::kResourceLimit;

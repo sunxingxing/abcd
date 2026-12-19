@@ -96,12 +96,13 @@ class IdfIndex {
 
  private:
   friend class RegisterSsa;
-  std::variant<PhiPlacement, IdfError> PlacePruned(
-      std::span<const BlockId> definitions, std::span<const BlockId> upward_uses, detail::IdfMarks*) const;
-  std::variant<PhiPlacement, IdfError> PlaceImpl(
+  // The public entry owns a sorted result. SSA consumes the unsorted
+  // sites immediately and orders all bindings together before renaming.
+  std::variant<std::size_t, IdfError> PlaceInto(
       std::span<const BlockId> definitions,
       std::optional<std::span<const BlockId>> live_in,
-      std::optional<std::span<const BlockId>> upward_uses, detail::IdfMarks*) const;
+      std::optional<std::span<const BlockId>> upward_uses, detail::IdfMarks*,
+      std::pmr::vector<BlockId>& placed) const;
   void TraceLiveIn(std::span<const BlockId> definitions,
       std::span<const BlockId> upward_uses, detail::IdfMarks&,
       std::pmr::vector<BlockId>&) const;

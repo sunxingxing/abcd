@@ -233,7 +233,7 @@ std::variant<FlowConstants,TreeStructureError> SolveConstants(
       }
     }
     const PointBindingIndex facts_by_point(std::span<const std::uint32_t>{fact_ids},
-        flow.events.size(), bindings, [&](std::uint32_t id) { return live_facts[id]; });
+        flow.events.size(), bindings, [&](std::uint32_t id) { return live_facts[id]; }, &scratch);
     const auto find_fact = [&](LiveBinding fact) -> std::optional<std::size_t> {
       if (selected_facts.empty()) return facts_by_point.Find(fact);
       const auto found = live_facts.Find(fact, [&](LiveBinding left, LiveBinding right) {

@@ -540,15 +540,35 @@ template <class Id> class FlowOptionalId {
 };
 struct FlowEvent {
   bool operator==(const FlowEvent&) const = default;
-  // Construction uses the typed kind/read/definition/expression/scope prefix.
+  FlowEvent() = default;
+  FlowEvent(FlowEventKind type, FlowOptionalId<SymbolId> symbol = {},
+            FlowOptionalId<FlowDefinitionId> write = {}, FlowOptionalId<ExprId> site = {},
+            FlowOptionalId<ScopeId> environment = {})
+      : kind(type), read(symbol), definition(write), expression(site), scope(environment) {}
+  // Keep the four byte-sized tags together, followed by the full-width IDs.
   FlowEventKind kind = FlowEventKind::kControl;
+  // Intrinsic effect at this event, refined with binding completion. State
+  // reads and successful writes remain observations even when this is inert.
+  ExpressionEvaluation effect = ExpressionEvaluation::kInert;
+  FlowProvenance provenance=FlowProvenance::kUnmodeled;
+  // Current-projection must-initialization at this lexical GetValue only.
+  // It says nothing about a subsequent conversion, call or successful store.
+  FlowReadCompletion read_completion=FlowReadCompletion::kUnproved;
   FlowOptionalId<SymbolId> read;
   FlowOptionalId<FlowDefinitionId> definition;
   FlowOptionalId<ExprId> expression;
   FlowOptionalId<ScopeId> scope;
   FlowOptionalId<DiscardedId> discarded;
   FlowOptionalId<StmtId> owner;
-  std::optional<FlowPropertySite> property;
+  FlowOptionalId<FlowPropertyId> property_id;
+  void SetProperty(FlowPropertySite site) {
+    property_id = site.reference;
+    property_phase = site.phase;
+  }
+  [[nodiscard]] std::optional<FlowPropertySite> Property() const {
+    if (!property_id) return {};
+    return FlowPropertySite{*property_id, property_phase};
+  }
   FlowOptionalId<FlowInputId> input;
   FlowLink incoming, outgoing;
   FlowOptionalId<StmtId> loop_environment;
@@ -562,22 +582,16 @@ struct FlowEvent {
     return kind == FlowEventKind::kEnumerationBind && effects &&
         effects->exceptional == analysis::ExceptionalCompletion::kImpossible;
   }
-  // Intrinsic effect at this event, refined with binding completion. State
-  // reads and successful writes remain observations even when this is inert.
-  ExpressionEvaluation effect = ExpressionEvaluation::kInert;
-  bool entry_evaluation=false;
-  bool original_effect_valid=false;
+  FlowPropertyPhase property_phase = FlowPropertyPhase::kAcquisition;
+  bool entry_evaluation : 1 = false;
+  bool original_effect_valid : 1 = false;
   // Exact private carry intrinsic checked in this projection. Effects are
   // already split at the corresponding raw read, write and throw boundaries.
-  bool carried_intrinsic=false;
+  bool carried_intrinsic : 1 = false;
   // A successful read of this invocation's receiver dominates this exact
   // native GetThisBinding. Projection edits must establish the fact anew.
-  bool initialized_receiver_read=false;
-  bool initialized_capture_read=false;
-  FlowProvenance provenance=FlowProvenance::kUnmodeled;
-  // Current-projection must-initialization at this lexical GetValue only.
-  // It says nothing about a subsequent conversion, call or successful store.
-  FlowReadCompletion read_completion=FlowReadCompletion::kUnproved;
+  bool initialized_receiver_read : 1 = false;
+  bool initialized_capture_read : 1 = false;
   [[nodiscard]] bool ResetsScopeUnit() const {
     return kind==FlowEventKind::kEnterScope||kind==FlowEventKind::kLeaveScope;
   }
@@ -900,7 +914,12 @@ struct RecoveryFlow {
   std::vector<StmtId> statement_order;
   // Actual owners after all expression projections, including transported
   // RHSs. Unmodeled occurrences remain absent; old AST owners are not proof.
-  std::vector<std::optional<StmtId>> expression_owners;
+  [[nodiscard]] std::optional<StmtId> ExpressionOwner(ExprId expression) const {
+    if (expression.value >= expressions.size()) return {};
+    const auto point = expressions[expression.value];
+    if (point.value >= events.size()) return {};
+    return events[point.value].owner;
+  }
   // Optional trial-only provenance. This records transformation dependence,
   // not binding equivalence or original SSA identity; empty outside a trial.
   std::vector<std::optional<SymbolId>> expression_transports;

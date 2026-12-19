@@ -33,7 +33,7 @@ std::uint64_t Run(std::uint32_t count) {
   const auto input = std::get<SemanticMethod>(BuildSemanticMethod(body, abc::ProfileId::kDynamic1206, frame.registers));
   const auto proof = std::get<SemanticProof>(VerifySemanticSource(body, input, frame.registers, frame.locals));
   const auto graph = std::get<ValueProgram>(ImportNormalValues(body, input, proof, frame));
-  const auto environments = std::get<ValueEnvironments>(BuildValueEnvironments(graph));
+  auto environments = std::get<ValueEnvironments>(BuildValueEnvironments(graph));
   const auto planned = BuildCellPlan(graph, environments);
   const auto* plan = std::get_if<CellPlan>(&planned);
   test::Check(plan && plan->cells.size() == count && plan->operations.size() == graph.ops.size());
@@ -84,6 +84,11 @@ std::uint64_t Run(std::uint32_t count) {
     test::Check(site.check == EvaluationInputCheck::kCellIdentity && site.operation == OpId{0});
     auto verified_cells = std::get<CellEvaluation>(BuildCellEvaluation(graph));
     test::Check(std::get<CellEvaluationError>(VerifyCellEvaluation(observed, verified_cells, &site)) == CellEvaluationError::kInternalIdentity);
+    // Published cells never carry the builder's local verification proof.
+    test::Check(std::holds_alternative<std::monostate>(VerifyCellEvaluation(graph, verified_cells)));
+    verified_cells.cells.allocations.clear();
+    test::Check(std::get<CellEvaluationError>(VerifyCellEvaluation(graph, verified_cells)) ==
+                CellEvaluationError::kInitialization);
     test::Check(site.check == EvaluationInputCheck::kCellIdentity && site.operation == OpId{0});
 
   }
@@ -142,6 +147,11 @@ std::uint64_t Run(std::uint32_t count) {
   if (count) {
     test::Check(FindCell(*plan, plan->cells.front().storage) == CellId{0});
     test::Check(!FindCell(*plan, IncomingCell{{0}, {0}}));
+    auto allocations = std::move(environments.flow.allocations);
+    environments.flow.allocations.clear();
+    test::Check(std::get<CellError>(VerifyCellPlan(graph, environments, *plan)) == CellError::kEnvironment);
+    test::Check(std::get<CellError>(BuildCellPlan(graph, environments)) == CellError::kEnvironment);
+    environments.flow.allocations = std::move(allocations);
     forged = *plan; ++forged.allocations[0].value;
     test::Check(std::get<CellError>(VerifyCellPlan(graph, environments, forged)) == CellError::kStorage);
     forged = *plan; forged.accesses[0].kind = CellAccessKind::kLoad;

@@ -5,6 +5,7 @@
 #include "abcd/analysis/method_roles.h"
 #include "abcd/analysis/creation_site_instructions.h"
 
+#include <algorithm>
 #include <unistd.h>
 
 #include "abcd/corpus/abc_file.h"
@@ -97,6 +98,25 @@ void Scale(std::uint32_t count, abcd::abc::LiteralTag tag = abcd::abc::LiteralTa
       test::Check(methods.size() == static_cast<unsigned>(enumerate));
       if (enumerate) test::Check(methods.front() == abc::MethodPosition{0});
     }
+    // Empty methods between coded ones still occupy their original slots.
+    // Cross multiple range boundaries and compare the serialized PC stream.
+    auto multi = index;
+    for (unsigned i = 0; i < 3; ++i) {
+      auto method = index.methods.front();
+      method.offset.value += i + 1;
+      multi.methods.push_back(method);
+    }
+    std::string one, many;
+    const auto serial = Census::CollectIndexed(file, header, multi, {}, &one);
+    const auto parallel = Census::CollectIndexed(file, header, multi, {}, &many, 3);
+    test::Check(serial && parallel && one == many);
+    test::Check(std::ranges::equal(serial->InstructionCounts(), parallel->InstructionCounts()));
+    test::Check(std::ranges::equal(serial->PropertyEnumerationMethods(), parallel->PropertyEnumerationMethods()));
+    test::Check(std::ranges::equal(serial->RoleUses(), parallel->RoleUses(), [](auto a, auto b) {
+      return a.caller == b.caller && a.slot == b.slot && a.kind == b.kind;
+    }));
+    multi.methods.back().code->instruction_bytes = header.file_size;
+    test::Check(!Census::CollectIndexed(file, header, multi, {}, nullptr, 3));
     cache.pop_back();
     test::Check(!Census::CollectIndexed(file, header, index, cache, nullptr));
   }

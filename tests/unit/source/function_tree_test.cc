@@ -1291,8 +1291,8 @@ void OriginalCatchValues(bool emit=false,unsigned form=0,unsigned copies=0,bool 
   bool observed=false;
   for(unsigned i=0;i<tree.expressions.size();++i)if(const auto* unary=std::get_if<UnaryExpr>(&tree.expressions[i].expression);unary&&unary->operation==TreeUnary::kNegate) {
     observed=true;
-    if(form>=2)Check(m.flow.expression_owners[i]&&m.expressions.evaluations[i]==ExpressionEvaluation::kRequired);
-    else Check(!m.flow.expression_owners[i]);
+    if(form>=2)Check(m.flow.ExpressionOwner(ExprId{static_cast<std::uint32_t>(i)})&&m.expressions.evaluations[i]==ExpressionEvaluation::kRequired);
+    else Check(!m.flow.ExpressionOwner(ExprId{static_cast<std::uint32_t>(i)}));
   }
   Check(observed);
   if(emit) {
@@ -2388,6 +2388,12 @@ void RetainedReceiverTrees() {
   }
 }
 void PointOrderedBindingFacts() {
+  const std::array<LiveBinding, 2> sparse{{{{2}, {5}}, {{6}, {3}}}};
+  const PointBindingIndex index(std::span<const LiveBinding>(sparse), 10, 7, std::identity{});
+  Check(index.Find({{2}, {5}}) == 0 && index.Find({{6}, {3}}) == 1);
+  for (unsigned point : {0U, 1U, 3U, 5U, 7U, 9U, 10U})
+    Check(!index.Find({{point}, {5}}));
+  Check(!index.Find({{6}, {2}}) && !index.Find({{2}, {6}}));
   for (const std::uint32_t points : {200U, 201U}) {
     for (const std::uint32_t bindings : {64U, 65U, 400U}) {
       LiveBindings facts(points, bindings);

@@ -112,6 +112,31 @@ void SuccessfulAllocation() {
   captures.unit_captures={{{2},{0}}};const std::array source{FlowUnitQuery{{0},{0}}};
   Check(std::get<FlowUnitRelations>(AnalyzeFlowUnits(captures,source)).queries[0]==FlowUnitRelation::kDifferent);
 }
+void IndependentGroups() {
+  auto flow = Graph(7, 3);
+  for (unsigned i = 0; i < 5; ++i) Link(flow, i, i + 1);
+  Link(flow, 5, 2);
+  flow.events[0].kind = FlowEventKind::kEnterScope;
+  flow.events[0].scope = ScopeId{1};
+  for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned point : {5U, 3U, 3U, 6U})
+      flow.references.push_back({{point}, {i}, FlowReferenceKind::kRead, ExprId{i}});
+  }
+  flow.bindings[1].allocation = FlowPoint{2};
+  const std::array queries{
+      FlowUnitQuery{{0},{0},FlowPoint{2}}, FlowUnitQuery{{0},{1},FlowPoint{2}},
+      FlowUnitQuery{{0},{2},FlowPoint{5}}, FlowUnitQuery{{0},{0},FlowPoint{2}}};
+  const auto result = std::get<FlowUnitRelations>(AnalyzeFlowUnits(flow, queries));
+  Check(result.queries[0] == FlowUnitRelation::kDifferent);
+  Check(result.queries[1] == FlowUnitRelation::kEquivalent);
+  Check(result.queries[2] == FlowUnitRelation::kUnmodeled);
+  Check(result.queries[3] == result.queries[0]);
+  for (std::size_t i = 0; i < queries.size(); ++i) {
+    const auto alone = std::get<FlowUnitRelations>(
+        AnalyzeFlowUnits(flow, std::span(queries).subspan(i, 1)));
+    Check(result.queries[i] == alone.queries[0]);
+  }
+}
 void Scale() {
   for(unsigned count:{1U,200U,201U,400U,800U}) {
     auto flow=Graph(count*2+1,count);std::vector<FlowUnitQuery> queries;
@@ -127,4 +152,4 @@ void Scale() {
   }
 }
 }
-int main(){Exhaustive();SuccessfulAllocation();Scale();}
+int main(){Exhaustive();SuccessfulAllocation();IndependentGroups();Scale();}

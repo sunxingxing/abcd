@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_FLOW_UNITS_H_
 #include "recovery_flow.h"
 namespace abcd::source {
+class FlowDominanceCache;
 struct FlowUnitQuery {
   ScopeId original;
   SymbolId current;
@@ -23,6 +24,6 @@ struct FlowUnitRelations {
 // sparse observation/fact-edge work. Each (point, lifetime pair) has at most four reset states. See
 // algorithms.md; dense binding demands are measured rather than discarded.
 [[nodiscard]] std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
-    const RecoveryFlow&,std::span<const FlowUnitQuery>);
+    const RecoveryFlow&,std::span<const FlowUnitQuery>, FlowDominanceCache* = nullptr);
 }
 #endif

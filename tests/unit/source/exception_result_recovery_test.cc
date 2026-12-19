@@ -118,8 +118,7 @@ void RelayedResult() {
       stage.after_operands = true;
       fixture.original.definitions.Find(stage.assignment)->origin =
           OriginalSavedDefinition{analysis::IntegerLiteral{7}, stage.operation};
-      fixture.flow.expression_owners.resize(fixture.flow.expressions.size());
-      fixture.flow.expression_owners[stage.root.value] = StmtId{0};
+      fixture.flow.events[fixture.flow.expressions[stage.root.value].value].owner = StmtId{0};
       fixture.flow.events[action.before.value].owner = StmtId{0};
     }
     fixture.flow.original_exceptions[0] = FlowOriginalException{
@@ -251,8 +250,7 @@ void ProjectedSavedReads() {
     constexpr FlowPoint query{9};
     flow.expressions.push_back(FlowPoint{1});
     flow.actions.resize(flow.expressions.size());
-    flow.expression_owners.resize(flow.expressions.size());
-    flow.expression_owners[root.value] = owner;
+    flow.events[flow.expressions[root.value].value].owner = owner;
     flow.events[query.value].owner = owner;
     original.canonical_values = {analysis::ValueId{0},
         analysis::ValueId{change == Change::kDifferentOperand ? 1U : 0U}};
@@ -305,8 +303,7 @@ void EquivalentReceiverSnapshots() {
     const FlowPoint shared_before{(count - 1) * 6 + 3};
     const ExprId shared_root{count};
     flow.actions.resize(flow.expressions.size());
-    flow.expression_owners.resize(flow.expressions.size());
-    flow.expression_owners[shared_root.value] = statement;
+    flow.events[flow.expressions[shared_root.value].value].owner = statement;
     flow.events[shared_before.value].owner = statement;
     for (std::uint32_t i = 0; i < count; ++i) {
       const ExprId input{i};
@@ -372,7 +369,6 @@ void ComposedPrefixSnapshots() {
     const bool separate = mode == Case::kSeparateEntries;
     Fixture fixture(2, false);
     auto& flow = fixture.flow;
-    flow.expression_owners.resize(flow.expressions.size());
     for (auto& event : flow.events) event.owner = StmtId{0};
     for (std::uint32_t i = 0; i < 2; ++i) {
       auto& stage = fixture.original.exception_stages[i];
@@ -383,7 +379,6 @@ void ComposedPrefixSnapshots() {
       saved.binding = definition.binding;
       stage.entry = stage.operation;
       saved.origin = OriginalSavedDefinition{analysis::IntegerLiteral{different && i ? 8 : 7}, stage.operation};
-      flow.expression_owners[i] = StmtId{0};
       flow.expressions[i] = FlowPoint{(i != 0) != separate ? 3U : 9U};
     }
     if (separate) {

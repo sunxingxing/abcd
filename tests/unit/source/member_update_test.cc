@@ -367,6 +367,18 @@ void Run(unsigned count, bool postfix = false, bool computed = false,
           const auto recovered =
               std::get<RecoveryProjection>(project(bindings, original));
           Check(recovered.flow.member_updates.size() == 1);
+          const auto& update = recovered.flow.member_updates.front();
+          for (const auto point : {update.get.before, update.set.before}) {
+            const auto property = recovered.flow.events[point.value].Property();
+            Check(property && property->phase == FlowPropertyPhase::kReceiver);
+            Check(property->reference.value < recovered.flow.properties.size());
+            const auto& reference = recovered.flow.properties[property->reference.value];
+            Check(reference.receiver == point);
+            Check(reference.kind == (point == update.get.before ? FlowReferenceKind::kRead
+                                                                : FlowReferenceKind::kWrite));
+            Check(recovered.flow.events[reference.access.value].Property() ==
+                  FlowPropertySite{property->reference, FlowPropertyPhase::kAccess});
+          }
           for (const auto& port : certificate.ports) {
             Check(recovered.flow.original_actions[port.operation.value]
                       .has_value());

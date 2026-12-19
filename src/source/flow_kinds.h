@@ -19,9 +19,9 @@ class ProjectionEquations {
   ~ProjectionEquations();
   const RecoveryExpressionInput& input;
   FlowKindScratch& scratch;
-  std::span<const FlowValueEquation> Rows() const { return rows_; }
+  std::span<const FlowValueEquation> Rows() const;
  private:
-  // Keep the active rows private, even if a nested query borrows the scratch.
+  // Only edited candidates detach their rows. Nested queries cannot overwrite them.
   std::vector<FlowValueEquation> rows_;
 };
 struct FlowNormalKinds {
@@ -46,8 +46,8 @@ struct FlowNormalKinds {
 // Without them this remains the independent fixed-graph domain analysis.
 // Initialization clauses, truth/nullish predicates and raw-proof invalidation
 // share edge activation. Truth widening wakes dependents even if kinds do not.
-// Valid raw proofs intersect current domains; withdrawing them replays indexed
-// inputs. Values widen, initialization joins, and executable edges only activate.
+// Valid raw proofs intersect current domains. Withdrawal restores the join of
+// suspended inputs. Values widen and executable edges only activate.
 // With initialization equations, an empty input assignment table seeds
 // assignment effects from the checked graph's definitions.
 [[nodiscard]] std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
@@ -57,7 +57,12 @@ struct FlowNormalKinds {
 [[nodiscard]] std::variant<FlowNormalKinds,TreeStructureError> AnalyzeFlowNormalKinds(
     const FunctionTree&,const RecoveryFlow&,const FlowValueStates&,
     const RecoveryExpressionInput&,
-    const FlowEffectInput* completion = nullptr,const FlowInitializationProgram* initialization = nullptr,
-    const ProjectionEquations* prepared = nullptr);
+    const FlowEffectInput* completion = nullptr,const FlowInitializationProgram* initialization = nullptr);
+// The projection exclusively owns the candidate. Successful joint solving
+// publishes read completions and original effect validity to its events
+// instead of returning those two arrays in FlowNormalKinds.
+[[nodiscard]] std::variant<FlowNormalKinds, TreeStructureError> SolveProjectionDomains(
+    const FunctionTree&, RecoveryFlow&, const FlowValueStates&, const FlowEffectInput&,
+    const FlowInitializationProgram&, const ProjectionEquations&);
 }  // namespace abcd::source
 #endif

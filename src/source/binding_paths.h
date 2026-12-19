@@ -19,7 +19,7 @@ struct BindingPathIndex {
 class BindingPaths : private BindingPathIndex {
  public:
   BindingPaths(const RecoveryFlow& flow, const BindingActions& actions, std::span<const std::uint8_t> reachable = {},
-      std::vector<SoleFlowEdge> parents = {}) : flow(flow),reachable(reachable) {
+      std::vector<SoleFlowEdge> supplied_parents = {}) : flow(flow),reachable(reachable) {
     using Error=TreeStructureError;
     const auto count=flow.events.size();
     RequireTree(count<=UINT32_MAX,Error::kResourceLimit);
@@ -47,10 +47,16 @@ class BindingPaths : private BindingPathIndex {
       };
       return unchanged(scopes.events)&&unchanged(scopes.loop_events);
     };
-    const bool supplied=!parents.empty();
-    RequireTree((!supplied || parents.size()==count) && (reachable.empty() || reachable.size()==count), Error::kOwnership);
-    if (!supplied) parents.resize(count);
+    const bool supplied=!supplied_parents.empty();
+    RequireTree((!supplied || supplied_parents.size()==count) && (reachable.empty() || reachable.size()==count), Error::kOwnership);
+    std::pmr::vector<SoleFlowEdge> local(&memory);
+    if (!supplied) local.resize(count);
+    const auto parents = supplied ? std::span(supplied_parents) : std::span(local);
+    states.resize(count);
     for(std::size_t i=0;i<count;++i) {
+      // Rootless cycles are possible in all-point liveness. Leave
+      // identity in place until a rooted traversal proves a shortcut.
+      states[i].root = FlowPoint{static_cast<std::uint32_t>(i)};
       if (!reachable.empty() && !reachable[i]) {
         --expected;
         if (flow.events[i].incoming || flow.events[i].outgoing) complete_ = false;
@@ -68,7 +74,6 @@ class BindingPaths : private BindingPathIndex {
     }
     // Path-copying array: O(log B) per actual binding action, O(log B) per
     // query. No B-element environment copy and no graph walk per binding.
-    states.resize(count);
     // Estimate one root-to-leaf update per action. Branches may need
     // more, unreachable actions none. Grow normally beyond the estimate.
     if (!flow.bindings.empty() && actions.Size()) {
@@ -76,10 +81,6 @@ class BindingPaths : private BindingPathIndex {
       const auto sites = std::min(expected, actions.Size());
       if (sites <= maps.max_size() / depth) maps.reserve(sites * depth);
     }
-    // Liveness includes unreachable cycles. Their predecessor chains can
-    // lack a root; keep identity until a rooted traversal proves a skip.
-    for (std::uint32_t i=0; i<count; ++i)
-      if (reachable.empty() || !reachable[i]) states[i].root=FlowPoint{i};
     const auto set=[&](auto&& self,FlowLink prior,std::size_t first,std::size_t last,SymbolId binding,FlowPoint value)->FlowLink {
       RequireTree(first<last&&binding.value>=first&&binding.value<last,Error::kBinding);
       RequireTree(maps.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
@@ -93,18 +94,20 @@ class BindingPaths : private BindingPathIndex {
     std::size_t visited=0;
     while(!pending.empty()) {
       const auto point=pending.back();pending.pop_back();++visited;
-      auto& state=states[point.value];
-      if(const auto parent=parents[point.value].Only()) {
-        const auto& edge=flow.edges[*parent];state=states[edge.from.value];++state.depth;
-        for(const auto& action:actions.ActionsAt(edge.from)) {
-          state.map=set(set,state.map,0,flow.bindings.size(),action.binding,point);
-        }
-        if(flow.events[edge.from.value].MayInvokeUserCode(edge.completion))state.callback=point;
-      } else state.root=point;
+      // Install the child state while visiting the edge. Its sole parent
+      // is final, and sibling paths keep independent action destinations.
       for(auto edge=flow.events[point.value].outgoing;edge;edge=flow.edges[*edge].outgoing) {
-        const auto target=flow.edges[*edge].to;
+        const auto& route = flow.edges[*edge];
+        const auto target = route.to;
         RequireTree(target.value<count,Error::kTarget);
-        if(parents[target.value].Is(*edge))pending.push_back(target);
+        if (!parents[target.value].Is(*edge)) continue;
+        auto& state = states[target.value];
+        state = states[route.from.value];
+        ++state.depth;
+        for (const auto& action : actions.ActionsAt(route.from))
+          state.map = set(set, state.map, 0, flow.bindings.size(), action.binding, target);
+        if (flow.events[route.from.value].MayInvokeUserCode(route.completion)) state.callback = target;
+        pending.push_back(target);
       }
     }
     if (!reachable.empty()) RequireTree(visited == expected, Error::kOwnership);

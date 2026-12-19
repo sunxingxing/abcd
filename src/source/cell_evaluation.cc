@@ -3,6 +3,7 @@
 
 #include "../analysis/value_operation.h"
 #include "cell_evaluation.h"
+#include "cell_assembly.h"
 #include "../analysis/method_analysis_context.h"
 
 #include <algorithm>
@@ -18,13 +19,15 @@
 namespace abcd::source {
 namespace {
 using Error = CellEvaluationError;
-enum class CellFlow { kNormal, kPhased };
-template <class T, class E> T Take(std::variant<T, E> result, Error failure) {
-  if (auto* value = std::get_if<T>(&result)) return std::move(*value);
-  const auto error = std::get<E>(result);
+using CellFlow = CellAssemblyMode;
+template <class E> [[noreturn]] void Fail(E error, Error failure) {
   if (error == E::kResourceLimit) throw Error::kResourceLimit;
   if (error == E::kWorkLimit) throw Error::kWorkLimit;
   throw failure;
+}
+template <class T, class E> T Take(std::variant<T, E> result, Error failure) {
+  if (auto* value = std::get_if<T>(&result)) return std::move(*value);
+  Fail(std::get<E>(result), failure);
 }
 void Identities(const analysis::ValueProgram& graph, const CellPlan& cells, IncomingCells incoming, EvaluationInputSite* failure = nullptr) {
   switch (incoming) {
@@ -259,13 +262,10 @@ std::variant<CellEvaluation, CellEvaluationError> BuildEvaluation(
     const auto build_environments = flow == CellFlow::kPhased
         ? analysis::BuildPhasedValueEnvironments : analysis::BuildValueEnvironments;
     auto environments = Take(build_environments(graph), Error::kEnvironment);
-    auto cells = Take(flow == CellFlow::kPhased
-        ? BuildDemandedPhasedCellPlan(graph, environments, demands, entry_demands)
-        : BuildDemandedCellPlan(graph, environments, demands, entry_demands, binding_demands), Error::kCells);
-    const auto build_initialization = flow == CellFlow::kPhased
-        ? BuildPhasedCellInitializations : BuildCellInitializations;
-    auto initialization = Take(build_initialization(graph, environments, cells,
-        writes), Error::kInitialization);
+    auto built = BuildInitializedCellPlan(graph, environments, writes, flow, demands, entry_demands, binding_demands);
+    if (const auto* error = std::get_if<CellError>(&built)) Fail(*error, Error::kCells);
+    if (const auto* error = std::get_if<CellInitializationError>(&built)) Fail(*error, Error::kInitialization);
+    auto& [cells, initialization] = std::get<InitializedCellPlan>(built);
     Identities(graph, cells, incoming, failure);
     auto identities=Take(analysis::AnalyzeValueIdentities(graph),Error::kInternalIdentity);
     auto topology = std::make_shared<analysis::ValueEnvironments>(std::move(environments));

@@ -531,6 +531,35 @@ void OrderedSnapshotOperands() {
   }
 }
 void InitializationOracle() {
+  // Many bindings meet at one block entry. Duplicate references must
+  // resolve to the same state even across several index expansions.
+  {
+    constexpr unsigned count = 257;
+    RecoveryFlow flow{};
+    flow.events.resize(4);
+    flow.terminal = {3};
+    Link(flow, 0, 1);
+    Link(flow, 0, 2);
+    Link(flow, 1, 3);
+    Link(flow, 2, 3);
+    for (unsigned i = 0; i < count; ++i) {
+      flow.bindings.push_back({BindingKind::kCompilerTemporary, FlowBindingExposure::kPrivate, StmtId{i}});
+      flow.definitions.push_back({{1}, {i}, FlowDefinitionKind::kInitializer, {}, {}, StmtId{i}});
+      flow.references.push_back({{3}, {i}, FlowReferenceKind::kRead, ExprId{i}});
+    }
+    for (unsigned i = count; i != 0; --i) flow.references.push_back(flow.references[i-1]);
+    const auto program = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+    Check(program.observations.size() == 2 * count && program.states >= count);
+    std::vector<bool> seen(program.states);
+    for (unsigned i = 0; i < count; ++i) {
+      const auto id = std::get<FlowInitializationId>(program.observations[i]);
+      Check(id.value < seen.size() && !seen[id.value]);
+      seen[id.value] = true;
+      Check(program.observations[i] == program.observations[2 * count - 1 - i]);
+    }
+    const auto solved = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow));
+    for (unsigned i = 0; i < count; ++i) Check(!solved.Completed({i}, {3}));
+  }
   std::size_t cases=0;
   for(unsigned actions=0;actions<64;++actions)for(unsigned mask=0;mask<512;++mask) {
     RecoveryFlow flow{};flow.events.resize(3);flow.bindings={{BindingKind::kLocal,FlowBindingExposure::kPrivate,StmtId{0}}};
@@ -617,7 +646,34 @@ void ScopedInitializationOracle() {
   }
   std::cout<<"independent scoped initialization graphs "<<cases<<'\n';
 }
+void CheckScopeTransfers() {
+  FunctionTree tree{};
+  tree.scopes = {{ScopeKind::kFunctionBody, {}}, {ScopeKind::kCatch, ScopeId{0}},
+                 {ScopeKind::kBlock, ScopeId{0}}};
+  auto scopes = MakeFlowScopes(tree);
+  const std::array<FlowScopeContext, 9> contexts{CompletionOnlyScope{}, IncomingScope{},
+      UnmodeledScope{}, ScopeId{0}, ScopeId{1}, ScopeId{2}, ScopeId{3},
+      EnclosingScope{{0}}, EnclosingScope{{1}}};
+  for (const auto& context : contexts)
+    scopes->events.push_back({context, contexts[contexts.size() - scopes->events.size() - 1]});
+  // Include the first out-of-range point and scope as well as sibling
+  // scopes and cleanup. Derive the reference from both endpoint queries.
+  using P = FlowUnitPresence;
+  using T = FlowUnitTransfer;
+  for (unsigned unit = 0; unit <= tree.scopes.size(); ++unit)
+    for (unsigned from = 0; from <= contexts.size(); ++from)
+      for (unsigned to = 0; to <= contexts.size(); ++to) {
+        const auto prior = scopes->Presence({unit}, {from}, FlowScopePhase::kAfter);
+        const auto next = scopes->Presence({unit}, {to}, FlowScopePhase::kBefore);
+        auto expected = T::kUnmodeled;
+        if (prior == P::kInactive || next == P::kInactive) expected = T::kEnded;
+        else if (prior == next && (prior == P::kActive || prior == P::kCompletionOnly))
+          expected = T::kPreserved;
+        Check(scopes->Transfer({unit}, {from}, {to}) == expected);
+      }
+}
 void EnclosingCleanup() {
+  CheckScopeTransfers();
   for(bool reentered:{false,true}) {
     FunctionTree tree{};tree.scopes={{ScopeKind::kFunctionBody,{}},{ScopeKind::kCatch,ScopeId{0}}};
     auto scopes=MakeFlowScopes(tree);scopes->events={
@@ -644,6 +700,23 @@ void EnclosingCleanup() {
   Check(!std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,query)).Completed({0},{2}));
 }
 void CompletionDominance() {
+  {
+    RecoveryFlow flow{};
+    flow.events.resize(4);
+    Link(flow, 0, 1);
+    flow.edges.emplace_back(FlowPoint{0}, FlowPoint{2});
+    flow.edges.back().active = false;
+    ++flow.retired_edges;
+    Link(flow, 0, 1);
+    Link(flow, 2, 2);
+    const auto order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+    Check(order.Dominates({0}, {1}) && !order.tree.entry_reaches_cycle);
+    Check(!order.tree.nodes[2].begin && !order.tree.nodes[2].end);
+    // A cycle in the link chain of a disconnected component is invalid
+    // even though DFS from the entry cannot encounter it.
+    flow.edges.back().outgoing = flow.edges.size() - 1;
+    Check(std::get<TreeStructureError>(AnalyzeFlowDominance(flow)) == TreeStructureError::kTarget);
+  }
   for(unsigned mask=0;mask<512;++mask) {
     RecoveryFlow flow{};flow.events.resize(3);flow.entry={0};
     for(unsigned i=0;i<9;++i)if(mask&(1U<<i)) {
@@ -725,12 +798,21 @@ void RefinedInitializations() {
     FlowDominanceCache topology(flow);
     Check(!topology.For(flow).Dominates({initialized}, {read}));
     Check(!topology.For(flow).Dominates({initialized}, {read}));
+    const auto entry = flow.entry;
+    flow.entry = {read};
+    Check(!topology.Take(flow));
+    flow.entry = entry;
+    const auto* nodes = topology.For(flow).tree.nodes.data();
+    auto transferred = topology.Take(flow);
+    Check(transferred && transferred->tree.nodes.data() == nodes && !topology.Take(flow));
+    Check(!topology.For(flow).Dominates({initialized}, {read}));
     Check(!bootstrap.Completed({0},{read}));
     const std::array evaluations{inert?ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired,ExpressionEvaluation::kInert};
     const std::array<std::uint8_t,2> normal{0,0};
     std::vector<std::uint8_t> executable(flow.edges.size(),1);
     if(!inert)executable[0]=0; // Retire one of several equivalent throwing routes.
     Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow,tree,evaluations,normal,executable)));
+    Check(!topology.Take(flow));
     Check(topology.For(flow).Dominates({initialized}, {read}) == inert);
     Check(flow.edges.size()==read+bypasses+1 && flow.ActiveEdgeCount()==read+(inert?0:bypasses));
     Check(!flow.edges[0].active && flow.edges[1].active==!inert && flow.edges.back().active==!inert);
@@ -1684,7 +1766,7 @@ void SourceEvents() {
   const std::array<StmtId,6> owners{{{3},{3},{4},{4},{5},{6}}};
   for(const auto& reference:flow.references)
     Check(reference.owner==owners[std::get<ExprId>(reference.site).value]);
-  for(std::size_t i=0;i<owners.size();++i)Check(flow.expression_owners[i]==owners[i]);
+  for(std::size_t i=0;i<owners.size();++i)Check(flow.ExpressionOwner(ExprId{static_cast<std::uint32_t>(i)})==owners[i]);
   // Supplied normal values are authoritative even when unknown. The coarse
   // direct-read fallback must not infer a second answer for the same projection.
   for(bool known:{false,true}){
@@ -1728,7 +1810,7 @@ void SourceEvents() {
   for(const auto& reference:moved.references)if(reference.site==FlowReferenceSite{ExprId{0}}) {
     Check(reference.owner==StmtId{6});++forwarded;
   }
-  Check(forwarded==1);Check(moved.expression_owners[0]==StmtId{6});Check(!moved.expression_owners[1]);
+  Check(forwarded==1);Check(moved.ExpressionOwner(ExprId{0})==StmtId{6});Check(!moved.ExpressionOwner(ExprId{1}));
   omitted[3]=0;
   std::vector<std::optional<ExpressionTransport>> transports(tree.expressions.size());
   std::vector<std::optional<SymbolId>> transported_reads(tree.expressions.size());
@@ -1736,7 +1818,7 @@ void SourceEvents() {
   transported_reads[5]=SymbolId{1};
   auto transport_projection=projection;transport_projection.transports=transports;transport_projection.transported_reads=transported_reads;
   const auto transported=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,transport_projection));
-  Check(transported.expression_owners[1]==StmtId{3});Check(transported.expression_owners[0]==StmtId{6});
+  Check(transported.ExpressionOwner(ExprId{1})==StmtId{3});Check(transported.ExpressionOwner(ExprId{0})==StmtId{6});
   Check(!transported.expression_transports[1]);Check(transported.expression_transports[0]==SymbolId{1});
   forwarded=0;
   for(const auto& reference:transported.references) {
@@ -1750,7 +1832,7 @@ void SourceEvents() {
   transported_reads[5]=SymbolId{2};transported_reads[2]=SymbolId{1};
   auto nested=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,transport_projection));
   Check(nested.expression_transports[0]==SymbolId{2});Check(nested.expression_transports[2]==SymbolId{2});
-  Check(nested.expression_owners[0]==StmtId{6});Check(nested.expression_owners[2]==StmtId{6});
+  Check(nested.ExpressionOwner(ExprId{0})==StmtId{6});Check(nested.ExpressionOwner(ExprId{2})==StmtId{6});
   Check(!nested.expression_transports[1]);Check(!nested.expression_transports[3]);
   auto committed_transport=transport_projection;committed_transport.transported_reads={};
   const auto reset=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,committed_transport,std::move(nested)));
@@ -1768,7 +1850,7 @@ void SourceEvents() {
   Check(named.names.size()==1&&named.names[0].owner==StmtId{3});
   omitted[3]=0;replacements[5].reset();tree.expressions[0].expression=SymbolExpr{{0}};tree.names.pop_back();
   const auto cleared=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,{aliases,literals,replacements,omitted,evaluations,normal},std::move(named)));
-  Check(cleared.names.empty());Check(cleared.expression_owners[0]==StmtId{3});
+  Check(cleared.names.empty());Check(cleared.ExpressionOwner(ExprId{0})==StmtId{3});
   Check(cleared.numeric_updates.size()==1);
   auto without_update=omitted;without_update[5]=1;
   const auto removed_update=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,
@@ -2482,6 +2564,32 @@ void ReadConstants() {
       }
     }
     ++cases;
+  }
+  // The invariant pass resolves an ordinary read to a literal. An explicit
+  // redirected read of the same binding still needs its own contextual fact.
+  {
+    RecoveryFlow flow{};
+    flow.events.resize(3);
+    flow.bindings.resize(1);
+    flow.bindings[0].exposure = FlowBindingExposure::kPrivate;
+    flow.events[0].definition = FlowDefinitionId{0};
+    flow.definitions.push_back({{0}, {0}, FlowDefinitionKind::kAssignment});
+    for (std::uint32_t i = 1; i < 3; ++i) {
+      Link(flow, i - 1, i);
+      flow.events[i].read = SymbolId{0};
+      flow.references.push_back({{i}, {0}, FlowReferenceKind::kRead, ExprId{i}});
+    }
+    const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(flow));
+    const std::array<FlowDefinitionValue, 1> definitions{
+        FlowPrimitiveValue{primitives[0], PrimitiveId{0}}};
+    const std::vector<FlowValueEquation> equations(3, FlowBindingValue{{0}});
+    std::vector<std::optional<SymbolId>> sources(3);
+    sources[2] = SymbolId{0};
+    const auto result = std::get<FlowConstants>(AnalyzeFlowConstants(flow, live, definitions,
+        FlowValueEquations{equations, {}, {}, completed, {}, {}, {}, sources}, primitives, {}));
+    Check(result.values[0] && result.values[0]->literal == PrimitiveId{0});
+    Check(result.reads.size() == 1 && result.reads[0].expression == ExprId{2} &&
+          result.reads[0].primitive == PrimitiveId{0});
   }
   // The same known reads must survive a dense bitmap and a sparse selection
   // from the liveness relation. Proof-only roots never supply a value.

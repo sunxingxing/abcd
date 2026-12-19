@@ -1,5 +1,6 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "forward_value_regions.h"
 #include "../analysis/phased_availability_scope.h"
@@ -333,8 +334,11 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     auto indexed_modules = IndexModuleEvaluations(graph, plan.modules);
     if (const auto* error = std::get_if<EvaluationFailure>(&indexed_modules)) return *error;
     auto module_index = std::get<ModuleEvaluationIndex>(std::move(indexed_modules));
-    std::vector<std::uint8_t> pinned(graph.ops.size());
-    std::vector<std::uint8_t> literal_allocations;
+    // These rows belong only to this planning or verification invocation.
+    // The published plan and the verifier have disjoint scratch lifetimes.
+    PhaseArena scratch;
+    std::pmr::vector<std::uint8_t> pinned(graph.ops.size(), 0, &scratch);
+    std::pmr::vector<std::uint8_t> literal_allocations{&scratch};
     const auto mark_literal = [&](std::size_t i) {
       if (literal_allocations.empty()) literal_allocations.resize(graph.ops.size());
       literal_allocations[i] = 1;
@@ -482,7 +486,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
         phased_dominators.Get());
     if (const auto* error = std::get_if<EvaluationFailure>(&aliases)) return *error;
     std::optional<ArrayInitializationPlan> arrays;
-    std::vector<std::optional<analysis::OpId>> literal_projection;
+    std::pmr::vector<std::optional<analysis::OpId>> literal_projection{&scratch};
     const auto member_owners = EvaluationMemberOwners(plan);
     if (has_template) {
       auto proof = std::make_shared<TemplateConstructions>(BuildTemplateConstructions(graph, plan.aliases, array_source.contract));
@@ -838,24 +842,24 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     // ownership on existing plan rows. Its temporary columns have expired.
     visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards);
-    decltype(literal_allocations){}.swap(literal_allocations);
+    decltype(literal_allocations)(&scratch).swap(literal_allocations);
     const auto register_normal_inline = [&](analysis::OpId producer, analysis::UseId use) {
       if (plan.normal_expressions.empty()) {
         plan.normal_expressions.resize(graph.ops.size());
       }
       plan.normal_expressions[producer.value] = use;
     };
-    std::vector<EffectInterval> groups(graph.ops.size());
+    std::pmr::vector<EffectInterval> groups(graph.ops.size(), EffectInterval{}, &scratch);
     // Normal eager scheduling already knows each expression's effect suffix.
     // A native field can own consecutive discarded expression roots between
     // its previous commit (or allocation) and its available RHS. Extend the
     // allocation's interval so the enclosing operand scheduler consumes it
     // at the exact call/assignment position.
-    std::vector<std::optional<analysis::OpId>> field_owners, field_commits;
-    std::vector<std::uint8_t> blocked_fields;
-    std::vector<std::size_t> discarded_start;
-    std::vector<analysis::OpId> prefix_end;
-    std::vector<std::optional<analysis::UseId>> first_saved_arguments;
+    std::pmr::vector<std::optional<analysis::OpId>> field_owners{&scratch}, field_commits{&scratch};
+    std::pmr::vector<std::uint8_t> blocked_fields{&scratch};
+    std::pmr::vector<std::size_t> discarded_start{&scratch};
+    std::pmr::vector<analysis::OpId> prefix_end{&scratch};
+    std::pmr::vector<std::optional<analysis::UseId>> first_saved_arguments{&scratch};
     const auto index_prefix_ends = [&] {
       if (!prefix_end.empty()) return;
       discarded_start.resize(graph.ops.size() + 1);
@@ -1204,9 +1208,9 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       next_op = end;
     }
     receiver_uses.reset();
-    decltype(first_saved_arguments){}.swap(first_saved_arguments);
+    decltype(first_saved_arguments)(&scratch).swap(first_saved_arguments);
 
-    decltype(groups){}.swap(groups);
+    decltype(groups)(&scratch).swap(groups);
     witness.Reset();
     Require(next_op == graph.ops.size(), Error::kInvalidGraph);
     if (flow == EvaluationFlow::kPhased) {

@@ -89,7 +89,21 @@ class SourceFile {
     return structure::SourceProvenance(*file, header, index.records[0], paths[0], runtime_package);
   }
   auto PlanSet() const {
-    return structure::PlanRecordSourcePathSet(*file, header, index);
+    auto serial = structure::PlanRecordSourcePathSet(*file, header, index);
+    const auto parallel = structure::PlanRecordSourcePathSet(*file, header, index, {}, 3);
+    const auto& before = std::get<std::vector<structure::RecordSourcePath>>(serial);
+    const auto& after = std::get<std::vector<structure::RecordSourcePath>>(parallel);
+    Check(before.size() == after.size());
+    for (std::size_t i = 0; i < before.size(); ++i) {
+      if (const auto* path = std::get_if<structure::RecordPath>(&before[i])) {
+        const auto& other = std::get<structure::RecordPath>(after[i]);
+        Check(path->stem == other.stem && path->origin == other.origin &&
+              path->embedded_file == other.embedded_file);
+      } else {
+        Check(std::get<structure::PathError>(before[i]) == std::get<structure::PathError>(after[i]));
+      }
+    }
+    return serial;
   }
   abc::MetadataIndex index;
 
@@ -262,6 +276,7 @@ void EmbeddedPaths() {
                       u"|src/Foo.ts");
     }
     SourceFile large(names);
+    if (count == 201) large.PlanSet();
     const auto result = std::get<std::vector<RecordPath>>(large.Plan());
     Check(result.size() == count);
     for (std::size_t i = 0; i < count; ++i) {

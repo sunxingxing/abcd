@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "forward_control.h"
 #include "control_plan.h"
 
@@ -109,15 +110,19 @@ class ControlBuilder {
       plan_.nodes[b].block = {static_cast<std::uint32_t>(b)};
     }
     Require(next_edge == graph_.ArcCount(), Error::kInvalidGraph);
+    // Preserve indegrees for region checks. Before postdominance the
+    // parent row is scratch, first for Kahn and then for CSR insertion.
+    auto& remaining = parent_;
     std::size_t count = 0;
     for (std::size_t b = 0; b < exit_; ++b) {
+      remaining[b] = indegree_[b];
       if (indegree_[b] == 0) order_[count++] = b;
     }
     for (std::size_t i = 0; i < count; ++i) {
       const auto& block = graph_.Node({order_[i]});
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
-        if (--indegree_[target] == 0) order_[count++] = target;
+        if (--remaining[target] == 0) order_[count++] = target;
       }
     }
     Require(count == exit_, Error::kCycle);
@@ -147,20 +152,18 @@ class ControlBuilder {
     // suffix has another entry. AllAbrupt excludes normal try-exit ports and
     // nonterminating loop wrappers. Neither summary deletes any original arc;
     // the independent ownership verifier checks the final layout.
-    std::vector<std::uint32_t> first, cursor, predecessors, dom_parent, meet;
-    std::vector<std::uint8_t> roots;
-    first.resize(exit_ + 1); cursor.resize(exit_);
+    std::pmr::vector<std::uint32_t> first{&scratch_}, predecessors{&scratch_}, dom_parent{&scratch_}, meet{&scratch_};
+    auto& cursor = parent_;
+    first.resize(exit_ + 1);
     predecessors.resize(graph_.ArcCount());
     dom_parent.resize(exit_ + 1); dom_depth_.resize(exit_ + 1);
     dom_up_.resize((exit_ + 1) * levels_); meet.resize(exit_);
-    roots.resize(exit_);
+    roots_.resize(exit_);
     for (const auto entry : entries_) {
-      Require(entry.value < exit_, Error::kInvalidGraph); roots[entry.value] = 1;
+      Require(entry.value < exit_, Error::kInvalidGraph);
+      roots_[entry.value] = 1;
     }
-    // Kahn consumed the indegrees. Restore once and build a predecessor CSR.
-    for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
-      ++indegree_[graph_.Arc({e}).target.value];
-    }
+    const auto& roots = roots_;
     for (std::size_t i = 0; i < exit_; ++i) {
       first[i + 1] = first[i] + indegree_[i]; cursor[i] = first[i];
     }
@@ -211,7 +214,7 @@ class ControlBuilder {
         extend_scope(demand.declaration.value, dom_depth_[common(demand.declaration.value, demand.capture.value)]);
       }
     }
-    std::vector<std::optional<ControlNodeId>> terminal;
+    std::pmr::vector<std::optional<ControlNodeId>> terminal{&scratch_};
     terminal.resize(exit_);
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i]; const auto block = graph_.Node({id});
@@ -358,10 +361,10 @@ class ControlBuilder {
       }
     }
   }
-  std::vector<RegionalPredicate> RegionalPredicates(std::span<const std::uint8_t> roots) {
-    std::vector<std::optional<ControlId>> first_child, next_child, nearest;
-    std::vector<RegionalPredicate> result;
-    std::vector<std::optional<ControlArcId>> first_query, next_query;
+  std::pmr::vector<RegionalPredicate> RegionalPredicates(std::span<const std::uint8_t> roots) {
+    std::pmr::vector<std::optional<ControlId>> first_child{&scratch_}, next_child{&scratch_}, nearest{&scratch_};
+    std::pmr::vector<RegionalPredicate> result{&scratch_};
+    std::pmr::vector<std::optional<ControlArcId>> first_query{&scratch_}, next_query{&scratch_};
     first_child.resize(exit_ + 1); next_child.resize(exit_);
     nearest.resize(exit_); result.resize(graph_.ArcCount());
     first_query.resize(exit_); next_query.resize(graph_.ArcCount());
@@ -392,9 +395,9 @@ class ControlBuilder {
     // A statement-only unit (try wrapper/exit, protocol close) between the
     // evaluated node and its predicate cannot be a condition prefix: the
     // query keeps no regional predicate and planning stays ordinary.
-    std::vector<std::uint32_t> nearest_level; nearest_level.resize(exit_);
+    std::pmr::vector<std::uint32_t> nearest_level{&scratch_}; nearest_level.resize(exit_);
     std::optional<std::uint32_t> statement_level, declaration_level;
-    std::vector<Frame> stack; stack.resize(exit_ + 1);
+    std::pmr::vector<Frame> stack{&scratch_}; stack.resize(exit_ + 1);
     std::uint32_t depth = 1;
     stack[0] = {ControlId{static_cast<std::uint32_t>(exit_)}, first_child[exit_]};
     while (depth) {
@@ -501,13 +504,9 @@ class ControlBuilder {
     // Reverse-topological path summaries cross Before/Commit and ordinary
     // linear evaluation without a suffix walk per branch. Independent roots
     // and shared predecessors stop ownership, even in a projected view.
-    std::vector<std::optional<ControlId>> predicates;
-    std::vector<std::uint8_t> roots;
-    predicates.resize(exit_); roots.resize(exit_);
-    for (const auto entry : entries_) {
-      Require(entry.value < exit_, Error::kInvalidGraph);
-      roots[entry.value] = 1;
-    }
+    std::pmr::vector<std::optional<ControlId>> predicates{&scratch_};
+    predicates.resize(exit_);
+    const auto& roots = roots_;
     const auto regional = RegionalPredicates(roots);
     for (std::size_t i = exit_; i != 0; --i) {
       const auto id = order_[i - 1];
@@ -838,19 +837,21 @@ class ControlBuilder {
   std::size_t exit_;
   std::size_t levels_;
   std::span<const ControlScopeDemand> scope_demands_;
-  std::vector<std::optional<std::uint32_t>> capture_depth_;
+  PhaseArena scratch_;
+  std::pmr::vector<std::uint8_t> roots_{&scratch_};
+  std::pmr::vector<std::optional<std::uint32_t>> capture_depth_{&scratch_};
   ControlPlan plan_;
-  std::vector<std::uint32_t> indegree_, order_, parent_, depth_, up_;
-  std::vector<std::uint32_t> dom_depth_, dom_up_, post_depth_, post_up_;
-  std::vector<std::uint32_t> completion_depth_, completion_up_;
-  std::vector<std::uint8_t> owned_, shared_terminal_, closed_suffix_, private_terminal_, straight_terminal_, all_abrupt_;
+  std::pmr::vector<std::uint32_t> indegree_{&scratch_}, order_{&scratch_}, parent_{&scratch_}, depth_{&scratch_}, up_{&scratch_};
+  std::pmr::vector<std::uint32_t> dom_depth_{&scratch_}, dom_up_{&scratch_}, post_depth_{&scratch_}, post_up_{&scratch_};
+  std::pmr::vector<std::uint32_t> completion_depth_{&scratch_}, completion_up_{&scratch_};
+  std::pmr::vector<std::uint8_t> owned_{&scratch_}, shared_terminal_{&scratch_}, closed_suffix_{&scratch_}, private_terminal_{&scratch_}, straight_terminal_{&scratch_}, all_abrupt_{&scratch_};
   // Some path reaches a normal termination port (a try's normal exit) inside
   // this view; such a port only ends its region, it cannot run into a follow.
-  std::vector<std::uint8_t> normal_ports_;
-  std::vector<RegionTask> tasks_, owners_;
-  std::vector<std::optional<ControlDecision>> decisions_;
-  std::vector<DecisionTail> decision_tails_;
-  std::vector<std::optional<ControlId>> shared_continuations_;
+  std::pmr::vector<std::uint8_t> normal_ports_{&scratch_};
+  std::pmr::vector<RegionTask> tasks_{&scratch_}, owners_{&scratch_};
+  std::pmr::vector<std::optional<ControlDecision>> decisions_{&scratch_};
+  std::pmr::vector<DecisionTail> decision_tails_{&scratch_};
+  std::pmr::vector<std::optional<ControlId>> shared_continuations_{&scratch_};
 };
 }  // namespace
 

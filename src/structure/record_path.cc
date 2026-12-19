@@ -12,6 +12,7 @@
 
 #include "abcd/structure/source_identity.h"
 #include "package_source.h"
+#include "../parallel_ranges.h"
 
 namespace abcd::structure {
 namespace {
@@ -99,6 +100,7 @@ struct SourcePathContext {
   const abc::Header& header;
   const abc::MetadataIndex& index;
   std::optional<abc::EntityOffset> bundle_owner;
+  unsigned workers = 1;
 };
 // Unicode scalar conversion follows Unicode UTF-16 and RFC 3629. Filenames
 // remain textual evidence: unsupported spelling falls back to the descriptor,
@@ -199,9 +201,14 @@ std::vector<SourceName> SourceNames(const SourcePathContext& context) {
   names.reserve(count);
   order.reserve(count);
   names.resize(count);
-  for (std::size_t i = 0; i < count; ++i) {
-    auto& name = names[i];
-    ReadSourceName(context, context.index.records[i], name, nullptr);
+  // The final strings own the views in PackageSource. Populate disjoint
+  // ranges in place and join before reading any views or moving the vector.
+  const auto ranges = abcd::detail::RangeCount(count, context.bundle_owner ? 1u : context.workers);
+  abcd::detail::VisitRanges(count, ranges, [&](std::size_t, std::size_t first, std::size_t last) {
+    for (auto i = first; i < last; ++i)
+      ReadSourceName(context, context.index.records[i], names[i], nullptr);
+  });
+  for (auto& name : names) {
     if (!name.package) continue;
     order.push_back(&name);
   }
@@ -426,7 +433,13 @@ std::variant<std::vector<RecordSourcePath>, PathError> PlanRecordSourcePathSet(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MetadataIndex& index,
     std::optional<abc::EntityOffset> bundle_owner) {
-  const SourcePathContext context{file, header, index, bundle_owner};
+  return PlanRecordSourcePathSet(file, header, index, bundle_owner, 1);
+}
+std::variant<std::vector<RecordSourcePath>, PathError> PlanRecordSourcePathSet(
+    const corpus::AbcFile& file, const abc::Header& header,
+    const abc::MetadataIndex& index,
+    std::optional<abc::EntityOffset> bundle_owner, unsigned workers) {
+  const SourcePathContext context{file, header, index, bundle_owner, workers};
   return PlanSourcePaths(index.records, &context);
 }
 }  // namespace abcd::structure

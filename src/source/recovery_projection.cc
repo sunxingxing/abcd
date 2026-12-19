@@ -22,18 +22,19 @@ const TreeLiteral& Literal(const RecoveryExpressionInput& input,PrimitiveId id) 
   RequireTree(id.value<input.bindings.primitives.size(),TreeStructureError::kOwnership);
   return input.bindings.primitives[id.value];
 }
-FlowValueEquation Equation(const RecoveryExpressionInput& input,ExprId id) {
-  if(const auto transport=input.bindings.transports[id.value])return FlowPrimitiveReference{transport->replacement};
-  if(const auto replacement=input.bindings.replacements[id.value])return FlowExpressionValue{*replacement};
-  if(const auto primitive=input.bindings.read_literals[id.value])return FlowPrimitiveReference{*primitive};
-  if(input.bindings.read_sources[id.value])return FlowBindingValue{*input.bindings.read_sources[id.value]};
-  auto equation=input.equations[id.value];
-  if(const auto* read=std::get_if<FlowBindingValue>(&equation)) {
-    RequireTree(read->binding.value < input.bindings.literals.size(), TreeStructureError::kOwnership);
-    if(const auto primitive=input.bindings.literals[read->binding.value])return FlowPrimitiveReference{*primitive};
-    return FlowBindingValue{input.bindings.ReadBinding(read->binding)};
+template<class Override>
+void VisitEquationOverride(const RecoveryExpressionInput& input, ExprId id, Override apply) {
+  const auto& plan = input.bindings;
+  if (const auto transport = plan.transports[id.value]) return apply(FlowPrimitiveReference{transport->replacement});
+  if (const auto replacement = plan.replacements[id.value]) return apply(FlowExpressionValue{*replacement});
+  if (const auto primitive = plan.read_literals[id.value]) return apply(FlowPrimitiveReference{*primitive});
+  if (const auto source = plan.read_sources[id.value]) return apply(FlowBindingValue{*source});
+  if (const auto* read = std::get_if<FlowBindingValue>(&input.equations[id.value])) {
+    RequireTree(read->binding.value < plan.literals.size(), TreeStructureError::kOwnership);
+    if (const auto primitive = plan.literals[read->binding.value]) return apply(FlowPrimitiveReference{*primitive});
+    const auto binding = plan.ReadBinding(read->binding);
+    if (binding != read->binding) apply(FlowBindingValue{binding});
   }
-  return equation;
 }
 void Apply(LegacyFlowProjection& projection,const RecoveryExpressionInput& input,const RecoveryExpressions& expressions) {
   const auto& plan=input.bindings;
@@ -155,7 +156,38 @@ static std::span<const ExprId> PrepareExpressionOrder(const FunctionTree& tree,
   return storage;
 }
 FlowValueEquation ProjectedRecoveryEquation(const RecoveryExpressionInput& input,ExprId id) {
-  return Equation(input,id);
+  auto equation = input.equations[id.value];
+  VisitEquationOverride(input, id, [&](auto changed) { equation = changed; });
+  return equation;
+}
+ProjectionEquations::ProjectionEquations(const FunctionTree& tree, const RecoveryExpressionInput& source,
+                                         FlowKindScratch& workspace)
+    : input(source), scratch(workspace) {
+  const auto count = tree.expressions.size();
+  const auto& plan = input.bindings;
+  RequireTree(input.equations.size() == count && plan.replacements.size() == count &&
+      plan.transports.size() == count && plan.read_literals.size() == count &&
+      plan.read_sources.size() == count, TreeStructureError::kOwnership);
+  RequireTree(count <= std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
+  // The input is immutable for this synchronous solve. Only a proposal
+  // that actually overrides a row needs its own contiguous equation table.
+  for (std::uint32_t i = 0; i < count; ++i) {
+    VisitEquationOverride(input, ExprId{i}, [&](FlowValueEquation changed) {
+      if (rows_.empty()) {
+        rows_.swap(scratch.equations);
+        rows_.assign(input.equations.begin(), input.equations.end());
+      }
+      rows_[i] = changed;
+    });
+  }
+}
+std::span<const FlowValueEquation> ProjectionEquations::Rows() const {
+  return rows_.empty() ? input.equations : std::span<const FlowValueEquation>{rows_};
+}
+ProjectionEquations::~ProjectionEquations() {
+  if (rows_.empty()) return;
+  rows_.clear();
+  rows_.swap(scratch.equations);
 }
 std::vector<std::uint8_t> IndexRetainedRecoverySubtrees(const FunctionTree& tree,
     const RecoveryExpressionInput& input, const RecoveryFlow& flow) {
@@ -350,22 +382,17 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
   RecoveryExpressions facts;
   // Only the bootstrap is incremental. An executable-edge or TDZ result
   // from a prior candidate is never an input to the joint solve.
-  if (!children || order.data() != input.postorder.data() || order.size() != input.postorder.size() ||
+  if (!method || !children || order.data() != method->canonical.data() || order.size() != method->canonical.size() ||
       resolved.size() != size || !initialized.empty() || !retained.empty() || !input.normal_kinds.empty())
     method = nullptr;
-  std::unique_ptr<MethodRecovery::Base> building;
-  if (method && !method->base) {
-    building = std::make_unique<MethodRecovery::Base>();
-    building->nodes.resize(size);
-  }
   auto* delta = method && method->base ? &method->candidate : nullptr;
   if (delta) {
     delta->affected.assign(size, 0);
     delta->changed_edges.clear();
     delta->changed_bindings.clear();
-    facts = method->base->facts;
     declaration_base = nullptr;
-  } else if (declaration_base) {
+  }
+  if (declaration_base) {
     RequireTree(declaration_base->bindings.size() == size && declaration_base->literals.size() == size &&
                 declaration_base->roots.size() == size && declaration_base->lexical.size() == size,
                 TreeStructureError::kOwnership);
@@ -384,33 +411,38 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
   // publishes no plan state; proposal/commit consumers own all mutations.
   // Replacement dependencies join canonical child dependencies. No original
   // arena or statement ordering is required for projected value facts.
+  std::size_t rank = 0;
   for (const auto id:order) {
-    if (method) {
+    if (delta) {
       const auto i = id.value;
       const auto key = ExpressionNode(tree, input, id, resolved[i]);
-      if (building) building->nodes[i] = key;
-      else {
-        const auto& previous = method->base->nodes[i];
-        if (key.replacement != previous.replacement || key.transport != previous.transport)
-          delta->changed_edges.push_back(id);
-        if (key.binding != previous.binding || key.literal != previous.literal ||
-            key.override_source != previous.override_source)
-          delta->changed_bindings.push_back(id);
-        bool dirty = key != previous;
-        if (!dirty && !key.transport) {
-          if (key.replacement) dirty = delta->affected[key.replacement->value];
-          else {
-            const auto inputs = children->Children(id);
-            RequireTree(inputs.has_value(), TreeStructureError::kOwnership);
-            for (const auto child : *inputs)
-              if (delta->affected[child.value]) { dirty = true; break; }
-          }
+      const auto& row = method->base->rows[rank++];
+      const auto& previous = row.key;
+      if (key.replacement != previous.replacement || key.transport != previous.transport)
+        delta->changed_edges.push_back(id);
+      if (key.binding != previous.binding || key.literal != previous.literal ||
+          key.override_source != previous.override_source)
+        delta->changed_bindings.push_back(id);
+      bool dirty = key != previous;
+      if (!dirty && !key.transport) {
+        if (key.replacement) dirty = delta->affected[key.replacement->value];
+        else {
+          const auto inputs = children->Children(id);
+          RequireTree(inputs.has_value(), TreeStructureError::kOwnership);
+          for (const auto child : *inputs)
+            if (delta->affected[child.value]) { dirty = true; break; }
         }
-        if (!dirty) continue;
-        delta->affected[i] = 1;
-        facts.bindings[i].reset();
-        facts.literals[i].reset();
       }
+      if (!dirty) {
+        facts.bindings[i] = row.binding;
+        facts.literals[i] = row.literal;
+        facts.roots[i] = row.root;
+        facts.lexical[i] = row.lexical;
+        facts.evaluations[i] = row.evaluation;
+        facts.kinds[i] = row.kinds;
+        continue;
+      }
+      delta->affected[i] = 1;
     }
     const auto& node = tree.expressions[id.value].expression;
     const bool required = !retained.empty() && retained[id.value];
@@ -469,8 +501,24 @@ static RecoveryExpressions AnalyzeOrderedRecoveryExpressions(const FunctionTree&
     facts.evaluations[id.value] = evaluation;
     facts.lexical[id.value]=lexical;
   }
-  if (building) {
-    building->facts = facts;
+  if (method && !delta) {
+    // Only the verified canonical order reaches this path. Its ranks
+    // remain stable across trials, even if some arena IDs are absent.
+    auto building = std::make_unique<MethodRecovery::Base>();
+    building->rows.reserve(order.size());
+    for (const auto id : order) {
+      const auto i = id.value;
+      const auto& syntax = tree.expressions[i].expression;
+      if (std::holds_alternative<MemberExpr>(syntax) || std::holds_alternative<DeleteExpr>(syntax))
+        ++building->property_sites;
+      else if (const auto* assignment = std::get_if<AssignmentExpr>(&syntax))
+        building->property_sites += std::holds_alternative<MemberTarget>(assignment->target);
+      else if (std::holds_alternative<MemberMutationExpr>(syntax))
+        building->property_sites += 2;
+      building->rows.push_back({ExpressionNode(tree, input, id, resolved[i]),
+          facts.bindings[i], facts.literals[i], facts.roots[i], facts.lexical[i],
+          facts.evaluations[i], facts.kinds[i]});
+    }
     method->base = std::move(building);
   }
   return facts;
@@ -604,21 +652,11 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
       projection.canonical_bindings = &normalized;
       projection.canonical_order = input.canonical_order && input.canonical_order->MatchesTree(tree) ? input.canonical_order : nullptr;
       if (workspace) workspace->graph.Supply(result.flow);
-      auto built = input.method ? input.method->BuildCandidate(tree, projection, std::move(result.flow))
-                                : BuildRecoveryFlow(tree, projection, std::move(result.flow));
-      if(const auto* error=std::get_if<TreeStructureError>(&built))throw *error;
-      result.flow=std::get<RecoveryFlow>(std::move(built));
-
     }
-    FlowInitializationProgram initialization_program;
-    {
-      result.entry_ = result.flow.entry;
-      result.topology_ = result.flow.TopologyStamp();
-      auto prepared=BuildFlowInitializationProgram(result.flow, &result.placement_,
-          input.method ? input.method->TopologyFor(result.flow) : nullptr);
-      if(const auto* error=std::get_if<TreeStructureError>(&prepared))throw *error;
-      initialization_program=std::get<FlowInitializationProgram>(std::move(prepared));
-    }
+    auto initialization_program = analysis::MethodAnalysisContext::Recovery::BuildCandidate(
+        tree, projection, input.method, result.flow, result.placement_);
+    result.entry_ = result.flow.entry;
+    result.topology_ = result.flow.TopologyStamp();
     FlowNormalKinds domains;
     // Every projection solves initialization and source values against the
     // same executable completions. Original evidence refines proven raw
@@ -636,19 +674,14 @@ std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError> Tr
             reachability_bytes ? &initialization_program.reachability : nullptr,&tree,&completion,&result.binding_actions,&result.paths_);
         if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
         const auto value_states=std::get<FlowValueStates>(std::move(analyzed));
-        auto typed=AnalyzeFlowNormalKinds(tree,result.flow,value_states,input,&completion,&initialization_program,&resolved);
+        auto typed=SolveProjectionDomains(tree,result.flow,value_states,completion,initialization_program,resolved);
         if(const auto* error=std::get_if<TreeStructureError>(&typed))throw *error;
         domains=std::get<FlowNormalKinds>(std::move(typed));
       }
     }
     initialization_program = {};
     {
-      RequireTree(domains.initialized_reads.size()==tree.expressions.size()&&domains.read_completions.size()==result.flow.events.size(),TreeStructureError::kOwnership);
-      RequireTree(domains.original_effects.size()==result.flow.events.size(),TreeStructureError::kOwnership);
-      for(std::size_t i=0;i<result.flow.events.size();++i) {
-        result.flow.events[i].read_completion=domains.read_completions[i];
-        result.flow.events[i].original_effect_valid=domains.original_effects[i];
-      }
+      RequireTree(domains.initialized_reads.size()==tree.expressions.size(),TreeStructureError::kOwnership);
       RequireTree(domains.captured_inputs.size()==result.flow.captured_inputs.size(),TreeStructureError::kOwnership);
       for(std::size_t i=0;i<domains.captured_inputs.size();++i)result.flow.captured_inputs[i].kinds=domains.captured_inputs[i];
     }

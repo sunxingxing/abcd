@@ -6,18 +6,29 @@
 #include "binding_initializer.h"
 #include <span>
 namespace abcd::source {
-inline void RetireDeclaration(StmtId statement,std::span<std::uint8_t> omitted,
-    std::span<std::optional<DeclarationValue>> values,
-    std::span<std::optional<DeclarationCompletion>> completions) {
+inline void RetireDeclaration(std::uint8_t& omitted, std::optional<DeclarationValue>& value,
+                              std::optional<DeclarationCompletion>& completion) {
   // Retirement drops lexical completion only. Outlined RHS evaluation keeps
   // its original occurrence and handlers, in both a trial and its commit.
-  if(const auto completion=completions[statement.value]) {
-    if(completion->evaluation) {
-      values[statement.value]=DeclarationValue{*completion->evaluation,{}};
-      omitted[statement.value]=0;
-    }else omitted[statement.value]=1;
-    completions[statement.value].reset();
-  }else if(!values[statement.value])omitted[statement.value]=1;
+  if (completion) {
+    if (completion->evaluation) {
+      value = DeclarationValue{*completion->evaluation, {}};
+      omitted = 0;
+    } else omitted = 1;
+    completion.reset();
+  } else if (!value) omitted = 1;
+}
+
+// Empty storage borrows the parent column. Rebind exactly once, so later
+// edits to the same row observe earlier retirements in this candidate.
+template<class T, class Storage, class Row>
+void WriteTrialRow(std::span<const T>& column, Storage& storage, std::size_t i, const Row& row) {
+  if (column[i] == row) return;
+  if (storage.empty()) {
+    storage.assign(column.begin(), column.end());
+    column = storage;
+  }
+  storage[i] = row;
 }
 }
 #endif

@@ -59,29 +59,16 @@ amortized O(D+F) interval gaps; each gap costs O((1+matches) log B) to report.
 There is no B-sized query initialization or reset. Query heap storage is
 O(D+L+M+F), plus fixed address-depth traversal scratch. No untrusted hash
 collision assumption is used. Multiple bindings can still have genuinely
-large candidate edge sets: this is NOT a globally linear SSA claim. Work
-counters expose range, block, edge and heap visits to later admission.
+large candidate edge sets. A chain with every node branching to entry
+can have a single Phi and B candidate sources per query. Repeating N distinct
+definition sets can still require O(NB) work.
 
-In particular, a chain with every node also branching to entry has only one
-phi but M=B candidate sources per query. Repeating N different defining sets
-can still cost O(NB); this is not acceptable as an unchecked multi-variable
-pipeline. Every `Place` therefore requires an explicit noncopyable `IdfQuota`.
-The future method-level SSA pass must reuse that quota across ALL bindings,
-never renew it for each variable. Charge supplied IDs, heap pops, range nodes,
-candidate edges, interval merges and final output items. These are logical
-units, each with at most amortized logarithmic container cost, not CPU cycles. Failed
-queries retain their charges; exhaustion is `kWorkLimit`, never partial phi
-output or silent loss of semantics. Independent workers use separately admitted
-quotas. This bounds work rather than solving the general repeated-target
-problem; further candidate-set reuse remains necessary where admission would
-otherwise reject real methods. No multi-variable SSA scalability claim is made.
-
-Each query has a byte budget with actual PMR allocation accounting, including
-vector growth overlap and final owned output while scratch remains live. Index
-construction admits its fixed arrays and simultaneous dominator storage.
-Fixed call-stack scratch, allocator overhead, input graph and independently retained results still belong
-to the whole-process 1 GB budget. Errors publish no partial placement result.
-The synchronous algorithm is not the asynchronous function task service.
+The register SSA builder supplies a generation table to both pruned and
+complete queries. It allocates the table once, then reuses the same rows
+and unsorted output storage across bindings. Each query starts with a fresh
+generation and an empty output span. Only the final combined list needs
+ordering. Standalone callers receive independent sorted results. Allocation
+failure during construction never publishes a partial placement.
 
 ## Implementation and Verification
 
@@ -89,12 +76,12 @@ The synchronous algorithm is not the asynchronous function task service.
    failure before adding the missing API. Check diamond, self-loop, iterated
    frontier and pruned-empty behavior.
 2. Add `include/abcd/analysis/phi_placement.h`, index construction in
-   `src/analysis/phi_placement.cc`, and the bounded sparse query implementation.
+   `src/analysis/phi_placement.cc`, and the sparse query implementation.
 3. Compare all degree-bounded three-node graphs against a deliberately slow
    mathematical dominance-frontier oracle, with defining/live subsets; exercise
    larger random graphs, unreachable blocks, duplicate edges and arbitrary entry.
 4. Test 200/201/4096/65536-node families, deep trees without recursion, repeated
-   leaf queries, moves/input lifetime, byte limits and malformed graphs.
+   leaf queries, moves/input lifetime and malformed graphs.
 5. Run Debug CTest and focused ASan/UBSan, obtain independent review, then commit
    the verified increment. Do not claim increased source coverage from this
    analysis-only change.

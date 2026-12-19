@@ -7,16 +7,14 @@
 #include <stdexcept>
 namespace abcd::source {
 BindingPlanView SnapshotProjection::View(BindingPlanView parent) const {
-  parent.statements=statements;parent.omitted=omitted;
-  parent.declaration_values=values;parent.declaration_completions=completions;
-  parent.replacements=replacements;parent.forwarded_values=forwarded_values;
-  parent.transports=transports;return parent;
-}
-void SnapshotProjection::Publish(BindingInitializers& plan) && {
-  plan.statements=std::move(statements);plan.omitted=std::move(omitted);
-  plan.declaration_values=std::move(values);plan.declaration_completions=std::move(completions);
-  plan.replacements=std::move(replacements);plan.forwarded_values=std::move(forwarded_values);
-  plan.transports=std::move(transports);
+  if (!statements.empty()) parent.statements = statements;
+  if (!omitted.empty()) parent.omitted = omitted;
+  if (!values.empty()) parent.declaration_values = values;
+  if (!completions.empty()) parent.declaration_completions = completions;
+  if (!replacements.empty()) parent.replacements = replacements;
+  if (!forwarded_values.empty()) parent.forwarded_values = forwarded_values;
+  if (!transports.empty()) parent.transports = transports;
+  return parent;
 }
 std::variant<SnapshotProjection,TreeStructureError> PlanSnapshotProjection(
     BindingPlanView current,std::span<const SnapshotMove> moves,
@@ -28,14 +26,16 @@ std::variant<SnapshotProjection,TreeStructureError> PlanSnapshotProjection(
         current.forwarded_values.size()==statements&&current.declaration_values.size()==statements&&
         current.declaration_completions.size()==statements&&current.transports.size()==expressions&&
         undefined.value<current.primitives.size(),TreeStructureError::kOwnership);
-    const auto copy=[&]<class T>(std::vector<T>& output,std::span<const T> input) {
-      output.resize(input.size());
-      std::copy(input.begin(),input.end(),output.begin());
+    const auto retire = [&](StmtId statement) {
+      const auto i = statement.value;
+      auto omitted = current.omitted[i];
+      auto value = current.declaration_values[i];
+      auto completion = current.declaration_completions[i];
+      RetireDeclaration(omitted, value, completion);
+      WriteTrialRow(current.omitted, result.omitted, i, omitted);
+      WriteTrialRow(current.declaration_values, result.values, i, value);
+      WriteTrialRow(current.declaration_completions, result.completions, i, completion);
     };
-    copy(result.statements,current.statements);copy(result.omitted,current.omitted);
-    copy(result.values,current.declaration_values);copy(result.completions,current.declaration_completions);
-    copy(result.replacements,current.replacements);copy(result.forwarded_values,current.forwarded_values);
-    copy(result.transports,current.transports);result.transported_reads.resize(expressions);
     for(std::size_t i=0;i<moves.size();++i) {
       const auto& move=moves[i];
       RequireTree(move.binding.value<current.aliases.size()&&move.declaration.value<statements&&
@@ -47,19 +47,27 @@ std::variant<SnapshotProjection,TreeStructureError> PlanSnapshotProjection(
         case SnapshotSelection::kForward:break;
         default:throw TreeStructureError::kOwnership;
       }
-      result.replacements[move.read.value]=move.value;result.transported_reads[move.read.value]=move.binding;
-      if(move.expression)result.transports[move.expression->value]=ExpressionTransport{move.value,undefined};
-      else result.forwarded_values[move.statement.value]=move.value;
-      RetireDeclaration(move.declaration,result.omitted,result.values,result.completions);
-      if(move.initialization&&*move.initialization!=move.statement&&result.completions[move.initialization->value])
-        RetireDeclaration(*move.initialization,result.omitted,result.values,result.completions);
-      if(!move.expression)result.omitted[move.statement.value]=1;
+      const auto site = move.statement.value;
+      WriteTrialRow(current.replacements, result.replacements, move.read.value, move.value);
+      if (result.transported_reads.empty()) result.transported_reads.resize(expressions);
+      result.transported_reads[move.read.value] = move.binding;
+      if (move.expression)
+        WriteTrialRow(current.transports, result.transports, move.expression->value,
+                      ExpressionTransport{move.value, undefined});
+      else
+        WriteTrialRow(current.forwarded_values, result.forwarded_values, site, move.value);
+      retire(move.declaration);
+      if (move.initialization && *move.initialization != move.statement &&
+          current.declaration_completions[move.initialization->value])
+        retire(*move.initialization);
+      if (!move.expression) WriteTrialRow(current.omitted, result.omitted, site, std::uint8_t{1});
       // A nested store can share another binding's initializer occurrence.
       // Identity owns completion retirement, not the enclosing syntax shape.
-      auto& declaration=result.statements[move.statement.value];
-      if(declaration&&declaration->symbol==move.binding)declaration.reset();
-      auto& completion=result.completions[move.statement.value];
-      if(completion&&completion->binding==move.binding)completion.reset();
+      if (current.statements[site] && current.statements[site]->symbol == move.binding)
+        WriteTrialRow(current.statements, result.statements, site, std::nullopt);
+      if (current.declaration_completions[site] &&
+          current.declaration_completions[site]->binding == move.binding)
+        WriteTrialRow(current.declaration_completions, result.completions, site, std::nullopt);
     }
     return result;
   }catch(TreeStructureError error){return error;}

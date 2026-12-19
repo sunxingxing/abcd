@@ -51,7 +51,10 @@ class SourceWriter {
                                        source::SourceText text, std::string_view suffix, std::string prefix = {}) {
     if (closing_) return entity;
     if (!thread_.joinable()) return entity;
-    const auto bytes = text.AllocatedBytes() + (prefix.empty() ? 0 : prefix.capacity() + 1);
+    // Tiny files can arrive in bursts. Let them share the same byte queue
+    // as larger sources. Count the job and path even for empty sources.
+    const auto bytes = sizeof(Job) + path.native().capacity() * sizeof(std::filesystem::path::value_type) +
+                       text.AllocatedBytes() + (prefix.empty() ? 0 : prefix.capacity() + 1);
     std::unique_lock lock(mutex_);
     const auto ready = [&] { return CanSubmit(bytes); };
     if (!ready()) {
@@ -87,7 +90,7 @@ class SourceWriter {
 
  private:
   bool CanSubmit(std::size_t bytes) const {
-    return failure_ || !pending_ || (pending_ < 32 && bytes <= kQueuedSourceBytes &&
+    return failure_ || !pending_ || (bytes <= kQueuedSourceBytes &&
                                     retained_ <= kQueuedSourceBytes - bytes);
   }
   struct Job {

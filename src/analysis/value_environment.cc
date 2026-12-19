@@ -328,7 +328,8 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
     Require(flow.allocations.size() == flow.environments.Size(), Error::kAllocation);
     std::vector<std::optional<EnvironmentId>> allocations;
     std::vector<std::uint8_t> seen;
-    allocations.resize(graph.ops.size()); seen.resize(flow.environments.Size());
+    if (!flow.allocations.empty()) allocations.resize(graph.ops.size());
+    seen.resize(flow.environments.Size());
     for (const auto& allocation : flow.allocations) {
       Require(allocation.instruction < allocations.size() && !allocations[allocation.instruction] &&
           allocation.environment.value < seen.size() && !seen[allocation.environment.value], Error::kAllocation);
@@ -340,7 +341,7 @@ std::variant<std::uint64_t, ValueEnvironmentError> VerifyEnvironments(
     const auto apply = [&](std::uint32_t id, const EnvironmentOperation& operation, EnvironmentRef& current) {
         const auto* push = std::get_if<PushEnvironment>(&operation);
         if (push) {
-          Require(allocations[id].has_value(), Error::kAllocation);
+          Require(id < allocations.size() && allocations[id].has_value(), Error::kAllocation);
           const auto* definition = flow.environments.Find(*allocations[id]);
           Require(definition && definition->parent == current && definition->allocation.slots == push->slots &&
               definition->allocation.scope == push->scope, Error::kAllocation);

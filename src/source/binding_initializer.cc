@@ -512,8 +512,7 @@ class Initializers {
   }
   template<RecoveryField field,class Values>
   void EditTable(const Values& values) {
-    for(std::size_t i=0;i<values.size();++i)
-      Edit<field>(typename RecoveryFieldTraits<field>::Site{static_cast<std::uint32_t>(i)},values[i]);
+    changes_.WriteTable<field>(plan_, values, [&]{BeginCommit();});
   }
   void SetDeclarationKind(StmtId statement,abcd::source::DeclarationKind kind) {
     auto declaration=*plan_.statements[statement.value];declaration.declaration=kind;
@@ -702,23 +701,31 @@ class Initializers {
     RetainFacts({});
     std::optional<RecoveryProjection> accepted;
     [&] {
-      auto statements = plan_.statements;
-      auto sites = declaration_sites_;
-      auto omitted = plan_.omitted;
-      auto values = plan_.declaration_values;
-      auto completions = plan_.declaration_completions;
-      std::vector<std::uint8_t> moved(uses_.size());
+      PhaseArena scratch;
+      auto view = BindingPlanView{plan_};
+      std::pmr::vector<std::optional<BindingInitializer>> statements(
+          view.statements.begin(), view.statements.end(), &scratch);
+      std::pmr::vector<std::optional<DeclarationSite>> sites(
+          declaration_sites_.begin(), declaration_sites_.end(), &scratch);
+      std::pmr::vector<std::uint8_t> omitted(view.omitted.begin(), view.omitted.end(), &scratch);
+      std::pmr::vector<std::optional<DeclarationValue>> values(&scratch);
+      std::pmr::vector<std::optional<DeclarationCompletion>> completions(&scratch);
+      std::pmr::vector<std::uint8_t> moved(uses_.size(), &scratch);
       for(const auto& edit:edits) {
         const auto binding=edit.initializer.symbol;
         statements[edit.previous.value].reset();
         statements[edit.site.statement.value]=edit.initializer;sites[binding.value]=edit.site;
-        RetireDeclaration(edit.previous,omitted,values,completions);
+        const auto i = edit.previous.value;
+        auto value = view.declaration_values[i];
+        auto completion = view.declaration_completions[i];
+        RetireDeclaration(omitted[i], value, completion);
+        WriteTrialRow(view.declaration_values, values, i, value);
+        WriteTrialRow(view.declaration_completions, completions, i, completion);
         // The existing captured-cell prerequisite remains transitional: this
         // ordinary-unit proof does not certify closure cell reconstruction.
         if(!uses_[binding.value].escaped)moved[plan_.Storage(binding).value]=1;
       }
-      auto view=BindingPlanView{plan_};view.statements=statements;view.omitted=omitted;
-      view.declaration_values=values;view.declaration_completions=completions;
+      view.statements=statements;view.omitted=omitted;
       // This overlay changes only statement placement and retirement. All
       // expression fields still borrow plan_ under the current revision.
       const DeclarationExpressionSource source{tree_, plan_, CurrentProjection().expressions,
@@ -740,7 +747,7 @@ class Initializers {
         if(moved[reference.binding.value] && reference.kind==FlowReferenceKind::kRead &&
             trial.flow.events[reference.point.value].read_completion!=FlowReadCompletion::kInitialized)return;
       }
-      std::vector<SourceNameQuery> queries;
+      std::pmr::vector<SourceNameQuery> queries(&scratch);
       RequireTree(trial.flow.references.size()<=std::numeric_limits<std::size_t>::max()-trial.flow.names.size(),TreeStructureError::kResourceLimit);
       queries.resize(trial.flow.references.size()+trial.flow.names.size());std::size_t at=0;
       for(const auto& reference:trial.flow.references){queries[at++]={reference.binding,reference.owner};}
@@ -1160,7 +1167,7 @@ class Initializers {
       for(std::size_t i=0;i<count;++i) {
         const auto& action=proposed[i];const auto root=projected.expression_transports[action.value.value];
         if(!root){retain(action.binding);continue;}
-        const auto owner=projected.expression_owners[action.value.value];
+        const auto owner=projected.ExpressionOwner(action.value);
         if(!owner||!statement_owners_[owner->value]){retain(*root);continue;}
         const auto environment=statement_owners_[owner->value];
         if(environments[source_owners[i].value]!=environments[environment->value]&&
@@ -1207,16 +1214,7 @@ class Initializers {
       auto trial = BuildProjectedFlow(delta.View(plan_), declaration_sites_, delta.transported_reads);
       accepted.emplace(check(std::move(delta), std::move(trial)));
     }
-    auto& final_delta = accepted->delta;
-    EditTable<RecoveryField::kDeclarations>(final_delta.statements);
-    EditTable<RecoveryField::kOmissions>(final_delta.omitted);
-    EditTable<RecoveryField::kDeclarationValues>(final_delta.values);
-    EditTable<RecoveryField::kDeclarationCompletions>(final_delta.completions);
-    EditTable<RecoveryField::kReplacements>(final_delta.replacements);
-    EditTable<RecoveryField::kForwardedValues>(final_delta.forwarded_values);
-    EditTable<RecoveryField::kTransports>(final_delta.transports);
-    std::move(final_delta).Publish(plan_);
-    std::vector<std::optional<SymbolId>>{}.swap(final_delta.transported_reads);
+    accepted->delta.Publish(plan_, changes_, [&]{BeginCommit();});
     committed_projection_=std::move(accepted->projection);
   }
   std::vector<SourceNameResolution> ResolveNames(const RecoveryFlow& flow,std::span<const SourceNameQuery> queries) const {
@@ -1437,7 +1435,7 @@ class Initializers {
   void DiscardDeclaration(StmtId statement) {
     auto omitted=plan_.omitted[statement.value];auto value=plan_.declaration_values[statement.value];
     auto completion=plan_.declaration_completions[statement.value];
-    RetireDeclaration(StmtId{0},std::span(&omitted,1),std::span(&value,1),std::span(&completion,1));
+    RetireDeclaration(omitted,value,completion);
     Edit<RecoveryField::kOmissions>(statement,omitted);
     Edit<RecoveryField::kDeclarationValues>(statement,value);
     Edit<RecoveryField::kDeclarationCompletions>(statement,completion);
@@ -2142,7 +2140,7 @@ class Initializers {
     for (std::uint32_t i = 0; i < tree_.expressions.size(); ++i) {
       if (!std::holds_alternative<SuperCallExpr>(tree_.expressions[i].expression)) continue;
       const ExprId call{i};
-      const auto owner = flow.expression_owners[i];
+      const auto owner = flow.ExpressionOwner(call);
       if (!owner) continue;
       const auto* statement = std::get_if<ExpressionStmt>(&tree_.statements[owner->value].statement);
       if (!statement || statement->expression == call) continue;
@@ -2223,8 +2221,7 @@ class Initializers {
       for (const auto& capture : cells_.captures) {
         const auto binding = plan_.Storage(capture.binding);
         auto& use = plan_.scope_uses[binding.value];
-        const auto owner = capture.creation.value < flow.expression_owners.size()
-            ? flow.expression_owners[capture.creation.value] : std::nullopt;
+        const auto owner = flow.ExpressionOwner(capture.creation);
         if (!owner || !use.first || order[owner->value] <= order[use.first->value])
           use.capture_at_or_before_first_use = true;
         if (tree_.script_scope && tree_.symbols[binding.value].scope == tree_.body_scope)
@@ -2261,8 +2258,8 @@ class Initializers {
       const ExprId guard{static_cast<std::uint32_t>(i)};
       const auto store = nullish_.Base(tree_, guard);
       if (!plan_.normal_stores[store.value] || nullish_.Omission(guard) || nullish_.Omission(store)) continue;
-      const auto owner = flow.expression_owners[guard.value];
-      if (!owner || owner != flow.expression_owners[store.value]) continue;
+      const auto owner = flow.ExpressionOwner(guard);
+      if (!owner || owner != flow.ExpressionOwner(store)) continue;
       const auto* statement = std::get_if<ExpressionStmt>(&tree_.statements[owner->value].statement);
       if (!statement || !std::holds_alternative<FieldDefinitionExpr>(tree_.expressions[statement->expression.value].expression)) continue;
       const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[store.value].expression);

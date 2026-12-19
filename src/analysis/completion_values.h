@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <map>
-#include <unordered_map>
+#include "../phase_arena.h"
 
 namespace abcd::analysis::detail {
 enum class CompletionConstant : std::uint8_t { kUnknown, kHole, kUndefined, kNull, kFalse, kTrue, kInteger };
@@ -27,8 +27,8 @@ template<class T> struct CompletionLess {
 // interning canonicalizes equal environments, including loop fixed points.
 // Node interning is hashed (expected O(1) per node; ids follow insertion
 // order, so results do not depend on the index); values stay ordered. The 32 levels come from SsaValueId's specified width, not graph shape.
-// All nodes, interning entries and overlapping vector growth use the prepaid
-// arena. IDs/values are never addresses into a reallocating vector.
+// Only the relation owns this scratch. Index slots hold stable node IDs,
+// never copies or addresses into a reallocating vector.
 template<class Value = CompletionValue>
 class BasicCompletionValues {
   struct Node {
@@ -45,18 +45,20 @@ class BasicCompletionValues {
     }
   };
  public:
-  BasicCompletionValues(RawEventArena& arena, std::uint64_t key_limit)
-      : arena_(arena),
-        bits_(static_cast<unsigned>(std::max<int>(1, std::bit_width(std::max<std::uint64_t>(key_limit, 1) - 1)))),
-        key_limit_(key_limit), nodes_(arena.Resource()), values_(arena.Resource()),
-        nodes_index_(arena.Resource()),
-        values_index_(CompletionLess<Value>{&arena},arena.Resource()) {
+  BasicCompletionValues(RawEventArena& arena, PhaseArena& scratch, std::uint64_t key_limit)
+      : bits_(static_cast<unsigned>(std::max<int>(1, std::bit_width(std::max<std::uint64_t>(key_limit, 1) - 1)))),
+        key_limit_(key_limit), nodes_(&scratch), values_(&scratch),
+        nodes_index_(&scratch),
+        values_index_(CompletionLess<Value>{&arena},&scratch) {
     nodes_.push_back({}); values_.push_back({});
   }
   // Root IDs are private to one entry. Retain vector/bucket capacity for
   // the next entry, but release every old dynamic environment.
   void Clear() {
-    nodes_index_.clear();
+    // A large entry may be followed by many tiny ones. Clear in proportion
+    // to the preceding entry and retain capacity for subsequent growth.
+    if (nodes_.size() < nodes_index_.size() / 8) nodes_index_.clear();
+    else std::fill(nodes_index_.begin(), nodes_index_.end(), 0);
     values_index_.clear();
     nodes_.resize(1);
     values_.resize(1);
@@ -104,18 +106,45 @@ class BasicCompletionValues {
   static void Size(std::size_t size) {
     if (size>=UINT32_MAX) throw CompletionRelationFailure{CompletionRelationError::kResourceLimit};
   }
-  std::uint32_t Intern(Node node) {
-    const auto at=nodes_index_.find(node);
-    if (at!=nodes_index_.end()) return at->second;
-    Size(nodes_.size()); const auto id=static_cast<std::uint32_t>(nodes_.size());
-    nodes_.push_back(node); nodes_index_.emplace(node,id); return id;
+  void GrowIndex() {
+    if (nodes_index_.size() > nodes_index_.max_size() / 2)
+      throw CompletionRelationFailure{CompletionRelationError::kResourceLimit};
+    nodes_index_.assign(nodes_index_.empty() ? 16 : nodes_index_.size() * 2, 0);
+    const auto mask = nodes_index_.size() - 1;
+    for (std::uint32_t id = 1; id < nodes_.size(); ++id) {
+      auto slot = NodeHash{}(nodes_[id]) & mask;
+      while (nodes_index_[slot]) slot = (slot + 1) & mask;
+      nodes_index_[slot] = id;
+    }
   }
-  RawEventArena& arena_;
+  std::uint32_t Intern(Node node) {
+    // Zero is the absent root. No deletions occur within an entry, so
+    // probing can stop at the first empty slot even after collisions.
+    const auto hash = NodeHash{}(node);
+    for (;;) {
+      if (nodes_index_.empty()) GrowIndex();
+      const auto mask = nodes_index_.size() - 1;
+      auto slot = hash & mask;
+      while (const auto id = nodes_index_[slot]) {
+        if (nodes_[id] == node) return id;
+        slot = (slot + 1) & mask;
+      }
+      Size(nodes_.size());
+      if (nodes_.size() > nodes_index_.size() - nodes_index_.size() / 4) {
+        GrowIndex();
+        continue;
+      }
+      const auto id = static_cast<std::uint32_t>(nodes_.size());
+      nodes_.push_back(node);
+      nodes_index_[slot] = id;
+      return id;
+    }
+  }
   unsigned bits_;
   std::uint64_t key_limit_;
   std::pmr::vector<Node> nodes_;
   std::pmr::vector<Value> values_;
-  std::pmr::unordered_map<Node,std::uint32_t,NodeHash> nodes_index_;
+  std::pmr::vector<std::uint32_t> nodes_index_;
   std::pmr::map<Value,std::uint32_t,CompletionLess<Value>> values_index_;
 };
 using CompletionValues = BasicCompletionValues<>;

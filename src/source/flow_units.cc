@@ -6,12 +6,13 @@
 #include "flow_cycles.h"
 #include "flow_dominance.h"
 #include "recovery_scratch.h"
+#include <algorithm>
 #include <map>
 #include <set>
 #include <tuple>
 namespace abcd::source {
 std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
-    const RecoveryFlow& flow,std::span<const FlowUnitQuery> queries) {
+    const RecoveryFlow& flow,std::span<const FlowUnitQuery> queries, FlowDominanceCache* shared) {
   using Error=TreeStructureError;
   try {
     PhaseArena memory;FlowUnitRelations result;
@@ -54,37 +55,44 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
       if(requests.emplace(query.current,at->second).second){next[i]=heads[query.current.value];heads[query.current.value]=i;}
     }
     if(!groups.empty()) {
-      std::optional<FlowDominance> dominance;
+      FlowDominanceCache local(flow);
+      const FlowDominance* dominance = nullptr;
       if(std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.query.reset.has_value();})) {
-        auto analyzed=AnalyzeFlowDominance(flow);
-        if(const auto* error=std::get_if<Error>(&analyzed))throw *error;
-        dominance=std::get<FlowDominance>(std::move(analyzed));
+        dominance = &(shared ? *shared : local).For(flow);
       }
       auto analyzed=AnalyzeFlowCycles(flow);
       if(const auto* error=std::get_if<Error>(&analyzed))throw *error;
       const auto& cycles=std::get<FlowCycles>(analyzed);
-      std::pmr::vector<std::uint8_t> reached(&memory);std::pmr::vector<FlowPoint> visits(&memory);
-      reached.resize(flow.events.size());
-      RequireTree(flow.entry.value<flow.events.size(),Error::kTarget);
-      reached[flow.entry.value]=1;visits.push_back(flow.entry);
-      while(!visits.empty()) {
-        const auto point=visits.back();visits.pop_back();
-        for(auto e=flow.events[point.value].outgoing;e;e=flow.edges[*e].outgoing) {
-          const auto to=flow.edges[*e].to;RequireTree(to.value<reached.size(),Error::kTarget);
-          if(!reached[to.value]){reached[to.value]=1;visits.push_back(to);}
+      RequireTree(flow.entry.value < flow.events.size(), Error::kTarget);
+      // Both analyses follow every live completion from this exact entry.
+      // A reset proof already computed reachability as part of dominance.
+      std::pmr::vector<std::uint8_t> reached(&memory);
+      if (!dominance) {
+        reached.resize(flow.events.size());
+        PhaseArena search;
+        std::pmr::vector<FlowPoint> visits(&search);
+        reached[flow.entry.value] = 1;
+        visits.push_back(flow.entry);
+        while (!visits.empty()) {
+          const auto point = visits.back();
+          visits.pop_back();
+          for (auto e = flow.events[point.value].outgoing; e; e = flow.edges[*e].outgoing) {
+            const auto to = flow.edges[*e].to;
+            RequireTree(to.value < reached.size(), Error::kTarget);
+            if (reached[to.value]) continue;
+            reached[to.value] = 1;
+            visits.push_back(to);
+          }
         }
       }
-      using Observation=std::pair<FlowPoint,std::size_t>;
-      // Condensation order stabilizes acyclic indexing under arena changes;
-      // it is an index only, never an execution-order admission condition.
-      const auto observation_less=[&](const Observation& a,const Observation& b) {
-        return std::tuple{cycles.components[a.first.value],a.first,a.second}<
-            std::tuple{cycles.components[b.first.value],b.first,b.second};
+      const auto reachable = [&](FlowPoint point) {
+        return dominance ? dominance->tree.nodes[point.value].begin != 0 : reached[point.value] != 0;
       };
-      std::pmr::set<Observation,decltype(observation_less)> observations(observation_less,&memory);
+      using Observation=std::pair<FlowPoint,std::size_t>;
+      std::pmr::vector<Observation> observations(&memory);
       const auto observe=[&](FlowPoint point,SymbolId binding) {
-        RequireTree(point.value<reached.size()&&binding.value<heads.size(),Error::kOwnership);
-        if(!reached[point.value])return;
+        RequireTree(point.value<flow.events.size()&&binding.value<heads.size(),Error::kOwnership);
+        if(!reachable(point))return;
         for(auto q=heads[binding.value];q;q=next[*q]) {
           const auto group=*selected[*q];const auto original=groups[group].query.original;
           const auto old=flow.scopes->Presence(original,point,FlowScopePhase::kBefore);
@@ -94,7 +102,7 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
           const auto current=flow.BindingPresence(binding,point,FlowScopePhase::kBefore);
           if(old!=FlowUnitPresence::kActive||current!=FlowUnitPresence::kActive)
             groups[group].relation=FlowUnitRelation::kUnmodeled;
-          observations.emplace(point,group);
+          observations.emplace_back(point,group);
           const auto component=cycles.components[point.value];
           if(!groups[group].first||component<*groups[group].first)groups[group].first=component;
         }
@@ -102,44 +110,69 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
       for(const auto& reference:flow.references){observe(reference.point,reference.binding);}
       for(const auto& definition:flow.definitions){observe(definition.point,definition.binding);}
       for(const auto& capture:flow.unit_captures){observe(capture.point,capture.binding);}
-      struct Fact {FlowPoint point;std::size_t group;bool original=false,current=false;auto operator<=>(const Fact&)const=default;};
-      const auto fact_less=[&](const Fact& a,const Fact& b) {
-        return std::tuple{cycles.components[a.point.value],a.point,a.group,a.original,a.current}<
-            std::tuple{cycles.components[b.point.value],b.point,b.group,b.original,b.current};
+      // Groups never exchange facts. Preserve each group's previous SCC
+      // and point order, including the first failing witness. Reuse a byte
+      // per point across groups and clear only points visited by this group.
+      std::sort(observations.begin(), observations.end(), [&](Observation a, Observation b) {
+        return std::tuple{a.second, cycles.components[a.first.value], a.first} <
+               std::tuple{b.second, cycles.components[b.first.value], b.first};
+      });
+      struct Fact { FlowPoint point; bool original, current; };
+      constexpr std::uint8_t kObservation = 0x10;
+      std::pmr::vector<std::uint8_t> seen(flow.events.size(), 0, &memory);
+      std::pmr::vector<FlowPoint> touched(&memory);
+      std::pmr::vector<Fact> pending(&memory);
+      const auto add = [&](Fact fact) {
+        auto& state = seen[fact.point.value];
+        const auto mask = static_cast<std::uint8_t>(1U << (2 * fact.original + fact.current));
+        if (state & mask) return;
+        if (!state) touched.push_back(fact.point);
+        state |= mask;
+        pending.push_back(fact);
       };
-      std::pmr::set<Fact,decltype(fact_less)> facts(fact_less,&memory);std::pmr::vector<Fact> pending(&memory);
-      const auto add=[&](Fact fact){if(facts.insert(fact).second)pending.push_back(fact);};
-      for(const auto& [point,group]:observations){add({point,group});}
-      while(!pending.empty()) {
-        const auto fact=pending.back();pending.pop_back();auto& group=groups[fact.group];
-        if(group.relation!=FlowUnitRelation::kEquivalent)continue;
-        for(auto e=flow.events[fact.point.value].incoming;e;e=flow.edges[*e].incoming) {
-          const auto& edge=flow.edges[*e];if(!reached[edge.from.value])continue;
-          // No prior observation can reach a strictly earlier SCC. This
-          // shared index cuts first-use prefixes without one whole-graph
-          // search per binding; cycles keep their full sparse reset facts.
-          if(cycles.components[edge.from.value]<*group.first)continue;
-          const auto& event=flow.events[edge.from.value];
-          const auto old=group.query.reset?
-              (edge.from==*group.query.reset?FlowUnitTransfer::kEnded:FlowUnitTransfer::kPreserved):
-              (event.scope==group.query.original&&event.ResetsScopeUnit()?FlowUnitTransfer::kEnded:
-              flow.scopes->Transfer(group.query.original,edge.from,edge.to));
-          const auto current=flow.TransferBinding(group.query.current,edge);
-          if(old==FlowUnitTransfer::kUnmodeled||current==FlowUnitTransfer::kUnmodeled) {
-            group.relation=FlowUnitRelation::kUnmodeled;break;
-          }
-          const bool a=fact.original||old==FlowUnitTransfer::kEnded,b=fact.current||current==FlowUnitTransfer::kEnded;
-          // Both have become fresh since any earlier observation. Extra empty
-          // activations are unobservable for closed units, so this is a cut.
-          if(a&&b)continue;
-          if(observations.contains({edge.from,fact.group})) {
-            if(a!=b){group.relation=FlowUnitRelation::kDifferent;break;}
-          } else {
-            // Entry can have incoming backedges in a general checked graph.
-            // The visited state set, not an entry sentinel, ends the search.
-            add({edge.from,fact.group,a,b});
+      for (std::size_t i = 0; i < observations.size();) {
+        const auto id = observations[i].second;
+        auto& group = groups[id];
+        do {
+          const auto point = observations[i++].first;
+          add({point, false, false});
+          seen[point.value] |= kObservation;
+        } while (i < observations.size() && observations[i].second == id);
+        const auto transfer = flow.TransferForBinding(group.query.current);
+        while (!pending.empty() && group.relation == FlowUnitRelation::kEquivalent) {
+          const auto fact = pending.back();
+          pending.pop_back();
+          for(auto e=flow.events[fact.point.value].incoming;e;e=flow.edges[*e].incoming) {
+            const auto& edge=flow.edges[*e];if(!reachable(edge.from))continue;
+            // No prior observation can reach a strictly earlier SCC. This
+            // shared index cuts first-use prefixes without one whole-graph
+            // search per binding; cycles keep their full sparse reset facts.
+            if(cycles.components[edge.from.value]<*group.first)continue;
+            const auto& event=flow.events[edge.from.value];
+            const auto old=group.query.reset?
+                (edge.from==*group.query.reset?FlowUnitTransfer::kEnded:FlowUnitTransfer::kPreserved):
+                (event.scope==group.query.original&&event.ResetsScopeUnit()?FlowUnitTransfer::kEnded:
+                flow.scopes->Transfer(group.query.original,edge.from,edge.to));
+            const auto current=transfer(edge);
+            if(old==FlowUnitTransfer::kUnmodeled||current==FlowUnitTransfer::kUnmodeled) {
+              group.relation=FlowUnitRelation::kUnmodeled;break;
+            }
+            const bool a=fact.original||old==FlowUnitTransfer::kEnded,b=fact.current||current==FlowUnitTransfer::kEnded;
+            // Both have become fresh since any earlier observation. Extra empty
+            // activations are unobservable for closed units, so this is a cut.
+            if(a&&b)continue;
+            if(seen[edge.from.value] & kObservation) {
+              if(a!=b){group.relation=FlowUnitRelation::kDifferent;break;}
+            } else {
+              // Entry can have incoming backedges in a general checked graph.
+              // The visited state set, not an entry sentinel, ends the search.
+              add({edge.from,a,b});
+            }
           }
         }
+        pending.clear();
+        for (auto point : touched) seen[point.value] = 0;
+        touched.clear();
       }
       for(std::size_t i=0;i<queries.size();++i){if(selected[i])result.queries[i]=groups[*selected[i]].relation;}
     }

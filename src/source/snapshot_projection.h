@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_SNAPSHOT_PROJECTION_H_
 #include "binding_plan_view.h"
 #include "source_name_retirement.h"
+#include "recovery_changes.h"
 namespace abcd::source {
 enum class SnapshotSelection : std::uint8_t {kRetain,kForward};
 struct SnapshotMove {
@@ -26,10 +27,19 @@ struct SnapshotProjection {
   std::vector<std::optional<ExprId>> replacements,forwarded_values;
   std::vector<std::optional<ExpressionTransport>> transports;
   std::vector<std::optional<SymbolId>> transported_reads;
-  std::size_t allocated_bytes=0;
-  std::uint64_t work=0;
   [[nodiscard]] BindingPlanView View(BindingPlanView parent) const;
-  void Publish(BindingInitializers&) &&;
+  template<class Commit>
+  void Publish(BindingInitializers& plan, RecoveryChanges& changes, Commit&& commit) const {
+    // Only detached columns are populated. Journal writes update the parent
+    // in place without replacing its storage or invalidating borrowed spans.
+    changes.WriteTable<RecoveryField::kDeclarations>(plan, statements, commit);
+    changes.WriteTable<RecoveryField::kOmissions>(plan, omitted, commit);
+    changes.WriteTable<RecoveryField::kDeclarationValues>(plan, values, commit);
+    changes.WriteTable<RecoveryField::kDeclarationCompletions>(plan, completions, commit);
+    changes.WriteTable<RecoveryField::kReplacements>(plan, replacements, commit);
+    changes.WriteTable<RecoveryField::kForwardedValues>(plan, forwarded_values, commit);
+    changes.WriteTable<RecoveryField::kTransports>(plan, transports, commit);
+  }
 };
 [[nodiscard]] std::variant<SnapshotProjection,TreeStructureError> PlanSnapshotProjection(
     BindingPlanView,std::span<const SnapshotMove>,std::span<const SnapshotSelection>,

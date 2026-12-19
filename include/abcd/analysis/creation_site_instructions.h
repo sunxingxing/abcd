@@ -57,6 +57,9 @@ class CreationSiteInstructions {
   [[nodiscard]] static std::optional<CreationSiteInstructions> CollectIndexed(
       const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
       std::string_view saved, std::string* capture);
+  [[nodiscard]] static std::optional<CreationSiteInstructions> CollectIndexed(
+      const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+      std::string_view saved, std::string* capture, unsigned workers);
   [[nodiscard]] bool Matches(const corpus::AbcFile&, const abc::Header&,
                              const abc::MetadataIndex&) const;
   [[nodiscard]] std::span<const FunctionSiteInstruction> Functions() const { return functions_; }

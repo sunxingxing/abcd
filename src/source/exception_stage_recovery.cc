@@ -493,8 +493,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     }
     need(order.Dominates(definition.point, before));
     if (!normal && stage.entry) {
-      need(stage.root.value < flow.expression_owners.size());
-      const auto owner = flow.expression_owners[stage.root.value]; need(owner.has_value());
+      need(stage.root.value < flow.expressions.size());
+      const auto owner = flow.ExpressionOwner(stage.root); need(owner.has_value());
       need(flow.events[before.value].owner == owner);
       need(stage.root.value < flow.expressions.size());
       // A checked tail runs after the original operands' evaluation, before
@@ -947,8 +947,8 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
     if (from == to || !target || target->kind != BoundaryKind::kStage ||
         target->root == stage->root || !order.Dominates(from, to) ||
         !order.Dominates(to, flow.expressions[stage->root.value]) ||
-        !flow.expression_owners[stage->root.value] ||
-        flow.expression_owners[stage->root.value] != flow.expression_owners[target->root.value] ||
+        !flow.ExpressionOwner(stage->root) ||
+        flow.ExpressionOwner(stage->root) != flow.ExpressionOwner(target->root) ||
         (owner.replacement && owner.replacement != target->root)) {
       owner.fixed = true;
       owner.replacement.reset();

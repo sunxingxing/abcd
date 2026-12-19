@@ -3,6 +3,7 @@
 
 #include "../phase_arena.h"
 #include "flow_dominance.h"
+#include <utility>
 #include "tree_checks.h"
 #include "recovery_scratch.h"
 #include "../analysis/dominator_builder.h"
@@ -26,13 +27,32 @@ struct FlowAdjacency : FlowSuccessors {
   std::uint32_t FirstIncoming(std::uint32_t node) const { return Cursor(flow.events[node].incoming); }
   std::uint32_t NextIncoming(std::uint32_t edge) const { return Cursor(flow.edges[edge].incoming); }
   std::uint32_t Predecessor(std::uint32_t edge) const { return flow.edges[edge].from.value; }
-  bool ValidOutgoing(std::uint32_t node, std::uint32_t edge) const {
-    return FlowSuccessors::ValidOutgoing(node, edge) && Predecessor(edge) == node &&
-        (!flow.edges[edge].outgoing || NextOutgoing(edge) < edge);
-  }
-  bool ValidIncoming(std::uint32_t node, std::uint32_t edge) const {
-    return edge < flow.edges.size() && flow.edges[edge].active && Successor(edge) == node && Predecessor(edge) < Size() &&
-        (!flow.edges[edge].incoming || NextIncoming(edge) < edge);
+  bool ValidateLinks(std::span<analysis::DominatorNode> rows, std::uint32_t entry,
+                     bool& entry_reaches_other) const {
+    // Active edges are prepended in increasing physical ID order. Replaying
+    // that insertion checks ownership, strict descent and exact coverage of
+    // both lists, including unreachable components. Zero means no head.
+    const auto head = [](FlowLink link) { return link ? *link + 1U : 0U; };
+    std::size_t active = 0;
+    for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
+      const auto& edge = flow.edges[i];
+      if (!edge.active) continue;
+      const auto from = edge.from.value, to = edge.to.value;
+      if (from >= rows.size() || to >= rows.size()) return false;
+      auto& outgoing = rows[from].end;
+      auto& incoming = rows[to].begin;
+      if (head(edge.outgoing) != outgoing || head(edge.incoming) != incoming) return false;
+      outgoing = incoming = i + 1;
+      entry_reaches_other |= from == entry && to != entry;
+      ++active;
+    }
+    if (active != EdgeCount()) return false;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      if (rows[i].begin != head(flow.events[i].incoming) ||
+          rows[i].end != head(flow.events[i].outgoing)) return false;
+      rows[i].begin = rows[i].end = 0;
+    }
+    return true;
   }
 };
 }
@@ -81,6 +101,12 @@ FlowDominanceCache::~FlowDominanceCache() { Reset(); }
 void FlowDominanceCache::Reset() {
   if (!order_) return;
   order_.reset();
+}
+
+std::optional<FlowDominance> FlowDominanceCache::Take(const RecoveryFlow& flow) {
+  RequireTree(&flow == &flow_, TreeStructureError::kOwnership);
+  if (!order_ || !order_->Matches(flow) || entry_ != flow.entry) return std::nullopt;
+  return std::exchange(order_, std::nullopt);
 }
 
 const FlowDominance& FlowDominanceCache::For(const RecoveryFlow& flow) {

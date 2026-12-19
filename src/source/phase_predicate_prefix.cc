@@ -11,6 +11,7 @@
 #include "logical_evaluation.h"
 #include "logical_regions.h"
 #include "reference_arguments.h"
+#include "../phase_arena.h"
 #include "recovery_scratch.h"
 #include "../analysis/phased_availability_scope.h"
 #include <algorithm>
@@ -24,7 +25,7 @@ static std::vector<OpId> IndexPhaseRoots(const ValueProgram& graph,
     std::span<std::optional<UseId>> argument_inputs, bool include_literals) {
   Require(root_inputs.empty() || root_inputs.size() == graph.ops.size());
   Require(argument_inputs.empty() || argument_inputs.size() == graph.ops.size());
-  auto& scratch = *std::pmr::new_delete_resource();
+  PhaseArena scratch;
   std::pmr::vector<std::optional<OpId>> parents(graph.ops.size(), &scratch);
   std::vector<OpId> roots;
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
@@ -170,16 +171,19 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
     std::vector<ExecutionAnchor> anchors;
     std::size_t count = 0;
     {
-      // A reverse link is an original UseId plus one. Zero is the end of
-      // its chain, and each pending count is bounded by the use census.
-      std::vector<std::uint32_t> heads, next, pending;
-      std::vector<std::uint8_t> candidates, foreign;
-      std::vector<OpId> queue;
+      // Only linked uses need storage. Capture the resolved root while the
+      // occurrence is hot. Each one-based link fits the checked use census.
+      struct Link { OpId source; std::uint32_t previous; };
+      PhaseArena scratch;
+      std::pmr::vector<Link> links{&scratch};
+      std::pmr::vector<std::uint32_t> heads{&scratch}, pending{&scratch};
+      std::pmr::vector<std::uint8_t> candidates{&scratch}, foreign{&scratch};
+      std::pmr::vector<OpId> queue{&scratch};
       struct PhiOwner { OpId branch; ValueId merged; bool copies; };
       // Scalar discovery has neither kind of enclosure. Allocate each index
       // only when the supplied regions publish its first actual owner.
       std::vector<std::optional<OpId>> enclosures;
-      std::vector<std::optional<PhiOwner>> phi_owners;
+      std::pmr::vector<std::optional<PhiOwner>> phi_owners{&scratch};
       const auto remember_enclosure = [&](OpId root, OpId branch) {
         if (enclosures.empty()) enclosures.resize(graph.ops.size());
         enclosures[root.value] = branch;
@@ -196,7 +200,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       // retained inputs still use the enclosing selection's existing ownership.
       // Compute this partition before enclosure substitution, with the same
       // reverse-use equations; neither index grants permission to move effects.
-      std::vector<std::uint8_t> conditional;
+      std::pmr::vector<std::uint8_t> conditional{&scratch};
       bool condition_effects = false;
       for (const auto& region : regions) {
         for (const auto phase : region.condition_phases) {
@@ -239,11 +243,10 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
           if (input) remember_phi(*input, {region.branch, region.merged, region.copy_arms});
         }
       }
-      heads.resize(graph.ops.size()); destinations.resize(graph.ops.size());
-      std::fill(destinations.begin(), destinations.end(), no_owner);
+      heads.resize(graph.ops.size()); destinations.assign(graph.ops.size(), no_owner);
       pending.resize(graph.ops.size()); candidates.resize(graph.ops.size());
-      foreign.resize(graph.ops.size()); queue.resize(graph.ops.size());
-      next.resize(graph.uses.size());
+      foreign.resize(graph.ops.size()); queue.reserve(graph.ops.size());
+      links.reserve(graph.uses.size());
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         if (roots[i] != OpId{static_cast<std::uint32_t>(i)}) continue;
         const auto& op = graph.ops[i];
@@ -260,7 +263,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
             (predicate_invocation || PhaseCorridors::ConsumesOperands(op.operation));
       }
       enum class Demand : std::uint8_t { kNone, kArgument, kOrdered };
-      std::vector<Demand> demands; demands.resize(graph.ops.size());
+      std::pmr::vector<Demand> demands(graph.ops.size(), &scratch);
       if (arguments) for (const auto& region : regions) {
         if (!region.complete_phi) continue;
         const auto* use = ReferenceArguments::SoleUse(graph, region.merged);
@@ -361,11 +364,8 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
             if (!inside_arm) foreign[source.value] = 1;
           }
         }
-        // A projected consumer may differ from the encoded use owner. Link
-        // the original occurrence here and read its defining root from the
-        // unchanged aliases and graph when the consumer is resolved.
-        next[i] = heads[target->value];
-        heads[target->value] = static_cast<std::uint32_t>(i + 1);
+        links.push_back({source, heads[target->value]});
+        heads[target->value] = static_cast<std::uint32_t>(links.size());
         ++pending[source.value];
       }
       std::optional<SelectionScopeMeet> scopes;
@@ -386,7 +386,7 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       // same terminal enclosure, joining nested consumers at their common owner.
       // Multiple observations inside that owner are allowed;
       // unresolved cycles and competing owners do not acquire source ownership.
-      std::size_t begin = 0, end = 0;
+      std::size_t begin = 0;
       for (std::size_t i = 0; i < graph.ops.size(); ++i) {
         const OpId id{static_cast<std::uint32_t>(i)};
         // Only roots with reverse edges can propagate a destination.
@@ -394,22 +394,20 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
         if (!heads[i] || roots[i] != id) continue;
         if (!candidates[i] || foreign[i] || !pending[i]) {
           if (destinations[i] == no_owner) destinations[i] = id;
-          queue[end++] = id;
+          queue.push_back(id);
         }
       }
-      while (begin < end) {
+      while (begin < queue.size()) {
         const auto target = queue[begin++];
-        for (auto link = heads[target.value]; link; link = next[link - 1]) {
-          const auto* result = definition(graph.uses[link - 1]);
-          Require(result);
-          const auto source = roots[result->op.value];
+        for (auto link = heads[target.value]; link; link = links[link - 1].previous) {
+          const auto source = links[link - 1].source;
           if (!candidates[source.value] || foreign[source.value]) continue;
           Require(pending[source.value]);
           auto& destination = destinations[source.value];
           if (destination == no_owner) destination = destinations[target.value];
           else if (destination != destinations[target.value])
             destination = scopes ? scopes->Meet(destination, destinations[target.value]).value_or(source) : source;
-          if (!--pending[source.value] && heads[source.value]) queue[end++] = source;
+          if (!--pending[source.value] && heads[source.value]) queue.push_back(source);
         }
       }
       if (!owners) {
@@ -544,16 +542,19 @@ static PhasePredicatePrefixes IndexPhasePredicate(const analysis::ValueProgram& 
       }
       result.order = std::get<EffectOrder>(std::move(built));
       result.operations.resize(count);
-      std::vector<std::uint32_t> cursors; cursors.resize(graph.ops.size());
+      // Scatter backwards from exclusive ends. Each cursor finishes at
+      // its range start and equal-position inputs retain the original order.
       std::uint32_t offset = 0;
-      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
-        result.ranges[i].first = cursors[i] = offset; offset += result.ranges[i].count;
+      for (auto& range : result.ranges) {
+        offset += range.count;
+        range.first = offset;
       }
-      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+      for (std::size_t i = graph.ops.size(); i-- > 0;) {
         if (destinations[i] == no_owner) continue;
-        result.operations[cursors[destinations[i].value]++] = OpId{static_cast<std::uint32_t>(i)};
+        result.operations[--result.ranges[destinations[i].value].first] = OpId{static_cast<std::uint32_t>(i)};
       }
       for (const auto range : result.ranges) {
+        if (range.count < 2) continue;
         auto first = result.operations.begin() + range.first;
         std::sort(first, first + range.count, [&](OpId a, OpId b) {
           return result.order->position[a.value] < result.order->position[b.value];

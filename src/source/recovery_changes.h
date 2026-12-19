@@ -95,6 +95,12 @@ class RecoveryChanges {
       Value value,Commit&& commit) {
     return WriteIndexed<field>(RecoveryFieldTraits<field>::Values(plan),site,std::move(value),std::forward<Commit>(commit));
   }
+  template<RecoveryField field, class Values, class Commit>
+  void WriteTable(BindingInitializers& plan, const Values& values, Commit&& commit) {
+    using Site = typename RecoveryFieldTraits<field>::Site;
+    for (std::size_t i = 0; i < values.size(); ++i)
+      Write<field>(plan, Site{static_cast<std::uint32_t>(i)}, values[i], commit);
+  }
   template<RecoveryField field,class Entry,class Value,class Commit>
   bool WriteIndexed(std::vector<Entry>& values,typename RecoveryFieldTraits<field>::Site site,
       Value value,Commit&& commit) {

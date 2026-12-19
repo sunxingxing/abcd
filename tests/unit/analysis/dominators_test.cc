@@ -140,6 +140,26 @@ int main() {
   offsets={1,1};Check(std::get<DominatorError>(BuildDominators({offsets,successors}))==DominatorError::kInvalidEdge);
   offsets={0,1};successors[0]={1};
   Check(std::get<DominatorError>(BuildDominators({offsets,successors}))==DominatorError::kInvalidEdge);
+  // A completed sibling is reachable only through its common parent.
+  // Adding a deeper target bypasses that parent and requires a new idom.
+  {
+    NormalFlow graph;
+    graph.blocks.resize(6);
+    Edge(graph, 0, 1);
+    Edge(graph, 0, 2);
+    Edge(graph, 1, 3);
+    Edge(graph, 3, 1);
+    Edge(graph, 2, 1);
+    Edge(graph, 4, 3);  // Unreachable predecessor.
+    CompareOracle(graph, 0);
+    const auto direct = std::get<DominatorTree>(BuildNormalDominators(graph));
+    Check(direct.nodes[3].parent == BlockId{1} && direct.entry_reaches_cycle);
+    Check(direct.nodes[1].end == direct.nodes[2].begin);
+    Edge(graph, 2, 3);
+    CompareOracle(graph, 0);
+    const auto merged = std::get<DominatorTree>(BuildNormalDominators(graph));
+    Check(merged.nodes[3].parent == BlockId{0} && merged.entry_reaches_cycle);
+  }
   // All three-node directed graphs allowed by the normal graph's degree bound.
   constexpr std::uint32_t kNodes = 3;
   for (std::uint32_t mask = 0; mask < (1U << (kNodes * kNodes)); ++mask) {
