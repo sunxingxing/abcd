@@ -2351,6 +2351,52 @@ void IncrementalCandidates() {
   }
 }
 
+// The second guard opens after the first initialized observation. Losing
+// that proof must wake the read even when its normal value never changes.
+void ReadFrontierWithdrawal() {
+  for (bool reverse : {false, true}) {
+    Fixture f(4, reverse);
+    analysis::MethodAnalysisContext::Recovery method(f.tree, &f.original, f.order, f.equations, f.plan.primitives);
+    auto input = f.Input();
+    input.canonical_order = method.Order();
+    input.method = &method;
+    auto projection = f.Projection();
+    projection.checked_inputs = &method.inputs;
+    FlowKindScratch scratch;
+    auto model = std::get<RecoveryProjection>(TryPrepareRecoveryProjection(f.tree, projection, input, &scratch));
+    auto& flow = model.flow;
+    const auto site = f.reads.front();
+    Check(method.refinement.rows.at(site.value).read);
+    const auto read = std::ranges::find_if(flow.references, [&](const FlowReference& ref) {
+      const auto* id = std::get_if<ExprId>(&ref.site);
+      return ref.kind == FlowReferenceKind::kRead && id && *id == site;
+    });
+    Check(read != flow.references.end());
+    const auto point = read->point;
+    const auto entry = flow.events[point.value].incoming;
+    const auto exit = flow.events[point.value].outgoing;
+    Check(entry.has_value() && exit.has_value());
+    const FlowEffectInput completion{model.expressions.evaluations, model.expressions.normal_stores, {}, {}};
+    const auto states = std::get<FlowValueStates>(BuildFlowValueStates(flow, nullptr, &f.tree, &completion));
+    for (bool withdraw : {false, true, false}) {
+      auto program = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+      const FlowInitializationId state{static_cast<std::uint32_t>(program.states++)};
+      program.observations.at(read - flow.references.begin()) = state;
+      program.clauses.push_back({state, FlowInitializationValue::kInitialized, *entry});
+      if (withdraw) program.clauses.push_back({state, FlowInitializationValue::kUninitialized, *exit});
+      const auto cold = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, flow, states, f.Input(), &completion, &program));
+      const auto warm = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, flow, states, input, &completion, &program));
+      Check(cold.initialized_reads[site.value] == !withdraw);
+      Check(cold.initialized_reads == warm.initialized_reads && cold.read_completions == warm.read_completions);
+      Check(cold.expressions == warm.expressions && cold.truths == warm.truths);
+      Check(cold.executable == warm.executable && cold.reached == warm.reached);
+      Check(cold.original_effects == warm.original_effects);
+    }
+  }
+}
+
 void ReuseKindScratch() {
   {
     Fixture f(4, false);
@@ -2938,6 +2984,41 @@ void GroundedForwarding() {
     Check(cold.executable == compact.executable && cold.reached == compact.reached);
     Check(cold.reached[3]);
     Check((cold.truths[f.reads.front().value] == TruthDomains::One(TruthDomain::kUndefined)) != late);
+    // A previous candidate admitted only the undefined arm. If grounding
+    // widens the selector, both physical successors must become reachable.
+    flow.events.resize(7);
+    flow.events[4].expression = f.reads.front();
+    link(4,5); flow.edges.back().completion = FlowCompletion::kTaken;
+    link(4,6); flow.edges.back().completion = FlowCompletion::kNotTaken;
+    analysis::MethodAnalysisContext::Recovery method(f.tree, nullptr, f.order, f.equations, f.plan.primitives);
+    method.candidate.affected.resize(f.equations.size());
+    method.refinement.rows.resize(f.equations.size());
+    auto& saved = method.refinement.rows[f.reads.front().value];
+    saved.canonical = true;
+    saved.truth = TruthDomains::One(TruthDomain::kUndefined);
+    method.refinement.ready = true;
+    auto warm_input = input;
+    warm_input.method = &method;
+    warm_input.canonical_order = method.Order();
+    for (const auto kind : {FlowEventKind::kTruthBranch, FlowEventKind::kNullishBranch}) {
+      flow.events[4].kind = kind;
+      const auto states = std::get<FlowValueStates>(
+          BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, true));
+      FlowInitializationProgram program;
+      program.owner = &flow;
+      program.topology = flow.TopologyStamp();
+      program.events = flow.events.size();
+      program.completions = flow.edges.size();
+      program.observations.emplace_back(FlowInitializationValue::kInitialized);
+      const auto reference = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, flow, states, input, &completion, &program));
+      const auto warm = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, flow, states, warm_input, &completion, &program));
+      Check(warm.reached == reference.reached && warm.executable == reference.executable);
+      Check(warm.truths == reference.truths && warm.expressions == reference.expressions);
+      Check(warm.reached[5] == (late || kind == FlowEventKind::kNullishBranch));
+      Check(warm.reached[6] == (late || kind == FlowEventKind::kTruthBranch));
+    }
   }
 }
 
@@ -4209,6 +4290,7 @@ int main(int argc,char** argv) {
   CheckPhaseArena();
   SuspendedDefinitionContributions();
   IncrementalCandidates();
+  ReadFrontierWithdrawal();
   ReuseKindScratch();
   SparseStateScaling();
   // The exceptional chain stays unreachable under either event numbering.

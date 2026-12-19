@@ -101,6 +101,9 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     }
     auto& values = FlowKindScratch::Fresh(scratch.work_values, value_count);
     auto& truths = FlowKindScratch::Fresh(scratch.work_truths, value_count);
+    const auto* previous = method && initialization && method->refinement.ready &&
+        method->refinement.rows.size() == expressions && method->candidate.affected.size() == expressions
+        ? method->refinement.rows.data() : nullptr;
     auto& occurrences = FlowKindScratch::Fresh(scratch.occurrences, expressions);
     auto& entries = FlowKindScratch::Fresh(scratch.entries, flow.bindings.size());
     auto& original_entries = FlowKindScratch::Fresh(scratch.original_entries, flow.bindings.size());
@@ -412,7 +415,17 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             continue;
           }
         }
-        constant(target,K::Language());invalidate(target);
+        // No tracked cell supplies this occurrence. Its value is the
+        // language domain even before execution, but the read may still
+        // throw and its consumers must still lose their original proofs.
+        if (previous && previous[target.value].canonical && !method->candidate.affected[target.value] &&
+            previous[target.value].kinds == K::Language() && previous[target.value].truth == TruthDomains::All() &&
+            !tracked_binding(reference.binding)) {
+          values[target.value] = previous[target.value].kinds;
+          truths[target.value] = previous[target.value].truth;
+          nodes[target.value].result = FlowKindScratch::NodeState::Result::kFixed;
+        } else constant(target, K::Language());
+        invalidate(target);
       }
       for(std::size_t i=0;i<facts;++i) {
         const auto& fact=live.live_in[i];
@@ -935,12 +948,6 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       const auto state=std::get<FlowInitializationId>(value).value;
       RequireTree(state<initialization_states.size(),Error::kOwnership);return initialization_states[state];
     };
-    const auto update_initialization=[&](FlowInitializationId id,InitializationState value) {
-      RequireTree(id.value<initialization_states.size(),Error::kOwnership);
-      auto& current=initialization_states[id.value];
-      const auto joined=static_cast<InitializationState>(static_cast<std::uint8_t>(current)|static_cast<std::uint8_t>(value));
-      if(current!=joined){current=joined;enqueue(NodeId{static_cast<std::uint32_t>(value_count+id.value)});}
-    };
     const auto publish_initialization=[&](std::size_t reference_index,InitializationState state) {
       const auto& reference=flow.references[reference_index];const bool initialized=state==InitializationState::kInitialized;
       if(reference.kind==FlowReferenceKind::kRead)
@@ -962,6 +969,33 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       // Proof consumers can request an earlier wakeup through invalidate().
       if (reached[reference.point.value] && !missing[reference.point.value])
         enqueue(event_node(reference.point));
+    };
+    const auto update_initialization=[&](FlowInitializationId id,InitializationState value) {
+      RequireTree(id.value<initialization_states.size(),Error::kOwnership);
+      auto& current=initialization_states[id.value];
+      const auto joined=static_cast<InitializationState>(static_cast<std::uint8_t>(current)|static_cast<std::uint8_t>(value));
+      if (current == joined) return;
+      current = joined;
+      const NodeId node{static_cast<std::uint32_t>(value_count + id.value)};
+      // A leaf observation can resume its prior initialized state on the
+      // first live witness. No guard is assumed from the previous graph.
+      // A second arm adding Uninitialized must still withdraw that proof.
+      const auto observer = observers[id.value];
+      if (previous && joined == InitializationState::kInitialized && observer &&
+          !observer_next[*observer] && !initialization_heads[id.value]) {
+        const auto& ref = flow.references[*observer];
+        const auto* read = std::get_if<ExprId>(&ref.site);
+        if (read && read->value < expressions && previous[read->value].read &&
+            ref.kind == FlowReferenceKind::kRead && !method->candidate.affected[read->value]) {
+          auto& waiting = missing[ref.point.value];
+          RequireTree(waiting != 0, Error::kOwnership);
+          --waiting;
+          nodes[node.value].resolved = true;
+          publish_initialization(*observer, joined);
+          return;
+        }
+      }
+      enqueue(node);
     };
     if(initialization) {
       const bool seed_assignments=completion->assignments.empty();
@@ -1021,15 +1055,6 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
     // Initialization and raw-proof validity share the same edge activation.
     // Withdrawing a raw cap restores suspended contributions even when
     // no operand has widened since the last propagation.
-    const auto forward = [&](const FlowKindScratch::Forward& row) {
-      const auto source = row.source.value;
-      const auto target = row.target.value;
-      if (nodes[source].changed && !nodes[target].changed) invalidate(row.target);
-      // Proof loss is independent of the value delta. A redundant arm of
-      // a join stays subscribed in case its source widens later.
-      if (values[source] == values[target] && truths[source] == truths[target]) return;
-      update(row.target, domain(source));
-    };
     const auto propagate=[&](const Dependency& dependency) {
       if(dependency.edge && !executable[*dependency.edge])return;
       if(nodes[dependency.source.value].changed)invalidate(dependency.target);
@@ -1081,10 +1106,10 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
       // withdrawal still enters the ordinary queue and crosses active edges.
       while (!reached[point.value]) {
         reached[point.value] = 1;
-        if (missing[point.value]) return;
         const auto id = event_node(point);
         // For events, resolved records first reach after cycle grounding.
         nodes[id.value].resolved = grounding;
+        if (missing[point.value]) return;
         const auto& event = flow.events[point.value];
         const auto edge = event.outgoing;
         if (nodes[id.value].changed || event.input || effect_demand[point.value] ||
@@ -1098,6 +1123,118 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
         ++activated_edges;
         point = flow.edges[*edge].to;
       }
+    };
+    const auto forward = [&](const FlowKindScratch::Forward& row) {
+      const auto source = row.source.value;
+      const auto target = row.target.value;
+      if (nodes[source].changed && !nodes[target].changed) invalidate(row.target);
+      // Proof loss is independent of the value delta. A redundant arm of
+      // a join stays subscribed in case its source widens later.
+      if (values[source] == values[target] && truths[source] == truths[target]) return;
+      // Reactivate the prior read cell on its first live subscription.
+      // Never let a cached domain justify its own guard. A later input may
+      // still widen the cell or withdraw its proof via the ordinary index.
+      if (target < expressions && previous && previous[target].canonical && values[target].IsEmpty() &&
+          !method->candidate.affected[target] && previous[target].kinds == values[source] &&
+          previous[target].truth == truths[source]) {
+        values[target] = previous[target].kinds;
+        truths[target] = previous[target].truth;
+        auto& cell = nodes[target];
+        cell.kinds_dirty = cell.truth_dirty = true;
+        enqueue(row.target);
+        return;
+      }
+      update(row.target, domain(source));
+    };
+    // Both resumed and newly solved completions bind their current users.
+    // No edge number, suspended contribution or proof arc crosses revisions.
+    const auto activate = [&](NodeId source, FlowLink edge) {
+      const auto& state = nodes[source.value];
+      const auto& route = flow.edges[*edge];
+      executable[*edge]=1;
+      ++activated_edges;
+      if(!initialization_edges.empty())for(auto item=initialization_edges[*edge];item;item=initialization_links[*item].completion_next) {
+        const auto& clause=initialization->clauses[*item];update_initialization(clause.target,initialization_input(clause.input));
+      }
+      reach(route.to);
+      if(provenance_required&&nodes[source.value].changed)invalidate(event_node(route.to));
+      const auto row_id = edge_rows[*edge];
+      if (!row_id) return;
+      auto& seeds = edge_inputs[*row_id];
+      // Edges activate monotonically. Replay the current fact once
+      // (including any previous withdrawal), then listen to changes.
+      auto& dormant = seeds.forwards;
+      while (dormant) {
+        const auto item = dormant;
+        auto& row = forwards[*item];
+        dormant = row.next;
+        auto& head = forward_heads[row.source.value - expressions];
+        row.next = head;
+        head = item;
+        // Before this event was reachable, its elided input was at
+        // bottom. Grounding gave that input the language domain,
+        // even when the upstream producer had a precise value.
+        // Keep forwarding later proof loss independently.
+        if (row.bypass && state.resolved) update(row.target, K::Language());
+        forward(row);
+      }
+      // A withdrawal before activation already invalidates this
+      // contribution. Otherwise splice it into the source's ordinary
+      // proof chain for a later withdrawal, without copying the row.
+      while (seeds.commits) {
+        const auto item = seeds.commits;
+        auto& arc = proofs[*item];
+        seeds.commits = arc.next;
+        if (state.changed) invalidate(arc.target);
+        else {
+          arc.next = proof_heads[source.value];
+          proof_heads[source.value] = item;
+        }
+      }
+      for(auto item=seeds.dependencies;item;item=dependencies[*item].guarded_next){propagate(dependencies[*item]);}
+      for (auto item = seeds.invalidations; item; item = invalidations[*item].next)
+        invalidate(invalidations[*item].target);
+      for (auto item = seeds.constants; item; item = constants[*item].next)
+        update(constants[*item].target, constants[*item].value);
+    };
+    const auto resume = [&](NodeId source, NodeId target) {
+      if (source.value >= expressions || !previous || nodes[target.value].queued) return false;
+      const auto point = target.value - event_offset;
+      const auto& event = flow.events[point];
+      const auto& saved = previous[source.value];
+      if (event.expression != ExprId{source.value} || event.input || event.definition ||
+          event.carried_intrinsic || event.initialized_receiver_read ||
+          saved.truth != truths[source.value] || method->candidate.affected[source.value]) return false;
+      if (event.kind == FlowEventKind::kRead) {
+        if (!saved.read || saved.kinds != values[source.value] ||
+            read_completions[point] != FlowReadCompletion::kInitialized) return false;
+        FlowLink normal;
+        for (auto e = event.outgoing; e; e = flow.edges[*e].outgoing) {
+          const auto type = flow.edges[*e].completion;
+          if (type == FlowCompletion::kThrow) continue;
+          if (type != FlowCompletion::kNormal || normal) return false;
+          normal = e;
+        }
+        if (!normal || executable[*normal]) return false;
+        activate(target, normal);
+        return true;
+      }
+      // Truth and nullish guards consume only the current truth domain.
+      // A later widening still notifies the ordinary event and can open
+      // the other arm. Never carry over an edge identity or callback.
+      if (!saved.canonical || saved.truth.Empty() || effect_demand[point] ||
+          (event.kind != FlowEventKind::kTruthBranch && event.kind != FlowEventKind::kNullishBranch))
+        return false;
+      const auto mask = event.kind == FlowEventKind::kTruthBranch ? TruthDomains::Truthy() : TruthDomains::Nullish();
+      for (auto e = event.outgoing; e; e = flow.edges[*e].outgoing) {
+        const auto type = flow.edges[*e].completion;
+        if (type != FlowCompletion::kTaken && type != FlowCompletion::kNotTaken) return false;
+      }
+      for (auto e = event.outgoing; e; e = flow.edges[*e].outgoing) {
+        const auto admitted = flow.edges[*e].completion == FlowCompletion::kTaken ? mask : mask.Complement();
+        if (!executable[*e] && !(saved.truth & admitted).Empty()) activate(target, e);
+      }
+      return true;
     };
     if (completion) reach(flow.entry);
     const auto solve=[&] {
@@ -1210,57 +1347,10 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
                  (event.expression && effects.intrinsic &&
                   effects.intrinsic->exceptional == analysis::ExceptionalCompletion::kImpossible)))
               continue;
-            if(activates) {
-              executable[*edge]=1;
-              ++activated_edges;
-              if(!initialization_edges.empty())for(auto item=initialization_edges[*edge];item;item=initialization_links[*item].completion_next) {
-                const auto& clause=initialization->clauses[*item];update_initialization(clause.target,initialization_input(clause.input));
-              }
-              reach(route.to);
-              if(provenance_required&&nodes[source.value].changed)invalidate(event_node(route.to));
-            }
-            // Reachability, initialization and proof withdrawal above are
-            // independent of whether this edge guards a value contribution.
+            if (activates) activate(source, edge);
             const auto row_id = edge_rows[*edge];
             if (!row_id) continue;
             auto& seeds = edge_inputs[*row_id];
-            if (activates) {
-              // Edges activate monotonically. Replay the current fact once
-              // (including any previous withdrawal), then listen to changes.
-              auto& dormant = seeds.forwards;
-              while (dormant) {
-                const auto item = dormant;
-                auto& row = forwards[*item];
-                dormant = row.next;
-                auto& head = forward_heads[row.source.value - expressions];
-                row.next = head;
-                head = item;
-                // Before this event was reachable, its elided input was at
-                // bottom. Grounding gave that input the language domain,
-                // even when the upstream producer had a precise value.
-                // Keep forwarding later proof loss independently.
-                if (row.bypass && state.resolved) update(row.target, K::Language());
-                forward(row);
-              }
-              // A withdrawal before activation already invalidates this
-              // contribution. Otherwise splice it into the source's ordinary
-              // proof chain for a later withdrawal, without copying the row.
-              while (seeds.commits) {
-                const auto item = seeds.commits;
-                auto& arc = proofs[*item];
-                seeds.commits = arc.next;
-                if (state.changed) invalidate(arc.target);
-                else {
-                  arc.next = proof_heads[source.value];
-                  proof_heads[source.value] = item;
-                }
-              }
-              for(auto item=seeds.dependencies;item;item=dependencies[*item].guarded_next){propagate(dependencies[*item]);}
-              for (auto item = seeds.invalidations; item; item = invalidations[*item].next)
-                invalidate(invalidations[*item].target);
-              for (auto item = seeds.constants; item; item = constants[*item].next)
-                update(constants[*item].target, constants[*item].value);
-            }
             // An executable edge can acquire a callback later as operands
             // widen. Once admitted, both updates are permanent in this solve.
             if (seeds.callbacks && FlowEvent::MayInvokeUserCode(
@@ -1313,6 +1403,7 @@ std::variant<FlowNormalKinds,TreeStructureError> SolveFlowNormalKinds(
             --unresolved;
           }
           if (unresolved || !reached[point]) return;
+          if (first && resume(source, target)) return;
           const auto kind = flow.events[point].kind;
           const bool predicate = kind == FlowEventKind::kTruthBranch || kind == FlowEventKind::kNullishBranch;
           if (first || (predicate && (truth_dirty || withdraw)) ||

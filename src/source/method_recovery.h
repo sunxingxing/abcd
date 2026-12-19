@@ -207,6 +207,10 @@ class MethodAnalysisContext::Recovery final {
       bool required : 1 = false;
       bool changed : 1 = false;
       bool native : 1 = false;
+      // A completed, ordinary GetValue has only a normal continuation.
+      // No physical event number or raw proof survives a proposal.
+      bool read : 1 = false;
+      source::TruthDomains truth;
     };
     std::vector<Row> rows;
     bool ready = false;
