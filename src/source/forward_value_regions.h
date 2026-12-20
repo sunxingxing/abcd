@@ -7,7 +7,7 @@
 #include "forward_control.h"
 
 namespace abcd::source {
-// Keep closed value regions structured inside a lexical forward layout.
+// Keep closed statement and value regions structured inside a lexical forward layout.
 struct ForwardValueRegion {
   // Entry first and continuation last. The continuation belongs to the
   // enclosing layout, even if it is itself another value region's entry.
@@ -20,17 +20,20 @@ struct ForwardValueAnchor {
 };
 [[nodiscard]] ForwardValueAnchor ValueRegionAnchor(const ForwardRegions&, ForwardScopeId);
 [[nodiscard]] std::span<const ForwardValueRegion> LocalForwardValueRegions(const ForwardRegions&);
-[[nodiscard]] ControlPlan BuildScopedForwardControl(ControlGraphView graph,
-    std::span<const ControlNodeId> entries, std::span<const NestedForwardTransfer> transfers);
+// All IDs belong to this invocation's view. Normal loop projections
+// retain the original block prefix. Only phased views use phase IDs.
+struct ForwardRegionInput {
+  std::optional<std::span<const analysis::ValueDefinition>> normal_values = {};
+  std::span<const analysis::ValueDefinition> phased_values = {};
+  std::span<const ControlScopeDemand> scopes = {};
+  std::optional<ForwardCaptureScopeDemand> capture = {};
+  ForwardOrderGroups groups = {};
+};
 [[nodiscard]] ControlPlan BuildScopedForwardControl(ControlGraphView graph,
     std::span<const ControlNodeId> entries, std::span<const NestedForwardTransfer> transfers,
-    std::optional<std::span<const analysis::ValueDefinition>> normal_values,
-    std::optional<ForwardCaptureScopeDemand> scope = {},
-    std::span<const analysis::ValueDefinition> phased_values = {}, ForwardOrderGroups groups = {});
+    const ForwardRegionInput& input = {});
 void VerifyScopedForwardControl(ControlGraphView graph, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, const ControlPlan& plan);
-[[nodiscard]] std::optional<ControlPlan> BuildForwardValueRegions(
-    const analysis::ValueProgram& graph);
 void VerifyForwardValueRegions(const analysis::ValueProgram& graph,
     const ControlPlan& plan);
 }  // namespace abcd::source

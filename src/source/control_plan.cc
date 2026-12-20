@@ -1396,8 +1396,8 @@ ControlResult BuildControlPlan(
             // DAG may retain shared suffixes with lexical forward exits instead
             // of duplicating operations or discarding phi-bearing edges.
             try {
-              try { return BuildForwardControl(graph); }
-              catch(Error error) {if(error!=Error::kCycle)throw;return BuildLoopForwardControl(graph);}
+              try { return BuildForwardControl(graph, scopes); }
+              catch(Error error) {if(error!=Error::kCycle)throw;return BuildLoopForwardControl(graph, scopes);}
             }
             catch (Error error) {
               if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;

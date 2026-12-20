@@ -50,7 +50,8 @@ class LoopControlBuilder {
         // Preserve closed decisions in this loop projection before a forward
         // label can split their expression-valued arms. Original value joins
         // are still at their original block IDs in normal flow.
-        return BuildScopedForwardControl(View(), roots, transfers, normal_values, capture, {}, order());
+        return BuildScopedForwardControl(View(), roots, transfers,
+            {.normal_values = normal_values, .scopes = scopes, .capture = capture, .groups = order()});
       }
       // The projection preserves original block IDs. Keep the declaration and
       // capture hints when structuring its regions; lifetime verification still
@@ -66,7 +67,7 @@ class LoopControlBuilder {
           }
           try {
             const auto roots = ForwardEntries();
-            return BuildScopedForwardControl(View(), roots, {}, std::nullopt, {}, {}, order());
+            return BuildScopedForwardControl(View(), roots, {}, {.scopes = scopes, .groups = order()});
           } catch (Error error) {
             if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
           }
@@ -901,7 +902,8 @@ void VerifyLoopForwardControl(ControlGraphView graph, std::span<const ScopedCont
   Require(loops.owners.size() == graph.NodeCount(), Error::kInvalidGraph);
   LoopControlBuilder(graph, entries, std::move(loops), transfers, constraints).Verify(plan, {});
 }
-ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph) {
+ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,
+    std::span<const ControlScopeDemand> scopes) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
   const ControlGraphView view(graph);
   constexpr ControlNodeId entry{0};
@@ -909,7 +911,7 @@ ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph) {
   const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
   const ScopedControlEntry root{entry, {}};
   return LoopControlBuilder(view, {&root, 1}, std::move(layout))
-      .Build(true, backedges, ControlFallback::kNone, std::span{graph.values});
+      .Build(true, backedges, ControlFallback::kNone, std::span{graph.values}, scopes);
 }
 void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   Require(graph.phases.empty(), Error::kInvalidGraph);

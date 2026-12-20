@@ -41,11 +41,13 @@ inline bool SupportsGuardChains(const ControlPlan& plan) {
     std::optional<ForwardCaptureScopeDemand> scope = {}, ForwardOrderGroups groups = {});
 void VerifyForwardControlView(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ControlPlan& plan,std::span<const NestedForwardTransfer> transfers = {});
-[[nodiscard]] ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph);
+[[nodiscard]] ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,
+    std::span<const ControlScopeDemand> scopes = {});
 void VerifyLoopForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan);
 // Normal single-entry DAG only. Does not alter original blocks, operations,
 // edges or phi inputs. Source/flow consumers independently verify this plan.
-[[nodiscard]] ControlPlan BuildForwardControl(const analysis::ValueProgram& graph);
+[[nodiscard]] ControlPlan BuildForwardControl(const analysis::ValueProgram& graph,
+    std::span<const ControlScopeDemand> scopes = {});
 void VerifyForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan);
 }
 #endif
