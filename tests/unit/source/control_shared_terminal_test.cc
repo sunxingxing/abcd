@@ -56,6 +56,36 @@ analysis::ValueProgram Split(const analysis::ValueProgram& graph) {
 void Rejected(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   assert(std::holds_alternative<ControlError>(VerifyControlPlan(graph, plan)));
 }
+// Nested SESE prefix, followed by a second test of the shared branch.
+// The join is an exclusive boundary and remains a distinct predicate.
+void NestedPrefix() {
+  std::vector<Targets> targets(11);
+  targets[0] = {1, 7};
+  targets[1] = {2, 3};
+  targets[2] = {4, 5};
+  targets[4] = {6, {}};
+  targets[5] = {6, {}};
+  targets[6] = {8, {}};
+  targets[3] = {8, {}};
+  targets[8] = {7, 9};
+  targets[7] = {10, {}};
+  targets[9] = {10, {}};
+  const auto graph = Graph(targets);
+  const ControlId root{0};
+  const auto plan = BuildControlSkeleton(graph, {&root, 1});
+  VerifyControlSkeleton(ControlGraphView{graph}, {&root, 1}, plan);
+  const auto& decision = plan.nodes[0].decision;
+  assert(decision && decision->predicate == ControlId{8});
+  assert(decision->prefix == DecisionPrefix::kRegion);
+  assert(plan.nodes[2].next == ControlId{6});
+  auto invalid = plan;
+  invalid.nodes[0].decision->predicate = ControlId{6};
+  Rejected(graph, invalid);
+  // An independent branch entering the nested arm breaks its SESE proof.
+  targets[3] = {4, {}};
+  Rejected(Graph(targets), plan);
+}
+
 // A shared suffix may itself branch to several distinct abrupt leaves.
 // Its owner is determined by paths, independently of terminal identity.
 void MultiExit() {
@@ -130,5 +160,6 @@ void Check(std::uint32_t count) {
 }  // namespace
 int main() {
   MultiExit();
+  NestedPrefix();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) Check(count);
 }
