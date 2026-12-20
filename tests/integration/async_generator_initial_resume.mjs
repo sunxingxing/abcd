@@ -296,6 +296,8 @@ async function checkProtectedFinallyCompletion() {
 
 async function checkAwaitedReturnCleanup() {
   const cleanups = {
+    suspended: 'await hooks.before(); hooks.middle(); yield hooks.last(); hooks.middle();',
+    suspendedValue: 'const value = await hooks.before(); hooks.middle(value); yield hooks.last(); hooks.middle(value);',
     single: 'await hooks.before();',
     retained: 'const value = await hooks.before(); hooks.middle(value);',
     loop: 'for (let iteration = 0; iteration < 2; iteration++) await hooks.before();',
@@ -320,6 +322,28 @@ async function checkAwaitedReturnCleanup() {
           assert.deepEqual(await yieldTrace(run, action, failure), await yieldTrace(original, action, failure),
             `${label}/${action}/${failure}`);
         }
+      if (name === 'suspended' && opt === 0) {
+        // Make the handler consume a private mode before it is overwritten.
+        const assembly = abc + '.pa';
+        execFileSync(disassemble, ['--verbose', abc, assembly]);
+        const lines = readFileSync(assembly, 'utf8').split('\n');
+        const call = lines.findIndex(line => /^\s*ldobjbyname .*"last"/.test(line));
+        const mode = lines.findIndex((line, i) => i > call && /^\s*getresumemode\s/.test(line));
+        const handler = lines.findLastIndex(line => /^handler_end_label_/.test(line));
+        const read = lines.findIndex((line, i) => i > handler && /^\s*lda v/.test(line));
+        assert.ok(call >= 0 && mode > call && handler > mode && read > handler);
+        const bytes = readFileSync(abc);
+        const source = offset(lines[mode + 1]), target = offset(lines[read]);
+        assert.equal(bytes[source], 0x61);
+        assert.equal(bytes[target], 0x60);
+        bytes[target + 1] = bytes[source + 1];
+        const bad = abc + '-read.abc';
+        writePatched(bytes, bad);
+        const rejected = record(bad, output + '-read');
+        assert.equal(rejected.source_status, 3);
+        assert.ok(rejected.source_failure.causes.some(
+          cause => cause.domain.endsWith('GeneratorCompletionCheck') && cause.value === 12));
+      }
       if (name !== 'single') continue;
 
       const payload = {}, failure = {};
