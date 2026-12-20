@@ -59,28 +59,28 @@ class ReachingConditions final {
   // without an iteration limit. The original graph and entry set are fixed.
   bool Extend(ControlNodeId header, ControlNodeId target) {
     if (!domain_.Current() || header == target || header.value >= graph_.NodeCount() ||
-        target.value >= graph_.NodeCount() || domain_.Entry(target) ||
-        graph_.Node(header).arc_count != analysis::kMaxNormalSuccessors ||
-        (!bindings_.empty() && bindings_[header.value].role != Role::kNone)) return false;
-    header_ = header;
-    target_ = target;
-    support_.clear();
+        target.value >= graph_.NodeCount() || domain_.Entry(target)) return false;
+    if (rows_.empty()) rows_.resize(graph_.NodeCount());
+    if (rows_[header.value].role != Role::kNone) return false;
+    const auto start = affected_.size();
+    rows_[target.value].outcome = kHit;
+    const bool accepted = Resolve(header, target);
+    rows_[target.value].outcome = 0;
+    // Includes unfinished frames on refusal. No previous contribution
+    // depends on temporary reachability facts from a different target.
+    for (const auto id : touched_) rows_[id.value].outcome = 0;
+    touched_.clear();
     stack_.clear();
-    outcomes_.resize(graph_.NodeCount());
-    if (!Resolve()) {
-      // A refused walk may leave unfinished frames in addition to the
-      // completed postorder. Published follows never borrow these rows.
-      for (const auto& frame : stack_) outcomes_[frame.id.value] = 0;
-      for (const auto id : support_) outcomes_[id.value] = 0;
-      outcomes_[target.value] = 0;
+    if (!accepted) {
+      affected_.resize(start);
       return false;
     }
-    outcomes_[target.value] = 0;
-    if (bindings_.empty()) bindings_.resize(graph_.NodeCount());
-    affected_.swap(support_);
-    first_affected_ = first_guard_;
-    for (const auto id : Affected())
-      bindings_[id.value] = {target.value, id == header ? Role::kHeader : Role::kGuard};
+    first_affected_ = start;
+    for (const auto id : Affected()) {
+      auto& row = rows_[id.value];
+      row.target = target.value;
+      row.role = id == header ? Role::kHeader : Role::kGuard;
+    }
     return true;
   }
 
@@ -95,7 +95,7 @@ class ReachingConditions final {
   }
 
   std::optional<std::uint32_t> Follow(std::uint32_t id, std::uint32_t stop) const {
-    const auto& binding = bindings_[id];
+    const auto& binding = rows_[id];
     if (binding.role == Role::kHeader) return binding.target;
     // Earlier private joins keep their owners. Only direct, conditional
     // contributors to the boundary disjunction can open a guard here.
@@ -105,105 +105,93 @@ class ReachingConditions final {
 
  private:
   enum class Role : std::uint8_t { kNone, kHeader, kGuard };
-  struct Binding { std::uint32_t target; Role role; };
+  struct Row {
+    std::uint32_t target = 0;
+    Role role = Role::kNone;
+    std::uint8_t outcome = 0;
+  };
+  static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4;
   struct Frame {
     ControlNodeId id;
-    std::uint8_t next = 0;
+    ControlArcId next;
+    std::uint8_t remaining;
     std::uint8_t result = 0;
+    bool direct = false;
+    bool all_arms_hit = true;
+
+    void Include(std::uint8_t child) {
+      result |= child;
+      all_arms_hit &= (child & kHit) != 0;
+    }
   };
   ReachingConditions(const ControlAnalysisDomain& domain, std::pmr::memory_resource* memory)
-      : domain_(domain), graph_(domain.Graph()), outcomes_(memory), affected_(memory),
-        support_(memory), bindings_(memory), stack_(memory) {}
+      : domain_(domain), graph_(domain.Graph()), rows_(memory), affected_(memory),
+        touched_(memory), stack_(memory) {}
 
-  bool Resolve() {
-    outcomes_[target_.value] = kHit;
-    auto& stack = stack_;
-    stack.push_back({header_});
-    while (!stack.empty()) {
-      auto& frame = stack.back();
-      const auto node = graph_.Node(frame.id);
-      if (!frame.next) {
-        if (frame.id != header_ && domain_.Entry(frame.id)) return false;
-        const ControlCompletions local(node);
-        if (local.Protected() || node.prefix != ControlPrefixPlacement::kLinear ||
-            node.lexical_store || node.yield_return_test) return false;
-        outcomes_[frame.id.value] = kPending;
-        if (!node.arc_count) {
-          // Keep the actual transfer and its target. Unknown ports and
-          // exitless wrappers cannot prove bypass of a normal continuation.
-          if (!local.AllAbrupt() || local.Contains(AbruptKind::kOpaque)) return false;
-          frame.result = kBypass;
+  bool Enter(ControlNodeId id, bool header) {
+    if (!header && domain_.Entry(id)) return false;
+    const auto node = graph_.Node(id);
+    if (header && node.arc_count != analysis::kMaxNormalSuccessors) return false;
+    const ControlCompletions local(node);
+    if (local.Protected() || node.prefix != ControlPrefixPlacement::kLinear ||
+        node.lexical_store || node.yield_return_test) return false;
+    Frame frame{id, node.first_arc, node.arc_count};
+    if (!node.arc_count) {
+      if (!local.AllAbrupt() || local.Contains(AbruptKind::kOpaque)) return false;
+      frame.result = kBypass;
+    }
+    rows_[id.value].outcome = kPending;
+    touched_.push_back(id);
+    stack_.push_back(frame);
+    return true;
+  }
+
+  // A header arm contributes to the target's reaching disjunction iff
+  // its successor can reach the target. The guard test needs only a
+  // direct edge and a bypass. Both facts are final on DFS return, so
+  // no forward replay of the predicate DAG or path expansion is needed.
+  bool Resolve(ControlNodeId header, ControlNodeId target) {
+    if (!Enter(header, true)) return false;
+    std::size_t incoming = 0;
+    while (!stack_.empty()) {
+      auto& frame = stack_.back();
+      if (frame.remaining) {
+        const auto child = graph_.Arc(frame.next).target;
+        --frame.remaining;
+        ++frame.next.value;
+        if (child == target) {
+          frame.direct = true;
+          ++incoming;
         }
-      }
-      if (frame.next < node.arc_count) {
-        const auto child = graph_.Arc({node.first_arc.value + frame.next++}).target;
-        const auto cached = outcomes_[child.value];
+        const auto cached = rows_[child.value].outcome;
         if (cached == kPending) return false;
-        if (cached) frame.result |= cached;
-        else stack.push_back({child});
+        if (cached) frame.Include(cached);
+        else if (!Enter(child, false)) return false;
         continue;
       }
       const auto result = frame.result;
-      outcomes_[frame.id.value] = result;
-      support_.push_back(frame.id);
-      stack.pop_back();
-      if (!stack.empty()) stack.back().result |= result;
+      auto& row = rows_[frame.id.value];
+      row.outcome = result;
+      if (frame.id == header || (frame.direct && (result & kBypass))) {
+        if (row.role != Role::kNone) return false;
+        affected_.push_back(frame.id);
+      }
+      // Two paths merging before a single incoming arc belong to a
+      // nearer join. Count actual arcs once, including cached children.
+      if (frame.id == header)
+        return frame.all_arms_hit && result == (kHit | kBypass) && incoming > 1;
+      stack_.pop_back();
+      stack_.back().Include(result);
     }
-    if (outcomes_[header_.value] != (kHit | kBypass)) return false;
-    return Propagate();
+    return false;
   }
 
-  // R(header) = true. Each supported arc contributes R(source) AND
-  // the original edge event to the OR at its target. Keep that DAG in
-  // the borrowed adjacency. Project only the facts used by layout:
-  // which entry arms contribute, and where the last guard executes.
-  // A reconverged prefix is processed once, irrespective of path count.
-  bool Propagate() {
-    std::size_t incoming = 0;
-    // Compact the consumed end of the DFS order in place. The prefix
-    // still waiting to propagate is never overwritten.
-    auto first = support_.size();
-    bool disjoint = true;
-    for (auto index = first; index != 0;) {
-      const auto id = support_[--index];
-      auto& source = outcomes_[id.value];
-      if (!(source & kHit)) {
-        source = 0;
-        continue;
-      }
-      const auto node = graph_.Node(id);
-      bool guard = false;
-      for (std::uint8_t edge = 0; edge < node.arc_count; ++edge) {
-        const auto to = graph_.Arc({node.first_arc.value + edge}).target;
-        auto& destination = outcomes_[to.value];
-        if (!(destination & kHit)) continue;
-        destination |= id == header_ ? (kFirstArm << edge) : (source & kBothArms);
-        if (to == target_) {
-          ++incoming;
-          guard = source & kBypass;
-        }
-      }
-      source = 0;
-      if (id == header_ || guard) {
-        if (!bindings_.empty() && bindings_[id.value].role != Role::kNone) disjoint = false;
-        support_[--first] = id;
-      }
-    }
-    first_guard_ = first;
-    // Two paths which have already merged into one incoming edge are
-    // a different region. Do not displace that nearer join.
-    return disjoint && incoming > 1 && (outcomes_[target_.value] & kBothArms) == kBothArms;
-  }
-  static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4;
-  static constexpr std::uint8_t kFirstArm = 8, kBothArms = 24;
   const ControlAnalysisDomain& domain_;
   const ControlGraphView& graph_;
-  ControlNodeId header_{}, target_{};
-  std::pmr::vector<std::uint8_t> outcomes_;
-  std::pmr::vector<ControlNodeId> affected_, support_;
-  std::pmr::vector<Binding> bindings_;
+  std::pmr::vector<Row> rows_;
+  std::pmr::vector<ControlNodeId> affected_, touched_;
   std::pmr::vector<Frame> stack_;
-  std::size_t first_affected_ = 0, first_guard_ = 0;
+  std::size_t first_affected_ = 0;
 };
 }  // namespace abcd::source
 #endif

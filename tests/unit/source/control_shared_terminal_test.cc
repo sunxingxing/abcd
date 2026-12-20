@@ -5,12 +5,20 @@
 #include "../../../src/source/control_reaching.h"
 
 #include <array>
-#include <cassert>
+#include <cstdlib>
+#include <source_location>
 #include <iostream>
 
 using namespace abcd;
 using namespace abcd::source;
 namespace {
+// Keep graph proofs and operations with side effects active in Release.
+void Require(const auto& value, std::source_location site = std::source_location::current()) {
+  if (value) return;
+  std::cerr << site.file_name() << ':' << site.line() << '\n';
+  std::abort();
+}
+
 using Targets = std::array<std::optional<std::uint32_t>, 2>;
 analysis::ValueProgram Graph(const std::vector<Targets>& targets) {
   analysis::ValueProgram graph;
@@ -55,7 +63,7 @@ analysis::ValueProgram Split(const analysis::ValueProgram& graph) {
   return Graph(targets);
 }
 void Rejected(const analysis::ValueProgram& graph, const ControlPlan& plan) {
-  assert(std::holds_alternative<ControlError>(VerifyControlPlan(graph, plan)));
+  Require(std::holds_alternative<ControlError>(VerifyControlPlan(graph, plan)));
 }
 // Two predecessors reach the same conditional subtree. Either its
 // taken edge reaches the continuation or its miss completes abruptly.
@@ -83,100 +91,100 @@ void ConditionalContinuation() {
                            AbruptKind::kBreak, AbruptKind::kContinue}) {
     nodes[5].MarkAbrupt(kind);
     const auto result = query();
-    assert(result && result->Follow(0, 6) == 4);
+    Require(result && result->Follow(0, 6) == 4);
     // Compare the sparse invalidation set to independent follow queries.
     // Nodes with a mandatory join or an abrupt bypass are not dirty.
     std::array<bool, 6> changed{};
     for (const auto id : result->Affected()) {
-      assert(id.value < changed.size() && !changed[id.value]);
+      Require(id.value < changed.size() && !changed[id.value]);
       changed[id.value] = true;
     }
     for (std::uint32_t i = 0; i < changed.size(); ++i)
-      assert(changed[i] == result->Follow(i, 4).has_value());
-    assert(result->Follow(1, 4) == 4 && result->Follow(3, 4) == 4);
-    assert(!result->Follow(3, 5) && !result->Follow(2, 4) && !result->Follow(4, 4));
+      Require(changed[i] == result->Follow(i, 4).has_value());
+    Require(result->Follow(1, 4) == 4 && result->Follow(3, 4) == 4);
+    Require(!result->Follow(3, 5) && !result->Follow(2, 4) && !result->Follow(4, 4));
   }
   {
     const auto proved = query();
-    assert(proved && proved->AppliesTo(domain));
+    Require(proved && proved->AppliesTo(domain));
     auto other_roots = roots;
     other_roots[3] = 1;
     const ControlAnalysisDomain handler(view, other_roots);
-    assert(!proved->AppliesTo(handler));
-    assert(!ReachingConditions::Analyze(handler, {0}, {4}, std::pmr::get_default_resource()));
+    Require(!proved->AppliesTo(handler));
+    Require(!ReachingConditions::Analyze(handler, {0}, {4}, std::pmr::get_default_resource()));
     auto other_nodes = nodes;
     const ControlAnalysisDomain projected(
         ControlGraphView(ControlProjection{graph.revision, graph.cfg_revision, other_nodes, arcs}), roots);
-    assert(!proved->AppliesTo(projected));
+    Require(!proved->AppliesTo(projected));
     auto changed = graph;
     const ControlAnalysisDomain normal(ControlGraphView{changed}, roots);
-    assert(!proved->AppliesTo(normal) && normal.Current());
+    Require(!proved->AppliesTo(normal) && normal.Current());
     ++changed.cfg_revision.value;
-    assert(!normal.Current());
+    Require(!normal.Current());
   }
   nodes[5].MarkAbrupt(AbruptKind::kOpaque);
-  assert(!query());
+  Require(!query());
   nodes[5].termination = ControlTermination::kNormal;
-  assert(!query());
+  Require(!query());
   nodes[5].termination = ControlTermination::kExitless;
-  assert(!query());
+  Require(!query());
   nodes[5] = original.Node({5});
   for (const auto completion : {ControlCompletion::kPreserving, ControlCompletion::kAfterClose}) {
     nodes[3].completion = completion;
-    assert(!query());
+    Require(!query());
   }
   nodes[3] = original.Node({3});
   nodes[3].try_transfer = true;
-  assert(!query());
+  Require(!query());
   nodes[3] = original.Node({3});
   nodes[3].prefix = ControlPrefixPlacement::kLinearDeclaration;
-  assert(!query());
+  Require(!query());
   nodes[3] = original.Node({3});
   // Both arms reach node 3, but a single arc now enters 4. Opening
   // a guard at the outer header would steal the nearer join.
   const auto direct = nodes[1].first_arc.value + 1;
   arcs[direct].target = {5};
-  assert(!query());
+  Require(!query());
   arcs[direct].target = {4};
   const auto miss = nodes[3].first_arc.value + 1;
   arcs[miss].target = {4}; // Every path now reaches the same ordinary postdominator.
-  assert(!query());
+  Require(!query());
   arcs[miss].target = {1}; // No interpretation as an acyclic expression.
-  assert(!query());
+  Require(!query());
   arcs[miss] = original.Arc({miss});
-  assert(query());
+  Require(query());
 }
 
 void CompletionKinds() {
   ControlVertex normal{};
   ControlCompletions kinds(normal);
-  assert(kinds.OnlyNormal() && !kinds.AllAbrupt() && !kinds.Protected());
+  Require(kinds.OnlyNormal() && !kinds.AllAbrupt() && !kinds.Protected());
   ControlVertex close{};
   close.arc_count = 1;
   close.completion = ControlCompletion::kAfterClose;
   ControlCompletions corridor(close);
-  assert(!corridor.HasNormal() && !corridor.AllAbrupt() && corridor.Protected());
+  Require(!corridor.HasNormal() && !corridor.AllAbrupt() && corridor.Protected());
   corridor.Include(kinds);
-  assert(corridor.OnlyNormal() && corridor.Protected());
+  Require(corridor.OnlyNormal() && corridor.Protected());
   ControlCompletions abrupt;
   for (const auto kind : {AbruptKind::kReturn, AbruptKind::kThrow,
                            AbruptKind::kBreak, AbruptKind::kContinue, AbruptKind::kOpaque}) {
     ControlVertex terminal{};
     terminal.MarkAbrupt(kind);
     const ControlCompletions leaf(terminal);
-    assert(!abrupt.Contains(kind));
+    Require(!abrupt.Contains(kind));
     abrupt.Include(leaf);
     abrupt.Include(leaf);
-    assert(abrupt.Contains(kind) && abrupt.AllAbrupt() && !abrupt.HasNormal());
+    Require(abrupt.Contains(kind) && abrupt.AllAbrupt() && !abrupt.HasNormal());
   }
   kinds.Include(abrupt);
-  assert(kinds.HasNormal() && !kinds.OnlyNormal() && !kinds.AllAbrupt());
+  Require(kinds.HasNormal() && !kinds.OnlyNormal() && !kinds.AllAbrupt());
   ControlVertex exitless{};
   exitless.termination = ControlTermination::kExitless;
   abrupt.Include(ControlCompletions(exitless));
-  assert(!abrupt.HasNormal() && !abrupt.AllAbrupt());
+  Require(!abrupt.HasNormal() && !abrupt.AllAbrupt());
   const auto graph = Graph(std::vector<Targets>(1));
-  assert(ControlGraphView{graph}.Node({0}).abrupt == AbruptKind::kReturn);
+  Require(ControlGraphView{graph}.Node({0}).abrupt == AbruptKind::kReturn);
 }
 
 // Independent roots share an analysis workspace, not a condition scope.
@@ -212,10 +220,10 @@ void MixedPredicateQueries() {
     VerifyControlSkeleton(view, entries, plan);
     const auto& linear = plan.nodes[0].decision;
     const auto& regional = plan.nodes[7].decision;
-    assert(linear && linear->predicate == ControlId{3} && linear->prefix == DecisionPrefix::kLinear);
-    assert(linear->declaration == declare);
-    assert(regional && regional->predicate == ControlId{12} && regional->prefix == DecisionPrefix::kRegion);
-    assert(!regional->declaration);
+    Require(linear && linear->predicate == ControlId{3} && linear->prefix == DecisionPrefix::kLinear);
+    Require(linear->declaration == declare);
+    Require(regional && regional->predicate == ControlId{12} && regional->prefix == DecisionPrefix::kRegion);
+    Require(!regional->declaration);
   }
 
   // A separate component forces follow refinement. Swap the conflicting
@@ -240,9 +248,9 @@ void MixedPredicateQueries() {
     std::swap(roots.front(), roots.back());
     const auto after = BuildControlSkeleton(projected, roots);
     VerifyControlSkeleton(projected, roots, after);
-    assert(before.nodes == after.nodes && before.edges == after.edges);
-    assert(after.nodes[0].decision && after.nodes[0].decision->declaration == declare);
-    assert(after.nodes[7].decision && after.nodes[7].decision->prefix == DecisionPrefix::kRegion);
+    Require(before.nodes == after.nodes && before.edges == after.edges);
+    Require(after.nodes[0].decision && after.nodes[0].decision->declaration == declare);
+    Require(after.nodes[7].decision && after.nodes[7].decision->prefix == DecisionPrefix::kRegion);
   }
 }
 
@@ -265,9 +273,9 @@ void NestedPrefix() {
   const auto plan = BuildControlSkeleton(graph, {&root, 1});
   VerifyControlSkeleton(ControlGraphView{graph}, {&root, 1}, plan);
   const auto& decision = plan.nodes[0].decision;
-  assert(decision && decision->predicate == ControlId{8});
-  assert(decision->prefix == DecisionPrefix::kRegion);
-  assert(plan.nodes[2].next == ControlId{6});
+  Require(decision && decision->predicate == ControlId{8});
+  Require(decision->prefix == DecisionPrefix::kRegion);
+  Require(plan.nodes[2].next == ControlId{6});
   auto invalid = plan;
   invalid.nodes[0].decision->predicate = ControlId{6};
   Rejected(graph, invalid);
@@ -286,8 +294,8 @@ void NestedPrefix() {
   const auto sequential = Graph(bypass);
   const auto layout = BuildControlSkeleton(sequential, {&root, 1});
   VerifyControlSkeleton(ControlGraphView{sequential}, {&root, 1}, layout);
-  assert(layout.nodes[0].next == ControlId{2});
-  assert(layout.nodes[2].next == ControlId{5});
+  Require(layout.nodes[0].next == ControlId{2});
+  Require(layout.nodes[2].next == ControlId{5});
 }
 
 // A shared suffix may itself branch to several distinct abrupt leaves.
@@ -303,12 +311,71 @@ void MultiExit() {
   const ControlId root{0};
   const auto plan = BuildControlSkeleton(graph, {&root, 1});
   VerifyControlSkeleton(ControlGraphView{graph}, {&root, 1}, plan);
-  assert(plan.nodes[0].next == ControlId{8});
-  assert(plan.nodes[n - 1].arms);
+  Require(plan.nodes[0].next == ControlId{8});
+  Require(plan.nodes[n - 1].arms);
   auto damaged = plan;
   damaged.nodes[n - 1].arms->taken = ControlId{8};
   Rejected(graph, damaged);
 }
+// Enumerate all forward graphs on five vertices with distinct ordered
+// branches. The oracle enumerates paths, without borrowing DFS summaries.
+void CheckReachingPaths() {
+  constexpr unsigned n = 5;
+  std::array<std::vector<Targets>, n> choices;
+  unsigned combinations = 1;
+  for (unsigned i = 0; i < n; ++i) {
+    if (i) choices[i].push_back({});
+    for (unsigned a = i+1; a < n; ++a) {
+      if (i) choices[i].push_back({a, {}});
+      for (unsigned b = i+1; b < n; ++b)
+        if (a != b) choices[i].push_back({a, b});
+    }
+    combinations *= static_cast<unsigned>(choices[i].size());
+  }
+  std::vector<Targets> edges(n);
+  std::array<std::uint8_t, n> roots{1};
+  for (unsigned value = 0; value < combinations; ++value) {
+    auto code = value;
+    for (unsigned i = 0; i < n; ++i) {
+      edges[i] = choices[i][code % choices[i].size()];
+      code /= static_cast<unsigned>(choices[i].size());
+    }
+    const auto graph = Graph(edges);
+    const ControlAnalysisDomain domain(ControlGraphView{graph}, roots);
+    for (unsigned target = 1; target < n; ++target) {
+      std::array<bool, n> direct{}, bypass{};
+      const auto walk = [&](auto&& self, unsigned id) -> bool {
+        bool hit = false;
+        bypass[id] = !edges[id][0];
+        for (const auto to : edges[id]) {
+          if (!to) continue;
+          if (*to == target) {
+            direct[id] = hit = true;
+          } else {
+            hit |= self(self, *to);
+            bypass[id] |= bypass[*to];
+          }
+        }
+        return hit;
+      };
+      const auto arm = [&](unsigned id) { return id == target || walk(walk, id); };
+      const bool a = arm(*edges[0][0]);
+      const bool b = arm(*edges[0][1]);
+      direct[0] = edges[0][0] == target || edges[0][1] == target;
+      bypass[0] = bypass[*edges[0][0]] || bypass[*edges[0][1]];
+      unsigned incoming = 0;
+      for (bool seen : direct) incoming += seen;
+      const auto plan = ReachingConditions::Analyze(domain, {0}, {target}, std::pmr::get_default_resource());
+      Require(plan.has_value() == (a && b && bypass[0] && incoming > 1));
+      if (!plan) continue;
+      for (unsigned id = 0; id < n; ++id) {
+        Require((plan->Follow(id, target) == target) == (!id || (direct[id] && bypass[id])));
+        Require((plan->Follow(id, n) == target) == !id);
+      }
+    }
+  }
+}
+
 void MultipleContinuations() {
   std::vector<Targets> targets(19);
   for (auto base : {0U, 6U, 13U}) {
@@ -334,22 +401,22 @@ void MultipleContinuations() {
   for (auto base : {0U, 6U}) {
     const auto other = 6U - base;
     auto plan = ReachingConditions::Analyze(domain, {base}, {base+4}, std::pmr::get_default_resource());
-    assert(plan);
+    Require(plan);
     const auto initial = plan->Affected().size();
-    assert(!plan->Extend({base}, {base+4}));
-    assert(!plan->Extend({13}, {17}) && !plan->Follow(13, 19));
-    if (!base) assert(!plan->Extend({12}, {4}));
+    Require(!plan->Extend({base}, {base+4}));
+    Require(!plan->Extend({13}, {17}) && !plan->Follow(13, 19));
+    if (!base) Require(!plan->Extend({12}, {4}));
     // This unsuccessful query walks a bypass before the next valid one.
-    assert(!plan->Extend({other}, {other+5}));
-    assert(plan->Affected().size() == initial && plan->Follow(base, 19) == base+4);
-    assert(plan->Extend({other}, {other+4}));
-    for (const auto id : plan->Affected()) assert(id.value >= other && id.value < other+4);
+    Require(!plan->Extend({other}, {other+5}));
+    Require(plan->Affected().size() == initial && plan->Follow(base, 19) == base+4);
+    Require(plan->Extend({other}, {other+4}));
+    for (const auto id : plan->Affected()) Require(id.value >= other && id.value < other+4);
     for (auto start : {0U, 6U}) {
-      assert(plan->Follow(start, 19) == start+4);
-      assert(plan->Follow(start+3, start+4) == start+4);
-      assert(!plan->Follow(start+3, 19));
+      Require(plan->Follow(start, 19) == start+4);
+      Require(plan->Follow(start+3, start+4) == start+4);
+      Require(!plan->Follow(start+3, 19));
     }
-    assert(!plan->Extend({12}, {4}) && !plan->Follow(12, 19));
+    Require(!plan->Extend({12}, {4}) && !plan->Follow(12, 19));
   }
 }
 
@@ -372,9 +439,9 @@ void IndependentEntryOrder() {
   std::swap(entries[0], entries[1]);
   const auto after = BuildControlSkeleton(view, entries);
   VerifyControlSkeleton(view, entries, after);
-  assert(before.entry != after.entry);
-  assert(before.nodes == after.nodes && before.edges == after.edges);
-  assert(after.nodes[start].next == ControlId{start + 3});
+  Require(before.entry != after.entry);
+  Require(before.nodes == after.nodes && before.edges == after.edges);
+  Require(after.nodes[start].next == ControlId{start + 3});
 }
 
 void Check(std::uint32_t count) {
@@ -386,11 +453,11 @@ void Check(std::uint32_t count) {
       std::cerr << " node=" << failure->control.node.node << " current=" << failure->control.current.first.node;
     std::cerr << '\n';
   }
-  assert(std::holds_alternative<ControlPlan>(result));
+  Require(std::holds_alternative<ControlPlan>(result));
   const auto& plan = std::get<ControlPlan>(result);
-  assert(plan.nodes.size() == graph.blocks.size() && plan.edges.size() == graph.edges.size());
-  assert(plan.nodes[0].next == ControlId{8});
-  assert(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
+  Require(plan.nodes.size() == graph.blocks.size() && plan.edges.size() == graph.edges.size());
+  Require(plan.nodes[0].next == ControlId{8});
+  Require(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph, plan)));
   auto bad = plan; bad.nodes[5].next = ControlId{7}; Rejected(graph, bad);
   bad = plan; bad.nodes[6].arms->taken = ControlId{7}; Rejected(graph, bad);
   bad = plan; bad.edges[0].owner = ControlId{1}; Rejected(graph, bad);
@@ -399,8 +466,8 @@ void Check(std::uint32_t count) {
   changed = graph; changed.ops.back().operation = analysis::ValueNop{}; Rejected(changed, plan);
   const auto split = Split(graph);
   const auto split_result = BuildControlPlan(split);
-  assert(std::holds_alternative<ControlPlan>(split_result));
-  assert(std::holds_alternative<std::uint64_t>(VerifyControlPlan(split, std::get<ControlPlan>(split_result))));
+  Require(std::holds_alternative<ControlPlan>(split_result));
+  Require(std::holds_alternative<std::uint64_t>(VerifyControlPlan(split, std::get<ControlPlan>(split_result))));
   std::vector<Targets> reordered(graph.blocks.size());
   const auto renamed = [&](std::uint32_t id) {
     return id == 0 ? 0U : static_cast<std::uint32_t>(graph.blocks.size()) - id;
@@ -409,8 +476,8 @@ void Check(std::uint32_t count) {
     reordered[renamed(edge.source.value)][edge.successor] = renamed(edge.target.value);
   const auto permuted = Graph(reordered);
   const auto permuted_result = BuildControlPlan(permuted);
-  assert(std::holds_alternative<ControlPlan>(permuted_result));
-  assert(std::holds_alternative<std::uint64_t>(VerifyControlPlan(permuted, std::get<ControlPlan>(permuted_result))));
+  Require(std::holds_alternative<ControlPlan>(permuted_result));
+  Require(std::holds_alternative<std::uint64_t>(VerifyControlPlan(permuted, std::get<ControlPlan>(permuted_result))));
   // A projection carries completion facts separately; an unknown normal port
   // must not gain source-return semantics from the candidate layout.
   const ControlGraphView normal(graph);
@@ -425,13 +492,14 @@ void Check(std::uint32_t count) {
   bool refused = false;
   try { VerifyControlSkeleton(view, {&root, 1}, projected); }
   catch (ControlError) { refused = true; }
-  assert(refused);
+  Require(refused);
 
-  assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
+  Require(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
 }
 }  // namespace
 int main() {
   ConditionalContinuation();
+  CheckReachingPaths();
   MultipleContinuations();
   IndependentEntryOrder();
   CompletionKinds();
