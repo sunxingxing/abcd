@@ -50,6 +50,8 @@ struct BindingScopeUse {
   std::optional<StmtId> declaration,first,last;
   bool unlocated=false;
   bool private_temporary=false;
+  // Captures, mapped arguments and externally visible cells are excluded.
+  bool closed_storage=false;
   bool read_at_first=false;
   bool stable_entry=false;
   bool capture_at_or_before_first_use=false;
