@@ -306,6 +306,58 @@ void CheckNestedChoice() {
   const auto disjunction = Print(pair);
   Check(disjunction.find("if ((true) || (!false)) {") != std::string::npos);
   Check(disjunction.find("exit") == std::string::npos);
+  // With an independent terminal arm, preserve its effect and transfer.
+  auto terminal = pair;
+  terminal.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  terminal.children.insert(terminal.children.end(),{StmtId{13},StmtId{14}});
+  terminal.statements.push_back({BlockStmt{{6},9,2},{0}});
+  terminal.statements.push_back({DebuggerStmt{},{0}});
+  terminal.statements.push_back({ReturnStmt{},{0}});
+  terminal.statements[10].statement = IfStmt{{1},{12},StmtId{11}};
+  const auto kept = Print(terminal);
+  Check(kept.find("exit") == std::string::npos && kept.find("if (false)") != std::string::npos);
+  Check(kept.find("return;") < kept.find("} else {"));
+  terminal.statements[10].statement = IfStmt{{1},{11},StmtId{12}};
+  Check(Print(terminal).find("if (!false)") != std::string::npos);
+  terminal.statements[14].statement = DebuggerStmt{};
+  Check(Plan(terminal).statements[3].branch != ReadableBranch::kChoiceElse);
+
+  // A common exit from both arms consumes two distinct transfers.
+  terminal.statements[14].statement = BreakStmt{{1},LabelId{0}};
+  Check(Plan(terminal).statements[10].branch == ReadableBranch::kInvert);
+  const auto shared = Print(terminal);
+  Check(shared.find("exit") == std::string::npos);
+  Check(shared.find("if (!false)") < shared.find("} else {"));
+  terminal.children.insert(terminal.children.begin()+8,StmtId{15});
+  terminal.statements.push_back({DebuggerStmt{},{0}});
+  terminal.statements[11].statement = BlockStmt{{5},8,2};
+  terminal.statements[12].statement = BlockStmt{{6},10,2};
+  const auto effects = Print(terminal);
+  Check(effects.find("exit") == std::string::npos);
+  Check(effects.find("} else {") < effects.rfind("} else {"));
+  terminal.children.insert(terminal.children.begin()+8,StmtId{16});
+  terminal.statements.push_back({DebuggerStmt{},{0}});
+  terminal.statements[0].statement = BlockStmt{{1},6,3};
+  terminal.statements[11].statement = BlockStmt{{5},9,2};
+  terminal.statements[12].statement = BlockStmt{{6},11,2};
+  const auto sibling = Print(terminal);
+  Check(sibling.rfind("}\n",sibling.rfind("debugger;")) ==
+        sibling.rfind('}',sibling.rfind("debugger;")));
+
+  // Only an omitted origin may intervene between disjunction operands.
+  auto gap = pair;
+  gap.expressions.push_back({TreeLiteral{IntegerLiteral{1}},{0}});
+  gap.statements.push_back({ExpressionStmt{{2}},{0}});
+  gap.children = {{2},{3},{4},{5},{12},{10},{9},{6},{1},{7}};
+  gap.statements[0].statement = BlockStmt{{1},7,2};
+  gap.statements[3].statement = BlockStmt{{3},3,3,LabelId{1}};
+  gap.statements[8].statement = BlockStmt{{4},6,1};
+  gap.statements[11].statement = BlockStmt{{5},9,1};
+  Check(Plan(gap).statements[10].branch != ReadableBranch::kNegatedDisjunct);
+  Inputs hidden(gap);
+  hidden.b.omitted[12] = true;
+  Check(BuildReadableStatements(gap,hidden.b,hidden.n,hidden.l,nullptr)
+        .statements[10].branch == ReadableBranch::kNegatedDisjunct);
   // An observable action before the second transfer cannot be elided.
   pair.children.insert(pair.children.end()-1,StmtId{12});
   pair.statements.push_back({DebuggerStmt{},{0}});
