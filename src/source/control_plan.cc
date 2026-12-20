@@ -429,11 +429,11 @@ class MethodAnalysisContext::StructuralRecovery final {
     const auto candidate = [&](std::uint32_t node) -> std::optional<ControlNodeId> {
       if (roots_[node] || indegree_[node] < 2) return {};
       const auto header = dominance_.Parent(node);
-      // Closure makes the reachable suffix exactly the dominated subtree.
-      // The follow proposal cannot move a declaration or capture elsewhere
-      // in the method. Repeat this proof for every extension of the plan.
-      if (header == exit_ || !closed_suffix_[header] || scopes_.Intersects(header) ||
-          post_.Common(header, node) == node) return {};
+      // ReachingConditions verifies incoming edges up to the actual
+      // continuation. Later joins may have unrelated outside predecessors.
+      // A capture additionally requires scope closure beyond that boundary.
+      if (header == exit_ || post_.Common(header, node) == node ||
+          (!scopes_.Empty() && (!closed_suffix_[header] || scopes_.Intersects(header)))) return {};
       return ControlNodeId{header};
     };
     auto header = candidate(target);
@@ -505,7 +505,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     Require(count == exit_, Error::kCycle);
     // Preserve cycle-before-entry diagnostic precedence.
     for (const auto entry : entries_) Require(entry.value < exit_, Error::kInvalidGraph);
-    domain_.emplace(graph_, roots_);
+    domain_.emplace(graph_, roots_, indegree_);
   }
   void TerminalRegions() {
     // ReachMeet is the LCA of every vertex reachable from a candidate.
