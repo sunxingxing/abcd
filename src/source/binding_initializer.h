@@ -53,6 +53,8 @@ struct BindingScopeUse {
   // Captures, mapped arguments and externally visible cells are excluded.
   bool closed_storage=false;
   bool read_at_first=false;
+  // Statement order only. Dominance also needs a direct body declaration.
+  bool declaration_before_first=false;
   bool stable_entry=false;
   bool capture_at_or_before_first_use=false;
   // Projected writes include loop targets as well as assignment expressions.

@@ -482,6 +482,73 @@ void CheckControlSurface() {
   guard.statements[5].statement = BreakStmt{{1},LabelId{0}};
   Check(Print(guard).find("break") == std::string::npos);
 }
+void CheckLoopSelector() {
+  auto t = Branch(0);
+  for (unsigned parent : {1U,2U,3U,3U,5U,2U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.names = {u"hit",u"miss"};
+  t.symbols = {{{1},{0},BindingKind::kCompilerTemporary,DeclarationKind::kLet,NameEvidence::kSynthesized,{}},
+               {{0},{1},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}}};
+  t.parameters.push_back({{1},{}});
+  t.labels = {{4}};
+  t.children = {{1},{2}, {4},{14},{17}, {5},{13}, {7}, {9},{12}, {11},{18}, {16}};
+  t.expressions = {{SymbolExpr{{1}},{0}}, {SymbolExpr{{1}},{0}},
+      {TreeLiteral{BooleanLiteral{false}},{0}}, {AssignmentExpr{SymbolTarget{{0}},{2}},{0}},
+      {TreeLiteral{BooleanLiteral{true}},{0}}, {AssignmentExpr{SymbolTarget{{0}},{4}},{0}},
+      {SymbolExpr{{0}},{0}}, {SymbolExpr{{1}},{0}}, {CallExpr{{7},{0,0},CallReference::kValue},{0}}};
+  t.statements = {{BlockStmt{{1},0,2},{0}}, {DeclarationStmt{{0},{}},{0}},
+      {LoopStmt{{3},{}},{0}}, {BlockStmt{{2},2,3},{0}}, {BlockStmt{{3},5,2,LabelId{0}},{0}},
+      {IfStmt{{0},{6},StmtId{8}},{0}}, {BlockStmt{{4},7,1},{0}}, {DebuggerStmt{},{0}},
+      {BlockStmt{{5},8,2},{0}}, {IfStmt{{1},{10},{}},{0}}, {BlockStmt{{6},10,2},{0}},
+      {ExpressionStmt{{3}},{0}}, {DebuggerStmt{},{0}}, {ExpressionStmt{{5}},{0}},
+      {IfStmt{{6},{15},{}},{0}}, {BlockStmt{{7},12,1},{0}}, {ContinueStmt{{2},{}},{0}},
+      {ExpressionStmt{{8}},{0}}, {BreakStmt{{4},LabelId{0}},{0}}};
+  Inputs input(t);
+  input.b.scope_uses.resize(2);
+  auto& use = input.b.scope_uses[0];
+  use.private_temporary = use.closed_storage = use.declaration_before_first = true;
+  use.first = StmtId{11};
+  use.last = StmtId{14};
+  use.declaration = StmtId{1};
+  use.references = 3;
+  use.writes = BindingScopeUse::Writes::kMultiple;
+  const auto plan = [&] { return BuildReadableStatements(t,input.b,input.n,input.l,nullptr); };
+  const auto selected = plan();
+  auto inverse = t;
+  inverse.expressions.push_back({UnaryExpr{TreeUnary::kNot,{6}},{0}});
+  std::get<IfStmt>(inverse.statements[14].statement).condition = {9};
+  Inputs inverted(inverse);
+  inverted.b.scope_uses = input.b.scope_uses;
+  const auto inverse_plan = [&] {
+    return BuildReadableStatements(inverse,inverted.b,inverted.n,inverted.l,nullptr);
+  };
+  Check(inverse_plan().statements[18].branch != ReadableBranch::kActionContinue);
+  std::swap(inverse.expressions[2],inverse.expressions[4]);
+  Check(inverse_plan().statements[18].branch == ReadableBranch::kActionContinue);
+  Check(selected.statements[4].omit_label && selected.statements[18].branch == ReadableBranch::kActionContinue);
+  Check(selected.continuation[18] == StmtId{17} && selected.statements[17].branch == ReadableBranch::kMoved);
+  for (unsigned i : {1U,11U,13U,14U})
+    Check(selected.statements[i].branch == ReadableBranch::kConsumedSelector);
+  const auto rejected = [&] { Check(plan().statements[18].branch != ReadableBranch::kActionContinue); };
+  use.references = 4;
+  rejected();
+  use.references = 3;
+  use.declaration_before_first = false;
+  rejected();
+  use.declaration_before_first = true;
+  use.closed_storage = false;
+  rejected();
+  use.closed_storage = true;
+  t.expressions[2].expression = TreeLiteral{BooleanLiteral{true}};
+  rejected();
+  t.expressions[2].expression = TreeLiteral{BooleanLiteral{false}};
+  t.capture_scope = ScopeId{5};
+  rejected();
+  t.capture_scope.reset();
+  std::swap(t.children[3],t.children[4]);
+  rejected();
+}
+
 void CheckTerminalContinuations() {
   auto t = Branch(0);
   t.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
@@ -3756,6 +3823,7 @@ void CheckTailResults() {
 }
 int main(int argc,char**){
  CheckTailResults();
+ CheckLoopSelector();
  CheckTerminalContinuations();
  CheckLiteralContinuation();
  CheckNestedChoice();

@@ -222,14 +222,19 @@ struct Continuations {
   }
   // A transparent spine consists solely of empty lexical scopes and
   // unprojected decisions. Crossing a handler, loop or switch is forbidden.
-  bool OpenPath(StmtId jump, StmtId target, bool shared_guards) const {
+  enum class PathUse { kRelocate, kSharedGuards, kLoopAction };
+  bool OpenPath(StmtId jump, StmtId target, PathUse use) const {
     auto p = facts[jump.value].parent;
     while (true) {
       if (const auto* block = Get<BlockStmt>(p)) {
         if (!facts[p.value].plain_scope ||
-            (shared_guards && (facts[p.value].projected_declaration || tree.capture_scope == block->scope)))
+            (use != PathUse::kRelocate && (facts[p.value].projected_declaration || tree.capture_scope == block->scope)))
+          return false;
+        if (use == PathUse::kLoopAction && ((block->label && p != target) ||
+            (p != target && StructuralScope(tree,p))))
           return false;
       } else if (!Get<IfStmt>(p)) return false;
+      if (use == PathUse::kLoopAction && !Simple(p)) return false;
       const auto style = Row(p).branch;
       if (style != Style::kKeep && style != Style::kDetached && style != Style::kFlat) return false;
       if (p == target) return true;
@@ -245,7 +250,7 @@ struct Continuations {
                 std::pmr::vector<std::uint32_t>& removed, std::span<const StmtId> guards = {}) {
     if (b.child_count < 2 || !b.label || !facts[parent.value].plain_scope ||
         !block.child_count || !Simple(parent) || Row(id).omit_label ||
-        !Simple(jump) || Row(jump).omit_break || !OpenPath(jump,id,!guards.empty())) return;
+        !Simple(jump) || Row(jump).omit_break || !OpenPath(jump,id,guards.empty() ? PathUse::kRelocate : PathUse::kSharedGuards)) return;
     const auto end = At(block,block.child_count-1);
     // In a detached block only child zero remains on this path. Its
     // closed completion was already checked when the suffix moved.
@@ -2071,21 +2076,30 @@ struct Continuations {
         (nullish.expression_prefixes.empty() || !nullish.expression_prefixes[id.value]);
   }
   // Compare the emitted storage and operands, never their spelling.
-  // A matching assignment on both paths still executes exactly once.
-  const AssignmentExpr* LocalStore(StmtId id) const {
+  // Share operand and storage identity between switch grouping and
+  // continuation selection. Removing a store requires additional proof.
+  const AssignmentExpr* DirectStore(StmtId id) const {
     const auto* effect = Get<ExpressionStmt>(id);
-    if (!effect || !Simple(id) || !OriginalOperand(effect->expression) || Row(id).omit_snapshot ||
-        Row(id).guard != ReadableGuard::kNone ||
-        (!bindings.forwarded_values.empty() && bindings.forwarded_values[id.value]) ||
-        (!bindings.undefined_stores.empty() && bindings.undefined_stores[id.value])) return nullptr;
+    if (!effect || !Simple(id) || !OriginalOperand(effect->expression)) return nullptr;
     const auto* write = std::get_if<AssignmentExpr>(&tree.expressions[effect->expression.value].expression);
     if (!write || !OriginalOperand(write->value)) return nullptr;
     const auto* target = std::get_if<SymbolTarget>(&write->target);
     if (!target || bindings.Storage(target->symbol) != target->symbol) return nullptr;
-    const auto& slot = tree.symbols[target->symbol.value];
-    if ((slot.kind != BindingKind::kCompilerTemporary && slot.kind != BindingKind::kLocal) ||
-        slot.declaration != DeclarationKind::kLet) return nullptr;
-    return write;
+    const auto kind = tree.symbols[target->symbol.value].kind;
+    return kind == BindingKind::kCompilerTemporary || kind == BindingKind::kLocal ? write : nullptr;
+  }
+  const BooleanLiteral* StoredBoolean(const AssignmentExpr& write) const {
+    const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[write.value.value].expression);
+    return literal ? std::get_if<BooleanLiteral>(literal) : nullptr;
+  }
+  const AssignmentExpr* LocalStore(StmtId id) const {
+    if (Row(id).omit_snapshot || Row(id).guard != ReadableGuard::kNone ||
+        (!bindings.forwarded_values.empty() && bindings.forwarded_values[id.value]) ||
+        (!bindings.undefined_stores.empty() && bindings.undefined_stores[id.value])) return nullptr;
+    const auto* write = DirectStore(id);
+    if (!write) return nullptr;
+    const auto slot = std::get<SymbolTarget>(write->target).symbol;
+    return tree.symbols[slot.value].declaration == DeclarationKind::kLet ? write : nullptr;
   }
   static bool SameDestination(const AssignmentExpr* a, const AssignmentExpr* b) {
     return a && b && a->lookup == b->lookup &&
@@ -2100,6 +2114,82 @@ struct Continuations {
         (bindings.literals.empty() ? bindings.read_literals.empty() : !bindings.ReadLiteral(id,slot)) &&
         bindings.ReadBinding(id,slot) == slot;
   }
+  // A two-definition private selector encodes the edge to the next
+  // iteration. Its early predecessor owns the only action on a miss.
+  // The ordinary predecessor falls directly into the same loop latch.
+  void FoldLoopSelector(StmtId jump, const std::pmr::vector<std::uint32_t>& uses,
+                        const std::pmr::vector<std::uint32_t>& removed) {
+    const auto& edge = *Get<BreakStmt>(jump);
+    const auto region = edge.target;
+    const auto* block = Get<BlockStmt>(region);
+    if (!block || !block->label || block->child_count < 2 || !Simple(region) ||
+        uses[block->label->value] != 1 || removed[block->label->value] || !ExitTo(jump,region)) return;
+    const auto parent = facts[region.value].parent;
+    const auto* list = Get<BlockStmt>(parent);
+    if (!list || list->label || list->child_count < 3 || !Simple(parent) ||
+        At(*list,list->child_count-3) != region) return;
+    const auto gate = At(*list,list->child_count-2);
+    const auto action = At(*list,list->child_count-1);
+    const auto* test = Get<IfStmt>(gate);
+    const auto* effect = Get<ExpressionStmt>(action);
+    if (!test || test->alternate || !Simple(gate) || !OriginalOperand(test->condition) ||
+        !effect || !Simple(action) || !OriginalOperand(effect->expression) ||
+        Row(action).omit_snapshot || Row(action).guard != ReadableGuard::kNone ||
+        !std::holds_alternative<CallExpr>(tree.expressions[effect->expression.value].expression)) return;
+    const auto* body = Get<BlockStmt>(test->consequent);
+    if (!body || body->label || !Simple(test->consequent) || body->child_count != 1 ||
+        !facts[test->consequent.value].plain_scope) return;
+    const auto advance = At(*body,0);
+    const auto* next = Get<ContinueStmt>(advance);
+    if (!next || next->label || !Simple(advance) || Row(advance).omit_continue ||
+        !Get<LoopStmt>(next->target) || !Simple(next->target)) return;
+    // The normal path must fall off this exact ordinary loop body.
+    // In particular no intervening finally, switch or iterator close.
+    auto tail = parent;
+    while (tail != tree.body && facts[tail.value].parent != next->target) {
+      const auto owner = facts[tail.value].parent;
+      const auto* wrapper = Get<BlockStmt>(owner);
+      if (!wrapper || wrapper->label || !Simple(owner) || !wrapper->child_count ||
+          At(*wrapper,wrapper->child_count-1) != tail) break;
+      tail = owner;
+    }
+    if (tail != Get<LoopStmt>(next->target)->body) return;
+    const auto arm = facts[jump.value].parent;
+    const auto* path = Get<BlockStmt>(arm);
+    if (!path || path->child_count < 2 || At(*path,path->child_count-1) != jump ||
+        !OpenPath(jump,region,PathUse::kLoopAction)) return;
+    const auto miss = At(*path,path->child_count-2);
+    const auto hit = At(*block,block->child_count-1);
+    const auto* a = LocalStore(miss);
+    const auto* b = LocalStore(hit);
+    if (!SameDestination(a,b)) return;
+    const auto slot = std::get<SymbolTarget>(a->target).symbol;
+    const auto& use = bindings.scope_uses[slot.value];
+    const auto* inverse = std::get_if<UnaryExpr>(&tree.expressions[test->condition.value].expression);
+    if (inverse && (inverse->operation != TreeUnary::kNot || !OriginalOperand(inverse->operand))) return;
+    const auto read = inverse ? inverse->operand : test->condition;
+    if (!ReadsStoredResult(read,slot) || !use.private_temporary || !use.closed_storage ||
+        use.unlocated || use.retired || !use.declaration || !use.declaration_before_first ||
+        use.references != 3 || use.first != miss || use.last != gate ||
+        use.writes != BindingScopeUse::Writes::kMultiple || use.capture_at_or_before_first_use ||
+        tree.symbols[slot.value].scope != tree.body_scope) return;
+    const auto declaration = *use.declaration;
+    const auto* decl = Get<DeclarationStmt>(declaration);
+    if (!decl || decl->symbol != slot || decl->initializer || decl->form != DeclarationForm::kVariable ||
+        facts[declaration.value].parent != tree.body || !Simple(declaration)) return;
+    const auto* skipped = StoredBoolean(*a);
+    const auto* completed = StoredBoolean(*b);
+    if (!skipped || !completed || skipped->value == completed->value ||
+        skipped->value != (inverse != nullptr)) return;
+    Link(jump,action);
+    Row(jump).branch = Style::kActionContinue;
+    Row(action).branch = Style::kMoved;
+    for (const auto consumed : {miss, hit, gate, declaration})
+      Row(consumed).branch = Style::kConsumedSelector;
+    Row(region).omit_label = true;
+    if (!StructuralScope(tree,region)) Row(region).branch = Style::kFlat;
+  }
+
   bool SameStore(StmtId left, StmtId right) const {
     const auto* a = LocalStore(left);
     const auto* b = LocalStore(right);
@@ -3138,9 +3228,15 @@ struct Continuations {
   // A kLoopExit inside a final loop can still reach the common successor.
   // A kBreakAtJoin bypasses it entirely.
   void RetireAbruptJoins(std::pmr::vector<std::uint32_t>& uses,
-                         std::pmr::vector<StmtId>& pending) {
+                         const std::pmr::vector<std::uint32_t>& removed,
+                         std::pmr::vector<StmtId>& pending, bool has_loop) {
+    const bool selectors = has_loop && protected_transfers && !bindings.scope_uses.empty();
     for (const auto edge : transfers) {
       const auto style = Row(edge).branch;
+      if (style == Style::kKeep) {
+        if (selectors && !Row(edge).omit_break) FoldLoopSelector(edge,uses,removed);
+        continue;
+      }
       if (style == Style::kMatchBreak || style == Style::kLoopExit) {
         if (protected_transfers) ShareLoopTail(edge,style);
         continue;
@@ -3471,12 +3567,6 @@ struct StructuredBranches {
     const auto* branch = std::get_if<IfStmt>(&tree.statements[id.value].statement);
     return branch && Clear(id) ? branch : nullptr;
   }
-  bool Native(ExprId id) const {
-    return !bindings.replacements[id.value] &&
-        (bindings.transports.empty() || !bindings.transports[id.value]) &&
-        (nullish.projections.empty() || !nullish.projections[id.value]) &&
-        (nullish.expression_prefixes.empty() || !nullish.expression_prefixes[id.value]);
-  }
   // An OR of strict comparisons maps to consecutive case labels. Only
   // the first leaf can initialize the selector. All other leaves must
   // observe that same storage with no intervening effects.
@@ -3494,7 +3584,7 @@ struct StructuredBranches {
     std::optional<SymbolId> key;
     for (;;) {
       while (const auto* either = std::get_if<LogicalExpr>(&tree.expressions[id.value].expression)) {
-        if (either->operation != (misses ? TreeLogical::kAnd : TreeLogical::kOr) || !Native(id)) return {};
+        if (either->operation != (misses ? TreeLogical::kAnd : TreeLogical::kOr) || !control.OriginalOperand(id)) return {};
         alternatives.push_back(either->right);
         id = either->left;
       }
@@ -3523,15 +3613,15 @@ struct StructuredBranches {
     const auto replacement = bindings.replacements[id.value];
     if (!replacement) return id;
     if (!std::holds_alternative<SymbolExpr>(tree.expressions[id.value].expression) ||
-        !Native(*replacement) ||
+        !control.OriginalOperand(*replacement) ||
         !(std::holds_alternative<Allowed>(tree.expressions[replacement->value].expression) || ...)) return {};
     return replacement;
   }
   std::optional<SymbolId> Comparison(ExprId id, bool head, bool negative,
                                      bool* reverse = nullptr) const {
     const auto predicate = InspectStrictPredicate(tree, id);
-    if (!predicate || predicate->true_on_equal == negative || !Native(id)) return {};
-    if (predicate->comparison != id && !Native(predicate->comparison)) return {};
+    if (!predicate || predicate->true_on_equal == negative || !control.OriginalOperand(id)) return {};
+    if (predicate->comparison != id && !control.OriginalOperand(predicate->comparison)) return {};
     id = predicate->comparison;
     const auto* cmp = predicate->operands;
     // Only a plain inert read of closed storage can move ahead of
@@ -3542,7 +3632,7 @@ struct StructuredBranches {
       oriented = {cmp->operation,cmp->right,cmp->left};
       cmp = &oriented;
     }
-    if (!Native(cmp->left)) return {};
+    if (!control.OriginalOperand(cmp->left)) return {};
     // Forwarding is already proved by the binding pass. Inspect the
     // actual producer while keeping the original operand as the case
     // evaluation site. Reentrant keys still need closed selector storage.
@@ -3614,7 +3704,7 @@ struct StructuredBranches {
       if (!receiver) return {};
       if (const auto* computed = std::get_if<ComputedKey>(&member->key)) {
         const auto key = computed->expression;
-        if (!Native(key) || (!bindings.transports.empty() && bindings.transports[key.value])) return {};
+        if (!control.OriginalOperand(key)) return {};
         const auto& value = tree.expressions[key.value].expression;
         if (!std::holds_alternative<TreeLiteral>(value)) {
           const auto* read = std::get_if<SymbolExpr>(&value);
@@ -3627,7 +3717,7 @@ struct StructuredBranches {
     }
     if (const auto* call = std::get_if<CallExpr>(&tree.expressions[base.value].expression)) {
       if (base == *operand || call->reference != CallReference::kValue || call->arguments.count ||
-          call->array_arguments || !Native(call->callee)) return {};
+          call->array_arguments || !control.OriginalOperand(call->callee)) return {};
       base = call->callee;
     }
     const auto& root = tree.expressions[base.value].expression;
@@ -3871,17 +3961,11 @@ struct StructuredBranches {
   // Equality of the printed text would not prove equality of a store.
   // Only combine the same local slot and the same primitive Boolean.
   std::optional<std::pair<SymbolId,bool>> BooleanStore(StmtId id) const {
-    const auto* effect = control.Get<ExpressionStmt>(id);
-    if (!effect || !control.Simple(id) || !Native(effect->expression)) return {};
-    const auto* write = std::get_if<AssignmentExpr>(&tree.expressions[effect->expression.value].expression);
-    if (!write || !Native(write->value)) return {};
-    const auto* target = std::get_if<SymbolTarget>(&write->target);
-    const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[write->value.value].expression);
-    const auto* value = literal ? std::get_if<BooleanLiteral>(literal) : nullptr;
-    if (!target || !value || bindings.Storage(target->symbol) != target->symbol) return {};
-    const auto kind = tree.symbols[target->symbol.value].kind;
-    if (kind != BindingKind::kLocal && kind != BindingKind::kCompilerTemporary) return {};
-    return std::pair{target->symbol,value->value};
+    const auto* write = control.DirectStore(id);
+    if (!write) return {};
+    const auto* value = control.StoredBoolean(*write);
+    if (!value) return {};
+    return std::pair{std::get<SymbolTarget>(write->target).symbol,value->value};
   }
   // A local skip on inequality followed by a transfer is one case, even
   // when the input tree represents each comparison in a separate block.
@@ -4033,7 +4117,7 @@ struct StructuredBranches {
       return logical->operation == TreeLogical::kAnd;
     const auto predicate = InspectStrictPredicate(tree, branch.condition);
     return predicate && !predicate->true_on_equal &&
-        (predicate->comparison == branch.condition || Native(branch.condition));
+        (predicate->comparison == branch.condition || control.OriginalOperand(branch.condition));
   }
   // Keep tentative facts off the published statement rows. Later clauses
   // may reveal a non-local default or a scope boundary and truncate the run.
@@ -4150,7 +4234,7 @@ struct StructuredBranches {
           control.facts[body.value].plain_scope) {
         const auto item = control.At(arm,0);
         const auto* effect = control.Get<ExpressionStmt>(item);
-        const auto* store = effect && control.Simple(item) && Native(effect->expression)
+        const auto* store = effect && control.Simple(item) && control.OriginalOperand(effect->expression)
             ? std::get_if<AssignmentExpr>(&tree.expressions[effect->expression.value].expression) : nullptr;
         row.flat_case = store && std::holds_alternative<MemberTarget>(store->target) &&
             !std::holds_alternative<ClassExpr>(tree.expressions[store->value.value].expression);
@@ -4725,7 +4809,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       out.statements[i].plain_break=label_uses[b->label->value]==removed_uses[b->label->value];
   }
   if (regions && !label_uses.empty() && !ark_retained_cleanup)
-    control.RetireAbruptJoins(label_uses,tails);
+    control.RetireAbruptJoins(label_uses,removed_uses,tails,has_loop);
   CollectReceiverInitializers(tree, bindings, nullish, loops, out);
   return out;
 }
