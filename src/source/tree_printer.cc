@@ -1219,7 +1219,7 @@ class TreePrinter {
   // The previewer wraps an iterator result yielded while processing
   // RETURN in another done result. Native JS exposes the inner result.
   // Only visit certified cleanup subtrees, never a sibling delegated yield.
-  bool DelegatesDuringReturn() const {
+  bool SuspendsDuringReturn() const {
     const auto& tree = Tree();
     if (tree.yield_returns.empty() || tree.callable == CallableKind::kAsyncGenerator) return false;
     std::vector<StmtId> statements;
@@ -1241,7 +1241,7 @@ class TreePrinter {
       const auto id = expressions.back();
       expressions.pop_back();
       const auto& expr = tree.expressions[id.value].expression;
-      if (const auto* yield = std::get_if<YieldExpr>(&expr); yield && yield->form == YieldForm::kDelegate)
+      if (std::holds_alternative<YieldExpr>(expr))
         return true;
       VisitExpressionChildren(tree, expr, [&](ExprId child) { expressions.push_back(child); });
     }
@@ -2414,10 +2414,10 @@ class TreePrinter {
              "/* 近似恢复 (APPROXIMATE): an exception before async entry can escape synchronously "
              "in the ABC. Here it rejects the returned Promise. */ ");
     }
-    if (DelegatesDuringReturn()) {
+    if (SuspendsDuringReturn()) {
       Result().approximate = true;
-      Append("/* 近似恢复 (APPROXIMATE): during return(), Ark may wrap a delegated iterator "
-             "result in a completed result. JavaScript forwards the delegated result directly. */ ");
+      Append("/* 近似恢复 (APPROXIMATE): during return(), Ark may wrap a suspended iterator "
+             "result in a completed result. JavaScript exposes the suspended result directly. */ ");
     }
     if (const auto* approximate_frame = FrameApproximation()) {
       const auto& binding = *approximate_frame;
