@@ -2402,22 +2402,33 @@ class TreeBuilder {
   // speculated, or moved across the branch that controls its execution.
   bool EmitGuardChain(analysis::OpId op, const ControlNode& root, std::size_t draft,
                       ExprId initial, DecisionEnd root_end) {
-    if (exceptions_ || forest_.recovery_stop || control_.switches || control_.forward_regions ||
-        !control_.loops.empty() || !control_.forwarding.empty() || !GuardBody(root)) return false;
-    // Ownership, not the entry block number, identifies a top-level
-    // sequence. Earlier siblings have already been emitted. A nested
-    // draft still needs its original depth for enclosing layout choices.
-    if (drafts_[draft].statement != tree_.body || MayGuardReference(initial)) return false;
+    if (exceptions_ || forest_.recovery_stop || !SupportsGuardChains(control_) || !GuardBody(root))
+      return false;
+    // A nested sequence can own a conjunction when it has a real
+    // continuation in the same activation. Do not fold through a staged
+    // decision wrapper or across the enclosing arm's completion.
+    const auto& owner = drafts_[draft];
+    const bool nested = owner.statement != tree_.body || control_.forward_regions;
+    if (nested && (owner.activation != owner.scope || !root.next)) return false;
+    if (MayGuardReference(initial)) return false;
     const auto& first = DecisionBlock(root);
     if (first.edge_count != 2 || DecisionCopies(first)) return false;
     const auto& candidate = control_.nodes[GuardBody(root)->value];
     if (candidate.next || !GuardBody(candidate)) return false;
     const auto stop = GuardExit(root_end);
     if (!stop) return false;
+    if (nested) {
+      const auto& join = control_.nodes[root.next->value];
+      if (!std::holds_alternative<std::monostate>(join.synthetic) || join.block != *stop)
+        return false;
+    }
     const auto* part = &root;
     while (true) {
       const auto& next = control_.nodes[GuardBody(*part)->value];
       if (next.next || !GuardBody(next)) break;
+      if (control_.forward_regions &&
+          (!std::holds_alternative<std::monostate>(control_.nodes[GuardBody(next)->value].synthetic) ||
+           forward_prefixes_[next.block.value].value_or(0))) break;
       const auto& block = DecisionBlock(next);
       if (block.edge_count != 2 || !block.op_count || DecisionCopies(block)) break;
       const analysis::OpId branch{block.first_op.value + block.op_count - 1};
