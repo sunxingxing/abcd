@@ -1118,6 +1118,7 @@ struct Continuations {
     unsigned exits = 1;
     StmtId decision{};
     bool terminal = false;
+    bool link = false;
   };
   // A previously joined A && B chain owns just one action. Its last
   // transfer either skips the suffix outright, or follows an action that
@@ -1409,6 +1410,29 @@ struct Continuations {
           }
         }
       };
+      // Each list owns a separate miss path. Resolve links while its
+      // choices still occupy a contiguous worklist slice. A joined predicate
+      // starts at its head but the action and transfer belong to its leaf.
+      const auto link_list = [&](StmtId parent, const BlockStmt& list, unsigned end,
+                                 std::size_t start) {
+        const auto count = tests.size()-start;
+        if (!count || count >= end || !protected_transfers ||
+            !facts[parent.value].plain_scope) return false;
+        const auto last = At(list,end-1);
+        if (!Simple(last) || facts[last.value].depth >= facts[parent.value].depth) return false;
+        auto offset = end - 1U - static_cast<unsigned>(count);
+        for (auto i=start; i<tests.size(); ++i) {
+          const auto& [test, choice] = tests[i];
+          if (At(list,offset++) != test || choice.terminal || choice.exits != 1) return false;
+          if (choice.branch == Style::kElseSuffix && Row(test).join_next) continue;
+          const auto* branch = Get<IfStmt>(test);
+          if (!branch || choice.branch != Style::kKeep) return false;
+          const auto arm = Row(test).branch == Style::kInvert ? *branch->alternate : branch->consequent;
+          if (OnlyExit(arm,id)) return false;
+        }
+        for (auto i=start; i+1<tests.size(); ++i) tests[i].second.link = true;
+        return true;
+      };
       bool safe = true;
       for (unsigned i = 0; i < block->child_count; ++i) {
         const auto child = At(*block,i);
@@ -1422,9 +1446,11 @@ struct Continuations {
             (!tests.empty() && !GuardDeclaration(child,block->scope))) { safe = false; break; }
         if (i+1 < block->child_count) collect(child);
       }
+      const bool ladder = safe && link_list(id,*block,block->child_count,0);
       // A choice ending in a direct exit bypasses the owner's suffix.
       // Earlier exits in that same arm therefore skip only its local tail.
       // Use the pending choices as a worklist and commit all levels together.
+      bool linked_children = true;
       for (std::size_t pos=0; safe && pos<tests.size() &&
            tests.size()+extra_exits+removed[key]<uses[key]; ++pos) {
         const auto [test,choice] = tests[pos];
@@ -1433,6 +1459,12 @@ struct Continuations {
         if (choice.branch == Style::kKeep && nested) {
           const auto& branch = *Get<IfStmt>(test);
           arm = Row(test).branch == Style::kInvert ? *branch.alternate : branch.consequent;
+          first = 0;
+        } else if (choice.branch == Style::kElseSuffix && !choice.terminal && nested) {
+          // JoinedExit proved every intermediate wrapper transparent.
+          // The last true edge owns the entire action, including any
+          // local choices that bypass its tail to the same continuation.
+          arm = Get<IfStmt>(choice.decision)->consequent;
           first = 0;
         } else if (choice.branch != Style::kChoiceElse) continue;
         const auto& inner = *Get<BlockStmt>(arm);
@@ -1455,6 +1487,8 @@ struct Continuations {
           }
           if (i+1<end) collect(child);
         }
+        if (safe && tests.size() > before && !link_list(arm,inner,end,before))
+          linked_children = false;
         // if (P) { try {...} catch { if (Q) { act(); break L; }
         // throw error; } break L; } fallback();
         // The protected path and the unconditional break must commit
@@ -1470,26 +1504,8 @@ struct Continuations {
         }
       }
       if (!safe || tests.empty() || tests.size() + extra_exits + removed[key] != uses[key]) continue;
-      // Adjacent populated tests leaving this exact owner on a hit
-      // already form a single ordered decision. Each miss enters only
-      // the next test. The last miss owns the default. Prove that adding
-      // the default arm cannot deepen the original region, irrespective
-      // of how many tests there are.
-      const auto ladder = [&] {
-        if (tests.size() < 2 || tests.size() >= block->child_count || extra_exits ||
-            !facts[id.value].plain_scope || !protected_transfers) return false;
-        const auto last = At(*block,block->child_count-1);
-        if (!Simple(last) || facts[last.value].depth >= facts[id.value].depth) return false;
-        auto offset = block->child_count - 1U - static_cast<std::uint32_t>(tests.size());
-        for (const auto& [test, choice] : tests) {
-          const auto* branch = Get<IfStmt>(test);
-          if (!branch || choice.branch != Style::kKeep || At(*block,offset++) != test) return false;
-          const auto arm = Row(test).branch == Style::kInvert ? *branch->alternate : branch->consequent;
-          if (OnlyExit(arm,id)) return false;
-        }
-        return true;
-      }();
-      if (!ladder && tests.size() + facts[id.value].depth > 10) continue;
+      const bool flat = !extra_exits && linked_children && ladder && tests.size() > 1;
+      if (!flat && tests.size() + facts[id.value].depth > 10) continue;
       if (keep_scope && tests.front().first == At(*block,0)) {
         const auto& [head,choice] = tests.front();
         if (choice.branch == Style::kGuardSuffix) continue;
@@ -1534,7 +1550,7 @@ struct Continuations {
           continue;
         }
         if (choice.branch == Style::kElseSuffix || choice.branch == Style::kNegatedChain) {
-          row.branch = choice.branch;
+          row.branch = choice.link ? Style::kElseLink : choice.branch;
           if (choice.terminal) continue;
           if (choice.branch == Style::kNegatedChain) {
             Row(choice.decision).branch = Style::kNegatedChain;
@@ -1550,7 +1566,7 @@ struct Continuations {
         if (OnlyExit(arm,id)) row.branch = Style::kGuardSuffix;
         else {
           const auto& body = *Get<BlockStmt>(arm);
-          row.branch = ladder && test != tests.back().first ? Style::kElseLink : Style::kElseSuffix;
+          row.branch = choice.link ? Style::kElseLink : Style::kElseSuffix;
           Row(At(body,body.child_count-1)).omit_break = true;
         }
       }

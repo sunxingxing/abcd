@@ -2901,6 +2901,55 @@ void CheckExitLadder() {
   Check(text.find("exit") == std::string::npos);
   Check(text.find("} else if (false)") != std::string::npos);
   Check(text.find("} else {") == text.rfind("} else {") && text.find("} else {") != std::string::npos);
+  // The predicate head owns the link, the leaf owns the transfer.
+  auto joined = t;
+  const auto head = static_cast<unsigned>(joined.statements.size());
+  const auto scope = static_cast<unsigned>(joined.scopes.size());
+  const auto offset = static_cast<unsigned>(joined.children.size());
+  joined.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  joined.scopes[3] = {ScopeKind::kBlock,ScopeId{scope}};
+  joined.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  joined.statements.push_back({IfStmt{{count},{head+1},{}},{0}});
+  joined.statements.push_back({BlockStmt{{scope},offset,1},{0}});
+  joined.children.push_back({2});
+  joined.children[1] = {head};
+  const auto chain = Plan(joined);
+  Check(chain.statements[head].branch == ReadableBranch::kElseLink);
+  Check(chain.statements[head].join_next && chain.statements[2].join_previous);
+  Check(chain.statements[5].omit_break && chain.statements[1].omit_label);
+  const auto combined = Print(joined);
+  Check(combined.find("exit") == std::string::npos);
+  Check(combined.find(" && ") != std::string::npos);
+  Check(combined.find("} else {") == combined.rfind("} else {"));
+  // Enclose the entire list in a second joined decision. Its action
+  // and its nested alternatives all leave through the same continuation.
+  auto nested = joined;
+  const auto outer = static_cast<unsigned>(nested.statements.size());
+  nested.children.insert(nested.children.begin()+count+2,StmtId{outer+4});
+  for (auto& item : nested.statements)
+    if (auto* block = std::get_if<BlockStmt>(&item.statement); block && block->first_child >= count+2)
+      ++block->first_child;
+  const auto base = static_cast<unsigned>(nested.children.size());
+  const auto parent = static_cast<unsigned>(nested.scopes.size());
+  nested.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  nested.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  nested.scopes[2] = {ScopeKind::kBlock,ScopeId{parent+1}};
+  nested.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  nested.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  nested.statements[1].statement = BlockStmt{{parent},base,2,LabelId{0}};
+  nested.statements.push_back({IfStmt{{count+1},{outer+1},{}},{0}});
+  nested.statements.push_back({BlockStmt{{parent+1},base+2,1},{0}});
+  nested.statements.push_back({IfStmt{{count+2},{outer+3},{}},{0}});
+  nested.statements.push_back({BlockStmt{{2},1,count+2},{0}});
+  nested.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+  nested.statements.push_back({DebuggerStmt{},{0}});
+  nested.children.insert(nested.children.end(),{{outer},{outer+5},{outer+2}});
+  const auto resolved = Plan(nested);
+  Check(resolved.statements[1].omit_label && resolved.statements[outer+4].omit_break);
+  Check(resolved.statements[head].branch == ReadableBranch::kElseLink);
+  Check(Print(nested).find("exit") == std::string::npos);
+  std::swap(joined.children[5],joined.children[count+1]);
+  Check(Plan(joined).statements[head].branch != ReadableBranch::kElseLink);
   // A real action on the miss path must not be absorbed by the next arm.
   std::swap(t.children[5],t.children[count+1]);
   Check(Plan(t).statements[2].branch != ReadableBranch::kElseLink);

@@ -4664,7 +4664,8 @@ class TreePrinter {
       return;
     }
     if (row.join_previous || row.join_next) {
-      if (rewrite == ReadableBranch::kElseSuffix) Push(std::string_view(" else {"));
+      if (rewrite == ReadableBranch::kElseSuffix || rewrite == ReadableBranch::kElseLink)
+        Push(std::string_view(rewrite == ReadableBranch::kElseLink ? " else " : " else {"));
       Append(row.join_previous ? "(" : rewrite == ReadableBranch::kNegatedChain ? "if (!((" : "if ((");
       Push(Statement{node.consequent, at.depth, row.join_next ? BlockForm::kElseIf : BlockForm::kBraced});
       Push(std::string_view(row.join_next ? ") && " : ")) "));
