@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <limits>
 
-#include "../analysis/value_phi.h"
+#include "../analysis/method_analysis_context.h"
 #include "abcd/analysis/dominators.h"
 #include "cell_evaluation.h"
 #include "call_plan.h"
@@ -21,6 +21,10 @@ struct Test {
   OpId branch, comparison;
   std::array<ValueOperand, 2> operands;
   EdgeId match, miss;
+  // Non-owning block id, valid only for this original miss edge. A link
+  // proves some common operand, not necessarily the caller's discriminant.
+  std::optional<std::uint32_t> successor{};
+  std::optional<ValueId> shared_operand{};
 };
 enum class JoinUse : std::uint8_t { kNone, kValue, kPredicate };
 struct DispatchCorridor {
@@ -40,25 +44,40 @@ struct View {
   std::vector<ControlLink> arcs;
   ControlLoopLayout loops;
 };
-DominatorTree Dominators(const ValueProgram& g, bool reverse, EdgeDominance* edge_dom = nullptr) {
-  auto r = reverse ? BuildValuePostdominators(g) : BuildValueDominators(g, {});
-  if (const auto* e = std::get_if<DominatorError>(&r)) {
+// Only strict comparisons have a payload. Keep a compact block-to-test
+// map for corridor queries, and iterate the sparse tests for root discovery.
+class DispatchPredicates {
+ public:
+  void Add(std::uint32_t block, Test test) {
+    blocks_.push_back(block);
+    tests_.push_back(std::move(test));
+  }
+  void Index(std::size_t count) {
+    // A dispatch root must have another distinct test on its miss edge.
+    // A self edge cannot dominate entry to its own source.
+    Require(tests_.size() >= 2);
+    by_block_.resize(count);
+    for (std::uint32_t i = 0; i < blocks_.size(); ++i) by_block_[blocks_[i]] = i + 1;
+  }
+  Test* operator[](std::uint32_t block) {
+    const auto link = by_block_[block];
+    return link ? &tests_[link - 1] : nullptr;
+  }
+  std::span<const std::uint32_t> Blocks() const { return blocks_; }
+
+ private:
+  std::vector<std::uint32_t> by_block_, blocks_;
+  std::vector<Test> tests_;
+};
+
+template<class T>
+T CheckedDominance(std::variant<T, DominatorError> result) {
+  if (const auto* e = std::get_if<DominatorError>(&result)) {
     if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;
     if (*e == DominatorError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kInvalidGraph;
   }
-  auto tree = std::get<DominatorTree>(std::move(r));
-  if (edge_dom) {
-    Require(!reverse);
-    auto edges = BuildValueEdgeDominance(g, tree, {});
-    if (const auto* e = std::get_if<DominatorError>(&edges)) {
-      if (*e == DominatorError::kWorkLimit) throw Error::kWorkLimit;
-      if (*e == DominatorError::kResourceLimit) throw Error::kResourceLimit;
-      throw Error::kInvalidGraph;
-    }
-    *edge_dom = std::get<EdgeDominance>(std::move(edges));
-  }
-  return tree;
+  return std::get<T>(std::move(result));
 }
 bool Inert(const ValueProgram& g, std::uint32_t b) {
   const auto& block = g.blocks[b];
@@ -154,35 +173,81 @@ void IndexJoinUses(const ValueProgram& graph, const DominatorTree& dom,
     corridor.pending_read = earlier(corridor.pending_read, uses[i].read);
   }
 }
-View Derive(const ValueProgram& g, const ControlFailure& seed) {
-  Require(g.phases.empty() && !g.blocks.empty());
-  const auto n = static_cast<std::uint32_t>(g.blocks.size());
-  auto ids = AnalyzeValueIdentities(g);
+DispatchPredicates FindDispatchPredicates(const ValueProgram& g, std::uint32_t n) {
+  DispatchPredicates tests;
+  ValueIdentities local;
+  auto ids = MethodAnalysisContext::Components(g, local);
   if (const auto* e = std::get_if<ValueSimplifyError>(&ids)) {
     if (*e == ValueSimplifyError::kResourceLimit) throw Error::kResourceLimit;
     if (*e == ValueSimplifyError::kWorkLimit) throw Error::kWorkLimit;
     throw Error::kInvalidGraph;
   }
-  auto identity = std::get<ValueIdentities>(std::move(ids));
+  const auto& identity = *std::get<const ValueIdentities*>(ids);
   const auto canonical = [&](ValueOperand v) {
     if (auto* p = std::get_if<ValueId>(&v)) *p = identity.canonical[p->value];
     return v;
   };
-  EdgeDominance edge_dom;
-  auto dom = Dominators(g, false, &edge_dom), post = Dominators(g, true);
-  const auto edge_dominates = [&](EdgeId id, BlockId descendant) {
-    const auto& edge = g.edges[id.value];
-    const auto& source = g.blocks[edge.source.value];
-    return edge_dom.Dominates(dom, {{edge.source.value}, id.value - source.first_edge.value},
-                              {edge.target.value}, descendant);
-  };
-  auto loop_result = BuildLoopForest(g);
+  for (std::uint32_t b = 0; b < n; ++b) {
+    const auto& block = g.blocks[b];
+    if (block.edge_count != 2 || !block.op_count) continue;
+    const OpId branch{block.first_op.value + block.op_count - 1};
+    const auto& o = g.ops[branch.value];
+    const auto* br = std::get_if<ValueBranch>(&o.operation);
+    if (!br || o.use_count != 1) continue;
+    if (br->predicate != UnaryOperator::kFalseOrZero &&
+        br->predicate != UnaryOperator::kTrueOrNonzeroNumber)
+      continue;
+    const auto operand = canonical(g.uses[o.first_use.value].operand);
+    const auto* v = std::get_if<ValueId>(&operand);
+    const auto* def =
+        v ? std::get_if<OpResult>(&g.values[v->value].origin) : nullptr;
+    if (!def) continue;
+    const auto& cmp = g.ops[def->op.value];
+    const auto* binary = std::get_if<ValueBinary>(&cmp.operation);
+    if (!binary || cmp.use_count != 2 ||
+        (binary->op != BinaryOperator::kStrictEqual &&
+         binary->op != BinaryOperator::kStrictNotEqual))
+      continue;
+    const bool match_taken =
+        (binary->op == BinaryOperator::kStrictEqual) ==
+        (br->predicate == UnaryOperator::kTrueOrNonzeroNumber);
+    tests.Add(b, Test{branch,
+                    def->op,
+                    {canonical(g.uses[cmp.first_use.value].operand),
+                     canonical(g.uses[cmp.first_use.value + 1].operand)},
+                    {block.first_edge.value + (match_taken ? 0U : 1U)},
+                    {block.first_edge.value + (match_taken ? 1U : 0U)}});
+  }
+  tests.Index(n);
+  return tests;
+}
+
+View Derive(const ValueProgram& g, const ControlFailure& seed) {
+  Require(g.phases.empty() && !g.blocks.empty());
+  const auto n = static_cast<std::uint32_t>(g.blocks.size());
+  auto tests = FindDispatchPredicates(g, n);
+  // Only the immutable entry-zero normal graph qualifies. A standalone
+  // caller gets the exact tree computed over the loop predecessor index.
+  const auto shared = MethodAnalysisContext::ShareNormalDominators(g);
+  constexpr ControlNodeId entry{0};
+  DominatorTree standalone;
+  auto loop_result = shared ?
+      BuildLoopForestWithExecutionDominance(ControlGraphView{g}, *shared) :
+      BuildLoopForest(ControlGraphView{g}, {&entry, 1}, &standalone);
   if (const auto* e = std::get_if<LoopError>(&loop_result)) {
     if (*e == LoopError::kWorkLimit) throw Error::kWorkLimit;
     if (*e == LoopError::kResourceLimit) throw Error::kResourceLimit;
     throw Error::kCrossEntry;
   }
   auto forest = std::get<LoopForest>(std::move(loop_result));
+  const auto& dom = shared ? *shared : standalone;
+  const auto edge_dom = CheckedDominance(BuildValueEdgeDominance(g, dom, {}));
+  const auto edge_dominates = [&](EdgeId id, BlockId descendant) {
+    const auto& edge = g.edges[id.value];
+    const auto& source = g.blocks[edge.source.value];
+    return edge_dom.Dominates(dom, {{edge.source.value}, id.value - source.first_edge.value},
+                              {edge.target.value}, descendant);
+  };
   // Empty dispatch corridors may carry neither SSA transfers nor lexical
   // activation boundaries. This census is shared by all candidate switches.
   std::vector<std::uint8_t> inert;
@@ -213,51 +278,16 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   for (const auto& loop : forest.loops) {
     inert[loop.header.value] = 0;
   }
-  std::vector<std::optional<Test>> tests;
-  std::vector<std::optional<std::uint32_t>> parents;
   std::vector<std::uint8_t> state;
   std::vector<std::uint32_t> stack, roots, case_root, case_stamp, queue;
   std::vector<std::optional<std::uint32_t>> test_clause;
-  tests.resize(n);
-  parents.resize(n);
   state.resize(n);
   stack.resize(n);
-  roots.resize(n);
+  roots.reserve(tests.Blocks().size());
   case_root.resize(n);
   case_stamp.resize(n);
   queue.resize(n);
   test_clause.resize(n);
-  for (std::uint32_t b = 0; b < n; ++b) {
-    const auto& block = g.blocks[b];
-    if (block.edge_count != 2 || !block.op_count) continue;
-    const OpId branch{block.first_op.value + block.op_count - 1};
-    const auto& o = g.ops[branch.value];
-    const auto* br = std::get_if<ValueBranch>(&o.operation);
-    if (!br || o.use_count != 1) continue;
-    if (br->predicate != UnaryOperator::kFalseOrZero &&
-        br->predicate != UnaryOperator::kTrueOrNonzeroNumber)
-      continue;
-    const auto operand = canonical(g.uses[o.first_use.value].operand);
-    const auto* v = std::get_if<ValueId>(&operand);
-    const auto* def =
-        v ? std::get_if<OpResult>(&g.values[v->value].origin) : nullptr;
-    if (!def) continue;
-    const auto& cmp = g.ops[def->op.value];
-    const auto* binary = std::get_if<ValueBinary>(&cmp.operation);
-    if (!binary || cmp.use_count != 2 ||
-        (binary->op != BinaryOperator::kStrictEqual &&
-         binary->op != BinaryOperator::kStrictNotEqual))
-      continue;
-    const bool match_taken =
-        (binary->op == BinaryOperator::kStrictEqual) ==
-        (br->predicate == UnaryOperator::kTrueOrNonzeroNumber);
-    tests[b] = Test{branch,
-                    def->op,
-                    {canonical(g.uses[cmp.first_use.value].operand),
-                     canonical(g.uses[cmp.first_use.value + 1].operand)},
-                    {block.first_edge.value + (match_taken ? 0U : 1U)},
-                    {block.first_edge.value + (match_taken ? 1U : 0U)}};
-  }
   // Memoized linear evaluation corridors. Branching case expressions remain
   // ordinary until their expression-region proof can supply a complete view.
   for (std::uint32_t b = 0; b < n; ++b) {
@@ -299,31 +329,29 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
             return *v;
     return {};
   };
-  for (std::uint32_t b = 0; b < n; ++b)
-    if (tests[b]) {
-      const auto next = corridors[g.edges[tests[b]->miss.value].target.value].next_test;
-      if (next && same(*tests[b], *tests[*next]) &&
-          edge_dominates(tests[b]->miss, {*next})) {
-        if (parents[*next])
-          parents[*next] = n;
-        else
-          parents[*next] = b;
-      }
-    }
-  std::size_t root_count = 0;
-  for (std::uint32_t b = 0; b < n; ++b)
-    if (tests[b] && !parents[b]) {
-      const auto next = corridors[g.edges[tests[b]->miss.value].target.value].next_test;
-      if (next && same(*tests[b], *tests[*next]) &&
-          edge_dominates(tests[b]->miss, {*next}))
-        roots[root_count++] = b;
-    }
-  std::sort(roots.begin(), roots.begin() + root_count, [&](auto a, auto b) {
+  // Corridor traversal is finished. Reuse its byte column to mark
+  // children. Keep each proven link once even when block ids are permuted.
+  auto& has_parent = state;
+  has_parent.assign(n, 0);
+  for (const auto b : tests.Blocks()) {
+    auto& test = *tests[b];
+    const auto next = corridors[g.edges[test.miss.value].target.value].next_test;
+    if (!next || !edge_dominates(test.miss, {*next})) continue;
+    test.shared_operand = same(test, *tests[*next]);
+    if (!test.shared_operand) continue;
+    test.successor = next;
+    has_parent[*next] = 1;
+    roots.push_back(b);
+  }
+  std::erase_if(roots, [&](auto b) { return has_parent[b] != 0; });
+  Require(!roots.empty());
+  const auto post = CheckedDominance(BuildValuePostdominators(g));
+  std::sort(roots.begin(), roots.end(), [&](auto a, auto b) {
     return dom.nodes[a].begin < dom.nodes[b].begin;
   });
   const auto next_test = [&](const Test& test, ValueId discriminant) -> std::optional<std::uint32_t> {
-    const auto next = corridors[g.edges[test.miss.value].target.value].next_test;
-    if (!next || !edge_dominates(test.miss, {*next})) return {};
+    const auto next = test.successor;
+    if (!next) return {};
     const auto observes = [&](const ValueOperand& operand) {
       const auto* value = std::get_if<ValueId>(&operand);
       return value && *value == discriminant;
@@ -400,12 +428,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   std::size_t region_count = 0, clause_count = 0, port_count = 0;
   // A discovery vertex is visited by at most one disjoint region. Nested
   // unrepresented switches keep their ordinary typed ownership refusal.
-  for (std::size_t ri = 0; ri < root_count; ++ri) {
-    const auto root = roots[ri];
+  for (const auto root : roots) {
     if (v.proof.blocks[root]) continue;
-    const auto next = corridors[g.edges[tests[root]->miss.value].target.value].next_test;
-    Require(next.has_value());
-    const auto disc = same(*tests[root], *tests[*next]);
+    const auto disc = tests[root]->shared_operand;
     Require(disc.has_value());
     auto follow = post.nodes[root].parent;
     std::optional<WorkBlockId> exit =
@@ -436,12 +461,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       while (true) {
         case_entry |= g.edges[tests[test]->match.value].target.value ==
                       seed.control.node.source;
-        const auto next_test =
-            corridors[g.edges[tests[test]->miss.value].target.value].next_test;
-        if (!next_test || !same(*tests[test], *tests[*next_test]) ||
-            !edge_dominates(tests[test]->miss, {*next_test}))
-          break;
-        test = *next_test;
+        if (!tests[test]->successor) break;
+        test = *tests[test]->successor;
       }
       if (!case_entry) exit = WorkBlockId{seed.control.node.source};
     }

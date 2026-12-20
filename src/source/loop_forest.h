@@ -44,9 +44,9 @@ enum class LoopError : std::uint8_t {
 [[nodiscard]] std::variant<LoopForest, LoopError> BuildLoopForest(
     ControlGraphView graph, std::span<const ControlNodeId> entries, analysis::DominatorTree* dominance = nullptr);
 // Discover loop membership over original normal arcs. The caller supplies the
-// entry-zero dominance of the same graph including exceptional edges, with the
-// same node IDs. A handler reached from inside a loop is part of its execution,
-// and a handler entering from outside can invalidate a proposed backedge.
+// entry-zero dominance of the same graph with the same node IDs. For a phased
+// view this must include exceptional edges. A handler reached inside a loop
+// is part of its execution. Entry from outside can invalidate a backedge.
 [[nodiscard]] std::variant<LoopForest, LoopError> BuildLoopForestWithExecutionDominance(
     ControlGraphView normal, const analysis::DominatorTree& execution_dominance);
 }  // namespace abcd::source

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "../analysis/dominator_builder.h"
+#include "../analysis/method_analysis_context.h"
 
 namespace abcd::source {
 namespace {
@@ -269,6 +270,14 @@ std::variant<LoopForest, LoopError> DiscoverLoopForest(
 
 std::variant<LoopForest, LoopError> BuildLoopForest(
     const analysis::ValueProgram& graph) {
+  // Only the ordinary graph at entry zero can borrow this proof.
+  // Projected, multi-entry and phased callers keep their original domain.
+  if (graph.phases.empty()) {
+    try {
+      if (const auto dom = analysis::MethodAnalysisContext::ShareNormalDominators(graph))
+        return BuildLoopForestWithExecutionDominance(ControlGraphView{graph}, *dom);
+    } catch (const std::bad_alloc&) { return LoopError::kResourceLimit; }
+  }
   constexpr ControlNodeId entry{0};
   return BuildLoopForest(ControlGraphView{graph}, std::span{&entry, 1});
 }
