@@ -422,6 +422,37 @@ void CheckReachingPaths() {
   }
 }
 
+// A branch can be both the evaluation entry for its predecessor and
+// the owner of another decision. Reverse polarity independently at every
+// level and require the verifier to reject a corrupted interior direction.
+void NestedDecisionSlots() {
+  constexpr unsigned count = 5;
+  constexpr unsigned shared = count, fallback = count+1, join = count+2;
+  for (unsigned mask = 0; mask < (1U << count); ++mask) {
+    std::vector<Targets> edges(join+1);
+    for (unsigned i = 0; i < count; ++i) {
+      edges[i] = {shared, i+1 == count ? fallback : i+1};
+      if (mask & (1U << i)) std::swap(edges[i][0], edges[i][1]);
+    }
+    edges[shared] = edges[fallback] = {join, {}};
+    const auto graph = Graph(edges);
+    const ControlId root{0};
+    auto plan = BuildControlSkeleton(graph, {&root,1});
+    VerifyControlSkeleton(ControlGraphView{graph}, {&root,1}, plan);
+    for (unsigned i = 0; i+1 < count; ++i) {
+      const auto& decision = plan.nodes[i].decision;
+      Require(decision && decision->evaluate == ControlId{i+1});
+      Require(decision->evaluate_on_taken == bool(mask & (1U << i)));
+      Require(decision->shared_on_taken == !(mask & (1U << (i+1))));
+      Require(decision->join == ControlId{join} && decision->prefix == DecisionPrefix::kLinear);
+    }
+    Require(!plan.nodes[count-1].decision);
+    auto& middle = *plan.nodes[2].decision;
+    middle.shared_on_taken = !middle.shared_on_taken;
+    Rejected(graph, plan);
+  }
+}
+
 void CaptureBoundaries() {
   const auto graph = Graph({{1, 2}, {}, {}});
   const ControlGraphView view(graph);
@@ -575,6 +606,7 @@ int main() {
   ConditionalContinuation();
   CheckReachingPaths();
   CaptureBoundaries();
+  NestedDecisionSlots();
   MultipleContinuations();
   IndependentEntryOrder();
   CompletionKinds();
