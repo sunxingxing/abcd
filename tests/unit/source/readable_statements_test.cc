@@ -105,7 +105,362 @@ void CheckNativeLoopTail() {
     Check(!Plan(caught, &original).statements[5].plain_break);
   }
 }
+void CheckControlSurface() {
+  auto t = Branch(0);
+  t.names = {u"key"};
+  t.symbols = {{{0},{0},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}}};
+  t.parameters = {{{0},{},false}};
+  t.children = {{1},{4},{7},{3},{6},{9}};
+  std::get<BlockStmt>(t.statements[0].statement).child_count = 3;
+  for (unsigned i = 0; i < 3; ++i) {
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+    t.expressions.push_back({SymbolExpr{{0}}, {0}});
+    t.expressions.push_back({TreeLiteral{IntegerLiteral{int(i)}}, {0}});
+    t.expressions.push_back({BinaryExpr{analysis::BinaryOperator::kStrictEqual,{4*i},{4*i+1}}, {0}});
+    t.expressions.push_back({TreeLiteral{IntegerLiteral{int(i+1)}}, {0}});
+    t.statements.push_back({IfStmt{{4*i+2},{3*i+2},{}},{0}});
+    t.statements.push_back({BlockStmt{{2+i},3+i,1}, {0}});
+    t.statements.push_back({ReturnStmt{ExprId{4*i+3}}, {0}});
+  }
+  const auto text = Print(t);
+  Check(text.find("switch (key)") != std::string::npos);
+  Check(text.find("case 2:") != std::string::npos);
+  // A trailing action after the last if/else is reachable only from
+  // that alternate. Flattening all three tests would run it on a hit
+  // in either of the first two arms.
+  auto suffix = t;
+  std::get<BlockStmt>(suffix.statements[0].statement).child_count = 1;
+  suffix.scopes[3].parent = ScopeId{5};
+  suffix.scopes[4].parent = ScopeId{6};
+  for (unsigned i=0;i<3;++i) {
+    suffix.scopes.push_back({ScopeKind::kBlock,ScopeId{i ? 4+i : 1}});
+    std::get<IfStmt>(suffix.statements[1+3*i].statement).alternate = StmtId{10+i};
+  }
+  suffix.children = {{1},{4},{7},{13},{3},{6},{9}};
+  for (unsigned i=0;i<3;++i)
+    std::get<BlockStmt>(suffix.statements[2+3*i].statement).first_child = 4+i;
+  suffix.statements.push_back({BlockStmt{{5},1,1},{0}});
+  suffix.statements.push_back({BlockStmt{{6},2,2},{0}});
+  suffix.statements.push_back({BlockStmt{{7},7,0},{0}});
+  suffix.statements.push_back({DebuggerStmt{},{0}});
+  Check(Print(suffix).find("switch") == std::string::npos);
+  auto members = t;
+  members.names.push_back(u"option");
+  members.expressions.push_back({SymbolExpr{{0}},{0}});
+  members.expressions[1].expression = MemberExpr{{12}, NameId{1}};
+  auto evidence = Inputs(members);
+  evidence.b.literals.resize(1);
+  evidence.b.scope_uses.resize(1);
+  const auto dispatch = [&]{
+    return BuildReadableStatements(members,evidence.b,evidence.n,evidence.l,nullptr)
+        .statements[1].branch == ReadableBranch::kDispatch;
+  };
+  Check(!dispatch());
+  evidence.b.scope_uses[0].closed_storage = true;
+  Check(dispatch());
+  evidence.b.scope_uses[0].writes = BindingScopeUse::Writes::kOne;
+  Check(!dispatch());
+  auto grouped = t;
+  grouped.expressions.insert(grouped.expressions.end(),{
+      {SymbolExpr{{0}}, {0}}, {TreeLiteral{IntegerLiteral{17}}, {0}},
+      {BinaryExpr{analysis::BinaryOperator::kStrictEqual,{12},{13}},{0}},
+      {LogicalExpr{TreeLogical::kOr,{2},{14}},{0}}});
+  std::get<IfStmt>(grouped.statements[1].statement).condition = ExprId{15};
+  const auto cases = Print(grouped);
+  Check(cases.find("switch (key)") != std::string::npos);
+  Check(cases.find("case 0:") < cases.find("case 17:"));
+  Check(cases.find("case 17:") < cases.find("case 1:"));
+  std::get<LogicalExpr>(grouped.expressions[15].expression).operation = TreeLogical::kAnd;
+  Check(Print(grouped).find("switch") == std::string::npos);
+  std::get<LogicalExpr>(grouped.expressions[15].expression).operation = TreeLogical::kOr;
+  std::get<BinaryExpr>(grouped.expressions[14].expression).operation = analysis::BinaryOperator::kEqual;
+  Check(Print(grouped).find("switch") == std::string::npos);
+  std::get<BinaryExpr>(t.expressions[6].expression).operation = analysis::BinaryOperator::kEqual;
+  Check(Print(t).find("switch") == std::string::npos);
+  auto guard = Branch(0);
+  guard.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  guard.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  guard.labels = {{1}};
+  guard.children = {{1},{2},{5},{4}};
+  guard.expressions = {{TreeLiteral{BooleanLiteral{false}},{0}},{TreeLiteral{IntegerLiteral{1}},{0}}};
+  guard.statements = {{BlockStmt{{1},0,1},{0}}, {BlockStmt{{2},1,2,LabelId{0}},{0}},
+      {IfStmt{{0},{3},{}},{0}}, {BlockStmt{{3},3,1},{0}},
+      {BreakStmt{{1},LabelId{0}},{0}}, {ReturnStmt{ExprId{1}},{0}}};
+  const auto folded = Print(guard);
+  Check(folded.find("exit") == std::string::npos && folded.find("if (!false)") != std::string::npos);
+  guard.expressions.pop_back();
+  guard.statements[5].statement = BreakStmt{{1},LabelId{0}};
+  Check(Print(guard).find("break") == std::string::npos);
+}
+void CheckLiteralContinuation() {
+  auto t = Branch(0);
+  t.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  t.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  t.labels = {{1}};
+  t.children = {{1},{6},{2},{5},{3},{4}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
+                   {TreeLiteral{BooleanLiteral{false}},{0}}};
+  t.statements = {{BlockStmt{{1},0,2},{0}}, {BlockStmt{{2},2,2,LabelId{0}},{0}},
+      {IfStmt{{0},{7},{}},{0}}, {DebuggerStmt{},{0}}, {BreakStmt{{1},LabelId{0}},{0}},
+      {DebuggerStmt{},{0}}, {ReturnStmt{ExprId{1}},{0}}, {BlockStmt{{3},4,2},{0}}};
+  Check(Plan(t).statements[4].branch == ReadableBranch::kReturnFalse);
+  const auto text = Print(t);
+  Check(text.find("exit") == std::string::npos);
+  Check(text.find("return false;") != text.rfind("return false;"));
+  t.expressions[1].expression = TreeLiteral{NullLiteral{}};
+  Check(Plan(t).statements[4].branch == ReadableBranch::kReturnNull);
+  auto projected = Inputs(t);
+  projected.b.replacements[1] = ExprId{0};
+  Check(BuildReadableStatements(t,projected.b,projected.n,projected.l,nullptr)
+        .statements[4].branch != ReadableBranch::kReturnNull);
+}
+void CheckSharedArmContinuation() {
+  auto t = Branch(0);
+  for (const unsigned parent : {1U,2U,3U,4U,4U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.labels = {{1},{2}};
+  t.children = {{1},{2},{11},{12},{3},{10},{5},{8},{9},{13}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
+                   {TreeLiteral{BooleanLiteral{false}},{0}},
+                   {TreeLiteral{IntegerLiteral{42}},{0}}};
+  t.statements = {{BlockStmt{{1},0,1},{0}}, {BlockStmt{{2},1,3,LabelId{0}},{0}},
+      {BlockStmt{{3},4,2,LabelId{1}},{0}}, {IfStmt{{0},{4},{}},{0}},
+      {BlockStmt{{4},6,1},{0}}, {IfStmt{{1},{6},StmtId{7}},{0}},
+      {BlockStmt{{5},7,1},{0}}, {BlockStmt{{6},8,2},{0}},
+      {BreakStmt{{2},LabelId{1}},{0}}, {DebuggerStmt{},{0}},
+      {BreakStmt{{1},LabelId{0}},{0}}, {DebuggerStmt{},{0}},
+      {ReturnStmt{ExprId{2}},{0}}, {BreakStmt{{2},LabelId{1}},{0}}};
+  const auto plan = Plan(t);
+  Check(plan.statements[5].branch == ReadableBranch::kJoinedArms);
+  Check(plan.statements[2].omit_label && plan.statements[8].omit_break &&
+        plan.statements[13].omit_break);
+  const auto text = Print(t);
+  Check(text.find("if (!false)") != std::string::npos);
+  Check(text.find("return 42;") != std::string::npos);
+  Check(text.find("return 42;") == text.rfind("return 42;"));
+  // A guard skips the debugger, then both paths reach the same return.
+  // The skip edge is explicit, the other is created by moving the suffix.
+  auto moved = t;
+  moved.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  moved.scopes[4].parent = ScopeId{7};
+  moved.labels.push_back({14});
+  moved.statements.push_back({BlockStmt{{7},4,2,LabelId{2}},{0}});
+  moved.statements[2].statement = BlockStmt{{3},9,2,LabelId{1}};
+  moved.statements[7].statement = BlockStmt{{6},8,1};
+  moved.statements[13].statement = BreakStmt{{14},LabelId{2}};
+  moved.children[8] = {13};
+  moved.children[9] = {14};
+  moved.children.push_back({9});
+  const auto combined = Plan(moved);
+  Check(combined.statements[5].branch == ReadableBranch::kJoinedArms);
+  Check(combined.statements[13].branch == ReadableBranch::kRelocate);
+  Check(combined.statements[8].omit_break && combined.statements[2].omit_label);
+  const auto joined = Print(moved);
+  Check(joined.find("if (!false)") != std::string::npos);
+  Check(joined.find("debugger;") < joined.rfind("debugger;"));
+  Check(joined.rfind("debugger;") < joined.find("return 42;"));
+  // The suffix's own guard must still skip its original outer block
+  // after relocation. Falling through here could execute a sibling path.
+  auto guarded = moved;
+  guarded.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  guarded.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  guarded.children.insert(guarded.children.begin()+2,{15});
+  guarded.children.push_back({17});
+  guarded.statements[1].statement = BlockStmt{{2},1,4,LabelId{0}};
+  for (unsigned i : {2U,4U,6U,7U,14U})
+    ++std::get<BlockStmt>(guarded.statements[i].statement).first_child;
+  guarded.statements.insert(guarded.statements.end(),{
+      {IfStmt{{3},{16},{}},{0}}, {BlockStmt{{8},12,1},{0}},
+      {BreakStmt{{1},LabelId{0}},{0}}});
+  const auto guarded_plan = Plan(guarded);
+  Check(guarded_plan.statements[5].branch == ReadableBranch::kJoinedArms);
+  Check(guarded_plan.statements[15].branch == ReadableBranch::kKeep);
+  Check(!guarded_plan.statements[17].omit_break);
+  Check(Print(guarded).find("break exit0;") != std::string::npos);
+  auto sequence = moved;
+  sequence.labels.insert(sequence.labels.end(),{{15},{16}});
+  for (const unsigned parent : {7U,8U,8U,8U})
+    sequence.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  sequence.scopes[4].parent = ScopeId{9};
+  sequence.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  sequence.statements[10].statement = BreakStmt{{15},LabelId{3}};
+  sequence.statements[13].statement = BreakStmt{{16},LabelId{4}};
+  sequence.statements[14].statement = BlockStmt{{7},11,2,LabelId{2}};
+  sequence.children.insert(sequence.children.end(),{{15},{22},{16},{17},{20},{21}});
+  sequence.statements.insert(sequence.statements.end(),{
+      {BlockStmt{{8},13,2,LabelId{3}},{0}}, {BlockStmt{{9},4,2,LabelId{4}},{0}},
+      {IfStmt{{3},{18},StmtId{19}},{0}}, {BlockStmt{{10},15,1},{0}},
+      {BlockStmt{{11},16,1},{0}}, {BreakStmt{{2},LabelId{1}},{0}},
+      {BreakStmt{{14},LabelId{2}},{0}}, {BreakStmt{{1},LabelId{0}},{0}}});
+  // A second edge to block 15 keeps this join in place while the
+  // adjacent tests in blocks 16 and 15 are combined.
+  sequence.scopes.push_back({ScopeKind::kBlock,ScopeId{9}});
+  sequence.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  sequence.children[4] = {23};
+  sequence.children[5] = {3};
+  sequence.children.insert(sequence.children.begin()+6, {10});
+  sequence.children.push_back({25});
+  sequence.statements[16].statement = BlockStmt{{9},4,3,LabelId{4}};
+  for (unsigned i : {2U,4U,6U,7U,14U,15U,18U,19U})
+    ++std::get<BlockStmt>(sequence.statements[i].statement).first_child;
+  sequence.statements.insert(sequence.statements.end(),{
+      {IfStmt{{4},{24},{}},{0}}, {BlockStmt{{12},18,1},{0}},
+      {BreakStmt{{15},LabelId{3}},{0}}});
+  const auto path = Plan(sequence);
+  Check(path.statements[5].join_next && path.statements[17].join_previous);
+  const auto combined_text = Print(sequence);
+  Check(combined_text.find("if ((!false) && (!true))") != std::string::npos);
+  auto open = t;
+  open.statements[10].statement = DebuggerStmt{};
+  Check(Plan(open).statements[5].branch != ReadableBranch::kJoinedArms);
+  auto different = t;
+  different.statements[8].statement = BreakStmt{{1},LabelId{0}};
+  Check(Plan(different).statements[5].branch != ReadableBranch::kJoinedArms);
+}
+void CheckJoinedExits() {
+  auto t=Branch(0);
+  t.labels={{1}};
+  t.scopes.insert(t.scopes.end(),{{ScopeKind::kBlock,ScopeId{1}},
+      {ScopeKind::kBlock,ScopeId{2}}, {ScopeKind::kBlock,ScopeId{2}}});
+  t.children={{1},{2},{5},{8},{4},{7}};
+  t.expressions={{TreeLiteral{BooleanLiteral{true}},{0}},{TreeLiteral{BooleanLiteral{false}},{0}}};
+  t.statements={{BlockStmt{{1},0,1},{0}}, {BlockStmt{{2},1,3,LabelId{0}},{0}},
+      {IfStmt{{0},{3},{}},{0}}, {BlockStmt{{3},4,1},{0}}, {BreakStmt{{1},LabelId{0}},{0}},
+      {IfStmt{{1},{6},{}},{0}}, {BlockStmt{{4},5,1},{0}}, {BreakStmt{{1},LabelId{0}},{0}},
+      {DebuggerStmt{},{0}}};
+  auto text=Print(t);
+  Check(text.find("exit")==std::string::npos && text.find(" && ")!=std::string::npos);
+  Check(text.find("debugger;")!=std::string::npos);
+  auto marked=Inputs(t);
+  marked.b.frame_markers.push_back({2});
+  Check(!BuildReadableStatements(t,marked.b,marked.n,marked.l,nullptr).statements[1].omit_label);
+  auto protected_tree=Branch(0);
+  protected_tree.labels={{1}};
+  protected_tree.scopes=t.scopes;
+  protected_tree.children={{1},{2},{4}};
+  protected_tree.statements={{BlockStmt{{1},0,1},{0}},{BlockStmt{{2},1,1,LabelId{0}},{0}},
+      {TryStmt{{3},{},StmtId{5}},{0}},{BlockStmt{{3},2,1},{0}},
+      {BreakStmt{{1},LabelId{0}},{0}},{BlockStmt{{4},3,0},{0}}};
+  Check(!Plan(protected_tree).statements[4].omit_break);
+}
+void CheckContinuations() {
+  auto t = Branch(0);
+  for (unsigned i=1; i<=4; ++i) t.scopes.push_back({ScopeKind::kBlock,ScopeId{i}});
+  t.labels = {{1},{2}};
+  t.children = {{1},{2},{9},{3},{7},{8},{5},{6}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}}};
+  t.statements = {{BlockStmt{{1},0,1},{0}}, {BlockStmt{{2},1,2,LabelId{0}},{0}},
+      {BlockStmt{{3},3,3,LabelId{1}},{0}}, {LoopStmt{{4},{}},{0}},
+      {BlockStmt{{4},6,1},{0}}, {IfStmt{{0},{10},{}},{0}},
+      {BreakStmt{{2},LabelId{1}},{0}}, {DebuggerStmt{},{0}},
+      {BreakStmt{{1},LabelId{0}},{0}}, {DebuggerStmt{},{0}},
+      {BlockStmt{{5},7,1},{0}}};
+  const auto loop = Plan(t);
+  Check(loop.match_binding && loop.statements[6].branch == ReadableBranch::kMatchBreak);
+  Check(loop.statements[1].omit_label && loop.statements[2].omit_label);
+  auto nested = t;
+  nested.scopes.push_back({ScopeKind::kBlock,ScopeId{4}});
+  nested.children[6] = {11};
+  nested.children.push_back({5});
+  nested.statements.push_back({LoopStmt{{12},{}},{0}});
+  nested.statements.push_back({BlockStmt{{6},8,1},{0}});
+  Check(!Plan(nested).match_binding);
+  // A second match scope must not capture the outer loop's exit flag.
+  auto shadow = t;
+  shadow.labels.insert(shadow.labels.end(),{{11},{12}});
+  shadow.children[6] = {11};
+  shadow.scopes[5].parent = ScopeId{7};
+  for (const unsigned p : {4U,6U,7U,7U})
+    shadow.scopes.push_back({ScopeKind::kBlock,ScopeId{p}});
+  shadow.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  shadow.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  shadow.children.insert(shadow.children.end(),{{12},{13},{14},{5},{17},{20},{16},{19}});
+  shadow.statements.insert(shadow.statements.end(),{
+      {BlockStmt{{6},8,2,LabelId{2}},{0}}, {BlockStmt{{7},10,4,LabelId{3}},{0}},
+      {DebuggerStmt{},{0}}, {IfStmt{{1},{15},{}},{0}}, {BlockStmt{{8},14,1},{0}},
+      {BreakStmt{{12},LabelId{3}},{0}}, {IfStmt{{2},{18},{}},{0}},
+      {BlockStmt{{9},15,1},{0}}, {BreakStmt{{12},LabelId{3}},{0}},
+      {BreakStmt{{11},LabelId{2}},{0}}});
+  const auto guarded = Plan(shadow);
+  Check(guarded.statements[6].branch == ReadableBranch::kMatchBreak);
+  Check(guarded.statements[11].branch != ReadableBranch::kMatchScope);
+  auto projected = Inputs(t);
+  projected.b.omitted[6] = true;
+  Check(!BuildReadableStatements(t,projected.b,projected.n,projected.l,nullptr).match_binding);
+  auto g = Branch(0);
+  g.labels = {{1}};
+  g.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  g.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  g.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  g.children = {{1},{2},{7},{3},{6},{5}};
+  g.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
+                   {TreeLiteral{IntegerLiteral{1}},{0}}, {TreeLiteral{IntegerLiteral{2}},{0}}};
+  g.statements = {{BlockStmt{{1},0,1},{0}}, {BlockStmt{{2},1,2,LabelId{0}},{0}},
+      {BlockStmt{{3},3,2},{0}}, {IfStmt{{0},{4},{}},{0}},
+      {BlockStmt{{4},5,1},{0}}, {ReturnStmt{ExprId{1}},{0}},
+      {ReturnStmt{ExprId{2}},{0}}, {DebuggerStmt{},{0}}};
+  const auto p = Plan(g);
+  Check(p.statements[3].branch == ReadableBranch::kGuardReturn);
+  Check(p.statements[6].branch == ReadableBranch::kMoved);
+  Check(p.continuation[3] == StmtId{6});
+  std::get<ReturnStmt>(g.statements[6].statement).implicit_receiver = true;
+  Check(Plan(g).statements[6].branch != ReadableBranch::kMoved);
+}
+void CheckMemberReceiver() {
+  auto call = Guard();
+  call.symbols[0].kind = BindingKind::kCompilerTemporary;
+  call.symbols[0].temporary = TemporaryReason::kMultipleUses;
+  call.names.push_back(u"paint");
+  call.statements[1].statement = DeclarationStmt{{0},{}};
+  call.statements[2].statement = ExpressionStmt{{4}};
+  call.expressions = {{EmptyObjectExpr{},{0}},
+      {AssignmentExpr{SymbolTarget{{0}},{0}},{0}},
+      {MemberExpr{{1},NameId{1}},{0}}, {SymbolExpr{{0}},{0}},
+      {CallExpr{{2},{0,0},CallReference::kMember},{0}}};
+  call.children.push_back({3});
+  std::get<BlockStmt>(call.statements[0].statement).child_count = 3;
+  call.statements.push_back({ReturnStmt{ExprId{3}},{0}});
+  const auto split = Print(call);
+  Check(split.find("const x = ") != std::string::npos && split.find("x.paint();") != std::string::npos);
+}
+void CheckTailResults() {
+  auto t=Branch(0);
+  t.names={u"result"};
+  t.symbols={{{1},{0},BindingKind::kCompilerTemporary,DeclarationKind::kLet,NameEvidence::kSynthesized,{}}};
+  t.statements={{BlockStmt{{1},0,3},{0}},{DeclarationStmt{{0},{}},{0}},
+                {ReturnStmt{ExprId{0}},{0}}};
+  t.children={{1},{3},{2}};
+  t.expressions={{SymbolExpr{{0}},{0}}};
+  for (unsigned i=0; i<5; ++i) {
+    const unsigned s=3+i*5, e=1+i*3, b=2+i*2, first=3+i*3;
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{b-1}});
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{b-1}});
+    t.children.insert(t.children.end(),{{s+3},{s+4}});
+    if (i<4) t.children.push_back({s+5});
+    t.expressions.insert(t.expressions.end(),{{TreeLiteral{BooleanLiteral{true}},{0}},
+        {TreeLiteral{IntegerLiteral{int(i)}},{0}},{AssignmentExpr{SymbolTarget{{0}},{e+1}},{0}}});
+    t.statements.insert(t.statements.end(),{{IfStmt{{e},{s+1},StmtId{s+2}},{0}},
+        {BlockStmt{{b},first,1},{0}},{BlockStmt{{b+1},first+1,i<4?2U:1U},{0}},
+        {ExpressionStmt{{e+2}},{0}},{DebuggerStmt{},{0}}});
+  }
+  auto in=Inputs(t);
+  in.b.literals.resize(1);
+  const auto plan=[&]{return BuildReadableStatements(t,in.b,in.n,in.l,nullptr);};
+  Check(plan().statements[6].branch==ReadableBranch::kReturnStored);
+  in.b.omitted[2]=true;
+  Check(plan().statements[6].branch!=ReadableBranch::kReturnStored);
+  in.b.omitted[2]=false;
+  t.symbols[0].kind=BindingKind::kLocal;
+  Check(plan().statements[6].branch!=ReadableBranch::kReturnStored);
+}
 int main(int argc,char**){
+ CheckTailResults();
+ CheckLiteralContinuation();
+ CheckSharedArmContinuation();
+ CheckControlSurface();
+ CheckJoinedExits();
+ CheckContinuations();
+ CheckMemberReceiver();
  CheckNativeLoopTail();
  auto branch=Branch();Check(Plan(branch).statements[1].branch==ReadableBranch::kDropElse);
  if(argc>1){std::cout<<Print(branch);return 0;}

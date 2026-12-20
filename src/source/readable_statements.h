@@ -10,7 +10,12 @@ namespace abcd::source {
 enum class ReadableGuard : std::uint8_t {
   kNone, kNoCertificate, kBinding, kRhsEffect, kProjection, kRemove
 };
-enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert };
+enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert,
+  kGuardSuffix, kDisjunct, kDispatch, kCase, kCaseList,
+  kGuardReturn, kMoved, kFlipChain, kEndThen, kEndElse,
+  kExitTail, kGuardTransfer, kGuardTail, kReturn, kReturnTrue, kReturnFalse, kReturnNull, kLoopExit, kRelocate, kDetached, kFlat,
+  kMatchScope, kMatchTest, kMatchBody, kMatchLoop, kMatchBreak,
+  kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kSkipJoin, kReturnStored };
 struct ReceiverInitializer {
   StmtId statement;
   ExprId assignment;
@@ -27,12 +32,24 @@ struct ReadableStatement {
   bool omit_snapshot : 1 = false;
   // A tail continue and falling off the loop body both execute the update/test.
   bool omit_continue : 1 = false;
+  bool join_next : 1 = false;
+  bool join_previous : 1 = false;
+  bool next_case : 1 = false;
+  bool omit_break : 1 = false;
+  bool stop_case : 1 = false;
+  bool flat_case : 1 = false;
+  bool grouped_case : 1 = false;
+  bool default_test : 1 = false;
+  bool dispatch_rejected : 1 = false;
   bool operator==(const ReadableStatement&) const = default;
 };
 struct ReadableStatements {
   std::vector<ReceiverInitializer> receivers;
   std::vector<StmtId> receiver_declarations;
   std::vector<ReadableStatement> statements;
+  // Rare cross-statement continuations. Indexed by the original statement.
+  std::vector<StmtId> continuation;
+  bool match_binding = false;
   std::vector<std::optional<ExprId>> switch_values;
   std::optional<ExprId> SwitchValue(StmtId id) const {
     return switch_values.empty() ? std::nullopt : switch_values[id.value];

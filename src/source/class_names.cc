@@ -95,6 +95,7 @@ class NamePlan {
     for (const auto& plan : supplied_) {
       needs_rest_key_selector_ |= plan.original && plan.original->requires_ark_rest_keys;
       needs_guarded_call_activation_ |= !plan.nullish.guarded_call_completions.empty();
+      needs_match_ |= plan.readable.match_binding;
     }
     if (ownership_ == Ownership::kPrinted) {
       for (auto& view : trees_) {
@@ -114,7 +115,7 @@ class NamePlan {
       for (const auto& plan : supplied_) {
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
       }
-      if (needs_array_discards_ || needs_private_generator_ || needs_rest_key_selector_ || needs_guarded_call_activation_)
+      if (needs_array_discards_ || needs_private_generator_ || needs_rest_key_selector_ || needs_guarded_call_activation_ || needs_match_)
         AssignPrivateNames(result);
       AssignConcurrentImports(result);
 
@@ -151,6 +152,7 @@ class NamePlan {
         projections_[i] = &plan.bindings;
         needs_array_discards_ |= plan.array_patterns.needs_discard_bindings;
         needs_guarded_call_activation_ |= !plan.nullish.guarded_call_completions.empty();
+        needs_match_ |= plan.readable.match_binding;
       }
     }
     std::size_t symbols = 0, expressions = 0;
@@ -226,7 +228,7 @@ class NamePlan {
       std::visit([&](auto at) { Walk(at); }, task);
     }
     if (ownership_ == Ownership::kPrinted || needs_array_discards_ || needs_private_generator_ ||
-        needs_rest_key_selector_ || needs_guarded_call_activation_)
+        needs_rest_key_selector_ || needs_guarded_call_activation_ || needs_match_)
       AssignPrivateNames(result);
     AssignConcurrentImports(result);
     for (std::size_t i = class_count_; i < candidates_.size(); ++i) {
@@ -561,7 +563,7 @@ class NamePlan {
     // general name planner already visits the same immutable tree inventory.
     PhaseArena name_rows;
     std::pmr::vector<std::size_t> sendable{&name_rows}, discards{&name_rows}, generators{&name_rows},
-        bindings{&name_rows}, rest_keys{&name_rows}, call_activations{&name_rows};
+        bindings{&name_rows}, rest_keys{&name_rows}, call_activations{&name_rows}, matches{&name_rows};
     std::pmr::vector<const std::u16string*> generated{&name_rows};
     std::pmr::vector<std::u16string_view> source_names{&name_rows};
     const bool check_members = ownership_ == Ownership::kPrinted && class_count_ != 0;
@@ -609,6 +611,7 @@ class NamePlan {
         ReserveNumber(name, kPrivateGenerator, '_', generators);
       if (needs_rest_key_selector_)
         ReserveNumber(name, kObjectRestKeySelector, '\0', rest_keys);
+      if (needs_match_) ReserveNumber(name, kBranchMatch, '\0', matches);
       if (needs_guarded_call_activation_)
         ReserveNumber(name, kGuardedCallActivation, '\0', call_activations);
     };
@@ -690,7 +693,7 @@ class NamePlan {
       if (scope_->module_enclosure)
         for (const auto& name : scope_->module_enclosure->Names()) remember(name);
       if (check_members || declarations || needs_array_discards_ || needs_private_generator_ ||
-          needs_rest_key_selector_ || needs_guarded_call_activation_) {
+          needs_rest_key_selector_ || needs_guarded_call_activation_ || needs_match_) {
         if (scope_->realm_binding) remember(scope_->realm_binding->name);
         if (scope_->symbol_binding) remember(scope_->symbol_binding->name);
         if (scope_->argument_snapshot_binding) remember(scope_->argument_snapshot_binding->name);
@@ -803,6 +806,12 @@ class NamePlan {
       auto reserved = rest_keys.begin();
       std::size_t name = 0;
       result.object_rest_key_selector = next_name(reserved, rest_keys.end(), name);
+    }
+    if (needs_match_) {
+      sort(matches);
+      auto reserved = matches.begin();
+      std::size_t name = 0;
+      result.branch_match = next_name(reserved, matches.end(), name);
     }
     if (needs_guarded_call_activation_) {
       sort(call_activations);
@@ -1010,6 +1019,7 @@ class NamePlan {
   bool needs_array_discards_ = false;
   bool needs_rest_key_selector_ = false;
   bool needs_guarded_call_activation_ = false;
+  bool needs_match_ = false;
   bool needs_sendable_reference_ = false;
   bool needs_private_generator_ = false;
   bool needs_concurrent_imports_ = false;

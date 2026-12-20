@@ -16,6 +16,7 @@ inline constexpr std::string_view kSendableReferenceName = "ESObject";
 inline constexpr std::string_view kDiscardedPatternElement = "discardedElement";
 inline constexpr std::string_view kPrivateGenerator = "generator";
 inline constexpr std::string_view kObjectRestKeySelector = "selectRestKey";
+inline constexpr std::string_view kBranchMatch = "matched";
 inline constexpr std::string_view kGuardedCallActivation = "didCall";
 struct ClassNames {
   // Borrow the exact name entry, never a property or metadata spelling that
@@ -62,6 +63,7 @@ struct ClassNames {
   std::optional<std::size_t> private_generator_group;
   std::optional<std::size_t> object_rest_key_selector;
   std::optional<std::size_t> guarded_call_activation;
+  std::optional<std::size_t> branch_match;
   // Naming also depends on the caller's immutable external binding context.
   const GlobalScope* scope=nullptr;
   [[nodiscard]] Use Lookup(const ClassTree&) const;
