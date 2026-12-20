@@ -30,6 +30,28 @@ struct SendableFunctionStorage {
         std::holds_alternative<analysis::PushSendableEnvironment>(graph.ops[head.value].operation);
   }
 };
+// The two independent writer proofs must partition a single allocation.
+template <class Projection>
+bool CoversSendableHead(const analysis::ValueProgram& graph, const Projection& classes,
+                        const SendableFunctionStorage* functions) {
+  auto head = classes.sendable_allocation;
+  if (functions) {
+    if (!functions->Matches(graph) || (head && *head != functions->head)) return false;
+    head = functions->head;
+  }
+  if (!head) return true;
+  const auto count = std::get<analysis::PushSendableEnvironment>(graph.ops[head->value].operation).slots;
+  const auto class_count = classes.sendable_allocation ? classes.sendable_stores.size() : 0;
+  if (class_count > count || count - class_count != (functions ? functions->stores.size() : 0)) return false;
+  if (!functions || !class_count) return true;
+  std::vector<bool> occupied(count);
+  for (const auto& store : classes.sendable_stores) occupied[store.slot.value] = true;
+  for (const auto& store : functions->stores) {
+    if (store.slot.value >= count || occupied[store.slot.value]) return false;
+    occupied[store.slot.value] = true;
+  }
+  return true;
+}
 // A source module identifier backed by an original module storage write.
 // The entry tree must still prove a declaration at this creation before output.
 struct SendableModuleBinding {

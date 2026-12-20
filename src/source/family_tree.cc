@@ -355,7 +355,7 @@ class FamilyTrees {
           phase->Record() == family.sendable_slots->record) {
         if (!context.IsModuleEntry() || family.sendable_slots->class_storage)
           BindSendableModuleReads(*phase, graph, globals->sendable_module_bindings, syntax, context);
-        else if (const auto& storage = family.sendable_slots->readers->functions)
+        if (const auto& storage = family.sendable_slots->readers->functions; context.IsModuleEntry() && storage)
           BindSendableModuleFunctions(graph, storage, globals->sendable_module_bindings, syntax);
       }
       if(!class_plans.creators.empty() && class_plans.creators[i])
@@ -1650,7 +1650,7 @@ class FamilyTrees {
     std::sort(body_names.begin(), body_names.end(), less);
     for (std::size_t index = 0; index < slots.size(); ++index) {
       const auto& slot = slots[index];
-      if (!slot.target) continue;
+      if (!slot.target || slot.kind != SendableModuleBinding::Kind::kClass) continue;
       const auto store = std::lower_bound(projection.sendable_stores.begin(), projection.sendable_stores.end(), slot.store,
           [&](const auto& item, auto operation) { return item.store < operation; });
       Require(store != projection.sendable_stores.end() && store->store == slot.store &&
@@ -1682,7 +1682,7 @@ class FamilyTrees {
     Require(storage->Matches(graph), FamilyTreeError::kModules);
     const auto& head = graph.ops[storage->head.value];
     const auto& allocation = std::get<analysis::PushSendableEnvironment>(head.operation);
-    Require(allocation.slots == storage->stores.size() && head.life == analysis::ValueLife::kLive &&
+    Require(allocation.slots == slots.size() && head.life == analysis::ValueLife::kLive &&
         head.result && head.result->value < graph.values.size() && !graph.values[head.result->value].first_use,
         FamilyTreeError::kModules);
     Reserve(syntax.syntax.modules, syntax.syntax.modules.size() + storage->stores.size());

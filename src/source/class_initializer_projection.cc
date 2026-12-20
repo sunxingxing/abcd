@@ -179,10 +179,11 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
     else if (!std::holds_alternative<SendableLoad>(op.operation) ||
              site.binding.environment != decltype(site.binding.environment){allocation.environment}) return {};
   }
-  if (writes != stores.size()) return {};
+  // Function writers are checked separately against the module census.
+  if (writes < stores.size()) return {};
   const auto* storage = flow.environments.Find(allocation.environment);
   const OpId push{allocation.instruction};
-  if (!storage || storage->allocation.slots != stores.size() ||
+  if (!storage || storage->allocation.slots != writes ||
       !std::holds_alternative<CapturedDepth>(storage->parent) ||
       push.value >= graph.ops.size()) return {};
   const auto& operation = graph.ops[push.value];
@@ -205,7 +206,7 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
   // re-enter the allocation or its prologue.
   if (CanReenterModuleHead(graph, operation.block, graph.ops[order->first->value].block)) return {};
   std::vector<std::uint8_t> slots;
-  slots.resize(stores.size());
+  slots.resize(writes);
   const SendableClassStore* previous = nullptr;
   for (const auto& store : stores) {
     const auto& creation = graph.ops[store.creation.value];
