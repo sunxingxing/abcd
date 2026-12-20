@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../phase_arena.h"
+#include "../analysis/method_analysis_context.h"
 #include "forward_control.h"
 #include "control_plan.h"
 
@@ -26,9 +27,83 @@ void Require(bool condition, Error error) {
 struct RegionTask { std::uint32_t first; std::uint32_t stop; bool retain_stop = false; std::optional<ControlArcId> incoming; };
 struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false; };
 struct DecisionTail { ControlId predicate, fallback; bool declaration; };
-class ControlBuilder {
+// One table per relation. Entry dominance, all-path postdominance and
+// lexical regions have different parents even on the same graph.
+class RegionTree {
  public:
-  ControlBuilder(ControlGraphView graph, std::span<const ControlId> entries, std::span<const ControlScopeDemand> scopes = {})
+  explicit RegionTree(std::pmr::memory_resource* memory) : depth_(memory), up_(memory) {}
+  void Initialize(std::uint32_t root, std::size_t levels) {
+    levels_ = levels;
+    depth_.resize(root + 1);
+    up_.resize((root + 1) * levels);
+    std::fill_n(up_.begin() + root * levels, levels, root);
+  }
+  void Attach(std::uint32_t node, std::uint32_t parent) {
+    depth_[node] = depth_[parent] + 1;
+    auto* row = up_.data() + node * levels_;
+    row[0] = parent;
+    for (std::size_t i = 1; i < levels_; ++i) row[i] = Ancestor(row[i - 1], i - 1);
+  }
+  std::uint32_t Depth(std::uint32_t node) const { return depth_[node]; }
+  std::uint32_t Parent(std::uint32_t node) const { return Ancestor(node, 0); }
+  // First real node below the virtual root on this path.
+  std::uint32_t RootChild(std::uint32_t node) const {
+    auto distance = Depth(node) - 1;
+    for (std::size_t bit = 0; distance; ++bit, distance >>= 1)
+      if (distance & 1U) node = Ancestor(node, bit);
+    return node;
+  }
+  std::uint32_t Common(std::uint32_t a, std::uint32_t b) const {
+    if (Depth(a) < Depth(b)) std::swap(a, b);
+    auto distance = Depth(a) - Depth(b);
+    for (std::size_t bit = 0; distance; ++bit, distance >>= 1)
+      if (distance & 1U) a = Ancestor(a, bit);
+    if (a == b) return a;
+    for (auto bit = levels_; bit != 0; --bit) {
+      if (Ancestor(a, bit - 1) != Ancestor(b, bit - 1)) {
+        a = Ancestor(a, bit - 1); b = Ancestor(b, bit - 1);
+      }
+    }
+    return Parent(a);
+  }
+ private:
+  std::uint32_t Ancestor(std::uint32_t node, std::size_t level) const {
+    return up_[node * levels_ + level];
+  }
+  std::size_t levels_ = 0;
+  std::pmr::vector<std::uint32_t> depth_, up_;
+};
+
+// An edge controls the half-open path [target, ipdom(source)) on the
+// postdominator tree. No materialized quadratic lists of dependent pairs.
+struct ControlDependenceIndex {
+  const RegionTree& post;
+  bool Controls(ControlLink edge, std::uint32_t node) const {
+    return post.Depth(node) > post.Depth(post.Parent(edge.source.value)) &&
+           post.Common(node, edge.target.value) == node;
+  }
+};
+
+// The entry of a predicate prefix has exactly one incoming arc. Store its
+// query directly there, including for projections with multiple entry roots.
+struct PredicateGraph {
+  explicit PredicateGraph(std::pmr::memory_resource* memory)
+      : linear(memory), query(memory), decisions(memory) {}
+  std::pmr::vector<std::optional<ControlId>> linear;
+  std::pmr::vector<std::optional<ControlArcId>> query;
+  std::pmr::vector<std::uint32_t> decisions;
+  bool regional = false;
+};
+}  // namespace
+}  // namespace abcd::source
+
+namespace abcd::analysis {
+using namespace abcd::source;
+// A recovery lives for one immutable control view. Projected loop bodies
+// and exception components never borrow a normal graph's vertex IDs.
+class MethodAnalysisContext::StructuralRecovery final {
+ public:
+  StructuralRecovery(ControlGraphView graph, std::span<const ControlId> entries, std::span<const ControlScopeDemand> scopes = {})
       : graph_(graph), entries_(entries), exit_(graph.NodeCount()),
         levels_(std::bit_width(exit_)), scope_demands_(scopes) {}
   ControlPlan Build() {
@@ -36,10 +111,9 @@ class ControlBuilder {
     indegree_.resize(exit_);
     order_.resize(exit_);
     parent_.resize(exit_ + 1);
-    depth_.resize(exit_ + 1);
     Require(levels_ != 0 && exit_ + 1 <= std::numeric_limits<std::size_t>::max() / levels_,
             Error::kResourceLimit);
-    up_.resize((exit_ + 1) * levels_);
+    regions_.Initialize(exit_, levels_);
     owned_.resize(exit_);
     owners_.resize(exit_);
     private_terminal_.resize(exit_);
@@ -61,6 +135,7 @@ class ControlBuilder {
     Order();
     NormalPostdominators();
     TerminalRegions();
+    IndexPredicates();
     Postdominators();
     CompleteFollows();
     Decisions();
@@ -88,6 +163,24 @@ class ControlBuilder {
         // Preserve both successful old passes. Completion follows are a
         // separate proposal, not mixed with shared-abrupt layout preferences.
         refined_ = false; conflict = retry();
+      }
+      // Preserve the original structured layout whenever it succeeded.
+      // A closed suffix with distinct terminal leaves is a weaker layout
+      // preference. Do not let it displace a normal completion follow.
+      if (conflict && !multiple_exits_.empty()) {
+        const auto original = *conflict;
+        bool changed = false;
+        for (auto id : multiple_exits_) {
+          if (dominance_.Common(id, original.control.node.node) == id) continue;
+          shared_terminal_[id] = 1;
+          changed = true;
+        }
+        if (changed) {
+          completion_follows_ = false;
+          refined_ = true;
+          if (!retry()) return std::move(plan_);
+        }
+        throw original;
       }
       if (conflict) throw *conflict;
     }
@@ -127,23 +220,6 @@ class ControlBuilder {
     }
     Require(count == exit_, Error::kCycle);
   }
-  std::uint32_t Ancestor(std::uint32_t node, std::size_t level) const {
-    return up_[static_cast<std::size_t>(node) * levels_ + level];
-  }
-  std::uint32_t Common(std::uint32_t a, std::uint32_t b) {
-    if (depth_[a] < depth_[b]) std::swap(a, b);
-    auto distance = depth_[a] - depth_[b];
-    for (std::size_t bit = 0; distance; ++bit, distance >>= 1) {
-      if (distance & 1U) a = Ancestor(a, bit);
-    }
-    if (a == b) return a;
-    for (auto bit = levels_; bit != 0; --bit) {
-      if (Ancestor(a, bit - 1) != Ancestor(b, bit - 1)) {
-        a = Ancestor(a, bit - 1); b = Ancestor(b, bit - 1);
-      }
-    }
-    return parent_[a];
-  }
   void TerminalRegions() {
     // Entry dominance is not lexical follow ancestry. On this already acyclic
     // view, predecessor LCA builds idom in topological order. A virtual root
@@ -152,12 +228,12 @@ class ControlBuilder {
     // suffix has another entry. AllAbrupt excludes normal try-exit ports and
     // nonterminating loop wrappers. Neither summary deletes any original arc;
     // the independent ownership verifier checks the final layout.
-    std::pmr::vector<std::uint32_t> first{&scratch_}, predecessors{&scratch_}, dom_parent{&scratch_}, meet{&scratch_};
+    std::pmr::vector<std::uint32_t> first{&scratch_}, predecessors{&scratch_}, meet{&scratch_};
     auto& cursor = parent_;
     first.resize(exit_ + 1);
     predecessors.resize(graph_.ArcCount());
-    dom_parent.resize(exit_ + 1); dom_depth_.resize(exit_ + 1);
-    dom_up_.resize((exit_ + 1) * levels_); meet.resize(exit_);
+    dominance_.Initialize(exit_, levels_);
+    meet.resize(exit_);
     roots_.resize(exit_);
     for (const auto entry : entries_) {
       Require(entry.value < exit_, Error::kInvalidGraph);
@@ -170,38 +246,15 @@ class ControlBuilder {
     for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
       const auto edge = graph_.Arc({e}); predecessors[cursor[edge.target.value]++] = edge.source.value;
     }
-    const auto ancestor = [&](std::uint32_t id, std::size_t level) { return dom_up_[id * levels_ + level]; };
-    const auto common = [&](std::uint32_t a, std::uint32_t b) {
-      if (dom_depth_[a] < dom_depth_[b]) std::swap(a, b);
-      auto distance = dom_depth_[a] - dom_depth_[b];
-      for (std::size_t bit = 0; distance; ++bit, distance >>= 1) {
-        if (distance & 1U) a = ancestor(a, bit);
-      }
-      if (a == b) return a;
-      for (auto bit = levels_; bit != 0; --bit) {
-        if (ancestor(a, bit - 1) != ancestor(b, bit - 1)) {
-          a = ancestor(a, bit - 1); b = ancestor(b, bit - 1);
-        }
-      }
-      return dom_parent[a];
-    };
-    dom_parent[exit_] = exit_;
-    for (std::size_t level = 0; level < levels_; ++level) {
-      dom_up_[exit_ * levels_ + level] = exit_;
-    }
     for (const auto id : order_) {
       auto parent = static_cast<std::uint32_t>(exit_);
       if (!roots[id] && first[id] != first[id + 1]) {
         parent = predecessors[first[id]];
         for (auto p = first[id] + 1; p < first[id + 1]; ++p) {
-          parent = common(parent, predecessors[p]);
+          parent = dominance_.Common(parent, predecessors[p]);
         }
       }
-      dom_parent[id] = parent; dom_depth_[id] = dom_depth_[parent] + 1;
-      dom_up_[id * levels_] = parent;
-      for (std::size_t level = 1; level < levels_; ++level) {
-        dom_up_[id * levels_ + level] = ancestor(ancestor(id, level - 1), level - 1);
-      }
+      dominance_.Attach(id, parent);
     }
     const auto extend_scope = [&](std::uint32_t id, std::uint32_t depth) {
       auto& required = capture_depth_[id];
@@ -211,49 +264,47 @@ class ControlBuilder {
       capture_depth_.resize(exit_ + 1);
       for (const auto& demand : scope_demands_) {
         Require(demand.declaration.value < exit_ && demand.capture.value < exit_, Error::kInvalidGraph);
-        extend_scope(demand.declaration.value, dom_depth_[common(demand.declaration.value, demand.capture.value)]);
+        extend_scope(demand.declaration.value, dominance_.Depth(dominance_.Common(demand.declaration.value, demand.capture.value)));
       }
     }
-    std::pmr::vector<std::optional<ControlNodeId>> terminal{&scratch_};
-    terminal.resize(exit_);
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i]; const auto block = graph_.Node({id});
       // A dominated suffix must expose a deferred declaration whose capture
       // lies above the suffix. Propagate each demand once in the existing
       // reverse order, then a branch can query either successor directly.
       if (!capture_depth_.empty() && capture_depth_[id])
-        extend_scope(dom_parent[id], *capture_depth_[id]);
-      if (block.arc_count == 0 && block.termination == ControlTermination::kAbrupt)
-        terminal[id] = ControlNodeId{id};
-      else if (block.arc_count) {
-        terminal[id] = terminal[graph_.Arc(block.first_arc).target.value];
-        for (std::uint8_t e = 1; e < block.arc_count; ++e) {
-          if (terminal[id] != terminal[graph_.Arc({block.first_arc.value + e}).target.value])
-            terminal[id].reset();
-        }
-      }
+        extend_scope(dominance_.Parent(id), *capture_depth_[id]);
       meet[id] = id;
       all_abrupt_[id] = block.arc_count != 0 || block.termination == ControlTermination::kAbrupt;
       normal_ports_[id] = block.arc_count == 0 && block.termination == ControlTermination::kNormal;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
         normal_ports_[id] = normal_ports_[id] || normal_ports_[target];
-        all_abrupt_[id] = all_abrupt_[id] && all_abrupt_[target]; meet[id] = common(meet[id], meet[target]);
+        all_abrupt_[id] = all_abrupt_[id] && all_abrupt_[target]; meet[id] = dominance_.Common(meet[id], meet[target]);
       }
       closed_suffix_[id] = meet[id] == id;
       // A multi-entry tail may still belong to one enclosing decision.
       // ReachMeet proves that every descendant is dominated by this tail;
-      // the single terminal is a real abrupt port, never a normal try exit.
+      // every path ends abruptly, even if different leaves return or throw.
       // Its immediate dominator supplies the common decision boundary; one
       // arm reaches it on every path (also through split/conditional prefixes). All
       // incoming arcs remain in the layout and are checked independently.
-      if (!roots[id] && indegree_[id] > 1 && terminal[id] && meet[id] == id &&
-          dom_parent[id] < exit_) {
-        const auto owner = graph_.Node({dom_parent[id]});
+      if (!roots[id] && indegree_[id] > 1 && all_abrupt_[id] && closed_suffix_[id] &&
+          dominance_.Parent(id) < exit_) {
+        const auto owner = graph_.Node({dominance_.Parent(id)});
         for (std::uint8_t e = 0; e < owner.arc_count; ++e) {
-          const auto arm = graph_.Arc({owner.first_arc.value + e}).target.value;
-          if (TreeCommon(id, arm, post_depth_, post_up_) == id)
+          const auto edge = graph_.Arc({owner.first_arc.value + e});
+          if (post_.Common(id, edge.target.value) != id) continue;
+          // All paths end at the same terminal iff the highest actual
+          // postdominator is a sink. No per-node terminal-set propagation.
+          if (!graph_.Node({post_.RootChild(id)}).arc_count) {
             shared_terminal_[id] = 1;
+            break;
+          }
+          if (control_.Controls(edge, id)) {
+            multiple_exits_.push_back(id);
+            break;
+          }
         }
       }
       straight_terminal_[id] = indegree_[id] == 1 &&
@@ -267,8 +318,8 @@ class ControlBuilder {
         // successor also reachable from outside this branch. Every node in t
         // is dominated by t, so t cannot reach that shared successor. Two
         // privately terminal arms cannot satisfy this predicate.
-        if (private_terminal_[a] && common(id, meet[b]) != id) shared_continuations_[id] = ControlId{b};
-        else if (private_terminal_[b] && common(id, meet[a]) != id) shared_continuations_[id] = ControlId{a};
+        if (private_terminal_[a] && dominance_.Common(id, meet[b]) != id) shared_continuations_[id] = ControlId{b};
+        else if (private_terminal_[b] && dominance_.Common(id, meet[a]) != id) shared_continuations_[id] = ControlId{a};
       }
     }
   }
@@ -279,7 +330,7 @@ class ControlBuilder {
       // suffix containing it cannot be reclassified as an early abrupt arm.
       // ReachMeet already proves suffix closure under dominance, so one LCA
       // query suffices; no per-candidate graph walks or effect duplication.
-      if (shared_terminal_[id] && TreeCommon(id, continuation, dom_depth_, dom_up_) == id)
+      if (shared_terminal_[id] && dominance_.Common(id, continuation) == id)
         shared_terminal_[id] = 0;
       found = found || shared_terminal_[id];
     }
@@ -295,9 +346,7 @@ class ControlBuilder {
     // chosen join postdominates paths which have already left the region.
     // The virtual exit is a real additional tree node, not an absent-ID sentinel.
     parent_[exit_] = exit_;
-    for (std::size_t level = 0; level < levels_; ++level) {
-      up_[exit_ * levels_ + level] = exit_;
-    }
+    affected_.clear();
     for (std::size_t i = exit_; i != 0; --i) {
       const auto id = order_[i - 1];
       const auto& block = graph_.Node({id});
@@ -311,23 +360,30 @@ class ControlBuilder {
             graph_.Arc({block.first_arc.value + (1U - e)}).target.value : target;
         if (block.arc_count == analysis::kMaxNormalSuccessors &&
             (straight_terminal_[target] || (refined_ && shared_terminal_[target] &&
-             TreeCommon(sibling, target, post_depth_, post_up_) != target))) continue;
-        join = continuing++ == 0 ? target : Common(join, target);
+             post_.Common(sibling, target) != target))) continue;
+        join = continuing++ == 0 ? target : regions_.Common(join, target);
       }
       // When both arms are abrupt, retain their real common ancestry. They
       // still belong to this branch, rather than becoming fake continuations.
       if (continuing == 0 && block.arc_count != 0) {
         for (std::uint8_t e = 0; e < block.arc_count; ++e) {
           const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
-          join = e == 0 ? target : Common(join, target);
+          join = e == 0 ? target : regions_.Common(join, target);
         }
       }
       parent_[id] = join;
-      depth_[id] = depth_[join] + 1;
-      up_[static_cast<std::size_t>(id) * levels_] = join;
-      for (std::size_t level = 1; level < levels_; ++level) {
-        up_[static_cast<std::size_t>(id) * levels_ + level] =
-            Ancestor(Ancestor(id, level - 1), level - 1);
+      regions_.Attach(id, join);
+      // Seed virtual joins, then close over their predecessors in the
+      // existing reverse order. A concrete parent is a reachable successor,
+      // so a vertex outside this closure cannot acquire new ancestry.
+      bool affected = join == exit_ &&
+          ((all_abrupt_[id] && block.arc_count == analysis::kMaxNormalSuccessors) ||
+           (completion_follows_ && normal_ports_[id] && block.arc_count));
+      for (std::uint8_t e = 0; !affected && e < block.arc_count; ++e)
+        affected = owned_[graph_.Arc({block.first_arc.value + e}).target.value];
+      if (affected) {
+        owned_[id] = 1;
+        affected_.push_back(id);
       }
     }
   }
@@ -339,46 +395,74 @@ class ControlBuilder {
     // A successor's refined ancestry may expose a formerly hidden shared tail.
     // Normal try-exit ports are not abrupt continuations: do not move a port
     // across its enclosing branch using an abrupt-region proof.
-    for (std::size_t i = exit_; i-- > 0;) {
-      const auto id = order_[i]; const auto block = graph_.Node({id});
+    for (const auto id : affected_) {
+      owned_[id] = 0;
+      const auto block = graph_.Node({id});
       auto join = parent_[id];
       if (join == exit_ && all_abrupt_[id] && block.arc_count == analysis::kMaxNormalSuccessors) {
         const auto a = graph_.Arc(block.first_arc).target.value;
         const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
-        join = Common(a, b);
+        join = regions_.Common(a, b);
         if (join == exit_ && shared_continuations_[id]) join = shared_continuations_[id]->value;
       }
       // A normal completion follow is also valid when other paths return or
       // throw. Keep existing concrete preferences; refine only a virtual exit.
       if (completion_follows_ && join == exit_ && normal_ports_[id] && block.arc_count) {
-        IndexNormalCompletions(); join = completion_up_[id * levels_];
+        IndexNormalCompletions(); join = completion_.Parent(id);
       }
-      parent_[id] = join; depth_[id] = depth_[join] + 1;
-      up_[static_cast<std::size_t>(id) * levels_] = join;
-      for (std::size_t level = 1; level < levels_; ++level) {
-        up_[static_cast<std::size_t>(id) * levels_ + level] =
-            Ancestor(Ancestor(id, level - 1), level - 1);
+      // Successors are final in reverse topological order. A stable
+      // parent with stable ancestry needs no jump-table updates. Borrow
+      // ownership marks until the region census starts.
+      if (join != parent_[id] || (join != exit_ && owned_[join])) {
+        parent_[id] = join;
+        regions_.Attach(id, join);
+        owned_[id] = 1;
+      }
+    }
+    for (const auto id : affected_) owned_[id] = 0;
+  }
+  void IndexPredicates() {
+    predicates_.linear.resize(exit_);
+    predicates_.query.resize(exit_);
+    for (std::size_t i = exit_; i-- > 0;) {
+      const auto id = order_[i];
+      const auto node = graph_.Node({id});
+      if (node.arc_count == 1 && IsLinearPrefix(node.prefix)) {
+        const auto target = graph_.Arc(node.first_arc).target.value;
+        if (indegree_[target] == 1 && !roots_[target])
+          predicates_.linear[id] = predicates_.linear[target];
+      }
+      if (node.arc_count != analysis::kMaxNormalSuccessors) continue;
+      predicates_.linear[id] = ControlId{id};
+      bool queued = false;
+      for (std::uint8_t e = 0; e < node.arc_count; ++e) {
+        const ControlArcId arc{node.first_arc.value + e};
+        const auto target = graph_.Arc(arc).target.value;
+        const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
+        // The original branch and the ending predicate supply distinct
+        // incoming arcs. A single-input sibling cannot be their shared arm.
+        if (indegree_[target] != 1 || roots_[target] || indegree_[shared] < 2) continue;
+        const auto child = graph_.Node({target});
+        if (!child.arc_count) continue;
+        if (!queued) predicates_.decisions.push_back(id);
+        queued = true;
+        predicates_.query[target] = arc;
+        // An adjacent matching test is its own nearest predicate under
+        // every lexical layout. Do not traverse the follow tree for it.
+        if (child.arc_count != analysis::kMaxNormalSuccessors ||
+            (graph_.Arc(child.first_arc).target.value != shared &&
+             graph_.Arc({child.first_arc.value + 1}).target.value != shared))
+          predicates_.regional = true;
       }
     }
   }
-  std::pmr::vector<RegionalPredicate> RegionalPredicates(std::span<const std::uint8_t> roots) {
+  std::pmr::vector<RegionalPredicate> RegionalPredicates() {
     std::pmr::vector<std::optional<ControlId>> first_child{&scratch_}, next_child{&scratch_}, nearest{&scratch_};
     std::pmr::vector<RegionalPredicate> result{&scratch_};
-    std::pmr::vector<std::optional<ControlArcId>> first_query{&scratch_}, next_query{&scratch_};
     first_child.resize(exit_ + 1); next_child.resize(exit_);
-    nearest.resize(exit_); result.resize(graph_.ArcCount());
-    first_query.resize(exit_); next_query.resize(graph_.ArcCount());
+    nearest.resize(exit_); result.resize(exit_);
     for (std::size_t i = 0; i < exit_; ++i) {
-      const ControlId id{static_cast<std::uint32_t>(i)};
-      next_child[i] = first_child[parent_[i]]; first_child[parent_[i]] = id;
-      const auto node = graph_.Node({id.value});
-      if (node.arc_count != analysis::kMaxNormalSuccessors) continue;
-      for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-        const ControlArcId arc{node.first_arc.value + e};
-        const auto evaluate = graph_.Arc(arc).target.value;
-        if (indegree_[evaluate] != 1 || roots[evaluate]) continue;
-        next_query[arc.value] = first_query[evaluate]; first_query[evaluate] = arc;
-      }
+      next_child[i] = first_child[parent_[i]]; first_child[parent_[i]] = ControlId{static_cast<std::uint32_t>(i)};
     }
     // Walk the follow tree once. Each query asks for the nearest ancestor
     // predicate with an arc to its shared body. Rollback slots avoid per-node
@@ -426,15 +510,13 @@ class ControlBuilder {
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
               abrupt = abrupt || private_terminal_[graph_.Arc({node.first_arc.value + e}).target.value];
             }
-          for (auto query = first_query[id]; query; query = next_query[query->value]) {
+          if (const auto query = predicates_.query[id]) {
             const auto edge = graph_.Arc(*query); const auto source = graph_.Node(edge.source);
             const auto shared = graph_.Arc({source.first_arc.value + (1U - edge.successor)}).target.value;
-            if (!nearest[shared] || (statement_level && *statement_level > nearest_level[shared]) ||
-                (abrupt && nearest[shared]->value != id)) continue;
-            // The predicate is an ancestor in the same follow-tree traversal.
-            // A declaration between it and the entry cannot be a comma operand.
-            result[query->value] = {nearest[shared],
-                declaration_level && *declaration_level > nearest_level[shared]};
+            if (nearest[shared] && (!statement_level || *statement_level <= nearest_level[shared]) &&
+                (!abrupt || nearest[shared]->value == id)) {
+              result[id] = {nearest[shared], declaration_level && *declaration_level > nearest_level[shared]};
+            }
           }
           if (abrupt) statement_level = depth - 1;
         }
@@ -460,72 +542,44 @@ class ControlBuilder {
     }
     return result;
   }
-  std::uint32_t TreeCommon(std::uint32_t a, std::uint32_t b,
-      std::span<const std::uint32_t> depths, std::span<const std::uint32_t> up) {
-    const auto ancestor = [&](std::uint32_t node, std::size_t level) { return up[node * levels_ + level]; };
-    if (depths[a] < depths[b]) std::swap(a, b);
-    auto distance = depths[a] - depths[b];
-    for (std::size_t bit = 0; distance; ++bit, distance >>= 1) {
-      if (distance & 1U) a = ancestor(a, bit);
-    }
-    if (a == b) return a;
-    for (auto bit = levels_; bit != 0; --bit) {
-      if (ancestor(a, bit - 1) != ancestor(b, bit - 1)) {
-        a = ancestor(a, bit - 1); b = ancestor(b, bit - 1);
-      }
-    }
-    return ancestor(a, 0);
-  }
   void NormalPostdominators() {
     // Real all-normal-path postdominance, separate from both entry dominance
     // and the frozen lexical follow preference. Every sink reaches the virtual
     // exit; no abrupt arm is omitted. A normal/unknown port remains a port,
     // never an invented return. Standard DAG successor-LCA recurrence.
-    post_depth_.resize(exit_ + 1);
-    post_up_.resize((exit_ + 1) * levels_);
-    for (std::size_t level = 0; level < levels_; ++level) {
-      post_up_[exit_ * levels_ + level] = exit_;
-    }
+    post_.Initialize(exit_, levels_);
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i]; const auto node = graph_.Node({id});
       auto parent = static_cast<std::uint32_t>(exit_);
       for (std::uint8_t e = 0; e < node.arc_count; ++e) {
         const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
-        parent = e == 0 ? target : TreeCommon(parent, target, post_depth_, post_up_);
+        parent = e == 0 ? target : post_.Common(parent, target);
       }
-      post_depth_[id] = post_depth_[parent] + 1; post_up_[id * levels_] = parent;
-      for (std::size_t level = 1; level < levels_; ++level) {
-        post_up_[id * levels_ + level] =
-            post_up_[post_up_[id * levels_ + level - 1] * levels_ + level - 1];
-      }
+      post_.Attach(id, parent);
     }
   }
   void Decisions() {
     // Reverse-topological path summaries cross Before/Commit and ordinary
     // linear evaluation without a suffix walk per branch. Independent roots
     // and shared predecessors stop ownership, even in a projected view.
-    std::pmr::vector<std::optional<ControlId>> predicates{&scratch_};
-    predicates.resize(exit_);
-    const auto& roots = roots_;
-    const auto regional = RegionalPredicates(roots);
-    for (std::size_t i = exit_; i != 0; --i) {
-      const auto id = order_[i - 1];
-      const auto& node = graph_.Node({id});
-      if (node.arc_count == 1 && IsLinearPrefix(node.prefix)) {
-        const auto target = graph_.Arc(node.first_arc).target.value;
-        if (indegree_[target] == 1 && !roots[target]) predicates[id] = predicates[target];
-      }
-      if (node.arc_count != analysis::kMaxNormalSuccessors) continue;
-      predicates[id] = ControlId{id};
+    if (predicates_.decisions.empty()) return;
+    const auto regional = predicates_.regional ? RegionalPredicates()
+        : std::pmr::vector<RegionalPredicate>{&scratch_};
+    // Downstream reductions precede their users. An accepted decision
+    // contributes its tail in O(1), without re-walking the nested chain.
+    for (const auto id : predicates_.decisions) {
+      const auto node = graph_.Node({id});
       for (std::uint8_t e = 0; e < node.arc_count; ++e) {
         const auto evaluate = graph_.Arc({node.first_arc.value + e}).target.value;
         const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
-        const auto& candidate = regional[node.first_arc.value + e];
-        if (indegree_[evaluate] != 1 || roots[evaluate] || !candidate.id) continue;
+        if (!predicates_.query[evaluate]) continue;
+        const auto candidate = predicates_.regional ? regional[evaluate]
+            : RegionalPredicate{ControlId{evaluate}, false};
+        if (!candidate.id) continue;
         const auto predicate = *candidate.id;
         // A refined lexical follow may skip an abrupt arm. It does not prove
         // that a regional decision prefix reaches its final predicate.
-        if (refined_ && TreeCommon(predicate.value, evaluate, post_depth_, post_up_) != predicate.value)
+        if (refined_ && post_.Common(predicate.value, evaluate) != predicate.value)
           continue;
         const auto& child = graph_.Node({predicate.value});
         for (std::uint8_t c = 0; c < child.arc_count; ++c) {
@@ -541,7 +595,7 @@ class ControlBuilder {
           // ordinary if/else; the inner shared terminal decision remains one
           // region. This changes factoring, never the original arcs.
           if (refined_ && private_terminal_[other] && !closed_suffix_[shared]) continue;
-          const auto common = Common(shared, other);
+          const auto common = regions_.Common(shared, other);
           // With no common follow, the other arm serves as the lexical
           // continuation only if the shared arm cannot fall through. A path
           // ending at a normal port must not execute the fallback, even when
@@ -556,7 +610,7 @@ class ControlBuilder {
           decision_tails_[id].declaration |= candidate.declaration;
           decisions_[id] = ControlDecision{{evaluate}, e == 0, c == 0, join,
               predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
-              predicates[evaluate] == predicate ? DecisionPrefix::kLinear : DecisionPrefix::kRegion,
+              predicates_.linear[evaluate] == predicate ? DecisionPrefix::kLinear : DecisionPrefix::kRegion,
               decision_tails_[id].declaration};
         }
       }
@@ -569,12 +623,9 @@ class ControlBuilder {
     // completion proof, not permission to duplicate shared effects: Regions
     // and the independent verifier still check every original edge and owner.
     // Build once lazily, O((V+E) log V), rather than walk a suffix per decision.
-    if (completion_up_.empty()) {
-      completion_depth_.resize(exit_ + 1);
-      completion_up_.resize((exit_ + 1) * levels_);
-      for (std::size_t level = 0; level < levels_; ++level) {
-        completion_up_[exit_ * levels_ + level] = exit_;
-      }
+    if (!completion_ready_) {
+      completion_.Initialize(exit_, levels_);
+      completion_ready_ = true;
       for (std::size_t i = exit_; i-- > 0;) {
         const auto id = order_[i];
         if (!normal_ports_[id]) continue;
@@ -583,15 +634,10 @@ class ControlBuilder {
         for (std::uint8_t e = 0; e < node.arc_count; ++e) {
           const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
           if (normal_ports_[target]) parent = parent ?
-              TreeCommon(*parent, target, completion_depth_, completion_up_) : target;
+              completion_.Common(*parent, target) : target;
         }
         const auto next = parent.value_or(static_cast<std::uint32_t>(exit_));
-        completion_depth_[id] = completion_depth_[next] + 1;
-        completion_up_[id * levels_] = next;
-        for (std::size_t level = 1; level < levels_; ++level) {
-          completion_up_[id * levels_ + level] =
-              completion_up_[completion_up_[id * levels_ + level - 1] * levels_ + level - 1];
-        }
+        completion_.Attach(id, next);
       }
     }
   }
@@ -599,7 +645,7 @@ class ControlBuilder {
     if (!normal_ports_[start]) return true;
     if (!normal_ports_[stop]) return false;
     IndexNormalCompletions();
-    return TreeCommon(start, stop, completion_depth_, completion_up_) == stop;
+    return completion_.Common(start, stop) == stop;
   }
   std::uint32_t DecisionJoin(std::uint32_t id, const RegionTask& task) {
     const auto& candidate = *decisions_[id];
@@ -619,7 +665,7 @@ class ControlBuilder {
     // rechecks every edge, scope and completion, not these summary flags.
     if (task.stop == exit_ || (old != exit_ &&
         (old != tail.fallback.value || !private_terminal_[old] ||
-         TreeCommon(old, task.stop, dom_depth_, dom_up_) == old))) return old;
+         dominance_.Common(old, task.stop) == old))) return old;
     if (old == exit_ && !NormalCompletionReaches(tail.fallback.value, task.stop)) return old;
     const auto refuse = [&](DecisionContinuationError reason, std::uint32_t witness) {
       // For this typed cause, current is the proposed arm and previous is the
@@ -629,8 +675,8 @@ class ControlBuilder {
            DecisionContinuationEvidence{Location(id), Location(tail.predicate.value), Location(shared),
                Location(tail.fallback.value), Location(old), Location(task.stop), Location(witness)}}};
     };
-    const bool reaches = TreeCommon(task.stop, shared, post_depth_, post_up_) == task.stop;
-    const bool completes = !reaches && Common(shared, task.stop) == task.stop &&
+    const bool reaches = post_.Common(task.stop, shared) == task.stop;
+    const bool completes = !reaches && regions_.Common(shared, task.stop) == task.stop &&
         NormalCompletionReaches(shared, task.stop);
     if (reaches || completes) {
       // Recheck each discovered condition's shared edge and the chain's final
@@ -655,7 +701,7 @@ class ControlBuilder {
     }
     // Follow ancestry supplies a concrete reachable-stop witness, but does not
     // prove all paths reach it. Never substitute it for actual postdominance.
-    if (old != exit_ && Common(shared, task.stop) == task.stop)
+    if (old != exit_ && regions_.Common(shared, task.stop) == task.stop)
       refuse(DecisionContinuationError::kPostdominator, task.stop);
     return old;
   }
@@ -680,7 +726,7 @@ class ControlBuilder {
     const auto a = graph_.Arc(block.first_arc).target.value;
     const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
     const auto needs_outer_scope = [&](std::uint32_t arm) {
-      return capture_depth_[arm] && *capture_depth_[arm] < dom_depth_[arm];
+      return capture_depth_[arm] && *capture_depth_[arm] < dominance_.Depth(arm);
     };
     const bool taken_required = needs_outer_scope(a), fallthrough_required = needs_outer_scope(b);
     if (taken_required == fallthrough_required) return {};
@@ -688,7 +734,7 @@ class ControlBuilder {
     // Keep the demanded suffix in the parent scope only when it has no
     // outside execution entry and the sibling cannot fall through past it.
     // The region verifier still checks each actual prefix and exit edge.
-    if (closed_suffix_[follow] && all_abrupt_[other] && TreeCommon(id, follow, dom_depth_, dom_up_) == id)
+    if (closed_suffix_[follow] && all_abrupt_[other] && dominance_.Common(id, follow) == id)
       return follow;
     return {};
   }
@@ -839,11 +885,14 @@ class ControlBuilder {
   std::span<const ControlScopeDemand> scope_demands_;
   PhaseArena scratch_;
   std::pmr::vector<std::uint8_t> roots_{&scratch_};
+  std::pmr::vector<std::uint32_t> affected_{&scratch_}, multiple_exits_{&scratch_};
   std::pmr::vector<std::optional<std::uint32_t>> capture_depth_{&scratch_};
   ControlPlan plan_;
-  std::pmr::vector<std::uint32_t> indegree_{&scratch_}, order_{&scratch_}, parent_{&scratch_}, depth_{&scratch_}, up_{&scratch_};
-  std::pmr::vector<std::uint32_t> dom_depth_{&scratch_}, dom_up_{&scratch_}, post_depth_{&scratch_}, post_up_{&scratch_};
-  std::pmr::vector<std::uint32_t> completion_depth_{&scratch_}, completion_up_{&scratch_};
+  std::pmr::vector<std::uint32_t> indegree_{&scratch_}, order_{&scratch_}, parent_{&scratch_};
+  RegionTree dominance_{&scratch_}, post_{&scratch_}, regions_{&scratch_}, completion_{&scratch_};
+  ControlDependenceIndex control_{post_};
+  PredicateGraph predicates_{&scratch_};
+  bool completion_ready_ = false;
   std::pmr::vector<std::uint8_t> owned_{&scratch_}, shared_terminal_{&scratch_}, closed_suffix_{&scratch_}, private_terminal_{&scratch_}, straight_terminal_{&scratch_}, all_abrupt_{&scratch_};
   // Some path reaches a normal termination port (a try's normal exit) inside
   // this view; such a port only ends its region, it cannot run into a follow.
@@ -853,8 +902,10 @@ class ControlBuilder {
   std::pmr::vector<DecisionTail> decision_tails_{&scratch_};
   std::pmr::vector<std::optional<ControlId>> shared_continuations_{&scratch_};
 };
-}  // namespace
+}  // namespace abcd::analysis
 
+namespace abcd::source {
+using StructuralRecovery = analysis::MethodAnalysisContext::StructuralRecovery;
 ControlPlan BuildControlSkeleton(const analysis::ValueProgram& graph,
     std::span<const ControlId> entries) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
@@ -862,7 +913,7 @@ ControlPlan BuildControlSkeleton(const analysis::ValueProgram& graph,
 }
 ControlPlan BuildControlSkeleton(ControlGraphView graph,
     std::span<const ControlId> entries, std::span<const ControlScopeDemand> scopes) {
-  return ControlBuilder(graph, entries, scopes).Build();
+  return StructuralRecovery(graph, entries, scopes).Build();
 }
 
 ControlResult BuildControlPlan(
@@ -879,7 +930,7 @@ ControlResult BuildControlPlan(
       try {
         try {
           Require(graph.phases.empty(), Error::kInvalidGraph);
-          return ControlBuilder(ControlGraphView{graph}, {&entry, 1}, scopes).Build();
+          return StructuralRecovery(ControlGraphView{graph}, {&entry, 1}, scopes).Build();
         }
         catch (Error error) {
           if (error != Error::kCycle) throw;

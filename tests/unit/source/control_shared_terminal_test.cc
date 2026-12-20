@@ -56,6 +56,25 @@ analysis::ValueProgram Split(const analysis::ValueProgram& graph) {
 void Rejected(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   assert(std::holds_alternative<ControlError>(VerifyControlPlan(graph, plan)));
 }
+// A shared suffix may itself branch to several distinct abrupt leaves.
+// Its owner is determined by paths, independently of terminal identity.
+void MultiExit() {
+  const auto base = Shared(1);
+  std::vector<Targets> targets(base.blocks.size() + 2);
+  for (const auto& edge : base.edges)
+    targets[edge.source.value][edge.successor] = edge.target.value;
+  const auto n = static_cast<std::uint32_t>(base.blocks.size());
+  targets[n - 1] = {n, n + 1};
+  const auto graph = Graph(targets);
+  const ControlId root{0};
+  const auto plan = BuildControlSkeleton(graph, {&root, 1});
+  VerifyControlSkeleton(ControlGraphView{graph}, {&root, 1}, plan);
+  assert(plan.nodes[0].next == ControlId{8});
+  assert(plan.nodes[n - 1].arms);
+  auto damaged = plan;
+  damaged.nodes[n - 1].arms->taken = ControlId{8};
+  Rejected(graph, damaged);
+}
 void Check(std::uint32_t count) {
   const auto graph = Shared(count);
   const auto result = BuildControlPlan(graph);
@@ -109,4 +128,7 @@ void Check(std::uint32_t count) {
   assert(std::holds_alternative<ControlPlan>(BuildControlPlan(graph)));
 }
 }  // namespace
-int main() { for (const auto count : {1U, 200U, 201U, 400U, 800U}) Check(count); }
+int main() {
+  MultiExit();
+  for (const auto count : {1U, 200U, 201U, 400U, 800U}) Check(count);
+}
