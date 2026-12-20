@@ -265,6 +265,27 @@ void CheckNestedChoice() {
   shared_exit.statements.push_back({IfStmt{{1},{11},{}},{0}});
   shared_exit.statements.push_back({BlockStmt{{5},9,1},{0}});
   shared_exit.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+  // Either lookup can reach the same suffix. Only a miss executes
+  // the intervening action and the second lookup.
+  auto lookup = shared_exit;
+  lookup.children = {{1},{3},{2},{4},{5},{6},{10},{7},{13},{9},{14},{12}};
+  lookup.statements[3].statement = BlockStmt{{3},4,4,LabelId{1}};
+  lookup.statements[8].statement = BlockStmt{{4},8,2};
+  lookup.statements[11].statement = BlockStmt{{5},10,2};
+  lookup.statements[12].statement = BreakStmt{{3},LabelId{1}};
+  lookup.expressions.push_back({TreeLiteral{IntegerLiteral{1}},{0}});
+  lookup.statements.push_back({ExpressionStmt{{2}},{0}});
+  lookup.expressions.push_back({TreeLiteral{IntegerLiteral{2}},{0}});
+  lookup.statements.push_back({ExpressionStmt{{3}},{0}});
+  Inputs folded(lookup);
+  folded.b.omitted[14] = true;
+  Check(BuildReadableStatements(lookup,folded.b,folded.n,folded.l,nullptr)
+        .statements[3].branch != ReadableBranch::kMatchBody);
+  folded.b.omitted[13] = true;
+  const auto match = BuildReadableStatements(lookup,folded.b,folded.n,folded.l,nullptr);
+  Check(match.statements[3].branch == ReadableBranch::kMatchBody);
+  Check(match.statements[5].branch == ReadableBranch::kMatchTest);
+  Check(match.statements[10].branch == ReadableBranch::kMatchThen);
   const auto nested = Print(shared_exit);
   Check(nested.find("exit") == std::string::npos);
   const auto early = nested.find("if (!false)");
