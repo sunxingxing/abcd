@@ -553,29 +553,32 @@ struct Continuations {
     }
   }
 
-  // A nested decision may take the enclosing suffix by leaving its
+  bool ExitTo(StmtId jump, StmtId target) const {
+    const auto* edge = Get<BreakStmt>(jump);
+    return edge && edge->target == target && edge->label == Get<BlockStmt>(target)->label &&
+        Simple(jump) && !Row(jump).omit_break && !Row(jump).plain_break;
+  }
+  bool OnlyExit(StmtId arm, StmtId target) const {
+    const auto* body = Get<BlockStmt>(arm);
+    if (!body || body->label || !body->child_count || !Simple(arm) ||
+        !facts[arm.value].plain_scope) return false;
+    for (unsigned i=0; i+1<body->child_count; ++i)
+      if (!Hidden(At(*body,i))) return false;
+    return ExitTo(At(*body,body->child_count-1),target);
+  }
+  struct Choice {
+    Style branch;
+    Style tail = Style::kKeep;
+    bool both_exit = false;
+  };
+  // A nested decision may enter the enclosing suffix by leaving its
   // own block, or execute its local effects and then skip that suffix.
   // The inner label must have exactly one entry to its continuation.
-  std::optional<Style> NestedChoice(StmtId id, StmtId owner,
-                                    const std::pmr::vector<std::uint32_t>& uses) const {
+  std::optional<Choice> NestedChoice(StmtId id, StmtId owner,
+                                     const std::pmr::vector<std::uint32_t>& uses) const {
     const auto* block = Get<BlockStmt>(id);
     if (!block || !block->label || block->child_count < 2 || !Simple(id) ||
         !facts[id.value].plain_scope || uses[block->label->value] != 1) return {};
-    const auto last = At(*block,block->child_count-1);
-    // Only a jump-only branch can become the second operand of a disjunction.
-    auto jump = last;
-    if (const auto* second = Get<IfStmt>(last)) {
-      if (block->child_count != 2 || second->alternate || !Simple(last)) return {};
-      const auto* body = Get<BlockStmt>(second->consequent);
-      if (!body || body->label || !body->child_count || !Simple(second->consequent) ||
-          !facts[second->consequent.value].plain_scope) return {};
-      for (unsigned i=0; i+1<body->child_count; ++i)
-        if (!Hidden(At(*body,i))) return {};
-      jump = At(*body,body->child_count-1);
-    }
-    const auto* skip = Get<BreakStmt>(jump);
-    if (!skip || skip->target != owner || skip->label != Get<BlockStmt>(owner)->label ||
-        !Simple(jump) || Row(jump).omit_break || Row(jump).plain_break) return {};
     const auto head = At(*block,0);
     const auto* test = Get<IfStmt>(head);
     const auto& row = Row(head);
@@ -583,20 +586,7 @@ struct Continuations {
     const bool inverted = row.branch == Style::kInvert;
     if (test->alternate ? (!inverted && row.branch != Style::kDropElse)
                         : (row.branch != Style::kKeep && row.branch != Style::kGuardSuffix)) return {};
-    const auto arm = inverted ? *test->alternate : test->consequent;
-    const auto* path = Get<BlockStmt>(arm);
-    if (!path || path->label || !path->child_count || !facts[arm.value].plain_scope ||
-        !Simple(arm)) return {};
-    for (unsigned i=0; i+1<path->child_count; ++i)
-      if (!Hidden(At(*path,i))) return {};
-    const auto edge = At(*path,path->child_count-1);
-    const auto* enter = Get<BreakStmt>(edge);
-    if (!enter || enter->target != id || enter->label != block->label ||
-        !Simple(edge) || Row(edge).plain_break || Row(edge).omit_break) return {};
-    if (jump != last) {
-      if (test->alternate) return {};
-      return Style::kGuardSuffix;
-    }
+    if (!OnlyExit(inverted ? *test->alternate : test->consequent,id)) return {};
     bool effects = false;
     for (unsigned i=1; i+1<block->child_count; ++i) {
       const auto child = At(*block,i);
@@ -604,13 +594,52 @@ struct Continuations {
       if (!Simple(child)) return {};
       effects = true;
     }
-    return effects ? Style::kChoiceElse : Style::kChoiceGate;
+    const auto last = At(*block,block->child_count-1);
+    if (ExitTo(last,owner)) return Choice{effects ? Style::kChoiceElse : Style::kChoiceGate};
+    const auto* second = Get<IfStmt>(last);
+    if (!second || !Clear(last) || Row(last).join_previous || Row(last).join_next) return {};
+    // Guards may already have lifted the other arm after a return.
+    // Both original arms are checked below before replacing that layout.
+    const auto layout = Row(last).branch;
+    if (layout != Style::kKeep && layout != Style::kEndThen && layout != Style::kEndElse) return {};
+    if (!second->alternate) {
+      if (effects || test->alternate || !OnlyExit(second->consequent,owner)) return {};
+      return Choice{Style::kGuardSuffix};
+    }
+    // If both tails leave the owner, move the common suffix to the
+    // outer else. Remove only the final transfers, never their effects.
+    const auto exits = [&](StmtId arm) {
+      const auto* body = Get<BlockStmt>(arm);
+      return body && !body->label && body->child_count && Simple(arm) &&
+          ExitTo(At(*body,body->child_count-1),owner);
+    };
+    if (layout == Style::kKeep && exits(second->consequent) && exits(*second->alternate)) {
+      const bool yes = OnlyExit(second->consequent,owner);
+      const bool no = OnlyExit(*second->alternate,owner);
+      if (yes && no) return {};
+      return Choice{Style::kChoiceElse,yes ? Style::kInvert : no ? Style::kDropElse : Style::kKeep,true};
+    }
+    // One arm bypasses the suffix, the other must still transfer control.
+    // Preserve that arm verbatim, including effects before its transfer.
+    const auto terminal = [&](StmtId arm) {
+      const auto* body = Get<BlockStmt>(arm);
+      if (!body || body->label || !body->child_count || !Simple(arm)) return false;
+      const auto end = At(*body,body->child_count-1);
+      if (!Simple(end) || Row(end).omit_break || Row(end).omit_continue) return false;
+      if (const auto* edge = Get<BreakStmt>(end)) return edge->target != owner && edge->target != id;
+      return Get<ReturnStmt>(end) || Get<ThrowStmt>(end) || Get<ContinueStmt>(end);
+    };
+    if (OnlyExit(*second->alternate,owner) && terminal(second->consequent))
+      return Choice{Style::kChoiceElse,Style::kDropElse};
+    if (OnlyExit(second->consequent,owner) && terminal(*second->alternate))
+      return Choice{Style::kChoiceElse,Style::kInvert};
+    return {};
   }
   // A branch finishing at the end of this very block bypasses precisely
   // the remaining siblings. Keep any prefix effects inside that arm and
   // make the rest its alternative. Only split a lexical scope if the
   // binding projection proves the moved declarations private to the suffix.
-  using AlternativeList = std::pmr::vector<std::pair<StmtId, Style>>;
+  using AlternativeList = std::pmr::vector<std::pair<StmtId, Choice>>;
   void Alternatives(const std::pmr::vector<std::uint32_t>& uses,
                     std::pmr::vector<std::uint32_t>& removed,
                     AlternativeList& tests, bool nested) {
@@ -621,6 +650,7 @@ struct Continuations {
       const auto key = block->label->value;
       if (removed[key] >= uses[key]) continue;
       tests.clear();
+      std::size_t extra_exits = 0;
       bool safe = true;
       for (unsigned i = 0; i < block->child_count; ++i) {
         const auto child = At(*block,i);
@@ -633,7 +663,10 @@ struct Continuations {
             (!tests.empty() && !LocalDeclaration(child))) { safe = false; break; }
         if (i+1 == block->child_count) continue;
         if (nested && Get<BlockStmt>(child)) {
-          if (auto choice = NestedChoice(child,id,uses)) tests.emplace_back(child,*choice);
+          if (auto choice = NestedChoice(child,id,uses)) {
+            tests.emplace_back(child,*choice);
+            extra_exits += choice->both_exit;
+          }
           continue;
         }
         const auto* branch = Get<IfStmt>(child);
@@ -645,27 +678,37 @@ struct Continuations {
         const auto last = At(*body,body->child_count-1);
         const auto* jump = Get<BreakStmt>(last);
         if (jump && jump->target == id && jump->label == block->label && Simple(last) &&
-            !Row(last).omit_break && !Row(last).plain_break) tests.emplace_back(child,Style::kKeep);
+            !Row(last).omit_break && !Row(last).plain_break) tests.emplace_back(child,Choice{Style::kKeep});
       }
-      if (!safe || tests.empty() || tests.size() + removed[key] != uses[key] ||
+      if (!safe || tests.empty() || tests.size() + extra_exits + removed[key] != uses[key] ||
           tests.size() + facts[id.value].depth > 10) continue;
-      for (auto [test,style] : tests) {
+      for (auto [test,choice] : tests) {
         if (const auto* inner = Get<BlockStmt>(test)) {
           const auto head = At(*inner,0);
+          const auto style = choice.branch;
+          const auto last = At(*inner,inner->child_count-1);
           Row(test).branch = style;
           removed[inner->label->value] = uses[inner->label->value];
           if (style == Style::kGuardSuffix) {
             // The suffix runs when P takes the inner exit, or when P and Q
             // both fall through. Short circuiting keeps the order P || !Q.
             Row(head).branch = Style::kDisjunct;
-            auto& second = Row(At(*inner,1));
+            auto& second = Row(last);
             second.branch = Style::kNegatedDisjunct;
             second.join_previous = true;
             continue;
           }
           const bool inverse = (Row(head).branch == Style::kInvert) != (style == Style::kChoiceElse);
           Row(head).branch = inverse ? Style::kChoiceInverse : Style::kChoiceTest;
-          Row(At(*inner,inner->child_count-1)).omit_break = true;
+          if (choice.both_exit) {
+            const auto& tail = *Get<IfStmt>(last);
+            for (const auto arm : {tail.consequent,*tail.alternate}) {
+              const auto& body = *Get<BlockStmt>(arm);
+              Row(At(body,body.child_count-1)).omit_break = true;
+            }
+          }
+          if (Get<BreakStmt>(last)) Row(last).omit_break = true;
+          else Row(last).branch = choice.tail;
           continue;
         }
         const auto& body = *Get<BlockStmt>(Get<IfStmt>(test)->consequent);

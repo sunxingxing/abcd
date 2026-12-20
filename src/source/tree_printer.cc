@@ -5221,8 +5221,16 @@ class TreePrinter {
         item_style == ReadableBranch::kChoiceGate || item_style == ReadableBranch::kChoiceElse;
     const bool inline_guard = guard && at.form == BlockForm::kElseIf;
     if (guard && !inline_guard) {
-      // The suffix cursor closes the nested guard. Close the original block afterwards.
-      Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
+      // A flat list has no enclosing brace. Its suffix already ends in a
+      // newline, and the next sibling needs one after the guard as well.
+      if (at.form == BlockForm::kList) {
+        Push(std::string_view("}\n"));
+        Push(Indent{at.depth});
+      } else {
+        Push(std::string_view("}"));
+        Push(Indent{at.depth});
+        Push(std::string_view("\n"));
+      }
     }
     if (inline_guard) {
       Push(BlockCursor{at.id, at.index + 1, at.depth, BlockForm::kBraced, at.predicate_cases});
