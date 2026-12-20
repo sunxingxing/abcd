@@ -265,6 +265,8 @@ try {
       ['closure', 'if (flag) cleanup(() => other);', true],
       ['template', 'cleanup(flag ? { item: other } : null);', true],
       ['receiver', 'other.invoke(input);', true],
+      ['pause', 'yield 23;', true, true],
+      ['pauseCall', 'yield cleanup(other);', true, true],
       ['nested', 'yield* other;', true, true],
       ['nestedGuard', 'if (flag) yield* other;', true, true],
       ['nestedTwice', 'yield* other; yield* other;', true, true],
@@ -279,8 +281,22 @@ try {
       }`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js',
         '--target-api-version=18', `--opt-level=${opt}`, `--output=${base}.abc`, base + '.js']);
-      const nested = name.startsWith('nested');
+      const pauses = name.startsWith('pause');
+      const nested = name.startsWith('nested') || pauses;
       const entry = checkSyncPorts(base + '.abc', preserves, otherReturn, name !== 'ignored', nested);
+      if (name === 'pause' && opt === 0) {
+        // One arm suspends with a different literal, even though the two
+        // paths still forward the expected incoming return values.
+        const abc = base + '.abc';
+        const site = offset(disassembleFile(abc).find(line => /^\s*ldai\s+0x17\b/.test(line)));
+        const bytes = readFileSync(abc);
+        assert.equal(bytes.readInt32LE(site + 1), 23);
+        bytes.writeInt32LE(24, site + 1);
+        const changed = base + '-changed.abc';
+        writePatched(changed, bytes);
+        const [different] = inspectReturns(changed);
+        assert.equal(different.paired, false);
+      }
       if (name === 'receiver') {
         // Vary the receiver and argument independently without changing
         // either pending return or the iterator protocol.
@@ -304,7 +320,29 @@ try {
         }
       }
       const record = exportRecord(base + '.abc', base);
-      if (nested) {
+      if (pauses) {
+        assert.equal(record.source_status, 5);
+        const text = readFileSync(join(base, record.approximate_source), 'utf8');
+        const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+        for (const closes of [false, true]) {
+          for (const action of ['next', 'return', 'throw']) {
+            const events = [];
+            const input = [1][Symbol.iterator]();
+            if (closes) input.return = value => ({value: value + 1, done: true});
+            const it = run(input, 22, value => { events.push(value); return value + 1; }, true);
+            assert.deepEqual(it.next(), {value: 1, done: false});
+            assert.deepEqual(it.return(6), {value: 23, done: false});
+            if (action === 'throw') {
+              // Both emitted suspension sites are covered by the compiler's
+              // catch-all. The shared cleanup runs before rethrowing.
+              assert.deepEqual(it.throw(8), {value: 23, done: false});
+              assert.throws(() => it.next(), error => error === 8);
+            }
+            else assert.deepEqual(it[action](8), {value: action === 'return' ? 8 : closes ? 7 : 6, done: true});
+            assert.deepEqual(events, name === 'pauseCall' ? (action === 'throw' ? [22, 22] : [22]) : []);
+          }
+        }
+      } else if (nested) {
         assert.equal(record.source_status, 5);
         const text = readFileSync(join(base, record.approximate_source), 'utf8');
         const {run} = await import('data:text/javascript,' + encodeURIComponent(text));

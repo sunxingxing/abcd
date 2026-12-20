@@ -623,7 +623,8 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
     const analysis::ExceptionSsa& ssa, std::span<const GeneratorDelegate> delegates,
     abc::RegisterId state, std::optional<analysis::SsaValueId> state_definition,
     std::span<std::uint8_t> visited, std::uint8_t erased,
-    GeneratorCompletionFailure& failure, std::span<const GeneratorOrigin> origins, std::span<const ProtocolPart> protocol) {
+    GeneratorCompletionFailure& failure, std::span<const GeneratorOrigin> origins, std::span<const ProtocolPart> protocol,
+    std::span<const YieldProtocol> yields = {}) {
   using namespace analysis;
   const auto values = ssa.Values();
   const auto node = [&](std::size_t site, ExceptionPhase phase) {
@@ -669,6 +670,11 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
             Require(!origins.empty() && origins[use.value.value].kind == GeneratorOriginKind::kGenerator);
         }
       }
+      // Ordinary nested yields own their own erasure and retained-use proof.
+      while (!yields.empty() && yields.front().suspend + yields.front().resume.protocol_size <= i)
+        yields = yields.subspan(1);
+      if (!yields.empty() && delegate.begin < yields.front().prefix && yields.front().prefix <= i &&
+          yields.front().suspend + yields.front().resume.protocol_size <= delegate.end) continue;
       if (!project || (delegate.origin.return_route && protocol[i] == ProtocolPart::kSource)) continue;
       if (const auto id = ssa.Write(node(i, ExceptionPhase::kCommit))) {
         // Native yield supplies the same completed value in acc. Every
@@ -1032,7 +1038,7 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
     }
   }
   MarkDelegateDefinitions(body, original, *ssa, delegates, state, state_definition,
-      visited, kErased | kErasedCopyCandidate, failure, origins, protocol);
+      visited, kErased | kErasedCopyCandidate, failure, origins, protocol, yields);
   std::optional<std::vector<std::uint8_t>> redundant_copies;
   // A delegate can also carry an ordinary assignment base through its
   // protocol. Replay a demanded register copy on successful NEXT only if
@@ -1111,6 +1117,16 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
   // Only a committed private definition with no retained observer kills
   // a catch probe. Its Before edge still carries the incoming register.
   if (!yields.empty()) {
+    // A private state restore is omitted along with all its VM users.
+    // The retained-use walk above proves the restored value cannot reach
+    // source, including through copies or joins on an exceptional path.
+    for (std::size_t i = 0; i < private_transports.size(); ++i) {
+      if (private_transports[i] != kPendingCopy) continue;
+      const auto id = ssa->Write(node(i, ExceptionPhase::kCommit));
+      if (!id || (visited[id->value] & (kErased | kRetainedUse)) != kErased) continue;
+      if (covered.empty()) covered.resize(retained.size());
+      covered[i] = 1;
+    }
     for (const auto& item : delegates) {
       if (!std::holds_alternative<DelegateErasedDefinitions>(*item.origin.private_registers)) continue;
       for (auto i = item.begin; i < item.end; ++i) {
@@ -1264,7 +1280,10 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
         if (!asynchronous) {
           // The delegate's symbolic execution proves each mode input.
           // Its scratch writes may reuse the consumed outer discriminator.
-          Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource || in_delegate);
+          // A nested yield may reuse the consumed mode for its independently
+          // proved false done flag. Its resume slots remain disjoint.
+          Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource ||
+                  in_delegate || protocol[i] == ProtocolPart::kYieldPrefix);
           resume.reads_cleanup_mode |= protocol[i] == ProtocolPart::kSource &&
               window.access != abc::OperandAccess::kWrite && covers(mode);
         }

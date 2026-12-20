@@ -71,9 +71,11 @@ class CatchRegisterPaths {
         if (std::ranges::any_of(std::span(registers.reads).first(registers.read_count), matches) ||
             (registers.range && probe.slot.value >= registers.range->first.value &&
              probe.slot.value - registers.range->first.value < registers.range->count)) return false;
-      } else if (!erased && node.phase == ExceptionPhase::kCommit && registers.write && matches(*registers.write)) {
+      } else if (node.phase == ExceptionPhase::kCommit && registers.write && matches(*registers.write)) {
+        // Only independently certified private definitions can terminate
+        // the probe at an omitted copy. Retention alone cannot do so.
         if (!graph_.covered_commits.empty() && graph_.covered_commits[instruction]) continue;
-        if (graph_.retained[instruction] &&
+        if (!erased && graph_.retained[instruction] &&
             (!graph_.interior[instruction] || CommitsAwait(flow.instructions[instruction].pc, probe.slot))) continue;
       }
       for (const auto& edge : std::span(node.successors).first(node.successor_count)) add(edge.target);

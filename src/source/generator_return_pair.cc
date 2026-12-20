@@ -140,7 +140,7 @@ class ReturnPair {
         port.dispatch->successor > first) return {};
     first = port.dispatch->successor;
     for (auto i = first; i <= last; ++i)
-      if (!kept[i - begin] && !IsScalarTransport(flow_, i)) return {};
+      if (!kept[i - begin] && !IsScalarTransport(flow_, i) && !Literal(i)) return {};
     for (auto i = last + 1; i < end; ++i) if (kept[i - begin]) return {};
     // Reuse an unconditional iterator spill. Every original observer of
     // this private definition must still pass the erased-use audit.
@@ -190,6 +190,17 @@ class ReturnPair {
     return result;
   }
 
+  const ScalarValue* Literal(std::size_t i) const {
+    const auto* assign = std::get_if<ScalarAssignment>(&flow_.instructions[i].operation);
+    const auto* value = assign && assign->completion == CompletionEffect::kNormal
+        ? std::get_if<ScalarValue>(&assign->expression) : nullptr;
+    // The dispatch interpreter may have consumed a pure constant before
+    // reaching the first effect. Never equate distinct allocations here.
+    return value && (std::holds_alternative<IntegerLiteral>(*value) ||
+                     std::holds_alternative<Float64Bits>(*value) ||
+                     std::holds_alternative<SpecialValue>(*value)) ? value : nullptr;
+  }
+
   bool Check() {
     if (!open_.without_method || !open_.completed_method ||
         open_.delegate.origin.execution != YieldExecution::kSynchronous) return false;
@@ -214,16 +225,38 @@ class ReturnPair {
       if (x.phase == ExceptionPhase::kBefore) {
         const auto& left = flow_.instructions[x.instruction.value];
         const auto& right = flow_.instructions[y.instruction.value];
-        if (ObserveCoroutine(body_.instructions[x.instruction.value], frame_.registers) ||
-            ObserveCoroutine(body_.instructions[y.instruction.value], frame_.registers) ||
-            !SameAction(names_, left, right)) return false;
+        const auto& first = body_.instructions[x.instruction.value];
+        const auto& second = body_.instructions[y.instruction.value];
+        // Compare the raw suspension events before the retained arm goes
+        // through the ordinary synchronous yield protocol verifier. The
+        // observation IR itself represents these operations as NoOperation.
+        if (ObserveCoroutine(first, frame_.registers) || ObserveCoroutine(second, frame_.registers)) {
+          const auto opcode = first.decoded.opcode;
+          if (opcode != second.decoded.opcode ||
+              (opcode != abc::Opcode::kCREATEITERRESULTOBJ_V8_V8 &&
+               opcode != abc::Opcode::kSUSPENDGENERATOR_V8 &&
+               opcode != abc::Opcode::kRESUMEGENERATOR &&
+               opcode != abc::Opcode::kGETRESUMEMODE) ||
+              !ObserveCoroutine(first, frame_.registers) || !ObserveCoroutine(second, frame_.registers)) return false;
+        } else if (!SameAction(names_, left, right)) return false;
+        const auto u = ssa_.Reads(a), v = ssa_.Reads(b);
+        bool payload = false;
         if (std::holds_alternative<ReturnOperation>(left.operation)) {
-          if (!std::ranges::binary_search(open_.without_method->transported, a, {}, &DelegateReturnPort::Use::before) ||
-              !std::ranges::binary_search(open_.completed_method->transported, b, {}, &DelegateReturnPort::Use::before))
-            return false;
-          forwarded_ = true;
-        } else {
-          const auto u = ssa_.Reads(a), v = ssa_.Reads(b);
+          const bool l = std::ranges::binary_search(open_.without_method->transported, a, {}, &DelegateReturnPort::Use::before);
+          const bool r = std::ranges::binary_search(open_.completed_method->transported, b, {}, &DelegateReturnPort::Use::before);
+          if (l != r) return false;
+          payload = l;
+          forwarded_ |= payload;
+          // An overriding return must forward the paired nested resume.
+          const auto resumed = [&](SsaValueId value) {
+            const auto* def = std::get_if<InstructionValue>(&ssa_.Values()[Origin(value).value].origin);
+            return def && body_.instructions[flow_.nodes[def->instruction.value].instruction.value].decoded.opcode ==
+                abc::Opcode::kRESUMEGENERATOR;
+          };
+          if (!payload && (u.size() != 1 || v.size() != 1 || !resumed(u.front().value) ||
+                           !resumed(v.front().value))) return false;
+        }
+        if (!payload) {
           if (u.size() != v.size()) return false;
           for (std::size_t j = 0; j < u.size(); ++j)
             inputs_.emplace_back(Origin(u[j].value), Origin(v[j].value));
@@ -301,7 +334,13 @@ class ReturnPair {
         continue;
       }
       const auto peer = pairs_.find({a->instruction.value});
-      if (peer == pairs_.end() || peer->second.value != b->instruction.value) return false;
+      if (peer == pairs_.end()) {
+        const auto* l = Literal(flow_.nodes[a->instruction.value].instruction.value);
+        const auto* r = Literal(flow_.nodes[b->instruction.value].instruction.value);
+        if (l && r && SameLiteral(*l, *r)) continue;
+        return false;
+      }
+      if (peer->second.value != b->instruction.value) return false;
     }
     return forwarded_;
   }
