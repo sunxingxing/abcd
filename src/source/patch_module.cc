@@ -74,6 +74,10 @@ class PatchFragment {
       if (!initialized_.contains(slot))
         text += "// INCOMPLETE: " + Binding(slot) + " requires external patch storage.\n";
     }
+    for (auto slot : lexical_reads_) {
+      if (!lexical_stores_.contains(slot))
+        text += "// INCOMPLETE: baseCell" + std::to_string(slot) + " requires the original lexical environment.\n";
+    }
     text += output_;
     std::size_t row = 0;
     for (const auto& item : context_.module->local_exports) {
@@ -156,7 +160,7 @@ class PatchFragment {
     bool returned = false;
     bool installation = false;
     std::optional<std::string> replacement;
-    std::set<std::string_view> patch_reads;
+    std::set<std::string_view> guarded_reads;
     for (const auto& instruction : body.instructions) {
       Check(!returned);
       const auto& decoded = instruction.decoded;
@@ -167,7 +171,7 @@ class PatchFragment {
         slots_.insert(slot);
         if (load) {
           accumulator = snapshot(Binding(slot));
-          patch_reads.insert(accumulator);
+          guarded_reads.insert(accumulator);
         } else {
           Check(!accumulator.empty());
           const bool declare = entry && initialized_.insert(slot).second;
@@ -180,6 +184,15 @@ class PatchFragment {
           LiftSemanticInstruction(instruction, header.profile, frame.registers, &frame));
       const auto& op = lifted.operation;
       if (std::holds_alternative<NoOperation>(op)) continue;
+      if (const auto* push = std::get_if<PushEnvironment>(&op)) {
+        // Only one persistent entry activation is representable here. A new
+        // environment after a function creation changes its captured owner.
+        Check(entry && !lexical_size_ && functions_.empty() && lexical_reads_.empty());
+        lexical_size_ = push->slots;
+        installation = false;
+        accumulator = {};
+        continue;
+      }
       if (const auto* creation = std::get_if<FunctionCreation>(&op)) {
         Check(entry && creation->kind == CreationKind::kFunction);
         replacement.reset();
@@ -206,7 +219,21 @@ class PatchFragment {
         continue;
       }
       installation = false;
-      if (const auto* move = std::get_if<ScalarAssignment>(&op)) {
+      if (const auto* read = std::get_if<LexicalLoad>(&op)) {
+        const auto slot = read->address.slot.value;
+        Check(!read->address.depth.value && (!lexical_size_ || slot < *lexical_size_));
+        lexical_reads_.insert(slot);
+        accumulator = snapshot("baseCell" + std::to_string(slot));
+        guarded_reads.insert(accumulator);
+      } else if (const auto* store = std::get_if<LexicalStore>(&op)) {
+        const auto slot = store->address.slot.value;
+        const auto source = value(store->value);
+        Check(!source.empty() && !store->address.depth.value && lexical_size_ && slot < *lexical_size_);
+        const bool declare = entry && lexical_stores_.insert(slot).second;
+        if (!declare) Check(lexical_stores_.contains(slot));
+        output_ += indent + (declare ? "let " : "") + "baseCell" + std::to_string(slot) +
+            " = " + std::string(source) + ";\n";
+      } else if (const auto* move = std::get_if<ScalarAssignment>(&op)) {
         auto& destination = value(move->destination);
         if (const auto* scalar = std::get_if<ScalarValue>(&move->expression)) {
           if (const auto* reg = std::get_if<abc::RegisterId>(scalar)) {
@@ -220,8 +247,8 @@ class PatchFragment {
         }
         destination = snapshot(render(move->expression));
       } else if (const auto* guard = std::get_if<HoleGuard>(&op)) {
-        Check(patch_reads.contains(value(guard->value)) && std::holds_alternative<HoleNameSlot>(guard->name));
-        output_ += indent + "// INCOMPLETE: initialization check depends on the runtime patch slot.\n";
+        Check(guarded_reads.contains(value(guard->value)) && std::holds_alternative<HoleNameSlot>(guard->name));
+        output_ += indent + "// INCOMPLETE: initialization check depends on runtime storage.\n";
       } else if (const auto* ret = std::get_if<ReturnOperation>(&op)) {
         if (entry) {
           const auto* special = std::get_if<SpecialValue>(&ret->value);
@@ -240,6 +267,8 @@ class PatchFragment {
   std::vector<std::optional<std::string>> published_;
   std::set<abc::EntityOffset> seen_;
   std::set<PatchSlot> slots_, initialized_;
+  std::optional<std::uint16_t> lexical_size_;
+  std::set<std::uint16_t> lexical_reads_, lexical_stores_;
   std::map<std::string, std::string> functions_;
   std::size_t next_value_ = 0;
   std::string output_;

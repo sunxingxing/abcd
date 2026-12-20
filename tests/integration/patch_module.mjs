@@ -16,15 +16,15 @@ try {
     const symbols = join(root, 'symbols-' + opt);
     const options = ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
       '--record-name=delta', '--opt-level=' + opt];
-    const unchanged = 'export function unchanged() { return 22; }';
-    writeFileSync(input, unchanged + 'export function calculate(x) { return x; }');
+    const unchanged = 'let offset = 4; export function unchanged() { return 22; }';
+    writeFileSync(input, unchanged + 'export function calculate(x) { return x + offset; }');
     execFileSync(compiler, [...options, '--dump-symbol-table=' + symbols,
       '--output=' + symbols + '.abc', input]);
     for (const variant of ['cold', 'hot', 'branch']) {
       const prefix = join(root, variant + opt);
       const change = variant === 'branch' ? 'if (x) { amount = 7; }' : 'amount += 2;';
       writeFileSync(input, unchanged + 'let amount = 3; export function calculate(x) { ' +
-        change + ' return amount + x; }');
+        change + ' return amount + x + offset; }');
       execFileSync(compiler, [...options, '--input-symbol-table=' + symbols, '--generate-patch',
         ...(variant === 'hot' ? [] : ['--cold-fix']), '--output=' + prefix + '.abc', input]);
       const check = spawnSync(tool, ['d', prefix + '.abc', '-o', prefix, '--debug-artifacts'], {stdio: 'pipe'});
@@ -43,10 +43,11 @@ try {
       const module = await import(pathToFileURL(path));
       assert.deepEqual(Object.keys(module), ['calculate']);
       if (variant === 'cold') {
-        assert.equal(module.calculate(1), 6);
-        assert.equal(module.calculate(2), 9);
+        assert.equal(module.calculate(1), 10);
+        assert.equal(module.calculate(2), 13);
       } else {
         assert.match(text, /requires external patch storage/);
+        assert.match(text, /requires the original lexical environment/);
       }
     }
   }
