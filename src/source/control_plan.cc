@@ -108,9 +108,22 @@ class RegionTree {
         enclosing_[id] = parent;
     }
   }
+  // Check the physical edge, including arcs from projected entries, while
+  // the terminal analysis already visits it. A header belongs to its outer
+  // region. An edge can stay there, enter its own body, or leave its
+  // innermost region at the exclusive join. An unproved crossing disables
+  // the shortcut for this view; the original layout remains available.
+  void ObserveArc(std::uint32_t source, std::uint32_t target) {
+    const auto from = enclosing_[source];
+    const auto to = enclosing_[target];
+    if (from == to || to == source) return;
+    if (from == root_ || post_.Parent(from) != target || enclosing_[from] != to)
+      closed_ = false;
+  }
   // A branch whose two edges target the same vertex has no interior.
   // Query by the first nonempty arm, including a one-sided conditional.
   std::optional<std::uint32_t> Join(ControlGraphView graph, std::uint32_t header) const {
+    if (!closed_) return {};
     const auto block = graph.Node({header});
     if (block.arc_count != analysis::kMaxNormalSuccessors) return {};
     const auto stop = post_.Parent(header);
@@ -124,6 +137,7 @@ class RegionTree {
   const AncestorIndex& post_;
   std::pmr::vector<std::uint32_t> enclosing_;
   std::uint32_t root_ = 0;
+  bool closed_ = true;
 };
 
 // The entry of a predicate prefix has exactly one incoming arc. Store its
@@ -178,7 +192,6 @@ class MethodAnalysisContext::StructuralRecovery final {
     Order();
     NormalPostdominators();
     TerminalRegions();
-    boundaries_.Build(graph_, order_);
     IndexPredicates();
     Postdominators();
     CompleteFollows();
@@ -300,6 +313,9 @@ class MethodAnalysisContext::StructuralRecovery final {
       }
       dominance_.Attach(id, parent);
     }
+    // The exit can follow the header in topological order. Its entry
+    // dominator must already be final before opening a region.
+    boundaries_.Build(graph_, order_);
     const auto extend_scope = [&](std::uint32_t id, std::uint32_t depth) {
       auto& required = capture_depth_[id];
       if (!required || depth < *required) required = depth;
@@ -323,6 +339,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       normal_ports_[id] = block.arc_count == 0 && block.termination == ControlTermination::kNormal;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
+        boundaries_.ObserveArc(id, target);
         normal_ports_[id] = normal_ports_[id] || normal_ports_[target];
         all_abrupt_[id] = all_abrupt_[id] && all_abrupt_[target]; meet[id] = dominance_.Common(meet[id], meet[target]);
       }

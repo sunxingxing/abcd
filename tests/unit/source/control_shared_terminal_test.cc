@@ -84,6 +84,20 @@ void NestedPrefix() {
   // An independent branch entering the nested arm breaks its SESE proof.
   targets[3] = {4, {}};
   Rejected(Graph(targets), plan);
+
+  // A direct bypass to the exclusive exit is still a valid one-arm
+  // region. The following branch cannot be swallowed into that arm.
+  std::vector<Targets> bypass(6);
+  bypass[0] = {1, 2};
+  bypass[1] = {2, {}};
+  bypass[2] = {3, 4};
+  bypass[3] = {5, {}};
+  bypass[4] = {5, {}};
+  const auto sequential = Graph(bypass);
+  const auto layout = BuildControlSkeleton(sequential, {&root, 1});
+  VerifyControlSkeleton(ControlGraphView{sequential}, {&root, 1}, layout);
+  assert(layout.nodes[0].next == ControlId{2});
+  assert(layout.nodes[2].next == ControlId{5});
 }
 
 // A shared suffix may itself branch to several distinct abrupt leaves.
