@@ -531,22 +531,25 @@ void SharedTailScope() {
   // terminal at 19 also receives an edge from outside this region.
   const auto graph = Graph({{1,{}}, {15,2}, {3,{}}, {4,16}, {5,{}}, {9,6},
       {7,9}, {9,8}, {16,{}}, {12,10}, {11,13}, {}, {}, {14,{}}, {},
-      {19,{}}, {18,17}, {18,19}, {}, {}});
+      {19,{}}, {18,17}, {18,19}, {}, {}, {0,{}}});
   const ControlGraphView normal(graph);
   std::vector<ControlVertex> nodes;
   std::vector<ControlLink> arcs;
   for (unsigned i = 0; i < normal.NodeCount(); ++i) nodes.push_back(normal.Node({i}));
   for (unsigned i = 0; i < normal.ArcCount(); ++i) arcs.push_back(normal.Arc({i}));
   const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
-  const std::array entries{ControlId{0}};
+  // Entry 20 and its successor 0 precede both regions. Node 2 is
+  // outside the inner region but reachable from the outer header 1
+  // whose join at 19 must also be recovered.
+  const std::array entries{ControlId{20}};
   const auto plain = BuildControlSkeleton(view, entries);
   VerifyControlSkeleton(view, entries, plain);
   Require(plain.nodes[3].next == ControlId{16});
-  const std::array outside{ControlScopeDemand{{0},{2}}};
+  const std::array outside{ControlScopeDemand{{20},{0}}};
   const auto scoped = BuildControlSkeleton(view, entries, outside);
   VerifyControlSkeleton(view, entries, scoped);
   Require(plain.nodes == scoped.nodes && plain.edges == scoped.edges);
-  for (unsigned capture : {3U, 16U, 19U}) {
+  for (unsigned capture : {2U, 3U, 16U, 19U}) {
     const std::array inside{ControlScopeDemand{{0},{capture}}};
     try { (void)BuildControlSkeleton(view, entries, inside); }
     catch (const ControlFailure& failure) {
