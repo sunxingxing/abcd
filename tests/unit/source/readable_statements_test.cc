@@ -254,6 +254,20 @@ void CheckNestedChoice() {
   Check(text.find("debugger;") < text.find("if (!true)"));
   Check(text.find("if (!true)") < text.find("} else {"));
   Check(text.find("} else {") < text.rfind("debugger;"));
+  auto prefix = t;
+  prefix.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  prefix.children = {{1},{10},{2},{3},{4},{5},{6},{7},{9},{12}};
+  prefix.statements[1].statement = BlockStmt{{2},1,4,LabelId{0}};
+  prefix.statements[3].statement = BlockStmt{{3},5,3,LabelId{1}};
+  prefix.statements[8].statement = BlockStmt{{4},8,1};
+  prefix.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  prefix.statements.push_back({IfStmt{{1},{11},{}},{0}});
+  prefix.statements.push_back({BlockStmt{{5},9,1},{0}});
+  prefix.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+  const auto guarded = Print(prefix);
+  Check(guarded.find("exit") == std::string::npos);
+  Check(guarded.find("if (!true)") < guarded.find("debugger;"));
+  Check(guarded.find("debugger;") < guarded.rfind("if (!true)"));
   auto inverse = t;
   inverse.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
   inverse.statements.push_back({BlockStmt{{5},8,0},{0}});
@@ -279,6 +293,24 @@ void CheckNestedChoice() {
   Check(Plan(empty).statements[3].branch == ReadableBranch::kChoiceGate);
   const auto gate = Print(empty);
   Check(gate.find("if (true)") != std::string::npos && gate.find("exit") == std::string::npos);
+
+  // The first edge enters the suffix. A second test can bypass it, but
+  // must run only when the first edge wasn't taken.
+  auto pair = empty;
+  pair.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  pair.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  pair.children[4] = StmtId{10};
+  pair.children.push_back({7});
+  pair.statements.push_back({IfStmt{{1},{11},{}},{0}});
+  pair.statements.push_back({BlockStmt{{5},8,1},{0}});
+  const auto disjunction = Print(pair);
+  Check(disjunction.find("if ((true) || (!false)) {") != std::string::npos);
+  Check(disjunction.find("exit") == std::string::npos);
+  // An observable action before the second transfer cannot be elided.
+  pair.children.insert(pair.children.end()-1,StmtId{12});
+  pair.statements.push_back({DebuggerStmt{},{0}});
+  pair.statements[11].statement = BlockStmt{{5},8,2};
+  Check(Plan(pair).statements[10].branch != ReadableBranch::kNegatedDisjunct);
 }
 void CheckSearchCompletion() {
   auto t = Branch(0);

@@ -4427,11 +4427,11 @@ class TreePrinter {
       predicate(false);
       return;
     }
-    if (rewrite == ReadableBranch::kDisjunct) {
+    if (rewrite == ReadableBranch::kDisjunct || rewrite == ReadableBranch::kNegatedDisjunct) {
       Append(row.join_previous ? " || (" : "(");
       Push(ElideStatement{node.consequent});
       Push(std::string_view(")"));
-      predicate(false);
+      predicate(rewrite == ReadableBranch::kNegatedDisjunct);
       return;
     }
     if (rewrite == ReadableBranch::kGuardSuffix && (row.join_previous || row.join_next)) {

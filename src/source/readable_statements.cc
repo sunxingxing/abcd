@@ -562,9 +562,20 @@ struct Continuations {
     if (!block || !block->label || block->child_count < 2 || !Simple(id) ||
         !facts[id.value].plain_scope || uses[block->label->value] != 1) return {};
     const auto last = At(*block,block->child_count-1);
-    const auto* skip = Get<BreakStmt>(last);
-    if (!skip || skip->target != owner || !skip->label || !Simple(last) ||
-        Row(last).omit_break || Row(last).plain_break) return {};
+    // Only a jump-only branch can become the second operand of a disjunction.
+    auto jump = last;
+    if (const auto* second = Get<IfStmt>(last)) {
+      if (block->child_count != 2 || second->alternate || !Simple(last)) return {};
+      const auto* body = Get<BlockStmt>(second->consequent);
+      if (!body || body->label || !body->child_count || !Simple(second->consequent) ||
+          !facts[second->consequent.value].plain_scope) return {};
+      for (unsigned i=0; i+1<body->child_count; ++i)
+        if (!Hidden(At(*body,i))) return {};
+      jump = At(*body,body->child_count-1);
+    }
+    const auto* skip = Get<BreakStmt>(jump);
+    if (!skip || skip->target != owner || skip->label != Get<BlockStmt>(owner)->label ||
+        !Simple(jump) || Row(jump).omit_break || Row(jump).plain_break) return {};
     const auto head = At(*block,0);
     const auto* test = Get<IfStmt>(head);
     const auto& row = Row(head);
@@ -582,6 +593,10 @@ struct Continuations {
     const auto* enter = Get<BreakStmt>(edge);
     if (!enter || enter->target != id || enter->label != block->label ||
         !Simple(edge) || Row(edge).plain_break || Row(edge).omit_break) return {};
+    if (jump != last) {
+      if (test->alternate) return {};
+      return Style::kGuardSuffix;
+    }
     bool effects = false;
     for (unsigned i=1; i+1<block->child_count; ++i) {
       const auto child = At(*block,i);
@@ -610,7 +625,9 @@ struct Continuations {
       for (unsigned i = 0; i < block->child_count; ++i) {
         const auto child = At(*block,i);
         const auto style = Row(child).branch;
-        if (style == Style::kGuardSuffix || style == Style::kExitTail ||
+        // Existing prefix guards enclose all following choices.
+        if ((style == Style::kGuardSuffix && (!nested || !tests.empty())) ||
+            style == Style::kExitTail ||
             style == Style::kGuardTail || style == Style::kMatchLoop ||
             style == Style::kMatchBody || style == Style::kCaseTail ||
             (!tests.empty() && !LocalDeclaration(child))) { safe = false; break; }
@@ -635,11 +652,20 @@ struct Continuations {
       for (auto [test,style] : tests) {
         if (const auto* inner = Get<BlockStmt>(test)) {
           const auto head = At(*inner,0);
+          Row(test).branch = style;
+          removed[inner->label->value] = uses[inner->label->value];
+          if (style == Style::kGuardSuffix) {
+            // The suffix runs when P takes the inner exit, or when P and Q
+            // both fall through. Short circuiting keeps the order P || !Q.
+            Row(head).branch = Style::kDisjunct;
+            auto& second = Row(At(*inner,1));
+            second.branch = Style::kNegatedDisjunct;
+            second.join_previous = true;
+            continue;
+          }
           const bool inverse = (Row(head).branch == Style::kInvert) != (style == Style::kChoiceElse);
           Row(head).branch = inverse ? Style::kChoiceInverse : Style::kChoiceTest;
           Row(At(*inner,inner->child_count-1)).omit_break = true;
-          Row(test).branch = style;
-          removed[inner->label->value] = uses[inner->label->value];
           continue;
         }
         const auto& body = *Get<BlockStmt>(Get<IfStmt>(test)->consequent);
