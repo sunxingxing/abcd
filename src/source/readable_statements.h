@@ -11,14 +11,31 @@ enum class ReadableGuard : std::uint8_t {
   kNone, kNoCertificate, kBinding, kRhsEffect, kProjection, kRemove
 };
 enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert,
-  kGuardSuffix, kDisjunct, kNegatedDisjunct, kDispatch, kCase, kCaseList,
+  kGuardSuffix, kGuardGroup, kDisjunct, kNegatedDisjunct, kDispatch, kCase, kCaseList,
   kGuardReturn, kMoved, kFlipChain, kEndThen, kEndElse,
   kExitTail, kGuardTransfer, kGuardTail, kReturn, kReturnTrue, kReturnFalse, kReturnNull, kLoopExit, kRelocate, kDetached, kFlat,
-  kMatchScope, kMatchTest, kMatchBody, kMatchLoop, kMatchBreak,
-  kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kSkipJoin, kReturnStored,
+  kSelectionScope, kSelectLiteral, kSelectionStore, kSelectedStore,
+  kMatchScope, kMatchTest, kMatchBody, kMatchLoop, kMatchBreak, kSharedCondition, kSearchMiss, kSearchElse, kPropagateMatch, kPropagateSelection,
+  kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kJoinedTerminal, kJoinedDecision, kSkipJoin, kReturnStored,
   kGuardCase, kCaseKey, kCaseTail, kTransferCase, kInlineTransfer, kElseSuffix, kContinue, kReturnLocal,
   kChoiceGate, kChoiceElse, kChoiceTest, kChoiceInverse,
-  kFallthroughReturn, kNextIteration };
+  kFallthroughReturn, kNextIteration, kDetachedReturn, kDeadReturn, kSharedStore, kTerminalAtExit, kForwardExit, kBreakAtJoin, kNegatedChain,
+  kFallthroughCases, kFallthroughHead, kFallthroughKey, kFallthroughDefault, kSwitchExit };
+constexpr bool IsJoinedBranch(ReadableBranch branch) {
+  return branch == ReadableBranch::kJoinedArms || branch == ReadableBranch::kJoinedArmsExit ||
+         branch == ReadableBranch::kJoinedTerminal;
+}
+// Used only for strict comparisons already accepted by dispatch recovery.
+// Each leaf of a logical condition can have its own operand order.
+inline bool CaseSelectorOnRight(const FunctionTree& tree, ExprId condition) {
+  if (const auto* negation = std::get_if<UnaryExpr>(&tree.expressions[condition.value].expression))
+    condition = negation->operand;
+  const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[condition.value].expression);
+  if (!cmp || !std::holds_alternative<SymbolExpr>(tree.expressions[cmp->right.value].expression))
+    return false;
+  const auto& key = tree.expressions[cmp->left.value].expression;
+  return std::holds_alternative<TreeLiteral>(key) || std::holds_alternative<MemberExpr>(key);
+}
 struct ReceiverInitializer {
   StmtId statement;
   ExprId assignment;
@@ -47,6 +64,9 @@ struct ReadableStatement {
   bool case_in_alternate : 1 = false;
   bool selector_on_right : 1 = false;
   bool dispatch_rejected : 1 = false;
+  bool Detached() const {
+    return branch == ReadableBranch::kDetached || branch == ReadableBranch::kDetachedReturn;
+  }
   bool operator==(const ReadableStatement&) const = default;
 };
 struct ReadableStatements {
