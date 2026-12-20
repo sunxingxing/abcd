@@ -4498,15 +4498,20 @@ class TreePrinter {
       if (invert) Push(BooleanOperand{condition, true});
       else Push(condition);
     };
-    if (joined && !node.alternate) {
-      const auto decision = Variables().readable.continuation[node.consequent.value];
-      Append("if (");
-      Push(std::string_view("}"));
-      Push(Indent{at.depth});
-      Push(std::string_view("\n"));
-      Push(Statement{decision, at.depth + 1, BlockForm::kBraced, true});
-      Push(Indent{at.depth + 1});
-      Push(std::string_view(") {\n"));
+    if (!node.alternate && (joined || (rewrite == ReadableBranch::kMoved && row.join_previous))) {
+      const auto next = Variables().readable.continuation[node.consequent.value];
+      Append(row.join_previous ? "(" : row.join_next ? "if ((" : "if (");
+      if (row.join_next) {
+        Push(Statement{next, at.depth});
+        Push(std::string_view(") && "));
+      } else {
+        Push(std::string_view("}"));
+        Push(Indent{at.depth});
+        Push(std::string_view("\n"));
+        Push(Statement{next, at.depth + 1, BlockForm::kBraced, true});
+        Push(Indent{at.depth + 1});
+        Push(std::string_view(row.join_previous ? ")) {\n" : ") {\n"));
+      }
       predicate(true);
       Push(ElideStatement{node.consequent});
       return;
@@ -4612,19 +4617,24 @@ class TreePrinter {
       predicate(false);
       return;
     }
-    if (rewrite == ReadableBranch::kDisjunct || rewrite == ReadableBranch::kNegatedDisjunct) {
-      Append(row.join_previous ? " || (" : "(");
-      Push(ElideStatement{node.consequent});
-      Push(std::string_view(")"));
-      predicate(rewrite == ReadableBranch::kNegatedDisjunct);
-      return;
-    }
-    if (rewrite == ReadableBranch::kGuardGroup) {
-      Append(row.join_previous ? "(" : "if (!((");
-      Push(std::string_view("))) {"));
-      Push(Statement{node.consequent,at.depth,BlockForm::kElseIf});
-      Push(std::string_view(") && ("));
-      predicate(false);
+    if (rewrite == ReadableBranch::kDisjunct || rewrite == ReadableBranch::kNegatedDisjunct ||
+        rewrite == ReadableBranch::kPredicateTerm || rewrite == ReadableBranch::kGuardGroup) {
+      const bool group = rewrite == ReadableBranch::kGuardGroup;
+      const bool nested = group || rewrite == ReadableBranch::kPredicateTerm;
+      if (group) Append(row.join_previous ? "(" : "if (!((");
+      else Append(row.join_previous ? " || (" : "(");
+      if (node.alternate)
+        Push(ElideStatement{row.exit_in_alternate ? node.consequent : *node.alternate});
+      const auto arm = row.exit_in_alternate ? *node.alternate : node.consequent;
+      if (nested) {
+        Push(std::string_view(group ? "))) {" : ")"));
+        Push(Statement{arm,at.depth,BlockForm::kElseIf});
+        Push(std::string_view(") && ("));
+      } else {
+        Push(ElideStatement{arm});
+        Push(std::string_view(")"));
+      }
+      predicate(row.exit_in_alternate || rewrite == ReadableBranch::kNegatedDisjunct);
       return;
     }
     if (rewrite == ReadableBranch::kSharedCondition) {
@@ -4898,6 +4908,23 @@ class TreePrinter {
     if (node.handler) {
       Push(Statement{node.handler->body, at.depth}); Push(std::string_view(") "));
       Push(SymbolName{node.handler->parameter}); Push(std::string_view(" catch ("));
+    }
+    const auto& plan = Variables().readable;
+    if (plan.statements[at.id.value].branch == ReadableBranch::kTrySuccess) {
+      // Retain any binding scope so it cannot shadow either operand
+      // of the newly enclosed success assignment.
+      Append("{\n");
+      Push(std::string_view("}"));
+      Push(Indent{at.depth});
+      PushListItem(plan.continuation[at.id.value],at.depth+1);
+      if (plan.statements[node.body.value].branch == ReadableBranch::kFlat) {
+        Push(Statement{node.body,at.depth+1,BlockForm::kList});
+      } else {
+        Push(std::string_view("\n"));
+        Push(Statement{node.body,at.depth+1});
+        Push(Indent{at.depth+1});
+      }
+      return;
     }
     Push(Statement{node.body, at.depth});
   }
@@ -5219,8 +5246,8 @@ class TreePrinter {
     } else if (row.branch == ReadableBranch::kMatchBreak) {
       MatchName(); Append(" = true;\n");
       Run(Indent{at.depth}); Append("break;");
-    } else if (row.branch == ReadableBranch::kReturnLocal) {
-      CopiedReturn(Variables().readable.continuation[at.id.value]);
+    } else if (row.branch == ReadableBranch::kReturnLocal || row.branch == ReadableBranch::kThrowLocal) {
+      CopiedCompletion(Variables().readable.continuation[at.id.value]);
     } else if (row.branch == ReadableBranch::kContinue) Append("continue;");
     else if (row.branch == ReadableBranch::kReturn) Append("return;");
     else if (row.branch == ReadableBranch::kReturnTrue) Append("return true;");
@@ -5374,7 +5401,13 @@ class TreePrinter {
       PrintObjectRest(at.id, Original()->object_rests[*Variables().object_rests[at.id.value]]);
     else std::visit([&](const auto& node) { StatementNode(node, at); }, Tree().statements[at.id.value].statement);
   }
-  void CopiedReturn(StmtId source) {
+  void CopiedCompletion(StmtId source) {
+    if (const auto* raised = std::get_if<ThrowStmt>(&Tree().statements[source.value].statement)) {
+      Append("throw ");
+      ReadName(std::get<SymbolExpr>(Tree().expressions[raised->value.value].expression).symbol);
+      Append(";");
+      return;
+    }
     const auto& ret = std::get<ReturnStmt>(Tree().statements[source.value].statement);
     Append("return");
     if (ret.value && !ElidedUndefinedReturn(Tree(), source)) {
@@ -5391,11 +5424,16 @@ class TreePrinter {
   }
   void Run(EndMovedSuffix end) {
     const auto& plan = Variables().readable;
-    if (plan.statements[end.parent.value].branch == ReadableBranch::kDetachedReturn) {
-      CopiedReturn(plan.continuation[end.parent.value]);
+    const auto completion = plan.statements[end.parent.value].branch;
+    if (completion == ReadableBranch::kDetachedContinue) { Append("continue;"); return; }
+    if (completion == ReadableBranch::kDetachedBreak) { Append("break;"); return; }
+    if (completion == ReadableBranch::kDetachedReturn || completion == ReadableBranch::kDetachedThrow) {
+      CopiedCompletion(plan.continuation[end.parent.value]);
       return;
     }
-    Transfer("break",std::get<BlockStmt>(Tree().statements[end.parent.value].statement).label);
+    const auto target = completion == ReadableBranch::kDetachedForward
+        ? plan.continuation[end.parent.value] : end.parent;
+    Transfer("break",std::get<BlockStmt>(Tree().statements[target.value].statement).label);
   }
   void Run(EndStatement end) {
     Result().statements[end.id.value].end = written_;
