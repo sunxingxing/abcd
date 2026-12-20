@@ -93,6 +93,7 @@ try {
   for (const level of [0, 1, 2]) {
     for (const [label, expression, prefix] of [
       ['single', 'add(5)', ''],
+      ['sparse', 'add(7)', 'export function make() { "use sendable"; return new Box(); }'],
       ['chain', 'add(twice(3))', 'function twice(n) { "use sendable"; return n * 2; }'],
       ['lexical', 'add(5)', 'const external = 4;'],
     ]) {
@@ -100,7 +101,7 @@ try {
       const original = reject ? `${prefix} export function make() { "use sendable"; return external; }` : `${prefix}
         function add(n) { "use sendable"; return n + 1; }
         class Box { constructor() { "use sendable"; this.total = ${expression}; } }
-        export function make() { "use sendable"; return new Box(); }`;
+        ${label === 'sparse' ? '' : 'export function make() { "use sendable"; return new Box(); }'}`;
       const id = label + level;
       const source = join(directory, id + (reject ? '.js' : '.ts'));
       const abc = join(directory, id + '.abc');
