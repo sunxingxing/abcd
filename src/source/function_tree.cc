@@ -2352,6 +2352,64 @@ class TreeBuilder {
     PushSyntax(tree_.expressions, {ConditionalExpr{condition, yes, no}, origin});
     return result;
   }
+  ExprId FoldDecision(TreeLogical operation) {
+    auto condition = decision_path_.back().condition;
+    Require(GrowSyntax(tree_.expressions, decision_path_.size() - 1), Error::kResourceLimit);
+    for (std::size_t i = decision_path_.size() - 1; i != 0; --i) {
+      const auto left = decision_path_[i - 1];
+      const ExprId combined{static_cast<std::uint32_t>(tree_.expressions.size())};
+      PushSyntax(tree_.expressions, {LogicalExpr{operation, left.condition, condition},
+          TreeOriginId{graph_.ops[left.branch.value].origin.value}});
+      condition = combined;
+    }
+    return condition;
+  }
+
+  // Use the checked control ownership before allocating any nested blocks.
+  // Only already-inline operands can enter the RHS. No operation is cloned,
+  // speculated, or moved across the branch that controls its execution.
+  bool EmitGuardChain(analysis::OpId op, const ControlNode& root, std::size_t draft) {
+    if (exceptions_ || forest_.recovery_stop || control_.switches || control_.forward_regions ||
+        !control_.loops.empty() || !control_.forwarding.empty() || !GuardBody(root)) return false;
+    const auto& first = DecisionBlock(root);
+    if (first.edge_count != 2 || DecisionCopies(first)) return false;
+    const auto stop = graph_.edges[first.first_edge.value + (root.arms->taken ? 1U : 0U)].target;
+    const auto* part = &root;
+    while (true) {
+      const auto& next = control_.nodes[GuardBody(*part)->value];
+      if (next.next || !GuardBody(next)) break;
+      const auto& block = DecisionBlock(next);
+      if (block.edge_count != 2 || !block.op_count || DecisionCopies(block) ||
+          graph_.edges[block.first_edge.value + (next.arms->taken ? 1U : 0U)].target != stop) break;
+      const analysis::OpId branch{block.first_op.value + block.op_count - 1};
+      if (!analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[branch.value].operation) ||
+          evaluation_.operations[branch.value].kind != EvaluationKind::kRoot ||
+          (!logical_branches_.empty() && logical_branches_[branch.value]) ||
+          FindLiteralFieldSelection(evaluation_, branch) || !forest_.operations[branch.value]) break;
+      auto i = block.first_op.value;
+      while (i < branch.value && (graph_.ops[i].life != analysis::ValueLife::kLive ||
+             evaluation_.operations[i].kind == EvaluationKind::kInline)) ++i;
+      if (i != branch.value) break;
+      if (part == &root) {
+        decision_path_.clear();
+        PushSyntax(decision_path_, {op, *forest_.operations[op.value]});
+      }
+      EmitBlock(next, draft, true);
+      PushSyntax(decision_path_, {branch, *forest_.operations[branch.value]});
+      part = &next;
+    }
+    if (part == &root) return false;
+    const auto condition = FoldDecision(TreeLogical::kAnd);
+    const TreeOriginId origin{graph_.ops[op.value].origin.value};
+    const auto& last = DecisionBlock(*part);
+    const analysis::EdgeId edge{last.first_edge.value + (part->arms->taken ? 0U : 1U)};
+    const auto body = Arm(draft, origin, GuardBody(*part), edge);
+    const auto statement = Statement(IfStmt{condition, drafts_[body].statement, {}}, origin);
+    Append(draft, statement);
+    tree_.operations.push_back({op, statement});
+    return true;
+  }
+
   void EmitDecision(analysis::OpId op, const ControlNode& node, std::size_t draft) {
     WitnessScope witness(*this, TreeObligation::kDecisionPrefix, At(op));
     RequireDecision(node.decision && node.arms, DecisionPrefixError::kDecisionShape);
@@ -2412,15 +2470,7 @@ class TreeBuilder {
       selected_taken = decision.shared_on_taken;
       part = &control_.nodes[predicate.value];
     }
-    auto condition = decision_path_.back().condition;
-    Require(GrowSyntax(tree_.expressions, decision_path_.size() - 1), Error::kResourceLimit);
-    for (std::size_t i = decision_path_.size() - 1; i != 0; --i) {
-      const auto left = decision_path_[i - 1];
-      const ExprId combined{static_cast<std::uint32_t>(tree_.expressions.size())};
-      PushSyntax(tree_.expressions, {LogicalExpr{TreeLogical::kOr, left.condition, condition},
-          TreeOriginId{graph_.ops[left.branch.value].origin.value}});
-      condition = combined;
-    }
+    const auto condition = FoldDecision(TreeLogical::kOr);
     const TreeOriginId origin{graph_.ops[op.value].origin.value};
     const auto shared = node.arms->taken ? node.arms->taken : node.arms->fallthrough;
     const auto& block = graph_.blocks[SourceBlock(node).value];
@@ -2523,6 +2573,7 @@ class TreeBuilder {
     }
     Require(!decision_prefix, Error::kControl);
     if (node.decision) { EmitDecision(op, node, draft); return; }
+    if (EmitGuardChain(op, node, draft)) return;
     if (!branch_polarity_.empty() && branch_polarity_[op.value] == BranchPolarity::kFallthrough) {
       Require(!node.arms->taken && node.arms->fallthrough && !HasCopies(first_edge), Error::kControl);
       const auto body = Arm(draft, origin, node.arms->fallthrough, analysis::EdgeId{first_edge.value + 1});
