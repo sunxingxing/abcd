@@ -423,6 +423,25 @@ class OperandCheck {
       if (original_.iterations && original_.iterations->operations[i]) continue;
       if ((!original_.enumeration_operations.empty() && original_.enumeration_operations[i]) ||
           (!original_.forwarded_operations.empty() && original_.forwarded_operations[i])) continue;
+      // Projected object accessors have no literal write of their own, but
+      // their computed key still consumes the descriptor's original key use.
+      if (evaluation_.operations[i].kind == EvaluationKind::kMemberProjection &&
+          analysis::IsValueOperation<analysis::ValueDefineAccessor>(op.operation)) {
+        current_ = {static_cast<std::uint32_t>(i)};
+        if (const auto initializer = flow_.Initializer(current_)) {
+          const auto& property = tree_.properties[initializer->value];
+          if (property.computed_key) {
+            RequireMeaning(property.kind == ObjectPropertyKind::kGetter ||
+                property.kind == ObjectPropertyKind::kSetter, Error::kOperator);
+            origin_ = {op.origin.value};
+            const auto previous = input_position_;
+            input_position_ = InputPosition::kInitializer;
+            InputAt(1, *property.computed_key);
+            input_position_ = previous;
+          }
+        }
+        continue;
+      }
       if (evaluation_.operations[i].kind == EvaluationKind::kModulePrologue ||
           evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kArrayCursor ||
           (evaluation_.operations[i].kind == EvaluationKind::kMemberProjection &&

@@ -2187,7 +2187,7 @@ class FlowBuilder {
         result_.property_initializers[property]=FlowAction{define,next,context.Exceptions()};
         next=Expr(member.value,context.Operand(define));
         if (member.computed_key) {
-          if (member.kind == ObjectPropertyKind::kMethod) {
+          if (member.kind != ObjectPropertyKind::kData) {
             // The native key conversion may throw before method creation.
             // Keep this callback separate from the private own definition.
             const auto conversion = New({FlowEventKind::kEvaluation});
