@@ -25,6 +25,13 @@ constexpr bool IsJoinedBranch(ReadableBranch branch) {
   return branch == ReadableBranch::kJoinedArms || branch == ReadableBranch::kJoinedArmsExit ||
          branch == ReadableBranch::kJoinedTerminal;
 }
+// These branches own a continuation outside the emitted if. An enclosing
+// else cannot present them as a single unbraced statement.
+constexpr bool RequiresElseBlock(ReadableBranch branch) {
+  return IsJoinedBranch(branch) || branch == ReadableBranch::kEndThen ||
+      branch == ReadableBranch::kEndElse || branch == ReadableBranch::kTransferCase ||
+      branch == ReadableBranch::kGuardReturn || branch == ReadableBranch::kGuardTail;
+}
 struct ReceiverInitializer {
   StmtId statement;
   ExprId assignment;

@@ -54,9 +54,7 @@ BracePlan BuildBracePlan(const StatementProjection& projection) {
       if(block->label || target[i]){reason=BraceReason::kLabel;continue;}
       if(tree.scopes.at(block->scope.value).kind!=ScopeKind::kBlock){reason=BraceReason::kScope;continue;}
       if(bound.at(block->scope.value)){reason=BraceReason::kBinding;continue;}
-      const auto& origin=tree.origins.at(tree.statements[i].origin.value);
-      if(std::holds_alternative<LoopOrigin>(origin)||std::holds_alternative<TryOrigin>(origin)||
-          std::holds_alternative<BindingOrigin>(origin)||std::holds_alternative<RegionOrigin>(origin)){reason=BraceReason::kScope;continue;}
+      if(StructuralScope(tree,{static_cast<std::uint32_t>(i)})){reason=BraceReason::kScope;continue;}
       if(Projected({static_cast<std::uint32_t>(i)},bindings,nullish)){
         reason=BraceReason::kProjection;continue;
       }

@@ -3344,6 +3344,42 @@ struct Continuations {
         TailDecisions(pending,loop->body,Style::kNextIteration);
     }
   }
+  // Guards are selected in ownership order. A newly split decision may
+  // invalidate its parent's single-statement else. Reconsider only this
+  // chain of owners, stopping at the first normal path to the suffix.
+  void PropagateGuard(StmtId decision) {
+    while (decision != tree.body) {
+      const auto arm = facts[decision.value].parent;
+      if (arm == tree.body || !facts[arm.value].plain_scope || !Simple(arm)) return;
+      const auto owner = facts[arm.value].parent;
+      const auto* branch = Get<IfStmt>(owner);
+      if (!branch || !branch->alternate || !Clear(owner)) return;
+      auto& row = Row(owner);
+      const bool flipped = row.branch == Style::kFlipChain;
+      if ((!flipped && row.branch != Style::kKeep) || row.join_next || row.join_previous ||
+          arm != (flipped ? branch->consequent : *branch->alternate)) return;
+      const auto sibling = flipped ? *branch->alternate : branch->consequent;
+      const auto* opposite = Get<BlockStmt>(sibling);
+      if (!opposite || opposite->label || !Simple(sibling) ||
+          !facts[sibling.value].terminal || facts[sibling.value].captures_break) return;
+      const auto container = facts[owner.value].parent;
+      if (!Get<BlockStmt>(container) || (!Simple(container) && Row(container).branch != Style::kFlat))
+        return;
+      const auto& block = *Get<BlockStmt>(arm);
+      if (block.label || facts[arm.value].projected_declaration || StructuralScope(tree,arm)) return;
+      for (unsigned i = 0; i < block.child_count; ++i) {
+        const auto child = At(block,i);
+        if (child != decision && !BoundaryOnlyExpression(tree, bindings, nullish, loops, child))
+          return;
+      }
+      // The other arm always returns or throws. Closing its conditional
+      // here preserves the selected predicate polarity and the exact
+      // evaluation point of every operand in the continuing list.
+      row.branch = flipped ? Style::kEndElse : Style::kEndThen;
+      Row(arm).branch = Style::kFlat;
+      decision = owner;
+    }
+  }
   void Guards() {
     for (const auto id : order) {
       const auto* block = Get<BlockStmt>(id);
@@ -3397,6 +3433,7 @@ struct Continuations {
           Row(c).branch = Style::kEndThen;
         else if (block->child_count > 1 && facts[no.value].terminal && !facts[yes.value].terminal && y->child_count)
           Row(c).branch = Style::kEndElse;
+        if (RequiresElseBlock(Row(c).branch)) PropagateGuard(c);
       }
     }
   }

@@ -3679,10 +3679,7 @@ class TreePrinter {
       for (std::uint32_t i = 0; i < node.child_count; ++i) {
         const auto item = Tree().children[node.first_child+i];
         const auto style = Variables().readable.statements[item.value].branch;
-        if (IsJoinedBranch(style) ||
-            style == ReadableBranch::kEndThen || style == ReadableBranch::kEndElse ||
-            style == ReadableBranch::kTransferCase ||
-            style == ReadableBranch::kGuardReturn || style == ReadableBranch::kGuardTail) {
+        if (RequiresElseBlock(style)) {
           at.block = BlockForm::kBraced;
           break;
         }

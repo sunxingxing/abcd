@@ -34,6 +34,14 @@ struct StatementProjection final {
   }
 };
 
+// A lexical control boundary remains braced even when projection hides
+// every declaration. Guard propagation and brace selection must agree.
+inline bool StructuralScope(const FunctionTree& tree, StmtId id) {
+  const auto& origin = tree.origins.at(tree.statements[id.value].origin.value);
+  return std::holds_alternative<LoopOrigin>(origin) || std::holds_alternative<TryOrigin>(origin) ||
+      std::holds_alternative<BindingOrigin>(origin) || std::holds_alternative<RegionOrigin>(origin);
+}
+
 struct BracePlan;
 struct ReadableStatements;
 struct OriginalFlow;
