@@ -104,6 +104,40 @@ struct ControlDependenceIndex {
   }
 };
 
+// The minimum lexical depth required by endpoints in a dominator subtree.
+// The declaration needs its common scope with the capture. The capture
+// itself only marks membership: its own depth cannot request any widening
+// at that vertex or at any of its ancestors. Both facts fit in one word.
+class ScopeDemandIndex {
+ public:
+  explicit ScopeDemandIndex(std::pmr::memory_resource* memory) : depth_(memory) {}
+  void Initialize(std::span<const ControlScopeDemand> demands, std::uint32_t root,
+                  const AncestorIndex& dom) {
+    if (demands.empty()) return;
+    depth_.resize(root + 1, kAbsent);
+    for (const auto& demand : demands) {
+      const auto declaration = demand.declaration.value, capture = demand.capture.value;
+      Require(declaration < root && capture < root, Error::kInvalidGraph);
+      Include(declaration, dom.Depth(dom.Common(declaration, capture)));
+      Include(capture, dom.Depth(capture));
+    }
+  }
+  bool Empty() const { return depth_.empty(); }
+  bool Intersects(std::uint32_t id) const { return !Empty() && depth_[id] != kAbsent; }
+  void Finish(std::uint32_t id, const AncestorIndex& dom) {
+    if (Intersects(id)) Include(dom.Parent(id), depth_[id]);
+  }
+  bool NeedsParent(std::uint32_t id, const AncestorIndex& dom) const {
+    return Intersects(id) && depth_[id] < dom.Depth(id);
+  }
+ private:
+  static constexpr auto kAbsent = std::numeric_limits<std::uint32_t>::max();
+  void Include(std::uint32_t id, std::uint32_t depth) {
+    depth_[id] = std::min(depth_[id], depth);
+  }
+  std::pmr::vector<std::uint32_t> depth_;
+};
+
 // Conservative, node-bounded SESE regions of the acyclic control view.
 // The real exit is excluded. Mutual immediate dominance/postdominance
 // proves there can be no second entry into the interior: it could reach
@@ -376,11 +410,14 @@ class MethodAnalysisContext::StructuralRecovery final {
     return true;
   }
   bool RecoverContinuation(std::uint32_t target) {
-    if (!scope_demands_.empty()) return false;
     const auto candidate = [&](std::uint32_t node) -> std::optional<ControlNodeId> {
       if (roots_[node] || indegree_[node] < 2) return {};
       const auto header = dominance_.Parent(node);
-      if (header == exit_ || !closed_suffix_[header] || post_.Common(header, node) == node) return {};
+      // Closure makes the reachable suffix exactly the dominated subtree.
+      // The follow proposal cannot move a declaration or capture elsewhere
+      // in the method. Repeat this proof for every extension of the plan.
+      if (header == exit_ || !closed_suffix_[header] || scopes_.Intersects(header) ||
+          post_.Common(header, node) == node) return {};
       return ControlNodeId{header};
     };
     auto header = candidate(target);
@@ -464,24 +501,13 @@ class MethodAnalysisContext::StructuralRecovery final {
     // The exit can follow the header in topological order. Its entry
     // dominator must already be final before opening a region.
     boundaries_.Build(graph_, order_);
-    const auto extend_scope = [&](std::uint32_t id, std::uint32_t depth) {
-      auto& required = capture_depth_[id];
-      if (!required || depth < *required) required = depth;
-    };
-    if (!scope_demands_.empty()) {
-      capture_depth_.resize(exit_ + 1);
-      for (const auto& demand : scope_demands_) {
-        Require(demand.declaration.value < exit_ && demand.capture.value < exit_, Error::kInvalidGraph);
-        extend_scope(demand.declaration.value, dominance_.Depth(dominance_.Common(demand.declaration.value, demand.capture.value)));
-      }
-    }
+    scopes_.Initialize(scope_demands_, static_cast<std::uint32_t>(exit_), dominance_);
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i]; const auto block = graph_.Node({id});
       // A dominated suffix must expose a deferred declaration whose capture
       // lies above the suffix. Propagate each demand once in the existing
       // reverse order, then a branch can query either successor directly.
-      if (!capture_depth_.empty() && capture_depth_[id])
-        extend_scope(dominance_.Parent(id), *capture_depth_[id]);
+      scopes_.Finish(id, dominance_);
       meet[id] = id;
       ControlCompletions exits(block);
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
@@ -1077,15 +1103,13 @@ class MethodAnalysisContext::StructuralRecovery final {
   std::optional<std::uint32_t> ScopedFollow(std::uint32_t id, const RegionTask& task) {
     // A bounded region keeps its enclosing lexical continuation. This
     // preference decides which terminal arm continues at a virtual exit.
-    if (capture_depth_.empty() || task.stop != exit_) return {};
+    if (scopes_.Empty() || task.stop != exit_) return {};
     const auto block = graph_.Node({id});
     if (block.arc_count != analysis::kMaxNormalSuccessors) return {};
     const auto a = graph_.Arc(block.first_arc).target.value;
     const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
-    const auto needs_outer_scope = [&](std::uint32_t arm) {
-      return capture_depth_[arm] && *capture_depth_[arm] < dominance_.Depth(arm);
-    };
-    const bool taken_required = needs_outer_scope(a), fallthrough_required = needs_outer_scope(b);
+    const bool taken_required = scopes_.NeedsParent(a, dominance_);
+    const bool fallthrough_required = scopes_.NeedsParent(b, dominance_);
     if (taken_required == fallthrough_required) return {};
     const auto [follow, other] = taken_required ? std::pair{a, b} : std::pair{b, a};
     // Keep the demanded suffix in the parent scope only when it has no
@@ -1254,7 +1278,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   std::pmr::vector<std::uint8_t> roots_{&scratch_}, changes_{&scratch_};
   std::optional<ControlAnalysisDomain> domain_;
   std::pmr::vector<std::uint32_t> affected_{&scratch_}, multiple_exits_{&scratch_};
-  std::pmr::vector<std::optional<std::uint32_t>> capture_depth_{&scratch_};
+  ScopeDemandIndex scopes_{&scratch_};
   ControlPlan plan_;
   std::pmr::vector<std::uint32_t> indegree_{&scratch_}, order_{&scratch_}, parent_{&scratch_};
   AncestorIndex dominance_{&scratch_}, post_{&scratch_}, regions_{&scratch_}, completion_{&scratch_};
