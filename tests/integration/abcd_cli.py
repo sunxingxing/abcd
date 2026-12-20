@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 def main():
@@ -85,6 +86,25 @@ def main():
         assert "recovery" not in old
         assert new["recovery"] == {"selected": 4, "complete": 1, "incomplete": 0,
                                    "approximate": 0, "structural_only": 3, "without_source": 0}
+
+        # Independently built API 18 fixture. Corrupt either of two instructions
+        # in the body (see completion_ports_test.py) without changing metadata.
+        raw = fixture.with_name('terminal_close_return-O0.abc').read_bytes()
+        guard = bytes.fromhex('fb14129bdd006004')
+        assert raw.count(guard) == 1
+        for offset in (0, 3):
+            damaged = bytearray(raw)
+            damaged[raw.index(guard) + offset] = 0xff  # invalid primary opcode
+            damaged[8:12] = zlib.adler32(damaged[12:]).to_bytes(4, 'little')
+            (root / 'damaged.abc').write_bytes(damaged)
+            output = 'damaged-' + str(offset)
+            failure = json.loads(run('d', 'damaged.abc', '-o', output, '--json', *args, status=3).stdout)
+            rows = json.loads((root / output / 'manifest.json').read_text())['records']
+            assert failure['recovery']['without_source'] == 1, failure
+            assert failure['recovery']['structural_only'] == len(rows) - 1 > 0
+            [failed] = [row for row in rows if row['source_status'] != 2]
+            assert failed['source_status'] == 3
+            assert failed['source_causes'][0]['domain'] == 'abcd::abc::BodyError'
 
         def artifacts(directory):
             return {path.relative_to(directory): path.read_bytes()

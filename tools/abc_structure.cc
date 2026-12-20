@@ -477,6 +477,16 @@ int Export(const std::filesystem::path& input,
     return source::ReadRecordModuleContext(file, *header, *index, record, *packaging,
         bundle_entry ? &*bundle_entry : nullptr);
   };
+  // Method index failures do not affect independently established
+  // structure-only records. Preserve failures for unknown module contexts.
+  const auto metadata_only = [&](const abc::RecordInfo& record) {
+    abc::MetadataReadWindow metadata(file);
+    const auto context = read_context(record);
+    const auto* ready = std::get_if<source::RecordModuleContext>(&context);
+    if (!ready || ready->ForOwner(file, record.offset)) return false;
+    const auto* attributes = ready->Attributes(file, record.offset);
+    return attributes && !attributes->common_js.value_or(false);
+  };
   const auto probe_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   std::vector<std::optional<tools::CachedRecordSource>> prefetched;
   std::optional<std::size_t> cache_miss;
@@ -493,12 +503,7 @@ int Export(const std::filesystem::path& input,
       if (bundle_context && bundle_owner != record.offset) {
         prefetched.emplace_back();
       } else if (!record.method_count && !bundle_context) {
-        abc::MetadataReadWindow metadata(file);
-        const auto context = read_context(record);
-        const auto* ready = std::get_if<source::RecordModuleContext>(&context);
-        if (!ready || ready->ForOwner(file, record.offset)) break;
-        const auto* attributes = ready->Attributes(file, record.offset);
-        if (!attributes || attributes->common_js.value_or(false)) break;
+        if (!metadata_only(record)) break;
         prefetched.emplace_back();
       } else {
         if (!slots.Owns(selection)) break;
@@ -917,7 +922,11 @@ int Export(const std::filesystem::path& input,
         record_manifest["planned_source"] = source_path.string();
         record_manifest["source_path_origin"] = static_cast<unsigned>(source_record_path->origin);
       }
-      if (file_failure) {
+      if (file_failure && file_failure->kind == source::RecordProgramError::kFileIndex &&
+          !record.method_count && !bundle_context && metadata_only(record)) {
+        record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kNoModule);
+        ++structural_only;
+      } else if (file_failure) {
         record_manifest["source_status"] =
             static_cast<unsigned>(SourceStatus::kProgram);
         tools::DescribeRecordFailure(*file_failure, record_manifest);
