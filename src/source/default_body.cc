@@ -404,13 +404,21 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildLengthMarker(
       Require(retained->Matches(original, length), Error::kRevision);
       return MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()), length);
     }
-    // Only a formal the body really tests against undefined has a default; an
-    // arity gap alone (an implicit forwarding constructor) is something else.
+    // A native rest formal already makes the parameter list non-simple.
+    // When reflected length ends earlier, an inert default preserves both
+    // that length and all argument positions. Rest ownership and the ABI
+    // must still validate the trailing formal. An arity gap alone cannot
+    // justify this for an implicit forwarding constructor.
     const auto entry = parameters.formals[length].entry;
     bool tested = false;
     for (const auto& op : original.ops) {
+      if (op.life != ValueLife::kLive) continue;
+      if (const auto* rest = std::get_if<ValueRestArguments>(&op.operation);
+          rest && length < rest->first_argument &&
+          static_cast<std::size_t>(rest->first_argument) + 1 == parameters.formals.size())
+        return MakeLengthMarker(original, static_cast<std::uint32_t>(parameters.formals.size()), length);
       const auto* binary = std::get_if<ValueBinary>(&op.operation);
-      if (op.life != ValueLife::kLive || !binary || op.use_count != 2 ||
+      if (!binary || op.use_count != 2 ||
           (binary->op != BinaryOperator::kStrictEqual && binary->op != BinaryOperator::kStrictNotEqual)) continue;
       const auto& left = original.uses[op.first_use.value].operand;
       const auto& right = original.uses[op.first_use.value + 1].operand;

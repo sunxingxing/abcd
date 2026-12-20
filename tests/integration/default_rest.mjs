@@ -91,7 +91,7 @@ try {
       const out = join(scratch, `${name}-O${level}`);
       execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
         `--opt-level=${level}`, `--output=${out}.abc`, input]);
-      execFileSync(engine, [out + '.abc', out, '--value-source']);
+      execFileSync(engine, [out + '.abc', out, '--value-source', '--debug-artifacts']);
       const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
       const [record] = manifest.records.filter(item => item.source_status !== 2);
       assert.equal(record.source_complete, true, `${name}/O${level} ${JSON.stringify(record)}`);
@@ -105,6 +105,29 @@ try {
           await observe(expected, name, args, fault), `${name}/O${level}/${fault}`);
         compared++;
       }
+    }
+  }
+  // DEFINEFUNC encodes reflected length in one byte. COPYRESTARGS
+  // independently records the first rest argument, including wide slots.
+  for (const count of [200, 201, 255, 256, 259, 512]) {
+    const names = Array.from({length: count}, (_, i) => 'p' + i);
+    const input = join(scratch, 'arity.js');
+    writeFileSync(input, `export function collect(${names.join(',')}, ...tail) {
+      return [p0, p${count - 1}, tail];
+    }`);
+    for (const level of [0, 1]) {
+      const out = join(scratch, `arity-${count}-O${level}`);
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${level}`, `--output=${out}.abc`, input]);
+      execFileSync(engine, [out + '.abc', out, '--value-source', '--debug-artifacts', '--workers', '8']);
+      const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const [record] = manifest.records.filter(item => item.source_status !== 2);
+      assert.equal(record.source_complete, true, JSON.stringify(record));
+      const {collect} = await import(pathToFileURL(join(out, record.source)));
+      assert.equal(collect.length, count % 256);
+      assert.deepEqual(collect(), [undefined, undefined, []]);
+      assert.deepEqual(collect(...names, null, 9), [names[0], names.at(-1), [null, 9]]);
+      compared += 2;
     }
   }
 } finally {
