@@ -17,7 +17,8 @@ enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert,
   kMatchScope, kMatchTest, kMatchBody, kMatchLoop, kMatchBreak,
   kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kSkipJoin, kReturnStored,
   kGuardCase, kCaseKey, kCaseTail, kTransferCase, kInlineTransfer, kElseSuffix, kContinue, kReturnLocal,
-  kChoiceGate, kChoiceElse, kChoiceTest, kChoiceInverse };
+  kChoiceGate, kChoiceElse, kChoiceTest, kChoiceInverse,
+  kFallthroughReturn, kNextIteration };
 struct ReceiverInitializer {
   StmtId statement;
   ExprId assignment;
