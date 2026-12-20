@@ -4,6 +4,7 @@
 #include "../../../src/source/control_skeleton.h"
 #include "../../../src/source/control_reaching.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <source_location>
@@ -360,6 +361,7 @@ void CheckReachingPaths() {
     }
     const auto graph = Graph(edges);
     const ControlAnalysisDomain domain(ControlGraphView{graph}, roots);
+    bool has_candidate = false;
     for (unsigned target = 1; target < n; ++target) {
       std::array<bool, n> direct{}, bypass{};
       const auto walk = [&](auto&& self, unsigned id) -> bool {
@@ -386,11 +388,57 @@ void CheckReachingPaths() {
       const auto plan = ReachingConditions::Analyze(domain, {0}, {target}, std::pmr::get_default_resource());
       Require(plan.has_value() == (a && b && bypass[0] && incoming > 1));
       if (!plan) continue;
+      has_candidate = true;
       for (unsigned id = 0; id < n; ++id) {
         Require((plan->Follow(id, target) == target) == (!id || (direct[id] && bypass[id])));
         Require((plan->Follow(id, n) == target) == !id);
       }
     }
+    if (!has_candidate) continue;
+    std::array<bool,n> reachable{true};
+    for (unsigned i = 0; i < n; ++i)
+      if (reachable[i]) for (auto target : edges[i]) if (target) reachable[*target] = true;
+    if (std::ranges::find(reachable, false) != reachable.end()) continue;
+    // The extra component has a capture followed by a deferred declaration.
+    // It cannot affect any control ownership decision in the original DAG.
+    auto combined = edges;
+    combined.push_back({n+1, {}});
+    combined.push_back({});
+    const auto extended = Graph(combined);
+    const ControlGraphView view(extended);
+    const std::array<ControlId,2> entries{ControlId{0}, ControlId{n}};
+    const std::array demands{ControlScopeDemand{{n+1},{n}}};
+    ControlPlan baseline;
+    try { baseline = BuildControlSkeleton(view, entries); }
+    catch (const ControlFailure&) { continue; }
+    catch (ControlError e) {
+      Require(e == ControlError::kUncoveredBlock || e == ControlError::kCrossEntry);
+      continue;
+    }
+    VerifyControlSkeleton(view, entries, baseline);
+    const auto scoped = BuildControlSkeleton(view, entries, demands);
+    VerifyControlSkeleton(view, entries, scoped);
+    Require(scoped.nodes == baseline.nodes && scoped.edges == baseline.edges);
+  }
+}
+
+void CaptureBoundaries() {
+  const auto graph = Graph({{1, 2}, {}, {}});
+  const ControlGraphView view(graph);
+  const std::array entries{ControlId{0}};
+  for (unsigned declaration : {1U, 2U}) {
+    // An outer capture forces the declaration into the parent scope.
+    // Marking the sibling capture must not request widening on that arm.
+    const std::array demands{ControlScopeDemand{{declaration},{0}},
+                             ControlScopeDemand{{declaration},{3-declaration}}};
+    const auto scoped = BuildControlSkeleton(view, entries, demands);
+    VerifyControlSkeleton(view, entries, scoped);
+    Require(scoped.nodes[0].next == ControlId{declaration});
+  }
+  for (const auto invalid : {ControlScopeDemand{{3},{0}}, ControlScopeDemand{{1},{3}}}) {
+    try { (void)BuildControlSkeleton(view, entries, {&invalid, 1}); }
+    catch (ControlError e) { Require(e == ControlError::kInvalidGraph); continue; }
+    Require(false);
   }
 }
 
@@ -526,6 +574,7 @@ void Check(std::uint32_t count) {
 int main() {
   ConditionalContinuation();
   CheckReachingPaths();
+  CaptureBoundaries();
   MultipleContinuations();
   IndependentEntryOrder();
   CompletionKinds();
