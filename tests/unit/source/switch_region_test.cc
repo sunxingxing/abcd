@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/switch_region.h"
+#include "../../../src/analysis/method_analysis_context.h"
 
 #include <iostream>
 
@@ -107,6 +108,32 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       identity, {100}, {200}, body, frame, InputCaptureMode::kClosed));
   return Take<FunctionValues>(BuildFunctionValues(input, body, frame)).graph;
 }
+void SharedDispatchFacts() {
+  const auto graph = Graph(2, false, false, 4);
+  const auto cold = Take<ControlPlan>(BuildControlPlan(graph));
+  Check(cold.switches != nullptr);
+  analysis::MethodAnalysisContext owner(graph);
+  Check(!analysis::CheckNormalValueFlow(graph));
+  const auto tree = analysis::MethodAnalysisContext::ShareNormalDominators(graph);
+  Check(tree != nullptr);
+  const auto check_plan = [&](const analysis::ValueProgram& input) {
+    const auto plan = Take<ControlPlan>(BuildControlPlan(input));
+    Check(plan.switches != nullptr && plan.nodes == cold.nodes && plan.edges == cold.edges);
+    Check(plan.switches->regions == cold.switches->regions &&
+          plan.switches->clauses == cold.switches->clauses &&
+          plan.switches->ports == cold.switches->ports &&
+          plan.switches->blocks == cold.switches->blocks);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(input, plan)));
+  };
+  check_plan(graph);
+  Check(analysis::MethodAnalysisContext::ShareNormalDominators(graph) == tree);
+  const auto other = graph;
+  Check(!analysis::MethodAnalysisContext::ShareNormalDominators(other));
+  check_plan(other);
+  owner.ReleaseFlow();
+  Check(!analysis::MethodAnalysisContext::ShareNormalDominators(graph));
+  check_plan(graph);
+}
 void CheckGraph(unsigned count, unsigned width = 2) {
   const auto graph = Graph(count, false, false, width);
   const auto result = BuildControlPlan(graph);
@@ -201,6 +228,7 @@ void Labels() {
 }  // namespace
 int main() {
   Labels();
+  SharedDispatchFacts();
   Tree(1);
   for (auto n : {1U, 200U, 201U, 400U, 800U}) {
     CheckGraph(n);
