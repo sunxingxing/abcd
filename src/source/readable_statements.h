@@ -15,7 +15,8 @@ enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert,
   kGuardReturn, kMoved, kFlipChain, kEndThen, kEndElse,
   kExitTail, kGuardTransfer, kGuardTail, kReturn, kReturnTrue, kReturnFalse, kReturnNull, kLoopExit, kRelocate, kDetached, kFlat,
   kMatchScope, kMatchTest, kMatchBody, kMatchLoop, kMatchBreak,
-  kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kSkipJoin, kReturnStored };
+  kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kSkipJoin, kReturnStored,
+  kGuardCase, kCaseKey, kCaseTail, kTransferCase, kInlineTransfer, kElseSuffix, kContinue, kReturnLocal };
 struct ReceiverInitializer {
   StmtId statement;
   ExprId assignment;
