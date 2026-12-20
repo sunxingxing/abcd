@@ -2352,10 +2352,10 @@ class TreeBuilder {
     PushSyntax(tree_.expressions, {ConditionalExpr{condition, yes, no}, origin});
     return result;
   }
-  ExprId FoldDecision(TreeLogical operation) {
+  ExprId FoldDecision(TreeLogical operation, std::size_t start = 0) {
     auto condition = decision_path_.back().condition;
-    Require(GrowSyntax(tree_.expressions, decision_path_.size() - 1), Error::kResourceLimit);
-    for (std::size_t i = decision_path_.size() - 1; i != 0; --i) {
+    Require(GrowSyntax(tree_.expressions, decision_path_.size() - start - 1), Error::kResourceLimit);
+    for (std::size_t i = decision_path_.size() - 1; i != start; --i) {
       const auto left = decision_path_[i - 1];
       const ExprId combined{static_cast<std::uint32_t>(tree_.expressions.size())};
       PushSyntax(tree_.expressions, {LogicalExpr{operation, left.condition, condition},
@@ -2365,22 +2365,40 @@ class TreeBuilder {
     return condition;
   }
 
+  // Follow an already verified disjunction to its final miss without
+  // allocating an expression or changing its original transfer ownership.
+  std::optional<analysis::WorkBlockId> GuardExit(DecisionEnd end) const {
+    while (end.last->decision) {
+      const auto& step = *end.last->decision;
+      end = {&control_.nodes[step.predicate.value_or(step.evaluate).value], step.shared_on_taken};
+    }
+    if (end.Fallback()) return {};
+    const auto& block = DecisionBlock(*end.last);
+    if (block.edge_count != 2) return {};
+    return graph_.edges[block.first_edge.value + (end.taken ? 1U : 0U)].target;
+  }
+
   // Use the checked control ownership before allocating any nested blocks.
   // Only already-inline operands can enter the RHS. No operation is cloned,
   // speculated, or moved across the branch that controls its execution.
-  bool EmitGuardChain(analysis::OpId op, const ControlNode& root, std::size_t draft) {
+  bool EmitGuardChain(analysis::OpId op, const ControlNode& root, std::size_t draft,
+                      ExprId initial, DecisionEnd root_end) {
     if (exceptions_ || forest_.recovery_stop || control_.switches || control_.forward_regions ||
         !control_.loops.empty() || !control_.forwarding.empty() || !GuardBody(root)) return false;
     const auto& first = DecisionBlock(root);
     if (first.edge_count != 2 || DecisionCopies(first)) return false;
-    const auto stop = graph_.edges[first.first_edge.value + (root.arms->taken ? 1U : 0U)].target;
+    const auto& candidate = control_.nodes[GuardBody(root)->value];
+    if (candidate.next || !GuardBody(candidate)) return false;
+    const auto stop = GuardExit(root_end);
+    if (!stop) return false;
     const auto* part = &root;
     while (true) {
       const auto& next = control_.nodes[GuardBody(*part)->value];
       if (next.next || !GuardBody(next)) break;
       const auto& block = DecisionBlock(next);
       if (block.edge_count != 2 || !block.op_count || DecisionCopies(block) ||
-          graph_.edges[block.first_edge.value + (next.arms->taken ? 1U : 0U)].target != stop) break;
+          GuardExit({&next, next.arms->taken.has_value()}) != stop ||
+          (next.decision && DecisionStatements(next))) break;
       const analysis::OpId branch{block.first_op.value + block.op_count - 1};
       if (!analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[branch.value].operation) ||
           evaluation_.operations[branch.value].kind != EvaluationKind::kRoot ||
@@ -2392,10 +2410,16 @@ class TreeBuilder {
       if (i != branch.value) break;
       if (part == &root) {
         decision_path_.clear();
-        PushSyntax(decision_path_, {op, *forest_.operations[op.value]});
+        PushSyntax(decision_path_, {op, initial});
       }
       EmitBlock(next, draft, true);
-      PushSyntax(decision_path_, {branch, *forest_.operations[branch.value]});
+      auto operand = *forest_.operations[branch.value];
+      if (next.decision) {
+        DecisionEnd end{};
+        operand = EmitDecisionOperands(branch, next, draft, end);
+        Require(!end.Fallback(), Error::kControl);
+      }
+      PushSyntax(decision_path_, {branch, operand});
       part = &next;
     }
     if (part == &root) return false;
@@ -2410,11 +2434,11 @@ class TreeBuilder {
     return true;
   }
 
-  void EmitDecision(analysis::OpId op, const ControlNode& node, std::size_t draft) {
-    WitnessScope witness(*this, TreeObligation::kDecisionPrefix, At(op));
-    RequireDecision(node.decision && node.arms, DecisionPrefixError::kDecisionShape);
-    if (DecisionStatements(node)) { EmitStatementDecision(op, node, draft); return; }
-    decision_path_.clear(); decision_roots_.clear();
+  ExprId EmitDecisionOperands(analysis::OpId op, const ControlNode& node, std::size_t draft,
+                              DecisionEnd& end) {
+    // The same arena path holds completed conjunction operands below start.
+    const auto start = decision_path_.size();
+    decision_roots_.clear();
     const auto* part = &node;
     bool selected_taken = node.arms->taken.has_value();
     while (true) {
@@ -2470,7 +2494,22 @@ class TreeBuilder {
       selected_taken = decision.shared_on_taken;
       part = &control_.nodes[predicate.value];
     }
-    const auto condition = FoldDecision(TreeLogical::kOr);
+    end = {part, selected_taken};
+    const auto condition = FoldDecision(TreeLogical::kOr, start);
+    decision_path_.resize(start);
+    return condition;
+  }
+
+  void EmitDecision(analysis::OpId op, const ControlNode& node, std::size_t draft) {
+    WitnessScope witness(*this, TreeObligation::kDecisionPrefix, At(op));
+    RequireDecision(node.decision && node.arms, DecisionPrefixError::kDecisionShape);
+    if (DecisionStatements(node)) { EmitStatementDecision(op, node, draft); return; }
+    decision_path_.clear();
+    DecisionEnd end{};
+    const auto condition = EmitDecisionOperands(op, node, draft, end);
+    if (!end.Fallback() && EmitGuardChain(op, node, draft, condition, end)) return;
+    const auto* part = end.last;
+    const bool selected_taken = end.taken;
     const TreeOriginId origin{graph_.ops[op.value].origin.value};
     const auto shared = node.arms->taken ? node.arms->taken : node.arms->fallthrough;
     const auto& block = graph_.blocks[SourceBlock(node).value];
@@ -2573,7 +2612,7 @@ class TreeBuilder {
     }
     Require(!decision_prefix, Error::kControl);
     if (node.decision) { EmitDecision(op, node, draft); return; }
-    if (EmitGuardChain(op, node, draft)) return;
+    if (EmitGuardChain(op, node, draft, *expression, {&node, node.arms->taken.has_value()})) return;
     if (!branch_polarity_.empty() && branch_polarity_[op.value] == BranchPolarity::kFallthrough) {
       Require(!node.arms->taken && node.arms->fallthrough && !HasCopies(first_edge), Error::kControl);
       const auto body = Arm(draft, origin, node.arms->fallthrough, analysis::EdgeId{first_edge.value + 1});

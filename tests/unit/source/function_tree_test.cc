@@ -1411,6 +1411,52 @@ void EmptyTakenBranch() {
   std::get<UnaryExpr>(wrong.expressions[branch.condition.value].expression).operation = TreeUnary::kPlus;
   Check(std::holds_alternative<TreeSemanticError>(fixture.Verify(wrong)));
 }
+// (A || B) && (C || D). The right-hand pair is entered by two
+// distinct edges. Each property read is a separate observable event.
+void MixedConditionTree() {
+  using namespace analysis;
+  Fixture f;
+  for (std::uint32_t b = 0; b < 4; ++b) {
+    const auto read = f.Add(b, 0, b * 10, ValueNamedRead{{0}}, true,
+        {{OperandRole::kBase, ValueId{0}}}, kRead);
+    const auto compare = f.Add(b, 1, b * 10 + 1, ValueBinary{BinaryOperator::kStrictEqual}, true,
+        {{OperandRole::kLeft, *f.graph.ops[read.value].result}, {OperandRole::kRight, SpecialValue::kUndefined}});
+    f.Add(b, 2, b * 10 + 2, ValueBranch{UnaryOperator::kTrueOrNonzeroNumber}, false,
+        {{OperandRole::kCondition, *f.graph.ops[compare.value].result}});
+  }
+  f.Add(4, 0, 40, ValueNamedWrite{{0}}, false,
+      {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, analysis::IntegerLiteral{7}}}, kWrite);
+  f.Add(4, 1, 41, ValueJump{}, false, {});
+  f.Add(5, 0, 50, ValueReturn{}, false, {{OperandRole::kReturnValue, SpecialValue::kUndefined}});
+  f.graph.blocks = {{{0}, 3, {0}, 2}, {{3}, 3, {2}, 2}, {{6}, 3, {4}, 2},
+      {{9}, 3, {6}, 2}, {{12}, 2, {8}, 1}, {{14}, 1, {9}, 0}};
+  f.graph.edges = {{{0}, {2}, FlowEdgeKind::kTaken, 0}, {{0}, {1}, FlowEdgeKind::kFallthrough, 1},
+      {{1}, {2}, FlowEdgeKind::kTaken, 0}, {{1}, {5}, FlowEdgeKind::kFallthrough, 1},
+      {{2}, {4}, FlowEdgeKind::kTaken, 0}, {{2}, {3}, FlowEdgeKind::kFallthrough, 1},
+      {{3}, {4}, FlowEdgeKind::kTaken, 0}, {{3}, {5}, FlowEdgeKind::kFallthrough, 1},
+      {{4}, {5}, FlowEdgeKind::kFallthrough, 0}};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    auto oriented = f;
+    for (unsigned b = 0; b < 4; ++b)
+      if (mask & (1u << b)) std::swap(oriented.graph.edges[2*b].target, oriented.graph.edges[2*b+1].target);
+    auto tree = std::get<ConstructedFunction>(oriented.Build()).tree;
+    Check(std::holds_alternative<TreeSemantics>(oriented.Verify(tree)));
+    const auto& body = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+    const auto& branch = std::get<IfStmt>(tree.statements[tree.children[body.first_child].value].statement);
+    auto& both = std::get<LogicalExpr>(tree.expressions[branch.condition.value].expression);
+    Check(both.operation == TreeLogical::kAnd && !branch.alternate);
+    for (const auto id : {both.left, both.right}) {
+      auto& either = std::get<LogicalExpr>(tree.expressions[id.value].expression);
+      Check(either.operation == TreeLogical::kOr);
+      either.operation = TreeLogical::kAnd;
+      Check(std::holds_alternative<TreeSemanticError>(oriented.Verify(tree)));
+      either.operation = TreeLogical::kOr;
+    }
+    std::swap(both.left, both.right);
+    Check(std::holds_alternative<TreeSemanticError>(oriented.Verify(tree)));
+  }
+}
+
 void SharedConditionTree() {
   using namespace analysis;
   Fixture f;
@@ -2655,6 +2701,7 @@ int main(int argc,char** argv) {
   ComputedStoreTree();
   EmptyTakenBranch();
   SharedConditionTree();
+  MixedConditionTree();
   BranchTree();
   SnapshotTree();
   NameAndConstantRefusals();

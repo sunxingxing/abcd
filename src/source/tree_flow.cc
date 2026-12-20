@@ -1114,9 +1114,7 @@ class FlowCheck {
     const auto* part = &root;
     auto expression = syntax.condition;
     const auto root_op = DecisionPredicate(root);
-    const auto& first = DecisionBlock(root);
-    Require(first.edge_count == 2, Error::kControl);
-    const auto stop = graph_.edges[first.first_edge.value + (root.arms->taken ? 1U : 0U)].target;
+    std::optional<analysis::WorkBlockId> stop;
     while (true) {
       const auto body = *GuardBody(*part);
       const auto& next = control_.nodes[body.value];
@@ -1126,8 +1124,7 @@ class FlowCheck {
       const auto& block = DecisionBlock(*part);
       const auto at = DecisionPredicate(*part).value;
       const bool taken = part->arms->taken.has_value();
-      Require(block.edge_count == 2 && !DecisionCopies(block) &&
-          graph_.edges[block.first_edge.value + (taken ? 1U : 0U)].target == stop, Error::kControl);
+      Require(block.edge_count == 2 && !DecisionCopies(block), Error::kControl);
       auto condition = expression;
       if (more) {
         const auto& wrapper = tree_.expressions[expression.value];
@@ -1138,8 +1135,7 @@ class FlowCheck {
         expression = logical->right;
       }
       if (part != &root) {
-        Require(decision_branches_[at] == kPendingGuard && flow_.expressions[at] == condition,
-                Error::kPlacement);
+        Require(decision_branches_[at] == kPendingGuard, Error::kPlacement);
         decision_branches_[at] = 0;
         --pending_guards_;
         for (auto i = block.first_op.value; i < at; ++i) {
@@ -1148,10 +1144,29 @@ class FlowCheck {
           DecisionOperation(analysis::OpId{i}, parent, child);
         }
       }
-      flow_.expressions[at] = condition;
-      flow_.branch_polarity[at] = taken ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
+      DecisionEnd end{part, taken};
+      if (part->decision) {
+        // The OR proof consumes every internal transfer and its final miss.
+        // Only the selected edge at the head remains for the outer AND.
+        end = VerifyDecisionOperands(*part, condition, false, parent, child);
+        Require(!end.Fallback(), Error::kControl);
+      } else {
+        flow_.expressions[at] = condition;
+        flow_.branch_polarity[at] = taken ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
+        std::uint32_t omitted = 0;
+        edges_->Consume(analysis::EdgeId{block.first_edge.value + (taken ? 1U : 0U)}, BlockStmt{}, omitted);
+      }
+      if (part != &root) {
+        const auto& placed = tree_.operations[*placements_[at]].node;
+        Require(std::get_if<ExprId>(&placed) && std::get<ExprId>(placed) == flow_.expressions[at],
+                Error::kPlacement);
+      }
+      const auto& last = DecisionBlock(*end.last);
+      Require(last.edge_count == 2, Error::kControl);
+      const auto miss = graph_.edges[last.first_edge.value + (end.taken ? 1U : 0U)].target;
+      Require(!stop || *stop == miss, Error::kControl);
+      stop = miss;
       std::uint32_t empty = 0;
-      edges_->Consume(analysis::EdgeId{block.first_edge.value + (taken ? 1U : 0U)}, BlockStmt{}, empty);
       const analysis::EdgeId selected{block.first_edge.value + (taken ? 0U : 1U)};
       if (!more) {
         Arm(body, syntax.consequent, TreeOriginId{graph_.ops[root_op.value].origin.value}, selected, pending);
@@ -1162,13 +1177,11 @@ class FlowCheck {
     }
   }
 
-  void Decision(const ControlNode& node, const IfStmt& syntax, StmtId parent,
-      std::uint32_t child, std::size_t& pending) {
-    const auto& root = DecisionBlock(node);
+  DecisionEnd VerifyDecisionOperands(const ControlNode& node, ExprId expression,
+      bool alternate, StmtId parent, std::uint32_t child) {
     const auto root_predicate = DecisionPredicate(node);
     const auto* part = &node;
     bool selected_taken = node.arms->taken.has_value();
-    auto expression = syntax.condition;
     std::optional<ControlId> linear_start;
     while (true) {
       const auto& block = DecisionBlock(*part);
@@ -1244,7 +1257,7 @@ class FlowCheck {
       for (std::uint8_t e = 0; !copies && e < block.edge_count; ++e) {
         if (part == &node && e == (node.arms->taken ? 0U : 1U)) continue;
         // A retained final fallback owns its original transfer in the alternate.
-        if (!part->decision && syntax.alternate && e == (selected_taken ? 1U : 0U)) continue;
+        if (!part->decision && alternate && e == (selected_taken ? 1U : 0U)) continue;
         std::uint32_t empty = 0;
         edges_->Consume(analysis::EdgeId{block.first_edge.value + e}, BlockStmt{}, empty);
       }
@@ -1255,6 +1268,15 @@ class FlowCheck {
       selected_taken = decision.shared_on_taken;
       part = &control_.nodes[predicate.value];
     }
+    return {part, selected_taken};
+  }
+
+  void Decision(const ControlNode& node, const IfStmt& syntax, StmtId parent,
+      std::uint32_t child, std::size_t& pending) {
+    const auto& root = DecisionBlock(node);
+    const auto root_predicate = DecisionPredicate(node);
+    const auto [part, selected_taken] = VerifyDecisionOperands(node, syntax.condition,
+        syntax.alternate.has_value(), parent, child);
     const TreeOriginId origin{graph_.ops[root_predicate.value].origin.value};
     Arm(node.arms->taken ? node.arms->taken : node.arms->fallthrough, syntax.consequent, origin,
         analysis::EdgeId{root.first_edge.value + (node.arms->taken ? 0U : 1U)}, pending, !DecisionCopies(root));
@@ -2747,10 +2769,10 @@ class FlowCheck {
             }
             const auto* branch = std::get_if<IfStmt>(&syntax);
             Require(branch && node.arms, Error::kControl);
+            if (pending_guards_ && GuardChain(node, *branch, region.block, child - 1, pending)) continue;
             if (node.decision) {
               Decision(node, *branch, region.block, child - 1, pending); continue;
             }
-            if (pending_guards_ && GuardChain(node, *branch, region.block, child - 1, pending)) continue;
             flow_.expressions[id.value] = branch->condition;
             const TreeOriginId origin{op.origin.value};
             if (!node.arms->taken && node.arms->fallthrough && !branch->alternate) {
