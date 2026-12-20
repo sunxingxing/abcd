@@ -960,9 +960,10 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
   test::Check(!std::holds_alternative<ValueSimplifyError>(SimplifyValues(graph, graph.revision)));
   const auto result = std::get<MemberDefinitionSites>(FindMemberDefinitions(
       graph, object ? DefinitionReceiver::kObject : DefinitionReceiver::kClass));
-  const bool computed = name_setting && !object;
+  // Name-setting installations retain the key use for both object and class homes.
+  const bool computed = name_setting;
   const bool candidate = kind != AccessorCase::kWrongHome && kind != AccessorCase::kEscape &&
-      (!name_setting || computed) && !(ordinary && kind == AccessorCase::kUsedResult);
+      !(ordinary && kind == AccessorCase::kUsedResult);
   test::Check(result.sites.size() == (candidate ? count : 0));
   for (const auto& site : result.sites) {
     test::Check(site.creation < site.definition && site.prototype.has_value() == prototype);
@@ -1015,7 +1016,10 @@ void Accessors(abc::ProfileId profile, unsigned count, bool prototype, bool sett
         auto damaged = evaluation;
         damaged.member_owners[result.sites.front().definition.value].reset();
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
-        damaged = evaluation; ++std::get<abc::PoolIndex>(damaged.object_definitions.front().key).value;
+        damaged = evaluation;
+        auto& key = damaged.object_definitions.front().key;
+        if (computed) ++std::get<ComputedMemberKey>(key).use.value;
+        else ++std::get<abc::PoolIndex>(key).value;
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));
         damaged = evaluation; damaged.functions.pop_back();
         test::Check(std::holds_alternative<EvaluationFailure>(VerifyEvaluationPlan(graph, damaged)));

@@ -59,11 +59,7 @@
     "tests/fixtures/isa/normalized_protocols/async_generators.js"
    ],
    "profile": 6,
-   "kind": "async_generators",
-   "refusal": {
-    "domain": "abcd::source::FunctionEmitError",
-    "value": 1
-   }
+   "kind": "async_generators"
   },
   {
    "source": "tests/fixtures/isa/normalized_protocols/concurrent.js",
@@ -209,5 +205,5 @@
    "source_language": "arkts"
   }
  ],
- "note": "O0 normalization composition. The pattern after an async yield and before a terminal explicit return is verified as Ark source. The mixed async-generator and concurrent fixtures still exercise typed refusals."
+ "note": "O0 normalization composition. The pattern after an async yield and before a terminal explicit return is verified as Ark source. Mixed async generators use the execution oracle at O0 and O1. Concurrent fixtures still exercise typed refusals."
 }

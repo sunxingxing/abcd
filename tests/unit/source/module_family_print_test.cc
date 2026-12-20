@@ -148,6 +148,7 @@ void MethodNames() {
         root.expressions.pop_back();
         root.statements[1].statement = ReturnStmt{ExprId{1}};
         root.properties[0].kind = ObjectPropertyKind::kMethod;
+        method.home_object = HomeObjectBinding::kObject;
         method.expressions[0].expression = ThisExpr{method.owner};
         std::ostringstream output;
         Check(std::holds_alternative<PrintedFamilyDraft>(PrintFamilyDraft(family, output)));
