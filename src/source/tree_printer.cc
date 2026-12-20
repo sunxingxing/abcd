@@ -1216,6 +1216,21 @@ class TreePrinter {
   const CloseFrameSelection* CloseSelection() const {
     return Tree().close_frame_selection && scope_ && scope_->close_frames ? scope_->close_frames->Find(Tree()) : nullptr;
   }
+  bool AsyncDelegateCleanup() const {
+    const auto& tree = Tree();
+    if (tree.callable != CallableKind::kAsyncGenerator || tree.yield_returns.empty()) return false;
+    // The enclosure inherits the originating yield statement's source site.
+    // Exclude direct yields with independent RETURN handlers.
+    std::vector<TreeOriginId> origins;
+    for (const auto& route : tree.yield_returns)
+      origins.push_back(tree.statements[route.enclosure.value].origin);
+    std::ranges::sort(origins);
+    for (const auto& node : tree.expressions)
+      if (const auto* yield = std::get_if<YieldExpr>(&node.expression);
+          yield && yield->form == YieldForm::kDelegate &&
+          std::ranges::binary_search(origins, node.origin)) return true;
+    return false;
+  }
   // The previewer wraps an iterator result yielded while processing
   // RETURN in another done result. Native JS exposes the inner result.
   // Only visit certified cleanup subtrees, never a sibling delegated yield.
@@ -2413,6 +2428,11 @@ class TreePrinter {
              "in the ABC. Here it can reject module evaluation. */ " :
              "/* 近似恢复 (APPROXIMATE): an exception before async entry can escape synchronously "
              "in the ABC. Here it rejects the returned Promise. */ ");
+    }
+    if (AsyncDelegateCleanup()) {
+      Result().approximate = true;
+      Append("/* 近似恢复 (APPROXIMATE): async delegate return cleanup may run again "
+             "if cleanup throws into the original handler. */ ");
     }
     if (SuspendsDuringReturn()) {
       Result().approximate = true;
