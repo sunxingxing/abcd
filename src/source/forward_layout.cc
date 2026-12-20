@@ -109,9 +109,19 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     Require(incoming[target.value] != std::numeric_limits<std::uint32_t>::max());
     ++incoming[target.value];
   };
+  // A projection can use the same private-arm proof when all its units
+  // have ordinary linear placement and no protocol or lexical barriers.
+  const bool projected = graph.Kind() == ControlViewKind::kProjection;
+  bool private_returns = exits.empty() && !scope && groups.offsets.empty() &&
+      (!projected || entries.size() == 1);
   std::size_t arcs=0;
   for(std::uint32_t n=0;n<size;++n) {
     const auto node=graph.Node({n});
+    if (projected && private_returns && (node.lexical_store || node.yield_return_test ||
+        node.prefix != ControlPrefixPlacement::kLinear || ControlCompletions(node).Protected() ||
+        (!node.arc_count && (node.termination != ControlTermination::kAbrupt ||
+            (node.abrupt != AbruptKind::kReturn && node.abrupt != AbruptKind::kThrow)))))
+      private_returns = false;
     Require(node.first_arc.value==arcs && node.arc_count<=graph.ArcCount()-arcs);
     for(std::uint32_t i=0;i<node.arc_count;++i) {
       const auto edge=graph.Arc({static_cast<std::uint32_t>(arcs++)});
@@ -140,11 +150,6 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   for(std::uint32_t n=0;n<size;++n) {
     if(!owner[n] && !incoming[n])throw ControlError::kCrossEntry;
   }
-  // Only real, ordinary blocks have an unconditional source return/throw.
-  // Projected ports, cleanup transfers and capture/group constraints retain
-  // their own lexical placement protocol.
-  const bool private_returns = graph.Kind() == ControlViewKind::kNormal &&
-      exits.empty() && !scope && groups.offsets.empty();
   // Each lookahead starts on a distinct private branch arm. Stop before
   // any join, including one whose other predecessors already ran. The
   // remaining single-entry corridors cannot intersect or enter a cycle.
@@ -286,8 +291,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     for(std::uint32_t i=0;i<node.arc_count;++i) {
       const auto target=position[graph.Arc({node.first_arc.value+i}).target.value];
       Require(target>at);
-      if(target!=at+1)require_label(target);
+      if(target!=at+1){require_label(target);++forest.transfer_count;}
     }
+    if (!node.arc_count && node.termination == ControlTermination::kNormal) ++forest.transfer_count;
     // Even an adjacent continuation must have a label. A nested exit may
     // cross intervening executable statements inside its anchor.
     nested.Targets(id, [&](ControlNodeId target) {
@@ -326,7 +332,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   result.scopes.resize(count);result.next_opening.resize(count);
   return forest;
 }
-void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
+std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardLayout& layout,std::span<const ForwardComponent> components,std::span<const NestedForwardExit> exits) {
   const auto size=graph.NodeCount();
   Require(size && size<std::numeric_limits<std::uint32_t>::max() && !entries.empty() && entries.size()==components.size() && layout.order.size()==size &&
@@ -352,7 +358,7 @@ void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeI
   Require(total==size);
   std::fill(seen.begin(),seen.end(),0);
   std::size_t component=0;
-  std::size_t depth=0,arcs=0;
+  std::size_t depth=0,arcs=0,transfers=0;
   for(std::uint32_t i=0;i<size;++i) {
     const auto id=layout.order[i];
     if(i==components[component].first+components[component].count){Require(!depth);++component;}
@@ -376,10 +382,12 @@ void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeI
     Require(node.first_arc.value<=graph.ArcCount() &&
         node.arc_count<=graph.ArcCount()-node.first_arc.value && node.arc_count<=graph.ArcCount()-arcs);
     arcs+=node.arc_count;
+    if (!node.arc_count && node.termination == ControlTermination::kNormal) ++transfers;
     const auto verify_target = [&](ControlNodeId target, bool nested_exit) {
       Require(target.value < size && position[target.value] > i && position[target.value] < end);
       seen[target.value] = 1;
       if (nested_exit || position[target.value] != i + 1) {
+        if (!nested_exit) ++transfers;
         const auto scope = layout.targets[target.value];
         Require(scope && scope->value < layout.scopes.size() && layout.scopes[scope->value].first <= i);
       }
@@ -393,6 +401,7 @@ void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeI
   }
   Require(!depth && arcs==graph.ArcCount());
   for(const auto used:opened){Require(used);}
+  return transfers;
 }
 ForwardLayout BuildForwardLayout(ControlGraphView graph,ControlNodeId entry) {
   return BuildForwardForestLayout(graph,{&entry,1}).layout;
@@ -405,6 +414,6 @@ void VerifyForwardLayout(ControlGraphView graph,ControlNodeId entry,
 }
 void VerifyForwardForestLayout(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardForestLayout& forest,std::span<const NestedForwardExit> exits) {
-  VerifyForwardComponents(graph,entries,forest.layout,forest.components,exits);
+  Require(VerifyForwardComponents(graph,entries,forest.layout,forest.components,exits) == forest.transfer_count);
 }
 }

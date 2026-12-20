@@ -29,6 +29,8 @@ struct ForwardComponent {
 struct ForwardForestLayout {
   ForwardLayout layout;
   std::vector<ForwardComponent> components;
+  // Non-adjacent arcs and normal terminals, before nested port replacement.
+  std::size_t transfer_count = 0;
   bool operator==(const ForwardForestLayout&) const = default;
 };
 struct ForwardOrderGroup { std::uint32_t value; auto operator<=>(const ForwardOrderGroup&) const = default; };
@@ -56,7 +58,7 @@ struct ForwardOrderGroupIndex {
 [[nodiscard]] ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     std::span<const ControlNodeId> entries, std::span<const NestedForwardExit> exits = {},
     std::optional<ForwardCaptureScopeDemand> scope = {}, ForwardOrderGroups groups = {});
-void VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
+std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ForwardLayout& layout,std::span<const ForwardComponent> components,std::span<const NestedForwardExit> exits = {});
 void VerifyForwardForestLayout(ControlGraphView graph, std::span<const ControlNodeId> entries,
     const ForwardForestLayout& forest, std::span<const NestedForwardExit> exits = {});
