@@ -209,10 +209,133 @@ void CheckLiteralContinuation() {
   Check(text.find("return false;") != text.rfind("return false;"));
   t.expressions[1].expression = TreeLiteral{NullLiteral{}};
   Check(Plan(t).statements[4].branch == ReadableBranch::kReturnNull);
+  auto alternative = t;
+  alternative.statements[6].statement = DebuggerStmt{};
+  alternative.expressions.pop_back();
+  const auto arms = Print(alternative);
+  Check(arms.find("exit") == std::string::npos);
+  Check(arms.find("} else {") != std::string::npos);
+  Check(arms.find("debugger;") < arms.find("} else {"));
+  Check(arms.rfind("debugger;") > arms.find("} else {"));
+  auto local = t;
+  local.names = {u"result"};
+  local.symbols = {{{1},{0},BindingKind::kCompilerTemporary,DeclarationKind::kLet,
+                    NameEvidence::kSynthesized,{}}};
+  local.expressions[1].expression = SymbolExpr{{0}};
+  auto inert = Inputs(local);
+  inert.b.literals.resize(1);
+  const auto direct = [&] {
+    return BuildReadableStatements(local,inert.b,inert.n,inert.l,nullptr).statements[4].branch;
+  };
+  Check(direct() == ReadableBranch::kReturnLocal);
+  inert.b.evaluations[1] = ExpressionEvaluation::kRequired;
+  Check(direct() != ReadableBranch::kReturnLocal);
   auto projected = Inputs(t);
   projected.b.replacements[1] = ExprId{0};
   Check(BuildReadableStatements(t,projected.b,projected.n,projected.l,nullptr)
         .statements[4].branch != ReadableBranch::kReturnNull);
+}
+void CheckSearchCompletion() {
+  auto t = Branch(0);
+  t.names = {u"item"};
+  t.symbols = {{{0},{0},BindingKind::kParameter,DeclarationKind::kParameter,
+                NameEvidence::kSynthesized,{}}};
+  t.parameters.push_back({{0},{}});
+  for (unsigned parent : {1U,2U,3U,3U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.labels = {{1}};
+  t.children = {{1},{2},{4},{5},{8},{9}};
+  t.expressions = {{SymbolExpr{{0}},{0}}, {SymbolExpr{{0}},{0}},
+                   {TreeLiteral{NullLiteral{}},{0}},
+                   {AssignmentExpr{SymbolTarget{{0}},{2}},{0}}};
+  t.statements = {{BlockStmt{{1},0,1},{0}},
+      {BlockStmt{{2},1,2,LabelId{0}},{0}},
+      {ForOfStmt{{0},{0},{3},ForOfBinding::kAssignment,{}},{0}},
+      {BlockStmt{{3},3,1},{0}}, {ExpressionStmt{{3}},{0}},
+      {IfStmt{{1},{6},StmtId{7}},{0}},
+      {BlockStmt{{4},4,1},{0}}, {BlockStmt{{5},5,1},{0}},
+      {BreakStmt{{1},LabelId{0}},{0}}, {BreakStmt{{1},LabelId{0}},{0}}};
+  const auto plan = Plan(t);
+  Check(plan.match_binding && plan.statements[1].omit_label);
+  Check(plan.statements[8].branch == ReadableBranch::kMatchBreak);
+  Check(plan.statements[9].branch == ReadableBranch::kMatchBreak);
+  const auto text = Print(t);
+  Check(text.find("exit") == std::string::npos && text.find("if (!matched") != std::string::npos);
+  auto nested = t;
+  nested.scopes.push_back({ScopeKind::kBlock,ScopeId{4}});
+  nested.children.push_back({8});
+  nested.children[4] = {10};
+  nested.statements.push_back({LoopStmt{{11},{}},{0}});
+  nested.statements.push_back({BlockStmt{{6},6,1},{0}});
+  Check(!Plan(nested).statements[1].omit_label);
+}
+void CheckGuardedDispatch() {
+  auto t = Branch(0);
+  t.names = {u"kind"};
+  t.symbols = {{{0},{0},BindingKind::kParameter,DeclarationKind::kParameter,
+                NameEvidence::kSynthesized,{}}};
+  t.parameters.push_back({{0},{}});
+  t.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  t.statements[0].statement = BlockStmt{{1},0,1};
+  t.statements.push_back({BlockStmt{{2},1,3,LabelId{0}},{0}});
+  t.labels = {{1}};
+  t.children = {{1},{2},{8},{14}};
+  for (unsigned i=0; i<3; ++i) {
+    const unsigned id=2+6*i, scope=3+2*i, expr=3*i, offset=4+4*i;
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{scope}});
+    t.labels.push_back({id});
+    t.expressions.push_back({SymbolExpr{{0}},{0}});
+    t.expressions.push_back({TreeLiteral{IntegerLiteral{static_cast<int>(i)}},{0}});
+    t.expressions.push_back({BinaryExpr{analysis::BinaryOperator::kStrictNotEqual,
+                                       {expr},{expr+1}},{0}});
+    t.children.insert(t.children.end(),{{id+1},{id+4},{id+5},{id+3}});
+    t.statements.insert(t.statements.end(),{
+        {BlockStmt{{scope},offset,3,LabelId{i+1}},{0}},
+        {IfStmt{{expr+2},{id+2},{}},{0}},
+        {BlockStmt{{scope+1},offset+3,1},{0}},
+        {BreakStmt{{id},LabelId{i+1}},{0}},
+        {DebuggerStmt{},{0}}, {BreakStmt{{1},LabelId{0}},{0}}});
+  }
+  const auto text = Print(t);
+  Check(text.find("switch (") != std::string::npos);
+  Check(text.find("case 2:") != std::string::npos);
+  Check(text.find("exit") == std::string::npos);
+  // Case 0 has a private effect before the common Boolean write.
+  // Case 1 must enter at the write, not at case 0's debugger.
+  auto shared = t;
+  shared.names.push_back(u"result");
+  shared.symbols.push_back({{1},{1},BindingKind::kLocal,DeclarationKind::kLet,
+                            NameEvidence::kSynthesized,{}});
+  shared.expressions.insert(shared.expressions.end(),{
+      {TreeLiteral{BooleanLiteral{false}},{0}},
+      {AssignmentExpr{SymbolTarget{{1}},{9}},{0}},
+      {TreeLiteral{BooleanLiteral{false}},{0}},
+      {AssignmentExpr{SymbolTarget{{1}},{11}},{0}},
+      {SymbolExpr{{1}},{0}}});
+  shared.statements.insert(shared.statements.end(),{
+      {DeclarationStmt{{1},{}},{0}}, {ExpressionStmt{{10}},{0}},
+      {ReturnStmt{ExprId{13}},{0}}});
+  shared.statements[12].statement = ExpressionStmt{{12}};
+  shared.children = {{20},{1},{22},{2},{8},{14},{3},{6},{21},{7},{5},
+                     {9},{12},{13},{11},{15},{18},{19},{17}};
+  shared.statements[0].statement = BlockStmt{{1},0,3};
+  shared.statements[1].statement = BlockStmt{{2},3,3,LabelId{0}};
+  shared.statements[2].statement = BlockStmt{{3},6,4,LabelId{1}};
+  for (auto id : {4U,8U,10U,14U,16U})
+    std::get<BlockStmt>(shared.statements[id].statement).first_child += 3;
+  const auto fallthrough = Print(shared);
+  const auto start = fallthrough.find("case 0:");
+  const auto next = fallthrough.find("case 1:");
+  Check(start < fallthrough.find("debugger;") && fallthrough.find("debugger;") < next);
+  Check(fallthrough.find("break;",start) > next);
+  Check(fallthrough.find("false") > next && fallthrough.find("false") != std::string::npos);
+  shared.expressions[11].expression = TreeLiteral{BooleanLiteral{true}};
+  const auto different = Print(shared);
+  Check(different.find("break;") < different.find("case 1:"));
+  std::get<BinaryExpr>(t.expressions[5].expression).operation =
+      analysis::BinaryOperator::kStrictEqual;
+  Check(Print(t).find("switch (") == std::string::npos);
 }
 void CheckSharedArmContinuation() {
   auto t = Branch(0);
@@ -456,6 +579,8 @@ void CheckTailResults() {
 int main(int argc,char**){
  CheckTailResults();
  CheckLiteralContinuation();
+ CheckSearchCompletion();
+ CheckGuardedDispatch();
  CheckSharedArmContinuation();
  CheckControlSurface();
  CheckJoinedExits();

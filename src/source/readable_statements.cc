@@ -489,11 +489,157 @@ struct Continuations {
       if (!jump || !jump->label || !Simple(id) || Row(id).omit_break) continue;
       const auto target = jump->target;
       const auto* b = Get<BlockStmt>(target);
-      if (!b || !b->child_count || !Simple(target) || removed[jump->label->value]) continue;
+      if (!b || !b->child_count || !Simple(target)) continue;
       if (LocalLoop(id,At(*b,b->child_count-1))) {
         Row(id).branch = Style::kLoopExit;
         ++removed[jump->label->value];
       }
+    }
+  }
+  // A detached list has two distinct ends: child zero stays inside
+  // its label, but the suffix completes at the original transfer site.
+  // Reconstruct only normal tail edges after all moves have settled.
+  // Never follow a synthetic join, which still has an explicit transfer.
+  void MovedTails(std::pmr::vector<std::uint32_t>& removed) {
+    if (out.continuation.empty()) return;
+    std::pmr::vector<StmtId> site(order.get_allocator());
+    for (auto edge : transfers) {
+      if (Row(edge).branch != Style::kRelocate) continue;
+      if (site.empty()) site.resize(tree.statements.size(),tree.body);
+      site[out.continuation[edge.value].value] = edge;
+    }
+    if (site.empty()) return;
+    for (auto edge : transfers) {
+      const auto* jump = Get<BreakStmt>(edge);
+      if (!jump || !jump->label || !Simple(edge) || Row(edge).omit_break ||
+          Row(edge).plain_break || !Get<BlockStmt>(jump->target)) continue;
+      auto item = edge;
+      bool moved = false;
+      while (item != jump->target && item != tree.body) {
+        const auto parent = facts[item.value].parent;
+        const auto style = Row(parent).branch;
+        if (!Clear(parent)) break;
+        if (const auto* block = Get<BlockStmt>(parent)) {
+          if (style == Style::kDetached) {
+            if (item != At(*block,0)) {
+              if (item != At(*block,block->child_count-1) || site[parent.value] == tree.body) break;
+              item = site[parent.value];
+              moved = true;
+              continue;
+            }
+          } else if ((style != Style::kFlat && !Simple(parent)) ||
+                     item != At(*block,block->child_count-1)) break;
+        } else if (const auto* test = Get<IfStmt>(parent)) {
+          if (!(Simple(parent) || (style == Style::kEndThen && test->alternate == item) ||
+                (style == Style::kEndElse && test->consequent == item) ||
+                (style == Style::kDropElse && test->consequent == item) ||
+                (style == Style::kInvert && test->alternate == item))) break;
+        } else break;
+        item = parent;
+      }
+      if (!moved || item != jump->target) continue;
+      const auto arm = facts[edge.value].parent;
+      const auto* body = Get<BlockStmt>(arm);
+      if (!body) continue;
+      if (body->child_count == 1) {
+        const auto owner = facts[arm.value].parent;
+        const auto* test = Get<IfStmt>(owner);
+        if (!test || !test->alternate || !Simple(owner) || body->label ||
+            !facts[arm.value].plain_scope) continue;
+        Row(owner).branch = test->consequent == arm ? Style::kInvert : Style::kDropElse;
+      }
+      Row(edge).omit_break = true;
+      ++removed[jump->label->value];
+    }
+  }
+
+  // A branch finishing at the end of this very block bypasses precisely
+  // the remaining siblings. Keep any prefix effects inside that arm and
+  // make the rest its alternative. Only split a lexical scope if the
+  // binding projection proves the moved declarations private to the suffix.
+  void Alternatives(const std::pmr::vector<std::uint32_t>& uses,
+                    std::pmr::vector<std::uint32_t>& removed,
+                    std::pmr::vector<StmtId>& tests) {
+    for (auto id : tree.labels) {
+      const auto* block = Get<BlockStmt>(id);
+      if (!block || !block->label || !Simple(id) || !facts[id.value].plain_scope ||
+          block->child_count < 2) continue;
+      const auto key = block->label->value;
+      if (removed[key] >= uses[key]) continue;
+      tests.clear();
+      bool safe = true;
+      for (unsigned i = 0; i < block->child_count; ++i) {
+        const auto child = At(*block,i);
+        const auto style = Row(child).branch;
+        if (style == Style::kGuardSuffix || style == Style::kExitTail ||
+            style == Style::kGuardTail || style == Style::kMatchLoop ||
+            style == Style::kMatchBody || style == Style::kCaseTail ||
+            (!tests.empty() && !LocalDeclaration(child))) { safe = false; break; }
+        const auto* branch = Get<IfStmt>(child);
+        if (!branch || branch->alternate || !Simple(child) || i+1 == block->child_count) continue;
+        const auto arm = branch->consequent;
+        const auto* body = Get<BlockStmt>(arm);
+        if (!body || body->label || !Simple(arm) || !body->child_count ||
+            !facts[arm.value].plain_scope) continue;
+        const auto last = At(*body,body->child_count-1);
+        const auto* jump = Get<BreakStmt>(last);
+        if (jump && jump->target == id && jump->label == block->label && Simple(last) &&
+            !Row(last).omit_break && !Row(last).plain_break) tests.push_back(child);
+      }
+      if (!safe || tests.empty() || tests.size() + removed[key] != uses[key] ||
+          tests.size() + facts[id.value].depth > 10) continue;
+      for (auto test : tests) {
+        const auto& body = *Get<BlockStmt>(Get<IfStmt>(test)->consequent);
+        if (body.child_count == 1) Row(test).branch = Style::kGuardSuffix;
+        else {
+          Row(test).branch = Style::kElseSuffix;
+          Row(At(body,body.child_count-1)).omit_break = true;
+        }
+      }
+      removed[key] = uses[key];
+    }
+  }
+
+  // A search loop with explicit success transfers and a fallback after
+  // exhaustion needs one outcome, regardless of how many arms succeed.
+  // Admit only transfers to the same destination from the innermost loop.
+  void SearchLoops(const std::pmr::vector<std::uint32_t>& uses,
+                   std::pmr::vector<std::uint32_t>& removed) {
+    if (!tree.native_capture_slots.empty()) return;
+    // Bucket eligible edges by destination without rescanning all
+    // transfers per loop. An ineligible reference prevents publication.
+    std::pmr::vector<unsigned> hits(order.get_allocator());
+    for (auto jump : transfers) {
+      const auto* br = Get<BreakStmt>(jump);
+      if (!br || !br->label || !Simple(jump) || Row(jump).omit_break ||
+          Row(jump).plain_break || removed[br->label->value]) continue;
+      const auto id = br->target;
+      const auto* block = Get<BlockStmt>(id);
+      if (!block || !block->label || !Simple(id) || !facts[id.value].plain_scope ||
+          facts[id.value].writes_outer_match || block->child_count < 2) continue;
+      const auto loop = At(*block,0);
+      if (Get<LoopStmt>(loop) || !LocalLoop(jump,loop)) continue;
+      if (hits.empty()) hits.resize(uses.size());
+      const auto key = br->label->value;
+      if (++hits[key] != uses[key]) continue;
+      bool safe = true, fallback = false;
+      for (unsigned i=1; i<block->child_count; ++i) {
+        const auto child = At(*block,i);
+        if (Hidden(child) || (Get<BreakStmt>(child) && Row(child).omit_break)) continue;
+        if (!Get<ExpressionStmt>(child) || !Simple(child)) { safe=false; break; }
+        fallback = true;
+      }
+      if (!safe || !fallback) continue;
+      out.match_binding = true;
+      Row(id).branch = Style::kMatchScope;
+      Row(loop).branch = Style::kMatchLoop;
+      removed[key] = hits[key];
+    }
+    if (hits.empty()) return;
+    for (auto edge : transfers) {
+      const auto* br = Get<BreakStmt>(edge);
+      if (br && br->label && hits[br->label->value] == uses[br->label->value] &&
+          Row(br->target).branch == Style::kMatchScope) Row(edge).branch = Style::kMatchBreak;
     }
   }
   // Copy only lexical-independent constants. The original return keeps
@@ -709,8 +855,51 @@ struct Continuations {
   // Exact normal successor of each printed region. Separate barriers at
   // handlers, loops and projected statements prevent crossing their exits.
   // A detached suffix runs at its original transfer, never after child 0.
+  // Thread an exit through a terminal successor only when all intervening
+  // lexical scopes are transparent. A loop, handler, projected case or
+  // detached suffix can change the meaning of an abrupt completion.
+  Style DirectCompletion(StmtId jump, StmtId target, StmtId after) const {
+    if (!Simple(after) || !Simple(target) || !tree.native_capture_slots.empty()) return Style::kKeep;
+    const auto* stop = Get<BreakStmt>(after);
+    const auto* advance = Get<ContinueStmt>(after);
+    const auto* ret = Get<ReturnStmt>(after);
+    if (!stop && !advance && !ret) return Style::kKeep;
+    const auto parent = facts[after.value].parent;
+    if (!Get<BlockStmt>(parent) || !Simple(parent)) return Style::kKeep;
+    if (stop && (stop->label || Row(after).omit_break || !Loop(stop->target))) return Style::kKeep;
+    if (advance && (advance->label || Row(after).omit_continue || Row(after).plain_break ||
+                    !Loop(advance->target))) return Style::kKeep;
+    if (ret && (!ret->value || ret->implicit_receiver || !bindings.derived_super_prefixes.empty() ||
+        !bindings.frame_resets_return.empty() || !bindings.frame_transfers_return.empty())) return Style::kKeep;
+    auto p = facts[jump.value].parent;
+    while (p != parent) {
+      if (p == tree.body || !Simple(p) || (!Get<BlockStmt>(p) && !Get<IfStmt>(p)) ||
+          (ret && Get<BlockStmt>(p) && !facts[p.value].plain_scope)) return Style::kKeep;
+      p = facts[p.value].parent;
+    }
+    if (stop) return Style::kLoopExit;
+    if (advance) return Style::kContinue;
+    // Read exactly the same storage. Do not duplicate a getter, cell,
+    // parameter transport or a substituted initializer expression.
+    const auto expr = *ret->value;
+    const auto* read = std::get_if<SymbolExpr>(&tree.expressions[expr.value].expression);
+    if (!read || read->loading != analysis::ModuleLoading::kOrdinary ||
+        bindings.replacements[expr.value] || bindings.literals.empty() ||
+        bindings.evaluations[expr.value] != ExpressionEvaluation::kInert ||
+        bindings.ReadLiteral(expr,read->symbol) ||
+        bindings.ReadBinding(expr,read->symbol) != read->symbol ||
+        bindings.Storage(read->symbol) != read->symbol ||
+        (!nullish.projections.empty() && nullish.projections[expr.value]) ||
+        (!nullish.expression_prefixes.empty() && nullish.expression_prefixes[expr.value]))
+      return Style::kKeep;
+    const auto& symbol = tree.symbols[read->symbol.value];
+    if (symbol.kind != BindingKind::kCompilerTemporary || symbol.scope != tree.body_scope)
+      return Style::kKeep;
+    return Style::kReturnLocal;
+  }
   void NormalExits(const std::pmr::vector<std::uint32_t>& uses,
-                   std::pmr::vector<std::uint32_t>& removed) {
+                   std::pmr::vector<std::uint32_t>& removed,
+                   std::pmr::vector<StmtId>& tests) {
     std::pmr::vector<StmtId> next(tree.statements.size(),tree.body,order.get_allocator());
     for (auto id:order) {
       const auto style=Row(id).branch;
@@ -773,7 +962,8 @@ struct Continuations {
         if (next[id.value]==after) {
           Row(id).omit_break=true;
         } else {
-          const auto result = ReturnStyle(after);
+          auto result = ReturnStyle(after);
+          if (result == Style::kKeep) result = DirectCompletion(id,br->target,after);
           if (result == Style::kKeep) continue;
           auto ancestor=p;
           while (ancestor!=br->target && ancestor!=tree.body &&
@@ -781,6 +971,7 @@ struct Continuations {
             ancestor=facts[ancestor.value].parent;
           if (ancestor!=br->target) continue;
           Row(id).branch=result;
+          if (result == Style::kReturnLocal) Link(id,after);
         }
         ++removed[br->label->value];
       } else if (Get<TryStmt>(id) || Loop(id) || Get<SwitchStmt>(id) || Get<SwitchCaseStmt>(id)) {
@@ -791,6 +982,8 @@ struct Continuations {
         StatementChildren(tree,id,[&](StmtId child) { next[child.value]=after; });
       }
     }
+    // Prefer an ordinary else over introducing a synthetic match flag.
+    Alternatives(uses, removed, tests);
     if (!tree.native_capture_slots.empty()) return;
     // If a single path reaching a join skips its suffix, preserve just
     // the outcome of that path. Never turn an intervening effect into a
@@ -943,7 +1136,7 @@ struct StructuredBranches {
   const LoopSyntax& loops;
   const std::pmr::vector<std::uint8_t>& bound;
   std::vector<ReadableStatement>& plan;
-  const Continuations& control;
+  Continuations& control;
 
   bool Clear(StmtId id) const { return !Projected(id, bindings, nullish, loops); }
   const BlockStmt* Wrapper(StmtId id) const {
@@ -1063,6 +1256,221 @@ struct StructuredBranches {
       if (!std::holds_alternative<ExpressionStmt>(node)) return Arm::kUnsafe;
     }
     return Arm::kFallsThrough;
+  }
+  // Only explicit labelled transfers may cross a new switch. A previously
+  // shortened break would silently acquire a different destination.
+  const BreakStmt* Transfer(StmtId id) const {
+    const auto* jump = control.Get<BreakStmt>(id);
+    const auto& row = plan[id.value];
+    return jump && jump->label && control.Simple(id) && !row.omit_break &&
+           !row.plain_break ? jump : nullptr;
+  }
+  // Follow the already proven single-entry continuation, not the numeric
+  // order of statements. An intervening effect or scope ends the dispatch.
+  std::optional<StmtId> MissEdge(StmtId arm) const {
+    const auto* wrapper = Wrapper(arm);
+    if (!wrapper || plan[arm.value].branch != ReadableBranch::kFlat) return {};
+    const auto link = control.At(*wrapper,0);
+    if (plan[link.value].branch != ReadableBranch::kRelocate) return {};
+    const auto target = control.out.continuation[link.value];
+    const auto* block = control.Get<BlockStmt>(target);
+    if (!block || block->child_count < 2 || !control.facts[target.value].plain_scope ||
+        plan[target.value].branch != ReadableBranch::kDetached) return {};
+    for (unsigned i = 1; i+1 < block->child_count; ++i)
+      if (!control.Hidden(control.At(*block,i))) return {};
+    return control.At(*block,block->child_count-1);
+  }
+  std::optional<StmtId> JumpOnly(StmtId body) const {
+    const auto* b = control.Get<BlockStmt>(body);
+    if (!b || b->label || !b->child_count || !control.facts[body.value].plain_scope ||
+        !control.Simple(body)) return {};
+    for (unsigned i = 0; i + 1 < b->child_count; ++i)
+      if (!control.Hidden(control.At(*b,i))) return {};
+    const auto last = control.At(*b,b->child_count-1);
+    return Transfer(last) ? std::optional{last} : std::nullopt;
+  }
+  void TransferCases(StmtId head, std::pmr::vector<StmtId>& run) const {
+    using Style = ReadableBranch;
+    auto id = head;
+    std::optional<SymbolId> key;
+    run.clear();
+    while (plan[id.value].branch == Style::kEndThen) {
+      const auto* test = Branch(id);
+      if (!test || !test->alternate || !JumpOnly(test->consequent)) break;
+      const auto current = Selector(*test,run.empty());
+      if (!current || (key && current != key)) break;
+      key = current;
+      run.push_back(id);
+      const auto next = MissEdge(*test->alternate);
+      if (!next) break;
+      id = *next;
+    }
+    if (run.size() < 3) return;
+    std::optional<StmtId> previous;
+    for (std::size_t i = 0; i < run.size(); ++i) {
+      const auto item = run[i];
+      const auto body = Branch(item)->consequent;
+      const auto jump = *JumpOnly(body);
+      auto& row = plan[item.value];
+      row.branch = Style::kTransferCase;
+      row.join_previous = item != head;
+      row.next_case = item != run.back();
+      if (previous && Transfer(*previous)->target == Transfer(jump)->target)
+        plan[run[i-1].value].grouped_case = true;
+      plan[body.value].branch = Style::kInlineTransfer;
+      previous = jump;
+    }
+  }
+
+  // Equality of the printed text would not prove equality of a store.
+  // Only combine the same local slot and the same primitive Boolean.
+  std::optional<std::pair<SymbolId,bool>> BooleanStore(StmtId id) const {
+    const auto* effect = control.Get<ExpressionStmt>(id);
+    if (!effect || !control.Simple(id) || !Native(effect->expression)) return {};
+    const auto* write = std::get_if<AssignmentExpr>(&tree.expressions[effect->expression.value].expression);
+    if (!write || !Native(write->value)) return {};
+    const auto* target = std::get_if<SymbolTarget>(&write->target);
+    const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[write->value.value].expression);
+    const auto* value = literal ? std::get_if<BooleanLiteral>(literal) : nullptr;
+    if (!target || !value || bindings.Storage(target->symbol) != target->symbol) return {};
+    const auto kind = tree.symbols[target->symbol.value].kind;
+    if (kind != BindingKind::kLocal && kind != BindingKind::kCompilerTemporary) return {};
+    return std::pair{target->symbol,value->value};
+  }
+  // A local skip on inequality followed by a transfer is one case, even
+  // when the input tree represents each comparison in a separate block.
+  // Keep the original case scope and require an explicit terminal edge.
+  void GuardCases(StmtId owner, const BlockStmt& list, std::pmr::vector<StmtId>& run,
+                  const std::pmr::vector<std::uint32_t>& uses,
+                  std::pmr::vector<std::uint32_t>& removed) const {
+    using Style = ReadableBranch;
+    if (!list.label || list.child_count < 3 || !Clear(owner) ||
+        (plan[owner.value].branch != Style::kKeep &&
+         plan[owner.value].branch != Style::kDetached)) return;
+    // Child zero of a detached region is printed elsewhere. It can never
+    // share a lexical switch with the rest of this list.
+    const bool detached = plan[owner.value].branch == Style::kDetached;
+    for (unsigned i = detached ? 1U : 0U; i + 2 < list.child_count; ++i) {
+      std::optional<SymbolId> key;
+      run.clear();
+      auto j = i;
+      for (; j < list.child_count; ++j) {
+        const auto id = control.At(list,j);
+        const auto* b = control.Get<BlockStmt>(id);
+        if (!b || !b->label || b->child_count < 2 || !control.Simple(id) ||
+            !control.facts[id.value].plain_scope || uses[b->label->value] != 1 ||
+            removed[b->label->value] != 1) break;
+        const auto guard = control.At(*b,0);
+        const auto* test = Branch(guard);
+        const auto& row = plan[guard.value];
+        if (!test || test->alternate || row.branch != Style::kGuardSuffix ||
+            row.join_next || row.join_previous) break;
+        const auto current = Selector(*test,run.empty(),true);
+        if (!current || (key && key != current)) break;
+        const auto jump = control.At(*b,b->child_count-1);
+        const auto* edge = control.Get<BreakStmt>(jump);
+        if (!Transfer(jump) && !(j + 1 == list.child_count && edge &&
+            edge->target == owner && control.Simple(jump) && plan[jump.value].omit_break)) break;
+        bool safe = true;
+        for (unsigned k = 1; k + 1 < b->child_count; ++k) {
+          const auto child = control.At(*b,k);
+          if (control.facts[child.value].captures_break ||
+              (!control.Hidden(child) && !control.Simple(child))) { safe = false; break; }
+        }
+        if (!safe) break;
+        key = current;
+        run.push_back(id);
+      }
+      if (run.empty()) continue;
+      i = j-1;
+      // The last inequality owns the default. Its matching edge executes
+      // only the remaining effects. Do not capture a loop break or move a
+      // declaration under a new lexical scope.
+      bool tail = false;
+      if (j + 1 < list.child_count && control.facts[owner.value].plain_scope &&
+          control.Simple(owner)) {
+        const auto last = control.At(list,j);
+        const auto* test = Branch(last);
+        if (test && !test->alternate && control.Simple(last) && Selector(*test,false,true) == key) {
+          const auto* arm = Wrapper(test->consequent);
+          if (arm) {
+            const auto edge = control.At(*arm,0);
+            tail = Transfer(edge) != nullptr;
+            if (plan[edge.value].branch == Style::kRelocateJoin) {
+              const auto target = control.out.continuation[edge.value];
+              const auto* suffix = control.Get<BlockStmt>(target);
+              tail = suffix && plan[target.value].branch == Style::kDetached;
+              for (unsigned k = 1; tail && k < suffix->child_count; ++k) {
+                const auto child = control.At(*suffix,k);
+                tail = control.Get<ExpressionStmt>(child) && control.Simple(child);
+              }
+            }
+          }
+          for (unsigned k = j+1; tail && k < list.child_count; ++k) {
+            const auto child = control.At(list,k);
+            tail = control.Get<ExpressionStmt>(child) && control.Simple(child);
+          }
+        }
+      }
+      // Include preceding equality guards with exactly the same selector.
+      // Only a direct labelled transfer is admissible as their entire arm.
+      auto first = j - static_cast<unsigned>(run.size());
+      while (first > (detached ? 1U : 0U)) {
+        const auto before = control.At(list,first-1);
+        const auto* test = Branch(before);
+        if (!test || test->alternate || !control.Simple(before) ||
+            !JumpOnly(test->consequent) || Selector(*test) != key ||
+            Selector(*Branch(control.At(*control.Get<BlockStmt>(run.front()),0)),false,true) != key)
+          break;
+        --first;
+      }
+      if (j - first + tail < 3) continue;
+      const auto guard_start = j - static_cast<unsigned>(run.size());
+      for (auto pos = first; pos < guard_start; ++pos) {
+        const auto before = control.At(list,pos);
+        auto& row = plan[before.value];
+        row.branch = pos == first ? Style::kDispatch : Style::kCase;
+        row.next_case = true;
+        if (pos + 1 < guard_start) {
+          const auto lhs = *JumpOnly(Branch(before)->consequent);
+          const auto rhs = *JumpOnly(Branch(control.At(list,pos+1))->consequent);
+          row.grouped_case = Transfer(lhs)->target == Transfer(rhs)->target;
+        }
+      }
+      if (tail) {
+        const auto last = control.At(list,j);
+        plan[last.value].branch = Style::kCaseTail;
+        control.Link(last,owner);
+      }
+      std::optional<StmtId> previous;
+      std::optional<std::pair<SymbolId,bool>> store;
+      for (auto item : run) {
+        const auto& b = *control.Get<BlockStmt>(item);
+        const auto guard = control.At(b,0);
+        auto& row = plan[item.value];
+        row.branch = Style::kGuardCase;
+        row.next_case = tail || item != run.back();
+        plan[guard.value].branch = Style::kCaseKey;
+        plan[guard.value].join_previous = item != run.front() || first != guard_start;
+        const auto jump = control.At(b,b.child_count-1);
+        const auto* edge = control.Get<BreakStmt>(jump);
+        if ((tail || j == list.child_count) && edge->target == owner && !plan[jump.value].omit_break) {
+          plan[jump.value].plain_break = true;
+          ++removed[list.label->value];
+        }
+        // A preceding case may have a non-empty prefix. Preserve those
+        // effects and fall through only to a case containing the shared
+        // store and transfer alone, never into another prefix.
+        const auto current = b.child_count >= 3 && edge->target == owner
+            ? BooleanStore(control.At(b,b.child_count-2)) : std::nullopt;
+        if (previous && b.child_count == 3 && current && store == current)
+          plan[previous->value].grouped_case = true;
+        previous = item;
+        store = current;
+      }
+      if (tail && store && j+2 == list.child_count && BooleanStore(control.At(list,j+1)) == store)
+        plan[run.back().value].grouped_case = true;
+    }
   }
   void Dispatch(const BlockStmt& block, std::uint32_t first, StmtId head,
                 std::pmr::vector<StmtId>& run) const {
@@ -1614,7 +2022,19 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
       if (empty[b->alternate->value]) control.Row(id).branch = ReadableBranch::kDropElse;
       else if (empty[b->consequent.value]) control.Row(id).branch = ReadableBranch::kInvert;
     }
-    if (!label_uses.empty()) control.NormalExits(label_uses,removed_uses);
+    if (!label_uses.empty()) {
+      control.NormalExits(label_uses,removed_uses,run);
+      // Visit the relocated source before its enclosing continuation.
+      for (auto it = control.order.rbegin(); it != control.order.rend(); ++it) {
+        const auto id = *it;
+        if (control.Row(id).branch == ReadableBranch::kEndThen)
+          branches.TransferCases(id,run);
+        if (const auto* list = control.Get<BlockStmt>(id))
+          branches.GuardCases(id,*list,run,label_uses,removed_uses);
+      }
+      control.SearchLoops(label_uses,removed_uses);
+      control.MovedTails(removed_uses);
+    }
   }
   if (!label_uses.empty()) for(std::size_t i=0;i<count;++i){
     if (const auto* block = std::get_if<BlockStmt>(&tree.statements[i].statement); block && block->label && block->label->value < label_uses.size())
