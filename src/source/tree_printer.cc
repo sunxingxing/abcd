@@ -4304,11 +4304,11 @@ class TreePrinter {
     const auto& test = Tree().expressions[label.test.value].expression;
     BeginExpression(label.test);
     if (const auto* either = std::get_if<LogicalExpr>(&test)) {
-      Push(DispatchLabel{either->right, label.depth, false, false, CaseSelectorOnRight(Tree(),either->right)});
+      Push(DispatchLabel{either->right, label.depth, false, false, Variables().readable.SelectorOnRight(either->right)});
       Push(Indent{label.depth + 1});
       Push(std::string_view(":\n"));
       Push(DispatchLabel{either->left, label.depth, label.first, label.list_item,
-                         CaseSelectorOnRight(Tree(),either->left), label.terminal_default});
+                         Variables().readable.SelectorOnRight(either->left), label.terminal_default});
       return;
     }
     const auto* negation = std::get_if<UnaryExpr>(&test);

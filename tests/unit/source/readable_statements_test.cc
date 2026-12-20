@@ -214,6 +214,29 @@ void CheckControlSurface() {
   Check(oriented.find("case 2:") < oriented.find("return 3;"));
   Check(oriented.find("return 3;") < oriented.find("default:"));
   Check(oriented.find("default:") < oriented.find("debugger;"));
+  {
+    // On a miss of both keys the consequent owns the remaining dispatch.
+    // The negated first comparison and reversed second one share a body.
+    auto multiple = reversed;
+    auto& first = std::get<IfStmt>(multiple.statements[1].statement);
+    const auto base = static_cast<std::uint32_t>(multiple.expressions.size());
+    multiple.expressions.insert(multiple.expressions.end(), {
+        {SymbolExpr{{0}}, {0}}, {TreeLiteral{IntegerLiteral{17}}, {0}},
+        {BinaryExpr{analysis::BinaryOperator::kStrictNotEqual,{base+1},{base}}, {0}},
+        {LogicalExpr{TreeLogical::kAnd,first.condition,{base+2}}, {0}}});
+    first.condition = ExprId{base+3};
+    const auto code = Print(multiple);
+    Check(code.find("switch (key)") != std::string::npos);
+    Check(code.find("case 0:") < code.find("case 17:") &&
+          code.find("case 17:") < code.find("return 1;") &&
+          code.find("return 1;") < code.find("case 1:") &&
+          code.find("default:") < code.find("debugger;"));
+    auto& other = std::get<BinaryExpr>(multiple.expressions[base+2].expression);
+    other.operation = analysis::BinaryOperator::kStrictEqual;
+    Check(Print(multiple).find("switch") == std::string::npos);
+    other.operation = analysis::BinaryOperator::kNotEqual;
+    Check(Print(multiple).find("switch") == std::string::npos);
+  }
   std::get<BinaryExpr>(reversed.expressions[6].expression).operation =
       analysis::BinaryOperator::kStrictEqual;
   Check(Print(reversed).find("switch") == std::string::npos);
