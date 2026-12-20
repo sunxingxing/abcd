@@ -17,6 +17,9 @@ enum class ControlTermination : std::uint8_t { kNormal, kAbrupt, kExitless };
 // Source return remains abrupt. A normalized completion owner can additionally
 // require its exact terminal to stay outside a cleanup loop, regardless of PCs.
 enum class ControlCompletion : std::uint8_t { kOrdinary, kPreserving, kAfterClose };
+// A leaf kind never replaces its identity: distinct loop transfers, throws
+// or close operations can have identical kinds and different destinations.
+enum class AbruptKind : std::uint8_t { kOpaque, kReturn, kThrow, kBreak, kContinue };
 // Eligibility of this unit inside a decision's condition prefix. A loop
 // summary can be emitted as part of a statement region. Try and protocol
 // boundaries retain independent control ownership.
@@ -31,8 +34,8 @@ inline bool IsLinearPrefix(ControlPrefixPlacement placement) {
 struct ControlVertex {
   ControlArcId first_arc;
   std::uint8_t arc_count;
-  ControlTermination termination = ControlTermination::kNormal;
-  ControlCompletion completion = ControlCompletion::kOrdinary;
+  ControlTermination termination : 2 = ControlTermination::kNormal;
+  ControlCompletion completion : 2 = ControlCompletion::kOrdinary;
   ControlPrefixPlacement prefix : 4 = ControlPrefixPlacement::kLinear;
   // Exit-corridor ownership is independent of decision-prefix placement.
   bool acquires_iterator : 1 = false;
@@ -41,14 +44,67 @@ struct ControlVertex {
   // Projection facts independent of ordinary prefix and terminal kinds.
   bool try_transfer : 1 = false;
   bool yield_return_test : 1 = false;
+  AbruptKind abrupt : 3 = AbruptKind::kOpaque;
+
+  void MarkAbrupt(AbruptKind kind) {
+    termination = ControlTermination::kAbrupt;
+    abrupt = kind;
+  }
+  // An empty Commit may still represent its preceding Before operation.
+  // A nonterminal phase must not erase a known source completion.
+  void ObserveOperation(const analysis::ValueOperation& op) {
+    if (analysis::IsValueOperation<analysis::ValueReturn>(op)) MarkAbrupt(AbruptKind::kReturn);
+    else if (analysis::IsValueOperation<analysis::ValueThrow>(op)) MarkAbrupt(AbruptKind::kThrow);
+  }
+  void ObserveBlock(const analysis::ValueProgram& graph, const analysis::WorkBlock& block) {
+    if (block.op_count)
+      ObserveOperation(graph.ops[block.first_op.value + block.op_count - 1].operation);
+  }
 };
+
+// Summary of the reachable exits of an acyclic control view. Union is
+// idempotent at joins; no exit lists or duplicated transfer sources.
+// Protected describes the path, including a close followed by a normal
+// successor. It must survive a union even when all leaves are returns.
+class ControlCompletions {
+ public:
+  explicit ControlCompletions(const ControlVertex& vertex) {
+    if (vertex.completion != ControlCompletion::kOrdinary || vertex.try_transfer ||
+        vertex.acquires_iterator || vertex.prefix == ControlPrefixPlacement::kExcluded)
+      bits_ |= kProtected;
+    if (vertex.arc_count) return;
+    switch (vertex.termination) {
+      case ControlTermination::kNormal: bits_ |= kNormal; break;
+      case ControlTermination::kExitless: bits_ |= kExitless; break;
+      case ControlTermination::kAbrupt: bits_ |= Bit(vertex.abrupt); break;
+    }
+  }
+  ControlCompletions() = default;
+  void Include(ControlCompletions child) { bits_ |= child.bits_; }
+  bool HasNormal() const { return bits_ & kNormal; }
+  bool OnlyNormal() const { return (bits_ & ~kProtected) == kNormal; }
+  bool Contains(AbruptKind kind) const { return bits_ & Bit(kind); }
+  bool AllAbrupt() const {
+    return !(bits_ & (kNormal | kExitless)) && (bits_ & kAbruptMask);
+  }
+  bool Protected() const { return bits_ & kProtected; }
+ private:
+  static constexpr std::uint8_t Bit(AbruptKind kind) {
+    return static_cast<std::uint8_t>(1U << static_cast<unsigned>(kind));
+  }
+  static constexpr std::uint8_t kNormal = 1U << 5;
+  static constexpr std::uint8_t kExitless = 1U << 6;
+  static constexpr std::uint8_t kProtected = 1U << 7;
+  static constexpr std::uint8_t kAbruptMask = kNormal - 1;
+  std::uint8_t bits_ = 0;
+};
+static_assert(sizeof(ControlCompletions) == 1);
 // Like the adjacency view, this borrows an already-checked ValueProgram.
 inline ControlTermination BlockTermination(const analysis::ValueProgram& graph,
                                            const analysis::WorkBlock& block) {
-  if (!block.op_count) return ControlTermination::kNormal;
-  const auto& op = graph.ops[block.first_op.value + block.op_count - 1].operation;
-  return analysis::IsValueOperation<analysis::ValueReturn>(op) || analysis::IsValueOperation<analysis::ValueThrow>(op) ?
-      ControlTermination::kAbrupt : ControlTermination::kNormal;
+  ControlVertex vertex{};
+  vertex.ObserveBlock(graph, block);
+  return vertex.termination;
 }
 struct ControlLink {
   ControlNodeId source;
@@ -94,7 +150,9 @@ class ControlGraphView {
   ControlVertex Node(ControlNodeId id) const {
     if (const auto* graph = std::get_if<const analysis::ValueProgram*>(&source_)) {
       const auto& block = (*graph)->blocks[id.value];
-      return {{block.first_edge.value}, block.edge_count, BlockTermination(**graph, block)};
+      ControlVertex vertex{{block.first_edge.value}, block.edge_count};
+      vertex.ObserveBlock(**graph, block);
+      return vertex;
     }
     return std::get<ControlProjection>(source_).nodes[id.value];
   }

@@ -327,14 +327,13 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
   for(std::uint32_t n=0;n<count;++n) {
     auto& node=t.blocks[n];node.first_arc={static_cast<std::uint32_t>(edge_count)};
     if(const auto* block=std::get_if<PhaseControlUnit>(&t.mapping.units[n])) {
-      node.termination=BlockTermination(g,g.blocks[block->block.value]);
+      node.ObserveBlock(g, g.blocks[block->block.value]);
       ProjectPhasePrefix(g, block->block, node);
       const auto& b=g.blocks[block->block.value];
       if (!iterator_boundaries.empty() && iterator_boundaries[g.phases[block->block.value].input.value])
         node.prefix = ControlPrefixPlacement::kExcluded;
       const auto op=g.phases[block->block.value].operation;
-      if(op && (std::holds_alternative<ValueReturn>(g.ops[op->value].operation) ||
-          std::holds_alternative<ValueThrow>(g.ops[op->value].operation)))node.termination=ControlTermination::kAbrupt;
+      if (op) node.ObserveOperation(g.ops[op->value].operation);
       for(std::uint8_t e=0;e<b.edge_count;++e) {
         const EdgeId id{b.first_edge.value+e};const auto& original=g.edges[id.value];
         if(std::holds_alternative<RaiseTransfer>(plan.transfers[id.value]))continue;
@@ -348,8 +347,8 @@ ProtocolTopology BuildProtocolTopology(const ValueProgram& g, const ExceptionPla
       const auto& unit=std::get<ProtocolCloseUnit>(t.mapping.units[n]);
       node.prefix=ControlPrefixPlacement::kExcluded;
       switch(unit.pending.kind) {
-        case PendingCompletionKind::kReturn:case PendingCompletionKind::kThrow:
-          node.termination=ControlTermination::kAbrupt;break;
+        case PendingCompletionKind::kReturn: node.MarkAbrupt(AbruptKind::kReturn); break;
+        case PendingCompletionKind::kThrow: node.MarkAbrupt(AbruptKind::kThrow); break;
         case PendingCompletionKind::kNormal:case PendingCompletionKind::kBreak:case PendingCompletionKind::kContinue: {
           const auto* target=std::get_if<ExceptionNodeId>(&unit.pending.target);
           Require(target && target->value<raw.size() && raw[target->value]);

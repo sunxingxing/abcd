@@ -56,6 +56,78 @@ analysis::ValueProgram Split(const analysis::ValueProgram& graph) {
 void Rejected(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   assert(std::holds_alternative<ControlError>(VerifyControlPlan(graph, plan)));
 }
+void CompletionKinds() {
+  ControlVertex normal{};
+  ControlCompletions kinds(normal);
+  assert(kinds.OnlyNormal() && !kinds.AllAbrupt() && !kinds.Protected());
+  ControlVertex close{};
+  close.arc_count = 1;
+  close.completion = ControlCompletion::kAfterClose;
+  ControlCompletions corridor(close);
+  assert(!corridor.HasNormal() && !corridor.AllAbrupt() && corridor.Protected());
+  corridor.Include(kinds);
+  assert(corridor.OnlyNormal() && corridor.Protected());
+  ControlCompletions abrupt;
+  for (const auto kind : {AbruptKind::kReturn, AbruptKind::kThrow,
+                           AbruptKind::kBreak, AbruptKind::kContinue, AbruptKind::kOpaque}) {
+    ControlVertex terminal{};
+    terminal.MarkAbrupt(kind);
+    const ControlCompletions leaf(terminal);
+    assert(!abrupt.Contains(kind));
+    abrupt.Include(leaf);
+    abrupt.Include(leaf);
+    assert(abrupt.Contains(kind) && abrupt.AllAbrupt() && !abrupt.HasNormal());
+  }
+  kinds.Include(abrupt);
+  assert(kinds.HasNormal() && !kinds.OnlyNormal() && !kinds.AllAbrupt());
+  ControlVertex exitless{};
+  exitless.termination = ControlTermination::kExitless;
+  abrupt.Include(ControlCompletions(exitless));
+  assert(!abrupt.HasNormal() && !abrupt.AllAbrupt());
+  const auto graph = Graph(std::vector<Targets>(1));
+  assert(ControlGraphView{graph}.Node({0}).abrupt == AbruptKind::kReturn);
+}
+
+// Independent roots share an analysis workspace, not a condition scope.
+// One prefix has a lexical declaration. The other needs a follow query
+// across a diamond and its linear continuation.
+void MixedPredicateQueries() {
+  std::vector<Targets> targets(16);
+  targets[0] = {1, 5};
+  targets[1] = {2, {}};
+  targets[2] = {3, {}};
+  targets[3] = {5, 4};
+  targets[4] = {6, {}};
+  targets[5] = {6, {}};
+  targets[7] = {8, 13};
+  targets[8] = {9, 10};
+  targets[9] = {11, {}};
+  targets[10] = {11, {}};
+  targets[11] = {12, {}};
+  targets[12] = {13, 14};
+  targets[13] = {15, {}};
+  targets[14] = {15, {}};
+  const auto graph = Graph(targets);
+  const ControlGraphView normal(graph);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> arcs;
+  for (std::uint32_t i = 0; i < normal.NodeCount(); ++i) nodes.push_back(normal.Node({i}));
+  for (std::uint32_t i = 0; i < normal.ArcCount(); ++i) arcs.push_back(normal.Arc({i}));
+  const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+  const std::array<ControlId, 2> entries{ControlId{0}, ControlId{7}};
+  for (const bool declare : {true, false}) {
+    nodes[2].prefix = declare ? ControlPrefixPlacement::kLinearDeclaration : ControlPrefixPlacement::kLinear;
+    const auto plan = BuildControlSkeleton(view, entries);
+    VerifyControlSkeleton(view, entries, plan);
+    const auto& linear = plan.nodes[0].decision;
+    const auto& regional = plan.nodes[7].decision;
+    assert(linear && linear->predicate == ControlId{3} && linear->prefix == DecisionPrefix::kLinear);
+    assert(linear->declaration == declare);
+    assert(regional && regional->predicate == ControlId{12} && regional->prefix == DecisionPrefix::kRegion);
+    assert(!regional->declaration);
+  }
+}
+
 // Nested SESE prefix, followed by a second test of the shared branch.
 // The join is an exclusive boundary and remains a distinct predicate.
 void NestedPrefix() {
@@ -173,6 +245,8 @@ void Check(std::uint32_t count) {
 }
 }  // namespace
 int main() {
+  CompletionKinds();
+  MixedPredicateQueries();
   MultiExit();
   NestedPrefix();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) Check(count);
