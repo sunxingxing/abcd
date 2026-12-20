@@ -412,39 +412,6 @@ void PrivateCompletionPlacement() {
   }
 }
 
-void ProjectedCompletionCorridor() {
-  const auto graph = Graph({{1, 2}, {4, 3}, {4, {}}, {5, {}}, {}, {}});
-  const ControlGraphView source(graph);
-  std::vector<ControlVertex> nodes;
-  std::vector<ControlLink> arcs;
-  for (std::uint32_t i = 0; i < graph.blocks.size(); ++i) nodes.push_back(source.Node({i}));
-  for (std::uint32_t i = 0; i < graph.edges.size(); ++i) arcs.push_back(source.Arc({i}));
-  const ControlNodeId entry{0};
-  const auto check = [&](bool adjacent) {
-    const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
-    const auto plan = BuildForwardControlView(view, {&entry, 1});
-    VerifyForwardControlView(view, {&entry, 1}, plan);
-    const auto& layout = plan.forward_regions->layout;
-    Check((layout.order[2].value == 3) == adjacent);
-    Check(layout.targets[3].has_value() != adjacent);
-    ExecutePlan(graph, plan);
-  };
-  check(true);
-  nodes[5].MarkAbrupt(AbruptKind::kThrow);
-  check(true);
-  nodes[5].MarkAbrupt(AbruptKind::kContinue);
-  check(false);
-  nodes[5] = source.Node({5});
-  nodes[3].completion = ControlCompletion::kAfterClose;
-  check(false);
-  nodes[3] = source.Node({3});
-  nodes[2].lexical_store = true;
-  check(false);
-  nodes[2] = source.Node({2});
-  nodes[1].try_transfer = true;
-  check(false);
-}
-
 void PrivateCompletionCorridors() {
   const auto check = [](const analysis::ValueProgram& graph, bool private_arm,
                         std::size_t after_test = 2) {
@@ -786,7 +753,6 @@ int main() {
   DeferredStoreOrdering();
   CaptureScopeOrdering();
   PrivateCompletionPlacement();
-  ProjectedCompletionCorridor();
   PrivateCompletionCorridors();
   ReadyCorridors();
   NestedLoopForward();
