@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "literal_plan.h"
 #include "object_property_constants.h"
 
 #include <algorithm>
@@ -80,6 +81,8 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
                 tree.properties.size() - object->properties.first);
     seen[allocation.value] = 1;
     const auto* computed = std::get_if<ComputedObjectMethod>(&event.value);
+    const auto* data = std::get_if<ObjectDataWrite>(&event.value);
+    const bool dynamic_key = computed || (data && data->computed);
     const auto* mutation = std::get_if<ObjectMutationDefinition>(&event.value);
     const auto property = [&](ObjectPropertyKind kind,
         analysis::PropertyNameSetting naming = analysis::PropertyNameSetting::kNone,
@@ -91,8 +94,8 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
               actual.effect == effect &&
               actual.name_setting == naming &&
               actual.value.value < tree.expressions.size());
-      if (computed || mutation) {
-        Require(!actual.key && actual.computed_key.has_value() == (computed != nullptr));
+      if (dynamic_key || mutation) {
+        Require(!actual.key && actual.computed_key.has_value() == dynamic_key);
         return actual;
       }
       Require(actual.key && !actual.computed_key && actual.key->value < tree.names.size());
@@ -161,13 +164,18 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
       method(value->method, ObjectPropertyKind::kMethod);
     } else if (computed) {
       method(computed->method.method, ObjectPropertyKind::kMethod);
-    } else if (const auto* data = std::get_if<ObjectDataWrite>(&event.value); data || mutation) {
+    } else if (data || mutation) {
       const auto id = data ? data->operation : mutation->operation;
       Require(id.value < graph.ops.size());
       const auto& operation = graph.ops[id.value];
       const auto* write = std::get_if<analysis::ValueOwnWrite>(&operation.operation);
       const auto* copy = std::get_if<analysis::ValueCopyProperties>(&operation.operation);
-      Require(data ? write != nullptr : copy && copy->kind == mutation->kind);
+      if (data && data->computed) {
+        Require(IsComputedDataDefinition(operation.operation) && operation.use_count == 3 &&
+                data->computed->use.value == operation.first_use.value + 1);
+      } else {
+        Require(data ? write != nullptr : copy && copy->kind == mutation->kind);
+      }
       const auto effect = copy && copy->kind == analysis::ObjectMutationKind::kSetPrototype
           ? ObjectPropertyEffect::kSetPrototype : ObjectPropertyEffect::kDefine;
       const auto index = object->properties.first + cursors[allocation.value];

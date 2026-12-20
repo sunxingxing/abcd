@@ -231,6 +231,29 @@ try {
           `${level}/${String(key)}/${failure}/early`);
       }
     }
+    // A data key is evaluated at its own position and may alias a
+    // subsequent method or accessor. A symbol stays a symbol throughout.
+    for (const [variant, keyExpr] of [['direct', 'key'], ['copied', 'copy']]) {
+      const mixed = `export function create(key) {
+        const copy = key;
+        return {[${keyExpr}]: 42, get size() { return 8; }, run() { return this.size; }};
+      }`;
+      const restored = recover(`mixed-${variant}-O${level}`, mixed, level);
+      assert.equal(restored.record.source_status, 0, JSON.stringify(restored.record));
+      const original = await load(mixed);
+      const rebuilt = await load(restored.source);
+      for (const key of ['size', 'run', 'other', '__proto__', symbol]) {
+        const expectedObject = original.create(key);
+        const object = rebuilt.create(key);
+        assert.deepEqual(Reflect.ownKeys(object), Reflect.ownKeys(expectedObject));
+        assert.equal(object.run(), expectedObject.run());
+        assert.equal(Object.getPrototypeOf(object), Object.prototype);
+        assert.equal(typeof Object.getOwnPropertyDescriptor(object, 'size').get, 'function');
+        if (key !== 'size' && key !== 'run') assert.equal(object[key], 42);
+      }
+      const fault = new Error('conversion');
+      assert.throws(() => rebuilt.create({[Symbol.toPrimitive]() { throw fault; }}), e => e === fault);
+    }
     const iterator = actual.Buffered.build();
     assert.strictEqual(iterator[Symbol.iterator](), iterator);
     assert.equal(iterator.next(), true);
