@@ -127,7 +127,11 @@ class FunctionContext {
   abc::MethodPosition Position() const {
     return std::visit([](const auto& context) { return context.Position(); }, context_);
   }
+  void ProjectLocalSuper(const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+                         const abc::MethodLookup&, const analysis::FunctionCreationSites&);
+  const abc::MethodBody* LocalSuperBody() const { return local_super_ ? &local_super_->body : nullptr; }
   const abc::FrameLayout& Frame() const {
+    if (local_super_) return local_super_->frame;
     return std::visit([](const auto& context) -> const abc::FrameLayout& { return context.Frame(); }, context_);
   }
   std::u16string_view Name() const {
@@ -151,6 +155,8 @@ class FunctionContext {
   FunctionOccurrence Occurrence() const;
   std::size_t AllocatedBytes() const { return std::visit([](const auto& c) { return c.AllocatedBytes(); }, context_); }
  private:
+  struct LocalSuper { abc::FrameLayout frame; abc::MethodBody body; };
+  std::shared_ptr<const LocalSuper> local_super_;
   friend struct ClassInitializerContextAccess;
   FunctionContext(CreationTreeContext value, ClassInitializerOccurrence initializer,
       analysis::ModuleDomain inherited_module)

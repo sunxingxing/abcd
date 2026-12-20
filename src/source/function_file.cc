@@ -530,10 +530,17 @@ static std::variant<FileFunction, FunctionFileFailure> ReadFunctionValuesImpl(
     const auto framed = abc::BuildFrameLayout(method.code->registers, method.code->arguments,
         abc::DecodeCallFlags(std::get<abc::CallType>(call).value));
     if (const auto* error = std::get_if<abc::FrameError>(&framed)) return FunctionFileFailure{*error};
-    const auto frame = std::get<abc::FrameLayout>(framed);
-    auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint);
-    if (const auto* error = std::get_if<abc::BodyFailure>(&decoded)) return FunctionFileFailure{*error};
-    auto body = std::get<abc::MethodBody>(std::move(decoded));
+    auto frame = std::get<abc::FrameLayout>(framed);
+    abc::MethodBody body;
+    if (owner && owner->LocalSuperBody()) {
+      if (!owner->ClassContext() || frame != owner->ClassContext()->Frame()) throw Error::kIdentity;
+      frame = owner->Frame();
+      body = *owner->LocalSuperBody();
+    } else {
+      auto decoded = abc::DecodeMethodBody(file, header.profile, *method.code, instruction_count_hint);
+      if (const auto* error = std::get_if<abc::BodyFailure>(&decoded)) return FunctionFileFailure{*error};
+      body = std::get<abc::MethodBody>(std::move(decoded));
+    }
     if (private_class && owner) {
       if (auto error = ProjectInstanceBrand(body, header.profile, frame, *owner, *private_class)) {
         if (*error == PrivateFieldInitializationError::kResourceLimit) throw Error::kResourceLimit;
