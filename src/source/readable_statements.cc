@@ -760,11 +760,7 @@ struct Continuations {
             second.join_previous = true;
             continue;
           }
-          auto& predicate = Row(head);
-          const bool inverted = predicate.branch == Style::kInvert || predicate.exit_in_alternate;
-          predicate.branch = inverted != (style == Style::kChoiceElse)
-              ? Style::kChoiceInverse : Style::kChoiceTest;
-          predicate.exit_in_alternate = false;
+          SetChoicePredicate(head,style);
           if (choice.both_exit) {
             const auto& tail = *Get<IfStmt>(last);
             for (const auto arm : {tail.consequent,*tail.alternate}) {
@@ -1012,6 +1008,13 @@ struct Continuations {
     }
   }
 
+  void SetChoicePredicate(StmtId head, Style style) {
+    auto& predicate = Row(head);
+    const bool inverted = predicate.branch == Style::kInvert || predicate.exit_in_alternate;
+    predicate.branch = inverted != (style == Style::kChoiceElse)
+        ? Style::kChoiceInverse : Style::kChoiceTest;
+    predicate.exit_in_alternate = false;
+  }
   // For a two-way join the inner block either transfers to its end or
   // completes at the sole jump past the outer suffix. Record that outcome
   // once, outside the original scope, without duplicating the suffix.
@@ -1037,6 +1040,17 @@ struct Continuations {
         if (!LocalDeclaration(c) || Row(c).branch==Style::kGuardSuffix) safe=false;
       }
       if (!safe) continue;
+      // A single decision already separates the two arms. Consume it
+      // before introducing a match variable that would hide the choice
+      // from the later nested alternative pass.
+      if (const auto choice = NestedChoice(id,parent,uses)) {
+        Row(id).branch = choice->branch;
+        SetChoicePredicate(At(*inner,0),choice->branch);
+        Row(last).omit_break = true;
+        removed[inner->label->value] = uses[inner->label->value];
+        ++removed[b->label->value];
+        continue;
+      }
       // Prefer a natural guard over splitting an initializer into a retry.
       if (!removed[inner->label->value] && uses[inner->label->value] > 1) {
         Match(parent,*b,id,*inner,uses,removed,tests,true);
@@ -1397,6 +1411,22 @@ struct StructuredBranches {
       alternatives.pop_back();
     }
   }
+  // Inspect a single verified forwarding edge, retaining the original
+  // operand in the printer so its evaluation and source span stay in place.
+  // The selector itself must never be forwarded by this rule.
+  template<class T>
+  std::optional<ExprId> CaseOperand(ExprId id) const {
+    if ((!bindings.transports.empty() && bindings.transports[id.value]) ||
+        (!nullish.projections.empty() && nullish.projections[id.value]) ||
+        (!nullish.expression_prefixes.empty() && nullish.expression_prefixes[id.value])) return {};
+    const auto replacement = bindings.replacements[id.value];
+    if (!replacement) return id;
+    if (!std::holds_alternative<SymbolExpr>(tree.expressions[id.value].expression) ||
+        !Native(*replacement) ||
+        (!bindings.transports.empty() && bindings.transports[replacement->value]) ||
+        !std::holds_alternative<T>(tree.expressions[replacement->value].expression)) return {};
+    return replacement;
+  }
   std::optional<SymbolId> Comparison(ExprId id, bool head, bool negative,
                                      bool selector_on_right = false) const {
     auto op = negative ? analysis::BinaryOperator::kStrictNotEqual : analysis::BinaryOperator::kStrictEqual;
@@ -1406,8 +1436,7 @@ struct StructuredBranches {
       op = analysis::BinaryOperator::kStrictNotEqual;
     }
     const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[id.value].expression);
-    if (!cmp || cmp->operation != op ||
-        !Native(id) || !Native(cmp->left) || !Native(cmp->right)) return {};
+    if (!cmp || cmp->operation != op || !Native(id)) return {};
     // Only a plain inert read of closed storage can move ahead of
     // a getter. Never move an assignment or an observable selector.
     BinaryExpr oriented;
@@ -1415,6 +1444,9 @@ struct StructuredBranches {
       oriented = {cmp->operation,cmp->right,cmp->left};
       cmp = &oriented;
     }
+    if (!Native(cmp->left)) return {};
+    const auto operand = CaseOperand<MemberExpr>(cmp->right);
+    if (!operand) return {};
     const auto& left = tree.expressions[cmp->left.value].expression;
     SymbolId binding;
     if (const auto* read = std::get_if<SymbolExpr>(&left)) {
@@ -1433,7 +1465,7 @@ struct StructuredBranches {
     const auto kind = tree.symbols[binding.value].kind;
     if (kind != BindingKind::kLocal && kind != BindingKind::kParameter &&
         kind != BindingKind::kCompilerTemporary) return {};
-    const auto& right = tree.expressions[cmp->right.value].expression;
+    const auto& right = tree.expressions[operand->value].expression;
     if (std::holds_alternative<TreeLiteral>(right)) return binding;
     const auto* constant = std::get_if<SymbolExpr>(&right);
     if (constant && constant->loading == analysis::ModuleLoading::kOrdinary &&
@@ -1451,9 +1483,10 @@ struct StructuredBranches {
     if (!use.closed_storage || use.unlocated || use.retired ||
         (use.writes != BindingScopeUse::Writes::kNone &&
          !(use.private_temporary && use.writes == BindingScopeUse::Writes::kOne))) return {};
-    auto base = cmp->right;
+    auto base = *operand;
     while (const auto* member = std::get_if<MemberExpr>(&tree.expressions[base.value].expression)) {
-      if (!Native(member->base)) return {};
+      const auto receiver = CaseOperand<CallExpr>(member->base);
+      if (!receiver) return {};
       if (const auto* computed = std::get_if<ComputedKey>(&member->key)) {
         const auto key = computed->expression;
         if (!Native(key) || (!bindings.transports.empty() && bindings.transports[key.value])) return {};
@@ -1465,10 +1498,10 @@ struct StructuredBranches {
               bindings.evaluations[key.value] != ExpressionEvaluation::kInert) return {};
         }
       }
-      base = member->base;
+      base = *receiver;
     }
     if (const auto* call = std::get_if<CallExpr>(&tree.expressions[base.value].expression)) {
-      if (base == cmp->right || call->reference != CallReference::kValue || call->arguments.count ||
+      if (base == *operand || call->reference != CallReference::kValue || call->arguments.count ||
           call->array_arguments || !Native(call->callee)) return {};
       base = call->callee;
     }

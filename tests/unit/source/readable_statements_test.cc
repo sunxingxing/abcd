@@ -191,6 +191,7 @@ void CheckControlSurface() {
   members.expressions.push_back({SymbolExpr{{0}},{0}});
   members.expressions[1].expression = MemberExpr{{12}, NameId{1}};
   members.expressions.push_back({TreeLiteral{IntegerLiteral{1}},{0}});
+  members.expressions.push_back({MemberExpr{{12},NameId{1}},{0}});
   auto evidence = Inputs(members);
   evidence.b.literals.resize(1);
   evidence.b.scope_uses.resize(1);
@@ -223,6 +224,18 @@ void CheckControlSurface() {
   members.expressions[13].expression = GlobalNameExpr{{1}};
   Check(dispatch());
   std::get<CallExpr>(members.expressions[12].expression).arguments.count = 1;
+  Check(!dispatch());
+  // Forwarded case expressions retain their original print sites. A
+  // forwarded selector or an argument-bearing factory is not covered.
+  members.expressions[1].expression = SymbolExpr{{0}};
+  evidence.b.replacements[1] = ExprId{14};
+  Check(!dispatch());
+  std::get<CallExpr>(members.expressions[12].expression).arguments.count = 0;
+  Check(dispatch());
+  evidence.b.replacements[0] = ExprId{14};
+  Check(!dispatch());
+  evidence.b.replacements[0] = std::nullopt;
+  evidence.b.scope_uses[0].closed_storage = false;
   Check(!dispatch());
   auto grouped = t;
   grouped.expressions.insert(grouped.expressions.end(),{
@@ -318,6 +331,14 @@ void CheckNestedChoice() {
   Check(text.find("debugger;") < text.find("if (!true)"));
   Check(text.find("if (!true)") < text.find("} else {"));
   Check(text.find("} else {") < text.rfind("debugger;"));
+  auto direct = t;
+  std::swap(direct.children[1],direct.children[2]);
+  const auto direct_text = Print(direct);
+  Check(direct_text.find("matched") == std::string::npos);
+  Check(direct_text.find("exit") == std::string::npos);
+  Check(direct_text.find("if (!true)") < direct_text.find("debugger;"));
+  Check(direct_text.find("debugger;") < direct_text.find("} else {"));
+  Check(direct_text.find("} else {") < direct_text.rfind("debugger;"));
   // Two paths skip the same outer suffix. The early one also skips a
   // local effect, which must stay guarded inside the first alternative.
   auto shared_exit = t;
