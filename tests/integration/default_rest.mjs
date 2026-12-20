@@ -10,6 +10,8 @@ import {pathToFileURL} from 'node:url';
 
 const [engine, compiler] = process.argv.slice(2);
 const fixtures = {
+  pattern: 'export function probe({value}, list = [], ...tail) { return [[value, list], tail]; }',
+  renamed: 'export function probe({value: n}, opts = {}, ...tail) { return [[n, opts], tail]; }',
   ordinary: `export function probe(root, a = 5, b = 6, ...tail) {
     return [[a, b], tail];
   }`,
@@ -99,6 +101,10 @@ try {
       const cases = [[[], null], [[undefined], null], [[null, 'x', 0], null]];
       if (name === 'closure' || name === 'classMethod')
         cases.push([[], 'initializer'], [[null, 'x'], 'initializer']);
+      if (name === 'pattern' || name === 'renamed') {
+        assert.throws(() => actual.probe(null, 1, 2), TypeError);
+        cases.push([[], 'initializer']);
+      }
       if (name === 'phased') cases.push([[undefined, 'x'], 'body']);
       for (const [args, fault] of cases) {
         assert.deepEqual(await observe(actual, name, args, fault),

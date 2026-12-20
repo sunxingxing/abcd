@@ -99,11 +99,22 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
     std::vector<RestDeclarationEvent> declarations;
     if (private_prefix) {
       // A new path only: preserve the legacy proof/cost for pure transports.
-      // Closing this cut excludes early publication/return through side paths.
+      // An uncaught intrinsic pattern throw cannot observe an earlier private
+      // rest allocation. Do not admit handlers, returns or other side paths.
+      std::vector<bool> escapes(graph.ops.size());
+      for (const auto& exit : graph.exceptional_exits)
+        if (!exit.handler && exit.op.value < escapes.size()) escapes[exit.op.value] = true;
       for (const auto& edge : graph.edges) {
         if (edge.source != rest.block && before[edge.source.value] &&
-            !before[edge.target.value])
+            !before[edge.target.value]) {
+          const auto& target = graph.blocks[edge.target.value];
+          if (target.op_count == 1 && !target.edge_count && target.first_op.value < escapes.size() &&
+              escapes[target.first_op.value]) {
+            const auto* thrown = std::get_if<ValueThrow>(&graph.ops[target.first_op.value].operation);
+            if (thrown && thrown->kind == ThrowKind::kPatternNonCoercible) continue;
+          }
           refuse(Error::kOrder, graph.blocks[edge.source.value].first_op);
+        }
       }
       // Borrow the same immutable topology already verified by the input owner;
       // do not allocate/redecode a second environment tree per rest proof.
@@ -258,7 +269,10 @@ std::variant<RestOwnership, RestOwnershipError> ProveRestOwnership(
           continue;
         }
         const auto observed = static_cast<std::uint16_t>(op.normal | op.before_throw);
-        if (isolated_frame && (observed & static_cast<std::uint16_t>(LanguageEffect::kUserCode)) &&
+        const bool literal_allocation = observed == static_cast<std::uint16_t>(LanguageEffect::kAllocation) &&
+            (std::holds_alternative<ValueArrayAllocation>(op.operation) ||
+             std::holds_alternative<ValueObjectAllocation>(op.operation));
+        if (isolated_frame && (literal_allocation || (observed & static_cast<std::uint16_t>(LanguageEffect::kUserCode))) &&
             (observed & ~static_cast<std::uint16_t>(callback_effects)) == 0) {
           declarations.push_back({id, RestDeclarationRole::kIsolatedEvaluation});
           continue;
