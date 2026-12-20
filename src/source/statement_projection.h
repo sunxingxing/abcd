@@ -4,11 +4,40 @@
 #ifndef ABCD_SOURCE_STATEMENT_PROJECTION_H_
 #define ABCD_SOURCE_STATEMENT_PROJECTION_H_
 
+#include "../phase_arena.h"
 #include "binding_initializer.h"
 #include "loop_syntax.h"
 #include "nullish_syntax.h"
 
 namespace abcd::source {
+
+// A single immutable preparation owns this index. The bound column
+// outlives each nested scratch scope, never the two surface passes.
+// Independent verification constructs a fresh projection.
+struct StatementProjection final {
+  const FunctionTree& tree;
+  const BindingInitializers& bindings;
+  const NullishSyntax& nullish;
+  const LoopSyntax& loops;
+
+ private:
+  PhaseArena storage_;
+
+ public:
+  std::pmr::vector<std::uint8_t> bound;
+  StatementProjection(const FunctionTree& t, const BindingInitializers& b,
+                      const NullishSyntax& n, const LoopSyntax& l)
+      : tree(t), bindings(b), nullish(n), loops(l), bound(t.scopes.size(), &storage_) {
+    for (const auto& symbol : tree.symbols) bound.at(symbol.scope.value) = 1;
+    if (tree.capture_scope) bound.at(tree.capture_scope->value) = 1;
+  }
+};
+
+struct BracePlan;
+struct ReadableStatements;
+struct OriginalFlow;
+[[nodiscard]] BracePlan BuildBracePlan(const StatementProjection&);
+[[nodiscard]] ReadableStatements BuildReadableStatements(const StatementProjection&, const OriginalFlow*);
 
 // The original statement remains in the cursor for source mapping. Only
 // binding-owned expressions disappear from the visible statement list.

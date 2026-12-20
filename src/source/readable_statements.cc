@@ -4159,6 +4159,14 @@ struct StructuredBranches {
 ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     const BindingInitializers& bindings, const NullishSyntax& nullish,
     const LoopSyntax& loops, const OriginalFlow* original) {
+  return BuildReadableStatements(StatementProjection{tree,bindings,nullish,loops}, original);
+}
+ReadableStatements BuildReadableStatements(const StatementProjection& projection, const OriginalFlow* original) {
+  const auto& tree = projection.tree;
+  const auto& bindings = projection.bindings;
+  const auto& nullish = projection.nullish;
+  const auto& loops = projection.loops;
+  const auto& bound = projection.bound;
   switch(kReadablePrinterPolicy){case PrinterPolicy::kReadableV1:break;}
   ReadableStatements out;
   const auto count = tree.statements.size();
@@ -4186,13 +4194,10 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     }
     cells = AnalyzeSourceCells(tree);
   };
-  std::pmr::vector<std::uint8_t> bound{&scratch}, guarded{&scratch}, empty{&scratch};
+  std::pmr::vector<std::uint8_t> guarded{&scratch}, empty{&scratch};
   std::pmr::vector<std::uint32_t> label_uses{&scratch}, removed_uses{&scratch};
-  bound.resize(tree.scopes.size());
   empty.resize(count);label_uses.resize(tree.labels.size());
   removed_uses.resize(tree.labels.size());
-  for(const auto& s:tree.symbols){bound.at(s.scope.value)=1;}
-  if(tree.capture_scope)bound.at(tree.capture_scope->value)=1;
   // Build the guard index only when an adjacent read and write have
   // already passed the storage, projection and loading checks.
   const auto has_guard = [&](ExprId expression) {
