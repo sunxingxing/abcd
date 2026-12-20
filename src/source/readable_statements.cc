@@ -595,9 +595,12 @@ struct Continuations {
     const auto* test = Get<IfStmt>(head);
     const auto& row = Row(head);
     if (!test || !Clear(head) || row.join_next || row.join_previous) return {};
-    const bool inverted = row.branch == Style::kInvert;
-    if (test->alternate ? (!inverted && row.branch != Style::kDropElse)
-                        : (row.branch != Style::kKeep && row.branch != Style::kGuardSuffix)) return {};
+    // A child label may already have folded its empty arm into a guard.
+    // Keep its original exit polarity when consuming it in a wider choice.
+    const bool inverted = row.branch == Style::kInvert || row.exit_in_alternate;
+    if (row.branch != Style::kGuardSuffix &&
+        (test->alternate ? (!inverted && row.branch != Style::kDropElse)
+                         : row.branch != Style::kKeep)) return {};
     if (!OnlyExit(inverted ? *test->alternate : test->consequent,id)) return {};
     bool effects = false;
     for (unsigned i=1; i+1<block->child_count; ++i) {
@@ -672,8 +675,16 @@ struct Continuations {
           return;
         }
         const auto* branch = Get<IfStmt>(child);
-        if (!branch || branch->alternate || !Simple(child)) return;
-        const auto arm = branch->consequent;
+        if (!branch) return;
+        const auto& row = Row(child);
+        const bool inverted = row.branch == Style::kInvert;
+        if (branch->alternate) {
+          // Reuse the empty-arm proof, without reopening joined predicates
+          // or claiming candidates before switch recovery has finished.
+          if (!nested || (!inverted && row.branch != Style::kDropElse) ||
+              row.join_previous || row.join_next || !Clear(child)) return;
+        } else if (!Simple(child)) return;
+        const auto arm = inverted ? *branch->alternate : branch->consequent;
         const auto* body = Get<BlockStmt>(arm);
         if (!body || body->label || !Simple(arm) || !body->child_count ||
             !facts[arm.value].plain_scope) return;
@@ -728,8 +739,11 @@ struct Continuations {
             second.join_previous = true;
             continue;
           }
-          const bool inverse = (Row(head).branch == Style::kInvert) != (style == Style::kChoiceElse);
-          Row(head).branch = inverse ? Style::kChoiceInverse : Style::kChoiceTest;
+          auto& predicate = Row(head);
+          const bool inverted = predicate.branch == Style::kInvert || predicate.exit_in_alternate;
+          predicate.branch = inverted != (style == Style::kChoiceElse)
+              ? Style::kChoiceInverse : Style::kChoiceTest;
+          predicate.exit_in_alternate = false;
           if (choice.both_exit) {
             const auto& tail = *Get<IfStmt>(last);
             for (const auto arm : {tail.consequent,*tail.alternate}) {
@@ -741,10 +755,14 @@ struct Continuations {
           else Row(last).branch = choice.tail;
           continue;
         }
-        const auto& body = *Get<BlockStmt>(Get<IfStmt>(test)->consequent);
-        if (OnlyExit(Get<IfStmt>(test)->consequent,id)) Row(test).branch = Style::kGuardSuffix;
+        const auto& branch = *Get<IfStmt>(test);
+        auto& row = Row(test);
+        row.exit_in_alternate = row.branch == Style::kInvert;
+        const auto arm = row.exit_in_alternate ? *branch.alternate : branch.consequent;
+        if (OnlyExit(arm,id)) row.branch = Style::kGuardSuffix;
         else {
-          Row(test).branch = Style::kElseSuffix;
+          const auto& body = *Get<BlockStmt>(arm);
+          row.branch = Style::kElseSuffix;
           Row(At(body,body.child_count-1)).omit_break = true;
         }
       }
