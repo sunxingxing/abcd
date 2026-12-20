@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../analysis/value_operation.h"
+#include "../phase_arena.h"
 #include "carried_declarations.h"
 #include "tree_correspondence.h"
 
@@ -33,12 +34,14 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
       RequireMeaning(site && SameSite(*site, original), Error::kOrigin);
     } else throw Error::kOrigin;
   }
-  std::vector<OriginOwner> expected;
-  std::vector<std::uint8_t> covered;
-  std::vector<std::uint8_t> visited;
-  std::vector<TreeOriginId> stack;
-  std::vector<std::uint8_t> edge_expressions;
-  std::vector<std::uint8_t> completion_expressions;
+  // All ownership marks and the iterative walk expire with this check.
+  PhaseArena scratch;
+  std::pmr::vector<OriginOwner> expected{&scratch};
+  std::pmr::vector<std::uint8_t> covered{&scratch};
+  std::pmr::vector<std::uint8_t> visited{&scratch};
+  std::pmr::vector<TreeOriginId> stack{&scratch};
+  std::pmr::vector<std::uint8_t> edge_expressions{&scratch};
+  std::pmr::vector<std::uint8_t> completion_expressions{&scratch};
   if (!flow.completion_expressions.empty()) {
     completion_expressions.resize(tree.expressions.size());
     for (const auto id : flow.completion_expressions) completion_expressions[id.value] = 1;
@@ -165,7 +168,7 @@ void CheckTreeCorrespondenceOrigins(const analysis::ValueProgram& graph,
       mark_copy(root);
     }
   }
-  std::vector<std::uint8_t> carried_initializers;
+  std::pmr::vector<std::uint8_t> carried_initializers{&scratch};
   if (!original.carried_slots.empty()) {
     RequireMeaning(original.cells.has_value(), Error::kOrigin);
     carried_initializers.resize(tree.expressions.size());

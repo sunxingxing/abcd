@@ -3,7 +3,10 @@
 
 #include "module_evaluation.h"
 
+#include "../phase_arena.h"
+#include <memory_resource>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -32,9 +35,8 @@ EdgeId NormalEdge(const ValueProgram& graph, WorkBlockId id) {
 // block: read Commit, then for each intervening pure register copy its
 // single-op Before block and empty Commit. Every block on the chain has one
 // edge, and each successor has exactly one incoming edge.
-std::vector<EdgeId> GuardChain(const ValueProgram& graph, const std::vector<std::uint32_t>& incoming,
-                               OpId read, OpId guard) {
-  std::vector<EdgeId> chain;
+void VerifyGuardChain(const ValueProgram& graph, std::span<const std::uint32_t> incoming,
+                      OpId read, OpId guard, std::span<const std::uint8_t> normal_copies = {}) {
   auto block = graph.ops[read.value].block;
   for (auto op = read;;) {
     Require(graph.phases[block.value].phase == ExceptionPhase::kBefore &&
@@ -45,11 +47,14 @@ std::vector<EdgeId> GuardChain(const ValueProgram& graph, const std::vector<std:
         graph.phases[commit.value].operation == op && graph.blocks[commit.value].op_count == 0 &&
         graph.blocks[commit.value].edge_count == 1 && incoming[commit.value] == 1, Error::kOrder);
     const auto next = NormalEdge(graph, commit);
-    chain.push_back(edge); chain.push_back(next);
+    // Catch staging forbids copies on either half of the step. Both
+    // edges are already in hand, and no caller retains the path.
+    if (!normal_copies.empty())
+      Require(!normal_copies[edge.value] && !normal_copies[next.value], Error::kOrder);
     block = graph.edges[next.value].target;
     op = OpId{op.value + 1};
     Require(op.value <= guard.value && incoming[block.value] == 1 && graph.ops[op.value].block == block, Error::kOrder);
-    if (op == guard) return chain;
+    if (op == guard) return;
     Require(std::holds_alternative<ValueCopy>(graph.ops[op.value].operation) &&
         graph.blocks[block.value].op_count == 1 && graph.blocks[block.value].edge_count == 1, Error::kOrder);
   }
@@ -79,9 +84,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModulePhaseOrder(
   try {
     const auto flow = CheckEvaluationFlow(graph, EvaluationFlow::kPhased);
     if (const auto* error = std::get_if<EvaluationFailure>(&flow)) return *error;
-    std::vector<std::uint32_t> incoming;
-    std::vector<std::optional<std::size_t>> exits;
-    incoming.resize(graph.blocks.size()); exits.resize(graph.ops.size());
+    PhaseArena scratch;
+    std::pmr::vector<std::uint32_t> incoming(graph.blocks.size(), &scratch);
+    std::pmr::vector<std::optional<std::size_t>> exits(graph.ops.size(), &scratch);
     for (const auto& edge : graph.edges) { ++incoming[edge.target.value]; }
     for (std::size_t i = 0; i < graph.exceptional_exits.size(); ++i) {
       const auto op = graph.exceptional_exits[i].op;
@@ -104,7 +109,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModulePhaseOrder(
       const auto read = module.pair.read, guard = *module.pair.guard;
       Require(read.value < guard.value && guard.value < graph.ops.size(), Error::kInvalidGraph);
       const auto after = graph.ops[guard.value].block;
-      GuardChain(graph, incoming, read, guard);
+      VerifyGuardChain(graph, incoming, read, guard);
       Require(graph.phases[after.value].operation == guard &&
           graph.phases[after.value].phase == ExceptionPhase::kBefore, Error::kOrder);
       Require(exits[read.value] && exits[guard.value] &&
@@ -125,15 +130,15 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
     Require(identities.size() == graph.values.size(), Error::kOwnership);
     // Called after independent phi/staging verification. Index once, then compare
     // equal slot sources; do not assume bundle copy order or scan per load.
-    std::vector<std::optional<std::size_t>> normal, throws, staged;
-    std::vector<std::uint32_t> incoming;
-    incoming.resize(graph.blocks.size());
+    PhaseArena scratch;
+    std::pmr::vector<std::uint32_t> incoming(graph.blocks.size(), &scratch);
     for (const auto& edge : graph.edges) { ++incoming[edge.target.value]; }
-    normal.resize(graph.edges.size()); throws.resize(graph.ops.size());
-    staged.resize(plan.exceptions->slots.size());
+    std::pmr::vector<std::uint8_t> normal(graph.edges.size(), &scratch);
+    std::pmr::vector<std::optional<std::size_t>> throws(graph.ops.size(), &scratch);
+    std::pmr::vector<std::optional<std::size_t>> staged(plan.exceptions->slots.size(), &scratch);
     for (std::size_t b = 0; b < plan.phis->bundles.size(); ++b) {
       const auto& placement = plan.exceptions->placements[b];
-      if (const auto* edge = std::get_if<NormalCopies>(&placement)) normal[edge->edge.value] = b;
+      if (const auto* edge = std::get_if<NormalCopies>(&placement)) normal[edge->edge.value] = 1;
       if (const auto* raised = std::get_if<ThrowCopies>(&placement)) throws[raised->operation.value] = b;
     }
     const auto count = [&](std::optional<std::size_t> bundle) {
@@ -148,8 +153,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
     for (const auto& module : plan.modules) {
       if (!module.pair.guard) continue;
       const auto read = module.pair.read, guard = *module.pair.guard;
-      for (const auto edge : GuardChain(graph, incoming, read, guard))
-        Require(!normal[edge.value], Error::kOrder);
+      VerifyGuardChain(graph, incoming, read, guard, normal);
       const auto load_bundle = throws[read.value], guard_bundle = throws[guard.value];
       Require(count(load_bundle) == count(guard_bundle), Error::kOrder);
       if (count(load_bundle) == 0) continue;
@@ -186,7 +190,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyModuleCatchCopies(
             !compared_parallel_phis) {
           // Different live phis can carry the same value on every incoming
           // edge. Reuse the edge-aligned proof without merging source slots.
-          std::vector<std::uint8_t> joined(refined->canonical.size());
+          std::pmr::vector<std::uint8_t> joined(refined->canonical.size(), &scratch);
           auto checked = CoalesceValuePhis(graph, refined->canonical, joined);
           if (const auto* error = std::get_if<ValueSimplifyError>(&checked)) return identity_error(*error);
           compared_parallel_phis = true;

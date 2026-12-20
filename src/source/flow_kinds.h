@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_FLOW_KINDS_H_
 #define ABCD_SOURCE_FLOW_KINDS_H_
 #include "flow_constants.h"
+#include "flow_traversal.h"
 #include "flow_liveness.h"
 #include "flow_value_states.h"
 #include "truth_domains.h"
@@ -26,11 +27,20 @@ class ProjectionEquations {
   const RecoveryExpressionInput& input;
   FlowKindScratch& scratch;
   std::span<const FlowValueEquation> Rows() const;
+  // Only method-backed projections keep the sparse rollback ledger.
+  std::span<const ExprId> MethodOverrides() const { return changed_; }
+  // Only the projection adapter needs an expression schedule. Independent
+  // value queries may not supply a postorder at all.
+  std::span<const ExprId> Order();
  private:
   // Only edited candidates detach their rows. Nested queries cannot overwrite them.
   std::vector<FlowValueEquation> rows_;
   std::vector<ExprId> changed_;
   EquationOverlay* owner_ = nullptr;
+  const FunctionTree& tree_;
+  const CanonicalRecoveryOrder* canonical_ = nullptr;
+  bool reorder_ = false;
+  std::vector<ExprId> rebuilt_;
 };
 struct FlowNormalKinds {
   std::vector<analysis::ValueKinds> expressions;
@@ -67,14 +77,17 @@ struct FlowNormalKinds {
     const RecoveryExpressionInput&,
     const FlowEffectInput* completion = nullptr,const FlowInitializationProgram* initialization = nullptr);
 // The projection exclusively owns the candidate. Successful joint solving
-// publishes read completions and original effect validity to its events
-// instead of returning those two arrays in FlowNormalKinds.
+// publishes captures directly. Borrowed event proofs must be consumed by
+// refinement before the next solve or release of the scratch or traversal.
+// Their arrays in FlowNormalKinds remain empty.
+// Consumes the initialization program. Only its buffer capacity may be
+// reused afterwards. Independent queries above never consume their inputs.
 // Only BuildCandidate with this method's original graph enumerates
 // exactly its indexed operations. External graphs can supply extra rows.
 enum class ResultCoverage { kIndependent, kMethodIndex };
 [[nodiscard]] std::variant<FlowNormalKinds, TreeStructureError> SolveProjectionDomains(
     const FunctionTree&, RecoveryFlow&, const FlowValueStates&, const FlowEffectInput&,
-    const FlowInitializationProgram&, const ProjectionEquations&,
-    ResultCoverage = ResultCoverage::kIndependent);
+    FlowInitializationProgram& consumed, const ProjectionEquations&, RecoveryFlow::BindingTransfers&,
+    SolvedEventProofs&, ResultCoverage = ResultCoverage::kIndependent, FlowTraversal::Replay* = nullptr);
 }  // namespace abcd::source
 #endif

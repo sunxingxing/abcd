@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "parameter_origins.h"
+#include "flow_components.h"
 #include "abcd/analysis/exception_flow.h"
 #include <algorithm>
 #include <limits>
@@ -17,29 +18,52 @@ struct Origin {
   std::uint32_t parameter = 0;
   auto operator<=>(const Origin&) const = default;
 };
-struct Dependency { SsaValueId source, target; };
 Origin Join(Origin left, Origin right) {
   if (left.kind == OriginKind::kBottom) return right;
   if (right.kind == OriginKind::kBottom || left == right) return left;
   return {OriginKind::kOther};
 }
-class Storage {
- public:
-  template<class T> void Reserve(std::vector<T>& values, std::size_t n) {
-    values.reserve(n);
+// One row per value. Copies borrow a single source ID, phis borrow the
+// contiguous input run already owned by RegisterSsa. No adjacency rebuild.
+struct OriginRow {
+  std::size_t first = SIZE_MAX;
+  std::uint32_t parameter = 0;
+  OriginKind kind = OriginKind::kBottom;
+  bool copy : 1 = false;
+  bool observed : 1 = false;
+  bool named : 1 = false;
+  bool inherited : 1 = false;
+};
+struct OriginInputs {
+  std::span<const OriginRow> rows;
+  std::span<const PhiInput> inputs;
+  std::size_t Size() const { return rows.size(); }
+  std::size_t First(std::uint32_t value) const { return rows[value].first; }
+  std::size_t Next(std::uint32_t value, std::size_t edge) const {
+    if (rows[value].copy || ++edge == inputs.size() || inputs[edge].phi.value != value)
+      return SIZE_MAX;
+    return edge;
   }
-  template<class T> void Size(std::vector<T>& values, std::size_t n) {
-    Reserve(values, n); values.resize(n);
+  std::uint32_t Target(std::uint32_t value, std::size_t edge) const {
+    return rows[value].copy ? static_cast<std::uint32_t>(edge) : inputs[edge].value.value;
   }
 };
+// Emit the Before/Commit/Catch blocks directly in register-SSA order.
+// Observations are read-only sites at the start of a Before block. The
+// original read site immediately precedes its Commit, even with observations.
+constexpr BlockId Before(std::uint32_t instruction) { return {2 * instruction}; }
+constexpr BlockId Commit(std::uint32_t instruction) { return {2 * instruction + 1}; }
 struct ParameterFlow {
-  std::vector<std::optional<SemanticInstruction>> instructions;
-  std::vector<ExceptionNode> nodes;
-  std::vector<std::uint8_t> unknown_before;
+  explicit ParameterFlow(PhaseArena& scratch)
+      : sites(&scratch), queries(&scratch), copies(&scratch), unknown_before(&scratch) {}
+  NormalFlow graph;
+  std::pmr::vector<RegisterSite> sites;
+  std::pmr::vector<InstructionId> queries;
+  std::pmr::vector<std::uint8_t> copies;
+  std::pmr::vector<std::uint8_t> unknown_before;
 };
 ParameterFlow BuildParameterFlow(const abc::FrameLayout& frame, const abc::MethodBody& body,
-    abc::ProfileId profile) {
-  Storage storage;
+    abc::ProfileId profile, std::span<const ParameterObservation> observations, PhaseArena& scratch) {
   auto normal = BuildNormalFlow(body);
   const auto* graph = std::get_if<NormalFlow>(&normal);
   if (!graph) {
@@ -58,63 +82,102 @@ ParameterFlow BuildParameterFlow(const abc::FrameLayout& frame, const abc::Metho
   if (body.handlers.size() > kNodeLimit || count > (kNodeLimit - body.handlers.size()) / kInstructionPhases)
     throw Error::kResourceLimit;
   const auto base = count * kInstructionPhases;
-  ParameterFlow result;
-  storage.Size(result.instructions, count);
-  storage.Size(result.nodes, base + body.handlers.size());
-  storage.Size(result.unknown_before, result.nodes.size());
-  std::vector<std::uint8_t> opaque;
-  storage.Size(opaque, count);
-  const auto before = [](std::uint32_t instruction) {
-    return ExceptionNodeId{static_cast<std::uint32_t>(instruction * kInstructionPhases)};
+  const auto blocks = base + body.handlers.size();
+  if (observations.size() > kNodeLimit - blocks) throw Error::kResourceLimit;
+  // Count into row ends, then fill backwards to get stable row starts.
+  std::pmr::vector<std::uint32_t> starts(count + 1, &scratch);
+  for (const auto& item : observations) {
+    if (item.instruction.value >= count || item.reg.value >= frame.registers)
+      throw Error::kUnproven;
+    ++starts[item.instruction.value];
+  }
+  for (std::size_t i = 1; i < starts.size(); ++i) starts[i] += starts[i - 1];
+  std::pmr::vector<std::uint32_t> order(observations.size(), &scratch);
+  for (auto i = observations.size(); i-- > 0;)
+    order[--starts[observations[i].instruction.value]] = static_cast<std::uint32_t>(i);
+
+  ParameterFlow result(scratch);
+  result.graph.blocks.resize(blocks);
+  result.queries.resize(observations.size());
+  result.sites.reserve(blocks + observations.size());
+  result.copies.resize(blocks + observations.size());
+  std::pmr::vector<BlockId> opaque{&scratch};
+  const auto start = [&](BlockId id, abc::CodeOffset pc) -> FlowBlock& {
+    auto& block = result.graph.blocks[id.value];
+    block.begin = block.end = pc;
+    block.first_instruction = static_cast<std::uint32_t>(result.sites.size());
+    block.instruction_count = 1;
+    return block;
   };
-  const auto commit = [](std::uint32_t instruction) {
-    return ExceptionNodeId{static_cast<std::uint32_t>(instruction * kInstructionPhases + 1)};
-  };
-  for (std::size_t i = 0; i < count; ++i) {
-    auto lifted = LiftSemanticInstruction(body.instructions[i], profile, frame.registers, &frame);
-    if (const auto* known = std::get_if<SemanticInstruction>(&lifted)) result.instructions[i] = *known;
-    else {
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto& instruction = body.instructions[i];
+    const auto pc = instruction.offset;
+    auto lifted = LiftSemanticInstruction(instruction, profile, frame.registers, &frame);
+    const auto* known = std::get_if<SemanticInstruction>(&lifted);
+    if (!known) {
       const auto kind = std::get<SemanticFailure>(lifted).kind;
       if (kind == SemanticError::kResourceLimit) throw Error::kResourceLimit;
       if (kind != SemanticError::kUnsupportedInstruction) throw Error::kUnproven;
-      opaque[i] = 1;
     }
-    if (*abc::GetControlTransfer(body.instructions[i].decoded.opcode) == abc::ControlTransfer::kSuspend)
-      opaque[i] = 1;  // Raw activation state has no normalization owner here.
-    result.nodes[before(i).value] = {InstructionId{static_cast<std::uint32_t>(i)}, ExceptionPhase::kBefore};
-    result.nodes[commit(i).value] = {InstructionId{static_cast<std::uint32_t>(i)}, ExceptionPhase::kCommit};
+    if (!known || *abc::GetControlTransfer(instruction.decoded.opcode) == abc::ControlTransfer::kSuspend)
+      opaque.push_back(Before(i));
+    auto& entry = start(Before(i), pc);
+    for (auto p = starts[i]; p < starts[i + 1]; ++p) {
+      const auto q = order[p];
+      result.queries[q] = InstructionId{static_cast<std::uint32_t>(result.sites.size())};
+      RegisterEffect observation;
+      observation.read_count = 1;
+      observation.reads[0] = observations[q].reg;
+      result.sites.push_back({pc, observation});
+      ++entry.instruction_count;
+    }
+    RegisterEffect read, write;
+    if (known) {
+      read = known->effects.normal_registers;
+      write.write = read.write;
+      read.write.reset();
+    }
+    result.sites.push_back({pc, read});
+    const auto completion = known ? known->effects.exceptional : ExceptionalCompletion::kMayThrow;
+    if (completion != ExceptionalCompletion::kAlwaysThrow)
+      entry.successors[entry.successor_count++] = {Commit(i), FlowEdgeKind::kTaken};
+    if (completion != ExceptionalCompletion::kImpossible) {
+      if (const auto target = dispatch->Find(pc))
+        entry.successors[entry.successor_count++] = {{static_cast<std::uint32_t>(base + target->handler.value)},
+            FlowEdgeKind::kTaken};
+    }
+    start(Commit(i), pc);
+    const auto* copy = known ? std::get_if<ScalarAssignment>(&known->operation) : nullptr;
+    const auto* source = copy ? std::get_if<ScalarValue>(&copy->expression) : nullptr;
+    result.copies[result.sites.size()] = source && (std::holds_alternative<Accumulator>(*source) ||
+                                                  std::holds_alternative<abc::RegisterId>(*source));
+    result.sites.push_back({pc, write});
   }
   for (std::size_t h = 0; h < body.handlers.size(); ++h) {
     const auto pc = body.handlers[h].offset;
     const auto found = std::lower_bound(body.instructions.begin(), body.instructions.end(), pc,
         [](const abc::BodyInstruction& instruction, abc::CodeOffset target) { return instruction.offset < target; });
     if (found == body.instructions.end() || found->offset != pc) throw Error::kUnproven;
-    const auto instruction = static_cast<std::uint32_t>(found - body.instructions.begin());
-    auto& node = result.nodes[base + h];
-    node = {InstructionId{instruction}, ExceptionPhase::kCatch};
-    node.successor_count = 1; node.successors[0] = {before(instruction), ExceptionArcKind::kNormal};
+    auto& node = start({static_cast<std::uint32_t>(base + h)}, pc);
+    node.successor_count = 1;
+    node.successors[0] = {Before(static_cast<std::uint32_t>(found - body.instructions.begin())),
+                          FlowEdgeKind::kTaken};
+    RegisterEffect caught;
+    caught.write = Accumulator{};
+    result.sites.push_back({pc, caught});
   }
   for (const auto& block : graph->blocks) {
     for (std::uint32_t i = block.first_instruction; i < block.first_instruction + block.instruction_count; ++i) {
-      const auto completion = result.instructions[i] ? result.instructions[i]->effects.exceptional :
-          ExceptionalCompletion::kMayThrow;
-      auto& entry = result.nodes[before(i).value];
-      if (completion != ExceptionalCompletion::kAlwaysThrow)
-        entry.successors[entry.successor_count++] = {commit(i), ExceptionArcKind::kNormal};
-      if (completion != ExceptionalCompletion::kImpossible) {
-        if (const auto target = dispatch->Find(body.instructions[i].offset))
-          entry.successors[entry.successor_count++] = {{static_cast<std::uint32_t>(base + target->handler.value)},
-              ExceptionArcKind::kException};
-      }
-      auto& exit = result.nodes[commit(i).value];
+      auto& exit = result.graph.blocks[Commit(i).value];
       if (i + 1 < block.first_instruction + block.instruction_count) {
-        exit.successor_count = 1; exit.successors[0] = {before(i + 1), ExceptionArcKind::kNormal};
+        exit.successor_count = 1;
+        exit.successors[0] = {Before(i + 1), FlowEdgeKind::kTaken};
       } else {
         exit.successor_count = block.successor_count;
         for (std::size_t e = 0; e < block.successor_count; ++e)
-          exit.successors[e] = {before(graph->blocks[block.successors[e].target.value].first_instruction),
+          exit.successors[e] = {Before(graph->blocks[block.successors[e].target.value].first_instruction),
               block.successors[e].kind == FlowEdgeKind::kFallthrough ?
-                  ExceptionArcKind::kFallthrough : ExceptionArcKind::kTaken};
+                  FlowEdgeKind::kFallthrough : FlowEdgeKind::kTaken};
       }
     }
   }
@@ -122,30 +185,31 @@ ParameterFlow BuildParameterFlow(const abc::FrameLayout& frame, const abc::Metho
   // along all original control/dispatch paths. Earlier observations survive
   // unless a real backedge/handler path can return with unknown frame state.
   // This is not a fabricated NoOperation or a whitelist of source producers.
-  std::vector<ExceptionNodeId> pending;
-  storage.Reserve(pending, result.nodes.size());
-  std::vector<std::uint8_t> reachable;
-  storage.Size(reachable, result.nodes.size());
+  if (opaque.empty()) return result;
+  result.unknown_before.resize(result.graph.blocks.size());
+  std::pmr::vector<BlockId> pending{&scratch};
+  pending.reserve(result.graph.blocks.size());
+  std::pmr::vector<std::uint8_t> reachable(result.graph.blocks.size(), &scratch);
   reachable[0] = 1; pending.push_back({0});
   for (std::size_t head = 0; head < pending.size(); ++head) {
-    const auto& node = result.nodes[pending[head].value];
+    const auto& node = result.graph.blocks[pending[head].value];
     for (std::size_t e = 0; e < node.successor_count; ++e) {
       const auto target = node.successors[e].target;
       if (!reachable[target.value]) { reachable[target.value] = 1; pending.push_back(target); }
     }
   }
   pending.clear();
-  const auto mark = [&](ExceptionNodeId id) {
+  const auto mark = [&](BlockId id) {
     if (!result.unknown_before[id.value]) {
       result.unknown_before[id.value] = 1; pending.push_back(id);
     }
   };
-  for (std::size_t i = 0; i < count; ++i) if (opaque[i] && reachable[before(i).value]) {
-    const auto& node = result.nodes[before(i).value];
+  for (const auto id : opaque) if (reachable[id.value]) {
+    const auto& node = result.graph.blocks[id.value];
     for (std::size_t e = 0; e < node.successor_count; ++e) mark(node.successors[e].target);
   }
   for (std::size_t head = 0; head < pending.size(); ++head) {
-    const auto& node = result.nodes[pending[head].value];
+    const auto& node = result.graph.blocks[pending[head].value];
     for (std::size_t e = 0; e < node.successor_count; ++e) mark(node.successors[e].target);
   }
   return result;
@@ -155,71 +219,11 @@ std::variant<ObservedParameters, Error> ObserveParameters(
     const abc::FrameLayout& frame, const abc::MethodBody& body, abc::ProfileId profile,
     std::span<const ParameterObservation> observations) {
   try {
-    Storage storage;
-    auto projected = BuildParameterFlow(frame, body, profile);
-    const auto* flow = &projected;
-    constexpr auto kSiteLimit = std::numeric_limits<std::uint32_t>::max();
-    if (observations.size() > kSiteLimit || flow->nodes.size() > kSiteLimit - observations.size())
-      return Error::kResourceLimit;
-    std::vector<std::size_t> order;
-    storage.Size(order, observations.size());
-    for (std::size_t i = 0; i < order.size(); ++i) {
-      order[i] = i;
-      if (observations[i].instruction.value >= flow->instructions.size() ||
-          observations[i].reg.value >= frame.registers) return Error::kUnproven;
-    }
-    std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-      return observations[a].instruction < observations[b].instruction;
-    });
-    std::vector<std::size_t> starts;
-    storage.Size(starts, flow->instructions.size() + 1);
-    for (const auto& item : observations) ++starts[std::size_t(item.instruction.value) + 1];
-    for (std::size_t i = 1; i < starts.size(); ++i) starts[i] += starts[i - 1];
-    std::vector<RegisterSite> sites;
-    storage.Reserve(sites, flow->nodes.size() + observations.size());
-    NormalFlow graph;
-    storage.Size(graph.blocks, flow->nodes.size());
-    std::vector<std::optional<InstructionId>> queries, before;
-    storage.Size(queries, observations.size());
-    storage.Size(before, flow->instructions.size());
-    std::vector<ExceptionNodeId> owners;
-    storage.Reserve(owners, sites.capacity());
-    for (std::size_t i = 0; i < flow->nodes.size(); ++i) {
-      const auto& node = flow->nodes[i];
-      const auto& original = flow->instructions[node.instruction.value];
-      const auto pc = body.instructions[node.instruction.value].offset;
-      auto& block = graph.blocks[i];
-      block.begin = pc; block.end = pc;
-      block.first_instruction = static_cast<std::uint32_t>(sites.size());
-      if (node.phase == ExceptionPhase::kBefore) {
-        for (auto p = starts[node.instruction.value]; p < starts[node.instruction.value + 1]; ++p) {
-          const auto q = order[p];
-          if (queries[q]) return Error::kUnproven;
-          queries[q] = InstructionId{static_cast<std::uint32_t>(sites.size())};
-          RegisterEffect effect;
-          effect.read_count = 1; effect.reads[0] = observations[q].reg;
-          sites.push_back({pc, effect}); owners.push_back({static_cast<std::uint32_t>(i)});
-        }
-        before[node.instruction.value] = InstructionId{static_cast<std::uint32_t>(sites.size())};
-      }
-      RegisterEffect effect;
-      switch (node.phase) {
-        case ExceptionPhase::kBefore:
-          if (original) effect = original->effects.normal_registers; effect.write.reset(); break;
-        case ExceptionPhase::kCommit: if (original) effect.write = original->effects.normal_registers.write; break;
-        case ExceptionPhase::kCatch: effect.write = Accumulator{}; break;
-      }
-      sites.push_back({pc, effect}); owners.push_back({static_cast<std::uint32_t>(i)});
-      block.instruction_count = static_cast<std::uint32_t>(sites.size()) - block.first_instruction;
-      block.successor_count = node.successor_count;
-      for (std::size_t e = 0; e < node.successor_count; ++e)
-        block.successors[e] = {{node.successors[e].target.value},
-            node.successors[e].kind == ExceptionArcKind::kFallthrough ?
-                FlowEdgeKind::kFallthrough : FlowEdgeKind::kTaken};
-    }
+    PhaseArena scratch;
+    const auto flow = BuildParameterFlow(frame, body, profile, observations, scratch);
     // Queries add no definition or language effect. The shared pruned SSA
     // supplies precisely the joins demanded by actual reads and observations.
-    auto built = RegisterSsa::BuildSites(sites, graph, frame.registers);
+    auto built = RegisterSsa::BuildSites(flow.sites, flow.graph, frame.registers);
     const auto* ssa = std::get_if<RegisterSsa>(&built);
     if (!ssa) {
       if (const auto* failure = std::get_if<RegisterUseFailure>(&built))
@@ -232,140 +236,83 @@ std::variant<ObservedParameters, Error> ObserveParameters(
         if (*failure == SsaError::kResourceLimit) return Error::kResourceLimit;
       return Error::kUnproven;
     }
-    const auto values = ssa->Values();
-    std::vector<Origin> origins;
-    storage.Size(origins, values.size());
-    std::vector<Dependency> edges;
-    if (ssa->AllInputs().size() > std::numeric_limits<std::size_t>::max() - values.size())
-      return Error::kResourceLimit;
-    storage.Reserve(edges, values.size() + ssa->AllInputs().size());
-    for (std::size_t i = 0; i < values.size(); ++i) {
-      const auto& value = values[i];
-      const SsaValueId target{static_cast<std::uint32_t>(i)};
+    std::pmr::vector<OriginRow> rows(ssa->ValueCount(), &scratch);
+    const OriginInputs graph_inputs{rows, ssa->AllInputs()};
+    std::size_t phi = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const auto value = ssa->ValueAt(i);
+      auto& row = rows[i];
       if (std::holds_alternative<MethodEntry>(value.origin)) {
         const auto* reg = std::get_if<abc::RegisterId>(&value.slot);
-        origins[i] = reg && reg->value >= frame.first_parameter.value &&
-            reg->value - frame.first_parameter.value < frame.parameters ?
-                Origin{OriginKind::kParameter, reg->value - frame.first_parameter.value} :
-                Origin{OriginKind::kOther};
+        if (reg && reg->value >= frame.first_parameter.value &&
+            reg->value - frame.first_parameter.value < frame.parameters) {
+          row.kind = OriginKind::kParameter;
+          row.parameter = reg->value - frame.first_parameter.value;
+        } else row.kind = OriginKind::kOther;
         continue;
       }
-      if (std::holds_alternative<PhiValue>(value.origin)) continue;
+      if (std::holds_alternative<PhiValue>(value.origin)) {
+        if (phi < graph_inputs.inputs.size() && graph_inputs.inputs[phi].phi.value == i) {
+          row.first = phi;
+          do { ++phi; } while (phi < graph_inputs.inputs.size() && graph_inputs.inputs[phi].phi.value == i);
+        }
+        continue;
+      }
       const auto& definition = std::get<InstructionValue>(value.origin);
-      const auto& node = flow->nodes[owners[definition.instruction.value].value];
-      const auto& original = flow->instructions[node.instruction.value];
-      const auto* copy = original ? std::get_if<ScalarAssignment>(&original->operation) : nullptr;
-      const auto* source = copy ? std::get_if<ScalarValue>(&copy->expression) : nullptr;
-      if (node.phase == ExceptionPhase::kCommit && source &&
-          (std::holds_alternative<Accumulator>(*source) || std::holds_alternative<abc::RegisterId>(*source))) {
-        if (!before[node.instruction.value]) return Error::kUnproven;
-        const auto reads = ssa->Reads(*before[node.instruction.value]);
+      const auto site = definition.instruction.value;
+      if (flow.copies[site]) {
+        const auto reads = ssa->Reads({site - 1});
         if (reads.size() != 1) return Error::kUnproven;
-        edges.push_back({reads.front().value, target});
-      } else origins[i] = {OriginKind::kOther};
+        row.first = reads.front().value.value;
+        row.copy = true;
+      } else row.kind = OriginKind::kOther;
     }
-    for (const auto& input : ssa->AllInputs()) edges.push_back({input.value, input.phi});
-    std::vector<std::size_t> offsets, cursor;
-    storage.Size(offsets, values.size() + 1);
-    for (const auto& edge : edges) ++offsets[std::size_t(edge.source.value) + 1];
-    for (std::size_t i = 1; i < offsets.size(); ++i) offsets[i] += offsets[i - 1];
-    storage.Size(cursor, offsets.size()); cursor = offsets;
-    std::vector<SsaValueId> dependents;
-    storage.Size(dependents, edges.size());
-    for (const auto& edge : edges) dependents[cursor[edge.source.value]++] = edge.target;
-    std::vector<SsaValueId> pending;
-    constexpr std::size_t kOriginChanges = 2;  // Height above lattice bottom.
-    if (values.size() > std::numeric_limits<std::size_t>::max() / kOriginChanges) return Error::kResourceLimit;
-    storage.Reserve(pending, values.size() * kOriginChanges);
-    for (std::size_t i = 0; i < origins.size(); ++i)
-      if (origins[i].kind != OriginKind::kBottom) pending.push_back({static_cast<std::uint32_t>(i)});
-    // Agreement lattice: bottom -> one entry parameter -> other. Every value
-    // changes at most twice, so copy/phi cycles need no per-formal graph walk.
-    for (std::size_t head = 0; head < pending.size(); ++head) {
-      const auto source = pending[head].value;
-      for (auto e = offsets[source]; e < offsets[source + 1]; ++e) {
-        const auto target = dependents[e].value;
-        const auto joined = Join(origins[target], origins[source]);
-        if (joined != origins[target]) {
-          origins[target] = joined; pending.push_back({static_cast<std::uint32_t>(target)});
-        }
-      }
-    }
-    ObservedParameters result;
-    storage.Size(result, queries.size());
-    for (std::size_t i = 0; i < queries.size(); ++i) {
-      if (!queries[i]) continue;
-      const auto reads = ssa->Reads(*queries[i]);
-      if (reads.empty()) continue;  // Unreachable observation has no evidence.
+    if (phi != graph_inputs.inputs.size()) return Error::kUnproven;
+
+    // Record each eligible observation once. Until publication result holds
+    // SSA IDs, including multiple observations of the same definition.
+    ObservedParameters result(flow.queries.size());
+    for (std::size_t i = 0; i < flow.queries.size(); ++i) {
+      const auto reads = ssa->Reads(flow.queries[i]);
+      if (reads.empty()) continue;
       if (reads.size() != 1) return Error::kUnproven;
-      if (flow->unknown_before[owners[queries[i]->value].value]) continue;
-      const auto origin = origins[reads.front().value.value];
-      if (origin.kind == OriginKind::kParameter) result[i] = origin.parameter;
+      if (!flow.unknown_before.empty() && flow.unknown_before[Before(observations[i].instruction.value).value])
+        continue;
+      const auto id = reads.front().value.value;
+      rows[id].observed = true;
+      result[i] = id;
     }
-    // Iterative Kosaraju over the same sparse copy/phi dependencies. Copies
-    // within one SCC cannot be their own earlier named-storage ancestor.
-    std::vector<std::uint8_t> seen;
-    storage.Size(seen, values.size());
-    std::vector<SsaValueId> finished;
-    storage.Reserve(finished, values.size());
-    cursor = offsets;
-    pending.clear();
-    for (std::size_t root = 0; root < values.size(); ++root) if (!seen[root]) {
-      seen[root] = 1; pending.push_back({static_cast<std::uint32_t>(root)});
-      while (!pending.empty()) {
-        const auto value = pending.back().value;
-        if (cursor[value] == offsets[value + 1]) {
-          finished.push_back(pending.back()); pending.pop_back(); continue;
-        }
-        const auto next = dependents[cursor[value]++];
-        if (!seen[next.value]) { seen[next.value] = 1; pending.push_back(next); }
-      }
-    }
-    std::vector<std::size_t> reverse_offsets;
-    storage.Size(reverse_offsets, values.size() + 1);
-    for (const auto& edge : edges) ++reverse_offsets[std::size_t(edge.target.value) + 1];
-    for (std::size_t i = 1; i < reverse_offsets.size(); ++i) reverse_offsets[i] += reverse_offsets[i - 1];
-    cursor = reverse_offsets;
-    std::vector<SsaValueId> predecessors;
-    storage.Size(predecessors, edges.size());
-    for (const auto& edge : edges) predecessors[cursor[edge.target.value]++] = edge.source;
-    std::vector<std::optional<SsaValueId>> components;
-    storage.Size(components, values.size());
-    for (auto it = finished.rbegin(); it != finished.rend(); ++it) if (!components[it->value]) {
-      components[it->value] = *it; pending.push_back(*it);
-      while (!pending.empty()) {
-        const auto value = pending.back().value; pending.pop_back();
-        for (auto e = reverse_offsets[value]; e < reverse_offsets[value + 1]; ++e) {
-          const auto next = predecessors[e];
-          if (!components[next.value]) { components[next.value] = *it; pending.push_back(next); }
+    // The graph points from a copy/phi to its inputs. Tarjan emits the
+    // upstream components first. All members agree on the join of external
+    // origins. Internal edges see bottom and no published name until the
+    // entire group is ready, so a cycle cannot name itself as its ancestor.
+    VisitFlowComponents(graph_inputs, [&](std::span<const std::uint32_t> members) {
+      Origin joined;
+      bool observed = false;
+      bool inherited = false;
+      for (const auto id : members) {
+        const auto& row = rows[id];
+        joined = Join(joined, {row.kind, row.parameter});
+        observed |= row.observed;
+        for (auto e = graph_inputs.First(id); e != SIZE_MAX; e = graph_inputs.Next(id, e)) {
+          const auto& source = rows[graph_inputs.Target(id, e)];
+          joined = Join(joined, {source.kind, source.parameter});
+          inherited |= source.named;
         }
       }
+      for (const auto id : members) {
+        auto& row = rows[id];
+        row.kind = joined.kind;
+        row.parameter = joined.parameter;
+        row.inherited = inherited;
+        row.named = inherited || (observed && joined.kind == OriginKind::kParameter);
+      }
+    });
+    for (auto& id : result) if (id) {
+      const auto& row = rows[*id];
+      if (row.kind == OriginKind::kParameter && !row.inherited) id = row.parameter;
+      else id.reset();
     }
-    // A later debug local may still contain a copied formal before its own
-    // initializer overwrites that register. Prefer the named storage upstream
-    // in the real transparent def-use graph, never PC order or copy distance.
-    // Independent named copies and conflicting names within an SCC remain
-    // ambiguous. Original parameter agreement already rejects ungrounded cycles.
-    std::vector<std::uint8_t> inherited;
-    storage.Size(inherited, values.size());
-    pending.clear();
-    const auto mark = [&](SsaValueId id) {
-      if (!inherited[id.value]) { inherited[id.value] = 1; pending.push_back(id); }
-    };
-    std::fill(seen.begin(), seen.end(), 0);
-    for (std::size_t i = 0; i < result.size(); ++i) if (result[i]) {
-      const auto value = ssa->Reads(*queries[i]).front().value.value;
-      seen[components[value]->value] = 1;
-    }
-    for (const auto& edge : edges)
-      if (components[edge.source.value] != components[edge.target.value] &&
-          seen[components[edge.source.value]->value]) mark(edge.target);
-    for (std::size_t head = 0; head < pending.size(); ++head) {
-      const auto value = pending[head].value;
-      for (auto e = offsets[value]; e < offsets[value + 1]; ++e) mark(dependents[e]);
-    }
-    for (std::size_t i = 0; i < result.size(); ++i) if (result[i])
-      if (inherited[ssa->Reads(*queries[i]).front().value.value]) result[i].reset();
     return result;
   } catch (Error error) { return error; }
     catch (const std::bad_alloc&) { return Error::kResourceLimit; }

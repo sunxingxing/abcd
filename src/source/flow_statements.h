@@ -7,18 +7,25 @@
 namespace abcd::source {
 struct FlowDemand;
 struct StatementObservations {
-  ExpressionEvaluation evaluation=ExpressionEvaluation::kInert;
-  bool definitions=false,abrupt=false,cleanup=false,repetition=false,suspension=false;
-  bool demanded=false;
+  ExpressionEvaluation evaluation : 1 = ExpressionEvaluation::kInert;
+  bool definitions : 1 = false;
+  bool abrupt : 1 = false;
+  bool cleanup : 1 = false;
+  bool repetition : 1 = false;
+  bool suspension : 1 = false;
+  bool demanded : 1 = false;
   [[nodiscard]] bool Inert() const {
     return evaluation==ExpressionEvaluation::kInert&&!definitions&&!abrupt&&!cleanup&&!repetition&&!suspension&&!demanded;
   }
 };
 struct FlowStatements {
-  std::vector<StatementObservations> observations;
-  // Full descendant observations, excluding only this statement's adapter-owned
-  // entry evaluation. Child evaluations are never excluded from their parent.
-  std::vector<StatementObservations> residuals;
+  // Updates normally touch both summaries for the same statement. The
+  // residual excludes only this statement's adapter-owned entry evaluation.
+  struct Row {
+    StatementObservations full;
+    StatementObservations residual;
+  };
+  std::vector<Row> rows;
 };
 // Consume retained flow events, definitions and language ownership once. All
 // syntax, including unreachable declarations, retains its binding obligation.

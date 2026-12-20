@@ -26,7 +26,10 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <initializer_list>
 #include <source_location>
+#include <memory>
+#include <memory_resource>
 #include <new>
 #include <utility>
 using namespace abcd;
@@ -109,10 +112,10 @@ std::variant<FlowNormalKinds,TreeStructureError> CheckedFlowNormalKinds(
     auto prepared=BuildFlowValueStates(flow,nullptr,&tree,completion);Check(std::holds_alternative<FlowValueStates>(prepared));
     const auto& states = std::get<FlowValueStates>(prepared);
     const BindingActions actions(flow);
-    const BindingPaths paths(flow, actions, states.reachable);
-    Check(states.canonical.size() == states.states.size());
+    const BindingPaths paths(flow, actions, states.Reachable());
+    Check(states.HasCanonicalLayout());
     for (std::size_t i = 0; i < states.states.size(); ++i)
-      Check(states.canonical[i] == paths.Source(states.states[i], true).point);
+      Check(states.CanonicalPoint(i) == paths.Source(states.states[i], true).point);
     const auto sparse=AnalyzeFlowNormalKinds(tree,flow,states,input,completion,initialization);
     Check(std::holds_alternative<FlowNormalKinds>(sparse));const auto& actual=std::get<FlowNormalKinds>(sparse);
     Check(actual.expressions==expected->expressions);Check(actual.truths==expected->truths);Check(actual.executable==expected->executable);
@@ -200,6 +203,84 @@ struct Fixture {
     result.read_bindings=plan.read_bindings;result.read_sources=plan.read_sources;result.original=&original;return result;
   }
 };
+void SharedSpellingOrder() {
+  RecoveryFlow flow;
+  flow.bindings.resize(4);
+  flow.bindings[0].scope = OriginalBindingScope{SourceRegionId{0}};
+  flow.bindings[1].scope = ProjectedBindingScope{SourceRegionId{1}};
+  flow.bindings[2].scope = EnclosingBindingScope{};
+  flow.bindings[3].scope = UnmodeledBindingScope{};
+  flow.source_spellings = {{2}, {0}, {3}, {1}};
+  flow.source_regions = {{{1}, {9}}, {{3}, {5}}};
+  auto layout = std::make_shared<SourceScopeLayout>();
+  layout->regions = flow.source_regions;
+  layout->spellings = flow.source_spellings;
+  layout->spelling_owners = {{1}, {3}, {0}, {2}};
+  using Presence = SourceBindingPresence;
+  std::array<Presence, 4> presence{};
+  SourceNameIndex recycled;
+  recycled.scope_peer.resize(4, SymbolId{1});
+  recycled.enclosing.resize(4, SymbolId{1});
+  recycled.precision.resize(4, SourceNameResolution::kAmbiguous);
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    for (unsigned i = 0; i < 4; ++i)
+      presence[i] = mask & (1U << i) ? Presence::kRetained : Presence::kElided;
+    flow.bindings[1].scope = ProjectedBindingScope{SourceRegionId{mask % 2}};
+    flow.source_scope_layout.reset();
+    const auto cold = std::get<SourceNameFacts>(AnalyzeSourceNames(flow, presence, {}));
+    flow.source_scope_layout = layout;
+    auto current = std::get<SourceNameFacts>(AnalyzeSourceNames(flow, presence, {}, std::move(recycled)));
+    const auto& a = cold.index;
+    const auto& b = current.index;
+    Check(a.precision == b.precision && b.scope_peer.empty() && b.enclosing.empty());
+    Check(current.shadows.empty() && a.ranges.size() == b.ranges.size());
+    for (std::size_t i = 0; i < a.ranges.size(); ++i) {
+      const auto& x = a.ranges[i];
+      const auto& y = b.ranges[i];
+      Check(x.binding == y.binding && x.spelling == y.spelling &&
+            x.region.first == y.region.first && x.region.last == y.region.last);
+    }
+    recycled = std::move(current.index);
+  }
+
+  // An elided declaration must still have valid input provenance.
+  presence[0] = Presence::kElided;
+  flow.bindings[0].scope = ProjectedBindingScope{SourceRegionId{2}};
+  Check(std::get<TreeStructureError>(AnalyzeSourceNames(flow, presence, {})) == TreeStructureError::kOwnership);
+  flow.bindings[0].scope = ProjectedBindingScope{SourceRegionId{1}};
+  presence[0] = Presence::kRetained;
+  // A stale inverse must not hide coincident local declarations.
+  auto changed = std::make_shared<SourceScopeLayout>(*layout);
+  changed->spellings[0] = changed->spellings[1];
+  flow.source_scope_layout = changed;
+  const auto overlap = std::get<SourceNameFacts>(AnalyzeSourceNames(flow, presence, {}));
+  Check(overlap.index.precision[0] == SourceNameResolution::kAmbiguous);
+  Check(!overlap.index.scope_peer.empty());
+
+  auto& index = flow.source_names.emplace(std::move(recycled));
+  const auto* ranges = index.ranges.data();
+  flow.binding_presence.assign(presence.begin(), presence.end());
+  const auto* retained = flow.binding_presence.data();
+  FlowKindScratch scratch;
+  scratch.graph.Retire(flow);
+  RecoveryFlow fresh;
+  scratch.graph.Supply(fresh);
+  Check(!flow.source_names && fresh.source_names && fresh.source_names->ranges.empty() &&
+        fresh.source_names->precision.empty() && fresh.binding_presence.empty());
+  fresh.source_scope_layout = layout;
+  fresh.bindings.resize(4);
+  for (auto& binding : fresh.bindings) {
+    binding.kind = BindingKind::kParameter;
+    binding.scope = EnclosingBindingScope{};
+  }
+  auto names = std::get<FlowBindingNames>(AnalyzeFlowBindingNames(fresh, {},
+      {std::move(fresh.binding_presence), {}, std::move(fresh.source_names)}));
+  Check(names.index && names.index->ranges.data() == ranges && names.index->ranges.size() == 4);
+  Check(names.presence.data() == retained && names.presence.size() == 4);
+  RecoveryFlow legacy;
+  auto empty = std::get<FlowBindingNames>(AnalyzeFlowBindingNames(legacy, {}, std::move(names)));
+  Check(!empty.index && empty.presence.empty() && empty.shadows.empty());
+}
 void SharedSourceScopeLayout() {
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) {
     Fixture fixture(count, false);
@@ -252,15 +333,51 @@ void FixedRecoveryInputs() {
   Check(canonical.has_value());
   input.canonical_order = &*canonical;
   Check(canonical->For(fixture.tree, input).has_value());
+  FlowKindScratch schedule;
+  const auto check_order = [&](const RecoveryExpressionInput& candidate, bool borrowed) {
+    auto standalone = candidate;
+    standalone.canonical_order = nullptr;
+    ProjectionEquations outer(fixture.tree, candidate, schedule);
+    const auto result = outer.Order();
+    Check((result.data() == candidate.postorder.data()) == borrowed);
+    const std::vector<ExprId> expected(result.begin(), result.end());
+    {
+      ProjectionEquations nested(fixture.tree, standalone, schedule);
+      const auto independent = nested.Order();
+      Check(independent.data() != result.data());
+      Check(std::ranges::equal(result, independent));
+      Check(outer.Order().data() == result.data());
+    }
+    Check(std::ranges::equal(expected, outer.Order()));
+  };
+  check_order(input, true);
   const auto reused = PrepareRecoveryProjection(fixture.tree, projection, input);
   fixture.plan.replacements[fixture.reads.front().value] = fixture.values.front();
   Check(canonical->For(fixture.tree, input).has_value());
+  check_order(input, true);
   fixture.plan.replacements[fixture.reads.front().value].reset();
   // A forward replacement updates the order. A cycle must still be refused.
   const auto early = fixture.values.front();
   const auto later = fixture.reads.back();
   fixture.plan.replacements[early.value] = later;
   Check(!canonical->For(fixture.tree, input).has_value());
+  check_order(input, false);
+  // An effective transport masks a forward replacement completely.
+  fixture.plan.transports[early.value] = ExpressionTransport{later, PrimitiveId{0}};
+  check_order(input, true);
+  fixture.plan.transports[early.value].reset();
+  // The replacement now reaches an expression and its child outside
+  // the original postorder. Neither has an indexed syntax row.
+  {
+    auto partial = input;
+    partial.postorder = input.postorder.first(fixture.order.size() - 2);
+    const auto prefix = CanonicalRecoveryOrder::Verify(fixture.tree, partial.postorder);
+    Check(prefix.has_value());
+    partial.canonical_order = &*prefix;
+    fixture.plan.replacements[early.value] = fixture.results.back();
+    check_order(partial, false);
+    fixture.plan.replacements[early.value] = later;
+  }
   const auto updated = canonical->Update(fixture.tree, input);
   Check(std::ranges::find(updated, later) < std::ranges::find(updated, early));
   fixture.plan.replacements[later.value] = early;
@@ -268,7 +385,14 @@ void FixedRecoveryInputs() {
   try { (void)canonical->Update(fixture.tree, input); }
   catch (TreeStructureError error) { rejected_cycle = error == TreeStructureError::kOwnership; }
   Check(rejected_cycle);
+  rejected_cycle = false;
+  try {
+    ProjectionEquations cyclic(fixture.tree, input, schedule);
+    (void)cyclic.Order();
+  } catch (TreeStructureError error) { rejected_cycle = error == TreeStructureError::kOwnership; }
+  Check(rejected_cycle);
   fixture.plan.replacements[later.value].reset();
+  check_order(input, false);
   fixture.plan.replacements[early.value].reset();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) for (const bool reversed : {false, true}) {
     Fixture edited(count, reversed);
@@ -306,10 +430,11 @@ void FixedRecoveryInputs() {
   const auto& b = std::get<RecoveryProjection>(direct);
   const auto& edit = std::get<RecoveryProjection>(edited);
   Check(a.flow.scopes->lexical == checked.LexicalIndex());
-  Check(edit.flow.scopes != a.flow.scopes && edit.flow.scopes->lexical == a.flow.scopes->lexical);
+  Check(edit.flow.scopes->events.data() != a.flow.scopes->events.data() &&
+        edit.flow.scopes->lexical == a.flow.scopes->lexical);
   Check(!a.flow.bindings.front().stable_entry && edit.flow.bindings.front().stable_entry);
   Check(b.flow.scopes->lexical != a.flow.scopes->lexical);
-  Check(a.initialized_reads == b.initialized_reads && a.expressions.kinds == b.expressions.kinds);
+  Check(a.initialized_reads == b.initialized_reads && a.flow.normal_kinds == b.flow.normal_kinds);
   auto mismatched = fixture.Projection();
   mismatched.canonical_order = &*canonical;
   auto foreign_tree = fixture.tree;
@@ -321,26 +446,26 @@ void FixedRecoveryInputs() {
   const auto fresh = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(a.flow));
   Check(retained && retained->order.Matches(a.flow));
   Check(retained->declarations == fresh.declarations);
-  Check(retained->order.tree.nodes.size() == fresh.order.tree.nodes.size());
-  for (std::size_t i = 0; i < fresh.order.tree.nodes.size(); ++i) {
-    Check(retained->order.tree.nodes[i].begin == fresh.order.tree.nodes[i].begin);
-    Check(retained->order.tree.nodes[i].end == fresh.order.tree.nodes[i].end);
+  Check(retained->order.Tree().nodes.size() == fresh.order.Tree().nodes.size());
+  for (std::size_t i = 0; i < fresh.order.Tree().nodes.size(); ++i) {
+    Check(retained->order.Tree().nodes[i].begin == fresh.order.Tree().nodes[i].begin);
+    Check(retained->order.Tree().nodes[i].end == fresh.order.Tree().nodes[i].end);
   }
   const RecoveryFlow other_flow = a.flow;
   Check(std::get<TreeStructureError>(BuildFlowValueStates(other_flow, &initialization.reachability)) ==
       TreeStructureError::kOwnership);
   const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(a.flow, &initialization.reachability));
   const auto searched = std::get<FlowValueStates>(BuildFlowValueStates(a.flow));
-  Check(shared.reachable == searched.reachable && shared.states == searched.states &&
+  Check(std::ranges::equal(shared.Reachable(), searched.Reachable()) && shared.states == searched.states &&
       shared.canonical == searched.canonical);
 
   const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(a.flow));
   const auto cycles = std::get<FlowCycles>(AnalyzeFlowCycles(a.flow));
   const auto statements = std::get<FlowStatements>(AnalyzeFlowStatements(a.flow, cycles, &demand));
   const auto standalone = std::get<FlowStatements>(AnalyzeFlowStatements(a.flow, cycles));
-  Check(statements.observations.size() == standalone.observations.size());
-  for (std::size_t i = 0; i < statements.observations.size(); ++i)
-    Check(statements.observations[i].demanded == standalone.observations[i].demanded);
+  Check(statements.rows.size() == standalone.rows.size());
+  for (std::size_t i = 0; i < statements.rows.size(); ++i)
+    Check(statements.rows[i].full.demanded == standalone.rows[i].full.demanded);
   Check(std::get<TreeStructureError>(AnalyzeFlowStatements(other_flow, cycles, &demand)) ==
       TreeStructureError::kOwnership);
 
@@ -469,10 +594,10 @@ std::pair<std::uint64_t,std::size_t> ControlCompletions(unsigned form,bool rever
   }
   const auto truth=current.flow.normal_truths[result.value];
   if(form==0||form==4) {
-    if(!current.expressions.kinds[result.value].IsNumber()||truth!=TruthDomains::Truthy())
+    if(!current.flow.normal_kinds[result.value].IsNumber()||truth!=TruthDomains::Truthy())
       std::cerr<<"control result form="<<form<<" reverse="<<reverse<<" copies="<<copies
-          <<" number="<<current.expressions.kinds[result.value].IsNumber()<<" truth="<<(truth==TruthDomains::Truthy())<<'\n';
-    Check(current.expressions.kinds[result.value].IsNumber()&&truth==TruthDomains::Truthy());
+          <<" number="<<current.flow.normal_kinds[result.value].IsNumber()<<" truth="<<(truth==TruthDomains::Truthy())<<'\n';
+    Check(current.flow.normal_kinds[result.value].IsNumber()&&truth==TruthDomains::Truthy());
   }
   if(form==1)Check(truth==TruthDomains::One(TruthDomain::kUndefined));
   if(form==3||form==6||form==9)Check(truth==TruthDomains::One(TruthDomain::kFalsy)||form==3&&truth==(TruthDomains::Truthy()|TruthDomains::One(TruthDomain::kFalsy)));
@@ -480,7 +605,7 @@ std::pair<std::uint64_t,std::size_t> ControlCompletions(unsigned form,bool rever
   if(form==3)Check(live.reachable[current.flow.terminal.value]);
   if(copies==0) {
     const auto checked=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(tree,current.flow,live,input));
-    Check(checked.expressions[result.value]==current.expressions.kinds[result.value]);Check(checked.truths[result.value]==truth);
+    Check(checked.expressions[result.value]==current.flow.normal_kinds[result.value]);Check(checked.truths[result.value]==truth);
   }
   if(copies==0&&form==0) {
     // Same occurrence IDs, changed proposal: both control and value facts
@@ -490,7 +615,7 @@ std::pair<std::uint64_t,std::size_t> ControlCompletions(unsigned form,bool rever
     const RecoveryExpressionInput changed{candidate,f.equations,f.order,input.original};
     const auto trial=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,changed));
     Check(calls(trial.flow,std::get<FlowLiveness>(AnalyzeFlowLiveness(trial.flow)))==1);
-    Check(!trial.expressions.kinds[result.value].IsNumber());
+    Check(!trial.flow.normal_kinds[result.value].IsNumber());
     Check(calls(current.flow,live)==0);
     Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,input)));
   }
@@ -687,7 +812,7 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
   auto projection=f.Projection();std::vector<std::uint8_t> stable(b);stable[0]=1;projection.stable_entries=stable;
   const auto model=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,f.Input()));
   Check(model.flow.original_controls.size()==count*(1+copies));
-  for(const auto at:reads)Check(model.expressions.kinds[at.value].IsFiniteNumber());
+  for(const auto at:reads)Check(model.flow.normal_kinds[at.value].IsFiniteNumber());
   unsigned native_initializers=0;
   for(const auto& definition:model.flow.definitions)
     if(definition.kind==FlowDefinitionKind::kInitializer&&definition.declaration) {
@@ -725,10 +850,10 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
     candidate.transports[condition.value]=ExpressionTransport{condition,PrimitiveId{static_cast<unsigned>(candidate.primitives.size()-1)}};
     const RecoveryExpressionInput changed{candidate,f.equations,f.order,&forwarded};
     const auto trial=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,changed));
-    Check(trial.expressions.kinds[read.value].IsNumber()&&!trial.expressions.kinds[read.value].IsFiniteNumber());
+    Check(trial.flow.normal_kinds[read.value].IsNumber()&&!trial.flow.normal_kinds[read.value].IsFiniteNumber());
     forwarded.edge_controls.clear();
     const auto missing=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,forwarded_input));
-    Check(missing.expressions.kinds[read.value].IsNumber()&&!missing.expressions.kinds[read.value].IsFiniteNumber());
+    Check(missing.flow.normal_kinds[read.value].IsNumber()&&!missing.flow.normal_kinds[read.value].IsFiniteNumber());
   }
   if(count==1) {
     auto truths=model.flow.normal_truths;truths[condition.value]=TruthDomains::One(TruthDomain::kFalsy);
@@ -779,11 +904,11 @@ std::pair<std::uint64_t,std::size_t> OriginalControlKinds(bool reverse,unsigned 
     candidate.transports[substituted.value]=ExpressionTransport{substituted,PrimitiveId{static_cast<unsigned>(candidate.primitives.size()-1)}};
     const RecoveryExpressionInput changed{candidate,f.equations,f.order,&f.original};
     const auto current=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,changed));
-    Check(current.expressions.kinds[read.value].IsNumber()&&!current.expressions.kinds[read.value].IsFiniteNumber());
+    Check(current.flow.normal_kinds[read.value].IsNumber()&&!current.flow.normal_kinds[read.value].IsFiniteNumber());
   }
   auto no_raw=projection;no_raw.original=nullptr;
   no_raw.evaluations=model.expressions.evaluations;no_raw.normal_stores=model.expressions.normal_stores;
-  no_raw.normal_bindings=model.expressions.bindings;no_raw.normal_kinds=model.expressions.kinds;
+  no_raw.normal_bindings=model.expressions.bindings;no_raw.normal_kinds=model.flow.normal_kinds;
   const auto plain=std::get<RecoveryFlow>(BuildRecoveryFlow(tree,no_raw,model.flow));
   Check(plain.original_controls.empty()&&plain.original_controls.capacity()==0);
   Check(plain.normal_truths.empty()&&plain.normal_truths.capacity()==0);
@@ -803,6 +928,41 @@ void OriginalIntrinsicEffects(bool reverse) {
   f.original.operations.push_back({{0},{0},0,analysis::ValueId{1},L::kNone,L::kNone,X::kImpossible,
       analysis::ValueLife::kLive,{0},expression,{},expression,expression});
   auto projection=f.Projection();std::vector<std::uint8_t> stable(f.tree.symbols.size(),0);stable[0]=1;projection.stable_entries=stable;
+  // An occurrence can subscribe to proof withdrawal without contributing
+  // any domain. Reuse storage across missing, mismatched and restored sites.
+  {
+    using Graph = analysis::MethodAnalysisContext::Recovery::OriginalGraph;
+    Graph graph(&f.original);
+    RecoveryFlow flow;
+    flow.original = &f.original;
+    const auto count = f.tree.expressions.size();
+    flow.events.resize(count);
+    for (std::uint32_t i = 0; i < count; ++i) flow.expressions.push_back(FlowPoint{i});
+    flow.original_results.resize(1);
+    FlowTraversal ports;
+    std::pmr::vector<analysis::ValueKinds> domains;
+    const auto collect = [&](bool indexed) {
+      ports.Refresh(flow);
+      Graph::CollectDomains(flow, count, domains, indexed ? &graph : nullptr, indexed,
+                            indexed ? &ports : nullptr);
+    };
+    collect(true);
+    Check(domains.empty() && domains.capacity() == 0);
+    flow.original_results[0] = FlowOriginalResult{operand, {operand.value}, {operand.value}};
+    collect(true);
+    Check(domains.empty() && ports.ResultUser(operand.value) == operand);
+    flow.original_results[0] = FlowOriginalResult{expression, {expression.value}, {expression.value}};
+    collect(true);
+    Check(domains.size() == count && domains[expression.value] == analysis::ValueKinds::Number());
+    Check(!ports.ResultUser(operand.value) && ports.ResultUser(expression.value) == expression);
+    flow.original_results[0].reset();
+    collect(false);
+    Check(domains.empty());
+    flow.original_results[0] = FlowOriginalResult{expression, {expression.value}, {expression.value}};
+    collect(false);
+    Check(domains.size() == count && domains[operand.value].IsEmpty() &&
+          domains[expression.value] == analysis::ValueKinds::Number());
+  }
   const auto effects=[&](const RecoveryProjection& model,ExprId id) {
     for(const auto& event:model.flow.events)if(event.kind==FlowEventKind::kEvaluation&&event.expression==id) {
       Check(event.effects.has_value());return *event.effects;
@@ -867,7 +1027,7 @@ void OriginalIntrinsicEffects(bool reverse) {
   auto update_tree=f.tree;
   update_tree.expressions[expression.value].expression=UpdateExpr{SymbolId{1},UpdateDirection::kIncrement,UpdateResult::kPrefix};
   FlowEvent read;read.kind=FlowEventKind::kRead;read.expression=expression;read.original_effect_valid=true;
-  const FlowEffectInput facts{current.expressions.evaluations,current.expressions.normal_stores,current.expressions.evaluations,current.expressions.kinds};
+  const FlowEffectInput facts{current.expressions.evaluations,current.expressions.normal_stores,current.expressions.evaluations,current.flow.normal_kinds};
   const auto read_effect=EvaluateFlowEventEffects(current.flow,update_tree,read,facts);
   Check(read_effect.intrinsic&&read_effect.intrinsic->exceptional==X::kMayThrow);
   Check(read_effect.retention==ExpressionEvaluation::kRequired);
@@ -1248,7 +1408,7 @@ void SnapshotPlan(bool reverse,bool native,bool outlined=false) {
   }
   Check(trial.initialized_reads==committed.initialized_reads&&
       trial.flow.expressions==committed.flow.expressions&&
-      trial.expressions.kinds==committed.expressions.kinds);
+      trial.flow.normal_kinds==committed.flow.normal_kinds);
   Check(std::none_of(committed.flow.definitions.begin(),committed.flow.definitions.end(),[&](const auto& definition){return definition.binding==binding;}));
   Check(std::count_if(committed.flow.events.begin(),committed.flow.events.end(),[&](const auto& event){return event.expression==call&&event.kind==FlowEventKind::kEvaluation;})==1);
   if(residual)Check(committed.flow.normal_exits[residual->value].has_value());
@@ -1383,7 +1543,7 @@ void Case(bool reverse) {
     Check(rebuilt.bindings == shared.bindings && rebuilt.literals == shared.literals &&
           rebuilt.roots == shared.roots && rebuilt.lexical == shared.lexical);
     Check(rebuilt.evaluations == shared.evaluations && rebuilt.normal_stores == shared.normal_stores &&
-          rebuilt.kinds == shared.kinds);
+          rebuilt.kinds == projection.flow.normal_kinds);
     Check(identities.bindings == shared.bindings && identities.literals == shared.literals);
   };
   const auto provisional=AnalyzeRecoveryExpressions(f.tree,f.Input(),{});
@@ -1395,7 +1555,7 @@ void Case(bool reverse) {
   Check(current.expressions.evaluations[f.reads[0].value]==ExpressionEvaluation::kInert);
   Check(current.initialized_reads[f.reads[0].value]);
   Check(current.expressions.evaluations[f.results[0].value]==ExpressionEvaluation::kInert);
-  auto stale=f.Input();stale.normal_kinds=current.expressions.kinds;
+  auto stale=f.Input();stale.normal_kinds=current.flow.normal_kinds;
   Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,f.Projection(),stale))==TreeStructureError::kOwnership);
   f.plan.replacements[f.reads[0].value]=std::get<UnaryExpr>(f.tree.expressions[f.values[0].value].expression).operand;
   f.plan.transports[f.stores[0].value]=ExpressionTransport{f.values[0],PrimitiveId{0}};
@@ -1404,9 +1564,8 @@ void Case(bool reverse) {
   std::reverse(f.order.begin(),f.order.end());
   const auto reordered=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
   Check(reordered.expressions.evaluations==trial.expressions.evaluations);
-  Check(reordered.expressions.kinds==trial.expressions.kinds);
+  Check(reordered.flow.normal_kinds==trial.flow.normal_kinds);
   std::reverse(f.order.begin(),f.order.end());
-  Check(trial.expressions.kinds[f.reads[0].value]==analysis::ValueKinds::Language());
   Check(trial.flow.normal_kinds[f.reads[0].value]==analysis::ValueKinds::Language());
   Check(trial.expressions.evaluations[f.results[0].value]==ExpressionEvaluation::kRequired);
   Check(trial.expressions.evaluations[f.stores[0].value]==ExpressionEvaluation::kInert);
@@ -1416,7 +1575,7 @@ void Case(bool reverse) {
       trial.flow.references.capacity()*sizeof(FlowReference)+
       trial.expressions.bindings.capacity()*sizeof(std::optional<SymbolId>)+
       trial.expressions.literals.capacity()*sizeof(std::optional<PrimitiveId>)+
-      trial.expressions.roots.capacity()*sizeof(ExprId)+trial.expressions.kinds.capacity()*sizeof(analysis::ValueKinds)+
+      trial.expressions.roots.capacity()*sizeof(ExprId)+trial.flow.normal_kinds.capacity()*sizeof(analysis::ValueKinds)+
       trial.initialized_reads.capacity()*sizeof(std::uint8_t);
   Check(trial.flow.normal_exits[std::get<UnaryExpr>(f.tree.expressions[f.values[0].value].expression).operand.value].has_value());
   Check(trial.flow.normal_exits[f.stores[0].value].has_value());
@@ -1446,9 +1605,13 @@ void Case(bool reverse) {
   const auto source_only=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),raw));
   // Source ToNumber proves Number without raw IR; it cannot borrow the old
   // operand's finite range. Absence of correspondence selects no second solver.
-  Check(source_only.expressions.kinds==source_only.flow.normal_kinds);
-  Check(source_only.expressions.kinds[f.reads[0].value].IsNumber());
-  Check(!source_only.expressions.kinds[f.reads[0].value].IsFiniteNumber());
+  raw.normal_kinds = source_only.flow.normal_kinds;
+  const auto independent = AnalyzeRecoveryExpressions(f.tree, raw, source_only.initialized_reads,
+      source_only.flow.original_evaluation_demand);
+  Check(independent.kinds == source_only.flow.normal_kinds);
+  Check(independent.kinds.data() != source_only.flow.normal_kinds.data());
+  Check(source_only.flow.normal_kinds[f.reads[0].value].IsNumber());
+  Check(!source_only.flow.normal_kinds[f.reads[0].value].IsFiniteNumber());
   Check(source_only.expressions.evaluations[f.results[0].value]==ExpressionEvaluation::kInert);
 }
 void ChangedDefinition(bool reverse) {
@@ -1460,7 +1623,7 @@ void ChangedDefinition(bool reverse) {
   f.InputEvidence(f.values[0]);
   f.plan.replacements[f.values[0].value]=unknown;
   const auto trial=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input()));
-  Check(trial.expressions.kinds[f.reads[0].value]==analysis::ValueKinds::Language());
+  Check(trial.flow.normal_kinds[f.reads[0].value]==analysis::ValueKinds::Language());
   Check(trial.expressions.evaluations[f.results[0].value]==ExpressionEvaluation::kRequired);
 }
 void OriginalEntries(bool reverse) {
@@ -1470,13 +1633,13 @@ void OriginalEntries(bool reverse) {
   f.original.values.push_back({analysis::EntryDefinition{analysis::ParameterEntry{0}},analysis::ValueKinds::Number()});
   std::vector<std::uint8_t> stable{1,0};auto projection=f.Projection();projection.stable_entries=stable;
   const auto typed=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
-  Check(typed.expressions.kinds[entry.value].IsNumber());
+  Check(typed.flow.normal_kinds[entry.value].IsNumber());
   stable[0]=0;
   const auto exposed=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
-  Check(exposed.expressions.kinds[entry.value]==analysis::ValueKinds::Language());
+  Check(exposed.flow.normal_kinds[entry.value]==analysis::ValueKinds::Language());
   stable[0]=1;f.original.values[0].domain=analysis::ValueKinds::Language();
   const auto unknown=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
-  Check(unknown.expressions.kinds[entry.value]==analysis::ValueKinds::Language());
+  Check(unknown.flow.normal_kinds[entry.value]==analysis::ValueKinds::Language());
   std::get<analysis::ParameterEntry>(std::get<analysis::EntryDefinition>(f.original.values[0].origin)).index=1;
   Check(std::get<TreeStructureError>(PrepareRecoveryProjection(f.tree,projection,f.Input()))==TreeStructureError::kOwnership);
 }
@@ -1490,13 +1653,34 @@ void RestEntryKinds(bool reverse) {
   f.original.values.push_back({analysis::EntryDefinition{analysis::ParameterEntry{0}},analysis::ValueKinds::Number()});
   std::vector<std::uint8_t> stable{1,0};auto projection=f.Projection();projection.stable_entries=stable;
   const auto model=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,f.Input()));
-  Check(model.expressions.kinds[entry.value]==analysis::ValueKinds::Defined());
+  Check(model.flow.normal_kinds[entry.value]==analysis::ValueKinds::Defined());
   Check(model.flow.normal_truths[entry.value]==TruthDomains::Truthy());
   Check(model.flow.invocation_values.size()==1);
   auto candidate=f.plan;candidate.read_literals[entry.value]=PrimitiveId{0};
   const auto changed=std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree,projection,{candidate,f.equations,f.order,&f.original}));
   Check(changed.flow.normal_truths[entry.value]==TruthDomains::One(TruthDomain::kUndefined));
   Check(changed.flow.invocation_values.size()==1); // Signature creation still executes.
+}
+void NativeLoopPlanOrder() {
+  using Plan = analysis::MethodAnalysisContext::Recovery::NativeLoopPlan;
+  const StmtId outer{200}, inner{3}, entry{47};
+  std::array<Plan::Input, 4> rows{{
+      {SymbolId{19}, outer, entry}, {SymbolId{5}, inner, StmtId{12}},
+      {SymbolId{2}, outer, entry}, {SymbolId{19}, outer, entry}}};
+  const Plan plan(rows, std::pmr::get_default_resource());
+  Check(plan.Entry(entry) == outer && plan.Entry(StmtId{12}) == inner && !plan.Entry(StmtId{15}));
+  Check(std::ranges::equal(plan.Members(outer), std::array<unsigned, 2>{2, 0}));
+  Check(std::ranges::equal(plan.Members(inner), std::array<unsigned, 1>{1}));
+  Check(plan.Members(StmtId{99}).empty());
+  for (bool alias : {false, true}) {
+    auto invalid = rows;
+    if (alias) invalid.back().entry = StmtId{8};
+    else invalid[1].entry = entry;
+    bool rejected = false;
+    try { (void)Plan(invalid, std::pmr::get_default_resource()); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+    Check(rejected);
+  }
 }
 // Deliberately slow small-graph oracle: whole-state rescans and a separately
 // written five-element lattice. It does not reuse production liveness, sparse
@@ -1638,8 +1822,8 @@ void CompletionTypes(unsigned form,bool reverse,bool emit) {
   f.InputEvidence(after_read);
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   const auto actual=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,f.Projection(),f.Input()));
-  Check(actual.expressions.kinds[after_read.value].IsNumber()==numeric);
-  Check(actual.expressions.kinds[catch_read.value].IsNumber()==(numeric||!loop));
+  Check(actual.flow.normal_kinds[after_read.value].IsNumber()==numeric);
+  Check(actual.flow.normal_kinds[catch_read.value].IsNumber()==(numeric||!loop));
   Check(actual.expressions.evaluations[std::get<ExpressionStmt>(tree.statements[after.value].statement).expression.value]==
       (numeric?ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired));
   std::ostringstream output;
@@ -1711,11 +1895,11 @@ void ScopeExitSource(unsigned form,unsigned copies,bool split,bool emit,bool nar
 void CurrentUnitKinds(bool reverse,bool loop,unsigned form,unsigned count=1) {
   Fixture f(count,reverse);RecoveryFlow flow{};flow.original=&f.original;
   const auto size=count*5;flow.events.resize(size);flow.bindings.resize(count+1);
-  auto scopes=MakeFlowScopes(f.tree);
-  const std::array<std::optional<FlowLoopScope>,1> units{FlowLoopScope{}};
-  IndexFlowLoopScopes(*scopes,units);
-  scopes->events.resize(size,{ScopeId{1},ScopeId{1}});
-  scopes->loop_events.resize(size,{StmtId{0},StmtId{0}});flow.scopes=scopes;
+  auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(f.tree));
+  const std::array<FlowLoopMember, 1> units{{{StmtId{0}, {}}}};
+  scopes.loops = BuildLoopFlowIndex(units);
+  scopes.events.resize(size,{ScopeId{1},ScopeId{1}});
+  scopes.loop_events.resize(size,{StmtId{0},StmtId{0}});
   const auto point=[&](unsigned i){return FlowPoint{reverse?size-1-i:i};};flow.entry=point(0);
   for(unsigned n=0;n<count;++n) {
     const SymbolId binding{n+1};auto& cell=flow.bindings[binding.value];cell.kind=BindingKind::kLocal;
@@ -1736,12 +1920,12 @@ void CurrentUnitKinds(bool reverse,bool loop,unsigned form,unsigned count=1) {
       carried.input=FlowCapturedValue{form==1?commit:input,binding};flow.definitions.push_back(carried);
     }
     if(form==5) {
-      scopes->events[boundary.value]={UnmodeledScope{},UnmodeledScope{}};
-      scopes->loop_events[boundary.value]={UnmodeledScope{},UnmodeledScope{}};
+      scopes.events[boundary.value]={UnmodeledScope{},UnmodeledScope{}};
+      scopes.loop_events[boundary.value]={UnmodeledScope{},UnmodeledScope{}};
     }
     if(form==6) {
-      scopes->events[read.value]={IncomingScope{},IncomingScope{}};
-      scopes->loop_events[read.value]={ExitedLoopScope{{0}},ExitedLoopScope{{0}}};
+      scopes.events[read.value]={IncomingScope{},IncomingScope{}};
+      scopes.loop_events[read.value]={ExitedLoopScope{{0}},ExitedLoopScope{{0}}};
     }
     flow.events[read.value].kind=FlowEventKind::kRead;flow.events[read.value].read=binding;
     flow.references.push_back({read,binding,FlowReferenceKind::kRead,f.reads[n]});
@@ -1764,11 +1948,12 @@ void CurrentUnitKinds(bool reverse,bool loop,unsigned form,unsigned count=1) {
   Check(std::holds_alternative<FlowNormalKinds>(solve()));
 }
 void UnitCapabilityContract() {
+  std::pmr::vector<RecoveryFlow::BindingTransfers::Row> rows;
   Fixture f(1,false);RecoveryFlow flow{};flow.events.resize(2);flow.bindings.resize(1);
-  auto scopes=MakeFlowScopes(f.tree);
-  scopes->events.resize(2,{ScopeId{1},ScopeId{1}});
-  const std::array<std::optional<FlowLoopScope>,1> loops{FlowLoopScope{}};
-  IndexFlowLoopScopes(*scopes,loops);scopes->loop_events.resize(2,{StmtId{0},StmtId{0}});flow.scopes=scopes;
+  FlowScopes scopes(BuildLexicalFlowIndex(f.tree));
+  scopes.events.resize(2,{ScopeId{1},ScopeId{1}});
+  const std::array<FlowLoopMember, 1> loops{{{StmtId{0}, {}}}};
+  scopes.loops = BuildLoopFlowIndex(loops);scopes.loop_events.resize(2,{StmtId{0},StmtId{0}});flow.scopes=scopes;
   const FlowEdge edge{{0},{1},FlowCompletion::kNormal};
   flow.bindings[0].lifetime=EnclosingBindingLifetime{};
   Check(flow.BindingUnit({0})==FlowUnitCapability::kCurrent);
@@ -1776,6 +1961,14 @@ void UnitCapabilityContract() {
   Check(flow.BindingUnit({0})==FlowUnitCapability::kCompletionOnly);
   flow.bindings[0].lifetime=UnmodeledBindingLifetime{};
   Check(flow.BindingUnit({0})==FlowUnitCapability::kUnmodeled);
+  flow.bindings[0].exposure = FlowBindingExposure::kPrivate;
+  flow.edges.push_back(edge);
+  flow.events[0].outgoing = 0;
+  flow.events[1].incoming = 0;
+  BindingPathIndex paths;
+  paths.states.resize(2);
+  paths.states[1].root = FlowPoint{0};
+  const LiveBinding end{{1}, {0}};
   for(bool loop:{false,true}) {
     flow.bindings[0].lifetime=loop?FlowBindingLifetime{LoopBindingLifetime{{0}}}:
         FlowBindingLifetime{ScopeBindingLifetime{{1},{0},{1}}};
@@ -1783,16 +1976,33 @@ void UnitCapabilityContract() {
     Check(flow.TransferBinding({0},edge)==FlowUnitTransfer::kPreserved);
     {
       flow.bindings[0].allocation=FlowPoint{1};
-      const auto transfer=flow.TransferForBinding({0});
+      RecoveryFlow::BindingTransfers units(flow, rows);
+      Check(!units.OriginalEntry({0}));
+      units.MarkOriginalEntry({0});
+      Check(units.Capability({0}) == FlowUnitCapability::kCurrent);
+      Check(units.OriginalEntry({0}));
+      const auto transfer=units.For({0});
+      Check(paths.ForwardClosed(flow, end, transfer).point == FlowPoint{0});
       Check(transfer(edge)==FlowUnitTransfer::kPreserved);
       Check(transfer(FlowEdge{{1},{0},FlowCompletion::kNormal})==FlowUnitTransfer::kEnded);
       Check(transfer(edge)==FlowUnitTransfer::kPreserved);
+    }
+    {
+      flow.bindings[0].allocation = FlowPoint{0};
+      RecoveryFlow::BindingTransfers reset(flow, rows);
+      Check(paths.ForwardClosed(flow, end, reset.For({0})) == end);
     }
     flow.bindings[0].allocation.reset();
     Check(flow.TransferBinding({1},edge)==FlowUnitTransfer::kUnmodeled);
     flow.scopes.reset();Check(flow.BindingUnit({0})==FlowUnitCapability::kUnmodeled);
     Check(flow.TransferBinding({0},edge)==FlowUnitTransfer::kUnmodeled);
     Check(flow.TransferBinding({1},edge)==FlowUnitTransfer::kPreserved);
+    // Same flow address and event count, different scope evidence.
+    RecoveryFlow::BindingTransfers fresh(flow, rows);
+    Check(!fresh.OriginalEntry({0}));
+    Check(fresh.For({0})(edge) == FlowUnitTransfer::kUnmodeled);
+    Check(paths.ForwardClosed(flow, end, fresh.For({0})) == end);
+    Check(fresh.For({1})(edge) == FlowUnitTransfer::kPreserved);
   }
 }
 // Actual source-adapter execution: a completed conversion initializes a
@@ -1933,7 +2143,7 @@ void UpdateSource(bool reverse,bool numeric,bool increment,bool prefix,bool emit
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   const auto model=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,f.Projection(),f.Input()));
   for(const auto expression:{update,after,f.reads[0]})
-    Check(model.expressions.kinds[expression.value]==(numeric?analysis::ValueKinds::Number():analysis::ValueKinds::Language()));
+    Check(model.flow.normal_kinds[expression.value]==(numeric?analysis::ValueKinds::Number():analysis::ValueKinds::Language()));
   bool captured=false;
   for(const auto& definition:model.flow.definitions)if(definition.kind==FlowDefinitionKind::kUpdate) {
     Check(definition.input&&definition.input->binding==SymbolId{1});
@@ -1963,7 +2173,7 @@ void UpdateSource(bool reverse,bool numeric,bool increment,bool prefix,bool emit
   auto source_prepared=PrepareRecoveryProjection(tree,f.Projection(),source_input);
   Check(std::holds_alternative<RecoveryProjection>(source_prepared));
   const auto source_only=std::get<RecoveryProjection>(std::move(source_prepared));
-  Check(source_only.expressions.kinds==model.expressions.kinds);
+  Check(source_only.flow.normal_kinds==model.flow.normal_kinds);
   Check(source_only.flow.captured_inputs.size()==model.flow.captured_inputs.size());
   for(std::size_t i=0;i<model.flow.captured_inputs.size();++i)
     Check(source_only.flow.captured_inputs[i].kinds==model.flow.captured_inputs[i].kinds);
@@ -1973,7 +2183,7 @@ void UpdateSource(bool reverse,bool numeric,bool increment,bool prefix,bool emit
     replacements[f.values[0].value]=std::get<UnaryExpr>(tree.expressions[f.values[0].value].expression).operand;
     auto candidate=BindingPlanView{f.plan};candidate.replacements=replacements;
     const auto trial=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,f.Projection(),{candidate,f.equations,f.order,&f.original}));
-    for(const auto expression:{update,after,f.reads[0]})Check(trial.expressions.kinds[expression.value]==analysis::ValueKinds::Language());
+    for(const auto expression:{update,after,f.reads[0]})Check(trial.flow.normal_kinds[expression.value]==analysis::ValueKinds::Language());
     Check(trial.expressions.evaluations[f.results[0].value]==ExpressionEvaluation::kRequired);
     Check(model.expressions.evaluations[f.results[0].value]==ExpressionEvaluation::kInert);
     for(const auto& event:trial.flow.events)if(event.kind==FlowEventKind::kEvaluation&&event.expression==update)
@@ -2024,6 +2234,11 @@ void SparseCompletionGuard(bool reverse,unsigned hops) {
   auto& boundary = flow.events[point(1).value];
   boundary.expression.reset();
   boundary.effect = ExpressionEvaluation::kRequired;
+  analysis::MethodAnalysisContext::Recovery method(f.tree, &f.original, f.order, f.equations, f.plan.primitives);
+  FlowKindScratch scratch;
+  auto warm = f.Input();
+  warm.method = &method;
+  warm.canonical_order = method.Order();
   using L = analysis::LanguageEffect;
   for (bool before_throw : {false, true, false}) {
     boundary.effects = SourceEffects{before_throw ? L::kNone : L::kUserCode,
@@ -2033,10 +2248,1092 @@ void SparseCompletionGuard(bool reverse,unsigned hops) {
     Check(answer.executable[2]);
     const auto observed = answer.expressions[f.reads[0].value];
     Check(before_throw ? observed == analysis::ValueKinds::Language() : observed.IsNumber());
+
+    // Compare a live exceptional path against the ordinary queue, including
+    // every guarded forwarding hop. Changing the callback phase must reach
+    // the read even when the same scratch and syntax are reused.
+    FlowInitializationProgram program;
+    program.owner = &flow;
+    program.topology = flow.TopologyStamp();
+    program.events = flow.events.size();
+    program.completions = flow.edges.size();
+    program.observations.emplace_back(FlowInitializationValue::kInitialized);
+    RecoveryFlow::BindingTransfers units(flow, scratch.binding_units);
+    const auto states = std::get<FlowValueStates>(BuildFlowValueStates(
+        flow, nullptr, &f.tree, &completion, nullptr, nullptr, false, nullptr, nullptr, &units));
+    const auto reference = std::get<FlowNormalKinds>(
+        AnalyzeFlowNormalKinds(f.tree, flow, states, f.Input(), &completion, &program));
+    ProjectionEquations equations(f.tree, warm, scratch);
+    FlowTraversal::Replay replay(method.candidate.traversal, flow);
+    SolvedEventProofs proofs;
+    const auto projected = std::get<FlowNormalKinds>(SolveProjectionDomains(
+        f.tree, flow, states, completion, program, equations, units, proofs, ResultCoverage::kMethodIndex, &replay));
+    Check(projected.reached == reference.reached && projected.executable == reference.executable);
+    Check(projected.activated_edges == reference.activated_edges && projected.expressions == reference.expressions);
+    Check(projected.truths == reference.truths && projected.initialized_reads == reference.initialized_reads);
+    Check(projected.expressions[f.reads[0].value] == observed);
+    Check(proofs.Matches(flow));
+    for (unsigned i = 0; i < count; ++i) {
+      Check(proofs.Get(i).original_effect_valid == bool(reference.original_effects[i]));
+      Check(proofs.Read(i) == reference.read_completions[i]);
+    }
   }
+}
+void CheckIntrinsicEffectsIndex() {
+  using K = analysis::ValueKinds;
+  FunctionTree tree;
+  tree.expressions.push_back({TreeLiteral{IntegerLiteral{7}}, {0}});
+  tree.expressions.push_back({UnaryExpr{TreeUnary::kPlus, {0}}, {0}});
+  tree.expressions.push_back({BinaryExpr{analysis::BinaryOperator::kSubtract, {0}, {1}}, {0}});
+  tree.expressions.push_back({UpdateExpr{{1}, UpdateDirection::kIncrement, UpdateResult::kPrefix}, {0}});
+  tree.expressions.push_back({EmptyObjectExpr{}, {0}});
+  tree.expressions.push_back({UnaryExpr{TreeUnary::kClassKey, {0}}, {0}});
+  tree.expressions.push_back({UnaryExpr{TreeUnary::kNot, {0}}, {0}});
+  tree.expressions.push_back({BinaryExpr{analysis::BinaryOperator::kStrictEqual, {0}, {1}}, {0}});
+  tree.expressions.push_back({BinaryExpr{analysis::BinaryOperator::kIn, {0}, {1}}, {0}});
+  abcd::PhaseArena arena;
+  IntrinsicEffectsIndex shared(tree, &arena);
+  const auto count = tree.expressions.size();
+  std::vector<K> kinds(count, K::Language());
+  RecoveryFlow flow;
+  flow.original_effects.resize(count);
+  flow.original_effects[2] = SourceEffects{};
+  FlowEvent event{FlowEventKind::kEvaluation, {}, {}, ExprId{2}};
+  std::vector<ExpressionEvaluation> required(count, ExpressionEvaluation::kRequired);
+  std::vector<std::uint8_t> stores(count);
+  const FlowEffectInput cold{required, stores, required, kinds, {}};
+  auto warm = cold;
+  warm.intrinsics = &shared;
+  for (auto left : {K::Number(), K::Language(), K{}, K::Number()}) {
+    kinds[0] = left;
+    for (auto right : {K::Boolean(), K::Language(), K::String()}) {
+      kinds[1] = right;
+      for (std::uint32_t i = 0; i < count; ++i) {
+        const auto& node = tree.expressions[i].expression;
+        Check(shared.NeedsOperands({i}) == NormalValueEffectsReadOperands(node));
+        Check(shared.ReadsKinds({i}) == (i == 1 || i == 2 || i == 3 || i == 5));
+        for (auto scope : {ResourceFailureScope::kExcluded, ResourceFailureScope::kObservable,
+                           ResourceFailureScope::kExcluded})
+          Check(shared.Resolve(tree, {i}, kinds, scope, right) ==
+                NormalValueEffects(node, kinds, scope, right));
+      }
+      for (bool valid : {true, false, true}) {
+        const FlowEventProof proof{FlowReadCompletion::kUnproved, valid};
+        const auto expected = EvaluateFlowEventEffects(flow, tree, event, cold, proof);
+        const auto actual = EvaluateFlowEventEffects(flow, tree, event, warm, proof);
+        Check(expected.retention == actual.retention && expected.intrinsic == actual.intrinsic);
+      }
+    }
+  }
+  FunctionTree other;
+  other.expressions.push_back({SymbolExpr{{0}}, {0}});
+  Check(shared.Resolve(other, {0}, kinds, kSourceResourceFailures) ==
+        NormalValueEffects(other.expressions.front().expression, kinds, kSourceResourceFailures));
+}
+
+void OverlappingProjectionBuffers() {
+  Fixture f(4, true);
+  const auto cold = std::get<RecoveryProjection>(
+      PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
+  FlowKindStorage worker;
+  FlowKindScratch scratch;
+  scratch.Acquire(worker);
+  const auto make = [&] {
+    auto p = std::get<RecoveryProjection>(
+        TryPrepareRecoveryProjection(f.tree, f.Projection(), f.Input(), &scratch));
+    Check(p.flow.normal_kinds == cold.flow.normal_kinds && p.flow.normal_truths == cold.flow.normal_truths);
+    Check(p.initialized_reads == cold.initialized_reads && p.expressions.roots == cold.expressions.roots);
+    Check(p.expressions.evaluations == cold.expressions.evaluations);
+    return p;
+  };
+  auto first = make();
+  auto second = make();
+  const auto* a = first.flow.events.data();
+  const auto* b = second.flow.events.data();
+  const auto* roots = second.expressions.roots.data();
+  const auto* reads = second.initialized_reads.data();
+  Check(a && b && a != b && roots && reads);
+  scratch.Retire(first);
+  Check(!scratch.spare && second.expressions.roots == cold.expressions.roots);
+  std::ranges::fill(second.expressions.roots, ExprId{UINT32_MAX});
+  std::ranges::fill(second.initialized_reads, 0xff);
+  scratch.Retire(second);
+  scratch.Release(worker);
+  Check(worker.spare && worker.spare->graph.events.empty() && worker.spare->graph.edges.empty());
+  Check(worker.spare->expressions.roots.empty() && worker.spare->initialized.empty());
+  scratch.Acquire(worker);
+  auto current = make();
+  auto trial = make();
+  // Events and edges use the latest template. Other columns supply
+  // capacity independently of which physical template was retained.
+  Check(current.flow.events.data() == b && trial.flow.events.data() == a);
+  Check(trial.expressions.roots.data() == roots && trial.initialized_reads.data() == reads);
+  scratch.Retire(trial);
+  auto retry = make();
+  Check(retry.flow.events.data() == a && current.flow.events.data() == b);
+  Check(current.initialized_reads == cold.initialized_reads && current.expressions.roots == cold.expressions.roots);
+  scratch.Retire(retry);
+  scratch.Retire(current);
+  scratch.Release(worker);
+}
+
+void CheckScopeBufferOwnership() {
+  Fixture f(4, true);
+  const auto cold = std::get<RecoveryProjection>(
+      PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
+  const auto& expected = *cold.flow.scopes;
+  Check(!expected.events.empty() && expected.loop_events.empty());
+  FlowKindStorage worker;
+  FlowKindScratch scratch;
+  scratch.Acquire(worker);
+  RecoveryFlow discarded;
+  auto& scopes = discarded.scopes.emplace(BuildLexicalFlowIndex(f.tree));
+  const std::array<FlowLoopMember, 1> units{{{StmtId{0}, {}}}};
+  scopes.loops = BuildLoopFlowIndex(units);
+  const std::weak_ptr<const LexicalFlowIndex> lexical = scopes.lexical;
+  const std::weak_ptr<const LoopFlowIndex> loops = scopes.loops;
+  scopes.events.resize(expected.events.size() * 2, {UnmodeledScope{}, UnmodeledScope{}});
+  scopes.loop_events.resize(expected.events.size(), {StmtId{0}, ExitedLoopScope{{0}}});
+  const auto* events = scopes.events.data();
+  const auto* native = scopes.loop_events.data();
+  scratch.graph.Retire(discarded);
+  Check(!discarded.scopes && lexical.expired() && loops.expired());
+  scratch.Release(worker);
+  scratch.Acquire(worker);
+  // A smaller graph must retain neither stale rows nor the prior forest.
+  // Another candidate can use the native column while this one is live.
+  auto warm = std::get<RecoveryProjection>(
+      TryPrepareRecoveryProjection(f.tree, f.Projection(), f.Input(), &scratch));
+  const auto& rebuilt = *warm.flow.scopes;
+  Check(rebuilt.events.data() == events && rebuilt.events.size() == expected.events.size());
+  Check(!rebuilt.loops && rebuilt.loop_events.capacity() == 0);
+  FlowScopes concurrent;
+  scratch.graph.SupplyScopes(concurrent, true);
+  concurrent.loop_events.push_back({UnmodeledScope{}, UnmodeledScope{}});
+  Check(concurrent.loop_events.data() == native);
+  for (std::size_t i = 0; i < expected.events.size(); ++i) {
+    Check(rebuilt.events[i].before == expected.events[i].before);
+    Check(rebuilt.events[i].after == expected.events[i].after);
+  }
+  Check(warm.initialized_reads == cold.initialized_reads &&
+        warm.flow.normal_kinds == cold.flow.normal_kinds);
+  auto copy = warm.flow;
+  Check(copy.scopes->lexical == rebuilt.lexical && copy.scopes->events.data() != events);
+  scratch.graph.Retire(warm.flow);
+  RecoveryFlow next;
+  scratch.graph.Supply(next);
+  Check(!next.scopes);
+  scratch.graph.SupplyScopes(next.scopes.emplace(), false);
+  next.scopes->events.push_back({UnmodeledScope{}, UnmodeledScope{}});
+  Check(next.scopes->events.data() == events && next.scopes->loop_events.empty());
+  Check(copy.scopes->events.front().before == expected.events.front().before);
+  scratch.Release(worker);
+}
+
+void CheckTruthBufferOwnership() {
+  FlowKindScratch scratch;
+  RecoveryFlow retired;
+  retired.normal_truths.assign(8, TruthDomains::All());
+  const auto* storage = retired.normal_truths.data();
+  scratch.graph.Retire(retired);
+  auto& rows = scratch.BeginTruths(2, 6);
+  Check(rows.data() == storage && rows.size() == 6);
+  for (auto truth : rows) Check(truth.Empty());
+  rows[0] = TruthDomains::Truthy();
+  rows[1] = TruthDomains::Nullish();
+  rows[4] = TruthDomains::All();
+  auto published = scratch.TakeTruths(rows, 2);
+  Check(published.data() == storage && published.size() == 2);
+
+  // A live result cannot lend its buffer. The fact tail stays in scratch.
+  auto& wide = scratch.BeginTruths(2, 32);
+  Check(&wide == &scratch.work_truths);
+  wide[0] = TruthDomains::Nullish();
+  wide[31] = TruthDomains::All();
+  auto second = scratch.TakeTruths(wide, 2);
+  Check(second.data() != wide.data() && second.size() == 2);
+  Check(second.front() == TruthDomains::Nullish() && second.back().Empty());
+  Check(published.front() == TruthDomains::Truthy() && published.back() == TruthDomains::Nullish());
+
+  // An abandoned solve must not seed its successor, even at identical size.
+  retired.normal_truths = std::move(published);
+  scratch.graph.Retire(retired);
+  scratch.BeginTruths(3, 5)[2] = TruthDomains::All();
+  auto& retry = scratch.BeginTruths(3, 5);
+  for (auto truth : retry) Check(truth.Empty());
+  Check(scratch.TakeTruths(retry, 3).data() == storage);
+  auto& empty = scratch.BeginTruths(0, 0);
+  Check(scratch.TakeTruths(empty, 0).empty());
+}
+
+void CheckPhysicalRetention() {
+  using Eval = ExpressionEvaluation;
+  using Kind = FlowEventKind;
+  Fixture f(1, false);
+  RecoveryFlow flow;
+  flow.bindings.resize(2);
+  flow.events.resize(8);
+  const SourceEffects callback{analysis::LanguageEffect::kUserCode, analysis::LanguageEffect::kNone,
+                               analysis::ExceptionalCompletion::kMayThrow};
+  auto& e = flow.events;
+  e[0].effect = Eval::kRequired;
+  e[1] = FlowEvent{Kind::kTruthBranch, {}, {}, f.reads.front()};
+  e[1].effects = callback;
+  e[2] = FlowEvent{Kind::kObjectSpread};
+  e[3] = FlowEvent{Kind::kObjectPrototype};
+  e[4].initialized_receiver_read = true;
+  e[4].effects = callback;
+  for (unsigned i = 0; i < 3; ++i) {
+    flow.definitions.push_back({{5 + i}, {1}, FlowDefinitionKind::kUndefined});
+    e[5 + i] = FlowEvent{Kind::kDefinition, {}, FlowDefinitionId{i}};
+    e[5 + i].effects = i == 1 ? callback : SourceEffects{};
+    e[5 + i].carried_intrinsic = i != 0;
+  }
+  const auto refine = [&] { return RefineRecoveryFlowEffects(flow, f.tree, {}, {}); };
+  for (const auto write : {FlowWriteEffect::kInert, FlowWriteEffect::kObservable, FlowWriteEffect::kInert}) {
+    for (auto& definition : flow.definitions) definition.effect = write;
+    Check(std::holds_alternative<FlowRefinement>(refine()));
+    Check(e[0].effect == Eval::kRequired && !e[0].effects);
+    Check(e[1].effect == Eval::kInert && e[1].effects == callback);
+    for (const auto i : {2, 3}) Check(e[i].effect == Eval::kRequired && e[i].effects.has_value());
+    Check(e[4].effect == Eval::kInert && e[4].effects == SourceEffects{});
+    const auto retention = write == FlowWriteEffect::kObservable ? Eval::kRequired : Eval::kInert;
+    Check(e[5].effect == retention && e[5].effects == SourceEffects{});
+    Check(e[6].effect == Eval::kRequired && e[6].effects == callback);
+    Check(e[7].effect == retention && e[7].effects == SourceEffects{});
+    for (const auto& event : e) {
+      const auto query = EvaluateFlowEventEffects(flow, f.tree, event, {});
+      Check(query.retention == event.effect && query.intrinsic == event.effects);
+    }
+  }
+  e[7].effects.reset();
+  Check(std::get<TreeStructureError>(refine()) == TreeStructureError::kOwnership);
+  e[7].effects = SourceEffects{};
+  e[7].definition = FlowDefinitionId{3};
+  Check(std::get<TreeStructureError>(refine()) == TreeStructureError::kOwnership);
+  e[7].carried_intrinsic = false;
+  Check(std::get<TreeStructureError>(refine()) == TreeStructureError::kOwnership);
+}
+
+void CheckJointStoreEffects() {
+  using Eval = ExpressionEvaluation;
+  using Policy = FlowStoreState::Policy;
+  Fixture f(1, false);
+  RecoveryFlow flow;
+  FlowKindScratch scratch;
+  const auto id = f.stores.front();
+  const auto count = f.tree.expressions.size();
+  FlowEvent event{FlowEventKind::kEvaluation, {}, {}, id};
+  std::vector<Eval> evaluations(count, Eval::kRequired);
+  std::vector<Eval> seed(count, Eval::kInert), expected(count, Eval::kRequired);
+  std::vector<std::uint8_t> prior(count, 1), normal(count);
+  std::vector<analysis::ValueKinds> kinds(count, analysis::ValueKinds::Language());
+  FlowEffectInput joint{evaluations, prior, {}, kinds};
+  joint.joint_stores = &scratch.stores;
+  const FlowEffectInput cold{evaluations, normal, expected, kinds};
+  const auto compare = [&](Eval evaluation, bool success) {
+    expected[id.value] = evaluation;
+    normal[id.value] = success;
+    const auto current = joint.Store(id);
+    Check(current.evaluation == evaluation && current.normal == success);
+    const auto a = EvaluateFlowEventEffects(flow, f.tree, event, joint);
+    const auto b = EvaluateFlowEventEffects(flow, f.tree, event, cold);
+    Check(a.retention == b.retention && a.intrinsic == b.intrinsic);
+  };
+  // Borrow before any storage exists. A prior normal-store proof cannot
+  // seed this candidate, even with a supplied assignment table.
+  compare(Eval::kRequired, false);
+  joint.assignments = seed;
+  compare(Eval::kInert, false);
+  for (auto policy : {Policy::kObservable, Policy::kPrivateAssignment, Policy::kInitialization}) {
+    FlowKindScratch::Fresh(scratch.stores, count);
+    auto& state = scratch.stores[id.value];
+    state.policy = policy;
+    compare(Eval::kInert, false);
+    for (bool success : {true, false, true}) {
+      state.Publish(success);
+      const bool required = policy == Policy::kObservable || (policy == Policy::kPrivateAssignment && !success);
+      compare(required ? Eval::kRequired : Eval::kInert, success);
+    }
+  }
+  scratch.stores.clear();
+  joint.assignments = {};
+  compare(Eval::kRequired, false);
+  scratch.stores.resize(count);
+  scratch.stores[id.value].evaluation = Eval::kInert;
+  compare(Eval::kInert, false);
+  Check(seed[id.value] == Eval::kInert && prior[id.value] == 1);
+
+  // Refinement must ignore the opposite provisional proof. Alternate
+  // decisions on one physical projection and compare independent storage.
+  const auto model = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
+  for (bool success : {true, false, true}) {
+    auto direct = model.flow;
+    auto reused = model.flow;
+    normal[id.value] = success;
+    auto& store = scratch.stores[id.value];
+    store.policy = Policy::kPrivateAssignment;
+    store.Publish(!success);
+    Check(std::holds_alternative<FlowRefinement>(
+        RefineRecoveryFlowEffects(direct, f.tree, evaluations, normal)));
+    Check(std::holds_alternative<FlowRefinement>(
+        RefineRecoveryFlowEffects(reused, f.tree, evaluations, normal, {}, nullptr, scratch.stores)));
+    Check(store.refined == (success ? Eval::kInert : Eval::kRequired));
+    Check(store.normal != success && store.evaluation != store.refined);
+    Check(direct.events == reused.events && direct.ActiveEdgeCount() == reused.ActiveEdgeCount());
+    for (std::size_t i = 0; i < direct.edges.size(); ++i)
+      Check(direct.edges[i].active == reused.edges[i].active);
+  }
+}
+
+void CheckBindingOriginClassification() {
+  using Grounded = analysis::MethodAnalysisContext::Recovery::Grounded;
+  using Arms = std::array<unsigned, 8>;
+  FlowKindScratch scratch;
+  // Facts 0 and 1 are external producers. Fact 2 is an alias that may
+  // name a later join. Facts 3..6 each have two guarded physical inputs.
+  const auto compare = [&](Grounded& owner, unsigned base, unsigned parent, const Arms& arms) {
+    FlowKindScratch::BindingReplay replay(scratch, base, 7);
+    replay.FinishReads();
+    replay.Append({base + parent}, {base + 2}, {}, false);
+    replay.AliasInput();
+    for (unsigned j = 0; j < 4; ++j) {
+      const auto start = replay.Size();
+      for (unsigned n = 2 * j; n < 2 * j + 2; ++n)
+        replay.Append({base + arms[n]}, {base + 3 + j}, {}, false);
+      replay.Group(start);
+    }
+    if (replay.NeedsSolve()) owner.ClassifyBindings(scratch, base);
+    replay.Publish(owner.mixed.size());
+
+    // Independent least solution over both producer bits. Do not compress
+    // aliases, fold self edges or assume any discovery order here.
+    std::array<unsigned, 7> bits{1, 2};
+    for (unsigned pass = 0; pass < bits.size(); ++pass) {
+      bits[2] |= bits[parent];
+      for (unsigned i = 0; i < arms.size(); ++i) bits[3 + i / 2] |= bits[arms[i]];
+    }
+    unsigned mixed = 0;
+    for (unsigned j = 0; j < 4; ++j) {
+      const auto mask = bits[3 + j];
+      auto& group = scratch.joins[j];
+      Check(group.Admit() && !group.Admit());
+      for (auto n = group.first; n < group.end; ++n) {
+        const auto& row = scratch.forwards[n];
+        Check(!row.pending_origin);
+        Check(row.common == (mask == 1 || mask == 2));
+        Check(row.mixed == (mask == 3));
+      }
+      if (mask == 3) Check(scratch.aliases.JoinSlot(3 + j) == mixed++);
+      else Check(scratch.aliases.JoinSlot(3 + j) == j);
+    }
+    Check(owner.mixed.size() == mixed);
+  };
+
+  // No mixed transitions and no unresolved inputs. Any attempt to create
+  // a method-owned equation table here would allocate and fail.
+  Grounded direct(std::pmr::null_memory_resource());
+  compare(direct, 2, 0, {0, 2, 3, 4, 4, 4, 6, 6});
+  compare(direct, 5, 0, {0, 2, 3, 4, 4, 4, 6, 6});
+  scratch.aliases.DiscardPlan();
+  Grounded owner(std::pmr::new_delete_resource());
+  for (unsigned parent : {0U, 1U, 3U, 6U}) {
+    for (unsigned left = 0; left < 7; ++left) {
+      for (unsigned right = 0; right < 7; ++right) {
+        const Arms arms{0, left, 2, 3, 4, right, 5, 6};
+        compare(owner, 1, parent, arms);
+        compare(owner, 8, parent, arms);
+        // Alternate direct rows, forward references and a rootless cycle
+        // against the same method-owned incremental solver.
+        compare(owner, 3, parent, {0, 0, 3, 3, 6, 5, 5, 6});
+      }
+    }
+  }
+}
+
+void BindingPlanReplay() {
+  CheckBindingOriginClassification();
+  FlowKindScratch scratch;
+  {
+    auto& index = scratch.aliases;
+    index.Reset(66);
+    // Join IDs can coincide with fact IDs, including the terminal itself.
+    index.JoinAt(31, 0);
+    index.JoinAt(32, 32);
+    index.JoinAt(64, 1);
+    index.Parent(0, 1);
+    index.Parent(1, 31);
+    index.Parent(63, 32);
+    index.Parent(65, 64);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+      const auto first = index.Resolve(0);
+      Check(first.id == 31 && first.join == FlowLink{0});
+      const auto middle = index.Resolve(63);
+      Check(middle.id == 32 && middle.join == FlowLink{32});
+      const auto last = index.Resolve(65);
+      Check(last.id == 64 && last.join == FlowLink{1});
+    }
+    index.Parent(2, 3);
+    index.Parent(3, 4);
+    index.Parent(4, 2);
+    const auto cycle = index.Resolve(2);
+    Check(!cycle.join && index.Resolve(3).id == cycle.id && index.Resolve(4).id == cycle.id);
+    index.SetMixed(31, 5);
+    Check(index.JoinSlot(31) == 5 && index.JoinSlot(32) == 32 && index.JoinSlot(64) == 1);
+    index.Reset(32);
+    Check(!index.Resolve(31).join && index.Resolve(0).id == 0);
+    index.Reset(66);
+    Check(index.Resolve(65).id == 65 && !index.Resolve(64).join);
+    // A payload can become a tag word after growth. Poison every slot,
+    // change the tag prefix, and verify all untouched roots after reuse.
+    for (unsigned count : {16U, 17U, 257U, 15U, 0U, 257U, 32U, 33U, 1U, 66U}) {
+      index.Reset(count);
+      Check(!index.HasPlan() && index.size() == count);
+      for (unsigned id = 0; id < count; ++id) {
+        const auto result = index.Resolve(id);
+        Check(result.id == id && !result.join);
+      }
+      for (unsigned id = 0; id < count; ++id) {
+        if (id % 2) index.Parent(id, id - 1);
+        else index.JoinAt(id, id);
+      }
+      for (unsigned id = 0; id < count; ++id) {
+        const auto result = index.Resolve(id);
+        const auto owner = id & ~1U;
+        Check(result.id == owner && result.join == FlowLink{owner});
+      }
+      for (unsigned id = 0; id < count; id += 2) index.SetMixed(id, 0x55555555U);
+      index.PublishPlan();
+    }
+    index.Reset(0);
+  }
+  using Replay = FlowKindScratch::BindingReplay;
+  {
+    // No alias rows. Drop the final join without changing either guarded
+    // arm. The copied tail must lose its old classification on a miss.
+    const auto joins_only = [&](bool second, bool rebuild) {
+      Replay pass(scratch, 1, 8);
+      pass.FinishReads();
+      for (const auto target : {4U, 8U}) {
+        const auto first = pass.Size();
+        pass.Append({1}, {target}, {}, false);
+        pass.Append({2}, {target}, {}, false);
+        if (target == 4 || second) pass.Group(first);
+      }
+      Check(pass.NeedsSolve() == rebuild);
+      for (auto& row : scratch.forwards) {
+        const bool active = second || row.target.value == 4;
+        Check(!row.alias && !row.mixed && row.common == (!rebuild && active));
+        row.common = active;
+      }
+      Check(scratch.aliases.JoinSlot(3) == 0);
+      if (second) Check(scratch.aliases.JoinSlot(7) == 1);
+      else Check(!scratch.aliases.Resolve(7).join && scratch.aliases.Resolve(7).id == 7);
+      pass.Publish(0);
+    };
+    joins_only(true, true);
+    joins_only(true, false);
+    joins_only(false, true);
+    joins_only(false, false);
+    joins_only(true, true);
+    scratch.aliases.Reset(0);
+  }
+  {
+    // Only the middle pair and the optional final alias contribute to
+    // origin equations. All other rows still need new activation links.
+    const auto replay = [&](unsigned dynamic, unsigned tail, unsigned reads, bool alias,
+                            unsigned arm, bool rebuild) {
+      const unsigned base = reads + 1;
+      Replay pass(scratch, base, 5 + tail);
+      FlowLink head;
+      for (unsigned i = 0; i < reads; ++i) head = pass.AppendRead({base}, {i}, head, false);
+      pass.FinishReads();
+      pass.Append({base + dynamic}, {base + 2}, head, dynamic != 0);
+      const auto first = pass.Size();
+      pass.Append({base}, {base + 3}, {}, false);
+      pass.Append({base + arm}, {base + 3}, {}, false);
+      pass.Group(first);
+      if (alias) {
+        pass.Append({base + 3}, {base + 4}, {}, false);
+        pass.AliasInput();
+      }
+      for (unsigned i = 0; i < tail; ++i)
+        pass.Append({base + dynamic}, {base + 5 + i}, head, true);
+      Check(pass.NeedsSolve() == rebuild);
+      const auto& row = scratch.forwards[reads];
+      Check(row.source.value == base + dynamic && row.target.value == base + 2);
+      Check(row.next == head && row.bypass == (dynamic != 0));
+      Check(!row.alias && !row.common && !row.mixed && !row.sampled);
+      Check(scratch.forwards.size() == first + 2 + unsigned(alias) + tail);
+      Check(scratch.aliases.JoinSlot(3) == 0);
+      // An unsupported group still has input dependencies. Do not use
+      // common/mixed as a proxy for membership in the origin graph.
+      pass.Publish(0);
+    };
+    replay(0, 7, 0, true, 1, true);
+    replay(1, 0, 3, true, 1, false);
+    replay(0, 9, 0, true, 1, false);
+    replay(1, 0, 0, false, 1, true);  // Last alias disappeared.
+    replay(0, 3, 1, false, 1, false);
+    replay(0, 3, 1, false, 2, true);  // Unclassified arm changed.
+    scratch.aliases.Reset(scratch.aliases.size());
+    replay(0, 3, 1, false, 2, true);
+    scratch.aliases.Reset(0);
+  }
+  {
+    // Vary the physical gaps before and between joins independently of
+    // the read prefix. Preserve the exact two origin equations and alias.
+    const auto shifted = [&](unsigned gaps, unsigned reads, unsigned source, bool rebuild) {
+      const unsigned base = reads + 1;
+      Replay pass(scratch, base, 8);
+      FlowLink head;
+      for (unsigned i = 0; i < reads; ++i) head = pass.AppendRead({base}, {i}, head, false);
+      pass.FinishReads();
+      const auto dynamic = [&](unsigned bit, unsigned target) {
+        if (gaps & bit) pass.Append({base + 1}, {base + target}, head, true);
+      };
+      dynamic(1, 2);
+      const auto left = pass.Size();
+      pass.Append({base}, {base + 3}, head, false);
+      pass.Append({base + 1}, {base + 3}, {}, false);
+      pass.Group(left);
+      dynamic(2, 4);
+      pass.Append({base + source}, {base + 5}, {}, false);
+      pass.AliasInput();
+      dynamic(4, 6);
+      const auto right = pass.Size();
+      pass.Append({base + 5}, {base + 7}, {}, false);
+      pass.Append({base + source}, {base + 7}, head, false);
+      pass.Group(right);
+      Check(pass.NeedsSolve() == rebuild);
+      Check(scratch.displaced_inputs.empty());
+      Check(scratch.joins.size() == 2 && scratch.joins[0].first == left && scratch.joins[1].first == right);
+      Check(!scratch.joins[0].origin_or_admission && !scratch.joins[1].origin_or_admission);
+      Check(scratch.forwards[left].next == head && scratch.forwards[right + 1].next == head);
+      for (auto i = reads; i < scratch.forwards.size(); ++i) {
+        auto& row = scratch.forwards[i];
+        const auto target = row.target.value - base;
+        Check(!row.sampled && row.alias == (target == 5));
+        Check(row.mixed == (!rebuild && target == 3));
+        Check(row.common == (!rebuild && target == 7));
+        row.mixed = target == 3;
+        row.common = target == 7;
+        row.sampled = true;
+      }
+      if (rebuild) scratch.aliases.SetMixed(3, 0);
+      Check(scratch.aliases.JoinSlot(7) == 1);
+      Check(scratch.joins[1].Admit());
+      pass.Publish(1);
+    };
+    shifted(0, 0, 0, true);
+    for (unsigned before = 0; before < 8; ++before) {
+      for (unsigned after = 0; after < 8; ++after) {
+        shifted(before, 1, 0, false);
+        shifted(after, 1, 0, false);
+        shifted(before, 12, 0, false);
+        shifted(after, 0, 0, false);
+      }
+    }
+    shifted(0, 2, 1, true);  // Changed alias despite displaced groups.
+    shifted(7, 0, 1, false);
+    {
+      Replay abandoned(scratch, 12, 8);
+      for (unsigned i = 0; i < 11; ++i) abandoned.AppendRead({12}, {i}, {}, false);
+      Check(!scratch.displaced_inputs.empty());
+    }
+    shifted(7, 0, 1, true);
+    scratch.aliases.Reset(0);
+  }
+  // Facts 0 and 1 feed a shared join through a private alias at 2.
+  // Guard links and bypass flags must be fresh even on a structural hit.
+  const auto propose = [&](bool alias, unsigned source, bool bypass, bool rebuild,
+                           unsigned reads = 1, unsigned base = 2) {
+    Replay replay(scratch, base, 4);
+    const FlowKindScratch::NodeId read_source{bypass ? base : base + 1};
+    FlowLink head;
+    for (unsigned i = 0; i < reads; ++i)
+      head = replay.AppendRead(read_source, {i}, head, false);
+    replay.FinishReads();
+    replay.Append({base}, {base + 2}, {}, false);
+    if (alias) replay.AliasInput();
+    const auto start = replay.Size();
+    replay.Append({base + 2}, {base + 3}, head, bypass);
+    replay.Append({base + source - 2}, {base + 3}, {}, false);
+    replay.Group(start);
+    Check(replay.NeedsSolve() == rebuild);
+    Check(scratch.forwards.size() == reads + 3 && start == reads + 1);
+    for (unsigned i = reads; i; --i) {
+      Check(head && *head == i - 1);
+      const auto& row = scratch.forwards[*head];
+      Check(row.source.value == read_source.value && row.target.value == i - 1);
+      Check(!row.alias && !row.mixed && !row.common);
+      head = row.next;
+    }
+    Check(!head);
+    Check(scratch.joins.size() == 1 && !scratch.joins.front().origin_or_admission);
+    Check(scratch.joins.front().first == start && scratch.joins.front().end == start + 2);
+    auto& left = scratch.forwards[start];
+    auto& right = scratch.forwards[start + 1];
+    Check(left.source.value == base + 2 && left.target.value == base + 3 && left.bypass == bypass);
+    Check(left.next == (reads ? FlowLink{reads - 1} : FlowLink{}));
+    Check(!left.sampled && !right.sampled);
+    Check(!right.next && scratch.aliases.JoinSlot(3) == 0);
+    if (rebuild) {
+      Check(scratch.aliases.Resolve(2).id == (alias ? 0U : 2U));
+      Check(!left.mixed && !left.common);
+      left.mixed = right.mixed = true;
+      scratch.aliases.SetMixed(3, 0);
+    } else {
+      Check(left.mixed && right.mixed);
+      Check(scratch.aliases.JoinSlot(3) == 0 && scratch.binding_plan.mixed == 1);
+    }
+    replay.Publish(1);
+    Check(scratch.joins[0].Admit());
+    left.next.reset();
+    right.next = FlowLink{start};
+    left.sampled = right.sampled = true;  // Never reuse activation state.
+  };
+  propose(true, 3, false, true);
+  propose(true, 3, true, false);
+  // Changing the number of reads or the expression prefix never changes
+  // an origin equation. A changed relative endpoint still invalidates it.
+  propose(true, 3, false, false, 0);
+  propose(true, 3, true, false, 7, 8);
+  propose(true, 3, false, false, 2, 8);
+  propose(true, 3, false, false, 2, 3);
+  propose(true, 2, true, true, 4, 5);
+  propose(true, 3, true, true);
+  propose(false, 3, true, true);
+  propose(false, 3, false, false);
+  propose(true, 3, false, true);
+  propose(true, 2, false, true);
+  {
+    Replay abandoned(scratch, 2, 4);
+    abandoned.AppendRead({2}, {0}, {}, false);
+    abandoned.AppendRead({3}, {1}, FlowLink{0}, false);
+    // Abandon after a new read displaced an old fact input.
+  }
+  propose(true, 2, true, true);
+  {
+    Replay shortened(scratch, 2, 4);
+    shortened.FinishReads();
+    shortened.Append({2}, {4}, {}, false);
+    shortened.AliasInput();
+    shortened.Append({4}, {5}, {}, false);
+    shortened.AliasInput();
+    Check(!shortened.NeedsSolve());
+    Check(scratch.joins.empty() && scratch.aliases.empty());
+    Check(!scratch.forwards[1].mixed && !scratch.forwards[1].common);
+  }
+  propose(true, 2, true, true);
+}
+
+void CheckCatchIndex() {
+  FlowKindScratch scratch;
+  auto& index = scratch.catches;
+  RecoveryFlow flow;
+  const auto start = [&](unsigned events) {
+    flow.events.resize(events);
+    flow.definitions.clear();
+    index.Begin();
+  };
+  const auto bind = [&](std::optional<FlowPoint> entry, unsigned expected) {
+    const auto id = static_cast<std::uint32_t>(flow.definitions.size());
+    flow.definitions.push_back({{0}, {0}, FlowDefinitionKind::kCatch});
+    flow.definitions.back().catch_entry = entry;
+    index.Bind(flow, id);
+    Check(index.Ordinal(flow, FlowDefinitionId{id}) == expected);
+  };
+  start(131);
+  bind(FlowPoint{0}, 0);
+  flow.definitions.push_back({{0}, {0}, FlowDefinitionKind::kUndefined});
+  bind(FlowPoint{0}, 0);
+  bind(FlowPoint{64}, 1);
+  bind(FlowPoint{130}, 2);
+  bind(FlowPoint{64}, 1);
+  bind({}, 3);
+  bind({}, 4);
+  Check(index.size() == 5 && index[0].value == 0 && index[1].value == 3);
+  // The retained slot for entry 64 still contains ordinal 1. Its new
+  // representative belongs to entry 63, so it cannot certify an alias.
+  start(65);
+  bind(FlowPoint{2}, 0);
+  bind(FlowPoint{63}, 1);
+  bind(FlowPoint{64}, 2);
+  bind(FlowPoint{63}, 1);
+  Check(index.size() == 3);
+  bool rejected = false;
+  try {
+    bind(FlowPoint{65}, 3);
+  } catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  Check(rejected);
+  start(131);
+  bind({}, 0);
+  bind(FlowPoint{130}, 1);
+  bind(FlowPoint{130}, 1);
+  Check(index.size() == 2);
+  start(0);
+  Check(index.size() == 0);
+}
+
+void CheckCandidateDeltas() {
+  FlowKindScratch scratch;
+  using Node = FlowKindScratch::NodeId;
+  // Independent guards keep their first samples. The active use list
+  // needs only one subscription for adjacent identical source/target pairs.
+  {
+    FlowKindScratch::BindingReplay empty(scratch, 1, 8192);
+    empty.FinishReads();
+    Check(!empty.NeedsSolve());
+    empty.Publish(0);
+    Check(!scratch.forwards.capacity() && !scratch.forward_heads.capacity());
+  }
+  {
+    FlowKindScratch::BindingReplay dormant(scratch, 1, 64);
+    dormant.FinishReads();
+    const auto item = dormant.Append({64}, {1}, {}, false);
+    Check(!dormant.NeedsSolve());
+    dormant.Publish(0);
+    Check(!scratch.forward_heads.capacity());
+    Check(scratch.SubscribeForward(item, 1, 64, false));
+    Check(scratch.TakeForward(63) == item);
+  }
+  {
+    FlowKindScratch::BindingReplay next(scratch, 1, 2);
+    Check(scratch.forward_heads.empty());
+    next.FinishReads();
+    Check(!next.NeedsSolve());
+    next.Publish(0);
+  }
+  bool needs_sample = false;
+  const auto subscribe = [&](Node from, Node to, bool sampled = false) {
+    const FlowLink id{scratch.forwards.size()};
+    scratch.forwards.push_back({from, to, {}});
+    needs_sample = scratch.SubscribeForward(id, 1, 2, sampled);
+    return id;
+  };
+  subscribe({1}, {1});
+  Check(!needs_sample && scratch.forward_heads.empty());
+  const auto first_use = subscribe({1}, {3});
+  Check(scratch.forward_heads.size() == 2 && !scratch.forward_heads[1]);
+  Check(needs_sample);
+  subscribe({1}, {3});
+  Check(!needs_sample);
+  subscribe({1}, {1});
+  Check(!needs_sample);
+  Check(scratch.forward_heads[0] == first_use && !scratch.forwards[*first_use].next);
+  const auto other_source = subscribe({2}, {3});
+  const auto other_target = subscribe({1}, {4});
+  Check(scratch.forward_heads[0] == other_target && scratch.forwards[*other_target].next == first_use);
+  Check(scratch.forward_heads[1] == other_source && !scratch.forwards[*other_source].next);
+  // Two guards open after the source was queued. The next widening must
+  // still visit both of them, even if the first dispatch skipped them.
+  subscribe({1}, {5}, true);
+  const auto recent = subscribe({1}, {6}, true);
+  subscribe({1}, {6}, true);
+  Check(!needs_sample);
+  Check(scratch.TakeForward(0) == other_target);
+  Check(scratch.TakeForward(0) == recent);
+  // A withdrawal or widened domain cuts off all older samples, including
+  // marks behind the old head. Only newer activations can be skipped.
+  const auto older = subscribe({1}, {7}, true);
+  const auto barrier = subscribe({1}, {8}, true);
+  scratch.RefreshForward(0);
+  subscribe({1}, {8}, true);
+  Check(needs_sample);
+  const auto latest = subscribe({1}, {9}, true);
+  Check(scratch.TakeForward(0) == barrier && scratch.forwards[*barrier].next == older);
+  Check(scratch.TakeForward(0) == latest);
+  Check(scratch.TakeForward(1) == other_source);
+  // A deferred grounding arm has not sampled the source at all.
+  subscribe({2}, {5}, true);
+  const auto deferred = subscribe({2}, {6});
+  Check(scratch.TakeForward(1) == deferred);
+  auto& closed = scratch.forwards[*latest];
+  closed.mixed = closed.closed_mixed = true;
+  Check(scratch.TakeForward(0, true) == barrier);
+  closed.closed_mixed = true;
+  Check(scratch.TakeForward(0, false) == latest);  // withdrawal
+  closed.closed_mixed = true;
+  scratch.RefreshForward(0);
+  Check(scratch.TakeForward(0, true) == latest);   // late widening
+  scratch.Reset(4097, 3);
+  FlowKindScratch::DeltaWorklist work(scratch);
+  const Node source{1};
+  auto& state = scratch.nodes[source.value];
+  Check(work.Revoke(source));
+  Check(!work.Revoke(source));
+  state.truth_dirty = true;
+  work.Enqueue(source);
+  work.Enqueue(source);
+  unsigned restored = 0;
+  const auto restore = [&](Node node) {
+    ++restored;
+    Check(node.value == source.value && state.changed);
+    state.kinds_dirty = true;
+    work.Enqueue(node);
+  };
+  const auto delta = work.Take(restore);
+  Check(delta.source.value == 1 && delta.kinds && delta.truth && delta.withdraw);
+  Check(work.Empty() && !state.queued && !state.kinds_dirty && !state.truth_dirty);
+  // A later self-edge update is a new wake, with no second proof replay.
+  state.truth_dirty = true;
+  work.Enqueue(source);
+  const auto next = work.Take(restore);
+  Check(!next.kinds && next.truth && !next.withdraw && restored == 1 && work.Empty());
+  Check(scratch.Pending().capacity() == 0);
+  // A chain runs in the inline slot while older siblings remain on the
+  // spill stack. Duplicate requests cannot move an older item to the top.
+  const auto take = [&] { return work.Take([](Node) {}).source.value; };
+  work.Enqueue({0});
+  work.Enqueue({2});
+  work.Enqueue({3});
+  Check(scratch.Pending().size() == 2 && take() == 3);
+  for (unsigned i = 4; i < 80; ++i) {
+    work.Enqueue({i});
+    work.Enqueue({2});
+    Check(take() == i && scratch.Pending().size() == 2);
+  }
+  Check(take() == 2);
+  work.Enqueue({1});
+  Check(take() == 1 && take() == 0 && work.Empty());
+  // Reject a candidate with both the top slot and a spill outstanding.
+  work.Enqueue({0});
+  work.Enqueue({2});
+  scratch.Reset(4097, 3);
+  Check(work.Empty() && !scratch.nodes[0].queued && !scratch.nodes[2].queued);
+
+  auto& users = scratch.Proofs();
+  FlowLink first, other;
+  users.Append(first, Node{2});
+  users.Append(first, Node{2});
+  users.Append(other, Node{2});
+  Check(first != other && !users.First(source));
+  unsigned notifications = 0;
+  const auto notify = [&](Node id) {
+    Check(id.value == 2);
+    ++notifications;
+  };
+  users.Activate(first, source, false, notify);
+  Check(!first && other && !notifications);
+  users.Withdraw(source, notify);
+  Check(notifications == 1);
+  users.Activate(other, source, true, notify);
+  Check(!other && notifications == 2);
+  users.Subscribe(Node{4096}, Node{2});
+  users.Subscribe(Node{4096}, Node{2});
+  Check(!users.First(Node{4095}) && !users.First(Node{64}));
+  users.Withdraw(Node{4096}, notify);
+  Check(notifications == 3);
+  scratch.Reset(2, 1);
+  Check(!users.First(source) && !users.First(Node{4096}) && work.Empty());
+  Check(work.Revoke(source));
+}
+
+void CheckGuardedEdgeRows() {
+  FlowKindScratch scratch;
+  auto& rows = scratch.EdgeRows();
+  const auto project = [&](unsigned count, std::initializer_list<unsigned> order) {
+    rows.Begin(count, 1);
+    std::vector<FlowLink> expected(count);
+    std::size_t distinct = 0;
+    for (unsigned edge : order) {
+      Check(rows.Find(edge) == expected[edge]);
+      auto& row = rows.Bind(edge);
+      if (!expected[edge]) {
+        expected[edge] = FlowLink{distinct++};
+        Check(!row.dependencies && !row.constants && !row.invalidations &&
+              !row.forwards && !row.callbacks && !row.commits);
+        row.dependencies = row.constants = row.invalidations =
+            row.forwards = row.callbacks = row.commits = FlowLink{edge};
+      }
+      Check(row.commits == FlowLink{edge} && rows.Find(edge) == expected[edge]);
+    }
+    Check(rows.size() == distinct);
+    for (unsigned edge = 0; edge < count; ++edge) {
+      Check(rows.Find(edge) == expected[edge]);
+      if (const auto id = expected[edge]) Check(rows[*id].callbacks == FlowLink{edge});
+    }
+  };
+  project(66, {0, 31, 32, 63, 64, 65, 31});
+  project(66, {65, 32, 0, 65});
+  project(1, {0});
+  project(32, {31, 0, 31});
+  project(33, {32, 31});
+  project(66, {});
+  project(0, {});
+  project(66, {0, 31, 32, 63, 64, 65, 31});
+  project(1025, {1023, 992, 0, 32, 1, 33, 1024, 1023, 31, 63});
+  project(1025, {63, 32, 1023, 0, 992, 32, 1, 1023});
+  project(1025, {992, 0, 63, 1024});
+  project(33, {32, 0, 31, 0});
+  project(1025, {1024, 992, 1023, 0, 31});
+
+  // Fail promotion and directory migration independently. A failed
+  // allocation must not expose an unbound row or lose the existing one.
+  struct Fault final : std::pmr::memory_resource {
+    bool fail = false;
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+      if (fail) throw std::bad_alloc{};
+      return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+    }
+    void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override {
+      std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+      return this == &other;
+    }
+  } memory;
+  FlowKindStorage::EdgeRowIndex sparse(&memory);
+  sparse.Begin(1024, 32);
+  sparse.Bind(1023).callbacks = FlowLink{0};
+  const auto interrupt = [&](unsigned edge, std::size_t before) {
+    memory.fail = true;
+    bool refused = false;
+    try { sparse.Bind(edge); } catch (const std::bad_alloc&) { refused = true; }
+    memory.fail = false;
+    Check(refused && !sparse.Find(edge) && sparse.size() == before);
+    Check(sparse.Find(1023) == FlowLink{0} && sparse[0].callbacks == FlowLink{0});
+  };
+  interrupt(992, 1);
+  sparse.Bind(992).forwards = FlowLink{3};
+  interrupt(0, 2);
+  Check(sparse.Find(992) == FlowLink{1});
+  sparse.Bind(0).constants = FlowLink{8};
+  Check(sparse.Find(1023) == FlowLink{0} && sparse.Find(992) == FlowLink{1});
+  Check(sparse.Bind(992).forwards == FlowLink{3} && sparse.Find(0) == FlowLink{2});
+
+  // Reuse a small directory, one promoted page and the existing payload
+  // capacity. A single distant page must not require a graph-sized map.
+  memory.fail = true;
+  constexpr unsigned extent = 1U << 20;
+  sparse.Begin(extent, extent);
+  Check(!sparse.Bind(extent - 1).callbacks);
+  Check(!sparse.Bind(0).forwards);
+  Check(!sparse.Bind(extent - 32).constants);
+  Check(sparse.Find(extent - 1) == FlowLink{0} && sparse.Find(0) == FlowLink{1});
+  Check(sparse.Find(extent - 32) == FlowLink{2});
+  Check(!sparse.Find(1023) && !sparse.Find(992) && !sparse.Find(extent - 33));
+  sparse.Begin(32, 32);
+  Check(!sparse.Find(extent - 1) && !sparse.Find(0));
+  Check(!sparse.Bind(31).callbacks && !sparse.Find(0));
+}
+
+void CheckWorkerRows() {
+  FlowKindStorage worker;
+  const FlowKindScratch::EdgeInputs* first_input = nullptr;
+  const FlowKindScratch::Dependency* first = nullptr;
+  const auto append = [](FlowKindScratch& scratch, std::uint32_t index) {
+    scratch.dependencies.Append({{index}, {index + 1}, {}, {}, {}, {},
+                                 FlowKindScratch::DependencyKind::kValue});
+  };
+  const auto value = NormalValueDomain{analysis::ValueKinds::Language()};
+  {
+    FlowKindScratch outer;
+    outer.Acquire(worker);
+    outer.graph.events.resize(5);
+    outer.graph.edges.resize(3);
+    outer.work_edges.assign(3, 1);
+    outer.traversal.proof_routes.Begin(5);
+    outer.traversal.proof_routes.Subscribe(1, 3);
+    Check(outer.traversal.proof_routes.Finish());
+    outer.traversal.observers.Observe(0, 3, 7);
+    outer.traversal.observers.Finish(1);
+    outer.EdgeRows().Begin(3, 1);
+    outer.EdgeRows().Bind(2).callbacks = FlowLink{7};
+    first_input = &outer.EdgeRows()[0];
+    for (unsigned i = 0; i < 257; ++i) append(outer, i);
+    outer.Suspend(4097, 0, value);
+    outer.Suspend(4097, 4096, value);
+    Check(outer.touched_pages.size() == 2 && !outer.Withheld(2048));
+    Check(outer.Withheld(4096) && *outer.Withheld(4096) == value);
+    {
+      FlowKindScratch nested;
+      nested.Acquire(worker);
+      Check(nested.EdgeRows().size() == 0 && !nested.EdgeRows().Find(2));
+      Check(!nested.traversal.observers.First(3));
+      append(nested, 9);
+      nested.Release(worker);
+    }
+    Check(outer.dependencies.size() == 257 && outer.dependencies[0].source.value == 0);
+    outer.Reset(2, 1);
+    outer.Proofs().Subscribe({0}, {0});
+    FlowKindScratch::DeltaWorklist pending(outer);
+    pending.Enqueue({0});
+    pending.Enqueue({1});
+    Check(outer.Pending().size() == 1);
+    Check(!outer.Withheld(4096) && !outer.Withheld(0));
+    outer.Suspend(1, 0, value);
+    Check(outer.Withheld(0) && !outer.Withheld(1));
+    append(outer, 4);
+    first = &outer.dependencies[0];
+    outer.Release(worker);
+  }
+  Check(worker.graph.events.empty() && worker.graph.events.capacity() >= 5);
+  Check(worker.graph.edges.empty() && worker.graph.edges.capacity() >= 3);
+  Check(worker.work_edges.empty() && worker.work_edges.capacity() >= 3);
+  Check(worker.worker_edge_rows.size() == 0 && !worker.worker_edge_rows.Find(2));
+  Check(!worker.traversal.proof_routes.Has(1));
+  Check(!worker.traversal.observers.First(3));
+  Check(worker.worker_blocks.size() == 3);
+  Check(worker.worker_pending.empty() && worker.worker_pending.capacity() >= 1);
+  Check(!worker.worker_proofs.First({0}));
+  for (const auto& block : worker.worker_blocks) Check(block.empty());
+  try {
+    FlowKindScratch next;
+    next.Acquire(worker);
+    next.EdgeRows().Begin(3, 1);
+    Check(!next.EdgeRows().Bind(1).callbacks && !next.EdgeRows().Find(2));
+    Check(first_input == &next.EdgeRows()[0]);
+    append(next, 17);
+    Check(&next.dependencies[0] == first && next.dependencies[0].source.value == 17);
+    // An abandoned planner never publishes the partially constructed graph.
+    next.graph.events.resize(7);
+    throw TreeStructureError::kOwnership;
+  } catch (TreeStructureError error) { Check(error == TreeStructureError::kOwnership); }
+  FlowKindScratch retry;
+  retry.Acquire(worker);
+  Check(retry.graph.events.empty() && retry.dependencies.size() == 0);
+  retry.Release(worker);
+}
+
+void CheckPackedColumns() {
+  PackedColumn<std::uint32_t> detached;
+  std::weak_ptr<std::pmr::monotonic_buffer_resource> owner;
+  {
+    BindingInitializers plan;
+    PackColumns(ColumnSize{plan.omitted, 3u}, ColumnSize{plan.entry_counts, 5u},
+                ColumnSize{plan.statements, 2u}, ColumnSize{plan.storage, 0u});
+    owner = plan.entry_counts.get_allocator().block;
+    Check(!owner.expired() && plan.omitted.get_allocator().block == owner.lock());
+    Check(plan.statements.get_allocator().block == owner.lock() && !plan.statements[0]);
+    Check(plan.storage.empty() && plan.entry_counts[3] == 0 && plan.omitted[0] == 0);
+    plan.entry_counts[3] = 19;
+    auto copy = plan;
+    Check(!copy.entry_counts.get_allocator().block);
+    copy.entry_counts[3] = 11;
+    auto moved = std::move(plan);
+    detached = std::move(moved.entry_counts);
+    Check(detached[3] == 19 && copy.entry_counts[3] == 11);
+  }
+  Check(!owner.expired() && detached[3] == 19);
+  detached = PackedColumn<std::uint32_t>{};
+  Check(owner.expired());
 }
 void CheckPhaseArena() {
   abcd::PhaseArena outer;
+  void* tail = outer.allocate(40, 8);
+  outer.deallocate(tail, 40, 8);
+  void* recycled = outer.allocate(40, 8);
+  Check(recycled == tail);
+  {
+    abcd::PhaseArena nested;
+    outer.deallocate(recycled, 40, 8);
+    // Even an empty nested scope must retain its entry mark.
+    void* local = nested.allocate(40, 8);
+    Check(local != recycled);
+    nested.deallocate(local, 40, 8);
+  }
   std::pmr::vector<int> stable(3, 42, &outer);
   void* previous = nullptr;
   try {
@@ -2070,13 +3367,123 @@ void SuspendedDefinitionContributions() {
   scratch.Suspend(3, 1, number);
   scratch.Suspend(3, 1, boolean);
   scratch.Suspend(3, 1, number);
-  Check(narrowed.Join(scratch.withheld[1]) == number.Join(boolean));
-  Check(scratch.withheld[0] == NormalValueDomain{} && scratch.withheld[2] == NormalValueDomain{});
+  Check(scratch.Withheld(1) && narrowed.Join(*scratch.Withheld(1)) == number.Join(boolean));
+  Check(!scratch.Withheld(0) && !scratch.Withheld(2));
   // Rejection and a smaller trial must not transfer any earlier contribution.
   scratch.Reset(2, 2);
   scratch.Suspend(1, 0, boolean);
-  Check(scratch.withheld.size() == 1 && scratch.withheld.front() == boolean);
+  Check(scratch.Withheld(0) && *scratch.Withheld(0) == boolean && !scratch.Withheld(1));
 }
+void SharedExpressionDeltas() {
+  for (bool reverse : {false, true}) {
+    // Bootstrap with an existing replacement. Its source must notify
+    // the replacement and its own syntax parent, in either ID order.
+    Fixture f(2, reverse);
+    const auto producer = f.reads[0], target = f.reads[1];
+    PhaseArena memory;
+    analysis::MethodAnalysisContext::Recovery method(
+        f.tree, &f.original, f.order, f.equations, f.plan.primitives, &memory);
+    FlowKindScratch scratch;
+    const auto compare = [&](bool replace, bool edit_source) {
+      if (replace) f.plan.replacements[target.value] = producer;
+      else f.plan.replacements[target.value].reset();
+      if (edit_source) f.plan.read_literals[producer.value] = PrimitiveId{1};
+      else f.plan.read_literals[producer.value].reset();
+      auto input = f.Input();
+      auto projection = f.Projection();
+      const auto cold = TryPrepareRecoveryProjection(f.tree, projection, input, nullptr);
+      input.method = &method;
+      input.canonical_order = method.Order();
+      projection.checked_inputs = &method.inputs;
+      const auto warm = TryPrepareRecoveryProjection(f.tree, projection, input, &scratch);
+      Check(cold.index() == warm.index());
+      if (const auto* error = std::get_if<TreeStructureError>(&cold)) {
+        Check(*error == std::get<TreeStructureError>(warm));
+      } else if (const auto* expected = std::get_if<RecoveryProjection>(&cold)) {
+        const auto& actual = std::get<RecoveryProjection>(warm);
+        Check(actual.expressions.roots == expected->expressions.roots);
+        Check(actual.flow.normal_kinds == expected->flow.normal_kinds);
+        Check(actual.expressions.evaluations == expected->expressions.evaluations);
+        Check(actual.initialized_reads == expected->initialized_reads);
+      }
+      Check(method.base && method.base->rows.get_allocator().resource() == &memory);
+      const auto& delta = method.candidate;
+      Check(delta.affected[producer.value] == edit_source);
+      Check(delta.affected[f.results[0].value] == edit_source);
+      Check(delta.affected[target.value] == (!replace || edit_source));
+      Check(delta.affected[f.results[1].value] == (!replace || edit_source));
+      Check(delta.changed_edges.size() == (replace ? 0U : 1U));
+      Check(delta.changed_bindings.size() == (replace ? 0U : 1U) + (edit_source ? 1U : 0U));
+    };
+    compare(true, false);
+    compare(true, true);
+    compare(false, true);
+    compare(false, false);
+    compare(true, false);
+  }
+  {
+    // Repeated operands of one parent need a single notification, even
+    // when visits to a different child are interleaved.
+    PhaseArena arena;
+    analysis::MethodAnalysisContext::Recovery::Base base(&arena);
+    base.rows.resize(2);
+    for (unsigned i : {0U, 2U, 5U}) {
+      base.Connect(0, ExprId{i});
+      base.Connect(1, ExprId{0});
+      base.Connect(0, ExprId{i});
+    }
+    Check(base.parents.size() == 3 && !base.rows[1].multiple);
+    std::vector<ExprId> uses;
+    base.VisitParents(base.rows[0], [&](ExprId id) { uses.push_back(id); });
+    Check(uses == std::vector<ExprId>{ExprId{5}, ExprId{2}, ExprId{0}});
+    uses.clear();
+    base.VisitParents(base.rows[1], [&](ExprId id) { uses.push_back(id); });
+    Check(uses == std::vector<ExprId>{ExprId{0}});
+  }
+  for (bool reverse : {false, true}) {
+    Fixture f(4, reverse);
+    // This shared input is a legal postorder dependency. The adapter
+    // still independently checks whether the occurrence can be emitted.
+    const auto shared = f.reads[0];
+    for (auto index : {1U, 2U})
+      std::get<UnaryExpr>(f.tree.expressions[f.results[index].value].expression).operand = shared;
+    analysis::MethodAnalysisContext::Recovery method(f.tree, &f.original, f.order, f.equations, f.plan.primitives);
+    FlowKindScratch scratch;
+    for (bool override_read : {false, true, true, false, false}) {
+      if (override_read) f.plan.read_literals[shared.value] = PrimitiveId{1};
+      else f.plan.read_literals[shared.value].reset();
+      auto input = f.Input();
+      auto projection = f.Projection();
+      const auto cold = TryPrepareRecoveryProjection(f.tree, projection, input, nullptr);
+      projection.checked_inputs = &method.inputs;
+      input.canonical_order = method.Order();
+      input.method = &method;
+      const auto warm = TryPrepareRecoveryProjection(f.tree, projection, input, &scratch);
+      Check(warm.index() == cold.index());
+      if (const auto* error = std::get_if<TreeStructureError>(&cold)) {
+        Check(*error == std::get<TreeStructureError>(warm));
+      } else if (const auto* expected = std::get_if<RecoveryProjection>(&cold)) {
+        const auto& actual = std::get<RecoveryProjection>(warm);
+        Check(actual.flow.normal_kinds == expected->flow.normal_kinds);
+        Check(actual.expressions.evaluations == expected->expressions.evaluations);
+        Check(actual.initialized_reads == expected->initialized_reads);
+      }
+      Check(method.base && method.Order());
+      const auto& rows = method.base->rows;
+      const auto& source = rows.at(method.Order()->Rank(shared).value());
+      std::vector<ExprId> parents;
+      method.base->VisitParents(source, [&](ExprId parent) { parents.push_back(parent); });
+      Check(parents == std::vector<ExprId>{f.results[2], f.results[1], f.results[0]});
+      for (auto index : {0U, 1U, 2U})
+        Check(method.candidate.affected[f.results[index].value] == override_read);
+      Check(!method.candidate.affected[f.results[3].value]);
+      if (method.refinement.ready)
+        for (const auto& row : method.refinement.rows) Check(!row.child_changed);
+      Check(!method.candidate.affected[f.reads[1].value]);
+    }
+  }
+}
+
 void IncrementalCandidates() {
   {
     // The same expression may move between points, gain or lose a TDZ
@@ -2100,6 +3507,14 @@ void IncrementalCandidates() {
             const auto cold = EvaluateFlowEventEffects(flow, f.tree, event, input, proof);
             const auto warm = transitions.Resolve(flow, f.tree, event, input, proof);
             Check(cold.retention == warm.retention && cold.intrinsic == warm.intrinsic);
+            // A cached and an uncached path can agree on the wrong effect.
+            // Check the independent lexical and module loading rules too.
+            const bool required = !receiver && use == ExpressionEvaluation::kRequired &&
+                (id == b || state != FlowReadCompletion::kInitialized);
+            const auto expected = required
+                ? NormalValueEffects(f.tree.expressions[id.value].expression, {}, kSourceResourceFailures)
+                : SourceEffects{};
+            Check(cold.retention == expected.Evaluation() && cold.intrinsic == expected);
           }
         }
       }
@@ -2110,7 +3525,18 @@ void IncrementalCandidates() {
     using K = analysis::ValueKinds;
     const NormalValueDomain number{K::Number()}, boolean{K::Boolean()};
     const auto both = number.Join(boolean);
-    Recovery::SettledAnalysis join;
+    static_assert(sizeof(Recovery::SettledTransfer) < sizeof(Recovery::SettledAnalysis));
+    Recovery::SettledTransfer join;
+    Check(join.Merge(number, boolean) == both);
+    Check(join.Merge(boolean, number) == both);
+    // Reversed activation reuses the old union without rewriting its
+    // key. An ordered transfer must still reject the reverse lookup.
+    Check(join.Matches(number.kinds, boolean.kinds, both.truth));
+    Check(!join.Matches(boolean.kinds, number.kinds, both.truth));
+    const NormalValueDomain yes{K::Boolean(), TruthDomains::Truthy()};
+    const NormalValueDomain nonzero{K::Number(), TruthDomains::Truthy()};
+    Check(join.Merge(yes, nonzero) == yes.Join(nonzero));
+    Check(join.output.truth == TruthDomains::Truthy());
     Check(join.Merge(number, boolean) == both);
     Check(join.Merge(number, {}) == number);
     Check(join.Merge({}, boolean) == boolean);
@@ -2145,7 +3571,8 @@ void IncrementalCandidates() {
       const auto& a = direct.expressions;
       const auto& b = incremental.expressions;
       Check(a.roots == b.roots && a.evaluations == b.evaluations && a.lexical == b.lexical);
-      Check(a.kinds == b.kinds && a.literals == b.literals && a.bindings == b.bindings);
+      Check(direct.flow.normal_kinds == incremental.flow.normal_kinds);
+      Check(a.literals == b.literals && a.bindings == b.bindings);
       Check(a.normal_stores == b.normal_stores && direct.initialized_reads == incremental.initialized_reads);
       Check(direct.flow.normal_truths == incremental.flow.normal_truths);
       Check(direct.flow.events.size() == incremental.flow.events.size());
@@ -2162,23 +3589,69 @@ void IncrementalCandidates() {
         Check(x.active == y.active && x.present == y.present && x.completion == y.completion);
         Check(x.from == y.from && x.to == y.to && x.incoming == y.incoming && x.outgoing == y.outgoing);
       }
-      scratch.graph.Retire(incremental.flow);
+      const auto capacity = b.roots.capacity();
+      const auto property_capacity = incremental.flow.properties.capacity();
+      const auto region_capacity = incremental.flow.original_regions.capacity();
+      scratch.Retire(incremental);
+      Check(scratch.graph.properties.empty() && scratch.graph.properties.capacity() == property_capacity);
+      Check(scratch.graph.original_regions.empty() && scratch.graph.original_regions.capacity() == region_capacity);
+      auto& retired = scratch.expression_storage;
+      Check(retired.roots.size() == f.tree.expressions.size() && retired.roots.capacity() == capacity);
+      Check(retired.bindings.empty() && retired.literals.empty() && retired.normal_stores.empty());
+      std::ranges::fill(retired.roots, ExprId{UINT32_MAX});
+      std::ranges::fill(retired.lexical, LexicalDependency::kEnclosingEnvironment);
+      std::ranges::fill(retired.evaluations, ExpressionEvaluation::kRequired);
+      Check(scratch.work_initialized.empty() && scratch.work_reached.empty());
+      scratch.work_initialized.assign(f.tree.expressions.size(), 0xff);
+      scratch.work_reached.assign(direct.flow.events.size(), 0xff);
     };
     compare();
     Check(bool(method.base));
     Check(method.refinement.ready);
     compare();
     Check(method.refinement.ready && method.refinement.rows.size() == f.tree.expressions.size());
-    for (const auto id : f.order) Check(!method.refinement.rows.at(id.value).changed);
+    for (const auto id : f.order) {
+      const auto& row = method.refinement.rows.at(id.value);
+      Check(!row.child_changed);
+    }
     Check(method.candidate.changed_edges.empty() && method.candidate.changed_bindings.empty());
     Check(std::ranges::count(method.candidate.affected, 1) == 0);
     Check(!scratch.forwards.empty());
     Check(std::ranges::any_of(scratch.forward_heads, [](auto id) { return id.has_value(); }));
+    // Poison each recycled column. The next comparison must still agree
+    // with an independent cold projection.
+    auto& spare = scratch.binding_storage;
+    Check(spare.states.empty() && spare.canonical.empty() && spare.read_sources.empty());
+    Check(spare.states.capacity() > 0);
+    auto& work = scratch.binding_buffers;
+    Check(work.actions.slots.empty() && work.actions.packed.empty());
+    Check(work.paths.maps.empty() && work.paths.states.empty());
+    auto& init = work.initialization;
+    Check(init.points.empty() && init.incoming.empty() && init.clear_flags.empty());
+    Check(init.observations.empty() && init.clauses.empty());
+    work.actions.slots.push_back(UINT32_MAX);
+    work.actions.packed.push_back(UINT32_MAX);
+    work.paths.maps.push_back({});
+    auto& stale = work.paths.states.emplace_back();
+    stale.callback = FlowPoint{UINT32_MAX - 1};
+    stale.rank = UINT32_MAX;
+    init.incoming.emplace_back().Add(0);
+    init.points.assign(1, 0xff);
+    init.clear_flags.assign(1, 0xff);
+    init.observations.emplace_back(FlowInitializationId{UINT32_MAX});
+    init.clauses.push_back({FlowInitializationId{UINT32_MAX}, FlowInitializationId{UINT32_MAX}, {}});
+    spare.states.push_back({});
+    spare.canonical.push_back(FlowPoint{UINT32_MAX});
+    spare.read_sources.push_back(FlowPoint{UINT32_MAX});
+    scratch.aliases.Reset(scratch.aliases.size() + 1);
+    scratch.joins.push_back({UINT32_MAX, UINT32_MAX, true});
     // Neither active nor dormant links can escape the candidate.
     for (auto& row : scratch.forwards) row.next = FlowLink(0);
-    Check(scratch.edge_rows.size() > scratch.edge_inputs.size());
-    std::fill(scratch.edge_rows.begin(), scratch.edge_rows.end(), FlowLink(0));
-    for (auto& edge : scratch.edge_inputs) edge.commits = edge.forwards = edge.callbacks = FlowLink(0);
+    scratch.EdgeRows().Begin(66, 1);
+    for (unsigned i : {0U, 1U, 31U, 32U, 65U}) {
+      auto& edge = scratch.EdgeRows().Bind(i);
+      edge.commits = edge.forwards = edge.callbacks = FlowLink(0);
+    }
     std::fill(scratch.forward_heads.begin(), scratch.forward_heads.end(), FlowLink(0));
     const auto call = std::get<UnaryExpr>(f.tree.expressions[f.values[1].value].expression).operand;
     const auto callee = std::get<CallExpr>(f.tree.expressions[call.value].expression).callee;
@@ -2279,6 +3752,7 @@ void IncrementalCandidates() {
     Check(method.candidate.changed_bindings.size() == 1);
     Check(method.transfers.at(f.values[1].value).settled.fixed == saved);
     Check(scratch.nodes.at(f.reads[2].value).Settled());
+    Check(scratch.occurrences.at(f.reads[2].value).occurrence == FlowKindScratch::ValueOccurrence::kOverride);
     Check(!scratch.nodes.at(f.reads[2].value).Canonical());
     Check(!scratch.nodes.at(f.results[2].value).Canonical());
     Check(method.transfers.at(f.reads[2].value).dependencies.proof_parent == f.results[2]);
@@ -2313,10 +3787,12 @@ void IncrementalCandidates() {
       {
         const ProjectionEquations outer(f.tree, input, scratch);
         Check(outer.Rows().data() == initial);
+        Check(std::ranges::count(outer.MethodOverrides(), f.values[1]) == 1);
         Check(std::get<FlowExpressionValue>(outer.Rows()[f.values[1].value]).expression == call);
         {
           const ProjectionEquations nested(f.tree, input, scratch);
           Check(nested.Rows().data() != initial);
+          Check(std::ranges::equal(nested.MethodOverrides(), outer.MethodOverrides()));
         }
         Check(outer.Rows().data() == initial);
       }
@@ -2328,6 +3804,9 @@ void IncrementalCandidates() {
     f.plan.replacements[f.values[1].value].reset();
     f.plan.read_literals[callee.value] = PrimitiveId{1};
     compare();
+    for (const auto id : {callee, call, f.values[1], f.stores[1]})
+      Check(method.candidate.affected[id.value]);
+    Check(!method.candidate.affected[f.results[1].value]);
     f.plan.read_literals[callee.value].reset();
     compare();
     Check(scratch.occurrences.at(f.values[1].value).base_equation);
@@ -2339,15 +3818,67 @@ void IncrementalCandidates() {
     std::optional<FlowInitializationOrder> retained;
     auto build = [&] { return std::get<FlowInitializationProgram>(
         BuildFlowInitializationProgram(flow, &retained, &topology)); };
-    const auto initial = build();
-    Check(topology.Matches(flow));
-    const auto again = build();
-    Check(initial.states == again.states && retained->order.Matches(flow));
-    flow.edges.front().active = !flow.edges.front().active;
-    Check(!topology.Matches(flow));
-    flow.edges.front().active = !flow.edges.front().active;
-    std::swap(flow.edges.front().to, flow.edges.front().from);
-    Check(!topology.Matches(flow));
+    std::weak_ptr<const FlowTopologyIndex> lifetime;
+    const abcd::analysis::DominatorNode* nodes = nullptr;
+    {
+      const auto initial = build();
+      Check(topology.Matches(flow));
+      Check(retained->order.verified_links && topology.VerifiedLinks());
+      lifetime = topology.Index();
+      nodes = topology.Index()->tree.nodes.data();
+      Check(retained->order.Tree().nodes.data() == nodes);
+      // An early verifier and the subsequent initialization pass must
+      // borrow the same immutable tree, including after a payload change.
+      FlowDominanceCache verifier(flow, &topology);
+      Check(!verifier.PriorMatch(flow, topology).has_value());
+      const auto saved_effect = flow.events.front().effect;
+      flow.events.front().effect = saved_effect == ExpressionEvaluation::kRequired
+          ? ExpressionEvaluation::kInert : ExpressionEvaluation::kRequired;
+      Check(verifier.For(flow).Tree().nodes.data() == nodes);
+      Check(verifier.PriorMatch(flow, topology) == true);
+      flow.events.front().effect = saved_effect;
+      RecoveryTopology different;
+      Check(!verifier.PriorMatch(flow, different).has_value());
+      const auto again = std::get<FlowInitializationProgram>(
+          BuildFlowInitializationProgram(flow, &retained, &topology, &verifier));
+      Check(!verifier.PriorMatch(flow, topology).has_value() && !verifier.Take(flow));
+      Check(initial.states == again.states && initial.observations == again.observations &&
+            initial.clauses.size() == again.clauses.size() && retained->order.Matches(flow));
+      Check(retained->order.Tree().nodes.data() == nodes);
+      const auto entry = flow.entry;
+      flow.entry = FlowPoint{static_cast<std::uint32_t>(flow.events.size())};
+      Check(!topology.Matches(flow) && !retained->order.Matches(flow));
+      flow.entry = entry;
+      // A new activity revision requires a fresh structural comparison.
+      // Changing only the completion kind keeps both dimensions and links.
+      Check(verifier.For(flow).Tree().nodes.data() == nodes);
+      const auto original = flow.edges.front().completion;
+      flow.edges.front().completion = original == FlowCompletion::kThrow
+          ? FlowCompletion::kNormal : FlowCompletion::kThrow;
+      ++flow.edge_activity_revision;
+      Check(!verifier.PriorMatch(flow, topology).has_value() && !topology.Matches(flow));
+      Check(verifier.For(flow).Tree().nodes.data() != nodes);
+      Check(verifier.PriorMatch(flow, topology) == false);
+      flow.edges.front().completion = original;
+      ++flow.edge_activity_revision;
+      Check(verifier.For(flow).Tree().nodes.data() == nodes && verifier.PriorMatch(flow, topology) == true);
+      const auto restored = std::get<FlowInitializationProgram>(
+          BuildFlowInitializationProgram(flow, &retained, &topology, &verifier));
+      Check(restored.observations == initial.observations && retained->order.Matches(flow));
+      Check(retained->order.verified_links);
+      flow.edges.front().active = !flow.edges.front().active;
+      Check(!topology.Matches(flow));
+      flow.edges.front().active = !flow.edges.front().active;
+      std::swap(flow.edges.front().to, flow.edges.front().from);
+      Check(!topology.Matches(flow));
+      std::swap(flow.edges.front().to, flow.edges.front().from);
+      Check(topology.Matches(flow));
+    }
+    topology = RecoveryTopology{};
+    Check(!lifetime.expired() && retained->order.Matches(flow));
+    Check(retained->order.Tree().nodes.data() == nodes);
+    retained.reset();
+    Check(lifetime.expired());
   }
 }
 
@@ -2378,11 +3909,34 @@ void ReadFrontierWithdrawal() {
     Check(entry.has_value() && exit.has_value());
     const FlowEffectInput completion{model.expressions.evaluations, model.expressions.normal_stores, {}, {}};
     const auto states = std::get<FlowValueStates>(BuildFlowValueStates(flow, nullptr, &f.tree, &completion));
-    for (bool withdraw : {false, true, false}) {
+    // Deliver the witness before traversal, on the incoming edge, or
+    // after a separate state dispatch. A later active exit can still
+    // revoke the read even if its normal continuation already opened.
+    for (unsigned timing : {0U, 1U, 2U, 3U, 4U}) for (bool withdraw : {false, true, false}) {
       auto program = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
       const FlowInitializationId state{static_cast<std::uint32_t>(program.states++)};
       program.observations.at(read - flow.references.begin()) = state;
-      program.clauses.push_back({state, FlowInitializationValue::kInitialized, *entry});
+      if (timing >= 3) {
+        // Share the dynamic witness across distinct physical reads.
+        // Withhold one prior certificate to exercise all-or-none fallback.
+        for (auto site_id : f.reads) {
+          const auto it = std::ranges::find_if(flow.references, [&](const FlowReference& ref) {
+            const auto* id = std::get_if<ExprId>(&ref.site);
+            return ref.kind == FlowReferenceKind::kRead && id && *id == site_id;
+          });
+          Check(it != flow.references.end());
+          program.observations.at(it - flow.references.begin()) = state;
+        }
+        if (timing == 4) method.refinement.rows.at(f.reads[1].value).read = false;
+      }
+      if (timing == 2) {
+        const FlowInitializationId source{static_cast<std::uint32_t>(program.states++)};
+        program.clauses.push_back({state, source, {}});
+        program.clauses.push_back({source, FlowInitializationValue::kInitialized, *entry});
+      } else {
+        program.clauses.push_back({state, FlowInitializationValue::kInitialized,
+                                   timing ? FlowLink{*entry} : FlowLink{}});
+      }
       if (withdraw) program.clauses.push_back({state, FlowInitializationValue::kUninitialized, *exit});
       const auto cold = std::get<FlowNormalKinds>(
           AnalyzeFlowNormalKinds(f.tree, flow, states, f.Input(), &completion, &program));
@@ -2399,6 +3953,47 @@ void ReadFrontierWithdrawal() {
 
 void ReuseKindScratch() {
   {
+    // A same-size reset invalidates either half of a borrowed event proof.
+    RecoveryFlow flow;
+    flow.events.resize(2);
+    FlowKindScratch local;
+    SolvedEventProofs proofs;
+    local.Reset(2, 0);
+    local.traversal.Refresh(flow);
+    proofs.Bind(flow, local.traversal, local);
+    Check(proofs.Matches(flow));
+    local.Reset(2, 0);
+    Check(!proofs.Matches(flow));
+    proofs.Bind(flow, local.traversal, local);
+    Check(proofs.Matches(flow));
+    local.traversal.Refresh(flow);
+    Check(!proofs.Matches(flow));
+    proofs.Bind(flow, local.traversal, local);
+    Check(proofs.Matches(flow));
+    {
+      FlowTraversal::Replay abandoned(local.traversal, flow);
+      Check(abandoned.HasBase() && !proofs.Matches(flow));
+      Check(!local.traversal.Size() && !local.traversal.CoversAllEdges());
+    }
+    Check(!proofs.Matches(flow));
+    {
+      FlowTraversal::Replay old(local.traversal, flow);
+      local.traversal.Refresh(flow);  // A different publication supersedes old.
+      bool refused = false;
+      try { old.Link({0}, {1}, FlowCompletion::kNormal, FlowLink{0}, {}); }
+      catch (TreeStructureError error) { refused = error == TreeStructureError::kOwnership; }
+      Check(refused);
+      const auto current = local.traversal.ProofRevision();
+      refused = false;
+      try { local.traversal.Refresh(flow, &old); }
+      catch (TreeStructureError error) { refused = error == TreeStructureError::kOwnership; }
+      Check(refused && local.traversal.ProofRevision() == current);
+      local.traversal.guards.Begin(1);
+      local.traversal.guards.Bind(0, 1);
+    }
+    Check(local.traversal.Size() == 2 && local.traversal.guards.First(1) == FlowLink{0});
+  }
+  {
     Fixture f(4, false);
     auto model = std::get<RecoveryProjection>(PrepareRecoveryProjection(f.tree, f.Projection(), f.Input()));
     auto& flow = model.flow;
@@ -2413,7 +4008,7 @@ void ReuseKindScratch() {
     const auto recovered = std::get<FlowValueStates>(BuildFlowValueStates(sparse));
     Check(recovered.states == states.states && recovered.canonical == states.canonical);
     const auto input = f.Input();
-    const auto init = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+    auto init = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
     const FlowEffectInput completion{model.expressions.evaluations, model.expressions.normal_stores, {}, {}};
     FlowKindScratch local;
     ProjectionEquations equations(f.tree, input, local);
@@ -2425,23 +4020,55 @@ void ReuseKindScratch() {
     const auto owned = std::get<FlowNormalKinds>(
         AnalyzeFlowNormalKinds(f.tree, flow, states, input, &completion, &init));
     Check(before == flow.events);
+    auto compressed = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(
+        flow, nullptr, nullptr, nullptr, nullptr, FlowObservationLayout::kInitializedPrefix));
+    const auto compared = std::get<FlowNormalKinds>(
+        AnalyzeFlowNormalKinds(f.tree, flow, states, input, &completion, &compressed));
+    Check(compared.initialized_reads == owned.initialized_reads && compared.read_completions == owned.read_completions);
+    Check(compared.expressions == owned.expressions && compared.truths == owned.truths);
+    Check(compared.executable == owned.executable && compared.reached == owned.reached);
+    Check(compared.original_effects == owned.original_effects && compared.captured_inputs == owned.captured_inputs);
+    ++compressed.initialized_prefix;
+    Check(std::get<TreeStructureError>(AnalyzeFlowNormalKinds(
+        f.tree, flow, states, input, &completion, &compressed)) == TreeStructureError::kOwnership);
     auto compact = std::get<FlowValueStates>(
         BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, true));
     Check(compact.states.size() <= states.states.size());
-    Check(compact.read_sources.size() == flow.references.size());
+    Check(compact.read_sources.empty() || compact.read_sources.size() == flow.references.size());
     const auto joined = std::get<FlowNormalKinds>(
         AnalyzeFlowNormalKinds(f.tree, flow, compact, input, &completion, &init));
     Check(joined.expressions == owned.expressions && joined.truths == owned.truths);
     Check(joined.executable == owned.executable && joined.reached == owned.reached);
     Check(joined.initialized_reads == owned.initialized_reads && joined.original_effects == owned.original_effects);
     Check(joined.read_completions == owned.read_completions && joined.captured_inputs == owned.captured_inputs);
+    RecoveryFlow::BindingTransfers units(flow, local.binding_units);
     auto foreign = flow;
+    SolvedEventProofs event_proofs;
+    Check(!units.Matches(foreign));
     Check(std::get<TreeStructureError>(SolveProjectionDomains(
-        f.tree, foreign, states, completion, init, equations)) == TreeStructureError::kOwnership);
-    Check(before == foreign.events);
+        f.tree, foreign, states, completion, init, equations, units, event_proofs)) == TreeStructureError::kOwnership);
+    Check(before == foreign.events && init.owner == &flow);
     const auto published = std::get<FlowNormalKinds>(
-        SolveProjectionDomains(f.tree, flow, states, completion, init, equations));
+        SolveProjectionDomains(f.tree, flow, states, completion, init, equations, units, event_proofs));
+    Check(before == flow.events && event_proofs.Matches(flow));
+    Check(std::get<TreeStructureError>(RefineRecoveryFlowEffects(foreign, f.tree,
+        model.expressions.evaluations, model.expressions.normal_stores, published.executable,
+        nullptr, local.stores, &event_proofs)) == TreeStructureError::kOwnership);
+    Check(before == foreign.events && event_proofs.Matches(flow));
+    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(flow, f.tree,
+        model.expressions.evaluations, model.expressions.normal_stores, published.executable,
+        nullptr, local.stores, &event_proofs)));
+    Check(!event_proofs.Matches(flow));
+    Check(!init.owner);
+    Check(std::get<TreeStructureError>(AnalyzeFlowNormalKinds(
+        f.tree, flow, states, input, &completion, &init)) == TreeStructureError::kOwnership);
     Check(published.original_effects.empty() && published.read_completions.empty());
+    // This projection has locals but no SSA entry or
+    // result witnesses. Neither scratch column should be materialized.
+    Check(!flow.bindings.empty() && local.entries.empty() && local.original_results.empty());
+    Check(published.captured_inputs.empty() && flow.captured_inputs.size() == owned.captured_inputs.size());
+    for (std::size_t i = 0; i < owned.captured_inputs.size(); ++i)
+      Check(flow.captured_inputs[i].kinds == owned.captured_inputs[i]);
     Check(owned.expressions == published.expressions && owned.truths == published.truths);
     Check(owned.executable == published.executable && owned.initialized_reads == published.initialized_reads);
     for (std::size_t i = 0; i < flow.events.size(); ++i) {
@@ -2450,7 +4077,10 @@ void ReuseKindScratch() {
     }
     const auto write = std::ranges::find(flow.references, FlowReferenceKind::kWrite, &FlowReference::kind);
     Check(write != flow.references.end());
-    Check(states.writes.Contains(write->point, write->binding));
+    const auto linked = flow.events.at(write->point.value).definition;
+    Check(states.writes.ContainsAfterDefinition(write->point, write->binding) ||
+          (linked && flow.definitions.at(linked->value).point == write->point &&
+           flow.definitions.at(linked->value).binding == write->binding));
     auto conflict = *write;
     conflict.binding = SymbolId{write->binding.value == 0 ? 1U : 0U};
     flow.references.push_back(conflict);
@@ -2472,7 +4102,7 @@ void ReuseKindScratch() {
     overlay.bindings.omitted = omitted;
     const auto trial = std::get<RecoveryProjection>(
         TryPrepareRecoveryProjection(f.tree, f.Projection(), overlay, &scratch, &source));
-    Check(trial.expressions.kinds == fresh.expressions.kinds);
+    Check(trial.flow.normal_kinds == fresh.flow.normal_kinds);
     Check(trial.expressions.lexical == fresh.expressions.lexical);
     Check(trial.expressions.evaluations == fresh.expressions.evaluations);
     Check(trial.expressions.bindings == fresh.expressions.bindings);
@@ -2488,7 +4118,7 @@ void ReuseKindScratch() {
     const auto full = AnalyzeRecoveryExpressions(f.tree, full_input, reused.initialized_reads,
                                                  reused.flow.original_evaluation_demand);
     Check(full.evaluations == reused.expressions.evaluations);
-    Check(full.kinds == reused.expressions.kinds);
+    Check(full.kinds == reused.flow.normal_kinds);
     Check(full.normal_stores == reused.expressions.normal_stores);
     Check(fresh.flow.normal_truths == reused.flow.normal_truths);
     Check(fresh.initialized_reads == reused.initialized_reads);
@@ -2498,15 +4128,27 @@ void ReuseKindScratch() {
       Check(fresh.flow.edges[i].active == reused.flow.edges[i].active);
     Check(scratch.equations.empty());
     Check(scratch.occurrences.size() == f.tree.expressions.size());
-    Check(scratch.effect_demand.size() == reused.flow.events.size());
+    Check(scratch.traversal.Size() == reused.flow.events.size());
     for (std::size_t i = 0; i < reused.flow.events.size(); ++i)
       Check(reused.flow.events[i].read_completion == fresh.flow.events[i].read_completion);
-    Check(scratch.edge_rows.size() == reused.flow.edges.size());
-    Check(std::ranges::count_if(scratch.edge_rows, [](auto row) { return row.has_value(); }) ==
-          static_cast<std::ptrdiff_t>(scratch.edge_inputs.size()));
+    std::vector<bool> mapped(scratch.EdgeRows().size());
+    Check(trial.flow.edges.size() == reused.flow.edges.size());
+    for (std::uint32_t edge = 0; edge < trial.flow.edges.size(); ++edge) {
+      if (const auto row = scratch.EdgeRows().Find(edge)) {
+        Check(*row < mapped.size() && !mapped[*row]);
+        const auto& event = scratch.traversal[trial.flow.edges[edge].from.value];
+        Check(event.inputs);
+        if (scratch.EdgeRows()[*row].callbacks) Check(event.callbacks);
+        mapped[*row] = true;
+      }
+    }
+    Check(std::ranges::all_of(mapped, [](bool present) { return present; }));
     const auto event_capacity = reused.flow.events.capacity();
     const auto edge_capacity = reused.flow.edges.capacity();
+    const auto kind_capacity = reused.flow.normal_kinds.capacity();
     scratch.graph.Retire(reused.flow);
+    Check(scratch.graph.normal_kinds.empty() && scratch.graph.normal_kinds.capacity() == kind_capacity);
+    Check(trial.flow.normal_kinds == fresh.flow.normal_kinds);
     Check(!scratch.graph.events.empty() && !scratch.graph.edges.empty());
     // Neither a retired proof nor a stale link may leak into the candidate.
     scratch.graph.edges.front().active = false;
@@ -2517,20 +4159,22 @@ void ReuseKindScratch() {
     // Poison the retained high-water storage. The next solve must rebuild all rows.
     std::fill(scratch.initialization_states.begin(), scratch.initialization_states.end(),
               FlowKindScratch::InitializationState::kMixed);
-    std::fill(scratch.initialization_edges.begin(), scratch.initialization_edges.end(), FlowLink(0));
-    std::fill(scratch.observers.begin(), scratch.observers.end(), FlowLink(0));
-    Check(scratch.read_completions.size() == fresh.flow.events.size());
-    std::fill(scratch.read_completions.begin(), scratch.read_completions.end(),
-              FlowReadCompletion::kInitialized);
-    if (scratch.initialization_states.empty()) Check(scratch.observer_next.empty());
-    std::fill(scratch.missing.begin(), scratch.missing.end(), 123U);
-    std::fill(scratch.withheld.begin(), scratch.withheld.end(),
-              NormalValueDomain{analysis::ValueKinds::Language()});
+    std::fill(scratch.initialization_heads.begin(), scratch.initialization_heads.end(), FlowLink(0));
+    Check(scratch.traversal.Size() == fresh.flow.events.size());
+    for (std::size_t point = 0; point < scratch.traversal.Size(); ++point)
+      scratch.traversal.SetReadCompletion(point, FlowReadCompletion::kInitialized);
+    for (std::size_t point = 0; point < scratch.traversal.Size(); ++point)
+      scratch.traversal.AwaitInput(point);
+    for (auto& page : scratch.withheld)
+      std::fill(page.begin(), page.end(), NormalValueDomain{analysis::ValueKinds::Language()});
     for (auto& state : scratch.nodes) {
       state.resolved = true;
       state.result = FlowKindScratch::NodeState::Result::kCanonical;
     }
-    std::fill(scratch.normal_stores.begin(), scratch.normal_stores.end(), 1U);
+    for (auto& store : scratch.stores) {
+      store.policy = FlowStoreState::Policy::kInitialization;
+      store.Publish(true);
+    }
     // Same tree and dimensions, different replacement. Storage can survive,
     // but the new proposal must re-resolve the affected equation.
     const auto index = f.values[2].value;
@@ -2564,7 +4208,7 @@ void ReuseKindScratch() {
     // A subsequent solve must also discard an unfinished queue.
     scratch.constants.push_back({{0}, analysis::ValueKinds::Language(), {}});
     scratch.invalidations.push_back({{0}, {}});
-    scratch.pending.push_back({0});
+    scratch.Pending().push_back({0});
     scratch.nodes.front().queued = true;
     scratch.heads.front() = 0U;
   }
@@ -2699,10 +4343,64 @@ static_assert(!ValidOrder(Analyses<>{}, Analyses<Cycle>{}));
 static_assert(!std::is_copy_constructible_v<ProjectionAnalyses>);
 static_assert(!std::is_move_constructible_v<ProjectionAnalyses>);
 using BaseEquations = std::vector<FlowValueEquation>;
+using ArenaEquations = std::pmr::vector<FlowValueEquation>;
+static_assert(std::is_constructible_v<ProjectionInputs, RecoveryProjection&,
+    BindingInitializers&, FunctionTree&, ArenaEquations&, PrimitiveId, RecoveryCost&>);
+static_assert(!std::is_constructible_v<ProjectionInputs, RecoveryProjection&,
+    BindingInitializers&, FunctionTree&, ArenaEquations&&, PrimitiveId, RecoveryCost&>);
 static_assert(!std::is_constructible_v<ProjectionInputs, RecoveryProjection&&,
     BindingInitializers&, FunctionTree&, BaseEquations&, PrimitiveId, RecoveryCost&>);
 static_assert(!std::is_constructible_v<ProjectionInputs, RecoveryProjection&,
     BindingInitializers&, FunctionTree&, BaseEquations&&, PrimitiveId, RecoveryCost&>);
+
+void CheckLivenessRetirement() {
+  RecoveryProjection projection;
+  auto& flow = projection.flow;
+  flow.entry = {0};
+  flow.events.resize(2);
+  flow.bindings.resize(1);
+  flow.bindings.front().kind = BindingKind::kLocal;
+  flow.definitions.push_back({{0}, {0}, FlowDefinitionKind::kUndefined});
+  flow.events[0].definition = FlowDefinitionId{0};
+  flow.events[1].read = SymbolId{0};
+  flow.edges.push_back({{0}, {1}});
+  flow.events[0].outgoing = 0;
+  flow.events[1].incoming = 0;
+  const BindingInitializers plan{};
+  const FunctionTree tree{};
+  const BaseEquations equations;
+  RecoveryCost cost{};
+  FlowKindStorage rows;
+  const ProjectionInputs inputs{projection, plan, tree, equations, {}, cost,
+      FlowReadLayout::kPhysical, nullptr, &rows};
+  ProjectionAnalyses first(inputs);
+  const auto& live = first.Liveness();
+  const auto& demand = first.Demand();
+  Check(live.live_definitions[0] && demand.definitions[0] && live.reachable[1]);
+  const auto* reached = live.reachable.data();
+  const auto* all = live.live_definitions.data();
+  const auto* observable = demand.definitions.data();
+  Check(all != observable);
+  {
+    ProjectionAnalyses other(inputs);
+    Check(other.Liveness().reachable.data() != reached);
+    Check(other.Demand().definitions.data() != observable);
+    first.Retain({});
+    Check(rows.work_reached.empty() && rows.live_definitions.empty() &&
+          rows.demanded_definitions.empty());
+    Check(other.Liveness().reachable[1] && other.Demand().definitions[0]);
+    Check(first.Liveness().reachable.data() == reached);
+    Check(first.Liveness().live_definitions.data() == all);
+    Check(first.Demand().definitions.data() == observable);
+  }
+  first.Retain({});
+  flow.events[0].outgoing = {};
+  flow.events[1].incoming = {};
+  flow.edges.clear();
+  ProjectionAnalyses next(inputs);
+  Check(!next.Liveness().reachable[1] && !next.Liveness().live_definitions[0]);
+  Check(!next.Demand().definitions[0]);
+}
 
 void CheckProjectionQueries() {
   for (unsigned count : {128U,129U,200U,201U,400U}) {
@@ -2726,21 +4424,32 @@ void CheckProjectionQueries() {
     const FunctionTree tree{};
     RecoveryCost cost{};
     const BaseEquations equations;
-    const ProjectionInputs inputs{projection, plan, tree, equations, {}, cost};
+    BindingPathIndex spare;
+    const ProjectionInputs inputs{projection, plan, tree, equations, {}, cost, FlowReadLayout::kPhysical, &spare};
     for (const bool live_first : {false,true}) {
       ProjectionAnalyses scope(inputs);
       Check(!scope.HasPaths() && !scope.HasLiveness());
       if (live_first) (void)scope.Liveness();
       else (void)scope.Demand();
       Check(scope.HasPaths()==(count>kDirectBindingFlowSize));
+      Check(spare.states.empty() && spare.states.capacity() == 0);
       const auto& a=scope.Liveness();
       const auto& b=scope.Demand();
       Check(!scope.HasPaths() && &scope.Liveness()==&a && &scope.Demand()==&b);
+      Check(spare.states.empty() && (spare.states.capacity() >= count) == (count > kDirectBindingFlowSize));
       Check(a.live_definitions==live.live_definitions && a.reachable==live.reachable);
       Check(a.live_in.size()==live.live_in.size() && a.unavailable.size()==live.unavailable.size());
       for (const auto fact:live.live_in) Check(a.live_in.Contains(fact));
       for (const auto fact:live.unavailable) Check(a.unavailable.Contains(fact));
       Check(b.owner==&flow && b.definitions==demand.definitions && b.retained==demand.retained);
+    }
+    if (count > kDirectBindingFlowSize) {
+      {
+        ProjectionAnalyses single(inputs);
+        (void)single.Demand();
+        Check(single.HasPaths() && !spare.states.capacity());
+      }
+      Check(spare.states.empty() && spare.states.capacity() >= count);
     }
     // Same owner and topology, different read roots. End all borrows first.
     const auto old=flow.TopologyStamp();
@@ -2779,6 +4488,40 @@ void CheckCompetingDefinitions() {
   }
 }
 
+void CheckRefinedBindingPaths() {
+  for (bool reverse : {false, true}) {
+    Fixture f(24, reverse);
+    analysis::MethodAnalysisContext::Recovery method(f.tree, &f.original, f.order, f.equations, f.plan.primitives);
+    auto input = f.Input();
+    input.canonical_order = method.Order();
+    input.method = &method;
+    auto projection = f.Projection();
+    projection.checked_inputs = &method.inputs;
+    FlowKindScratch scratch;
+    for (bool stale : {false, true, false}) {
+      auto prepared = TryPrepareRecoveryProjection(f.tree, projection, input, &scratch);
+      auto model = std::get<RecoveryProjection>(std::move(prepared));
+      auto& flow = model.flow;
+      Check(flow.retired_edges && model.binding_actions);
+      if (stale) {
+        ++flow.edge_activity_revision;
+        Check(!model.TakeLivenessPaths());
+      } else {
+        const auto paths = model.TakeLivenessPaths();
+        Check(paths && !model.TakeLivenessPaths());
+        const BindingPaths cold(flow, BindingActions(flow));
+        for (unsigned i = 0; i < flow.events.size(); ++i) {
+          for (unsigned j = 0; j < flow.bindings.size(); ++j) {
+            const LiveBinding fact{{i}, {j}};
+            Check(paths->Source(fact, false) == cold.Source(fact, false));
+          }
+        }
+      }
+      scratch.Retire(model);
+    }
+  }
+}
+
 void CheckSolvedReachability() {
   for (const auto count : {1U, 200U, 201U, 400U}) {
     for (bool reverse : {false, true}) {
@@ -2800,9 +4543,33 @@ void CheckSolvedReachability() {
       Check(sample.TakeReachability().empty());
       auto projected = prepare();
       RecoveryCost cost{};
-      const ProjectionInputs inputs{projected, f.plan, f.tree, f.equations, {}, cost};
+      // The emission stream must cover every read once, in physical order.
+      // Writes can be interleaved. Demand and all-reads still own different
+      // root policies, regardless of which consumer runs first.
+      std::size_t cursor = 0;
+      const auto& graph = projected.flow;
+      for (const auto& ref : graph.references) {
+        if (ref.kind != FlowReferenceKind::kRead) continue;
+        while (cursor < graph.events.size() && !graph.events[cursor].read) ++cursor;
+        Check(cursor == ref.point.value && cursor < graph.events.size());
+        Check(graph.events[cursor].read == ref.binding);
+        ++cursor;
+      }
+      while (cursor < graph.events.size()) Check(!graph.events[cursor++].read);
+      const auto demand = std::get<FlowDemand>(AnalyzeFlowDemand(sample.flow));
+      const ProjectionInputs inputs{projected, f.plan, f.tree, f.equations, {}, cost,
+                                    FlowReadLayout::kEmittedReferences};
       ProjectionAnalyses queries(inputs);
-      Check(queries.Liveness().reachable == live.reachable);
+      if (reverse) {
+        (void)queries.Demand();
+        Check(projected.TakeReachability() == live.reachable);
+      }
+      const auto& indexed = queries.Liveness();
+      Check(indexed.reachable == live.reachable && indexed.live_definitions == live.live_definitions);
+      Check(indexed.live_in.size() == live.live_in.size() && indexed.unavailable.size() == live.unavailable.size());
+      for (const auto fact : live.live_in) Check(indexed.live_in.Contains(fact));
+      for (const auto fact : live.unavailable) Check(indexed.unavailable.Contains(fact));
+      Check(queries.Demand().definitions == demand.definitions && queries.Demand().retained == demand.retained);
       Check(projected.TakeReachability().empty());
       const auto expected = ReferenceCoverage(sample.flow, live);
       if (reverse) (void)queries.Constants();
@@ -2848,7 +4615,7 @@ void CheckTransitiveQueries() {
   {
     ProjectionAnalyses scope(inputs);
     Check(!scope.HasPrivateReads());
-    Check(scope.Statements().observations.empty() && !scope.HasLiveness() && !scope.HasPaths());
+    Check(scope.Statements().rows.empty() && !scope.HasLiveness() && !scope.HasPaths());
     (void)scope.Demand();
     Check(scope.HasPaths() && !scope.HasLiveness());
     const auto& constants = scope.Constants();
@@ -2895,9 +4662,149 @@ void CheckEffectInvalidation() {
 }
 }  // namespace manager_test
 
+void CheckWriteCoverage() {
+  RecoveryFlow flow;
+  flow.events.resize(4);
+  flow.bindings.resize(3);
+  flow.definitions.push_back({{1}, {0}, FlowDefinitionKind::kAssignment});
+  flow.events[1].definition = FlowDefinitionId{0};
+  flow.events[2].definition = FlowDefinitionId{0};  // Binding matches, point does not.
+  flow.bindings[2].allocation = FlowPoint{1};
+  const FlowReference matched{{1}, {0}, FlowReferenceKind::kWrite, ExprId{0}};
+  const FlowReference unlinked{{2}, {0}, FlowReferenceKind::kWrite, ExprId{1}};
+  const FlowReference other{{1}, {1}, FlowReferenceKind::kWrite, ExprId{2}};
+  const FlowReference read{{3}, {0}, FlowReferenceKind::kRead, ExprId{3}};
+  FlowWrites writes;
+  BindingActions::Storage spare;
+  const auto compare = [&](std::initializer_list<FlowReference> references, bool unique) {
+    flow.references = references;
+    unsigned reads = 0, definitions = 0;
+    const auto tail = writes.Index(flow, [&](const FlowReference& ref) {
+      Check(ref.kind == FlowReferenceKind::kRead && ref.point == read.point);
+      ++reads;
+    });
+    Check(writes.SupportsKindSolver() == unique && reads == 1);
+    BindingActions fused(tail, &spare, [&](const FlowDefinition& def) {
+      Check(&def == &flow.definitions.front());
+      ++definitions;
+    }, nullptr);
+    const BindingActions full(flow);
+    Check(definitions == 1 && fused.Size() == full.Size());
+    for (std::uint32_t i = 0; i < flow.events.size(); ++i)
+      Check(std::ranges::equal(fused.ActionsAt({i}), full.ActionsAt({i})));
+    std::move(fused).Retire(spare);
+  };
+  compare({matched, read, matched}, true);
+  Check(!writes.ContainsAfterDefinition({1}, {0}));
+  compare({matched, read, unlinked, unlinked}, true);
+  Check(writes.ContainsAfterDefinition({2}, {0}));
+  compare({matched, read, other}, false);
+  compare({other, read, matched}, false);
+  compare({other, read, other}, true);
+  Check(writes.ContainsAfterDefinition({1}, {1}));
+  compare({matched, read}, true);
+  Check(!writes.ContainsAfterDefinition({1}, {1}) && !writes.ContainsAfterDefinition({1}, {0}));
+}
+
+void CheckCanonicalExtent() {
+  RecoveryFlow flow;
+  flow.events.resize(3);
+  flow.bindings.resize(1);
+  flow.edges.push_back({{0}, {1}, FlowCompletion::kNormal, {}, {}});
+  flow.events[0].outgoing = 0;
+  flow.events[1].incoming = 0;
+  flow.references.push_back({{0}, {0}, FlowReferenceKind::kRead, {}});
+  flow.references.push_back({{2}, {0}, FlowReferenceKind::kRead, {}});  // Unreachable.
+  const auto build = [&](FlowValueStorage* spare) {
+    return std::get<FlowValueStates>(
+        BuildFlowValueStates(flow, nullptr, nullptr, nullptr, nullptr, nullptr, false, spare));
+  };
+  auto identity = build(nullptr);
+  Check(identity.HasCanonicalLayout() && identity.canonical.empty() && identity.states.size() == 2);
+  Check(identity.CanonicalPoint(0).value == 0 && identity.CanonicalPoint(1).value == 2);
+  ++identity.identity_count;
+  Check(!identity.HasCanonicalLayout());
+  --identity.identity_count;
+  // The root is already queued. The new query must still keep its own guard.
+  flow.references.push_back({{1}, {0}, FlowReferenceKind::kRead, {}});
+  auto mixed = build(&identity);
+  Check(mixed.HasCanonicalLayout() && mixed.canonical.size() == 3);
+  Check(mixed.CanonicalPoint(1).value == 0 && mixed.CanonicalPoint(2).value == 2);
+  mixed.canonical.clear();
+  Check(!mixed.HasCanonicalLayout());
+  flow.references.pop_back();
+  auto recycled = build(&mixed);
+  Check(recycled.HasCanonicalLayout() && recycled.canonical.empty() && recycled.identity_count == 2);
+}
+
 void SharedActionsKeepSeparatePaths() {
-  // A single binding stores the point at the root. Uneven trees mix
-  // terminal and internal links. Branches must retain their own versions.
+  CheckWriteCoverage();
+  CheckCanonicalExtent();
+  // Compare both layouts with a dense oracle. The first ID at a point
+  // need not be the smallest, and duplicates can span all three sources.
+  for (bool reverse : {false, true}) {
+    BindingActions::Storage storage;
+    for (bool mixed : {false, true, false}) {
+      RecoveryFlow graph;
+      graph.events.resize(19);
+      graph.bindings.resize(11);
+      const auto point = [&](unsigned i) { return FlowPoint{reverse ? 17 - i : i}; };
+      for (unsigned i : {1U, 4U, 7U, 13U}) {
+        const SymbolId binding{i % 11};
+        graph.definitions.push_back({point(i), binding, FlowDefinitionKind::kAssignment});
+        graph.references.push_back({point(i), binding, FlowReferenceKind::kWrite, ExprId{0}});
+        graph.bindings[binding.value].allocation = point(i);
+      }
+      if (mixed) {
+        for (unsigned i : {13U, 4U, 1U, 4U, 7U, 13U})
+          for (unsigned b : {9U, 0U, 7U, 2U, 9U})
+            graph.references.push_back({point(i), {b}, FlowReferenceKind::kWrite, ExprId{0}});
+      }
+      BindingActions actions(graph, &storage);
+      std::size_t count = 0;
+      for (unsigned i = 0; i < graph.events.size(); ++i) {
+        std::vector<unsigned> expected;
+        for (const auto& d : graph.definitions) if (d.point.value == i) expected.push_back(d.binding.value);
+        for (const auto& r : graph.references) if (r.point.value == i) expected.push_back(r.binding.value);
+        for (unsigned b = 0; b < graph.bindings.size(); ++b)
+          if (graph.bindings[b].allocation == FlowPoint{i}) expected.push_back(b);
+        std::sort(expected.begin(), expected.end());
+        expected.erase(std::unique(expected.begin(), expected.end()), expected.end());
+        Check(std::ranges::equal(actions.ActionsAt({i}), expected));
+        count += expected.size();
+      }
+      Check(actions.Size() == count && actions.ActionsAt({UINT32_MAX}).empty());
+      std::move(actions).Retire(storage);
+      Check(storage.slots.empty() && storage.packed.empty());
+      if (mixed) Check(storage.packed.capacity() >= count);
+    }
+  }
+  {
+    RecoveryFlow flow;
+    flow.events.resize(2);
+    flow.bindings.resize(2);
+    flow.bindings[0].allocation = FlowPoint{0};
+    flow.bindings[1].allocation = FlowPoint{0};
+    flow.definitions.resize(1);
+    flow.definitions[0].point = FlowPoint{0};
+    flow.definitions[0].binding = SymbolId{0};
+    flow.events[0].definition = FlowDefinitionId{0};
+    flow.references.push_back({{0}, {0}, FlowReferenceKind::kWrite, {}});
+    BindingActions first(flow);
+    const auto row = first.ActionsAt({0});
+    Check(row.size() == 2 && row[0] == 0 && row[1] == 1);
+    BindingActions::Storage spare;
+    std::move(first).Retire(spare);
+    Check(spare.slots.empty() && spare.packed.empty());
+    // A link to a definition at a different point cannot suppress an action.
+    flow.bindings[0].allocation = FlowPoint{1};
+    flow.bindings[1].allocation.reset();
+    flow.events[1].definition = FlowDefinitionId{0};
+    BindingActions next(flow, &spare);
+    Check(next.Size() == 2 && next.ActionsAt({0}).size() == 1 && next.ActionsAt({1}).size() == 1);
+  }
+  // Uneven trees mix terminal and internal links. Branches must retain
+  // their own versions, even when writes cover an entire binding range.
   for (unsigned width : {1U, 2U, 3U, 5U, 200U, 201U, 1024U}) {
     RecoveryFlow tree;
     tree.events.resize(5);
@@ -2910,13 +4817,50 @@ void SharedActionsKeepSeparatePaths() {
       tree.events[to].incoming = tree.events[from].outgoing = id;
     };
     link(0, 1); link(1, 2); link(1, 3); link(3, 4);
-    for (unsigned i = 0; i < width; ++i)
+    for (auto& event : tree.events) event.effect = ExpressionEvaluation::kInert;
+    tree.events[1].effect = ExpressionEvaluation::kRequired;
+    for (unsigned i = 0; i < width; ++i) {
+      tree.bindings[i].kind = BindingKind::kLocal;
       tree.bindings[i].allocation = FlowPoint{i % 2 ? 1U : 3U};
+    }
     const BindingActions actions(tree);
-    const BindingPaths paths(tree, actions);
+    BindingPaths paths(tree, actions);
     for (unsigned i = 0; i < width; ++i) {
       Check(paths.Source({{2}, {i}}, false).point.value == (i % 2 ? 2U : 0U));
       Check(paths.Source({{4}, {i}}, false).point.value == (i % 2 ? 3U : 4U));
+      Check(paths.Source({{2}, {i}}, true).point.value == 2);
+      Check(paths.Source({{4}, {i}}, true).point.value == (i % 2 ? 3U : 4U));
+    }
+    auto index = std::move(paths).ReleaseReachable();
+    // At most one copy per internal node on each of three writing edges.
+    Check(index.maps.size() <= 3 * (width - 1));
+    for (const auto& edge : tree.edges)
+      Check(index.states[edge.from.value].rank < index.states[edge.to.value].rank);
+    tree.events[3].effect = ExpressionEvaluation::kRequired;
+    BindingPaths later(tree, actions, {}, {}, &index);
+    for (unsigned i = 0; i < width; ++i) {
+      Check(later.Source({{4}, {i}}, true).point.value == 4);
+      Check(later.Source({{4}, {i}}, false).point.value == (i % 2 ? 3U : 4U));
+    }
+
+    // A full batch starts a new map at each sibling, with no branch rows.
+    for (auto& binding : tree.bindings) binding.allocation = FlowPoint{1};
+    BindingPaths full(tree, BindingActions(tree));
+    for (unsigned i = 0; i < width; ++i) {
+      Check(full.Source({{2}, {i}}, false).point.value == 2);
+      Check(full.Source({{4}, {i}}, false).point.value == 3);
+      Check(full.Source({{4}, {i}}, true).point.value == 4);
+    }
+    Check(std::move(full).ReleaseReachable().maps.capacity() == 0);
+    // Equal cardinality alone must not admit an out-of-range binding.
+    tree.bindings.back().allocation.reset();
+    for (const auto invalid : {width, UINT32_MAX}) {
+      tree.definitions.push_back({{1}, {invalid}, FlowDefinitionKind::kAssignment});
+      bool rejected = false;
+      try { (void)BindingPaths(tree, BindingActions(tree)); }
+      catch (TreeStructureError error) { rejected = error == TreeStructureError::kBinding; }
+      Check(rejected);
+      tree.definitions.pop_back();
     }
   }
   RecoveryFlow flow;
@@ -2941,11 +4885,1535 @@ void SharedActionsKeepSeparatePaths() {
   const std::vector<std::uint8_t> complete{1,1,1};
   Check(BindingPaths(flow,actions,complete).ReleaseComplete().has_value());
   Check(all.Source(join,false)==join);
+  std::array<SoleFlowEdge, 3> parents{};
+  parents[2].Add(0);
+  auto boundary = flow;
+  boundary.events[2].kind = FlowEventKind::kEnterScope;
+  const BindingActions boundary_actions(boundary);
+  Check(BindingPaths(boundary, boundary_actions, reachable, parents).Source(join, false) == join);
+  Check(parents[2].Only() == FlowLink{0});
+  Check(BindingPaths(flow, actions, reachable, parents).Source(join, false).point == flow.entry);
+
+  RecoveryFlow cycle;
+  cycle.events.resize(3);
+  cycle.bindings.resize(1);
+  cycle.edges = {FlowEdge{{1}, {2}}, FlowEdge{{2}, {1}}};
+  cycle.events[1].outgoing = cycle.events[2].incoming = 0;
+  cycle.events[2].outgoing = cycle.events[1].incoming = 1;
+  const BindingActions cycle_actions(cycle);
+  const auto identity = BindingPaths(cycle, cycle_actions).ReleaseComplete();
+  Check(identity && !identity->states[1].map && !identity->states[2].map);
+  Check(identity->Lookup(cycle, join, false) == join);
+}
+
+void InitializationDemandSlice() {
+  using Id = FlowInitializationId;
+  using Literal = FlowInitializationValue;
+  analysis::MethodAnalysisContext::Recovery::Grounded::InitializationPlan plan;
+  const auto run = [&](unsigned root, bool second, bool conditional, bool prefix = false) {
+    RecoveryFlow flow;
+    FlowInitializationProgram program;
+    program.states = 7;
+    // 0 has a stable value. 1 and 2 form a guarded SCC with an optional
+    // second input. The cycle 3 <-> 4 is unrelated, 5 <-> 6 is rootless.
+    program.clauses = {
+        {{0}, Literal::kInitialized, 0}, {{1}, Id{0}, 1}, {{1}, Id{2}, 2},
+        {{2}, Id{1}, 3}, {{3}, Id{4}, 4}, {{4}, Id{3}, 5},
+        {{3}, Literal::kInitialized, 6}, {{4}, Literal::kUninitialized, 7},
+        {{5}, Id{6}, 8}, {{6}, Id{5}, 9}};
+    if (second) program.clauses.push_back({{2}, Literal::kUninitialized, 10});
+    if (!conditional) program.clauses[1].completion.reset();
+    if (prefix) {
+      // The omitted write must not prevent folding the first explicit read.
+      flow.references.push_back({{0}, {0}, FlowReferenceKind::kWrite, ExprId{0}});
+      program.initialized_prefix = 1;
+    }
+    for (unsigned id : {0U, root, root}) {
+      flow.references.push_back({{id}, {0}, FlowReferenceKind::kRead, ExprId{id}});
+      program.observations.emplace_back(Id{id});
+    }
+    plan.Compact(program, flow.references);
+    Check(std::get<Literal>(program.observations[0]) == Literal::kInitialized);
+    if (root == 1 && !second) {
+      Check(!program.states && program.clauses.empty());
+      Check(std::get<Literal>(program.observations[1]) == Literal::kInitialized);
+      return;
+    }
+    Check(program.states == (root == 1 && !conditional ? 3U : 2U));
+    Check(std::get<Id>(program.observations[1]).value == 0);
+    Check(program.observations[1] == program.observations[2]);
+    for (const auto& clause : program.clauses) {
+      Check(clause.target.value < program.states);
+      if (const auto* source = std::get_if<Id>(&clause.input)) Check(source->value < program.states);
+    }
+    if (root == 1 && conditional) {
+      Check(program.clauses.size() == 4 && program.clauses[0].completion == 1);
+      Check(std::get<Literal>(program.clauses[0].input) == Literal::kInitialized);
+    }
+    if (root == 3) Check(program.clauses.size() == 4 && program.clauses[0].completion == 4);
+    if (root == 5) Check(program.clauses.size() == 2 && program.clauses[0].completion == 8);
+  };
+  run(1, true, true);
+  run(1, true, true);
+  run(1, true, true, true);
+  run(1, false, true, true);
+  run(3, true, true);
+  run(5, true, true);
+  run(1, true, false);
+  run(1, true, true);
+  run(1, false, true);
+  run(1, true, true);
+}
+
+void InitializationSelfSupport() {
+  using Id = FlowInitializationId;
+  using Literal = FlowInitializationValue;
+  analysis::MethodAnalysisContext::Recovery::Grounded::InitializationPlan plan;
+  const auto run = [&](bool witness, bool guarded, FlowReferenceKind kind) {
+    RecoveryFlow flow;
+    flow.references.push_back({{0}, {0}, kind, ExprId{0}});
+    FlowInitializationProgram program;
+    program.states = 2;
+    program.observations.emplace_back(Id{1});
+    program.clauses.push_back({{1}, Id{1}, 0});
+    if (!guarded) program.clauses.front().completion.reset();
+    if (witness) program.clauses.push_back({{1}, Literal::kInitialized, 1});
+    plan.Compact(program, flow.references);
+    if (witness && kind == FlowReferenceKind::kRead) {
+      Check(!program.states && program.clauses.empty());
+      Check(std::get<Literal>(program.observations.front()) == Literal::kInitialized);
+      return;
+    }
+    Check(program.states == 1 && program.clauses.size() == (witness ? 2U : 1U));
+    Check(std::get<Id>(program.observations.front()).value == 0);
+    const auto& self = program.clauses.front();
+    Check(self.target.value == 0 && self.completion.has_value() == guarded);
+    if (guarded) Check(*self.completion == 0);
+    if (guarded && witness) Check(std::get<Literal>(self.input) == Literal::kInitialized);
+    else Check(std::get<Id>(self.input).value == 0);
+  };
+  run(false, true, FlowReferenceKind::kRead);
+  run(true, true, FlowReferenceKind::kWrite);
+  run(false, true, FlowReferenceKind::kWrite);
+  run(true, false, FlowReferenceKind::kWrite);
+  run(true, true, FlowReferenceKind::kRead);
+  run(false, true, FlowReferenceKind::kRead);
+}
+
+void InitializationSliceEdits() {
+  using Plan = analysis::MethodAnalysisContext::Recovery::Grounded::InitializationPlan;
+  using Id = FlowInitializationId;
+  using Literal = FlowInitializationValue;
+  Plan reused;
+  // Demand expands from 0 and 1 to 2 and 3, then 4 and the 5/6 cycle.
+  // Losing the input of 3 must keep pending 4 but discard 5 and 6.
+  const auto compare = [&](std::initializer_list<unsigned> roots, bool cycle, bool mixed, bool unrelated,
+                           unsigned expected) {
+    RecoveryFlow flow;
+    FlowInitializationProgram trial;
+    trial.states = 9;
+    for (const auto root : roots) {
+      flow.references.push_back({{root}, {0}, FlowReferenceKind::kRead, ExprId{root}});
+      trial.observations.emplace_back(Id{root});
+    }
+    for (unsigned i = 0; i < trial.states; ++i) {
+      trial.clauses.push_back({{i}, Literal::kInitialized, 2 * i});
+      if (i != 4 || mixed) trial.clauses.push_back({{i}, Literal::kUninitialized, 2 * i + 1});
+    }
+    trial.clauses.push_back({{0}, Id{2}, 18});
+    trial.clauses.push_back({{1}, Id{3}, 19});
+    trial.clauses.push_back({{2}, Id{4}, 20});
+    if (cycle) trial.clauses.push_back({{3}, Id{5}, 21});
+    trial.clauses.push_back({{5}, Id{6}, 22});
+    trial.clauses.push_back({{6}, Id{5}, 23});
+    if (unrelated) trial.clauses.push_back({{7}, Id{8}, 24});
+    FlowInitializationProgram cold;
+    cold.states = trial.states;
+    cold.observations = trial.observations;
+    cold.clauses = trial.clauses;
+    Plan{}.Compact(cold, flow.references);
+    reused.Compact(trial, flow.references);
+    Check(trial.states == expected && trial.states == cold.states);
+    Check(trial.observations == cold.observations && trial.clauses.size() == cold.clauses.size());
+    for (std::size_t i = 0; i < cold.clauses.size(); ++i) {
+      const auto& a = trial.clauses[i];
+      const auto& b = cold.clauses[i];
+      Check(a.target == b.target && a.input == b.input && a.completion == b.completion);
+    }
+  };
+  compare({0, 1, 0}, true, true, false, 7);
+  compare({0, 1, 0}, false, true, false, 5);
+  compare({0, 1, 0}, false, true, true, 5);
+  compare({0, 1, 0}, true, true, true, 7);
+  // The consumer stays mixed when a producer becomes a folded literal.
+  compare({0, 1, 0}, true, false, true, 6);
+  compare({0, 1, 0}, true, true, true, 7);
+  // Promote a pending producer to a root, drop a root, then reorder.
+  compare({0, 0, 3, 1}, true, true, true, 7);
+  compare({0, 0, 3}, true, true, true, 6);
+  compare({3, 0, 0}, true, true, true, 6);
+  compare({0, 1, 0}, true, true, false, 7);
+}
+
+// The middle of the chain owns both an action and a syntax parent. The
+// effect at its successor depends on the action, not on the root expression.
+// A replacement severs the old input while keeping the same numeric result.
+void StructuralWithdrawalChain() {
+  for (const unsigned depth : {200U, 201U, 4096U}) for (bool reverse : {false, true}) {
+    Fixture f(0, false);
+    const auto size = depth + 2;
+    const auto id = [&](unsigned n) { return ExprId{reverse ? size - 1 - n : n}; };
+    const auto other = id(0), leaf = id(1), middle = id(depth / 2 + 1), root = id(depth + 1);
+    f.tree.expressions.resize(size);
+    f.equations.resize(size, UnknownFlowValue{});
+    for (unsigned i = 0; i < size; ++i) {
+      f.order.push_back(id(i));
+      if (i < 2) {
+        f.tree.expressions[id(i).value] = {TreeLiteral{IntegerLiteral{7}}, {0}};
+        f.equations[id(i).value] = FlowPrimitiveReference{{1}};
+      } else {
+        f.tree.expressions[id(i).value] = {UnaryExpr{TreeUnary::kPlus, id(i - 1)}, {0}};
+      }
+    }
+    f.plan.read_sources.resize(size);
+    f.plan.read_literals.resize(size);
+    f.plan.replacements.resize(size);
+    f.plan.transports.resize(size);
+    analysis::MethodAnalysisContext::Recovery method(f.tree, nullptr, f.order, f.equations, f.plan.primitives);
+    Check(method.Order() != nullptr);
+    RecoveryFlow graph;
+    graph.events.resize(4);
+    for (auto& event : graph.events) event.provenance = FlowProvenance::kPreserved;
+    graph.expressions.resize(size);
+    graph.expressions[leaf.value] = {3};
+    graph.statements.resize(f.tree.statements.size());
+    graph.events[0].expression = middle;
+    graph.events[1].expression = other;
+    graph.events[2].expression = root;
+    graph.actions.resize(size);
+    graph.actions[middle.value] = FlowAction{{0}, {1}, {}};
+    graph.edges.push_back({{0}, {1}, FlowCompletion::kNormal});
+    graph.events[0].outgoing = 0;
+    graph.events[1].incoming = 0;
+    graph.original_effects.resize(size);
+    graph.original_effects[root.value] = SourceEffects{};
+    std::vector<ExpressionEvaluation> effects(size, ExpressionEvaluation::kRequired);
+    std::vector<std::uint8_t> stores(size);
+    const FlowEffectInput completion{effects, stores, effects, {}};
+    const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(graph));
+    const auto operand = id(depth / 2);
+    enum class Cut { kNone, kOperand, kResult };
+    const auto compare = [&](bool changed, Cut cut) {
+      graph.events[3].provenance = changed ? FlowProvenance::kChanged : FlowProvenance::kPreserved;
+      f.plan.replacements[operand.value].reset();
+      f.plan.replacements[middle.value].reset();
+      if (cut == Cut::kOperand) f.plan.replacements[operand.value] = other;
+      if (cut == Cut::kResult) f.plan.replacements[middle.value] = other;
+      auto input = f.Input();
+      input.original = nullptr;
+      const auto cold = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, graph, live, input, &completion));
+      input.method = &method;
+      input.canonical_order = method.Order();
+      const auto warm = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, graph, live, input, &completion));
+      Check(warm.expressions == cold.expressions && warm.truths == cold.truths);
+      Check(warm.reached == cold.reached && warm.executable == cold.executable);
+      Check(warm.original_effects == cold.original_effects && warm.executable.at(0));
+      // Unary plus observes its operand independently of the result.
+      // Replacing just the result protects the root, but the old operand
+      // still withdraws the action and its executable successor.
+      const bool action_valid = !changed || cut == Cut::kOperand;
+      Check(bool(warm.original_effects.at(0)) == action_valid);
+      Check(bool(warm.original_effects.at(1)) == action_valid);
+      Check(bool(warm.original_effects.at(2)) == (!changed || cut != Cut::kNone));
+      Check(method.transfers.at(leaf.value).dependencies.proof_parent == id(2));
+    };
+    compare(false, Cut::kNone);
+    compare(true, Cut::kNone);
+    compare(true, Cut::kResult);
+    compare(true, Cut::kOperand);
+    compare(true, Cut::kNone);
+    compare(false, Cut::kNone);
+  }
+}
+
+void SharedSyntaxProofs() {
+  using Recovery = analysis::MethodAnalysisContext::Recovery;
+  // Build the index with and without a live proof consumer on the first scan.
+  for (bool reverse : {false, true}) for (bool observe_first : {false, true}) {
+    Fixture f(2, reverse);
+    const auto first = std::get<UnaryExpr>(f.tree.expressions[f.values[0].value].expression).operand;
+    const auto second = std::get<UnaryExpr>(f.tree.expressions[f.values[1].value].expression).operand;
+    const auto shared = std::get<CallExpr>(f.tree.expressions[first.value].expression).callee;
+    std::get<CallExpr>(f.tree.expressions[second.value].expression).callee = shared;
+    Recovery method(f.tree, nullptr, f.order, f.equations, f.plan.primitives);
+    Check(method.Order() != nullptr);
+    RecoveryFlow graph;
+    graph.events.resize(1);
+    graph.events[0].expression = f.values[1];
+    graph.events[0].provenance = FlowProvenance::kPreserved;
+    graph.expressions.resize(f.tree.expressions.size());
+    graph.statements.resize(f.tree.statements.size());
+    std::vector<ExpressionEvaluation> effects(graph.expressions.size(), ExpressionEvaluation::kRequired);
+    std::vector<std::uint8_t> stores(graph.expressions.size());
+    const FlowEffectInput completion{effects, stores, effects, {}};
+    const auto live = std::get<FlowLiveness>(AnalyzeFlowLiveness(graph));
+    const auto literal = *std::get<DeclarationStmt>(f.tree.statements[f.declarations[0].value].statement).initializer;
+
+    // A failed scan cannot publish a partial range for this parent.
+    method.transfers.resize(f.equations.size());
+    bool refused = false;
+    try {
+      method.IndexProofChildren(second, [&](auto append) {
+        append(first);
+        throw TreeStructureError::kOwnership;
+      });
+    } catch (TreeStructureError error) { refused = error == TreeStructureError::kOwnership; }
+    Check(refused && !method.transfers[second.value].proof_children_indexed);
+    Check(method.proofs.shared_children && method.proofs.shared_children->entries.empty());
+
+    const auto compare = [&](bool observe, bool replace) {
+      graph.original_effects.clear();
+      if (observe) {
+        graph.original_effects.resize(graph.expressions.size());
+        graph.original_effects[f.values[1].value] = SourceEffects{};
+      }
+      if (replace) f.plan.replacements[second.value] = literal;
+      else f.plan.replacements[second.value].reset();
+      auto input = f.Input();
+      input.original = nullptr;
+      const auto cold = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, graph, live, input, &completion));
+      input.canonical_order = method.Order();
+      input.method = &method;
+      const auto warm = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, graph, live, input, &completion));
+      Check(warm.expressions == cold.expressions && warm.truths == cold.truths);
+      Check(warm.original_effects == cold.original_effects);
+      if (observe) Check(bool(warm.original_effects.at(0)) == replace);
+      Check(method.transfers[shared.value].dependencies.proof_parent == first);
+      Check(method.transfers[second.value].extra_proof_children);
+      const auto& table = *method.proofs.shared_children;
+      Check(table.ranges.size() == 1 && table.entries.size() == 1 && table.entries.front() == shared);
+    };
+    compare(observe_first, false);
+    compare(true, false);
+    compare(true, true);
+    compare(true, false);
+    compare(false, false);
+    compare(true, false);
+  }
+}
+
+void CandidateProofRoutes() {
+  using Node = FlowKindScratch::NodeId;
+  using Arc = std::pair<std::uint32_t, std::uint32_t>;
+  FlowTraversal traversal;
+  auto& routes = traversal.proof_routes;
+  FlowKindScratch cold, active;
+  const auto compare = [&](unsigned count, std::initializer_list<Arc> arcs, bool revoked) {
+    cold.Reset(count, count);
+    active.Reset(count, count);
+    routes.Begin(count);
+    for (const auto& [from, to] : arcs) {
+      routes.Subscribe(from, to);
+      cold.Proofs().Subscribe({from}, {to});
+    }
+    Check(routes.Finish() == (arcs.size() != 0));
+    // A dormant commitment with the same target as a structural use must
+    // remain independent, including when withdrawal precedes activation.
+    FlowLink a, b;
+    cold.Proofs().Append(a, {2});
+    active.Proofs().Append(b, {2});
+    std::vector<unsigned> expected, actual;
+    const auto record = [&](Node n) { expected.push_back(n.value); };
+    const auto notify = [&](Node n) { actual.push_back(n.value); };
+    cold.Proofs().Activate(a, {1}, revoked, record);
+    active.Proofs().Activate(b, {1}, revoked, notify);
+    Check(expected == actual && expected.size() == (revoked ? 1U : 0U));
+    for (unsigned from : {0U, 1U, 2U, 63U, 64U, 4096U}) {
+      expected.clear();
+      actual.clear();
+      cold.Proofs().Withdraw({from}, record);
+      active.Proofs().Withdraw({from}, notify);
+      routes.Withdraw(from, [&](unsigned to) { actual.push_back(to); });
+      Check(expected == actual);
+      Check((active.Proofs().First({from}) || routes.Has(from)) == !expected.empty());
+    }
+  };
+  compare(4097, {{1, 2}, {1, 2}, {63, 0}, {64, 1}, {1, 3}, {4096, 2}}, false);
+  compare(4097, {{1, 2}, {1, 2}, {63, 0}, {64, 1}, {1, 3}, {4096, 2}}, true);
+  // Rebind the first target to the value of a later one. That later
+  // emission is now redundant, while the following distinct use survives.
+  compare(4097, {{1, 3}, {63, 0}, {64, 1}, {1, 3}, {1, 4}, {4096, 2}}, false);
+  compare(4097, {{1, 2}, {63, 0}, {1, 2}, {1, 4}, {64, 1}}, false);
+  // Interleaving other sources does not end a duplicate run. A return
+  // to the first target after a distinct use must still be delivered.
+  compare(4097, {{63, 0}, {64, 1}, {1, 2}, {63, 0}, {64, 2}, {1, 0},
+                 {63, 1}, {1, 2}, {64, 1}, {4096, 4096}, {63, 0}}, false);
+  // Promote two interleaved pairs, including arc zero and a terminal
+  // target of zero. A repeated head must leave a pair packed. The third
+  // run can repeat the oldest target and still needs both notifications.
+  for (bool revoked : {false, true}) {
+    compare(4097, {{1, 0}, {63, 1}, {1, 2}, {63, 0}, {1, 2}, {63, 0}}, revoked);
+    compare(4097, {{1, 0}, {63, 1}, {1, 2}, {63, 0}, {63, 1}, {1, 0},
+                   {63, 2}, {1, 4}, {1, 4}, {1, 0}}, revoked);
+    compare(4097, {}, revoked);
+    Check(!routes.Has(1) && !routes.Has(63));
+    compare(4097, {{1, 0}, {63, 1}, {1, 2}, {63, 0}}, revoked);
+    compare(4097, {{1, 0}, {63, 1}, {1, 2}, {63, 0}, {1, 0}, {63, 1}}, revoked);
+  }
+  // Shift the overflow ordinals, demote one source and drop a whole page.
+  compare(4097, {{1, 0}, {63, 1}, {1, 2}, {0, 2}, {63, 1}, {0, 1}}, true);
+  compare(4097, {{64, 2}, {4096, 1}, {64, 0}, {4096, 2}}, false);
+  compare(3, {{1, 2}}, true);
+  routes.Begin(4097);
+  routes.Subscribe(1, 2);
+  routes.Subscribe(4096, 64);
+  routes.Subscribe(4096, 0);
+  routes.Subscribe(1, 3);
+  routes.Subscribe(4096, 1);  // Abandon with one pair and one promoted chain.
+  routes.Begin(4097);
+  Check(!routes.Has(4096) && !routes.Has(1));
+  routes.Subscribe(0, 1);
+  Check(!routes.Has(1) && routes.Has(0));
+  compare(3, {{1, 2}, {1, 0}}, false);
+  compare(3, {}, true);
+  compare(65, {{64, 0}, {1, 2}}, false);
+  traversal.Clear();
+  Check(!routes.Has(1) && !routes.Has(64));
+}
+
+void CandidateObserverIndex() {
+  FlowTraversal traversal;
+  auto& observers = traversal.observers;
+  using Entry = std::pair<unsigned, unsigned>;
+  const auto bind = [&](std::initializer_list<Entry> rows) {
+    std::size_t n = 0;
+    for (const auto& [state, reference] : rows) observers.Observe(n++, state, reference);
+    observers.Finish(n);
+    for (unsigned state = 0; state < 9; ++state) {
+      auto item = observers.First(state);
+      for (auto i = n; i > 0; --i) {
+        const auto& [source, reference] = rows.begin()[i - 1];
+        if (source != state) continue;
+        Check(item && *item == i - 1 && observers.Reference(*item) == reference);
+        item = observers.Next(*item);
+      }
+      Check(!item);
+    }
+  };
+  bind({{2, 0}, {5, 2}, {2, 3}, {8, 7}});
+  // Replacing the first observation touches two keys with later users.
+  // The unrelated suffix must stay linked through an abandoned attempt.
+  observers.Observe(0, 5, 1);
+  Check(!observers.First(2) && observers.First(5) == FlowLink{0});
+  Check(observers.First(8) == FlowLink{3} && observers.Reference(3) == 7);
+  bind({{2, 0}, {5, 2}, {2, 3}, {8, 7}});
+  // Same subscriptions, shifted physical references after literal folding.
+  bind({{2, 1}, {5, 3}, {2, 6}, {8, 9}});
+  bind({{2, 1}, {5, 3}});
+  bind({{2, 1}, {2, 4}, {5, 6}});
+  observers.Observe(0, 2, 0);
+  observers.Observe(1, 8, 2);  // Abandoned before Finish.
+  bind({{2, 3}, {5, 6}, {2, 7}});
+  bind({});
+  bind({});
+  bind({{2, 0}, {5, 2}, {2, 4}});
+  bind({});
+  observers.Observe(0, 8, 1);
+  observers.Observe(1, 2, 3);
+  observers.Finish(2);  // Trim a detached row after its prior key changed.
+  Check(observers.First(2) == FlowLink{1} && !observers.Next(1));
+  bind({{2, 0}, {5, 2}, {2, 4}});
+  observers.Observe(0, 8, 1);  // Abandon the resumed chain before trimming.
+  bind({});
+  bind({{8, 0}});
+  traversal.Clear();
+  Check(!observers.First(8));
+}
+
+void CandidateInputCounts() {
+  static_assert(sizeof(FlowTraversal::Event) == 12);
+  RecoveryFlow flow;
+  flow.events.resize(130);
+  flow.linked_edges = true;
+  FlowTraversal traversal;
+  traversal.Refresh(flow);
+  const auto add = [&](unsigned point, unsigned count) {
+    for (unsigned i = 0; i < count; ++i) traversal.AwaitInput(point);
+  };
+  const auto drain = [&](unsigned point, unsigned count) {
+    while (count) {
+      Check(traversal[point].missing != 0);
+      traversal.ResolveInput(point);
+      --count;
+    }
+    Check(!traversal[point].missing);
+  };
+  traversal.RegisterInput({64});
+  traversal.RegisterInitializer({64});
+  add(63, 30);
+  add(64, 31);
+  add(65, 32);
+  add(129, 1025);
+  drain(63, 30);
+  traversal.ResolveInput(64);
+  add(64, 3);
+  drain(65, 32);
+  drain(64, 33);
+  Check(traversal[64].inputs && traversal[64].initializers);
+  bool rejected = false;
+  try { traversal.ResolveInput(64); }
+  catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  Check(rejected);
+  // Replay the same empty adjacency while a wide counter is still live.
+  FlowTraversal::Replay replay(traversal, flow);
+  replay.Seal(flow);
+  traversal.Refresh(flow, &replay);
+  Check(!traversal[129].missing && !traversal[64].inputs && !traversal[64].initializers);
+  add(129, 31);
+  drain(129, 31);
+  add(129, 1025);
+  drain(129, 1025);
+}
+
+void CandidateGuardIndex() {
+  FlowTraversal::InitializationGuards guards;
+  const auto bind = [&](std::initializer_list<FlowLink> edges) {
+    guards.Begin(edges.size());
+    std::size_t ordinal = 0;
+    for (auto edge : edges) guards.Bind(ordinal++, edge);
+    for (unsigned edge = 0; edge < 12; ++edge) {
+      auto cursor = guards.First(edge);
+      for (auto i = ordinal; i != 0; --i) {
+        if (edges.begin()[i - 1] != FlowLink{edge}) continue;
+        Check(cursor && *cursor == i - 1);
+        cursor = guards.Next(*cursor);
+      }
+      Check(!cursor);
+    }
+  };
+  bind({3, {}, 3, 8, 3});
+  bind({3, {}, 3, 8, 3});
+  // Remove and insert inside two interleaved chains. The two lower
+  // ordinals are already certified. Key 8 is independent of both edits.
+  bind({3, 4, 3, 8, 4, 8, 3});
+  guards.Begin(7);
+  guards.Bind(0, 3);
+  guards.Bind(1, 4);
+  guards.Bind(2, 4);
+  Check(guards.First(3) == FlowLink{0});
+  Check(guards.First(4) == FlowLink{2} && guards.Next(2) == FlowLink{1});
+  Check(guards.First(8) == FlowLink{5} && guards.Next(5) == FlowLink{3});
+  // Shortening after abandonment trims detached and retained rows alike.
+  bind({3, 4, 4, 8});
+  bind({{}, 4, 4, 8, 4, 8, 3});
+  bind({4, {}, 3, 8, 4, 8, 3});
+  bind({3, {}, 3, 8, 3});
+  bind({3, {}, 3});
+  bind({3, 8, 3, {}, 8});
+  guards.Begin(4);
+  guards.Bind(0, 7); // Abandon a partially rebound program.
+  bind({3, {}, 3, 8, 3});
+  bind({});
+  bind({8, 8, 8});
+
+  // Break a long chain near its base. A retry can truncate rows with
+  // saved successors pointing at a slot now owned by a different key.
+  bind({1, 1, 1, 1, 1, 1, 1, 1});
+  guards.Begin(8);
+  guards.Bind(0, 1);
+  guards.Bind(1, 2);
+  Check(guards.First(1) == FlowLink{0} && guards.First(2) == FlowLink{1});
+  guards.Begin(4);
+  Check(guards.First(1) == FlowLink{0} && guards.First(2) == FlowLink{1});
+  guards.Bind(0, 1);
+  guards.Bind(1, 2);
+  guards.Bind(2, 1);
+  Check(guards.First(1) == FlowLink{2} && guards.Next(2) == FlowLink{0});
+  bind({});
+  bind({1, 2, 1, 1});
+  bind({1, 2, 1, 1, 1, 1, 1, 1});
+  guards.Begin(8);
+  guards.Bind(0, {});
+  guards.Bind(1, 1);
+  guards.Bind(2, 2);
+  guards.Bind(3, 1);
+  Check(guards.First(1) == FlowLink{3} && guards.Next(3) == FlowLink{1});
+  bind({2, 2, 1, 1, 1, 1, 1, 1});
+  bind({1, {}, 1, 2, 2, 1, 2, {}});
+
+  // The first physical edge can have a high ordinal. Exercise inline
+  // ownership, growth across page boundaries and detaching both chains.
+  guards.Clear();
+  const auto sparse = [&](std::initializer_list<FlowLink> keys) {
+    guards.Begin(keys.size());
+    std::size_t index = 0;
+    for (auto key : keys) guards.Bind(index++, key);
+    for (const auto key : {0U, 63U, 64U, 127U, 128U, 8193U, 65537U}) {
+      auto head = guards.First(key);
+      for (auto i = keys.size(); i; --i) {
+        if (keys.begin()[i - 1] != FlowLink{key}) continue;
+        Check(head && *head == i - 1);
+        head = guards.Next(*head);
+      }
+      Check(!head);
+    }
+  };
+  sparse({8193, 8193, {}, 8193});
+  sparse({});
+  sparse({8193, 8193, {}, 8193});
+  sparse({0, 63, 64, 8193, 64, 65537, 8193});
+  sparse({64, 8193, 0, 63, 8193, 128, 127});
+  sparse({});
+  guards.Begin(7);
+  guards.Bind(0, 65537);
+  guards.Bind(1, 63);
+  sparse({});
+  sparse({8193, 0});
+  sparse({{}, {}, {}});
+  sparse({0, 8193, 65537, 0});
+  guards.Clear();
+  Check(!guards.First(8193) && !guards.First(0) && !guards.First(65537));
+
+  RecoveryFlow flow;
+  flow.events.resize(5);
+  flow.expressions = {{2}, {3}, {4}};
+  FlowTraversal traversal;
+  traversal.Refresh(flow);
+  traversal.BindResult({{0}, {2}, {4}});
+  traversal.BindResult({{0}, {2}, {4}});
+  traversal.BindResult({{2}, {4}, {4}});
+  Check(traversal.IndexedResults() && traversal.ResultUser(2) == ExprId{0});
+  Check(!traversal.ResultUser(3) && traversal.ResultUser(4) == ExprId{2});
+  // A conflicting physical mapping must disable prior partial matches.
+  traversal.BindResult({{1}, {2}, {4}});
+  Check(!traversal.IndexedResults() && !traversal.ResultUser(2));
+  traversal.Refresh(flow);
+  Check(traversal.IndexedResults() && !traversal.ResultUser(4));
+}
+
+void DirectCommitProofs() {
+  using Node = FlowKindScratch::NodeId;
+  FlowTraversal index;
+  FlowKindScratch warm, cold;
+  const Node source{5};
+  using Use = std::pair<unsigned, unsigned>;
+  const auto compare = [&](bool fork, bool revoked, std::initializer_list<Use> targets,
+                           std::initializer_list<unsigned> activation) {
+    RecoveryFlow flow;
+    flow.events.resize(3);
+    flow.linked_edges = true;
+    FlowTraversal::Replay replay(index, flow);
+    const auto add = [&](unsigned to, FlowCompletion completion) {
+      auto& prior = flow.events[0].outgoing;
+      auto& incoming = flow.events[to].incoming;
+      const FlowLink edge{flow.edges.size()};
+      replay.Link({0}, {to}, completion, edge, prior);
+      flow.edges.emplace_back(FlowPoint{0}, FlowPoint{to}, completion, incoming, prior);
+      prior = incoming = edge;
+    };
+    add(1, FlowCompletion::kNormal);
+    if (fork) add(2, FlowCompletion::kThrow);
+    replay.Seal(flow);
+    index.Refresh(flow, &replay);
+    Check(!index.DirectCommit(0) && !index.ActiveCommit(0));
+    warm.Reset(8, 5);
+    cold.Reset(8, 5);
+    std::array<FlowLink, 2> slots{}, lists{};
+    const auto slot_for = [&](std::uint32_t edge) -> FlowLink& { return slots.at(edge); };
+    bool single = targets.size() != 0;
+    for (const auto& use : targets) {
+      const auto [edge, target] = use;
+      single &= use == *targets.begin();
+      warm.Proofs().BindCommit(index, 0, FlowLink{edge}, slot_for, {target});
+      cold.Proofs().Append(lists[edge], {target});
+    }
+    Check(index.DirectCommit(0) == (single ? FlowLink{targets.begin()->first} : FlowLink{}));
+    Check(!index.ActiveCommit(0) && !warm.Proofs().First(source));
+    std::vector<unsigned> actual, expected;
+    const auto record = [&](Node node) { actual.push_back(node.value); };
+    const auto reference = [&](Node node) { expected.push_back(node.value); };
+    bool opened = false;
+    for (auto edge : activation) {
+      warm.Proofs().ActivateCommit(index, 0, slots[edge], source, revoked, record);
+      cold.Proofs().Activate(lists[edge], source, revoked, reference);
+      opened |= single && edge == targets.begin()->first;
+      Check(index.ActiveCommit(0).has_value() == (opened && !revoked));
+      Check(actual == expected);
+    }
+    if (const auto active = index.ActiveCommit(0)) {
+      Check(*active == targets.begin()->first && slots[*active] && !warm.Proofs().First(source));
+      record(Node{*slots[*active]});
+    } else warm.Proofs().Withdraw(source, record);
+    cold.Proofs().Withdraw(source, reference);
+    Check(actual == expected);
+  };
+  for (bool revoked : {false, true, false}) {
+    compare(false, revoked, {{0, 0}, {0, 0}}, {0});
+    compare(false, revoked, {{0, 3}}, {0});
+    compare(false, revoked, {{0, 1}, {0, 1}, {0, 2}, {0, 2}, {0, 3}}, {0});
+    compare(true, revoked, {{0, 4}}, {1});
+    compare(true, revoked, {{1, 4}}, {0, 1});
+    compare(true, revoked, {{0, 4}, {0, 4}}, {1, 0});
+    // The second guard promotes the first, even with equal targets.
+    compare(true, revoked, {{0, 4}, {1, 4}}, {0, 1});
+    compare(true, revoked, {{1, 4}, {0, 2}, {1, 3}}, {1, 0});
+    compare(true, revoked, {{0, 4}, {0, 2}, {1, 1}}, {1});
+    compare(false, revoked, {{0, 2}}, {0});
+  }
+}
+
+void CandidateAdjacencyReplay() {
+  FlowTraversal index;
+  const auto project = [&](unsigned target, FlowCompletion second, bool remove,
+                           bool extra, bool abandon, bool skip_links, bool capture = false) {
+    RecoveryFlow flow;
+    flow.events.resize(extra ? 5 : 4);
+    flow.events[0].expression = ExprId{0};
+    flow.events[0].kind = FlowEventKind::kEvaluation;
+    if (capture) {
+      flow.events[0].input = FlowInputId{0};
+      flow.captured_inputs.push_back({FlowPoint{0}, {FlowPoint{0}, SymbolId{0}}});
+    }
+    flow.linked_edges = true;
+    FlowTraversal::Replay replay(index, flow);
+    const auto link = [&](unsigned from, unsigned to, FlowCompletion completion) {
+      auto& prior = flow.events[from].outgoing;
+      auto& input = flow.events[to].incoming;
+      const FlowLink id{flow.edges.size()};
+      if (!skip_links) replay.Link({from}, {to}, completion, id, prior);
+      flow.edges.emplace_back(FlowPoint{from}, FlowPoint{to}, completion, input, prior);
+      prior = input = id;
+    };
+    link(0, 1, FlowCompletion::kNormal);
+    link(1, 3, FlowCompletion::kNormal);
+    if (!remove) link(0, target, second);
+    if (extra) link(4, 1, FlowCompletion::kNormal);
+    if (abandon) return;
+    replay.Seal(flow);
+    index.Refresh(flow, &replay);
+    FlowTraversal cold;
+    cold.Refresh(flow);
+    Check(index.Size() == cold.Size());
+    for (std::size_t i = 0; i < index.Size(); ++i) {
+      Check(std::ranges::equal(index.Out(i), cold.Out(i)));
+      Check(index[i].demand == cold[i].demand);
+      Check(!index[i].inputs && !index[i].initializers && !index[i].callbacks);
+      Check(index.ReadCompletion(i) == FlowReadCompletion::kUnproved);
+      index.SetReadCompletion(i, FlowReadCompletion::kInitialized);
+      Check(index.ReadCompletion(i) == FlowReadCompletion::kInitialized);
+      Check(index[i].demand == cold[i].demand && std::ranges::equal(index.Out(i), cold.Out(i)));
+      // Leave the proof set across the next identical or patched replay.
+    }
+    Check(index[0].resume_blocked == capture);
+    Check(!index[1].patched && !index[1].constant_kinds);
+    index.IgnoreKindWidening(1);
+    Check(index.CoversAllEdges());
+    index.RegisterInput({0});
+    index.RegisterInitializer({1});
+    Check(index[0].inputs && !index[0].initializers && !index[1].inputs && index[1].initializers);
+    index.RegisterInput({1});
+    index.RegisterCallback(FlowEdge{{1}, {3}, FlowCompletion::kConservativeCleanup});
+    Check(index[1].callbacks && !index[1].demand);
+    index.RegisterCallback(flow.edges[1]);
+    Check(index[1].demand);  // Dynamic demand cannot survive a proposal.
+  };
+  const auto normal = FlowCompletion::kNormal;
+  const auto throwing = FlowCompletion::kThrow;
+  project(2, throwing, false, false, false, false);
+  // An unchanged adjacency row must still acquire and drop its capture guard.
+  project(2, throwing, false, false, false, false, true);
+  Check(!index[0].patched);
+  project(2, throwing, false, false, false, false);
+  Check(!index[0].patched && index[0].demand);
+  project(1, throwing, false, false, false, false);
+  Check(index[0].patched && index.Out(0).size() == 2);
+  project(2, normal, false, false, false, false);
+  Check(index[0].patched && !index[0].demand);
+  project(2, normal, true, true, false, false);
+  Check(index[0].patched && index[4].patched);
+  project(2, normal, true, true, false, false);
+  Check(index[0].patched && index[4].patched);
+  project(2, throwing, false, false, false, false);
+  Check(!index[0].patched && index[0].demand);
+  project(1, normal, false, false, true, false);
+  Check(index.Size() == 0);
+  // A changed row after abandonment is still relative to the first CSR.
+  project(1, normal, false, false, false, false);
+  Check(index[0].patched && !index[0].demand);
+  project(2, throwing, false, false, true, false);
+  Check(index.Size() == 0);
+  project(1, normal, false, false, false, false);
+  Check(index[0].patched && !index[0].demand);
+  project(2, throwing, false, false, false, false);
+  Check(!index[0].patched && index[0].demand);
+  project(1, normal, false, false, false, true);
+  Check(!index[0].patched && !index[0].demand);
+
+  // An independent query can expose only one of two physical routes.
+  // Subscriptions on the omitted edge do not identify the visible one.
+  RecoveryFlow partial;
+  partial.events.resize(3);
+  partial.edges.emplace_back(FlowPoint{0}, FlowPoint{1}, FlowCompletion::kNormal);
+  partial.edges.emplace_back(FlowPoint{0}, FlowPoint{2}, FlowCompletion::kNormal);
+  partial.events[0].outgoing = FlowLink{0};
+  index.Refresh(partial);
+  Check(!index.CoversAllEdges() && index.Out(0).size() == 1);
+  index.RegisterInitializer(partial.edges[1].from);
+  Check(index[0].initializers && !index[0].inputs && !index[0].callbacks);
+  index.Refresh(partial);
+  Check(!index[0].initializers);
+}
+
+void RepeatedAdjacencyPatches() {
+  FlowTraversal warm;
+  const auto project = [&](bool first, bool middle, bool last, unsigned extra, bool expression) {
+    RecoveryFlow flow;
+    flow.events.resize(6);
+    flow.linked_edges = true;
+    if (expression) flow.events[2].expression = ExprId{0};
+    FlowTraversal::Replay replay(warm, flow);
+    const auto add = [&](unsigned from, unsigned to, FlowCompletion kind) {
+      auto& head = flow.events[from].outgoing;
+      auto& incoming = flow.events[to].incoming;
+      const FlowLink id{flow.edges.size()};
+      replay.Link({from}, {to}, kind, id, head);
+      flow.edges.emplace_back(FlowPoint{from}, FlowPoint{to}, kind, incoming, head);
+      incoming = head = id;
+    };
+    // Keep all later edge ordinals stable while growing the first row.
+    add(0, first ? 4 : 1, FlowCompletion::kNormal);
+    add(1, middle ? 5 : 2, FlowCompletion::kNormal);
+    add(2, 3, FlowCompletion::kNormal);
+    add(2, 3, last ? FlowCompletion::kThrow : FlowCompletion::kNormal);
+    for (unsigned i = 0; i < extra; ++i) add(0, 5, FlowCompletion::kNormal);
+    replay.Seal(flow);
+    warm.Refresh(flow, &replay);
+    FlowTraversal cold;
+    cold.Refresh(flow);
+    Check(warm.CoversAllEdges());
+    for (unsigned i = 0; i < flow.events.size(); ++i) {
+      Check(std::ranges::equal(warm.Out(i), cold.Out(i)));
+      Check(warm[i].demand == cold[i].demand);
+      Check(!warm[i].inputs && !warm[i].callbacks && !warm[i].initializers);
+    }
+    Check(warm[0].patched == (first || extra != 0));
+    Check(warm[1].patched == middle && warm[2].patched == last);
+    warm.RegisterInput({2});
+    warm.RegisterCallback(flow.edges[2]);
+  };
+  project(false, false, false, 0, true);
+  project(false, true, true, 0, true);
+  project(false, true, true, 0, false);
+  project(false, true, true, 0, true);
+  project(true, true, true, 0, true);   // Overwrite an unread descriptor.
+  project(true, true, true, 4, true);   // Overwrite only later payloads.
+  project(true, true, true, 4, false);  // Reuse a grown patch in place.
+  project(false, true, true, 0, true);  // Compact two surviving patches.
+  project(false, false, true, 0, true); // Left shift overlaps its source.
+  project(false, false, false, 0, true);
+
+  // A short candidate drops comparison cursors for its missing rows.
+  // The immutable base must still recognize them on regrowth.
+  {
+    RecoveryFlow short_flow;
+    short_flow.events.resize(2);
+    short_flow.linked_edges = true;
+    FlowTraversal::Replay replay(warm, short_flow);
+    replay.Seal(short_flow);
+    warm.Refresh(short_flow, &replay);
+    Check(warm.Size() == 2 && warm.Out(0).empty() && warm.Out(1).empty());
+  }
+  project(false, false, false, 0, true);
+
+  // Reject a corrupt physical chain after writing a changed row. The
+  // next candidate must ignore partial patches but keep the original CSR.
+  bool rejected = false;
+  try {
+    RecoveryFlow broken;
+    broken.events.resize(6);
+    broken.linked_edges = true;
+    FlowTraversal::Replay replay(warm, broken);
+    replay.Link({0}, {4}, FlowCompletion::kNormal, FlowLink{0}, {});
+    broken.edges.emplace_back(FlowPoint{0}, FlowPoint{4}, FlowCompletion::kNormal);
+    broken.events[0].outgoing = FlowLink{0};
+    replay.Link({1}, {5}, FlowCompletion::kNormal, FlowLink{1}, {});
+    broken.edges.emplace_back(FlowPoint{1}, FlowPoint{5}, FlowCompletion::kNormal);
+    broken.events[1].outgoing = FlowLink{1};
+    broken.edges.back().outgoing = FlowLink{2};
+    replay.Seal(broken);
+    warm.Refresh(broken, &replay);
+  } catch (TreeStructureError error) { rejected = error == TreeStructureError::kOwnership; }
+  Check(rejected && !warm.Size() && !warm.CoversAllEdges());
+  project(false, true, true, 0, true);
+  project(false, false, false, 0, true);
+
+  // Reusing a patch cannot validate an endpoint removed by a shrink.
+  project(true, false, false, 0, true);
+  bool refused = false;
+  try {
+    RecoveryFlow smaller;
+    smaller.events.resize(4);
+    smaller.linked_edges = true;
+    FlowTraversal::Replay replay(warm, smaller);
+    replay.Link({0}, {4}, FlowCompletion::kNormal, FlowLink{0}, {});
+    smaller.edges.emplace_back(FlowPoint{0}, FlowPoint{4}, FlowCompletion::kNormal);
+    smaller.events[0].outgoing = FlowLink{0};
+    replay.Seal(smaller);
+    warm.Refresh(smaller, &replay);
+  } catch (TreeStructureError error) { refused = error == TreeStructureError::kTarget; }
+  Check(refused && warm.Size() == 0);
+  project(false, false, false, 0, true);
+}
+
+void IncrementalSeedColumns() {
+  FlowInitializationClause clause{{0}, FlowInitializationValue::kInitialized, 0};
+  Check(clause.completion.has_value() && *clause.completion == 0);
+  clause.completion.reset();
+  Check(!clause.completion);
+  clause.completion = FlowLink{UINT32_MAX - 1U};
+  Check(*clause.completion == UINT32_MAX - 1U);
+
+  using Grounded = analysis::MethodAnalysisContext::Recovery::Grounded;
+  GroundedJoins<Grounded::Initialization> joins;
+  joins.Begin(33);
+  bool rejected_padding = false;
+  try { joins.Seed(33, {1}); }
+  catch (TreeStructureError error) { rejected_padding = error == TreeStructureError::kOwnership; }
+  Check(rejected_padding);
+  // Independent byte-per-state reference. Cover both lanes at each word
+  // boundary, duplicate witnesses, removal and a partially filled last word.
+  std::array<unsigned, 97> prior{};
+  const auto trial = [&](unsigned count, unsigned shift) {
+    joins.Begin(count);
+    std::array<unsigned, 97> cold{};
+    for (unsigned id = 0; id < count; ++id) {
+      const auto bits = (id + shift) % 4;
+      for (const auto bit : {2U, 1U, 2U}) {
+        if (!(bits & bit)) continue;
+        joins.Seed(id, {static_cast<std::uint8_t>(bit)});
+        cold[id] |= bit;
+      }
+    }
+    joins.Solve();
+    for (unsigned id = 0; id < count; ++id) Check(joins.Value(id).bits == cold[id]);
+    prior = cold;
+  };
+  for (const auto count : {97U, 96U, 65U, 64U, 33U, 32U, 31U, 1U, 0U, 97U}) {
+    trial(count, 0);
+    trial(count, 1);
+    // Discard a partial trial. Neither its seed nor its high padding
+    // bits can become witnesses for the next solve.
+    joins.Begin(97);
+    joins.Seed(95, {3});
+    joins.Begin(count);
+    for (unsigned id = 0; id < count; ++id) {
+      if (id == 31 || id == 32 || id == 63 || id == 96) prior[id] ^= 3;
+      joins.Seed(id, {static_cast<std::uint8_t>(prior[id])});
+    }
+    joins.Solve();
+    for (unsigned id = 0; id < count; ++id) {
+      Check(joins.Value(id).bits == prior[id]);
+      Check(joins.Recomputed(id) == (id == 31 || id == 32 || id == 63 || id == 96));
+    }
+  }
+  // Move the data/directory boundary in both directions. Newly
+  // appended unsupported rows are dirty even without seed changes.
+  {
+    GroundedJoins<Grounded::Initialization> resized;
+    unsigned before = 0;
+    for (unsigned count : {4096U, 4097U, 8192U, 8193U, 4095U, 16385U, 64U, 4097U}) {
+      resized.Begin(count);
+      resized.Seed(1, {1});
+      resized.Solve();
+      for (unsigned id = 0; id < count; ++id) {
+        Check(resized.Value(id).bits == (id == 1 ? 1 : 0));
+        Check(resized.Recomputed(id) == (id >= before));
+      }
+      before = count;
+    }
+  }
+  // A simultaneous edge replacement and seed change must not obscure
+  // either dirty source. Keep a disjoint component untouched.
+  for (const auto source : {31U, 32U, 31U}) {
+    joins.Begin(97);
+    joins.Seed(source, {1});
+    joins.Seed(64, {2});
+    joins.Connect(source, 63);
+    joins.Connect(63, 95);
+    joins.Connect(64, 96);
+    joins.Solve();
+    Check(joins.Value(63).bits == 1 && joins.Value(95).bits == 1);
+    Check(joins.Value(96).bits == 2);
+    if (source == 32) {
+      Check(joins.Recomputed(31) && joins.Recomputed(32) && joins.Recomputed(63));
+      Check(!joins.Recomputed(95) && !joins.Recomputed(96));
+    }
+  }
+
+  // A matching edge prefix is not a certificate for vertex extent. Even
+  // an isolated new producer needs its current seed, and removing its row
+  // cannot leave a stale subscriber behind.
+  GroundedJoins<Grounded::Origin> growing;
+  const auto resize = [&](unsigned extent, bool connect, bool abandon = false) {
+    growing.BeginGrowing();
+    Check(growing.AddVertex() == 0);
+    Check(growing.AddVertex() == 1);
+    growing.Seed(0, {1});
+    growing.Connect(0, 1);
+    for (unsigned id = 2; id < extent; ++id) {
+      Check(growing.AddVertex() == id);
+      growing.Seed(id, {id + 1});
+    }
+    if (connect) growing.Connect(2, 1);
+    if (abandon) return;
+    growing.Solve();
+    Check(growing.Value(1).id == (connect ? UINT32_MAX : 1U));
+    for (unsigned id = 2; id < extent; ++id) Check(growing.Value(id).id == id + 1);
+  };
+  resize(2, false);
+  resize(65, false);
+  resize(3, true);
+  resize(67, true, true);
+  resize(2, false);
+  resize(3, true);
+  resize(3, false);
+
+  // Producer identities are full-width. Two sources that share their
+  // low bits must still become mixed, then narrow after withdrawal.
+  GroundedJoins<Grounded::Origin> origins;
+  for (const bool mixed : {false, true, false}) {
+    origins.Begin(3);
+    origins.Seed(0, {1});
+    origins.Seed(1, {mixed ? 0x80000001U : 1U});
+    origins.Connect(0, 2);
+    origins.Connect(1, 2);
+    origins.Solve();
+    Check(origins.Value(2).id == (mixed ? UINT32_MAX : 1U));
+  }
+}
+
+void CheckMonotoneJoinRanks() {
+  // An ascending rank edge between disjoint chains changes the order but
+  // does not merge the endpoints. Subsequent changes must travel one way.
+  for (bool mirror : {false, true}) {
+    GroundedJoins<GroundedInitialization> dag;
+    const auto id = [&](unsigned i) { return mirror ? 160U - i : i; };
+    const auto update = [&](bool bridge, unsigned early, unsigned late) {
+      dag.Begin(161);
+      dag.Seed(id(10), {static_cast<std::uint8_t>(early)});
+      dag.Seed(id(100), {static_cast<std::uint8_t>(late)});
+      dag.Connect(id(10), id(30));
+      if (bridge) dag.Connect(id(120), id(30));
+      dag.Connect(id(30), id(60));
+      dag.Connect(id(100), id(120));
+      dag.Connect(id(120), id(150));
+      dag.Solve();
+      Check(dag.Value(id(10)).bits == early);
+      for (auto i : {30U, 60U}) Check(dag.Value(id(i)).bits == (early | (bridge ? late : 0U)));
+      for (auto i : {100U, 120U, 150U}) Check(dag.Value(id(i)).bits == late);
+    };
+    update(false, 1, 2);
+    update(true, 1, 2);
+    update(true, 0, 2);
+    Check(!dag.Recomputed(id(120)));
+    update(true, 2, 1);
+    update(false, 2, 1);
+  }
+  GroundedJoins<GroundedInitialization> graph;
+  // Cross both packed seed and dirty-word boundaries. The two shortcuts
+  // span the source column, forcing a CSR rebuild with a borrowed partition.
+  constexpr unsigned last = 130;
+  const auto run = [&](bool descending, bool shortcuts, bool cycle, bool linked, bool seeded) {
+    const auto id = [&](unsigned i) { return descending ? last - i : i; };
+    graph.Begin(last + 1);
+    if (seeded) graph.Seed(id(0), {1});
+    graph.Seed(id(95), {2});
+    for (unsigned i = 0; i < last; ++i) {
+      if (i != 63 || linked) graph.Connect(id(i), id(i + 1));
+    }
+    graph.Connect(id(64), id(64));
+    if (shortcuts) {
+      graph.Connect(id(0), id(129));
+      graph.Connect(id(127), id(last));
+    }
+    if (cycle) graph.Connect(id(96), id(64));
+    graph.Solve();
+    for (unsigned i = 0; i <= last; ++i) {
+      const bool first = seeded && (i < 64 || linked || (shortcuts && i >= 129));
+      const bool second = i >= (cycle ? 64U : 95U);
+      Check(graph.Value(id(i)).bits == ((first ? 1U : 0U) | (second ? 2U : 0U)));
+    }
+  };
+  for (bool descending : {true, false, true}) {
+    run(descending, false, false, true, true);
+    run(descending, true, false, true, true);
+    run(descending, true, false, true, false);
+    Check(graph.Recomputed(descending ? 0 : last));
+    run(descending, true, false, false, true);
+    run(descending, false, false, false, true);
+    run(descending, false, true, true, true);
+    run(descending, false, true, false, true);
+    run(descending, false, false, false, true);
+    run(descending, false, false, true, false);
+  }
+}
+
+void IncrementalJoinGrowth() {
+  CheckMonotoneJoinRanks();
+  using Cell = GroundedInitialization;
+  // Two external arms feed the same cycle. Swap their growth/withdrawal
+  // order, change a local seed concurrently, and remove all support.
+  for (bool cyclic : {false, true}) {
+    GroundedJoins<Cell> graph;
+    const auto run = [&](unsigned code) {
+      const auto a = code & 3U, b = (code >> 2) & 3U, local = (code >> 4) & 3U;
+      graph.Begin(7);
+      graph.Seed(0, {static_cast<std::uint8_t>(a)});
+      graph.Seed(1, {static_cast<std::uint8_t>(b)});
+      graph.Seed(2, {static_cast<std::uint8_t>(local)});
+      graph.Seed(5, {2});
+      graph.Connect(0, 2);
+      graph.Connect(1, 2);
+      graph.Connect(2, 3);
+      if (cyclic) graph.Connect(3, 2);
+      graph.Connect(3, 4);
+      graph.Connect(5, 4);
+      graph.Connect(4, 6);
+      const auto merged = a | b | local;
+      const std::array<unsigned, 7> expected{a, b, merged, merged, merged | 2U, 2U, merged | 2U};
+      graph.Solve();
+      for (unsigned i = 0; i < expected.size(); ++i) Check(graph.Value(i).bits == expected[i]);
+    };
+    for (unsigned before = 0; before < 64; ++before) {
+      for (unsigned after = 0; after < 64; ++after) {
+        run(before);
+        run(after);
+      }
+    }
+  }
+
+  // Count joins without timing assumptions. A strictly growing producer
+  // must not cause a second scan of the unchanged fan-in. The producer's
+  // classification still changes even when its consumer absorbs the growth.
+  struct Counted {
+    unsigned bits{};
+    unsigned* calls{};
+    bool operator==(const Counted& other) const { return bits == other.bits; }
+    bool Saturated() const { return bits == 3; }
+    Counted Join(Counted other) const {
+      auto* counter = calls ? calls : other.calls;
+      if (counter) ++*counter;
+      return {bits | other.bits, counter};
+    }
+  };
+  unsigned calls = 0;
+  GroundedJoins<Counted> wide;
+  const auto fan_in = [&](unsigned extra, bool check_growth, unsigned local = 0) {
+    wide.Begin(131);
+    for (unsigned i = 0; i < 129; ++i) {
+      if (i != 128 || extra) wide.Seed(i, {i == 128 ? extra : 1U, &calls});
+      wide.Connect(i, 129);
+    }
+    if (local) wide.Seed(130, {local, &calls});
+    wide.Connect(129, 130);
+    wide.Connect(130, 129);
+    calls = 0;
+    bool invalidated = false;
+    wide.Solve([](Counted a, Counted b) { return a.bits == b.bits; },
+               [&](unsigned id) { if (id == 129) invalidated = true; });
+    Check(wide.Value(129).bits == (1U | extra | local) && wide.Value(130).bits == (1U | extra | local));
+    if (local) Check(invalidated && calls < 128);
+    if (check_growth) {
+      Check(invalidated && calls < 128);
+      Check(wide.Recomputed(129) == (extra == 3));
+      Check(wide.Recomputed(130) == (extra == 3));
+    }
+  };
+  fan_in(0, false);
+  fan_in(1, true);
+  fan_in(3, true);
+  fan_in(0, false);
+  // The high fan-in belongs to the first member, while the new local
+  // seed belongs to the second. A full scan would merge 128 inputs.
+  fan_in(0, false, 2);
+  fan_in(0, false);
+
+  // Insert before the wide row so a cold reverse-CSR scan would have
+  // to visit all 128 original producers before seeing the new witness.
+  GroundedJoins<Counted> inserted;
+  const auto extend = [&](unsigned extra, unsigned seed, bool check_work, bool scheduled) {
+    inserted.Begin(132);
+    inserted.Seed(128, {seed, &calls});
+    inserted.Seed(129, {2, &calls});
+    for (unsigned i = 0; i < extra; ++i) inserted.Connect(128 + i % 2, 130);
+    for (unsigned i = 0; i < 128; ++i) {
+      inserted.Seed(i, {1, &calls});
+      inserted.Connect(i, 130);
+    }
+    inserted.Connect(130, 131);
+    calls = 0;
+    unsigned notifications = 0;
+    inserted.Solve([](Counted, Counted) { return true; },
+                   [&](unsigned id) { if (id == 130) ++notifications; });
+    const auto expected = 1U | (extra ? seed : 0U) | (extra > 1 ? 2U : 0U);
+    Check(inserted.Value(130).bits == expected && inserted.Value(131).bits == expected);
+    if (check_work) {
+      Check(notifications == 1 && calls < 128);
+      Check(inserted.Recomputed(130) == scheduled);
+    }
+  };
+  extend(0, 2, false, false);
+  extend(1, 2, true, true);
+  extend(3, 2, true, false);
+  extend(0, 2, false, false);
+  extend(2, 2, true, true);
+  extend(0, 2, false, false);
+  extend(1, 0, false, false);  // Withdraw the tentative input before publication.
+  extend(0, 0, false, false);
+  extend(1, 2, true, true);    // New input becomes supported in the same wave.
+  extend(135, 2, true, false); // Dense insertion replaces both CSR columns.
+  extend(0, 2, false, false);
+  extend(135, 2, true, true);
+  unsigned seen = 0;
+  inserted.VisitInputs(130, [&](unsigned id) {
+    Check(id == (seen < 128 ? 127 - seen : 128 + (262 - seen) % 2));
+    ++seen;
+  });
+  Check(seen == 263);
+
+  // The receiving cycle is discovered before the producers. Its old
+  // rank remains valid for both inserted edges, but the same-wave
+  // retraction upstream must cancel any tentative support in the cycle.
+  GroundedJoins<Cell> receiver;
+  const auto incoming = [&](unsigned seed, unsigned arms, bool close) {
+    GroundedJoins<Cell> cold;
+    for (auto* graph : {&receiver, &cold}) {
+      graph->Begin(16);
+      graph->Seed(2, {static_cast<std::uint8_t>(seed)});
+      graph->Connect(0, 1);
+      graph->Connect(1, 0);
+      if (arms) graph->Connect(3, 0);
+      if (arms >= 2) {
+        graph->Connect(3, 0);
+        graph->Connect(2, 1);
+      }
+      if (close) graph->Connect(4, 0);
+      graph->Connect(1, 4);
+      graph->Connect(2, 3);
+      graph->Solve();
+    }
+    for (unsigned id = 0; id < 16; ++id) {
+      Check(receiver.Value(id) == cold.Value(id));
+      std::vector<unsigned> actual, expected;
+      receiver.VisitInputs(id, [&](unsigned from) { actual.push_back(from); });
+      cold.VisitInputs(id, [&](unsigned from) { expected.push_back(from); });
+      Check(actual == expected);
+    }
+    for (auto id : {0U, 1U, 4U}) Check(receiver.Value(id).bits == (arms ? seed : 0U));
+  };
+  incoming(2, 0, false);
+  incoming(0, 1, false);
+  incoming(2, 0, false);
+  incoming(1, 2, false);
+  incoming(3, 2, true);
+  incoming(0, 0, true);
+  incoming(2, 2, false);
+  incoming(2, 0, false);
+
+  // Enter at 95, not at the least ID. Simultaneous changes cover two
+  // lanes of one packed word and both sides of a word boundary.
+  GroundedJoins<Cell> packed;
+  const auto lanes = [&](unsigned a, unsigned b, unsigned c, unsigned d) {
+    packed.Begin(97);
+    packed.Connect(0, 95);
+    packed.Connect(95, 31);
+    packed.Connect(31, 32);
+    packed.Connect(32, 63);
+    packed.Connect(63, 95);
+    packed.Connect(95, 96);
+    packed.Seed(31, {static_cast<std::uint8_t>(a)});
+    packed.Seed(32, {static_cast<std::uint8_t>(b)});
+    packed.Seed(63, {static_cast<std::uint8_t>(c)});
+    packed.Seed(95, {static_cast<std::uint8_t>(d)});
+    packed.Solve();
+    for (unsigned id : {31U, 32U, 63U, 95U, 96U})
+      Check(packed.Value(id).bits == (a | b | c | d));
+  };
+  lanes(0, 0, 0, 2);
+  lanes(1, 1, 1, 0);
+  lanes(0, 0, 0, 2);
+  lanes(0, 1, 1, 2);
+  lanes(0, 0, 0, 0);
+  lanes(1, 2, 0, 0);
+  lanes(0, 0, 0, 0);
+
+  // Local growth and an external contribution can both be absorbed by
+  // the settled cycle. Removing its former witness must still force a
+  // rebuild from the current inputs, including the newly attached seed.
+  GroundedJoins<Cell> cycle;
+  const auto change = [&](unsigned upstream, unsigned left, unsigned right, bool scheduled) {
+    cycle.Begin(5);
+    cycle.Seed(0, {static_cast<std::uint8_t>(upstream)});
+    cycle.Seed(1, {static_cast<std::uint8_t>(left)});
+    cycle.Seed(2, {static_cast<std::uint8_t>(right)});
+    cycle.Connect(0, 1);
+    cycle.Connect(1, 2);
+    cycle.Connect(2, 1);
+    cycle.Connect(2, 3);
+    cycle.Connect(3, 4);
+    cycle.Solve();
+    for (unsigned id : {1U, 2U, 3U, 4U})
+      Check(cycle.Value(id).bits == (upstream | left | right));
+    Check(cycle.Recomputed(1) == scheduled && cycle.Recomputed(2) == scheduled);
+  };
+  change(0, 3, 0, true);
+  change(1, 3, 1, false);
+  change(3, 3, 3, false);
+  change(0, 3, 0, true);
+  change(1, 0, 1, true);
+  change(0, 0, 1, true);
+  change(0, 0, 0, true);
+
+  // Sink-first ranks 193 -> 64 -> 63 -> 0. Propagation must lower the
+  // occupied interval across empty words, including on withdrawal.
+  GroundedJoins<Cell> sparse;
+  for (unsigned seed : {0U, 1U, 3U, 0U}) {
+    sparse.Begin(194);
+    sparse.Seed(0, {static_cast<std::uint8_t>(seed)});
+    sparse.Connect(0, 129);
+    sparse.Connect(129, 130);
+    sparse.Connect(130, 193);
+    sparse.Solve();
+    for (unsigned id : {0U, 129U, 130U, 193U}) Check(sparse.Value(id).bits == seed);
+    Check(sparse.Value(128).bits == 0);
+  }
+}
+void CheckInternalArcDetours() {
+  using Cell = GroundedInitialization;
+  for (const bool extra_exits : {false, true}) {
+    GroundedJoins<Cell> incremental;
+    const auto run = [&](unsigned target, bool shortcut, unsigned seed, bool scheduled) {
+      const auto build = [&](GroundedJoins<Cell>& graph) {
+        graph.Begin(70);
+        graph.Seed(0, {static_cast<std::uint8_t>(seed)});
+        graph.Connect(0, 1);
+        if (target) graph.Connect(1, target);
+        graph.Connect(2, 3);
+        graph.Connect(3, 2);
+        graph.Connect(3, 65);
+        graph.Connect(65, 1);
+        if (extra_exits) {
+          graph.Connect(1, 66);
+          graph.Connect(1, 67);
+        }
+        if (shortcut) graph.Connect(1, 65);
+      };
+      GroundedJoins<Cell> cold;
+      build(cold);
+      cold.Solve();
+      build(incremental);
+      std::array<bool, 70> notified{};
+      incremental.Solve([](Cell, Cell) { return true; },
+                        [&](unsigned id) { notified[id] = true; });
+      Check(incremental.Recomputed(3) == scheduled);
+      for (unsigned id = 0; id < 70; ++id) {
+        Check(incremental.Value(id) == cold.Value(id));
+        std::vector<unsigned> actual, expected;
+        incremental.VisitInputs(id, [&](unsigned from) { actual.push_back(from); });
+        cold.VisitInputs(id, [&](unsigned from) { expected.push_back(from); });
+        Check(actual == expected);
+      }
+      return notified;
+    };
+    run(2, true, 3, true);
+    // 1 -> 2 -> 3 -> 65 survives removal of the shortcut.
+    Check(run(2, false, 3, false)[65]);
+    // Only the newly inserted edge provides a path from 1 to 2.
+    const auto changed = run(3, false, 3, false);
+    Check(changed[2] && changed[3]);
+    run(3, false, 1, true);
+    // The 2 <-> 3 cycle loses its only entrance. External exits and
+    // the retiring edge must not serve as a replacement path.
+    Check(run(0, false, 1, true)[3]);
+    Check(incremental.Value(1).bits == 1 && incremental.Value(2).bits == 0);
+    run(2, false, 1, true);
+    run(2, false, 0, true);
+    Check(incremental.Value(65).bits == 0);
+  }
 }
 
 void IncrementalJoinRetraction() {
+  CheckInternalArcDetours();
   using Cell = analysis::MethodAnalysisContext::Recovery::Grounded::Initialization;
   GroundedJoins<Cell> joins;
+  {
+    // Member zero saturates immediately. A merge must publish to the
+    // former chain even when zero itself keeps its old value. Removing
+    // a redundant ingress still invalidates its target's subscription.
+    GroundedJoins<Cell> evolving;
+    const auto check = [&](bool cycle, bool ingress, bool seed, bool absorbed = false) {
+      GroundedJoins<Cell> cold;
+      const auto build = [&](GroundedJoins<Cell>& graph) {
+        graph.Begin(131);
+        if (seed) graph.Seed(0, {3});
+        graph.Seed(130, {1});
+        for (unsigned i = 1; i <= 128; ++i) graph.Connect(i, i - 1);
+        graph.Connect(128, 129);
+        if (cycle) graph.Connect(0, 128);
+        if (ingress) graph.Connect(130, 64);
+      };
+      build(cold);
+      cold.Solve();
+      build(evolving);
+      std::array<bool, 131> notified{};
+      evolving.Solve([](Cell a, Cell b) { return a == b; },
+                     [&](unsigned id) { notified[id] = true; });
+      for (unsigned i = 0; i <= 130; ++i) {
+        const unsigned expected = i == 130 ? 1U : seed && (cycle || i == 0) ? 3U :
+                                  ingress && (cycle || i <= 64) ? 1U : 0U;
+        Check(evolving.Value(i).bits == expected && evolving.Value(i) == cold.Value(i));
+        if (absorbed) Check(notified[i] == (i == 64));
+      }
+      if (absorbed) Check(evolving.Recomputed(0) && !evolving.Recomputed(129));
+    };
+    check(false, false, true);
+    check(true, false, true);
+    check(true, true, true);
+    check(true, false, true, true);
+    check(true, false, false);
+    check(true, true, false);
+    check(false, true, false);
+    check(true, true, true);
+  }
+  {
+    GroundedJoins<Cell> evolving;
+    const auto compare = [&](unsigned count, bool transfers, bool witness) {
+      GroundedJoins<Cell> cold;
+      for (auto* graph : {&evolving, &cold}) {
+        graph->Begin(count);
+        graph->Seed(31, {1});
+        if (witness) graph->Seed(63, {2});
+        if (transfers) {
+          graph->Connect(31, 64);
+          graph->Connect(63, 64);
+        }
+        graph->Solve();
+      }
+      for (unsigned i = 0; i < count; ++i) Check(evolving.Value(i) == cold.Value(i));
+      unsigned inputs = 0;
+      evolving.VisitInputs(64, [&](std::uint32_t) { ++inputs; });
+      Check(inputs == (transfers ? 2U : 0U));
+      Check(evolving.Value(64).bits == (transfers ? (witness ? 3 : 1) : 0));
+    };
+    compare(96, false, true);
+    compare(96, true, true);
+    Check(!evolving.Recomputed(31) && evolving.Recomputed(64));
+    compare(96, false, false);
+    Check(!evolving.Recomputed(31) && evolving.Recomputed(64));
+    compare(96, false, true);
+    Check(evolving.Recomputed(63) && !evolving.Recomputed(64));
+    compare(65, true, false);
+    compare(129, false, true);
+    compare(129, false, true);
+    Check(!evolving.Recomputed(31));
+  }
+  {
+    // Resize inside a packed word. The removed witness at 70 must never
+    // reappear in the worklist or be reported as a surviving subscription.
+    GroundedJoins<Cell> graph;
+    const auto resize = [&](unsigned count, unsigned prior, unsigned seed) {
+      graph.Begin(count);
+      graph.Seed(31, {static_cast<std::uint8_t>(seed)});
+      if (count > 70) graph.Seed(70, {2});
+      auto next = prior;
+      graph.Solve([](Cell, Cell) { return true; }, [&](unsigned id) {
+        Check(id == next);
+        ++next;
+      });
+      Check(next == std::max(count, prior));
+      Check(graph.Value(31).bits == seed);
+      for (unsigned i = 0; i < count; ++i)
+        Check(graph.Recomputed(i) == (i >= prior || i == 31));
+    };
+    resize(71, 0, 1);
+    resize(65, 71, 2);
+    resize(71, 65, 1);
+    resize(64, 71, 2);
+    resize(128, 64, 1);
+    resize(63, 128, 2);
+    resize(64, 63, 1);
+  }
+  for (bool indexed : {false, true}) {
+    // The first change wakes lower words during descending propagation.
+    // Repeat with empty directory pages between all three vertices.
+    const unsigned root = indexed ? 16384 : 512;
+    const unsigned middle = indexed ? 8192 : 129;
+    const unsigned side = indexed ? 12287 : 320;
+    const unsigned extent = root + 1;
+    const unsigned expanded = 2 * root + 128;
+    // An exact replay must hide but not forget the previous dirty interval.
+    GroundedJoins<Cell> graph;
+    const auto prepare = [&](unsigned count, unsigned source, bool edges, bool extra) {
+      graph.Begin(count);
+      if (source) graph.Seed(root, {static_cast<std::uint8_t>(source)});
+      if (extra) graph.Seed(side, {1});
+      if (edges) {
+        graph.Connect(root, middle);
+        graph.Connect(middle, 1);
+        graph.Connect(root, middle);
+      }
+    };
+    prepare(extent, 1, true, false);
+    graph.Solve();
+    prepare(extent, 2, true, false);
+    graph.Solve();
+    Check(graph.Recomputed(root) && graph.Recomputed(middle) && graph.Recomputed(1));
+    prepare(extent, 2, true, false);
+    graph.Solve();
+    Check(!graph.Recomputed(1));
+    prepare(extent, 2, true, true);
+    graph.Solve();
+    for (unsigned i = 0; i < extent; ++i) Check(graph.Recomputed(i) == (i == side));
+    Check(graph.Value(1).bits == 2);
+
+    // Removing all transfers uses the separate target column. Parallel
+    // inputs invalidate their row once. Grow the graph into that column
+    // without changing any of the existing seeds.
+    prepare(extent, 2, false, true);
+    unsigned changed = 0;
+    graph.Solve([](Cell, Cell) { return true; }, [&](unsigned id) {
+      Check(id == (changed == 0 ? 1U : middle));
+      ++changed;
+    });
+    Check(changed == 2 && !graph.Value(1).bits && !graph.Value(middle).bits);
+    prepare(expanded, 2, false, true);
+    graph.Solve();
+    for (unsigned i = 0; i < expanded; ++i) Check(graph.Recomputed(i) == (i >= extent));
+    prepare(extent, 2, false, true);
+    graph.Solve();
+    for (unsigned i = 0; i < extent; ++i) Check(!graph.Recomputed(i));
+
+    // Abandon comparison before the later target word has been drained.
+    struct Interrupted {};
+    prepare(extent, 2, true, true);
+    bool failed = false;
+    try {
+      graph.Solve([](Cell, Cell) { return true; }, [](unsigned) { throw Interrupted{}; });
+    } catch (const Interrupted&) { failed = true; }
+    Check(failed);
+    prepare(extent, 2, false, true);
+    graph.Solve();
+    prepare(extent, 2, true, true);
+    graph.Solve();
+    Check(graph.Value(1).bits == 2 && graph.Value(middle).bits == 2);
+    prepare(extent, 0, true, true);
+    graph.Solve();
+    Check(!graph.Value(1).bits && !graph.Value(middle).bits && !graph.Recomputed(side));
+  }
   // Two independent cyclic components. An external arm, never a backedge,
   // is the support for each bit. Check narrowing, deletion, splitting and
   // restoration, including removal of the last node from the program.
@@ -2982,8 +6450,662 @@ void IncrementalJoinRetraction() {
   run(0, true, false, false);
   run(1, true, true, false);
 
+  // A surviving duplicate may be adjacent only in the outgoing column
+  // (0 -> 2) or only in the incoming column (3 -> 2). The ordered input
+  // changes either way. Neither duplicate is the last external witness.
+  GroundedJoins<Cell> edited;
+  const auto rewire = [&](bool outer, bool inner, unsigned from, unsigned seed, bool scheduled) {
+    GroundedJoins<Cell> cold;
+    const auto build = [&](GroundedJoins<Cell>& graph) {
+      graph.Begin(5);
+      graph.Seed(0, {1});
+      graph.Seed(1, {static_cast<std::uint8_t>(seed)});
+      if (outer) graph.Connect(0, 2);
+      graph.Connect(3, 2);
+      graph.Connect(3, 4);
+      if (inner) graph.Connect(3, 2);
+      graph.Connect(from, 2);
+      graph.Connect(2, 3);
+    };
+    build(cold);
+    cold.Solve();
+    build(edited);
+    unsigned notifications = 0;
+    edited.Solve([](Cell, Cell) { return true; },
+                 [&](unsigned id) { if (id == 2) ++notifications; });
+    Check(notifications == 1);
+    Check(edited.Recomputed(2) == scheduled && edited.Recomputed(3) == scheduled);
+    for (unsigned id = 0; id < 5; ++id) {
+      Check(edited.Value(id) == cold.Value(id));
+      std::vector<unsigned> actual, expected;
+      edited.VisitInputs(id, [&](unsigned source) { actual.push_back(source); });
+      cold.VisitInputs(id, [&](unsigned source) { expected.push_back(source); });
+      Check(actual == expected);
+    }
+    const auto expected = from == 0 ? 1U : from == 1 ? seed : 0U;
+    for (unsigned id : {2U, 3U, 4U}) Check(edited.Value(id).bits == expected);
+  };
+  rewire(true, true, 0, 1, true);
+  rewire(false, true, 0, 1, false);
+  rewire(false, false, 0, 1, false);
+  rewire(false, false, 1, 1, false); // Equal external contribution.
+  rewire(false, false, 0, 3, false);
+  rewire(false, false, 1, 3, true);  // New producer adds a bit.
+  rewire(false, false, 0, 1, true);
+  rewire(false, false, 1, 0, true);  // Replacement loses support this wave.
+  rewire(false, false, 0, 1, true);
+  rewire(false, false, 3, 1, true);  // An internal edge cannot support itself.
+  rewire(false, false, 2, 1, false); // Remaining backedge preserves the SCC.
+
+  // An independent seed absorbs a changed external contribution. Rebuild
+  // the cycle, but do not wake its successor if the exported value is equal.
+  for (const auto seed : {1U, 2U}) {
+    joins.Begin(4);
+    joins.Seed(0, {static_cast<std::uint8_t>(seed)});
+    joins.Seed(1, {3});
+    joins.Connect(0, 1);
+    joins.Connect(1, 2);
+    joins.Connect(2, 1);
+    joins.Connect(2, 3);
+    joins.Solve();
+    Check(joins.Value(3).bits == 3);
+    Check(joins.Recomputed(1) && joins.Recomputed(2));
+    if (seed == 2) Check(!joins.Recomputed(3));
+  }
+  joins.Begin(4);
+  joins.Seed(1, {3});
+  joins.Solve();
+  Check(joins.Value(2).bits == 0 && joins.Value(3).bits == 0);
+
+  // Wake within a word, across bit 63/64 and across a cyclic component.
+  // An independent component must not be visited on later seed changes.
+  const auto chain = [&](unsigned seed, bool cycle, bool compatible) {
+    joins.Begin(196);
+    joins.Seed(0, {static_cast<std::uint8_t>(seed)});
+    joins.Seed(194, {2});
+    for (unsigned i = 1; i < 194; ++i) joins.Connect(i - 1, i);
+    if (cycle) joins.Connect(130, 60);
+    joins.Connect(194, 195);
+    bool unchanged_expansions = true;
+    joins.Solve([](Cell a, Cell b) {
+      return (a.bits == 1 || a.bits == 2) == (b.bits == 1 || b.bits == 2);
+    }, [&](unsigned) { unchanged_expansions = false; });
+    Check(unchanged_expansions == compatible);
+    for (unsigned i = 0; i < 194; ++i) Check(joins.Value(i).bits == seed);
+    Check(joins.Value(195).bits == 2);
+  };
+  chain(1, false, false);
+  chain(2, false, true);
+  Check(joins.Recomputed(193) && !joins.Recomputed(195));
+  chain(2, true, false);
+  chain(0, true, false);
+  Check(joins.Recomputed(60) && joins.Recomputed(130) && !joins.Recomputed(195));
+  chain(1, true, false);
+  chain(2, true, true);
+  chain(2, true, true);
+  Check(!joins.Recomputed(0));
+  chain(0, false, false);
+
+  // Preserve exact input order through head, interior and tail splices.
+  // Keep parallel edges on both sides of the edit, then perturb seeds on
+  // the unchanged topology to exercise the reverse (successor) column.
+  using Arc = std::pair<std::uint32_t, std::uint32_t>;
+  const std::vector<Arc> base{{0, 2}, {1, 2}, {1, 3}, {0, 2}, {2, 4}, {3, 4}, {4, 5}};
+  const auto verify = [&](const std::vector<Arc>& arcs, unsigned seed) {
+    joins.Begin(6);
+    joins.Seed(0, {static_cast<std::uint8_t>(seed)});
+    joins.Seed(1, {2});
+    for (const auto& [from, to] : arcs) joins.Connect(from, to);
+    joins.Solve();
+    unsigned cold[] = {seed, 2, 0, 0, 0, 0};
+    for (unsigned pass = 0; pass < 6; ++pass)
+      for (const auto& [from, to] : arcs) cold[to] |= cold[from];
+    for (unsigned id = 0; id < 6; ++id) {
+      std::vector<unsigned> expected, actual;
+      for (auto it = arcs.rbegin(); it != arcs.rend(); ++it)
+        if (it->second == id) expected.push_back(it->first);
+      joins.VisitInputs(id, [&](unsigned source) { actual.push_back(source); });
+      Check(expected == actual && joins.Value(id).bits == cold[id]);
+    }
+  };
+  verify(base, 1);
+  for (std::size_t pos = 0; pos <= base.size(); ++pos) {
+    auto trial = base;
+    trial.insert(trial.begin() + pos, Arc{0, 3});
+    verify(trial, 1);
+    verify(trial, 0);
+    trial[pos] = {1, 2};
+    verify(trial, 1);
+    trial[pos] = {2, 5};
+    verify(trial, 0);
+    verify(base, 1);
+  }
+
+  // Alternate missing CSR, implicit singleton ranks, and explicit SCCs.
+  // Two simultaneous external edits reuse the explicit partition. Removing
+  // the only ingress must then retract support through the entire cycle.
+  verify({}, 0);
+  verify({{0, 2}, {2, 2}, {2, 3}, {3, 4}, {4, 5}}, 1);
+  verify({{0, 2}, {2, 2}, {2, 3}, {3, 4}, {4, 5}, {4, 2}}, 1);
+  verify({{1, 3}, {1, 4}, {2, 3}, {3, 4}, {4, 5}, {4, 2}}, 1);
+  verify({{1, 4}, {2, 3}, {3, 4}, {4, 5}, {4, 2}}, 1);
+  verify({{2, 3}, {3, 4}, {4, 5}, {4, 2}}, 1);
+  verify({{2, 3}, {3, 4}, {4, 5}}, 1);
+  verify({}, 2);
+  verify({}, 1);
+
+  // A forward DAG keeps the implicit SCC order for every batch. Exercise
+  // nonempty tails in both CSR directions and then change only seeds so
+  // that a stale successor or offset cannot hide behind an input edit.
+  {
+    GroundedJoins<Cell> incremental;
+    const auto batch = [&](const std::vector<Arc>& edits, bool overlap, bool reverse) {
+      std::vector<Arc> arcs{{0, 1}, {11, 12}};
+      if (overlap) arcs.insert(arcs.end(), {{3, 7}, {3, 7}, {4, 9}});
+      arcs.insert(arcs.end(), edits.begin(), edits.end());
+      if (overlap) arcs.insert(arcs.end(), {{4, 7}, {3, 8}, {4, 7}});
+      arcs.insert(arcs.end(), {{7, 13}, {8, 14}, {9, 15}, {12, 16}});
+      // Exchange the short and long sides without reversing any edge.
+      // Both sides contain parallel edges and survive the middle edit.
+      if (reverse) std::reverse(arcs.begin(), arcs.end());
+      for (unsigned seed : {1U, 0U, 2U}) {
+        GroundedJoins<Cell> cold;
+        for (auto* graph : {&incremental, &cold}) {
+          graph->Begin(32);
+          graph->Seed(3, {static_cast<std::uint8_t>(seed)});
+          graph->Seed(4, {1});
+          graph->Seed(11, {static_cast<std::uint8_t>(seed)});
+          for (auto [from, to] : arcs) graph->Connect(from, to);
+          graph->Solve();
+        }
+        for (unsigned id = 0; id < 32; ++id) {
+          Check(incremental.Value(id) == cold.Value(id));
+          std::vector<unsigned> actual, expected;
+          incremental.VisitInputs(id, [&](unsigned from) { actual.push_back(from); });
+          for (auto it = arcs.rbegin(); it != arcs.rend(); ++it)
+            if (it->second == id) expected.push_back(it->first);
+          Check(actual == expected);
+        }
+      }
+    };
+    for (bool reverse : {false, true}) {
+      for (bool overlap : {false, true}) {
+        batch({}, overlap, reverse);
+        batch({{3, 7}, {4, 8}, {3, 9}}, overlap, reverse);
+        batch({{4, 7}, {3, 7}, {4, 9}}, overlap, reverse);
+        batch({{3, 8}, {3, 8}}, overlap, reverse);
+        batch({}, overlap, reverse);
+      }
+    }
+  }
+
+  // Multiple backedges change together. Their successor window excludes
+  // the unchanged rows used to return to the edited origins. Compare a
+  // cold solve and an independent edge relaxation, including after an
+  // abandoned candidate and when an old SCC loses both ingress paths.
+  for (bool reverse : {false, true}) {
+    GroundedJoins<Cell> local;
+    constexpr unsigned count = 260;
+    bool first = true;
+    const auto run = [&](std::vector<Arc> edits, unsigned seed, bool discard = false) {
+      std::vector<Arc> arcs{{0, 1}, {31, 32}, {32, 63}, {63, 64}, {64, 65}};
+      arcs.insert(arcs.end(), edits.begin(), edits.end());
+      arcs.insert(arcs.end(), {{65, 96}, {96, 97}, {97, 98}, {98, 129}, {64, 140},
+                               {98, 141}, {201, 202}, {202, 201}});
+      if (reverse) std::reverse(arcs.begin(), arcs.end());
+      std::array<unsigned, count> expected{};
+      expected[31] = seed & 1U;
+      expected[97] = seed & 2U;
+      expected[201] = 2;
+      GroundedJoins<Cell> cold;
+      for (auto* graph : {&local, &cold}) {
+        graph->Begin(count);
+        for (unsigned id : {31U, 97U, 201U})
+          graph->Seed(id, {static_cast<std::uint8_t>(expected[id])});
+        for (const auto& [from, to] : arcs) graph->Connect(from, to);
+        if (discard) return;
+        graph->Solve();
+      }
+      for (unsigned pass = 0; pass < count; ++pass)
+        for (const auto& [from, to] : arcs) expected[to] |= expected[from];
+      for (unsigned id = 0; id < count; ++id) {
+        Check(local.Value(id).bits == expected[id] && local.Value(id) == cold.Value(id));
+        std::vector<unsigned> actual, inputs;
+        local.VisitInputs(id, [&](unsigned from) { actual.push_back(from); });
+        for (auto it = arcs.rbegin(); it != arcs.rend(); ++it)
+          if (it->second == id) inputs.push_back(it->first);
+        Check(actual == inputs);
+      }
+      if (!first) Check(!local.Recomputed(201) && !local.Recomputed(202));
+      first = false;
+    };
+    run({}, 3);
+    run({{64, 32}, {98, 65}}, 3);
+    run({{98, 32}, {97, 63}, {98, 32}}, 0, true);
+    run({{98, 32}, {97, 63}, {98, 32}}, 2);
+    run({{64, 32}, {98, 65}}, 1);
+    run({{64, 32}, {98, 65}}, 0);
+    run({}, 2);
+    run({{97, 32}, {98, 63}}, 1);
+    run({}, 0);
+  }
+
+  // CSR endpoints span the graph, while only the middle cycle changes.
+  // The trial indexes new columns and repairs a proper subrange of the
+  // old explicit partition. Exercise its next seed wave after publication.
+  {
+    GroundedJoins<Cell> local;
+    const auto build = [&](GroundedJoins<Cell>& graph, bool cycle, unsigned seed) {
+      graph.Begin(260);
+      graph.Seed(0, {1});
+      graph.Seed(80, {static_cast<std::uint8_t>(seed)});
+      graph.Seed(220, {2});
+      graph.Connect(0, 1);
+      graph.Connect(1, 0);
+      graph.Connect(32, 64);
+      if (cycle) {
+        graph.Connect(3, 1);
+        graph.Connect(80, 32);
+        graph.Connect(255, 1);
+      }
+      graph.Connect(64, 80);
+      graph.Connect(64, 95);
+      graph.Connect(220, 221);
+      graph.Connect(221, 220);
+    };
+    const auto compare = [&](bool cycle, unsigned seed, bool unaffected) {
+      GroundedJoins<Cell> cold;
+      build(cold, cycle, seed);
+      build(local, cycle, seed);
+      cold.Solve();
+      local.Solve();
+      Check(local.Value(95).bits == (cycle ? seed : 0U));
+      if (unaffected) Check(!local.Recomputed(220) && !local.Recomputed(221));
+      for (unsigned id = 0; id < 260; ++id) {
+        Check(local.Value(id) == cold.Value(id));
+        std::vector<unsigned> actual, expected;
+        local.VisitInputs(id, [&](unsigned from) { actual.push_back(from); });
+        cold.VisitInputs(id, [&](unsigned from) { expected.push_back(from); });
+        Check(actual == expected);
+      }
+    };
+    compare(false, 1, false);
+    compare(true, 3, true);
+    compare(true, 2, true);
+    compare(false, 2, true);
+    compare(true, 1, true);
+    // Abort after the seed swap and the first changed value. Replaying
+    // identical input must not return a partially published solution.
+    struct Interrupted {};
+    bool interrupted = false;
+    build(local, true, 2);
+    try {
+      local.Solve([](Cell, Cell) { return false; }, [](unsigned) { throw Interrupted{}; });
+    } catch (const Interrupted&) { interrupted = true; }
+    Check(interrupted);
+    compare(true, 2, false);
+    compare(false, 0, true);
+    // An exception while invalidating the edited rows can occur before
+    // propagation, after an interval has already acquired its new ranks.
+    interrupted = false;
+    build(local, true, 3);
+    try {
+      local.Solve([](Cell, Cell) { return true; }, [](unsigned) { throw Interrupted{}; });
+    } catch (const Interrupted&) { interrupted = true; }
+    Check(interrupted);
+    compare(false, 1, false);
+    compare(true, 2, true);
+  }
+
+  // Discard a materialized tail. Then delete the whole tail, restore
+  // it and force a full SCC rebuild with the same borrowed prefix.
+  {
+    GroundedJoins<Cell> incremental;
+    const auto candidate = [&](unsigned count, bool cycle, bool discard = false) {
+      incremental.Begin(48);
+      incremental.Seed(0, {1});
+      for (unsigned i = 0; i < 30; ++i) incremental.Connect(i, i + 1);
+      for (unsigned i = 0; i < count; ++i) incremental.Connect(30 + i, 31 + i);
+      if (cycle) incremental.Connect(33, 30);
+      if (discard) return;
+      incremental.Solve();
+      for (unsigned i = 0; i < 48; ++i) {
+        Check(incremental.Value(i).bits == static_cast<unsigned>(i <= 30 + count));
+        std::vector<unsigned> inputs;
+        incremental.VisitInputs(i, [&](unsigned id) { inputs.push_back(id); });
+        std::vector<unsigned> expected;
+        if (cycle && i == 30) expected.push_back(33);
+        if (i && i <= 30 + count) expected.push_back(i - 1);
+        Check(inputs == expected);
+      }
+    };
+    candidate(3, false);
+    candidate(6, false, true);
+    candidate(3, false);
+    Check(!incremental.Recomputed(33));
+    candidate(0, false);
+    candidate(3, false);
+    candidate(5, true);
+    candidate(0, false);
+  }
+
+  // Sparse edits cross bitmap words and touch both members of an SCC.
+  // The intervening parallel inputs retain their order. A seed outside
+  // the edit window changes independently of the predecessor delta.
+  {
+    GroundedJoins<Cell> incremental;
+    const auto candidate = [&](unsigned stage) {
+      GroundedJoins<Cell> cold;
+      const auto build = [&](GroundedJoins<Cell>& graph) {
+        graph.Begin(132);
+        graph.Seed(0, {1});
+        graph.Seed(1, {2});
+        graph.Seed(129, {static_cast<std::uint8_t>(stage == 1 ? 2 : 1)});
+        graph.Connect(129, 131);
+        if (stage != 2) graph.Connect(stage == 1 ? 1 : 0, 63);
+        graph.Connect(0, 65);
+        graph.Connect(0, 65);
+        if (stage != 2) graph.Connect(stage == 1 ? 0 : 1, 64);
+        graph.Connect(63, 64);
+        graph.Connect(64, 63);
+        graph.Connect(64, 130);
+      };
+      build(cold);
+      cold.Solve();
+      build(incremental);
+      std::array<unsigned, 132> invalidations{};
+      incremental.Solve([](Cell, Cell) { return true; }, [&](unsigned id) { ++invalidations.at(id); });
+      for (unsigned id = 0; id < invalidations.size(); ++id) {
+        Check(incremental.Value(id) == cold.Value(id));
+        if (stage) Check(invalidations[id] == static_cast<unsigned>(id == 63 || id == 64));
+      }
+      if (stage) Check(!incremental.Recomputed(65) && incremental.Recomputed(131));
+      if (stage == 1) Check(!incremental.Recomputed(130));
+      if (stage == 2) Check(incremental.Value(130).bits == 0);
+    };
+    candidate(0);
+    candidate(1);
+    candidate(2);
+  }
+
+  // An alternating suffix fits insertion and deletion until its length
+  // disambiguates them. A second, late edit must recover every prior arc.
+  const std::vector<Arc> alternating{{0, 2}, {1, 2}, {0, 2}, {1, 2}, {0, 2}, {1, 2}};
+  verify(alternating, 1);
+  auto longer = alternating;
+  longer.insert(longer.begin(), Arc{1, 2});
+  verify(longer, 1);
+  verify(alternating, 2);
+  longer.back() = {2, 3};
+  verify(longer, 1);
+  verify(alternating, 1);
+  verify({{1, 2}, {0, 2}, {1, 2}}, 0);
+  verify(alternating, 1);
+  joins.Begin(6);
+  joins.Connect(1, 2);
+  joins.Connect(0, 2);
+  joins.Connect(1, 2);
+  verify(alternating, 1);  // Discard the unfinished candidate.
+  Check(!joins.Recomputed(2));
+
+  // After both seed columns are warm, replacing an external arc in
+  // this DAG needs neither a second arc array nor new adjacency storage.
+  struct Counter final : std::pmr::memory_resource {
+    std::size_t allocations = 0, requested = 0;
+    bool fail = false;
+    void* do_allocate(std::size_t bytes, std::size_t alignment) override {
+      if (fail) throw std::bad_alloc{};
+      ++allocations;
+      requested += bytes;
+      return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+    }
+    void do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override {
+      std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
+    }
+    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
+      return this == &other;
+    }
+  } counter;
+  GroundedJoins<Cell> compact(&counter);
+  const auto replace = [&](unsigned from) {
+    compact.Begin(6);
+    compact.Seed(0, {1});
+    compact.Seed(1, {2});
+    compact.Connect(0, 3);
+    compact.Connect(from, 2);
+    compact.Connect(2, 4);
+    compact.Connect(4, 5);
+    compact.Solve();
+    Check(compact.Value(5).bits == from + 1);
+  };
+  replace(0);
+  replace(0);
+  const auto warmed = counter.allocations;
+  replace(1);
+  replace(0);
+  Check(counter.allocations == warmed);
+
+  // Every vertex visits a different word of the retired rank bitmap.
+  // Verify that neither an exact hit nor the inline/tail transition
+  // leaks search marks into the next propagation.
+  for (bool reverse : {false, true}) for (unsigned length : {2U, 16U, 17U, 65U}) {
+    Counter memory;
+    GroundedJoins<Cell> local(&memory);
+    const auto point = [](unsigned i) { return 64 * i + 1; };
+    const auto build = [&](GroundedJoins<Cell>& graph, bool shortcut, unsigned seed) {
+      graph.Begin(point(length) + 1);
+      graph.Seed(point(0), {static_cast<std::uint8_t>(seed)});
+      for (unsigned i = 0; i < length; ++i) {
+        graph.Connect(point(i), point(i + 1));
+        graph.Connect(point(i), point(i));
+      }
+      graph.Connect(point(length), point(length));
+      graph.Connect(point(length), point(0));
+      // With the shortcut, both endpoint degrees are three. An extra
+      // exit makes the incoming column the shorter search direction.
+      if (reverse) graph.Connect(point(0), 0);
+      if (shortcut) graph.Connect(point(0), point(length));
+    };
+    const auto check = [&](bool shortcut, unsigned seed) {
+      GroundedJoins<Cell> cold;
+      build(cold, shortcut, seed);
+      cold.Solve();
+      build(local, shortcut, seed);
+      local.Solve();
+      for (unsigned i = 0; i <= length; ++i) {
+        Check(local.Value(point(i)).bits == seed);
+        Check(cold.Value(point(i)) == local.Value(point(i)));
+      }
+    };
+    check(true, 3);
+    check(true, 3);
+    if (length == 17) {
+      // Interrupt the first queue spill after marking the stack prefix.
+      build(local, false, 3);
+      memory.fail = true;
+      bool interrupted = false;
+      try { local.Solve(); }
+      catch (const std::bad_alloc&) { interrupted = true; }
+      memory.fail = false;
+      Check(interrupted);
+      check(true, 3);
+      check(true, 3);
+    }
+    const auto ready = memory.allocations;
+    const auto bytes = memory.requested;
+    check(false, 3);
+    for (unsigned i = 0; i <= point(length); ++i) Check(!local.Recomputed(i));
+    if (length <= 16) Check(memory.allocations == ready);
+    // A single spill entry must not allocate a full-graph visited map.
+    if (length == 17) Check(memory.requested - bytes < point(length) / 8);
+    check(true, 1);
+    check(false, 0);
+  }
+
+  // Only the two ends of this cycle need an equation graph. Independent
+  // joins and their direct users between those ends must still be classified
+  // but must not grow the method-owned SCC storage.
+  const auto binding_bytes = [](unsigned gap) {
+    Counter memory;
+    analysis::MethodAnalysisContext::Recovery::Grounded owner(&memory);
+    FlowKindScratch scratch;
+    const auto last = gap + 2;
+    FlowKindScratch::BindingReplay pass(scratch, 0, last + 1);
+    pass.FinishReads();
+    for (unsigned j = 1; j <= last; ++j) {
+      const auto start = pass.Size();
+      const unsigned input = j == 1 ? last : j == last ? 1 : j == 2 ? 0 : j - 1;
+      pass.Append({input}, {j}, {}, false);
+      pass.Append({0}, {j}, {}, false);
+      pass.Group(start);
+    }
+    Check(pass.NeedsSolve());
+    owner.ClassifyBindings(scratch, 0);
+    Check(owner.mixed.empty() && scratch.forwards.size() == 2 * last);
+    for (const auto& arm : scratch.forwards)
+      Check(arm.common && !arm.mixed && !arm.pending_origin);
+    return memory.requested;
+  };
+  const auto pair_bytes = binding_bytes(0);
+  Check(pair_bytes && binding_bytes(513) == pair_bytes);
+
+  // A forward reference cannot alter a conflict between two direct
+  // producers. Keep every guard but do not build an SCC for this cycle.
+  // Removing the conflict must restore the pending edge and its support.
+  for (bool late : {false, true}) {
+    Counter memory;
+    analysis::MethodAnalysisContext::Recovery::Grounded owner(&memory);
+    owner.mixed.reserve(2);
+    const auto before = memory.allocations;
+    FlowKindScratch scratch;
+    const auto classify = [&](bool conflict, bool rebuild) {
+      FlowKindScratch::BindingReplay pass(scratch, 0, 4);
+      pass.FinishReads();
+      if (!late) pass.Append({3}, {2}, {}, false);
+      pass.Append({0}, {2}, {}, false);
+      if (!late) pass.Append({3}, {2}, {}, false);
+      pass.Append({conflict ? 1U : 0U}, {2}, {}, false);
+      if (late) {
+        pass.Append({3}, {2}, {}, false);
+        pass.Append({3}, {2}, {}, false);
+      }
+      pass.Group(0);
+      pass.Append({2}, {3}, {}, false);
+      pass.Append({2}, {3}, {}, false);
+      pass.Group(4);
+      const bool solve = pass.NeedsSolve();
+      Check(solve == rebuild);
+      if (solve) owner.ClassifyBindings(scratch, 0);
+      pass.Publish(owner.mixed.size());
+      Check(owner.mixed.size() == (conflict ? 2U : 0U));
+      Check(scratch.forwards.size() == 6);
+      for (const auto& arm : scratch.forwards)
+        Check(!arm.pending_origin && arm.mixed == conflict && arm.common != conflict);
+    };
+    classify(true, true);
+    classify(true, false);
+    Check(memory.allocations == before);
+    classify(false, true);
+    Check(memory.allocations > before);
+    classify(false, false);
+    classify(true, true);
+  }
+
+  // Split a small component in the middle of a larger graph, leaving
+  // ranks on both sides intact. Replacing the sole outgoing edge of 130
+  // by 97 -> 64 leaves a smaller cycle with a different minimum member.
+  // Neither the full CSR nor a second method-owned rank map is needed.
+  {
+    GroundedJoins<Cell> local(&counter);
+    const auto build = [&](GroundedJoins<Cell>& graph, bool split, unsigned low, unsigned high) {
+      graph.Begin(260);
+      graph.Seed(31, {static_cast<std::uint8_t>(low)});
+      graph.Seed(130, {static_cast<std::uint8_t>(high)});
+      graph.Seed(201, {1});
+      graph.Connect(0, 1);
+      graph.Connect(1, 0);
+      graph.Connect(31, 64);
+      graph.Connect(64, 97);
+      graph.Connect(97, 130);
+      if (split) graph.Connect(97, 64);
+      else graph.Connect(130, 31);
+      graph.Connect(97, 150);
+      graph.Connect(201, 202);
+      graph.Connect(202, 201);
+      graph.Solve();
+    };
+    build(local, false, 1, 2);
+    build(local, false, 1, 2);
+    const auto before_split = counter.allocations;
+    for (const unsigned bits : {9U, 6U, 4U, 0U, 2U}) {
+      GroundedJoins<Cell> cold;
+      build(cold, true, bits & 3U, bits >> 2);
+      build(local, true, bits & 3U, bits >> 2);
+      Check(counter.allocations == before_split);
+      Check(!local.Recomputed(0) && !local.Recomputed(201));
+      for (unsigned id = 0; id < 260; ++id) {
+        Check(local.Value(id) == cold.Value(id));
+        std::vector<unsigned> actual, expected;
+        local.VisitInputs(id, [&](unsigned from) { actual.push_back(from); });
+        cold.VisitInputs(id, [&](unsigned from) { expected.push_back(from); });
+        Check(actual == expected);
+      }
+      for (unsigned id : {31U, 64U, 97U, 150U}) Check(local.Value(id).bits == (bits & 3U));
+      Check(local.Value(130).bits == ((bits & 3U) | (bits >> 2)));
+    }
+  }
+
+  // A single replacement splits one SCC and creates another. Before the
+  // merge its sources have different values. Afterward only current seeds
+  // may support the cycle, including when its two bits vanish separately.
+  {
+    GroundedJoins<Cell> local(&counter);
+    const auto build = [&](GroundedJoins<Cell>& graph, bool merge, unsigned bits) {
+      graph.Begin(260);
+      graph.Seed(9, {1});
+      graph.Seed(32, {static_cast<std::uint8_t>(bits & 1U)});
+      graph.Seed(97, {static_cast<std::uint8_t>(bits & 2U)});
+      graph.Seed(201, {2});
+      graph.Connect(8, 9);
+      graph.Connect(32, 64);
+      graph.Connect(64, 97);
+      if (merge) graph.Connect(130, 32);
+      else graph.Connect(9, 8);
+      graph.Connect(97, 130);
+      graph.Connect(64, 140);
+      graph.Connect(201, 202);
+      graph.Connect(202, 201);
+      graph.Solve();
+    };
+    build(local, false, 3);
+    build(local, false, 3);
+    const auto before_edit = counter.allocations;
+    for (bool merge : {true, false, true}) {
+      for (unsigned bits : {3U, 2U, 0U, 1U, 3U}) {
+        GroundedJoins<Cell> cold;
+        build(cold, merge, bits);
+        build(local, merge, bits);
+        Check(counter.allocations == before_edit);
+        Check(!local.Recomputed(201) && !local.Recomputed(202));
+        Check(local.Value(8).bits == (merge ? 0U : 1U));
+        Check(local.Value(140).bits == (merge ? bits : (bits & 1U)));
+        for (unsigned id = 0; id < 260; ++id) {
+          Check(local.Value(id) == cold.Value(id));
+          std::vector<unsigned> actual, expected;
+          local.VisitInputs(id, [&](unsigned from) { actual.push_back(from); });
+          cold.VisitInputs(id, [&](unsigned from) { expected.push_back(from); });
+          Check(actual == expected);
+        }
+      }
+    }
+  }
+
   // Exhaust all edge sets on three vertices, including self loops. Change
   // one edge at a time and compare to independent cold path propagation.
+  unsigned prior_edges = 0;
+  unsigned prior_values[3]{};
+  bool have_prior = false;
+  const auto singleton = [](unsigned bits) { return bits == 1 || bits == 2; };
   for (unsigned seeds : {1U, 3U, 0U, 2U}) {
     for (unsigned n = 0; n < 512; ++n) {
       const auto edges = n ^ (n >> 1);
@@ -2993,11 +7115,39 @@ void IncrementalJoinRetraction() {
         joins.Seed(i, {static_cast<std::uint8_t>(cold[i])});
       for (unsigned e = 0; e < 9; ++e)
         if (edges & (1U << e)) joins.Connect(e / 3, e % 3);
-      joins.Solve();
+      bool invalidated[3]{};
+      joins.Solve([&](Cell a, Cell b) { return singleton(a.bits) == singleton(b.bits); },
+                  [&](unsigned id) { Check(id < 3); invalidated[id] = true; });
       for (unsigned pass = 0; pass < 3; ++pass)
         for (unsigned e = 0; e < 9; ++e)
           if (edges & (1U << e)) cold[e % 3] |= cold[e / 3];
-      for (unsigned i = 0; i < 3; ++i) Check(joins.Value(i).bits == cold[i]);
+      for (unsigned i = 0; i < 3; ++i) {
+        Check(joins.Value(i).bits == cold[i]);
+        if (have_prior) {
+          // Compare actual expansion inputs, including internal SCC edges
+          // and a changed producer feeding a still-mixed consumer.
+          bool changed = false;
+          for (unsigned from = 0; from < 3; ++from) {
+            const auto mask = 1U << (from * 3 + i);
+            changed |= ((prior_edges ^ edges) & mask) != 0;
+            changed |= (edges & mask) && singleton(prior_values[from]) != singleton(cold[from]);
+          }
+          Check(invalidated[i] == changed);
+        }
+        unsigned expected = 3;
+        joins.VisitInputs(i, [&](unsigned from) {
+          while (expected && !(edges & (1U << ((expected - 1) * 3 + i)))) --expected;
+          Check(expected && from == expected - 1);
+          --expected;
+        });
+        while (expected) {
+          --expected;
+          Check(!(edges & (1U << (expected * 3 + i))));
+        }
+      }
+      prior_edges = edges;
+      for (unsigned i = 0; i < 3; ++i) prior_values[i] = cold[i];
+      have_prior = true;
     }
   }
 }
@@ -3034,6 +7184,7 @@ void GroundedForwarding() {
     const auto run = [&](bool project) {
       const auto states = std::get<FlowValueStates>(
           BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, project));
+      Check(states.read_sources.empty());  // The join is its own source.
       Check(std::ranges::count(states.states, LiveBinding{{3},{1}}) == (project ? 0 : 1));
       return std::get<FlowNormalKinds>(AnalyzeFlowNormalKinds(f.tree, flow, states, input, &completion));
     };
@@ -3043,6 +7194,20 @@ void GroundedForwarding() {
     Check(cold.executable == compact.executable && cold.reached == compact.reached);
     Check(cold.reached[3]);
     Check((cold.truths[f.reads.front().value] == TruthDomains::One(TruthDomain::kUndefined)) != late);
+    {
+      auto mixed = flow;
+      mixed.references.push_back({{0}, {1}, FlowReferenceKind::kWrite, f.reads.front()});
+      mixed.references.push_back({{3}, {1}, FlowReferenceKind::kRead, f.reads.front()});
+      mixed.references.push_back(flow.references.front());
+      auto projected = std::get<FlowValueStates>(
+          BuildFlowValueStates(mixed, nullptr, &f.tree, &completion, nullptr, nullptr, true));
+      Check(projected.read_sources.size() == 4);
+      Check(projected.read_sources[0].value == 4 && projected.read_sources[2].value == 1 &&
+            projected.read_sources[3].value == 4);
+      const auto identity = std::get<FlowValueStates>(
+          BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, true, &projected));
+      Check(identity.read_sources.empty());
+    }
     // A previous candidate admitted only the undefined arm. If grounding
     // widens the selector, both physical successors must become reachable.
     flow.events.resize(7);
@@ -3077,12 +7242,175 @@ void GroundedForwarding() {
       Check(warm.truths == reference.truths && warm.expressions == reference.expressions);
       Check(warm.reached[5] == (late || kind == FlowEventKind::kNullishBranch));
       Check(warm.reached[6] == (late || kind == FlowEventKind::kTruthBranch));
+      // With consumer-owned guards the last value may arrive after
+      // reachability. Its normal successor must still admit both arms
+      // when grounding widens a previously settled selector.
+      FlowKindScratch scratch;
+      RecoveryFlow::BindingTransfers units(flow, scratch.binding_units);
+      ProjectionEquations equations(f.tree, warm_input, scratch);
+      FlowTraversal::Replay replay(method.candidate.traversal, flow);
+      SolvedEventProofs proofs;
+      const auto projected = std::get<FlowNormalKinds>(SolveProjectionDomains(
+          f.tree, flow, states, completion, program, equations, units, proofs, ResultCoverage::kMethodIndex, &replay));
+      Check(projected.reached == reference.reached && projected.executable == reference.executable);
+      Check(projected.activated_edges == reference.activated_edges);
+      Check(projected.truths == reference.truths && projected.expressions == reference.expressions);
+      Check(projected.initialized_reads == reference.initialized_reads);
     }
   }
 }
 
 // Both arms are private forwarding paths, with distinct definitions behind
 // them. Delete the second ingress, change its definition and restore it.
+void LinearProofWithdrawal() {
+  Fixture f(1, false);
+  const auto site = *std::get<DeclarationStmt>(
+      f.tree.statements[f.declarations.front().value].statement).initializer;
+  f.original.values.push_back({analysis::OpResult{{0}}, analysis::ValueKinds::Number(), {}});
+  f.original.operations.push_back({{0}, {0}, 0, analysis::ValueId{0}, analysis::LanguageEffect::kNone,
+      analysis::LanguageEffect::kNone, analysis::ExceptionalCompletion::kImpossible,
+      analysis::ValueLife::kLive, {0}, site, {}, site, site});
+  auto input = f.Input();
+  analysis::MethodAnalysisContext::Recovery method(f.tree, &f.original, f.order, f.equations, f.plan.primitives);
+  auto warm = input;
+  warm.method = &method;
+  warm.canonical_order = method.Order();
+  std::vector<ExpressionEvaluation> effects(f.equations.size(), ExpressionEvaluation::kRequired);
+  std::vector<std::uint8_t> stores(f.equations.size());
+  FlowEffectInput completion{effects, stores, effects, {}};
+  FlowKindScratch scratch;
+  constexpr unsigned last = 4096;
+  enum class Consumer { kShared, kAtPort, kAtEntry };
+  for (bool cycle : {false, true}) for (bool reverse : {false, true}) {
+    for (auto consumer : {Consumer::kShared, Consumer::kAtPort, Consumer::kAtEntry})
+    for (bool changed : {false, true, false}) {
+      RecoveryFlow flow;
+      flow.events.resize(last + 1);
+      flow.bindings.resize(f.tree.symbols.size());
+      flow.statements.resize(f.tree.statements.size());
+      flow.expressions.resize(f.equations.size());
+      flow.original_effects.resize(f.equations.size());
+      // A literal has no binding proof of its own to lose. Only the
+      // incoming control path can withdraw this event's certificate.
+      // A result port in the middle of the chain also feeds an observer
+      // outside the cycle. Only the expression can notify that observer.
+      flow.original = &f.original;
+      const FlowPoint port{last / 2};
+      flow.expressions[site.value] = port;
+      flow.original_results.push_back(FlowOriginalResult{site, port, port});
+      const bool shared = consumer == Consumer::kShared;
+      const FlowPoint action = consumer == Consumer::kAtPort ? port : FlowPoint{0};
+      flow.events[action.value].expression = site;
+      if (shared) {
+        flow.events[last].expression = site;
+      } else {
+        // A sole action at the port is already revoked on withdrawal.
+        // An action at entry is still live and must receive the same
+        // withdrawal even though the literal's value is fixed.
+        flow.actions.resize(f.equations.size());
+        flow.actions[site.value] = FlowAction{action, {action.value + 1}, {}};
+      }
+      flow.original_effects[site.value] = SourceEffects{};
+      for (auto& event : flow.events) event.provenance = FlowProvenance::kPreserved;
+      if (changed) flow.events[1].provenance = FlowProvenance::kChanged;
+      const auto link = [&](unsigned from, unsigned to) {
+        const auto edge = flow.edges.size();
+        flow.edges.push_back({{from}, {to}, FlowCompletion::kNormal,
+                              flow.events[to].incoming, flow.events[from].outgoing});
+        flow.events[to].incoming = edge;
+        flow.events[from].outgoing = edge;
+      };
+      // The changed arm reaches the shared chain before or after it
+      // settles. Neither the backedge nor a rejected trial may sustain it.
+      link(0, reverse ? 1 : 2);
+      link(0, reverse ? 2 : 1);
+      for (unsigned i = 1; i < last; ++i) link(i, i + 1);
+      if (cycle) link(last, 2);
+      FlowInitializationProgram program;
+      program.owner = &flow;
+      program.topology = flow.TopologyStamp();
+      program.events = flow.events.size();
+      program.completions = flow.edges.size();
+      const auto cold_states = std::get<FlowValueStates>(
+          BuildFlowValueStates(flow, nullptr, &f.tree, &completion));
+      const auto cold = std::get<FlowNormalKinds>(
+          AnalyzeFlowNormalKinds(f.tree, flow, cold_states, input, &completion, &program));
+      RecoveryFlow::BindingTransfers units(flow, scratch.binding_units);
+      const auto states = std::get<FlowValueStates>(
+          BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, true, nullptr, nullptr, &units));
+      ProjectionEquations equations(f.tree, warm, scratch);
+      FlowTraversal::Replay replay(method.candidate.traversal, flow);
+      SolvedEventProofs proofs;
+      const auto delta = std::get<FlowNormalKinds>(SolveProjectionDomains(
+          f.tree, flow, states, completion, program, equations, units, proofs, ResultCoverage::kMethodIndex, &replay));
+      Check(delta.reached == cold.reached && delta.executable == cold.executable);
+      Check(delta.expressions == cold.expressions && delta.truths == cold.truths);
+      Check(method.candidate.traversal.ResultUser(port.value) == site);
+      Check(proofs.Matches(flow));
+      Check(bool(cold.original_effects[action.value]) == !changed);
+      Check(bool(cold.original_effects[last]) == (shared && !changed));
+      Check(scratch.nodes[site.value].changed == changed);
+      Check(scratch.nodes[scratch.nodes.size() - flow.events.size() + action.value].changed == changed);
+      for (unsigned i = 0; i <= last; ++i)
+        Check(proofs.Get(i).original_effect_valid == bool(cold.original_effects[i]));
+    }
+  }
+}
+
+void ActiveBindingRetraction() {
+  using Grounded = analysis::MethodAnalysisContext::Recovery::Grounded;
+  using K = analysis::ValueKinds;
+  PhaseArena memory;
+  Grounded owner(&memory);
+  FlowKindScratch scratch;
+  owner.mixed.resize(4);
+  scratch.aliases.Reset(4);
+  for (unsigned i = 0; i < 4; ++i) {
+    scratch.aliases.SetMixed(i, i);
+    scratch.joins.push_back({i, i + 1});
+  }
+  const auto compare = [&](bool ingress, bool back, bool widen, bool exact) {
+    scratch.forwards.clear();
+    scratch.forward_heads.assign(4, {});
+    scratch.work_values = {K::Boolean(), {}, widen ? K::String() : K{}, K::Number()};
+    std::array<TruthDomains, 4> truth{TruthDomains::Truthy(), {},
+        widen ? TruthDomains::One(TruthDomain::kFalsy) : TruthDomains{}, TruthDomains::Truthy()};
+    // First four rows carry the current slot identities. Actual adjacency
+    // comes exclusively from the subscribed rows below.
+    for (unsigned i = 0; i < 4; ++i) {
+      scratch.forwards.push_back({{0}, {i}, {}});
+      scratch.forwards.back().mixed = true;
+    }
+    const auto link = [&](unsigned from, unsigned to) {
+      const FlowLink edge{scratch.forwards.size()};
+      scratch.forwards.push_back({{from}, {to}, scratch.forward_heads[from]});
+      scratch.forwards.back().mixed = true;
+      scratch.forward_heads[from] = edge;
+    };
+    if (ingress) link(0, 1);
+    link(1, 2);
+    if (back) link(2, 1);
+    const auto& graph = owner.CloseBindings(scratch, 0, truth);
+    std::array<NormalValueDomain, 4> cold;
+    for (unsigned i = 0; i < 4; ++i) cold[i] = {scratch.work_values[i], truth[i]};
+    for (unsigned pass = 0; pass < cold.size(); ++pass) {
+      if (ingress) cold[1] = cold[1].Join(cold[0]);
+      cold[2] = cold[2].Join(cold[1]);
+      if (back) cold[1] = cold[1].Join(cold[2]);
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+      Check(graph.Value(i).value == cold[i]);
+      if (exact) Check(!graph.Recomputed(i));
+    }
+  };
+  compare(true, true, true, false);
+  compare(true, true, true, true);
+  compare(true, true, false, false);
+  compare(false, true, false, false);
+  compare(false, false, true, false);
+  compare(true, true, true, false);
+}
+
 void MixedJoinTransitions() {
   Fixture f(1, false);
   auto input = f.Input();
@@ -3095,9 +7423,14 @@ void MixedJoinTransitions() {
   std::vector<ExpressionEvaluation> effects(f.equations.size(), ExpressionEvaluation::kRequired);
   std::vector<std::uint8_t> stores(f.equations.size());
   FlowEffectInput completion{effects, stores, effects, {}};
-  const auto run = [&](bool second, bool defined) {
+  // Keep the candidate workspace across edits, just like the planner.
+  // The independent reference still constructs a new workspace every time.
+  FlowKindScratch scratch;
+  enum class SeedOrder { kGuarded, kCycle, kEarly, kEarlyThenWiden, kSaturate, kPending, kPendingThenWiden };
+  const auto run = [&](bool second, bool defined, bool seeded = true,
+                       SeedOrder order = SeedOrder::kGuarded, unsigned gap = 0) {
     RecoveryFlow flow;
-    flow.events.resize(5);
+    flow.events.resize(5 + gap);
     flow.bindings.resize(f.tree.symbols.size());
     flow.bindings[1].exposure = FlowBindingExposure::kPrivate;
     flow.definitions.push_back({{0}, {1}, FlowDefinitionKind::kUndefined});
@@ -3112,14 +7445,59 @@ void MixedJoinTransitions() {
       flow.events[to].incoming = id;
       flow.events[from].outgoing = id;
     };
-    link(0,1); link(1,4); link(1,2); link(2,3);
+    link(0,1); link(1,4);
+    // Move the shared guard onto a distant physical page without adding
+    // executable inputs. Each padding event belongs to a disconnected ring.
+    for (unsigned i = 0; i < gap; ++i) link(5 + i, 5 + ((i + 1) % gap));
+    link(1,2); link(2,3);
     if (second) link(3,4);
     FlowInitializationProgram program;
     program.owner = &flow;
     program.topology = flow.TopologyStamp();
     program.events = flow.events.size();
     program.completions = flow.edges.size();
-    program.observations.emplace_back(FlowInitializationValue::kInitialized);
+    // A guarded cycle has one initialized ingress and an optional second
+    // witness. Keep the same guards while changing only that witness.
+    using Init = FlowInitializationId;
+    using Literal = FlowInitializationValue;
+    program.states = 4;
+    program.observations.emplace_back(Init{1});
+    const bool pending = order == SeedOrder::kPending || order == SeedOrder::kPendingThenWiden;
+    if (order == SeedOrder::kCycle) {
+      // Subscribe the cycle before a real edge supplies its first witness.
+      program.clauses.push_back({{1}, Init{0}, {}});
+      program.clauses.push_back({{2}, Init{1}, {}});
+      program.clauses.push_back({{1}, Init{2}, {}});
+      if (seeded) program.clauses.push_back({{0}, Literal::kInitialized, 0});
+    } else if (order == SeedOrder::kGuarded) {
+      if (seeded) program.clauses.push_back({{0}, Literal::kInitialized, 0});
+      program.clauses.push_back({{1}, Init{0}, 1});
+    } else {
+      // An older subscriber queues state 0 before two newer ones sample it.
+      // A second widening must invalidate the whole prefix before dispatch.
+      if (pending) program.clauses.push_back({{3}, Init{0}, {}});
+      program.clauses.push_back({{0}, Literal::kInitialized, {}});
+      if (order == SeedOrder::kSaturate) {
+        program.clauses.push_back({{0}, Init{0}, {}});
+        program.clauses.push_back({{1}, Literal::kUninitialized, {}});
+      }
+      program.clauses.push_back({{1}, Init{0}, {}});
+      if (pending) program.clauses.push_back({{2}, Init{0}, {}});
+      if (order == SeedOrder::kPendingThenWiden)
+        program.clauses.push_back({{0}, Literal::kUninitialized, {}});
+      if (order == SeedOrder::kEarlyThenWiden) {
+        // The live chain must keep both consumers of the same source.
+        program.clauses.push_back({{3}, Init{0}, {}});
+        program.clauses.push_back({{0}, Literal::kUninitialized, {}});
+      }
+    }
+    program.clauses.push_back({{2}, Init{1}, gap + 2});
+    // Same physical guard, different targets. Linking one active clause
+    // must not disturb traversal of the remaining guard subscribers.
+    program.clauses.push_back({{3}, Init{1}, gap + 2});
+    program.clauses.push_back({{1}, Init{2}, gap + 3});
+    if (second)
+      program.clauses.push_back({{2}, defined ? Literal::kUninitialized : Literal::kInitialized, gap + 4});
     const auto solve = [&](bool warm) {
       const auto states = std::get<FlowValueStates>(
           BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, warm));
@@ -3128,8 +7506,49 @@ void MixedJoinTransitions() {
     };
     const auto reference = solve(false);
     const auto actual = solve(true);
+    Check(program.owner == &flow);
     Check(actual.expressions == reference.expressions && actual.truths == reference.truths);
     Check(actual.executable == reference.executable && actual.reached == reference.reached);
+    RecoveryFlow::BindingTransfers units(flow, scratch.binding_units);
+    const auto states = std::get<FlowValueStates>(
+        BuildFlowValueStates(flow, nullptr, &f.tree, &completion, nullptr, nullptr, true, nullptr, nullptr, &units));
+    ProjectionEquations equations(f.tree, warm_input, scratch);
+    FlowTraversal::Replay replay(method.candidate.traversal, flow);
+    SolvedEventProofs event_proofs;
+    const auto delta = std::get<FlowNormalKinds>(SolveProjectionDomains(
+        f.tree, flow, states, completion, program, equations, units, event_proofs, ResultCoverage::kMethodIndex, &replay));
+    Check(delta.initialized_reads == reference.initialized_reads);
+    Check(delta.executable == reference.executable && delta.reached == reference.reached);
+    Check(delta.expressions == reference.expressions && delta.truths == reference.truths);
+    Check(!program.owner);
+    Check(scratch.initialization_states[3] == scratch.initialization_states[1]);
+    if (pending) {
+      for (const auto i : {2, 3})
+        Check(std::get<FlowInitializationFrontier>(program.clauses[i].input).first == FlowLink{0});
+      Check(scratch.initialization_states[2] == scratch.initialization_states[0]);
+    }
+    const bool mixed_seed = order == SeedOrder::kEarlyThenWiden || order == SeedOrder::kSaturate ||
+                            order == SeedOrder::kPendingThenWiden;
+    const bool initialized = seeded && !(second && defined) && !mixed_seed;
+    Check(bool(delta.initialized_reads[f.reads.front().value]) == initialized);
+    if (mixed_seed)
+      Check(scratch.initialization_states[1] == FlowKindScratch::InitializationState::kMixed);
+    if (order == SeedOrder::kSaturate) {
+      // Neither a self edge nor a newly saturated consumer needs a link.
+      Check(!scratch.initialization_heads[0]);
+      Check(scratch.initialization_states[0] == FlowKindScratch::InitializationState::kInitialized);
+      Check(scratch.initialization_states[2] == FlowKindScratch::InitializationState::kMixed);
+    }
+    if (!seeded && !second) {
+      for (const auto state : scratch.initialization_states)
+        Check(state == FlowKindScratch::InitializationState::kUnreachable);
+    }
+    Check(event_proofs.Matches(flow));
+    for (std::size_t i = 0; i < flow.events.size(); ++i) {
+      const auto proof = event_proofs.Get(i);
+      Check(proof.read_completion == reference.read_completions[i]);
+      Check(proof.original_effect_valid == bool(reference.original_effects[i]));
+    }
     const auto truth = actual.truths[f.reads.front().value];
     Check((truth & TruthDomains::Truthy()).Empty() == !(second && defined));
     if (second && defined) {
@@ -3139,6 +7558,23 @@ void MixedJoinTransitions() {
   };
   run(true, true);
   run(true, true);
+  run(false, true);
+  run(true, true, true, SeedOrder::kGuarded, 512);
+  run(false, true, true, SeedOrder::kGuarded, 512);
+  run(false, true, false); // Remove the last seed without removing the cycle.
+  run(false, true, true, SeedOrder::kCycle);
+  Check(method.grounded && method.grounded->active && method.grounded->active->Value(2).bits == 2);
+  run(false, true, true, SeedOrder::kCycle);
+  Check(!method.grounded->active->Recomputed(2));
+  run(false, true, false, SeedOrder::kCycle);
+  run(true, true, true, SeedOrder::kCycle);
+  run(false, true, true, SeedOrder::kCycle);
+  run(false, true, true, SeedOrder::kEarly);
+  run(false, true, true, SeedOrder::kEarlyThenWiden);
+  run(false, true, true, SeedOrder::kSaturate);
+  run(false, true, true, SeedOrder::kPending);
+  run(false, true, true, SeedOrder::kPendingThenWiden);
+  run(false, true, true, SeedOrder::kEarly);
   run(false, true);
   run(true, false);
   run(true, true);
@@ -3172,7 +7608,7 @@ void CanonicalBoundaries() {
       const LiveBinding key{{point}, {binding}};
       const auto at = std::lower_bound(result.states.begin(), result.states.end(), key);
       Check(at != result.states.end() && *at == key);
-      return result.canonical[at - result.states.begin()].value;
+      return result.CanonicalPoint(at - result.states.begin()).value;
     };
     for (unsigned read : {5U, 6U}) {
       Check(source(read, 0) == (loop ? 4U : 3U));
@@ -3208,16 +7644,99 @@ void SharedPhysicalPredecessors() {
 
     auto initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
     const auto adjacency = initialization.reachability.Take(flow);
-    Check(!adjacency.points[length]);
-    Check(adjacency.incoming[1].Only() == FlowLink{0});
-    Check(!adjacency.incoming[2].Only());
-    Check(adjacency.incoming[3].Only() == FlowLink{2});
+    Check(!adjacency.Points()[length]);
+    Check(adjacency.Incoming()[1].Only() == FlowLink{0});
+    Check(!adjacency.Incoming()[2].Only());
+    Check(adjacency.Incoming()[3].Only() == FlowLink{2});
 
-    initialization = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
-    const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(flow, &initialization.reachability));
-    const auto independent = std::get<FlowValueStates>(BuildFlowValueStates(flow));
-    Check(shared.reachable == independent.reachable && shared.states == independent.states &&
-        shared.canonical == independent.canonical);
+    Check(!initialization.reachability.Available());
+    // The first projection and subsequent matches pin the same immutable
+    // predecessor column. A local boundary must not reset that column.
+    std::weak_ptr<const FlowTopologyIndex> lifetime;
+    {
+      RecoveryTopology topology;
+      const auto build = [&] {
+        return std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow, nullptr, &topology));
+      };
+      auto first = build();
+      auto next = build();
+      lifetime = topology.Index();
+      const auto a = first.reachability.Take(flow);
+      const auto b = next.reachability.Take(flow);
+      Check(a.Incoming().data() == topology.Index()->incoming.data());
+      Check(b.Incoming().data() == a.Incoming().data());
+      Check(a.Points().data() == topology.Index()->reachable.data());
+      Check(b.Points().data() == a.Points().data());
+      Check(a.owned_points.empty() && b.owned_points.empty());
+      Check(std::ranges::equal(a.Points(), adjacency.Points()));
+      Check(a.Incoming()[1].Only() == FlowLink{0} && !a.Incoming()[2].Only());
+      initialization = build();
+    }
+    Check(!lifetime.expired() && initialization.reachability.Available());
+    {
+      const auto shared = std::get<FlowValueStates>(BuildFlowValueStates(flow, &initialization.reachability));
+      Check(!lifetime.expired() && !initialization.reachability.Available());
+      Check(shared.Reachable().data() == lifetime.lock()->reachable.data());
+      const auto independent = std::get<FlowValueStates>(BuildFlowValueStates(flow));
+      Check(std::ranges::equal(shared.Reachable(), independent.Reachable()) &&
+          shared.states == independent.states && shared.canonical == independent.canonical);
+    }
+    Check(lifetime.expired());
+
+    // Connect the formerly dead predecessor. The physical heads now
+    // describe the reachable graph, including both completions of 1 -> 2.
+    add({0}, {length}, FlowCompletion::kNormal);
+    const auto direct_program = [&] {
+      return std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+    };
+    auto full = direct_program();
+    const auto direct = full.reachability.Take(flow);
+    const auto* heads = std::get_if<FlowReachability::PhysicalHeads>(&direct.incoming);
+    Check(heads && heads->Matches(flow) && direct.Incoming().empty());
+    Check(std::ranges::all_of(direct.Points(), [](auto flag) { return flag == 1; }));
+    Check(!heads->Only(0) && !heads->Only(1) && !heads->Only(2));
+    Check(heads->Only(3) == FlowLink{2});
+    auto candidate = direct_program();
+    const auto borrowed = std::get<FlowValueStates>(BuildFlowValueStates(flow, &candidate.reachability));
+    const auto cold = std::get<FlowValueStates>(BuildFlowValueStates(flow));
+    Check(borrowed.states == cold.states && borrowed.canonical == cold.canonical);
+    Check(std::ranges::equal(borrowed.Reachable(), cold.Reachable()));
+
+    // Capture detaches the verified physical heads while recording them.
+    // Poison every retained slot, including the root with no predecessor.
+    RecoveryTopology topology;
+    FlowInitializationBuffers buffers;
+    buffers.incoming.resize(flow.events.size());
+    for (auto& slot : buffers.incoming) slot.Add(0);
+    const auto* spare = buffers.incoming.data();
+    auto cached = std::get<FlowInitializationProgram>(
+        BuildFlowInitializationProgram(flow, nullptr, &topology, nullptr, &buffers));
+    const auto indexed = cached.reachability.Take(flow);
+    Check(indexed.Incoming().size() == flow.events.size());
+    Check(indexed.Incoming().data() == spare && buffers.incoming.empty());
+    Check(topology.VerifiedLinks() && indexed.Incoming().data() == topology.Index()->incoming.data());
+    Check(std::ranges::equal(indexed.Points(), direct.Points()));
+    for (std::size_t i = 0; i < flow.events.size(); ++i)
+      Check(indexed.Incoming()[i].Only() == heads->Only(i));
+
+    // A stale dominance result or an incomplete incoming chain cannot
+    // certify the shortcut, even though outgoing reachability is intact.
+    const auto prior = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+    ++flow.edge_activity_revision;
+    Check(!heads->Matches(flow) && !FlowReachability::PhysicalHeads::Check(flow, prior));
+    flow.events[3].incoming.reset();
+    auto fallback = direct_program();
+    const auto reconstructed = fallback.reachability.Take(flow);
+    Check(reconstructed.Incoming().size() == flow.events.size());
+    Check(reconstructed.Incoming()[3].Only() == FlowLink{2});
+    Check(indexed.Incoming()[3].Only() == FlowLink{2} && !topology.Matches(flow));
+    RecoveryTopology incomplete;
+    auto repaired = std::get<FlowInitializationProgram>(
+        BuildFlowInitializationProgram(flow, nullptr, &incomplete));
+    const auto filtered = repaired.reachability.Take(flow);
+    Check(!incomplete.VerifiedLinks() && incomplete.Matches(flow));
+    for (std::size_t i = 0; i < flow.events.size(); ++i)
+      Check(filtered.Incoming()[i].Only() == reconstructed.Incoming()[i].Only());
   }
 }
 // A deliberately conservative result equation remains Language while a loop
@@ -3261,7 +7780,9 @@ void CapturedEffectClosure(bool reverse,bool unknown) {
   Check(solved.expressions[update.value]==analysis::ValueKinds::Language());
   Check(solved.captured_inputs[0]==(unknown?analysis::ValueKinds::Language():analysis::ValueKinds::Number()));
   Check(static_cast<bool>(solved.executable[thrown])==unknown);
-  auto stale=completion;stale.input_kinds=solved.captured_inputs;
+  const std::array<FlowLink, 1> sources{FlowLink{0}};
+  const FlowCapturedDomains stale_capture{sources, solved.captured_inputs};
+  auto stale=completion;stale.captures=&stale_capture;
   Check(std::get<TreeStructureError>(CheckedFlowNormalKinds(tree,flow,live,f.Input(),&stale))==TreeStructureError::kOwnership);
 }
 std::uint64_t CapturedInputCosts(unsigned count,bool reverse) {
@@ -3279,8 +7800,10 @@ std::uint64_t CapturedInputCosts(unsigned count,bool reverse) {
   if(count<=201) {
     const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(model.flow));
     const auto oracle=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(f.tree,model.flow,live,f.Input()));
-    Check(oracle.expressions==model.expressions.kinds);
-    for(const auto& input:oracle.captured_inputs)Check(input==analysis::ValueKinds::Number());
+    Check(oracle.expressions==model.flow.normal_kinds);
+    Check(oracle.captured_inputs.size() == model.flow.captured_inputs.size());
+    for (std::size_t i = 0; i < oracle.captured_inputs.size(); ++i)
+      Check(oracle.captured_inputs[i] == model.flow.captured_inputs[i].kinds);
     Check(std::holds_alternative<RecoveryProjection>(PrepareRecoveryProjection(f.tree,f.Projection(),f.Input())));
   }
   std::cerr<<"captured inputs count="<<count<<" reverse="<<reverse<<" events="<<model.flow.events.size()<<" edges="<<model.flow.edges.size()
@@ -3371,8 +7894,8 @@ std::pair<std::uint64_t,std::size_t> ProjectionClosure(unsigned depth,bool known
   const auto model=std::get<RecoveryProjection>(PrepareRecoveryProjection(t,projection,projected_input));
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(model.flow));
   const auto final=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(t,model.flow,live,projected_input));
-  Check(model.expressions.kinds==final.expressions);
-  Check(model.expressions.kinds[result.value].IsNumber()==known);
+  Check(model.flow.normal_kinds==final.expressions);
+  Check(model.flow.normal_kinds[result.value].IsNumber()==known);
   const auto initialized=std::get<FlowInitializations>(AnalyzeFlowInitializations(model.flow));
   bool seen_late=false;
   for(const auto& reference:model.flow.references) {
@@ -3522,7 +8045,7 @@ std::pair<std::uint64_t,std::size_t> RawProjectionClosure(bool changed,RawClosur
   const auto final=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(t,model.flow,live,f.Input()));
   Check(final.expressions[result.value].IsFiniteNumber()==(edit==RawClosureEdit::kNone));
   Check(final.expressions[caught_read.value].IsFiniteNumber()==(edit==RawClosureEdit::kNone));
-  Check(model.expressions.kinds==final.expressions);
+  Check(model.flow.normal_kinds==final.expressions);
   if(resource) {
     Check(model.flow.original_exceptions.back()&&std::holds_alternative<FlowExcludedResourceFailure>(*model.flow.original_exceptions.back()));
     Check(!model.flow.original_actions.back());
@@ -3561,10 +8084,10 @@ std::pair<std::uint64_t,std::size_t> RawProjectionClosure(bool changed,RawClosur
     const auto unknown=std::get<RecoveryProjection>(PrepareRecoveryProjection(t,projection,incomplete));
     Check(FindOriginalPhase(unknown.flow,{2},analysis::ExceptionPhase::kCatch).has_value());
     Check(OriginalCatchKinds(unknown.flow,*gap.catches[2]).IsEmpty());
-    Check(unknown.expressions.kinds[caught_read.value].IsNumber()&&!unknown.expressions.kinds[caught_read.value].IsFiniteNumber());
+    Check(unknown.flow.normal_kinds[caught_read.value].IsNumber()&&!unknown.flow.normal_kinds[caught_read.value].IsFiniteNumber());
     const auto unknown_live=std::get<FlowLiveness>(AnalyzeFlowLiveness(unknown.flow));
     const auto independently=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(t,unknown.flow,unknown_live,incomplete));
-    Check(independently.expressions==unknown.expressions.kinds);
+    Check(independently.expressions==unknown.flow.normal_kinds);
     // A finally after the local catch does not change its incoming value.
     // The same cleanup before that catch must still withdraw raw provenance.
     auto cleanup=t;auto cleanup_plan=f.plan;auto cleanup_original=f.original;
@@ -3691,7 +8214,7 @@ void RawConditionalClosure(bool reverse) {
   std::vector<std::uint8_t> stable{1};auto projection=f.Projection();projection.stable_entries=stable;
   Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(t)));
   const auto model=std::get<RecoveryProjection>(PrepareRecoveryProjection(t,projection,f.Input()));
-  Check(model.expressions.kinds[result.value].IsNumber());
+  Check(model.flow.normal_kinds[result.value].IsNumber());
   const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(model.flow));
   const auto final=std::get<FlowNormalKinds>(CheckedFlowNormalKinds(t,model.flow,live,f.Input()));
   Check(final.expressions[result.value].IsNumber());
@@ -3834,7 +8357,7 @@ void ScopedExposedKinds(bool reverse,CellVisibility visibility) {
   model.flow.bindings[1].cell_access=visibility;
   const auto after_callback=visibility==CellVisibility::kClosed?analysis::ValueKinds::Number():analysis::ValueKinds::Language();
   Check(std::holds_alternative<ScopeBindingLifetime>(model.flow.bindings[1].lifetime));
-  Check(model.expressions.kinds[f.reads[0].value].IsNumber());
+  Check(model.flow.normal_kinds[f.reads[0].value].IsNumber());
   bool observable=false;
   for(const auto& definition:model.flow.definitions)if(definition.binding==SymbolId{1}) {
     Check(definition.effect==FlowWriteEffect::kObservable);observable=true;
@@ -3920,7 +8443,7 @@ std::pair<std::uint64_t,std::size_t> ScopedPureWriteKinds(bool reverse,bool emit
   // Pure PutValue to another declarative unit must retain its observable write
   // without inventing a user callback that could replace this numeric value.
   for(unsigned i=0;i<count;++i) {
-    Check(model.expressions.kinds[f.reads[i].value].IsNumber());
+    Check(model.flow.normal_kinds[f.reads[i].value].IsNumber());
     Check(model.expressions.evaluations[f.results[i].value]==ExpressionEvaluation::kInert);
   }
   if(emit) {
@@ -4241,22 +8764,31 @@ void RetainedRecoverySubtrees() {
     const auto order = CanonicalRecoveryOrder::Verify(tree, input.postorder);
     Check(order.has_value());
     input.canonical_order = &*order;
-    const auto current = IndexRetainedRecoverySubtrees(tree, input, flow);
-    Check(current[fixture.values[0].value] && current[fixture.stores[0].value]);
-    Check(!current[fixture.values[1].value] && current[fixture.stores[1].value]);
-    Check(!current[fixture.reads[0].value] && !current[fixture.results[1].value]);
-    for (const auto i : {2U, 3U, 4U}) Check(current[fixture.results[i].value]);
+    PhaseArena arena;
+    std::pmr::vector<std::uint8_t> retained{&arena};
+    IndexRetainedRecoverySubtrees(tree, input, flow, retained);
+    Check(retained[fixture.values[0].value] && retained[fixture.stores[0].value]);
+    Check(!retained[fixture.values[1].value] && retained[fixture.stores[1].value]);
+    Check(!retained[fixture.reads[0].value] && !retained[fixture.results[1].value]);
+    for (const auto i : {2U, 3U, 4U}) Check(retained[fixture.results[i].value]);
 
     // Replacing an earlier expression with a later source subtree uses the
     // current dependency order. A primitive transport executes no subtree.
     fixture.plan.replacements[fixture.values[2].value] = fixture.results[4];
     Check(!order->For(tree, input));
-    const auto replaced = IndexRetainedRecoverySubtrees(tree, input, flow);
-    Check(replaced[fixture.values[2].value] && replaced[fixture.stores[2].value]);
+    IndexRetainedRecoverySubtrees(tree, input, flow, retained);
+    Check(retained[fixture.values[2].value] && retained[fixture.stores[2].value]);
     fixture.plan.transports[fixture.values[2].value] = ExpressionTransport{fixture.results[4], PrimitiveId{0}};
-    const auto transported = IndexRetainedRecoverySubtrees(tree, input, flow);
-    Check(!transported[fixture.values[2].value] && !transported[fixture.stores[2].value]);
-    Check(transported[fixture.results[4].value]);
+    IndexRetainedRecoverySubtrees(tree, input, flow, retained);
+    Check(!retained[fixture.values[2].value] && !retained[fixture.stores[2].value]);
+    Check(retained[fixture.results[4].value]);
+    // Reusing the allocation must never keep marks from an earlier flow.
+    flow.original_evaluation_demand.clear();
+    flow.stage_boundaries.clear();
+    flow.result_stage_boundaries.clear();
+    IndexRetainedRecoverySubtrees(tree, input, flow, retained);
+    Check(retained.size() == tree.expressions.size());
+    Check(std::ranges::all_of(retained, [](auto value) { return value == 0; }));
   }
 }
 }  // namespace
@@ -4265,19 +8797,40 @@ int main(int argc,char** argv) {
     InitializedCaptureReference();
     return 0;
   }
-  if (argc == 1) InitializedCaptureReference();
+  if (argc == 1) {
+    NativeLoopPlanOrder();
+    InitializedCaptureReference();
+  }
   YieldRelayProjection();
   RetainedRecoverySubtrees();
   if (argc == 2 && std::string_view(argv[1]) == "--stage-retention") return 0;
   CallbackTransport();
   manager_test::CheckLifetime();
+  manager_test::CheckLivenessRetirement();
   manager_test::CheckProjectionQueries();
   manager_test::CheckCompetingDefinitions();
+  manager_test::CheckRefinedBindingPaths();
   manager_test::CheckSolvedReachability();
   manager_test::CheckTransitiveQueries();
   manager_test::CheckEffectInvalidation();
   SharedActionsKeepSeparatePaths();
+  InitializationDemandSlice();
+  InitializationSelfSupport();
+  InitializationSliceEdits();
+  StructuralWithdrawalChain();
+  SharedSyntaxProofs();
+  CandidateProofRoutes();
+  CandidateObserverIndex();
+  CandidateInputCounts();
+  CandidateGuardIndex();
+  DirectCommitProofs();
+  CandidateAdjacencyReplay();
+  RepeatedAdjacencyPatches();
+  IncrementalSeedColumns();
+  IncrementalJoinGrowth();
   IncrementalJoinRetraction();
+  LinearProofWithdrawal();
+  ActiveBindingRetraction();
   MixedJoinTransitions();
   GroundedForwarding();
   CanonicalBoundaries();
@@ -4410,9 +8963,23 @@ int main(int argc,char** argv) {
   }
   FixedRecoveryInputs();
   SharedSourceScopeLayout();
+  SharedSpellingOrder();
   PackedLiveness();
+  CheckIntrinsicEffectsIndex();
+  CheckScopeBufferOwnership();
+  OverlappingProjectionBuffers();
+  CheckTruthBufferOwnership();
+  CheckPhysicalRetention();
+  CheckJointStoreEffects();
+  BindingPlanReplay();
+  CheckCatchIndex();
+  CheckCandidateDeltas();
+  CheckGuardedEdgeRows();
+  CheckWorkerRows();
+  CheckPackedColumns();
   CheckPhaseArena();
   SuspendedDefinitionContributions();
+  SharedExpressionDeltas();
   IncrementalCandidates();
   ReadFrontierWithdrawal();
   ReuseKindScratch();

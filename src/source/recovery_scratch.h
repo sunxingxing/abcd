@@ -8,8 +8,8 @@
 #include <memory_resource>
 #include <memory>
 namespace abcd::source {
-template<class T>
-bool GrowSyntax(std::vector<T>& items, std::size_t additional) {
+template<class T, class Allocator>
+bool GrowSyntax(std::vector<T, Allocator>& items, std::size_t additional) {
   constexpr auto kMax = std::numeric_limits<std::uint32_t>::max();
   if (items.size() > kMax || additional > kMax - items.size()) return false;
   const auto required = items.size() + additional;

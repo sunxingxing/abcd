@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 #include "debug_names.h"
+#include "../phase_arena.h"
 #include <algorithm>
 #include <map>
 #include "abcd/analysis/semantic_ir.h"
@@ -13,7 +14,8 @@ std::optional<abc::MetadataError> ResolveDebugNames(
     const abc::DebugScopes& scopes, std::vector<std::u16string>& names,
     std::vector<ValueNameSyntax>& hints) {
   using namespace analysis;
-  std::vector<const abc::DebugLocal*> ranges;
+  PhaseArena scratch;
+  std::pmr::vector<const abc::DebugLocal*> ranges{&scratch};
   for (const auto& local : scopes.locals) {
     if (local.reg >= 0 && static_cast<std::uint32_t>(local.reg) < frame.locals &&
         local.end && local.start < *local.end) ranges.push_back(&local);
@@ -24,7 +26,7 @@ std::optional<abc::MetadataError> ResolveDebugNames(
   // Reject ambiguous lifetimes even for stores outside the overlap.
   for (std::size_t i = 1; i < ranges.size(); ++i)
     if (ranges[i]->reg == ranges[i-1]->reg && ranges[i]->start < *ranges[i-1]->end) return {};
-  std::vector<std::pair<ValueId, abc::EntityOffset>> proposals;
+  std::pmr::vector<std::pair<ValueId, abc::EntityOffset>> proposals{&scratch};
   const auto observe = [&](const ScalarSlot& write, ValueId value, const ValueOrigin& origin) {
     const auto* reg = std::get_if<abc::RegisterId>(&write);
     if (!reg || reg->value >= frame.locals || reg->value > INT32_MAX) return;
@@ -76,7 +78,7 @@ std::optional<abc::MetadataError> ResolveDebugNames(
     observe(*effect.write, value, origin);
   }
   std::sort(proposals.begin(), proposals.end());
-  std::map<abc::EntityOffset, std::optional<NameId>> spellings;
+  std::pmr::map<abc::EntityOffset, std::optional<NameId>> spellings{&scratch};
   for (std::size_t i = 0; i < proposals.size();) {
     const auto [value, offset] = proposals[i++];
     while (i < proposals.size() && proposals[i].first == value) ++i;

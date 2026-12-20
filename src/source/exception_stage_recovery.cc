@@ -311,7 +311,7 @@ std::vector<FlowStageBoundary> VerifyExceptionStageRecovery(RecoveryFlow& flow, 
       }
     }
     const auto position = [&](FlowPoint point) -> const analysis::DominatorNode& {
-      return order.tree.nodes[point.value];
+      return order.Tree().nodes[point.value];
     };
     std::sort(points.begin(), points.end(), [&](const auto& left, const auto& right) {
       return position(left.point).begin < position(right.point).begin;

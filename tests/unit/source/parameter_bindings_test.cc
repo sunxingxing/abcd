@@ -39,6 +39,20 @@ int main() {
         source::ParameterNameDomain::kSourceTree));
     test::Check(result == source::ParameterOffsets{first, second});
   };
+  // A downstream named copy inherits its upstream observation regardless
+  // of input order. Within a copy/phi cycle neither name can hide the other.
+  const auto downstream = test::Body({0x44, 0x20, 0x44, 0x01, 0x65});
+  abc::DebugScopes copies;
+  copies.locals.push_back({1, {120}, {}, {}, 4, {}});
+  copies.locals.push_back({0, {100}, {}, {}, 2, {}});
+  partial(downstream, copies, abc::EntityOffset{100}, {});
+  const auto cycle = test::Body({0x44, 0x20, 0x44, 0x01, 0x44, 0x10,
+                                 0x02, 0x4f, static_cast<std::uint8_t>(-5), 0x65});
+  partial(cycle, copies, {}, {});
+  std::reverse(copies.locals.begin(), copies.locals.end());
+  partial(cycle, copies, {}, {});
+  copies.locals.back().name = {100};
+  partial(cycle, copies, abc::EntityOffset{100}, {});
   auto incomplete = scopes; incomplete.locals.pop_back();
   CheckUnproven(frame, body, incomplete);
   partial(body, incomplete, abc::EntityOffset{100}, {});

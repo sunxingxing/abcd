@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "readable_statements.h"
 #include <algorithm>
 #include "discarded_read.h"
@@ -63,7 +64,7 @@ void CollectReceiverInitializers(const FunctionTree& tree, const BindingInitiali
   if (!body || bindings.scope_uses.empty() || !bindings.derived_super_prefixes.empty() ||
       tree.generator_invocation_end || tree.script_scope) return;
   for (const auto id : std::span(tree.children).subspan(body->first_child, body->child_count)) {
-    if (ReplacedStatement(id, bindings, nullish, loops) || out.omit_snapshots[id.value]) continue;
+    if (ReplacedStatement(id, bindings, nullish, loops) || out.statements[id.value].omit_snapshot) continue;
     const auto assignment = ReceiverAssignment(tree, bindings, id);
     if (!assignment) continue;
     const auto& store = std::get<AssignmentExpr>(tree.expressions[assignment->value].expression);
@@ -88,12 +89,10 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   switch(kReadablePrinterPolicy){case PrinterPolicy::kReadableV1:break;}
   ReadableStatements out;
   const auto count = tree.statements.size();
-  out.guards.resize(count);out.branches.resize(count);
-  out.plain_breaks.resize(count);out.omit_labels.resize(count);
-  out.omit_snapshots.resize(count);out.switch_values.resize(count);
-  out.omit_continues.resize(count);
-  std::vector<std::uint32_t> reads,writes;
-  std::vector<std::uint8_t> captured;
+  out.statements.resize(count);
+  PhaseArena scratch;
+  std::pmr::vector<std::uint32_t> reads{&scratch}, writes{&scratch};
+  std::pmr::vector<std::uint8_t> captured{&scratch};
   // Only a switch with an adjacent snapshot needs the symbol census.
   // All such switches share the same immutable tree and capture facts.
   std::optional<SourceCells> cells;
@@ -114,8 +113,8 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     }
     cells = AnalyzeSourceCells(tree);
   };
-  std::vector<std::uint8_t> bound, guarded, empty;
-  std::vector<std::uint32_t> label_uses, removed_uses;
+  std::pmr::vector<std::uint8_t> bound{&scratch}, guarded{&scratch}, empty{&scratch};
+  std::pmr::vector<std::uint32_t> label_uses{&scratch}, removed_uses{&scratch};
   bound.resize(tree.scopes.size());
   empty.resize(count);label_uses.resize(tree.labels.size());
   removed_uses.resize(tree.labels.size());
@@ -158,7 +157,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   // Tail continues: walk each loop body's tail through blocks and unprojected
   // if-branches only (never into try/switch/labels of other statements).
   // Iterative; each statement is visited from at most one loop tail.
-  std::vector<StmtId> tails;
+  std::pmr::vector<StmtId> tails{&scratch};
   for(std::size_t i=0;i<count;++i){
     const auto& node=tree.statements[i].statement;
     std::optional<StmtId> body;
@@ -177,7 +176,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
         if(!bindings.frame_resets_before.empty()) {
           if(std::ranges::binary_search(bindings.frame_resets_before,at))continue;
         }
-        out.omit_continues[at.value]=1;
+        out.statements[at.value].omit_continue=1;
       }
       else if(const auto* block=std::get_if<BlockStmt>(&tail)){
         if(block->child_count)tails[size++]=tree.children[block->first_child+block->child_count-1];
@@ -195,7 +194,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
       bool clear=true;
       for(std::uint32_t j=0;j<b->child_count;++j){
         const auto child=tree.children[b->first_child+j];
-        clear &= bindings.omitted[child.value] || out.omit_continues[child.value] ||
+        clear &= bindings.omitted[child.value] || out.statements[child.value].omit_continue ||
             DiscardedInvocationRead(tree,child).has_value();
       }
       empty[i]=clear;
@@ -225,7 +224,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
           const bool empty_object = std::holds_alternative<EmptyObjectExpr>(value) ||
               (literal && literal->kind == AggregateKind::kObject && !literal->properties.count);
           if (empty_object && !bindings.transports[discarded->value])
-            out.omit_snapshots[child.value] = 1;
+            out.statements[child.value].omit_snapshot = 1;
         }
       }
       // A switch's repeated cache reads print once. Forward only its sole
@@ -261,14 +260,15 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
             !loops.tail_starts[previous.value] &&
             !std::holds_alternative<FunctionExpr>(tree.expressions[value->value].expression) &&
             !std::holds_alternative<ClassExpr>(tree.expressions[value->value].expression)) {
-          out.switch_values[child.value]=value;out.omit_snapshots[previous.value]=1;
+          if (out.switch_values.empty()) out.switch_values.resize(count);
+          out.switch_values[child.value]=value;out.statements[previous.value].omit_snapshot=1;
         }
       }
       const auto* expr=std::get_if<ExpressionStmt>(&tree.statements[child.value].statement);
       if(!expr)continue;
       const auto* read=std::get_if<SymbolExpr>(&tree.expressions[expr->expression.value].expression);
       if(!read)continue;
-      out.guards[child.value]=ReadableGuard::kNoCertificate;
+      out.statements[child.value].guard=ReadableGuard::kNoCertificate;
       // A lazy module GetValue can execute dependency code, not just a TDZ
       // check. A native write cannot replace that independent observation.
       if(read->loading!=analysis::ModuleLoading::kOrdinary)continue;
@@ -283,24 +283,24 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
         if(const auto* symbol=std::get_if<SymbolTarget>(&assignment->target))target=symbol->symbol;
       } else if(update)target=update->symbol;
       if(!target)continue;
-      out.guards[child.value]=ReadableGuard::kBinding;
+      out.statements[child.value].guard=ReadableGuard::kBinding;
       // Compare actual projected storage/reference identity, never just names.
       if(bindings.ReadBinding(expr->expression,read->symbol)!=bindings.Storage(*target))continue;
-      out.guards[child.value]=ReadableGuard::kProjection;
+      out.statements[child.value].guard=ReadableGuard::kProjection;
       if(Projected(child,bindings,nullish,loops)||Projected(next,bindings,nullish,loops)||
           bindings.replacements[expr->expression.value] ||
           bindings.replacements[statement->expression.value] ||
           (!bindings.read_literals.empty() && bindings.read_literals[expr->expression.value]) ||
           (!bindings.literals.empty() && bindings.literals[read->symbol.value]))continue;
-      out.guards[child.value]=ReadableGuard::kNoCertificate;
+      out.statements[child.value].guard=ReadableGuard::kNoCertificate;
       if(!has_guard(expr->expression))continue;
-      out.guards[child.value]=ReadableGuard::kRhsEffect;
+      out.statements[child.value].guard=ReadableGuard::kRhsEffect;
       // Whole projected RHS summary includes every child, hook, throw and
       // suspension. PutValue's TDZ test moves only across an inert evaluation.
       if(assignment && bindings.evaluations[assignment->value.value]!=ExpressionEvaluation::kInert)continue;
       // Native update GetValue is its first action, before ToNumeric and
       // PutValue. The same binding's TDZ check therefore does not move at all.
-      out.guards[child.value]=ReadableGuard::kRemove;
+      out.statements[child.value].guard=ReadableGuard::kRemove;
     }
   }
   struct Visit {StmtId id;std::optional<StmtId> breakable;};
@@ -308,7 +308,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   // Reuse the emptied tail walk's stack as the optional context column.
   // Its end index cannot denote a statement, and ordinary methods leave it idle.
   const StmtId no_iteration{static_cast<std::uint32_t>(count)};
-  std::vector<Visit> stack;stack.resize(count);std::size_t size=0;
+  std::pmr::vector<Visit> stack{&scratch};stack.resize(count);std::size_t size=0;
   if(count) {
     if (ark_retained_cleanup) {
       if (tails.empty()) tails.resize(count);
@@ -321,20 +321,20 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     const auto tail_iteration = ark_retained_cleanup && tails[size] != no_iteration
         ? std::optional{tails[size]} : std::nullopt;
     if(const auto* b=std::get_if<IfStmt>(&node);b&&b->alternate&&!Projected(at.id,bindings,nullish,loops)){
-      if(empty[b->alternate->value])out.branches[at.id.value]=ReadableBranch::kDropElse;
-      else if(empty[b->consequent.value])out.branches[at.id.value]=ReadableBranch::kInvert;
+      if(empty[b->alternate->value])out.statements[at.id.value].branch=ReadableBranch::kDropElse;
+      else if(empty[b->consequent.value])out.statements[at.id.value].branch=ReadableBranch::kInvert;
     }
     if(const auto* exit=std::get_if<BreakStmt>(&node);exit&&exit->label){
       ++label_uses.at(exit->label->value);
       if(at.breakable==exit->target && std::holds_alternative<SwitchStmt>(tree.statements[exit->target.value].statement)){
-        out.plain_breaks[at.id.value]=1;++removed_uses.at(exit->label->value);
+        out.statements[at.id.value].plain_break=1;++removed_uses.at(exit->label->value);
       }
     }
     if(const auto* exit=std::get_if<ContinueStmt>(&node);exit&&exit->label) {
       ++label_uses.at(exit->label->value);
       if (tail_iteration == exit->target && at.breakable != tail_iteration &&
           !Projected(at.id, bindings, nullish, loops)) {
-        out.plain_breaks[at.id.value] = 1;
+        out.statements[at.id.value].plain_break = 1;
         ++removed_uses.at(exit->label->value);
       }
     }
@@ -373,16 +373,16 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
   }
   for(std::size_t i=0;i<count;++i){
     if(const auto* sw=std::get_if<SwitchStmt>(&tree.statements[i].statement);sw&&sw->label)
-      out.omit_labels[i]=label_uses[sw->label->value]==removed_uses[sw->label->value];
+      out.statements[i].omit_label=label_uses[sw->label->value]==removed_uses[sw->label->value];
     if (ark_retained_cleanup) {
       if (const auto* loop = std::get_if<ForOfStmt>(&tree.statements[i].statement); loop && loop->label)
-        out.omit_labels[i] = removed_uses[loop->label->value] != 0 &&
+        out.statements[i].omit_label = removed_uses[loop->label->value] != 0 &&
             label_uses[loop->label->value] == removed_uses[loop->label->value];
     }
   }
   for(std::size_t i=0;i<count;++i){
-    if(const auto* b=std::get_if<BreakStmt>(&tree.statements[i].statement);b&&b->label&&out.plain_breaks[i])
-      out.plain_breaks[i]=label_uses[b->label->value]==removed_uses[b->label->value];
+    if(const auto* b=std::get_if<BreakStmt>(&tree.statements[i].statement);b&&b->label&&out.statements[i].plain_break)
+      out.statements[i].plain_break=label_uses[b->label->value]==removed_uses[b->label->value];
   }
   CollectReceiverInitializers(tree, bindings, nullish, loops, out);
   return out;

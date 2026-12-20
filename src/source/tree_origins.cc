@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "phased_parameter_defaults.h"
 #include "tree_checks.h"
 
@@ -46,8 +47,9 @@ void CheckTreeOrigins(const FunctionTree& tree) {
       RequireTree(block && boundary->index <= block->child_count, Error::kOrigin);
     }
   }
-  std::vector<std::uint8_t> anchors;
-  std::vector<analysis::OpId> operations;
+  PhaseArena scratch;
+  std::pmr::vector<std::uint8_t> anchors{&scratch};
+  std::pmr::vector<analysis::OpId> operations{&scratch};
   anchors.resize(tree.anchors.size());
   RequireTree(tree.signature.size() <= std::numeric_limits<std::size_t>::max() - tree.operations.size(),
               Error::kResourceLimit);

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "loop_syntax.h"
 #include "statement_children.h"
 #include "statement_expressions.h"
@@ -16,15 +17,17 @@ struct Definition { std::optional<StmtId> statement; bool multiple = false; };
 struct Position { std::uint32_t begin = 0; std::uint32_t end = 0; };
 struct Cursor { StmtId statement; std::size_t child = 0; };
 }
-void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, std::span<const std::uint8_t> bound) {
+void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, std::span<const std::uint8_t> bound,
+    std::span<const LoopCompletionMeaning> meanings) {
   if (tree.statements.empty()) return;
-  std::vector<Definition> definitions;
-  std::vector<Position> positions;
-  std::vector<std::uint32_t> continuations, observed;
-  std::vector<StmtId> statements;
-  std::vector<ExprId> expressions;
-  std::vector<SymbolId> dependencies;
-  std::vector<Cursor> visits;
+  PhaseArena scratch;
+  std::pmr::vector<Definition> definitions{&scratch};
+  std::pmr::vector<Position> positions{&scratch};
+  std::pmr::vector<std::uint32_t> continuations{&scratch}, observed{&scratch};
+  std::pmr::vector<StmtId> statements{&scratch};
+  std::pmr::vector<ExprId> expressions{&scratch};
+  std::pmr::vector<SymbolId> dependencies{&scratch};
+  std::pmr::vector<Cursor> visits{&scratch};
   definitions.resize(tree.symbols.size()); observed.resize(tree.symbols.size());
   positions.resize(tree.statements.size()); continuations.resize(tree.statements.size());
   statements.resize(tree.statements.size()); expressions.resize(tree.expressions.size());
@@ -108,7 +111,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, std::span<c
     if (block.label || bound[block.scope.value]) continue;
     auto first = block.child_count;
     while (first > lower) {
-      const auto& meaning = plan.meanings[tree.children[block.first_child + first - 1].value];
+      const auto& meaning = meanings[tree.children[block.first_child + first - 1].value];
       if (!meaning.expressible || (meaning.exit && (meaning.transfer != LoopCompletionTransfer::kContinue || meaning.exit != loop))) break;
       --first;
     }
@@ -161,7 +164,7 @@ void PlanLoopTransitions(const FunctionTree& tree, LoopSyntax& plan, std::span<c
     // This is coverage of all transfer identities, never a fixed-count pattern.
     if (owned != continuations[l]) continue;
     auto end = block.child_count;
-    while (end > selected && plan.meanings[tree.children[block.first_child + end - 1].value].literal) { --end; }
+    while (end > selected && meanings[tree.children[block.first_child + end - 1].value].literal) { --end; }
     plan.transitions[l] = LoopTransitionSyntax{container, selected, end};
     plan.tail_starts[container.value] = selected;
   }

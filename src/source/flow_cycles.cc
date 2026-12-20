@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "flow_cycles.h"
+#include "flow_components.h"
 
 #include "abcd/analysis/exception_flow.h"
 #include "tree_checks.h"
@@ -66,67 +67,19 @@ struct ExceptionSuccessors {
   }
 };
 
-// Iterative Tarjan borrows outgoing rows. Reverse the component numbering:
-// extraction is sink-first, while clients consume the condensation DAG
-// source-first. No reverse edges or recursion are required.
 template<class Adjacency>
 FlowCycles SolveCycles(const Adjacency& graph) {
-  struct Node {
-    std::uint32_t index = kAbsent, low = kAbsent;
-    bool active = false, self = false;
-  };
-  struct Frame { std::uint32_t node, edge; };
   FlowCycles result;
-  std::vector<Node> nodes;
-  std::vector<Frame> search;
-  std::vector<std::uint32_t> active;
-  const auto count = graph.Size();
-  nodes.resize(count);
-  search.resize(count);
-  active.resize(count);
-  result.cyclic.resize(count);
-  result.components.resize(count);
-  std::size_t depth = 0, pending = 0;
-  std::uint32_t next_index = 0, component = 0;
-  const auto push = [&](std::uint32_t node) {
-    nodes[node] = {next_index, next_index, true, false};
-    ++next_index;
-    search[depth++] = {node, graph.First(node)};
-    active[pending++] = node;
-  };
-  for (std::uint32_t root = 0; root < count; ++root) {
-    if (nodes[root].index != kAbsent) continue;
-    push(root);
-    while (depth) {
-      auto& frame = search[depth - 1];
-      auto& node = nodes[frame.node];
-      if (frame.edge != kAbsent) {
-        const auto target = graph.Target(frame.node, frame.edge);
-        frame.edge = graph.Next(frame.node, frame.edge);
-        node.self |= target == frame.node;
-        const auto& other = nodes[target];
-        if (other.index == kAbsent) push(target);
-        else if (other.active) node.low = std::min(node.low, other.index);
-        continue;
-      }
-      if (node.low == node.index) {
-        const auto cyclic = node.self || active[pending - 1] != frame.node;
-        std::uint32_t member;
-        do {
-          member = active[--pending];
-          nodes[member].active = false;
-          result.cyclic[member] = cyclic;
-          result.components[member] = {component};
-        } while (member != frame.node);
-        ++component;
-      }
-      --depth;
-      if (depth) {
-        auto& parent = nodes[search[depth - 1].node];
-        parent.low = std::min(parent.low, node.low);
-      }
+  result.cyclic.resize(graph.Size());
+  result.components.resize(graph.Size());
+  std::uint32_t component = 0;
+  VisitFlowComponents(graph, [&](auto members, bool cyclic) {
+    for (const auto member : members) {
+      result.cyclic[member] = cyclic;
+      result.components[member] = {component};
     }
-  }
+    ++component;
+  });
   for (auto& id : result.components) {
     id.value = component - 1 - id.value;
   }

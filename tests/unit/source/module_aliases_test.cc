@@ -119,6 +119,21 @@ auto Bind(const Fixture& fixture, const Function& function, NameId name = kFirst
   return BindModuleAliases(*fixture.file, fixture.header, fixture.index, function.input,
       function.values, *fixture.context, kOwner, name);
 }
+FunctionTree BuildAliasTree(const Function& function, const ModuleAliases& bound, const EvaluationPlan& evaluation) {
+  const auto& graph = function.values.graph;
+  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
+  FunctionSyntax syntax{};
+  syntax.identity = function.input.Identity(); syntax.method = kMethod; syntax.owner = {1};
+  syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
+  syntax.names.push_back(u"existing");
+  syntax.names.insert(syntax.names.end(), bound.names.begin(), bound.names.end());
+  syntax.modules = bound.aliases;
+  std::vector<ExpressionConstant> operations(graph.ops.size());
+  const ExpressionConstants constants{operations, syntax.names.size(), 0};
+  const auto tree = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation, syntax, constants)).tree;
+  test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, tree, constants)));
+  return tree;
+}
 void Run(const Fixture& fixture, std::uint32_t count, bool local) {
   const Access access{local ? ModuleSpace::kLocal : ModuleSpace::kExternal, 0,
       static_cast<std::uint16_t>(local ? 2 : 0)};
@@ -139,17 +154,7 @@ void Run(const Fixture& fixture, std::uint32_t count, bool local) {
   // no manually supplied ModuleEvaluation or ModuleSyntax rows in this slice.
   const auto& graph = function.values.graph;
   const auto evaluation = std::get<EvaluationPlan>(BuildEvaluationPlan(graph, IncomingCells::kReject, {}, bound.evaluations));
-  const auto control = std::get<ControlPlan>(BuildControlPlan(graph));
-  FunctionSyntax syntax{};
-  syntax.identity = function.input.Identity(); syntax.method = kMethod; syntax.owner = {1};
-  syntax.callable = CallableKind::kFunction; syntax.strictness = Strictness::kStrict;
-  syntax.names.push_back(u"existing");
-  syntax.names.insert(syntax.names.end(), bound.names.begin(), bound.names.end());
-  syntax.modules = bound.aliases;
-  std::vector<ExpressionConstant> operations(graph.ops.size());
-  const ExpressionConstants constants{operations, syntax.names.size(), 0};
-  const auto tree = std::get<ConstructedFunction>(BuildFunctionTree(graph, control, evaluation, syntax, constants)).tree;
-  test::Check(std::holds_alternative<TreeSemantics>(VerifyTreeSemantics(graph, control, evaluation, tree, constants)));
+  const auto tree = BuildAliasTree(function, bound, evaluation);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyModuleAliasTree(bound, evaluation, tree)));
   if (count) {
     auto changed = tree;
@@ -262,6 +267,13 @@ int main() {
   const auto bound = std::get<ModuleAliases>(Bind(fixture, mixed));
   test::Check(bound.aliases.size() == 3 && bound.names == std::vector<std::u16string>{u"first", u"other", u"localValue"});
   for (std::uint32_t i = 0; i < bound.aliases.size(); ++i) test::Check(bound.aliases[i].target.symbol == SymbolId{i});
+  const auto plan = std::get<EvaluationPlan>(BuildEvaluationPlan(
+      mixed.values.graph, IncomingCells::kReject, {}, bound.evaluations));
+  auto reordered = BuildAliasTree(mixed, bound, plan);
+  std::reverse(reordered.modules.begin(), reordered.modules.end());
+  test::Check(std::holds_alternative<std::uint64_t>(VerifyModuleAliasTree(bound, plan, reordered)));
+  reordered.modules.back().target = reordered.modules.front().target;
+  test::Check(std::get<ModuleAliasTreeError>(VerifyModuleAliasTree(bound, plan, reordered)) == ModuleAliasTreeError::kTarget);
   const auto sibling = Make(fixture, std::span(accesses).first(1), {304});
   test::Check(std::get<ModuleAliases>(Bind(fixture, sibling)).aliases[0].target == bound.aliases[2].target);
   constexpr Access bad_name[] = {{ModuleSpace::kExternal, 0, 1}};

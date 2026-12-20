@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "parameter_names.h"
+#include "../abc/debug_file_changes.h"
+#include "../phase_arena.h"
 
 #include <algorithm>
 #include <new>
@@ -54,7 +56,7 @@ ParameterNameResult RecoverParameterNames(
       return Fatal(*error) ? ParameterNameResult{*error}
                            : ParameterNameResult{Error::kUnproven};
     const auto& debug = std::get<abc::DebugInfo>(decoded);
-    auto scoped = abc::ReadDebugScopes(
+    auto scoped = abc::detail::ReadDebugLocals(
         file, header, debug, method.code->instruction_bytes);
     if (const auto* error = std::get_if<abc::DebugScopeFailure>(&scoped)) {
       if (const auto* metadata = std::get_if<abc::MetadataError>(&error->error))
@@ -96,7 +98,8 @@ ParameterNameResult RecoverParameterNames(
       stored->reserve(name.size());
       for (const auto ch : name) stored->push_back(static_cast<char>(ch));
     }
-    std::vector<std::size_t> order;
+    PhaseArena scratch;
+    std::pmr::vector<std::size_t> order{&scratch};
     order.reserve(result.names.size());
     for (std::size_t i = 0; i < result.names.size(); ++i)
       if (result.names[i]) order.push_back(i);

@@ -228,10 +228,10 @@ int main() {
           original.templates->input.origins.size() == f.g.origins.size());
     original.value_revision = f.g.revision;
     original.cfg_revision = f.g.cfg_revision;
-    original.blocks = f.g.blocks;
-    original.edges = f.g.edges;
+    original.blocks.assign(f.g.blocks.begin(), f.g.blocks.end());
+    original.edges.assign(f.g.edges.begin(), f.g.edges.end());
     for (const auto& use : f.g.uses) original.uses.emplace_back(use);
-    original.exceptional_exits = f.g.exceptional_exits;
+    original.exceptional_exits.assign(f.g.exceptional_exits.begin(), f.g.exceptional_exits.end());
     for (const auto& op : f.g.ops)
       original.operations.push_back({op.block, op.first_use, op.use_count,
                                      op.result, op.normal, op.before_throw,
@@ -253,7 +253,7 @@ int main() {
     tree.texts[0] = u"a";
     original.exceptional_exits.pop_back();
     Check(!valid());
-    original.exceptional_exits = f.g.exceptional_exits;
+    original.exceptional_exits.assign(f.g.exceptional_exits.begin(), f.g.exceptional_exits.end());
     original.uses[0].role = OperandRole::kCallee;
     Check(!valid());
     original.uses.clear();

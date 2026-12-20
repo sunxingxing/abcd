@@ -17,6 +17,6 @@ struct FlowInitializationCertificates {
 // No graph per variable, scope-ancestor walk per edge, or plan mutation.
 [[nodiscard]] std::variant<FlowInitializationCertificates,TreeStructureError> FindFlowInitializationCertificates(
     const RecoveryFlow&,const FlowDominance&,std::span<const std::optional<FlowPoint>>,
-    InitializationCensus = InitializationCensus::kNone);
+    InitializationCensus = InitializationCensus::kNone, FlowInitializationBuffers* = nullptr);
 }
 #endif

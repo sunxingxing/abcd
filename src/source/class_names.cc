@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "source_variables.h"
 #include "class_names.h"
 #include "recovery_scratch.h"
@@ -279,13 +280,13 @@ class NamePlan {
   static void Add(std::size_t& count, std::size_t more) {
     RequireTree(more <= std::numeric_limits<std::size_t>::max() - count, Error::kResourceLimit); count += more;
   }
-  template<class T> void Grow(std::vector<T>& values, T value) {
+  template<class T, class A> void Grow(std::vector<T, A>& values, T value) {
     if (values.size() == values.capacity()) {
       auto next = values.capacity(); Add(next, next ? next : 1);
       const auto previous = values.capacity(); values.reserve(next);
       RequireTree(values.capacity() > previous, Error::kResourceLimit);
     }
-    values.push_back(value);
+    values.push_back(std::move(value));
   }
   void AddFamily(const ConstructedFamily& family, const ClassTree* enclosing = nullptr) {
     RequireTree(family.root.value < family.members.size(), Error::kBinding);
@@ -331,7 +332,7 @@ class NamePlan {
     }
   }
   template <class Text> void ReserveNumber(const Text& name, std::string_view prefix, char separator,
-      std::vector<std::size_t>& used) {
+      std::pmr::vector<std::size_t>& used) {
     if (name.size() <= prefix.size()) return;
     for (std::size_t i = 0; i < prefix.size(); ++i) {
       if (name[i] != prefix[i]) return;
@@ -558,20 +559,22 @@ class NamePlan {
   void AssignPrivateNames(ClassNames& result) {
     // Reserve names from every destination layer and class body once. The
     // general name planner already visits the same immutable tree inventory.
-    std::vector<std::size_t> sendable, discards, generators, bindings, rest_keys, call_activations;
-    std::vector<const std::u16string*> generated;
-    std::vector<std::u16string_view> source_names;
+    PhaseArena name_rows;
+    std::pmr::vector<std::size_t> sendable{&name_rows}, discards{&name_rows}, generators{&name_rows},
+        bindings{&name_rows}, rest_keys{&name_rows}, call_activations{&name_rows};
+    std::pmr::vector<const std::u16string*> generated{&name_rows};
+    std::pmr::vector<std::u16string_view> source_names{&name_rows};
     const bool check_members = ownership_ == Ownership::kPrinted && class_count_ != 0;
     const bool declarations = PlanDeclarations();
     auto aliases = check_members ? PlanClassAliases() : ClassAliases{};
     if (declarations || !aliases.empty()) CheckCapturedNames(aliases);
-    std::set<std::u16string_view> reserved_names;
-    std::set<std::string_view> reserved_ascii;
+    std::pmr::set<std::u16string_view> reserved_names{&name_rows};
+    std::pmr::set<std::string_view> reserved_ascii{&name_rows};
     // A unique spelling occurs once as the inferred name itself. A second
     // occurrence (including another proposal, field, import or global) keeps
     // the original binding. Check all destinations in the existing inventory.
     enum class Occurrences : std::uint8_t { kNone, kOne, kMany };
-    std::vector<Occurrences> occurrences;
+    std::pmr::vector<Occurrences> occurrences{&name_rows};
     if (declarations) occurrences.resize(names_.size());
     bool reference_shadowed = false;
     const auto remember = [&]<class Text>(const Text& name, bool synthetic = false) {
@@ -612,8 +615,8 @@ class NamePlan {
     // Constructors, field initializers and sibling methods have separate name
     // arenas. Reserve their source spellings together, but only adapt generated
     // bindings. A capture borrows its declaration's spelling across arenas.
-    std::vector<std::uint8_t> synthetic;
-    std::vector<std::uint8_t> binding_counts;
+    std::pmr::vector<std::uint8_t> synthetic{&name_rows};
+    std::pmr::vector<std::uint8_t> binding_counts{&name_rows};
     if (check_members || declarations) {
       std::size_t largest = 0;
       for (const auto& view : trees_) {

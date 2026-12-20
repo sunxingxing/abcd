@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "control_skeleton.h"
 #include "control_forwarding.h"
 #include "switch_region.h"
@@ -47,8 +48,9 @@ class ControlCheck {
       Push({root, {}, scope});
     }
     std::size_t covered = 0;
-    while (pending_ != 0) {
-      const auto task = tasks_[--pending_];
+    while (!tasks_.empty()) {
+      const auto task = tasks_.back();
+      tasks_.pop_back();
       std::optional<ControlId> cursor = task.first;
       while (cursor) {
         const auto id = *cursor;
@@ -194,7 +196,7 @@ class ControlCheck {
     visited_.resize(plan_.nodes.size());
     scopes_.resize(plan_.nodes.size());
     targets_.resize(plan_.nodes.size());
-    tasks_.resize(plan_.nodes.size());
+    tasks_.reserve(plan_.nodes.size());
     entered_.resize(plan_.loops.size());
     loop_entries_.resize(plan_.loops.size());
     continued_.resize(plan_.loops.size());
@@ -263,14 +265,16 @@ class ControlCheck {
     }
   }
   void Push(RegionCheck task) {
-    Require(pending_ < tasks_.size(), Error::kResourceLimit); tasks_[pending_++] = task;
+    Require(tasks_.size() < plan_.nodes.size(), Error::kResourceLimit);
+    tasks_.push_back(task);
   }
   void IndexLoopParents() {
     const auto count = plan_.loops.size();
     constexpr std::size_t kVisitEvents = 2; // Enter and leave each loop once.
     Require(count <= std::numeric_limits<std::size_t>::max() / kVisitEvents, Error::kResourceLimit);
-    std::vector<std::optional<LoopId>> heads, siblings;
-    std::vector<LoopVisit> pending;
+    if (!count) return;
+    std::pmr::vector<std::optional<LoopId>> heads{&scratch_}, siblings{&scratch_};
+    std::pmr::vector<LoopVisit> pending{&scratch_};
     heads.resize(count + 1); siblings.resize(count);
     loop_ranges_.resize(count); pending.resize(count * kVisitEvents);
     for (std::size_t i = 0; i < count; ++i) {
@@ -346,21 +350,22 @@ class ControlCheck {
   ControlGraphView graph_;
   std::span<const ScopedControlEntry> entries_;
   const ControlPlan& plan_;
-  std::vector<std::uint32_t> indegree_;
-  std::vector<LoopEntries> loop_entries_;
-  std::vector<ControlTermination> terminations_;
-  std::vector<std::uint8_t> visited_, entered_, continued_, exited_;
-  std::vector<std::optional<LoopId>> scopes_, headers_;
-  std::vector<Targets> targets_;
-  std::vector<RegionCheck> tasks_;
-  std::vector<LoopRange> loop_ranges_;
-  std::size_t pending_ = 0;
+  PhaseArena scratch_;
+  std::pmr::vector<std::uint32_t> indegree_{&scratch_};
+  std::pmr::vector<LoopEntries> loop_entries_{&scratch_};
+  std::pmr::vector<ControlTermination> terminations_{&scratch_};
+  std::pmr::vector<std::uint8_t> visited_{&scratch_}, entered_{&scratch_}, continued_{&scratch_}, exited_{&scratch_};
+  std::pmr::vector<std::optional<LoopId>> scopes_{&scratch_}, headers_{&scratch_};
+  std::pmr::vector<Targets> targets_{&scratch_};
+  std::pmr::vector<RegionCheck> tasks_{&scratch_};
+  std::pmr::vector<LoopRange> loop_ranges_{&scratch_};
 };
 }  // namespace
 
 void VerifyControlRegions(ControlGraphView graph, std::span<const ControlNodeId> entries,
     const ControlPlan& plan) {
-  std::vector<ScopedControlEntry> scoped;
+  PhaseArena memory;
+  std::pmr::vector<ScopedControlEntry> scoped{&memory};
   scoped.resize(entries.size());
   for (std::size_t i = 0; i < entries.size(); ++i) scoped[i] = {entries[i], {}};
   VerifyControlRegions(graph, scoped, plan);

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "evaluation_plan.h"
 #include "abcd/analysis/exception_regions.h"
@@ -40,10 +41,10 @@ class PhiTails {
     copied_.resize(graph.edges.size());
     last_.resize(graph.blocks.size());
     endpoints_.resize(graph.blocks.size());
-    std::vector<std::uint8_t> inert, failed, queued;
-    std::vector<std::uint32_t> pending;
-    std::vector<std::optional<EdgeId>> heads, next;
-    std::vector<WorkBlockId> queue;
+    std::pmr::vector<std::uint8_t> inert{&scratch}, failed{&scratch}, queued{&scratch};
+    std::pmr::vector<std::uint32_t> pending{&scratch};
+    std::pmr::vector<std::optional<EdgeId>> heads{&scratch}, next{&scratch};
+    std::pmr::vector<WorkBlockId> queue{&scratch};
     inert.resize(graph.blocks.size());
     failed.resize(graph.blocks.size());
     queued.resize(graph.blocks.size());
@@ -182,9 +183,10 @@ class PhiTails {
  private:
   const ValueProgram& graph_;
   const ExceptionRegions* exception_regions_;
-  std::vector<std::uint8_t> copied_;
-  std::vector<std::optional<OpId>> last_;
-  std::vector<std::optional<EdgeId>> endpoints_;
+  PhaseArena scratch;
+  std::pmr::vector<std::uint8_t> copied_{&scratch};
+  std::pmr::vector<std::optional<OpId>> last_{&scratch};
+  std::pmr::vector<std::optional<EdgeId>> endpoints_{&scratch};
 };
 
 std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
@@ -196,12 +198,13 @@ std::vector<std::optional<analysis::UseId>> IndexPhiInputs(
     const ExceptionRegions* exception_regions) {
   using namespace analysis;
   PhiTails tails(graph, copies, guards, exception_regions);
-  std::vector<std::uint8_t> identity_inputs;
+  PhaseArena scratch;
+  std::pmr::vector<std::uint8_t> identity_inputs{&scratch};
   identity_inputs.resize(graph.uses.size());
   for (std::size_t i=0;i<copies.inputs.size();++i) {
     if(copies.projection[i] != PhiCopyUse::kRetained) identity_inputs[copies.inputs[i].value] = 1;
   }
-  std::vector<PhiObservation> observations;
+  std::pmr::vector<PhiObservation> observations{&scratch};
   observations.resize(graph.ops.size());
   std::vector<std::optional<UseId>> inputs;
   inputs.resize(graph.ops.size());
@@ -370,7 +373,8 @@ std::vector<std::optional<analysis::UseId>> IndexPhiExpressionInputs(
     std::span<const std::optional<analysis::OpId>> literal_ends,
     std::span<const analysis::ValueId> aliases,
     const EvaluationPlan* source, const analysis::ExceptionRegions* exception_regions) {
-  std::vector<std::uint8_t> guards;
+  PhaseArena scratch;
+  std::pmr::vector<std::uint8_t> guards{&scratch};
   if (source && source->cells) {
     // The initialization proof discharges the guard, never the lexical read.
     // Incoming witnesses still require their enclosing activation proof.

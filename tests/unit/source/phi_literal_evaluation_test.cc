@@ -119,13 +119,13 @@ EvaluationPlan Plan(const ValueProgram& graph,unsigned expected) {
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationPlan(graph,plan)));
   return plan;
 }
-std::vector<EvaluationUses> ConstructionUseCensus(const ValueProgram& graph,
+std::pmr::vector<EvaluationUses> ConstructionUseCensus(const ValueProgram& graph,
     const EvaluationPlan& plan) {
   std::vector<std::uint8_t> allocations(graph.ops.size());
   if (plan.literals) for (const auto& object : plan.literals->objects)
     allocations[object.allocation.value] = object.form == LiteralForm::kExpression;
   const auto modules = std::get<ModuleEvaluationIndex>(IndexModuleEvaluations(graph, plan.modules));
-  return IndexEvaluationUses(graph, plan, modules, allocations, EvaluationMemberOwners(plan),
+  return IndexEvaluationUses(*std::pmr::new_delete_resource(), graph, plan, modules, allocations, EvaluationMemberOwners(plan),
       plan.cells ? &*plan.cells : nullptr, plan.receiver_guards);
 }
 std::uint64_t Coverage(const ValueProgram& graph,const EvaluationPlan& plan,unsigned expected,std::uint64_t* dependency_work=nullptr) {
@@ -262,6 +262,46 @@ void JointConstructions() {
     std::cout<<"joint constructions "<<count<<" work="<<plan.work<<'\n';
   }
 }
+void SelectionTraversalAndRollback() {
+  const auto graph = Graph();
+  std::array<SelectionRegion, 5> nodes{};
+  nodes[0].branch = OpId{6};
+  nodes[1].branch = OpId{4}; nodes[1].parent = nodes[0].branch;
+  nodes[2].branch = OpId{2}; nodes[2].prefix_parent = nodes[0].branch;
+  nodes[3].branch = OpId{5}; nodes[3].parent = nodes[2].branch;
+  nodes[4].branch = OpId{1};
+  SelectionDependencies outer(graph, nodes);
+  const auto view = outer.Traversal();
+  // Root operation first, then greater depth and finally branch operation.
+  const std::array<std::size_t, 5> expected{4, 3, 2, 1, 0};
+  test::Check(view.has_prefix && view.order.size() == expected.size());
+  for (std::size_t i = 0; i < nodes.size(); ++i) {
+    test::Check(view.order[i] == expected[i] && view.branches[nodes[i].branch.value] == i);
+  }
+  auto invalid = nodes[2];
+  invalid.branch = OpId{static_cast<std::uint32_t>(graph.ops.size())};
+  const std::array<const SelectionRegion*, 2> rejected{&nodes[2], &invalid};
+  bool caught = false;
+  try { (void)outer.Ready(rejected); }
+  catch (TreeStructureError error) { caught = error == TreeStructureError::kOwnership; }
+  test::Check(caught && !outer.PrefixesReady(nodes[0].branch));
+  const std::array<const SelectionRegion*, 3> route{&nodes[0], &nodes[2], &nodes[2]};
+  test::Check(outer.Ready(route) && !outer.PrefixesReady(nodes[0].branch));
+  {
+    auto changed = nodes;
+    changed[2].prefix_parent.reset();
+    SelectionDependencies trial(graph, changed);
+    test::Check(!trial.Traversal().has_prefix && trial.PrefixesReady(nodes[0].branch));
+    caught = false;
+    try { (void)trial.Ready(rejected); }
+    catch (TreeStructureError error) { caught = error == TreeStructureError::kOwnership; }
+    test::Check(caught);
+  }
+  test::Check(!outer.PrefixesReady(nodes[0].branch));
+  outer.Publish(nodes[2]);
+  test::Check(outer.PrefixesReady(nodes[0].branch));
+}
+
 void PrefixDependencies() {
   const auto graph=Graph(1,true,true,7,Barrier::kNone,false,true,true);
   const auto plan=Plan(graph,1);
@@ -579,4 +619,4 @@ void Scale() {
   }
 }
 }
-int main(){OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CheckCoverageIndexes();Scale();}
+int main(){OrdinarySequences();CallLiteralArms();ConstructionForests();ExpressionArms();SelectionTraversalAndRollback();PrefixDependencies();JointConstructions();Variations();PureControlBarrier();CheckCoverageIndexes();Scale();}

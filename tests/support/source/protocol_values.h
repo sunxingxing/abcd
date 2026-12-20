@@ -37,15 +37,15 @@ inline void CheckProtocolValues(const source::FunctionTree& tree,const source::O
       const auto& node=tree.expressions[expression.value].expression;
       // A VM Hole becomes a private object sentinel. The source value cannot
       // inherit an internal VM tag as a narrowing certificate.
-      ProtocolValueCheck(model.expressions.kinds[expression.value].IsLanguage());
+      ProtocolValueCheck(model.flow.normal_kinds[expression.value].IsLanguage());
       if(replaced) {
         // A retained conditional correspondence is not a consumed range.
         // The joint solver must honor the candidate's language value even
         // when the static original table still names this source occurrence.
-        ProtocolValueCheck(model.expressions.kinds[expression.value]==ValueKinds::Language());
+        ProtocolValueCheck(model.flow.normal_kinds[expression.value]==ValueKinds::Language());
       } else if(const auto* read=std::get_if<SymbolExpr>(&node)) {
         ProtocolValueCheck(tree.hole==read->symbol);
-        ProtocolValueCheck(!model.expressions.kinds[expression.value].IsEmpty());
+        ProtocolValueCheck(!model.flow.normal_kinds[expression.value].IsEmpty());
       } else {
         const auto& object=std::get<ObjectExpr>(node);
         const FlowAggregate* aggregate=nullptr;

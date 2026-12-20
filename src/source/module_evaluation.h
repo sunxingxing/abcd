@@ -7,6 +7,7 @@
 #include "evaluation_plan.h"
 
 #include <algorithm>
+#include <memory_resource>
 
 namespace abcd::source {
 // Only sites discharged by the sorted receiver proof are invisible to
@@ -88,7 +89,8 @@ struct ClosedPureOperands {
 // One canonical-use census includes observations transported through proved
 // copy/phi identities. O(I+U log(G+1)) work and O(I) result storage; no scan per
 // producer or alias chain. Normal operands have identity canonicalization.
-[[nodiscard]] std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& graph,
+[[nodiscard]] std::pmr::vector<EvaluationUses> IndexEvaluationUses(
+    std::pmr::memory_resource& rows, const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const ModuleEvaluationIndex& modules,
     std::span<const std::uint8_t> literal_allocations,
     std::span<const std::optional<analysis::OpId>> class_projection,

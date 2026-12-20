@@ -27,6 +27,8 @@ enum class OperandError : std::uint8_t {
 };
 // Derive roles from typed fields first, then check their occurrences against
 // the independent register-effect contract. Equal slots remain distinct uses.
+[[nodiscard]] std::optional<OperandError> DescribeValueOperands(
+    const SemanticInstruction& instruction, ValueOperands& plan);
 [[nodiscard]] std::variant<ValueOperands, OperandError> DescribeValueOperands(
     const SemanticInstruction& instruction);
 [[nodiscard]] ValueOperation ImportValueOperation(const SemanticOperation& operation,

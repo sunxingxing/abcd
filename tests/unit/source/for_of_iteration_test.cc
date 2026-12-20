@@ -838,7 +838,7 @@ void CheckCloseCopyCensus() {
   iteration.values.resize(2);  // The result is ordinary, e.g. a retained phi input.
   iteration.uses.resize(2);
   const auto census = [&] {
-    return IndexEvaluationUses(graph, plan, {}, std::vector<std::uint8_t>(3),
+    return IndexEvaluationUses(*std::pmr::new_delete_resource(), graph, plan, {}, std::vector<std::uint8_t>(3),
                                {}, nullptr, {}).front();
   };
   test::Check(census().multiple);

@@ -310,7 +310,7 @@ struct Fixture {
           test::Check(OriginalDefinitionKinds(mismatched,*definition).IsEmpty());
         }
       if(operation.intrinsic_expression==selected&&result->kinds.IsFiniteNumber()) {
-        test::Check(current.expressions.kinds[result->expression.value].IsFiniteNumber());
+        test::Check(current.flow.normal_kinds[result->expression.value].IsFiniteNumber());
         const auto live=std::get<FlowLiveness>(AnalyzeFlowLiveness(missing));
         const auto withdrawn=std::get<FlowNormalKinds>(AnalyzeFlowNormalKinds(tree,missing,live,{plan,equations,order,original.get()}));
         test::Check(withdrawn.expressions[result->expression.value].IsNumber());
@@ -445,7 +445,7 @@ struct Fixture {
       // lacks initialization proof. Never lend a conversion bound to GetValue.
       event.read_completion = FlowReadCompletion::kUnproved; event.original_effect_valid = true;
       const FlowEffectInput facts{current.expressions.evaluations, current.expressions.normal_stores,
-          current.expressions.evaluations, current.expressions.kinds};
+          current.expressions.evaluations, current.flow.normal_kinds};
       // This no-throw bound is a synthetic adapter input, not a claim that
       // the decoded ISA's conservative effect table supplied this precision.
       auto bounded = current.flow; bounded.original_effects[selected->value] = SourceEffects{};

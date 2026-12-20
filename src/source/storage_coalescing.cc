@@ -1,11 +1,13 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "storage_coalescing.h"
 #include "recovery_scratch.h"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
+#include <utility>
 namespace abcd::source {
 namespace {
 struct ConflictOrder {
@@ -37,11 +39,20 @@ class Coalescing {
       if(sizes_[a.value]<sizes_[b.value])std::swap(a,b);
       const auto region=Join(regions_[a.value],regions_[b.value]);
       const bool unlocated=unlocated_[a.value]||unlocated_[b.value];
-      for(auto neighbor:neighbors_[b.value]){
-        const auto erased=neighbors_[neighbor.value].erase(b);
-        RequireTree(erased==1,TreeStructureError::kOwnership);
-        neighbors_[neighbor.value].insert(a);neighbors_[a.value].insert(neighbor);}
-      neighbors_[b.value].clear();parents_[b.value]=a;sizes_[a.value]+=sizes_[b.value];
+      // All adjacency sets use the same phase allocator. Retarget each
+      // reverse arc in place, then transfer the forward nodes together.
+      // Common neighbors retain their existing arc in both directions.
+      auto& retired = neighbors_[b.value];
+      for (auto neighbor : retired) {
+        auto& reverse = neighbors_[neighbor.value];
+        auto arc = reverse.extract(b);
+        RequireTree(!arc.empty(), TreeStructureError::kOwnership);
+        arc.value() = a;
+        reverse.insert(std::move(arc));
+      }
+      neighbors_[a.value].merge(retired);
+      retired.clear();
+      parents_[b.value]=a;sizes_[a.value]+=sizes_[b.value];
       regions_[a.value]=region;unlocated_[a.value]=unlocated;
       reachable_[a.value]=Join(reachable_[a.value],reachable_[b.value]);
     }
@@ -90,7 +101,7 @@ class Coalescing {
     struct Range {std::size_t first=0,last=0;};
     name_blocked_.resize(bindings_.size());
     if(names_.shadows.empty())return;
-    std::vector<Observation> observations;std::vector<Range> ranges;
+    std::pmr::vector<Observation> observations{&scratch};std::pmr::vector<Range> ranges{&scratch};
     observations.resize(names_.references.size());ranges.resize(bindings_.size());
     for(std::size_t i=0;i<observations.size();++i) {
       const auto reference=names_.references[i];
@@ -134,11 +145,12 @@ class Coalescing {
     return a<b?a:b;
   }
   const BindingInterference& facts_;std::span<const StorageBinding> bindings_;StorageNames names_;
-  std::vector<std::uint8_t> name_blocked_;
-  std::vector<SymbolId> parents_;std::vector<std::optional<SymbolId>> retained_;std::vector<std::size_t> sizes_;
-  std::vector<std::optional<SourceRegion>> regions_;std::vector<std::uint8_t> unlocated_;
-  std::vector<std::optional<CompletionRegion>> reachable_;
-  std::pmr::vector<std::pmr::set<SymbolId,ConflictOrder>> neighbors_;
+  PhaseArena scratch;
+  std::pmr::vector<std::uint8_t> name_blocked_{&scratch};
+  std::pmr::vector<SymbolId> parents_{&scratch};std::pmr::vector<std::optional<SymbolId>> retained_{&scratch};std::pmr::vector<std::size_t> sizes_{&scratch};
+  std::pmr::vector<std::optional<SourceRegion>> regions_{&scratch};std::pmr::vector<std::uint8_t> unlocated_{&scratch};
+  std::pmr::vector<std::optional<CompletionRegion>> reachable_{&scratch};
+  std::pmr::vector<std::pmr::set<SymbolId,ConflictOrder>> neighbors_{&scratch};
 };
 }
 std::variant<StorageCoalescing,TreeStructureError> PlanStorageCoalescing(

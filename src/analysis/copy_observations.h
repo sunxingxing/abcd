@@ -7,6 +7,7 @@
 #include <memory_resource>
 #include "abcd/analysis/value_simplify.h"
 #include "value_edits.h"
+#include "../phase_arena.h"
 
 #include <stdexcept>
 
@@ -20,11 +21,15 @@ template<class Observer>
     const ValueProgram& graph, ValueId root, Observer&& observe) {
   using Error = ValueSimplifyError;
   try {
-    std::pmr::memory_resource& scratch = *std::pmr::new_delete_resource();
+    if (!graph.values[root.value].first_use) return std::monostate{};
+    // Visit the root directly. Keep FIFO order across forks and reuse
+    // the same slot along a linear chain instead of retaining its history.
+    PhaseArena scratch;
     std::pmr::vector<ValueId> pending(&scratch);
-    if (graph.values[root.value].first_use) pending.push_back(root);
-    for (std::size_t i = 0; i < pending.size(); ++i) {
-      for (auto next = graph.values[pending[i].value].first_use; next;
+    std::size_t head = 0;
+    auto current = root;
+    for (;;) {
+      for (auto next = graph.values[current.value].first_use; next;
            next = graph.uses[next->value].next) {
         const auto& use = graph.uses[next->value];
         if (use.life != ValueLife::kLive) continue;
@@ -38,6 +43,12 @@ template<class Observer>
           }
         }
         observe(*next, use);
+      }
+      if (head == pending.size()) break;
+      current = pending[head++];
+      if (head == pending.size()) {
+        pending.clear();
+        head = 0;
       }
     }
     return std::monostate{};

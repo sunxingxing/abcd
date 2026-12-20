@@ -264,10 +264,9 @@ void ScopedMarkerBoundary() {
   flow.original = &original;
   flow.linked_edges = true;
   flow.events.resize(8);
-  auto scopes = MakeFlowScopes(tree);
-  scopes->events = {{body, inner}, {inner, inner}, {inner, inner}, {inner, inner},
+  auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+  scopes.events = {{body, inner}, {inner, inner}, {inner, inner}, {inner, inner},
       {inner, body}, {body, body}, {body, body}, {body, body}};
-  flow.scopes = scopes;
   flow.entry = allocation;
   flow.terminal = done;
   flow.bindings.resize(3);

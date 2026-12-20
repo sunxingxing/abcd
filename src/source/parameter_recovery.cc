@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/method_analysis_context.h"
 #include "phased_parameter_defaults.h"
 #include "parameter_recovery.h"
 #include "tree_flow.h"
@@ -100,6 +101,7 @@ void VerifyParameterDefaultInput(const FunctionTree& tree,
     const OriginalParameterDefaults& source) {
   Require(source.input && source.formal_count==tree.parameters.size());
   const auto& g=*source.input;
+  const analysis::EnsureMethodAnalysis method_analysis(g);
   auto env=analysis::BuildValueEnvironments(g);
   const auto* environments=std::get_if<analysis::ValueEnvironments>(&env);
   if(!environments)Failure(std::get<analysis::ValueEnvironmentError>(env),analysis::ValueEnvironmentError::kResourceLimit,analysis::ValueEnvironmentError::kWorkLimit);

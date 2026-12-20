@@ -227,6 +227,8 @@ inline ExpressionEvaluation NormalPropertyReceiverEvaluation(ExprId base,
 // Normal operand domains may exclude coercion hooks/language exceptions;
 // GetValue, lexical initialization and child completion are separate facts.
 // Undefined/Symbol/BigInt lack precise ValueKinds categories and remain unknown.
+// Keep operand reads in sync with IntrinsicEffectsIndex::Get. The joint
+// solver uses that classification both for memoization and wakeups.
 inline SourceEffects NormalValueEffects(const TreeExpression& expression,
     std::span<const analysis::ValueKinds> kinds,ResourceFailureScope resources,
     analysis::ValueKinds captured=analysis::ValueKinds::Language()) {

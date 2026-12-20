@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_RECOVERY_PROGRESS_H_
 #define ABCD_SOURCE_RECOVERY_PROGRESS_H_
+#include <memory_resource>
 #include "recovery_changes.h"
 namespace abcd::source {
 // A successful semantic transaction consumes original occurrence obligations
@@ -11,11 +12,10 @@ namespace abcd::source {
 // This checks algorithm invariants, never selects recoverable input shapes.
 class RecoveryProgress {
  public:
-  RecoveryProgress(std::size_t expressions,std::size_t statements,std::size_t bindings) {
-    expressions_.resize(expressions);statements_.resize(statements);
-    literals_.resize(bindings);parents_.resize(bindings);ranks_.resize(bindings);
-    for(std::size_t i=0;i<bindings;++i){parents_[i]=SymbolId{static_cast<std::uint32_t>(i)};}
-  }
+  RecoveryProgress(std::size_t expressions, std::size_t statements, std::size_t bindings,
+                   std::pmr::memory_resource* memory = std::pmr::get_default_resource())
+      : expressions_{expressions, memory}, statements_{statements, memory}, literals_{bindings, memory},
+        classes_(memory) {}
   [[nodiscard]] std::uint64_t Witnesses() const {return witnesses_;}
   void Accept(std::span<const RecoveryChange> changes,bool grammar) {
     bool progress=false;
@@ -85,28 +85,51 @@ class RecoveryProgress {
   enum class Expression {kReplacement,kTransport,kLiteral,kRead,kInitializer};
   enum class Statement {kResidual,kForwarded,kOmission,kInitialValue,kStore};
   enum class Literal {kValue};
-  template<class Kind> void Consume(std::vector<std::uint8_t>& seen,std::size_t index,Kind kind) {
+  // Methods with no edits of a given kind need no corresponding column.
+  // Keep the declared extent even before the first ownership check.
+  struct WitnessesBySite {
+    std::size_t size;
+    std::pmr::vector<std::uint8_t> bits;
+    WitnessesBySite(std::size_t count, std::pmr::memory_resource* memory) : size(count), bits(memory) {}
+  };
+  template<class Kind> void Consume(WitnessesBySite& seen, std::size_t index, Kind kind) {
     const auto bit=std::uint8_t{1}<<static_cast<unsigned>(kind);
-    RequireTree(index<seen.size()&&!(seen[index]&bit),TreeStructureError::kOwnership);
-    seen[index]|=bit;
+    RequireTree(index < seen.size, TreeStructureError::kOwnership);
+    if (seen.bits.empty()) seen.bits.resize(seen.size);
+    RequireTree(!(seen.bits[index] & bit), TreeStructureError::kOwnership);
+    seen.bits[index] |= bit;
     ++witnesses_;
   }
   SymbolId Root(SymbolId symbol) {
-    RequireTree(symbol.value<parents_.size(),TreeStructureError::kOwnership);
-    auto root=symbol;
-    while(parents_[root.value]!=root){root=parents_[root.value];}
-    while(parents_[symbol.value]!=root){const auto next=parents_[symbol.value];parents_[symbol.value]=root;symbol=next;}
+    auto root = symbol;
+    while (classes_[root.value].parent != root) root = classes_[root.value].parent;
+    while (symbol != root) {
+      auto& parent = classes_[symbol.value].parent;
+      const auto next = parent;
+      parent = root;
+      symbol = next;
+    }
     return root;
   }
   bool Join(SymbolId first,SymbolId second) {
-    auto a=Root(first),b=Root(second);if(a==b)return false;
-    if(ranks_[a.value]<ranks_[b.value])std::swap(a,b);
-    parents_[b.value]=a;if(ranks_[a.value]==ranks_[b.value])++ranks_[a.value];
+    RequireTree(first.value < literals_.size && second.value < literals_.size, TreeStructureError::kOwnership);
+    if (first == second) return false;
+    if (classes_.empty()) {
+      classes_.reserve(literals_.size);
+      for (std::size_t i = 0; i < literals_.size; ++i)
+        classes_.push_back({SymbolId{static_cast<std::uint32_t>(i)}, 0});
+    }
+    auto a = Root(first), b = Root(second);
+    if (a == b) return false;
+    if (classes_[a.value].rank < classes_[b.value].rank) std::swap(a, b);
+    classes_[b.value].parent = a;
+    if (classes_[a.value].rank == classes_[b.value].rank) ++classes_[a.value].rank;
     ++witnesses_;
     return true;
   }
-  std::vector<std::uint8_t> expressions_,statements_,literals_,ranks_;
-  std::vector<SymbolId> parents_;
+  struct BindingClass { SymbolId parent; std::uint8_t rank; };
+  WitnessesBySite expressions_, statements_, literals_;
+  std::pmr::vector<BindingClass> classes_;
   std::uint64_t witnesses_=0;
 };
 }

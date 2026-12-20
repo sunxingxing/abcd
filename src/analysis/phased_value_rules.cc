@@ -16,7 +16,7 @@ FlowEdgeKind PhaseEdgeKind(ExceptionArcKind kind) {
   }
   throw ValueImportFailure{PhaseError::kInputMismatch, {}};
 }
-const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input) {
+static const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input) {
   if (!input.environments.renewal) return nullptr;
   const auto& proof = input.environments.renewal->proof;
   if (proof.reset_values.empty()) return nullptr;
@@ -25,21 +25,7 @@ const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input) {
   // Treat each certified family uniformly, including its joined SSA values.
   return &proof;
 }
-OperandView PhaseOperands(const SemanticInstruction& instruction) {
-  auto built = OperandView::Build(instruction);
-  if (auto* view = std::get_if<OperandView>(&built)) {
-    return std::move(*view);
-  }
-  auto error = PhaseError::kOperandMismatch;
-  switch (std::get<OperandViewError>(built)) {
-    case OperandViewError::kUnsupported: error = PhaseError::kUnsupportedOperation; break;
-    case OperandViewError::kMismatch: break;
-    case OperandViewError::kResourceLimit: error = PhaseError::kResourceLimit; break;
-    case OperandViewError::kWorkLimit: error = PhaseError::kWorkLimit; break;
-  }
-  throw ValueImportFailure{error, instruction.pc};
-}
-std::vector<PhaseReachability> CheckPhaseInput(const PhaseImportInput& input) {
+PhaseImportScope::PhaseImportScope(const PhaseImportInput& input) : input_(input) {
   const auto& frame = input.frame;
   RequirePhase(frame.locals <= frame.registers, PhaseError::kInputMismatch);
   const auto built = abc::BuildFrameLayout(frame.locals, frame.registers - frame.locals,
@@ -83,10 +69,13 @@ std::vector<PhaseReachability> CheckPhaseInput(const PhaseImportInput& input) {
   } else RequirePhase(input.frames != nullptr, PhaseError::kInputMismatch);
   const auto& nodes = input.flow.nodes;
   RequirePhase(!nodes.empty(), PhaseError::kInputMismatch);
-  std::vector<PhaseReachability> reachable;
-  std::vector<ExceptionNodeId> queue;
-  ReservePhaseEntries(reachable, nodes.size()); ReservePhaseEntries(queue, nodes.size());
+  // Environment absence is checked against traversal of every successor
+  // kind. It is never a substitute for graph reachability.
+  RequirePhase(nodes.size() <= std::numeric_limits<std::uint32_t>::max(), PhaseError::kResourceLimit);
+  auto& reachable = reachable_;
   reachable.resize(nodes.size(), PhaseReachability::kUnreachable);
+  std::pmr::vector<ExceptionNodeId> queue{&scratch_};
+  queue.reserve(nodes.size());
   reachable[0] = PhaseReachability::kReachable; queue.push_back({0});
   for (std::size_t cursor = 0; cursor < queue.size(); ++cursor) {
     const auto& node = nodes[queue[cursor].value];
@@ -102,12 +91,19 @@ std::vector<PhaseReachability> CheckPhaseInput(const PhaseImportInput& input) {
     RequirePhase(node.instruction.value < input.flow.instructions.size() &&
         node.successor_count <= node.successors.size(), PhaseError::kInputMismatch);
     const auto& instruction = input.flow.instructions[node.instruction.value];
+    if (reachable[i] == PhaseReachability::kReachable) {
+      edges_ += node.successor_count;
+      if (node.phase == ExceptionPhase::kBefore) {
+        exceptional_ += node.exception.has_value();
+        literal_hint_ += instruction.effects.normal_registers.read_count == 0;
+      }
+    }
     const bool environment = input.bound ? input.bound->environments.Reachable(i) :
         input.frames->Before({static_cast<std::uint32_t>(i)}).has_value();
     RequirePhase(environment ==
         (reachable[i] == PhaseReachability::kReachable), PhaseError::kInputMismatch, instruction.pc);
   }
-  return reachable;
+  if (input.bound) reset_ = ResetProjection(*input.bound);
 }
 ValueOperand PhaseLiteral(const ScalarValue& value) {
   return std::visit([](const auto& literal) -> ValueOperand {

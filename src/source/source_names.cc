@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "source_names.h"
 #include "tree_checks.h"
 #include <algorithm>
@@ -9,18 +10,56 @@
 namespace abcd::source {
 std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
     const RecoveryFlow& flow,std::span<const SourceBindingPresence> presence,
-    std::span<const SourceBindingShadow> canonical) {
+    std::span<const SourceBindingShadow> canonical, SourceNameIndex storage) {
   try {
-    SourceNameFacts result;const auto count=flow.bindings.size();
+    PhaseArena scratch;
+    SourceNameFacts result;
+    result.index = std::move(storage);
+    result.index.ranges.clear();
+    result.index.scope_peer.clear();
+    result.index.enclosing.clear();
+    const auto count=flow.bindings.size();
     const auto spellings = flow.SourceSpellings();
     const auto regions = flow.SourceRegions();
     RequireTree(presence.size()==count&&spellings.size()==count,TreeStructureError::kOwnership);
-    result.index.precision.resize(count);result.index.enclosing.resize(count);result.index.scope_peer.resize(count);
-    for(auto& precision:result.index.precision){precision=SourceNameResolution::kResolved;}
+    result.index.precision.assign(count, SourceNameResolution::kResolved);
+    // Retirement alone needs the optional parent and same-region links.
+    // Empty columns mean no such links, including for a nonempty scope.
     for(const auto spelling:spellings){RequireTree(spelling.value<count,TreeStructureError::kOwnership);}
     for(const auto spelling:flow.SourceNameSpellings()){RequireTree(!spelling||spelling->value<count,TreeStructureError::kOwnership);}
-    std::vector<std::optional<SymbolId>> parents,heads,next,nearest;
-    std::vector<SymbolId> ready;std::vector<std::size_t> depth;
+    // Prove the inverse against this layout even for manually supplied data.
+    // A bijection excludes overlap, peers and shadow chains. Neither the
+    // binding's region nor its retention is a property of that bijection.
+    if (canonical.empty() && flow.source_scope_layout) {
+      const auto& owners = flow.source_scope_layout->spelling_owners;
+      bool bijective = owners.size() == count;
+      for (std::size_t i = 0; bijective && i < count; ++i) {
+        const auto owner = owners[i];
+        bijective = owner.value < count && spellings[owner.value].value == i;
+      }
+      if (bijective) {
+        result.index.ranges.reserve(count);
+        for (const auto owner : owners) {
+          const auto id = owner.value;
+          const auto spelling = spellings[id];
+          const bool retained = presence[id] == SourceBindingPresence::kRetained;
+          RequireTree(retained || presence[id] == SourceBindingPresence::kElided, TreeStructureError::kOwnership);
+          if (const auto region = flow.BindingRegion(owner)) {
+            RequireTree(region->value < regions.size(), TreeStructureError::kOwnership);
+            const auto range = regions[region->value];
+            RequireTree(range.first < range.last, TreeStructureError::kOwnership);
+            if (retained) result.index.ranges.push_back({spelling, range, owner});
+          } else if (retained && std::holds_alternative<EnclosingBindingScope>(flow.bindings[id].scope)) {
+            result.index.ranges.push_back({spelling, {{0}, {std::numeric_limits<std::size_t>::max()}}, owner});
+          } else if (retained) {
+            result.index.precision[spelling.value] = SourceNameResolution::kUnmodeled;
+          }
+        }
+        return result;
+      }
+    }
+    std::pmr::vector<std::optional<SymbolId>> parents{&scratch}, heads{&scratch}, next{&scratch}, nearest{&scratch};
+    std::pmr::vector<SymbolId> ready{&scratch};std::pmr::vector<std::size_t> depth{&scratch};
     for(const auto& shadow:canonical) {
       RequireTree(shadow.binding.value<count,TreeStructureError::kOwnership);
       if(shadow.region) {
@@ -55,9 +94,9 @@ std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
       RequireTree(queued==count,TreeStructureError::kOwnership);
     }
     struct BindingRange {SymbolId binding;SourceSpellingId spelling;SourceRegion region;bool external=false;};
-    std::vector<BindingRange> bindings;std::vector<std::size_t> stack;
-    std::vector<std::optional<std::size_t>> active;active.resize(count);
-    bindings.resize(count);stack.resize(count);std::size_t retained=0;
+    std::pmr::vector<BindingRange> bindings{&scratch};std::pmr::vector<std::size_t> stack{&scratch};
+    std::pmr::vector<std::optional<std::size_t>> active{&scratch};active.resize(count);
+    bindings.reserve(count);stack.resize(count);
     for(std::size_t i=0;i<count;++i) {
       RequireTree(presence[i]==SourceBindingPresence::kRetained||presence[i]==SourceBindingPresence::kElided,
           TreeStructureError::kOwnership);
@@ -65,15 +104,14 @@ std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
       if(const auto region=flow.BindingRegion(binding)) {
         RequireTree(region->value<regions.size(),TreeStructureError::kOwnership);
         const auto range=regions[region->value];RequireTree(range.first<range.last,TreeStructureError::kOwnership);
-        bindings[retained++]={binding,spelling,range,false};
+        bindings.push_back({binding,spelling,range,false});
       } else if(std::holds_alternative<EnclosingBindingScope>(flow.bindings[i].scope)) {
         // The adapter explicitly proves an enclosing environment.
         // Canonical parent identity orders self/capture/module/parameter layers;
         // they cover every body position without guessing an AST container.
-        bindings[retained++]={binding,spelling,{{0},{std::numeric_limits<std::size_t>::max()}},true};
+        bindings.push_back({binding,spelling,{{0},{std::numeric_limits<std::size_t>::max()}},true});
       } else if(presence[i]==SourceBindingPresence::kRetained)result.index.precision[spelling.value]=SourceNameResolution::kUnmodeled;
     }
-    bindings.resize(retained);
     std::sort(bindings.begin(),bindings.end(),[&](const auto& a,const auto& b){
       if(a.spelling!=b.spelling)return a.spelling<b.spelling;
       if(a.region.first!=b.region.first)return a.region.first<b.region.first;
@@ -83,17 +121,17 @@ std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
       return a.binding<b.binding;
     });
     RequireTree(count<=std::numeric_limits<std::size_t>::max()/2,TreeStructureError::kResourceLimit);
-    result.index.ranges.resize(count*2);
+    result.index.ranges.reserve(bindings.size()*2);
     RequireTree(canonical.size()<=std::numeric_limits<std::size_t>::max()-count,TreeStructureError::kResourceLimit);
-    result.shadows.resize(count+canonical.size());std::size_t spans=0,shadows=0,pending=0;
+    std::size_t pending = 0;
     SourcePosition cursor{};std::optional<SourceSpellingId> spelling;
     const auto emit=[&](SourcePosition end) {
       if(pending&&cursor<end) {
-        RequireTree(spans<result.index.ranges.size(),TreeStructureError::kOwnership);
+        auto& ranges = result.index.ranges;
         if(const auto at=active[stack[pending-1]]) {
           const auto& binding=bindings[*at];
-          if(spans&&result.index.ranges[spans-1].spelling==binding.spelling&&result.index.ranges[spans-1].binding==binding.binding&&result.index.ranges[spans-1].region.last==cursor)result.index.ranges[spans-1].region.last=end;
-          else result.index.ranges[spans++]={binding.spelling,{cursor,end},binding.binding};
+          if(!ranges.empty()&&ranges.back().spelling==binding.spelling&&ranges.back().binding==binding.binding&&ranges.back().region.last==cursor)ranges.back().region.last=end;
+          else ranges.push_back({binding.spelling,{cursor,end},binding.binding});
         }
       }
       cursor=end;
@@ -117,11 +155,15 @@ std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
       if(i&&!binding.external) {
         const auto& previous=bindings[i-1];
         if(!previous.external&&previous.spelling==binding.spelling&&previous.region.first==binding.region.first&&previous.region.last==binding.region.last) {
+          if (result.index.scope_peer.empty()) result.index.scope_peer.resize(count);
           const auto peer=result.index.scope_peer[previous.binding.value].value_or(previous.binding);
           result.index.scope_peer[previous.binding.value]=peer;result.index.scope_peer[binding.binding.value]=peer;
         }
       }
-      if(parent_active)result.index.enclosing[binding.binding.value]=bindings[*parent_active].binding;
+      if (parent_active) {
+        if (result.index.enclosing.empty()) result.index.enclosing.resize(count);
+        result.index.enclosing[binding.binding.value] = bindings[*parent_active].binding;
+      }
       if(presence[binding.binding.value]==SourceBindingPresence::kRetained) {
         if(parent_active) {
           const auto& parent=bindings[*parent_active];
@@ -131,15 +173,14 @@ std::variant<SourceNameFacts,TreeStructureError> AnalyzeSourceNames(
             if((!binding.external&&!parent.external)||(binding.external&&parent.external&&retained_parent!=parent.binding))
               result.index.precision[binding.spelling.value]=SourceNameResolution::kAmbiguous;
           }
-          result.shadows[shadows++]={parent.binding,flow.BindingRegion(binding.binding),binding.binding};
+          result.shadows.push_back({parent.binding,flow.BindingRegion(binding.binding),binding.binding});
         }
         active[i]=i;
       }else active[i]=parent_active;
       stack[pending++]=i;
     }
     finish();
-    for(const auto& shadow:canonical){if(!shadow.shadowing)result.shadows[shadows++]=shadow;}
-    result.index.ranges.resize(spans);result.shadows.resize(shadows);
+    for(const auto& shadow:canonical){if(!shadow.shadowing)result.shadows.push_back(shadow);}
     return result;
   }catch(TreeStructureError error){return error;}
   catch(const std::bad_alloc&){return TreeStructureError::kResourceLimit;}

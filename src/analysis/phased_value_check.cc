@@ -171,7 +171,7 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
         op.normal == instruction.effects.normal && op.before_throw == instruction.effects.before_throw &&
         op.exceptional == instruction.effects.exceptional && op.exception_cause == instruction.effects.exception_cause && op.first_use.value == uses,
         Error::kInputMismatch, instruction.pc);
-    const auto operands = PhaseOperands(instruction);
+    const auto operands = OperandView::ForImport(instruction);
     RequirePhase(operands.Write().has_value() == op.result.has_value(), Error::kInputMismatch);
     if (op.result) RequirePhase(SameSlot(*operands.Write(), values[op.result->value].slot), Error::kInputMismatch);
     std::size_t count = 0;
@@ -222,38 +222,42 @@ void CheckOperands(const ValueProgram& graph, const PhaseImportInput& input,
   RequirePhase(uses == graph.uses.size(), Error::kInputMismatch);
 }
 }  // namespace
-std::variant<PhasedImportProof, ValueImportFailure> detail::VerifyPhaseGraph(
+void detail::PhaseImportScope::CheckGraph(const ValueProgram& graph) const {
+  const auto& input = input_;
+  const auto* reset = reset_;
+  if (const auto* bound = input.bound) {
+    RequirePhase(std::ranges::equal(graph.initialized_module_sites, bound->proof.initialized_modules,
+        {}, {}, [](const auto& load) { return load.instruction.value; }), Error::kInputMismatch);
+    RequirePhase(graph.environment_renewal == bound->environments.renewal &&
+        graph.environment_demand == bound->environments.demand &&
+        graph.guarded_catches == bound->proof.guarded && graph.arguments == bound->proof.arguments,
+        Error::kInputMismatch);
+  } else {
+    RequirePhase(!graph.environment_renewal && !graph.environment_demand &&
+        !graph.guarded_catches && !graph.arguments && graph.initialized_module_sites.empty(), Error::kInputMismatch);
+    const auto checked = input.frames->Verify(input.flow);
+    if (const auto* failure = std::get_if<EnvironmentFrameError>(&checked)) {
+      const auto error = *failure == EnvironmentFrameError::kResourceLimit ? Error::kResourceLimit :
+          *failure == EnvironmentFrameError::kWorkLimit ? Error::kWorkLimit : Error::kInputMismatch;
+      throw ValueImportFailure{error, {}};
+    }
+  }
+  RequirePhase(graph.revision.value == 0 && graph.cfg_revision.value == 0 &&
+      graph.phases.size() == input.flow.nodes.size() && graph.blocks.size() == graph.phases.size() &&
+      graph.ops.size() == input.flow.instructions.size() && graph.origins.size() == graph.ops.size() &&
+      graph.input.sites.size() == graph.ops.size() && graph.values.size() == input.ssa.Values().size() &&
+      graph.input.values.size() == graph.values.size(),
+      Error::kInputMismatch);
+  CheckAvailability(graph);
+  CheckPhases(graph, input.flow, reachable_);
+  CheckDefinitions(graph, input, reset);
+  CheckOperands(graph, input, reset);
+}
+
+std::variant<PhasedImportProof, ValueImportFailure> detail::PhaseImportScope::Verify(
     const ValueProgram& graph, const PhaseImportInput& input) {
   try {
-    const auto reachable = CheckPhaseInput(input);
-    const auto* reset = input.bound ? ResetProjection(*input.bound) : nullptr;
-    if (const auto* bound = input.bound) {
-      RequirePhase(std::ranges::equal(graph.initialized_module_sites, bound->proof.initialized_modules,
-          {}, {}, [](const auto& load) { return load.instruction.value; }), Error::kInputMismatch);
-      RequirePhase(graph.environment_renewal == bound->environments.renewal &&
-          graph.environment_demand == bound->environments.demand &&
-          graph.guarded_catches == bound->proof.guarded && graph.arguments == bound->proof.arguments,
-          Error::kInputMismatch);
-    } else {
-      RequirePhase(!graph.environment_renewal && !graph.environment_demand &&
-          !graph.guarded_catches && !graph.arguments && graph.initialized_module_sites.empty(), Error::kInputMismatch);
-      const auto checked = input.frames->Verify(input.flow);
-      if (const auto* failure = std::get_if<EnvironmentFrameError>(&checked)) {
-        const auto error = *failure == EnvironmentFrameError::kResourceLimit ? Error::kResourceLimit :
-            *failure == EnvironmentFrameError::kWorkLimit ? Error::kWorkLimit : Error::kInputMismatch;
-        throw ValueImportFailure{error, {}};
-      }
-    }
-    RequirePhase(graph.revision.value == 0 && graph.cfg_revision.value == 0 &&
-        graph.phases.size() == input.flow.nodes.size() && graph.blocks.size() == graph.phases.size() &&
-        graph.ops.size() == input.flow.instructions.size() && graph.origins.size() == graph.ops.size() &&
-        graph.input.sites.size() == graph.ops.size() && graph.values.size() == input.ssa.Values().size() &&
-        graph.input.values.size() == graph.values.size(),
-        Error::kInputMismatch);
-    CheckAvailability(graph);
-    CheckPhases(graph, input.flow, reachable);
-    CheckDefinitions(graph, input, reset);
-    CheckOperands(graph, input, reset);
+    PhaseImportScope(input).CheckGraph(graph);
     return PhasedImportProof{};
   } catch (const ValueImportFailure& failure) { return failure;
   } catch (const std::bad_alloc&) { return ValueImportFailure{Error::kResourceLimit, {}};
@@ -262,7 +266,7 @@ std::variant<PhasedImportProof, ValueImportFailure> detail::VerifyPhaseGraph(
 std::variant<PhasedImportProof, ValueImportFailure> VerifyImportedPhases(
     const ValueProgram& graph, const PhasedControlInput& input) {
   if (const auto* bound = input.Bound())
-    return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{*bound});
-  return detail::VerifyPhaseGraph(graph, detail::PhaseImportInput{*input.Framed()});
+    return detail::PhaseImportScope::Verify(graph, detail::PhaseImportInput{*bound});
+  return detail::PhaseImportScope::Verify(graph, detail::PhaseImportInput{*input.Framed()});
 }
 }  // namespace abcd::analysis

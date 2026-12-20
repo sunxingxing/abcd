@@ -3,6 +3,8 @@
 
 #include "abcd/analysis/value_simplify.h"
 #include "../../../src/analysis/value_edits.h"
+#include "../../../src/analysis/copy_observations.h"
+#include "../../../src/analysis/value_columns.h"
 #include "../../../src/analysis/method_analysis_context.h"
 #include "../../../src/analysis/value_rewrite.h"
 #include "../../../src/analysis/value_phi_literals.h"
@@ -10,6 +12,7 @@
 #include <array>
 #include <cstdlib>
 #include <limits>
+#include <thread>
 
 namespace {
 using namespace abcd::analysis;
@@ -44,6 +47,84 @@ ValueProgram CopyChain(std::uint32_t length) {
   AppendUse(graph, OpId{length}, ValueId{length}, OperandRole::kReturnValue);
   graph.blocks.push_back({{0}, length + 1, {0}, 0});
   return graph;
+}
+
+void CopyObservationOrder() {
+  auto observe = [](const ValueProgram& graph) {
+    std::vector<std::uint32_t> seen;
+    const auto result = VisitCopyObservations(graph, ValueId{0},
+        [&](UseId use, const OperandUse&) { seen.push_back(use.value); });
+    Check(std::holds_alternative<std::monostate>(result));
+    return seen;
+  };
+  Check(observe(CopyChain(4096)) == std::vector<std::uint32_t>{4096});
+  auto graph = CopyChain(2);
+  // A newer sibling is traversed first. Its child must wait for the
+  // older sibling's direct observation, even after draining the queue.
+  auto append = [&](ValueId input, bool copy) {
+    const auto id = static_cast<std::uint32_t>(graph.ops.size());
+    auto op = graph.ops[copy ? 0 : 2];
+    op.first_use = UseId{id};
+    if (copy) {
+      op.result = ValueId{static_cast<std::uint32_t>(graph.values.size())};
+      graph.values.push_back({OpResult{OpId{id}}, ValueKinds::Language(), {}});
+    }
+    graph.ops.push_back(op);
+    AppendUse(graph, OpId{id}, input, copy ? OperandRole::kInput : OperandRole::kReturnValue);
+  };
+  append({0}, true);
+  append({3}, true);
+  append({4}, false);
+  append({1}, false);
+  append({0}, false);
+  Check(observe(graph) == std::vector<std::uint32_t>{7, 6, 5, 2});
+}
+
+void ExclusiveColumns() {
+  auto& rows = abcd::WorkerContext::Current().ValueRows();
+  // A cold, large allocation sharing a size-class slot must survive a
+  // tiny request without attaching its capacity to the tiny graph.
+  detail::ValueColumns::Spare<ValueId> pool;
+  std::vector<ValueId> large(256), tiny, reuse;
+  const auto capacity = large.capacity();
+  const auto* storage = large.data();
+  pool.Retire(large);
+  pool.Reserve(tiny, 1);
+  tiny.resize(1);
+  Check(tiny.data() != storage);
+  pool.Reserve(reuse, capacity);
+  reuse.resize(capacity);
+  Check(reuse.data() == storage);
+  auto small = CopyChain(3);
+  auto big = CopyChain(200);
+  const auto* first = small.ops.data();
+  const auto* second = big.ops.data();
+  rows.RetireEdits(small);
+  rows.RetireEdits(big);
+  Check(small.ops.empty() && big.ops.empty());
+  std::vector<ValueOp> a, b, c;
+  rows.ops.Reserve(a, 3);
+  rows.ops.Reserve(b, 200);
+  rows.ops.Reserve(c, 1);
+  a.resize(3);
+  b.resize(200);
+  c.resize(1);
+  Check(a.data() == first && b.data() == second);
+  Check(c.data() != first && c.data() != second);
+  rows.ops.Retire(a);
+  std::thread worker([&] {
+    auto& local = abcd::WorkerContext::Current().ValueRows();
+    Check(&local != &rows);
+    std::vector<ValueOp> other;
+    local.ops.Reserve(other, 3);
+    other.resize(3);
+    Check(other.data() != first && other.data() != b.data());
+    local.ops.Retire(other);
+  });
+  worker.join();
+  rows.ops.Reserve(a, 3);
+  a.resize(3);
+  Check(a.data() == first);
 }
 
 void IdentityStillChecksOrigins() {
@@ -338,6 +419,11 @@ void LiteralRoots() {
 void FailureRollback() {
   constexpr std::uint32_t kLength = 201;
   auto graph = CopyChain(kLength);
+  graph.input.sites = {OpId{0}, {}, OpId{kLength}};
+  graph.input.values = {ValueId{1}, ValueId{0}};
+  const auto* sites = graph.input.sites.data();
+  const auto* inputs = graph.input.values.data();
+  const auto* ops = graph.ops.data();
   const auto original = std::get<ValueId>(graph.uses[kLength].operand);
   const auto check_original = [&] {
     Check(graph.revision == IrRevision{0});
@@ -349,6 +435,12 @@ void FailureRollback() {
   auto result = SimplifyValues(graph, graph.revision);
   Check(std::get<ValueSimplifyError>(result) == ValueSimplifyError::kRevisionLimit);
   graph.revision.value = 0;
+  check_original();
+  Check(graph.input.sites.data() == sites && graph.input.values.data() == inputs && graph.ops.data() == ops);
+  // A rejected draft may donate capacity, never the rewritten contents.
+  auto retry = CopyChain(kLength);
+  Check(std::get<ValueSimplifyStats>(SimplifyValues(retry, {})).removed_ops == kLength);
+  Check(retry.ops.data() != ops && retry.input.sites.empty() && retry.input.values.empty());
   check_original();
   Check(!ReplaceUse(graph, UseId{0}, ValueId{kLength}));
   result = SimplifyValues(graph, graph.revision);
@@ -373,6 +465,11 @@ void KeepObservable() {
   AppendUse(graph, OpId{2}, ValueId{1}, OperandRole::kReturnValue);
   graph.blocks[0].op_count = 3;
   graph.exceptional_exits.push_back({{1}, {1}, LanguageEffect::kHeapRead});
+  graph.input.sites = {OpId{0}, OpId{1}, OpId{2}};
+  graph.input.values = {ValueId{0}, ValueId{1}, ValueId{2}};
+  const auto* sites = graph.input.sites.data();
+  const auto* inputs = graph.input.values.data();
+  const auto* exits = graph.exceptional_exits.data();
   auto changed = graph;
   changed.exceptional_exits.front().handler = ValueHandler{{{0}, {0}, {0}}, {0}};
   const std::array<ValueId, 3> identities{ValueId{0}, ValueId{1}, ValueId{2}};
@@ -383,7 +480,15 @@ void KeepObservable() {
   Check(stats && stats->removed_ops == 1 && stats->replaced_uses == 2);
   Check(graph.ops[1].life == ValueLife::kLive);
   Check(graph.origins[1].disposition == OriginDisposition::kRetained);
-  Check(graph.exceptional_exits.size() == 1);
+  Check(graph.exceptional_exits.size() == 1 && graph.exceptional_exits.data() == exits);
+  Check(graph.input.sites.data() == sites && graph.input.values.data() == inputs);
+  Check(graph.input.sites == changed.input.sites && graph.input.values == changed.input.values);
+  changed = graph;
+  changed.input.sites[1].reset();
+  Check(std::get<ValueRewriteError>(VerifyValueRewrite(graph, changed, identities)) == ValueRewriteError::kOrigin);
+  changed = graph;
+  changed.input.values[0] = ValueId{2};
+  Check(std::get<ValueRewriteError>(VerifyValueRewrite(graph, changed, identities)) == ValueRewriteError::kOrigin);
   Check(!VerifyValueUses(graph));
 }
 
@@ -403,6 +508,16 @@ void DeadPhiCycle() {
   graph.uses.push_back({ValueId{0}, OperandRole::kPhiInput, ReadPurpose::kOperand,
       ValueId{0}, EdgeId{0}, {}, {}, {}});
   Check(!VerifyValueUses(graph));
+  {
+    // The entry reaches the phi before the second input is checked.
+    // That earlier reach must not exempt the backedge from agreement.
+    auto mismatch = graph;
+    mismatch.values.push_back({EntryDefinition{ParameterEntry{1}}, ValueKinds::Language(), {}});
+    Check(!ReplaceUse(mismatch, UseId{1}, ValueId{2}));
+    const std::array roots{ValueId{1}, ValueId{1}, ValueId{2}};
+    Check(std::get<ValueRewriteError>(VerifyValueRewrite(mismatch, mismatch, roots)) ==
+          ValueRewriteError::kAlias);
+  }
   const auto result = SimplifyValues(graph, IrRevision{0});
   const auto* stats = std::get_if<ValueSimplifyStats>(&result);
   Check(stats && stats->removed_phis == 1 && stats->removed_ops == 0);
@@ -410,6 +525,27 @@ void DeadPhiCycle() {
   Check(graph.values[1].life == ValueLife::kLive);
   Check(graph.ops[0].life == ValueLife::kLive);
   Check(!VerifyValueUses(graph));
+}
+
+void GroundingFrontier() {
+  for (const unsigned count : {1U, 200U, 201U, 4096U}) {
+    auto original = CopyChain(count);
+    auto after = original;
+    std::vector<ValueId> roots(count + 1, ValueId{0});
+    for (unsigned i = 1; i <= count; ++i) Check(!ReplaceUse(after, UseId{i}, ValueId{0}));
+    const auto verify = [&] { return VerifyValueRewrite(original, after, roots); };
+    Check(std::holds_alternative<ValueRewriteProof>(verify()));
+    // An anchored prefix cannot justify a detached cycle, even though
+    // every local copy equation has the same proposed representative.
+    Check(!ReplaceUse(original, UseId{count / 2}, ValueId{count}));
+    Check(std::get<ValueRewriteError>(verify()) == ValueRewriteError::kUnanchored);
+    Check(!ReplaceUse(original, UseId{count / 2}, ValueId{count / 2}));
+    Check(std::holds_alternative<ValueRewriteProof>(verify()));
+    // A standalone edited graph needs its own link check, even if both
+    // graphs carry the same revisions and all operand values look valid.
+    after.values.front().first_use.reset();
+    Check(std::get<ValueRewriteError>(verify()) == ValueRewriteError::kShape);
+  }
 }
 
 void RewriteCertificate() {
@@ -442,6 +578,8 @@ void RewriteCertificate() {
 }  // namespace
 
 int main() {
+  CopyObservationOrder();
+  ExclusiveColumns();
   NormalAvailabilityOwnership();
   EquivalentPhiEquations();
   PhiLiteralOccurrences();
@@ -453,5 +591,6 @@ int main() {
   FailureRollback();
   KeepObservable();
   DeadPhiCycle();
+  GroundingFrontier();
   RewriteCertificate();
 }

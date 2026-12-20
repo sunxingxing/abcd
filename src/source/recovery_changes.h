@@ -101,8 +101,8 @@ class RecoveryChanges {
     for (std::size_t i = 0; i < values.size(); ++i)
       Write<field>(plan, Site{static_cast<std::uint32_t>(i)}, values[i], commit);
   }
-  template<RecoveryField field,class Entry,class Value,class Commit>
-  bool WriteIndexed(std::vector<Entry>& values,typename RecoveryFieldTraits<field>::Site site,
+  template<RecoveryField field,class Entry,class Alloc,class Value,class Commit>
+  bool WriteIndexed(std::vector<Entry, Alloc>& values,typename RecoveryFieldTraits<field>::Site site,
       Value value,Commit&& commit) {
     RequireTree(site.value<values.size(),TreeStructureError::kOwnership);
     const Entry next=std::move(value);

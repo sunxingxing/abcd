@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include "abcd/abc/debug_scopes.h"
+#include "debug_file_changes.h"
 
 #include <bit>
 #include <limits>
@@ -34,7 +34,8 @@ constexpr std::uint8_t kSpecialBase = 12;
 constexpr std::int32_t kLineRange = 15;
 constexpr std::int32_t kLineBase = -4;
 
-template<bool FilesOnly>
+enum class Projection { kFull, kFiles, kLocals };
+template<Projection mode>
 class ScopeReader {
  public:
   ScopeReader(const corpus::AbcFile& file, const Header& header,
@@ -48,7 +49,11 @@ class ScopeReader {
     // the signed line accumulator so a later delta can recover a real line.
     line_ = std::bit_cast<std::int32_t>(debug.line_start);
   }
-  DebugScopes Read() {
+  DebugScopes Read(std::vector<DebugPosition> retired) {
+    if constexpr (mode == Projection::kFiles) {
+      retired.clear();
+      scopes_.positions.swap(retired);
+    }
     Line(0);
     Publish();
     for (;;) {
@@ -103,9 +108,10 @@ class ScopeReader {
 
  private:
   void Publish() {
+    if constexpr (mode == Projection::kLocals) return;
     // Observe only emitted rows, never intermediate SET_FILE operations.
     // Validate the entire program before the caller dereferences any name.
-    if constexpr (FilesOnly) {
+    if constexpr (mode == Projection::kFiles) {
       if (!position_.file || (!scopes_.positions.empty() &&
           scopes_.positions.back().file == position_.file)) return;
     }
@@ -156,14 +162,14 @@ class ScopeReader {
     }
     if (found->second) throw DebugScopeError::kLocalState;
     const auto index = scopes_.locals.size();
-    if constexpr (!FilesOnly) scopes_.locals.push_back(local);
+    if constexpr (mode != Projection::kFiles) scopes_.locals.push_back(local);
     found->second = index;
   }
   void End() {
     const auto found = active_.find(Register());
     if (found == active_.end() || !found->second)
       throw DebugScopeError::kLocalState;
-    if constexpr (!FilesOnly) scopes_.locals[*found->second].end = position_.pc;
+    if constexpr (mode != Projection::kFiles) scopes_.locals[*found->second].end = position_.pc;
     found->second.reset();
   }
   MetadataCursor program_;
@@ -191,10 +197,11 @@ bool Supported(ProfileId profile) {
   }
   return false;
 }
-template<bool FilesOnly>
+template<Projection mode>
 DebugScopeResult Decode(const corpus::AbcFile& file,
                                  const Header& header, const DebugInfo& debug,
-                                 std::uint32_t code_bytes) {
+                                 std::uint32_t code_bytes,
+                                 std::vector<DebugPosition> retired = {}) {
   if (header.kind != AbcKind::kDynamic || !Supported(header.profile) ||
       !std::holds_alternative<DynamicLayout>(header.layout))
     return DebugScopeFailure{debug.line_program,
@@ -207,9 +214,9 @@ DebugScopeResult Decode(const corpus::AbcFile& file,
       debug.constant_pool.value > header.file_size ||
       debug.constant_pool_bytes > header.file_size - debug.constant_pool.value)
     return DebugScopeFailure{debug.line_program, MetadataError::kReference};
-  ScopeReader<FilesOnly> reader(file, header, debug, code_bytes);
+  ScopeReader<mode> reader(file, header, debug, code_bytes);
   try {
-    auto scopes = reader.Read();
+    auto scopes = reader.Read(std::move(retired));
     if (file.CheckReadConsistency())
       return DebugScopeFailure{debug.line_program, MetadataError::kFileChanged};
     return scopes;
@@ -229,11 +236,21 @@ DebugScopeResult Decode(const corpus::AbcFile& file,
 
 DebugScopeResult ReadDebugScopes(const corpus::AbcFile& file, const Header& header,
                                  const DebugInfo& debug, std::uint32_t code_bytes) {
-  return Decode<false>(file, header, debug, code_bytes);
+  return Decode<Projection::kFull>(file, header, debug, code_bytes);
+}
+
+DebugScopeResult detail::ReadDebugLocals(const corpus::AbcFile& file, const Header& header,
+    const DebugInfo& debug, std::uint32_t code_bytes) {
+  return Decode<Projection::kLocals>(file, header, debug, code_bytes);
 }
 
 DebugScopeResult ReadDebugFileChanges(const corpus::AbcFile& file, const Header& header,
                                       const DebugInfo& debug, std::uint32_t code_bytes) {
-  return Decode<true>(file, header, debug, code_bytes);
+  return detail::ReadFileChanges(file, header, debug, code_bytes, {});
+}
+
+DebugScopeResult detail::ReadFileChanges(const corpus::AbcFile& file, const Header& header,
+    const DebugInfo& debug, std::uint32_t code_bytes, std::vector<DebugPosition> retired) {
+  return Decode<Projection::kFiles>(file, header, debug, code_bytes, std::move(retired));
 }
 }  // namespace abcd::abc

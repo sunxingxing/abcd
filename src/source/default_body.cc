@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/method_analysis_context.h"
 #include "default_body.h"
 #include "parameter_expression.h"
 
@@ -484,6 +485,7 @@ std::variant<DefaultBody, DefaultBodyError> DefaultBody::BuildExpressions(
       }
     }
     if (count) {
+      const analysis::EnsureMethodAnalysis method_analysis(original);
       auto env = BuildValueEnvironments(original);
       if (const auto* e = std::get_if<ValueEnvironmentError>(&env))
         throw *e == ValueEnvironmentError::kResourceLimit

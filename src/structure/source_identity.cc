@@ -7,7 +7,7 @@
 #include <new>
 #include <stdexcept>
 
-#include "abcd/abc/debug_scopes.h"
+#include "../abc/debug_file_changes.h"
 #include "abcd/structure/source_identity.h"
 
 namespace abcd::structure {
@@ -40,6 +40,7 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
   };
   try {
     observe(record.source_file);
+    std::vector<abc::DebugPosition> retired;
     for (std::size_t i = 0; i < record.method_count; ++i) {
       const auto& method = index.methods[record.first_method + i];
       if (method.owner_offset != record.offset)
@@ -49,10 +50,11 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
           text.file, text.header, *method.debug_info);
       if (const auto* error = std::get_if<abc::MetadataError>(&decoded))
         throw StructureFailure{*method.debug_info, *error};
-      const auto decode = details ? abc::ReadDebugScopes : abc::ReadDebugFileChanges;
-      auto scopes = decode(
-          text.file, text.header, std::get<abc::DebugInfo>(decoded),
-          method.code->instruction_bytes);
+      const auto& debug = std::get<abc::DebugInfo>(decoded);
+      const auto bytes = method.code->instruction_bytes;
+      auto scopes = details ? abc::ReadDebugScopes(text.file, text.header, debug, bytes)
+                            : abc::detail::ReadFileChanges(text.file, text.header, debug, bytes,
+                                                           std::move(retired));
       if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&scopes)) {
         if (const auto* error = std::get_if<abc::MetadataError>(&failure->error))
           throw StructureFailure{failure->offset, *error};
@@ -65,7 +67,8 @@ SourceIdentity Gather(const RecordText& text, const abc::MetadataIndex& index,
       for (const auto& position : positions.positions) observe(position.file);
       observe(positions.terminal_file);
       // Inspection has no metadata writer. Reuse this decode for its span map.
-      if (details && !positions.positions.empty())
+      if (!details) retired = std::move(positions.positions);
+      else if (!positions.positions.empty())
         details->positions.emplace(method.offset, std::move(positions.positions));
     }
   } catch (const StructureFailure& failure) {

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "logical_regions.h"
 #include "evaluation_plan.h"
 #include "tree_checks.h"
@@ -69,9 +70,11 @@ std::optional<bool> TruthPolarity(const ValueProgram& graph, UnaryOperator op, c
 // path compression, not OpId order, block adjacency or a per-value walk.
 std::vector<OpId> EvaluationRoots(const ValueProgram& graph,
     const EvaluationPlan& evaluation) {
-  std::vector<OpId> roots, path;
+  PhaseArena scratch;
+  std::vector<OpId> roots;
+  std::pmr::vector<OpId> path{&scratch};
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-  std::vector<Visit> state;
+  std::pmr::vector<Visit> state{&scratch};
   roots.resize(graph.ops.size()); path.resize(graph.ops.size());
   state.resize(graph.ops.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -113,13 +116,14 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
     const EvaluationPlan& evaluation, std::span<SelectionRegion> regions, std::span<const JointSelectionUse> joints) {
   if (regions.empty()) return;
   const auto roots = EvaluationRoots(graph, evaluation);
-  std::vector<std::optional<Equation>> equations;
-  std::vector<std::optional<Truth>> truths;
-  std::vector<std::optional<ValueId>> dependents, next;
-  std::vector<ValueId> queue;
-  std::vector<OpId> path;
-  std::vector<SelectionPureTest> tests;
-  std::vector<std::optional<bool>> pure_blocks;
+  PhaseArena scratch;
+  std::pmr::vector<std::optional<Equation>> equations{&scratch};
+  std::pmr::vector<std::optional<Truth>> truths{&scratch};
+  std::pmr::vector<std::optional<ValueId>> dependents{&scratch}, next{&scratch};
+  std::pmr::vector<ValueId> queue{&scratch};
+  std::pmr::vector<OpId> path{&scratch};
+  std::pmr::vector<SelectionPureTest> tests{&scratch};
+  std::pmr::vector<std::optional<bool>> pure_blocks{&scratch};
   equations.resize(graph.values.size()); truths.resize(graph.values.size());
   dependents.resize(graph.values.size()); next.resize(graph.values.size());
   queue.resize(graph.values.size()); path.resize(graph.ops.size());
@@ -275,11 +279,11 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
   // Joint Reference seeds alone authorize this additional projection. A
   // shared-phi decision is a four-domain function of ONE retained value, not
   // a new consumer exemption. Walk disjoint original region trees once.
-  std::vector<std::optional<std::size_t>> branches, joint_values;
-  std::vector<std::optional<Truth>> branch_truths;
-  std::vector<std::uint8_t> visited;
+  std::pmr::vector<std::optional<std::size_t>> branches{&scratch}, joint_values{&scratch};
+  std::pmr::vector<std::optional<Truth>> branch_truths{&scratch};
+  std::pmr::vector<std::uint8_t> visited{&scratch};
   struct Task { std::size_t region; TruthMask arrival; };
-  std::vector<Task> tasks, members;
+  std::pmr::vector<Task> tasks{&scratch}, members{&scratch};
   branches.resize(graph.ops.size());
   branch_truths.resize(graph.ops.size());
   joint_values.resize(graph.values.size());

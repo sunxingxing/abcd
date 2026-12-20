@@ -298,6 +298,25 @@ void CheckFrameAlternatives(const ExceptionFlow& flow, abc::CodeOffset catch_pc,
   const FramedValueInput stale{wrong, ssa, facts, frame_layout, failed.frame_join->frames};
   test::Check(std::get<ValueImportFailure>(BuildFramedValues(stale)).kind ==
       ValueImportError::kInputMismatch);
+  // The same input object can change between standalone calls. Its old
+  // reachability and environment proof must not survive the call boundary.
+  wrong = flow;
+  test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, stale)));
+  const auto first = graph.ops.front().block.value;
+  const auto later = graph.ops[1].block.value;
+  test::Check(graph.phases[first].reachability == PhaseReachability::kReachable &&
+              graph.phases[later].reachability == PhaseReachability::kReachable);
+  wrong.nodes[first].instruction = wrong.nodes[later].instruction;
+  test::Check(std::holds_alternative<ValueImportFailure>(VerifyImportedPhases(graph, stale)));
+  // An invalid operation order must not hide a malformed operand. Operand
+  // admission has diagnostic priority even when assembly fails earlier.
+  auto& bad = wrong.instructions[wrong.nodes[later].instruction.value];
+  bad.operation = NoOperation{};
+  bad.effects.normal_registers.read_count = UINT8_MAX;
+  const auto rejected = std::get<ValueImportFailure>(BuildFramedValues(stale));
+  test::Check(rejected.kind == ValueImportError::kOperandMismatch && rejected.pc == bad.pc);
+  wrong = flow;
+  test::Check(std::holds_alternative<PhasedImportProof>(VerifyImportedPhases(graph, stale)));
   if (!handler_loop) {
     std::array<EnvironmentFrameEdge, 2> alternatives{
         std::get<EnvironmentFrameEdge>(inputs[0].edge),

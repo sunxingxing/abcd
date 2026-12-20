@@ -8,6 +8,7 @@
 #include "phi_copies.h"
 #include "../analysis/value_flow.h"
 #include "../analysis/value_phi.h"
+#include "../analysis/method_analysis_context.h"
 #include "evaluation_aliases.h"
 #include "evaluation_flow.h"
 #include "hole_protocol.h"
@@ -67,7 +68,11 @@ inline EvaluationFlowOrder CheckPhiFlow(const analysis::ValueProgram& graph,
   throw PhiCopyError::kFlow;
 }
 struct PhiBindingIdentities {
-  std::vector<analysis::ValueId> canonical;
+  analysis::ValueIdentities owned;
+  std::span<const analysis::ValueId> borrowed;
+  std::span<const analysis::ValueId> Canonical() const {
+    return borrowed.empty() ? std::span(owned.canonical) : borrowed;
+  }
   std::vector<std::uint8_t> joined;
 };
 inline PhiBindingIdentities PhiIdentities(const analysis::ValueProgram& graph, std::span<const ForOfUseDisposition> for_of,
@@ -81,18 +86,27 @@ inline PhiBindingIdentities PhiIdentities(const analysis::ValueProgram& graph, s
         error == analysis::ValueSimplifyError::kResourceLimit ? PhiCopyError::kResourceLimit : PhiCopyError::kFlow;
   };
   PhiBindingIdentities identities;
-  if (checked.empty()) {
+  if (!checked.empty()) {
+    identities.borrowed = checked;
+  } else if (mode == analysis::ValueIdentityMode::kComponents) {
+    auto indexed = analysis::MethodAnalysisContext::Components(graph, identities.owned);
+    if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&indexed)) check_error(*error);
+    const auto* result = std::get<const analysis::ValueIdentities*>(indexed);
+    if (result != &identities.owned) identities.borrowed = result->canonical;
+  } else {
     auto indexed = analysis::AnalyzeValueIdentities(graph, mode);
     if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&indexed)) check_error(*error);
-    auto& result = std::get<analysis::ValueIdentities>(indexed);
-    identities.canonical = std::move(result.canonical);
-  } else {
-    identities.canonical.reserve(checked.size());
-    identities.canonical.assign(checked.begin(), checked.end());
+    identities.owned = std::get<analysis::ValueIdentities>(std::move(indexed));
   }
   if (catch_bindings == CatchPhiBindings::kEquivalent) {
+    // Parallel-phi coalescing modifies the map. Never publish those changes
+    // to the component proof or the independent caller's checked input.
+    if (!identities.borrowed.empty()) {
+      identities.owned.canonical.assign(identities.borrowed.begin(), identities.borrowed.end());
+      identities.borrowed = {};
+    }
     identities.joined.resize(graph.values.size());
-    const auto coalesced = analysis::CoalesceValuePhis(graph, identities.canonical,
+    const auto coalesced = analysis::CoalesceValuePhis(graph, identities.owned.canonical,
         identities.joined);
     if (const auto* error = std::get_if<analysis::ValueSimplifyError>(&coalesced)) check_error(*error);
   }
@@ -133,10 +147,8 @@ inline void CheckPhiAliasRoots(const analysis::ValueProgram& graph, const PhiCop
         plan.identity_roots.empty(), PhiCopyError::kInput);
     if (plan.CheckedEquivalentBindings(graph, for_of)) return;
   }
-  const auto computed = checked_identities.empty() || plan.catch_bindings == CatchPhiBindings::kEquivalent
-      ? PhiIdentities(graph, for_of, plan.catch_bindings, checked_identities)
-      : PhiBindingIdentities{};
-  const auto identities = computed.canonical.empty() ? checked_identities : std::span(computed.canonical);
+  const auto computed = PhiIdentities(graph, for_of, plan.catch_bindings, checked_identities);
+  const auto identities = computed.Canonical();
   bool has_phi_binding_roots = false;
   const auto roots = PhiIdentityRoots(graph, identities, dominators, for_of, has_phi_binding_roots,
       plan.catch_bindings, computed.joined);

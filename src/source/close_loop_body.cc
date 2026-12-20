@@ -1,7 +1,8 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include <memory_resource>
+#include "../phase_arena.h"
+#include "../sparse_id_set.h"
 #include "close_loop_body.h"
 #include "completion_ports.h"
 #include "abcd/analysis/dominators.h"
@@ -51,7 +52,7 @@ class Body {
     // The typed key/SSA proof in CloseEntries binds this Value read to the
     // same next-result. Here original dominance/edges define the body region.
     const auto entry=Node(*value_commit).successors[0].target;
-    std::pmr::vector<ExceptionNodeId> todo(&memory_);todo.push_back(entry);body_.insert(entry);
+    std::pmr::vector<ExceptionNodeId> todo(&memory_);todo.push_back(entry);body_.Insert(entry);
     std::pmr::vector<CompletionEdge> dispatch(&memory_),closed_dispatch(&memory_),exits(&memory_);
     for(std::size_t i=0;i<todo.size();++i) {
       const auto id=todo[i];const auto& node=Node(id);
@@ -69,7 +70,7 @@ class Body {
         }
         if(arc.kind==ExceptionArcKind::kException) {
           if(ThrowEntry(edge))dispatch.push_back(edge);
-          else if(Nested(arc.target)){if(body_.insert(arc.target).second)todo.push_back(arc.target);}
+          else if(Nested(arc.target)){if(body_.Insert(arc.target))todo.push_back(arc.target);}
           else Missing(CloseOwnershipGap::kBodyDispatch,id,edge);
           continue;
         }
@@ -86,15 +87,14 @@ class Body {
           Missing(CloseOwnershipGap::kBodyExit,id,edge);continue;
         }
         if(Node(arc.target).phase==ExceptionPhase::kCatch) {Missing(CloseOwnershipGap::kBodyExit,id,edge);continue;}
-        if(body_.insert(arc.target).second)todo.push_back(arc.target);
+        if(body_.Insert(arc.target))todo.push_back(arc.target);
       }
     }
     // Boundary transport is proved by semantics, never by opcode adjacency or
     // PC intervals. It stays ordinary original control; no copies are elided.
     auto n=entry;
-    while(body_.contains(n) && Transparent(n) && !prefix_.contains(n)) {
-      prefix_.insert(n);n=Node(n).successors[0].target;
-    }
+    while (body_.Contains(n) && Transparent(n) && prefix_.Insert(n))
+      n = Node(n).successors[0].target;
     const auto& range=plan_.layout.regions[region_.value].body;
     Require(range.begin.value<=range.end.value && range.end.value<before_.size()+1);
     Suffix(todo,exits);
@@ -103,7 +103,7 @@ class Body {
     for(const auto id:todo)if(Node(id).phase==ExceptionPhase::kBefore) {
       const auto i=Node(id).instruction.value;
       if(i<range.begin.value || i>=range.end.value)
-        if(!prefix_.contains(id) && !suffix_.contains(id))Missing(CloseOwnershipGap::kBodyRange,id);
+        if(!prefix_.Contains(id) && !suffix_.Contains(id))Missing(CloseOwnershipGap::kBodyRange,id);
     }
     for(auto i=range.begin.value;i<range.end.value;++i) {
       Require(before_[i].has_value());const auto id=*before_[i];
@@ -113,7 +113,7 @@ class Body {
         continue;
       }
       if (!dom_->nodes[id.value].begin) continue;
-      const bool ordinary = body_.contains(id);
+      const bool ordinary = body_.Contains(id);
       const bool after_close = !ordinary && IsClosedLanding(id);
       if(!ordinary && !after_close)
         Missing(CloseOwnershipGap::kBodyRange,id);
@@ -136,13 +136,13 @@ class Body {
     }
     Sort(todo);Sort(dispatch);Sort(closed_dispatch);Sort(exits);
     Reserve(out.ordinary,todo.size());Reserve(out.transport,todo.size());
-    for(const auto id:todo){out.ordinary.push_back(id);if(prefix_.contains(id) || suffix_.contains(id))out.transport.push_back(id);}
+    for(const auto id:todo){out.ordinary.push_back(id);if(prefix_.Contains(id) || suffix_.Contains(id))out.transport.push_back(id);}
     if(completion_ports_) {
       const auto& members=completion_ports_->range_members;
       auto member=std::lower_bound(members.begin(),members.end(),range.begin,
           [](const auto& item,InstructionId begin){return item.instruction<begin;});
       for(;member!=members.end() && member->instruction<range.end;++member) {
-        if(body_.contains(member->node))continue;
+        if(body_.Contains(member->node))continue;
         if(out.protocol.size()==out.protocol.capacity())Reserve(out.protocol,out.protocol.empty()?1:out.protocol.size()*2);
         out.protocol.push_back(member->node);
       }
@@ -152,7 +152,7 @@ class Body {
         [&](const auto& a,const auto& b){return a<b;});
     for(auto it=begin;it!=members_.end() && it->protocol==c_.protocol;++it) {
       const auto instruction=Node(it->node).instruction.value;
-      if(range.begin.value<=instruction && instruction<range.end.value && !body_.contains(it->node)) {
+      if(range.begin.value<=instruction && instruction<range.end.value && !body_.Contains(it->node)) {
         if(out.protocol.size()==out.protocol.capacity()) {
           const auto capacity=out.protocol.empty()?1:out.protocol.size()*2;
           Reserve(out.protocol,capacity);
@@ -213,7 +213,7 @@ class Body {
     return it!=entries.end() && it->original.edge==edge?std::optional{static_cast<std::uint32_t>(it-entries.begin())}:std::nullopt;
   }
   void ResumeCatch(ExceptionNodeId target, std::pmr::vector<ExceptionNodeId>& body) {
-    if (Nested(target) && !Member(target) && body_.insert(target).second) body.push_back(target);
+    if (Nested(target) && !Member(target) && body_.Insert(target)) body.push_back(target);
   }
   void Follow(std::uint32_t first,std::pmr::vector<ExceptionNodeId>& body,
       std::pmr::vector<CompletionEdge>& dispatch,std::pmr::vector<CompletionEdge>& exits) {
@@ -248,7 +248,7 @@ class Body {
         if(arc.kind==ExceptionArcKind::kException)dispatch.push_back(*edge);else exits.push_back(*edge);
         if(Member(arc.target)){Missing(CloseOwnershipGap::kBodyExit,arc.target,*edge);continue;}
         if(arc.target==c_.iteration.exit || arc.target==c_.iteration.loop_header)continue;
-        if(body_.insert(arc.target).second)body.push_back(arc.target);
+        if(body_.Insert(arc.target))body.push_back(arc.target);
       }
     }
   }
@@ -301,18 +301,18 @@ class Body {
       // A protected instruction can follow an inert transfer outside the
       // range, as with a loop latch. Both ends still belong to the proven
       // body, and reverse propagation stops at any observable operation.
-      if (!protected_instruction(n) && protected_instruction(target) && body_.contains(target) &&
-          suffix_.insert(n).second) todo.push_back(n);
+      if (!protected_instruction(n) && protected_instruction(target) && body_.Contains(target) &&
+          suffix_.Insert(n)) todo.push_back(n);
     }
     Sort(pred);
-    for(const auto edge:exits){if(Transparent(edge.source) && suffix_.insert(edge.source).second)todo.push_back(edge.source);}
+    for(const auto edge:exits){if(Transparent(edge.source) && suffix_.Insert(edge.source))todo.push_back(edge.source);}
     for(std::size_t n=0;n<todo.size();++n) {
       auto first=std::lower_bound(pred.begin(),pred.end(),todo[n],[&](const auto& p,ExceptionNodeId id){return p.first<id;});
-      for(auto i=first;i!=pred.end() && i->first==todo[n];++i){if(suffix_.insert(i->second).second)todo.push_back(i->second);}
+      for(auto i=first;i!=pred.end() && i->first==todo[n];++i){if(suffix_.Insert(i->second))todo.push_back(i->second);}
     }
   }
   const ExceptionFlow& flow_;const ExceptionPlan& plan_;const DerivedClose& c_;TryId region_;
-  std::pmr::memory_resource& memory_ = *std::pmr::new_delete_resource();
+  PhaseArena memory_;
   std::pmr::vector<std::optional<ExceptionNodeId>> owned_before_,owned_commit_;
   std::span<const std::optional<ExceptionNodeId>> before_,commit_;
   std::span<const CloseBodyPort> ports_;
@@ -321,7 +321,7 @@ class Body {
   std::span<const CloseCatchExit> catch_exits_;
   const CompletionPorts* completion_ports_=nullptr;
   std::pmr::set<std::uint32_t> qualified_seen_;
-  std::pmr::set<ExceptionNodeId> body_,prefix_,suffix_;
+  SparseIdSet<ExceptionNodeId> body_,prefix_,suffix_;
   std::pmr::vector<CompletionEdge> entries_{&memory_};
   std::pmr::vector<CompletionEdge> closed_entries_{&memory_};
   std::pmr::vector<InstructionId> nested_{&memory_};

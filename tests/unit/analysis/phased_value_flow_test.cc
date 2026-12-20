@@ -119,15 +119,32 @@ int main() {
     const auto* commits = MethodAnalysisContext::Commits(graph);
     Check(commits && commits->size() == 3 && (*commits)[0] == WorkBlockId{1} &&
           (*commits)[1] == WorkBlockId{3} && (*commits)[2] == WorkBlockId{5});
+    ValueIdentities local;
+    const auto components = [&](const ValueProgram& input) {
+      return std::get<const ValueIdentities*>(MethodAnalysisContext::Components(input, local));
+    };
+    const auto* shared = components(graph);
+    Check(shared != &local && components(graph) == shared);
+    const auto cold = std::get<ValueIdentities>(AnalyzeValueIdentities(graph));
+    Check(shared->canonical == cold.canonical && shared->collapsed_values == cold.collapsed_values);
     auto other = graph;
+    Check(components(other) == &local && local.canonical == cold.canonical);
+    ++graph.revision.value;
+    Check(components(graph) == &local);
+    --graph.revision.value;
+    ++graph.cfg_revision.value;
+    Check(components(graph) == &local);
+    --graph.cfg_revision.value;
     Check(!proof.Matches(other) && !MethodAnalysisContext::Commits(other));
     other.phases[3].operation = OpId{0};
     {
       const EnsureMethodAnalysis nested(other);
+      Check(components(graph) == &local);
       Check(!MethodAnalysisContext::Commits(other));
       Check(!MethodAnalysisContext::Commits(graph));
     }
     Check(MethodAnalysisContext::Commits(graph) == commits);
+    Check(components(graph) == shared);
     method.ReleaseFlow();
     Check(!PhasedAvailabilityScope::Verified(graph));
     Check(proof.Tree().nodes.size() == graph.blocks.size());

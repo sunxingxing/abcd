@@ -54,7 +54,7 @@ TreeScopeCheck::TreeScopeCheck(const FunctionTree& tree, std::span<const SourceB
   previous_.resize(count);
   declared_.resize(count);
   entered_.resize(tree.scopes.size());
-  modules_.resize(count);
+  if (!tree.modules.empty()) modules_.resize(count);
   if (tree.self) {
     RequireTree(tree.self->value < count &&
         (AllowsNamedSelf(tree.callable) || IsArrowCallable(tree.callable) ||
@@ -159,7 +159,6 @@ TreeScopeCheck::TreeScopeCheck(const FunctionTree& tree, std::span<const SourceB
         !declared_[capture.symbol.value], Error::kBinding);
     declared_[capture.symbol.value] = 1;
   }
-  std::vector<ModuleSymbol> targets;
   for (const auto& requirement : tree.capture_requirements) {
     RequireTree(tree.class_inner && requirement.symbol.value < count &&
                     tree.symbols[requirement.symbol.value].kind ==
@@ -168,7 +167,7 @@ TreeScopeCheck::TreeScopeCheck(const FunctionTree& tree, std::span<const SourceB
                 Error::kBinding);
     declared_[requirement.symbol.value] = 1;
   }
-  targets.resize(tree.modules.size());
+  bool ordered_targets = true;
   for (std::size_t i = 0; i < tree.modules.size(); ++i) {
     const auto& alias = tree.modules[i];
     RequireTree(alias.symbol.value < count && !declared_[alias.symbol.value] &&
@@ -183,11 +182,16 @@ TreeScopeCheck::TreeScopeCheck(const FunctionTree& tree, std::span<const SourceB
     }
     if (!alias.local) declared_[alias.symbol.value] = 1;
     modules_[alias.symbol.value] = alias.target;
-    targets[i] = alias.target;
+    if (i && !(tree.modules[i - 1].target < alias.target)) ordered_targets = false;
   }
-  std::sort(targets.begin(), targets.end(), [&](auto a, auto b) { return a < b; });
-  for (std::size_t i = 1; i < targets.size(); ++i) {
-    RequireTree(targets[i - 1] != targets[i], Error::kBinding);
+  // The normal publication order proves uniqueness. Independent structure
+  // checks also accept permutations, but must reject nonadjacent duplicates.
+  if (!ordered_targets) {
+    std::pmr::vector<ModuleSymbol> targets{&scratch_};
+    targets.reserve(tree.modules.size());
+    for (const auto& alias : tree.modules) targets.push_back(alias.target);
+    std::sort(targets.begin(), targets.end());
+    RequireTree(std::adjacent_find(targets.begin(), targets.end()) == targets.end(), Error::kBinding);
   }
 }
 
@@ -277,7 +281,7 @@ std::optional<SymbolId> TreeScopeCheck::ActiveBinding(std::u16string_view name) 
 }
 void TreeScopeCheck::EnclosingReference(std::u16string_view name, const ModuleSymbol* module) {
   const auto active = ActiveBinding(name);
-  RequireTree(!active || (module && modules_[active->value] && *modules_[active->value] == *module),
+  RequireTree(!active || (module && !modules_.empty() && modules_[active->value] && *modules_[active->value] == *module),
       TreeStructureError::kBinding);
 }
 void TreeScopeCheck::FreeReference(std::u16string_view name) {
@@ -301,18 +305,17 @@ void TreeScopeCheck::Finish() {
   for (const auto active : active_) { RequireTree(!active, Error::kScope); }
 }
 namespace {
-template<class Reference,class Resolve>
-std::vector<std::uint8_t> ResolveScopes(const FunctionTree& tree,
-    std::span<const Reference> references, Resolve resolve,
+template<class Reference,class VisitQuery>
+void VisitScopeQueries(const FunctionTree& tree,
+    std::span<const Reference> references, VisitQuery visit_query,
     std::span<const SourceBindingPresence> presence = {}) {
   TreeScopeCheck scopes(tree,presence);
-  std::vector<std::uint8_t> resolved;
   PhaseArena scratch;
   std::pmr::vector<std::optional<ScopeId>> heads(&scratch), next(&scratch);
   std::pmr::vector<std::optional<std::size_t>> queries(&scratch), following(&scratch);
   struct Visit { ScopeId scope; std::optional<ScopeId> child; bool entered = false; };
   std::pmr::vector<Visit> stack(&scratch);
-  resolved.resize(references.size());heads.resize(tree.scopes.size());
+  heads.resize(tree.scopes.size());
   next.resize(tree.scopes.size());queries.resize(tree.scopes.size());
   following.resize(references.size());stack.resize(tree.scopes.size());
   for (std::size_t i=0;i<tree.scopes.size();++i) {
@@ -334,7 +337,7 @@ std::vector<std::uint8_t> ResolveScopes(const FunctionTree& tree,
       if(!visit.entered) {
         scopes.Enter(visit.scope);visit.entered=true;visit.child=heads[visit.scope.value];
         for(auto query=queries[visit.scope.value];query;query=following[*query]) {
-          resolved[*query]=resolve(scopes,references[*query]);
+          visit_query(scopes, *query);
         }
       }
       if(const auto child=visit.child) {
@@ -343,26 +346,39 @@ std::vector<std::uint8_t> ResolveScopes(const FunctionTree& tree,
       } else {scopes.Leave(visit.scope);--pending;}
     }
   }
+}
+
+template<class Reference, class Resolve>
+std::vector<std::uint8_t> ResolveScopes(const FunctionTree& tree,
+    std::span<const Reference> references, Resolve resolve, std::span<const SourceBindingPresence> presence) {
+  std::vector<std::uint8_t> resolved(references.size());
+  VisitScopeQueries(tree, references, [&](auto& scopes, std::size_t index) {
+    resolved[index] = resolve(scopes, references[index]);
+  }, presence);
   return resolved;
 }
 }
 TreeSpellingFacts AnalyzeTreeSpellings(const FunctionTree& tree) {
-  std::vector<TreeScopedReference> references;
   TreeSpellingFacts result;
-  references.resize(tree.symbols.size());result.shadowed.resize(tree.symbols.size());
+  result.shadowed.resize(tree.symbols.size());
   result.unique.resize(tree.symbols.size());
-  result.bindings.resize(tree.symbols.size());result.names.resize(tree.names.size());
-  for(std::size_t i=0;i<tree.symbols.size();++i) {
-    references[i]={SymbolId{static_cast<std::uint32_t>(i)},tree.symbols[i].scope};
-  }
-  (void)ResolveScopes(tree,std::span<const TreeScopedReference>{references},[&](auto& scopes,const auto& reference){
-        result.shadowed[reference.symbol.value]=scopes.ShadowedBinding(reference.symbol);
-        result.unique[reference.symbol.value]=scopes.UniqueSpelling(reference.symbol);
-        result.bindings[reference.symbol.value]=scopes.BindingSpelling(reference.symbol);
-        if(reference.symbol.value==0)for(std::size_t i=0;i<tree.names.size();++i) {
-          result.names[i]=scopes.NameSpelling(NameId{static_cast<std::uint32_t>(i)});
-        }
-        return true;});
+  result.bindings.resize(tree.symbols.size());
+  result.names.resize(tree.names.size());
+  VisitScopeQueries(tree, std::span<const TreeSymbol>{tree.symbols}, [&](auto& scopes, std::size_t index) {
+    const SymbolId symbol{static_cast<std::uint32_t>(index)};
+    result.shadowed[index] = scopes.ShadowedBinding(symbol);
+    result.unique[index] = scopes.UniqueSpelling(symbol);
+    if (index == 0) {
+      // The scope census already grouped the exact NameId of each symbol.
+      // Unreferenced IDs may still spell the same text as a bound name.
+      for (std::size_t i = 0; i < tree.symbols.size(); ++i) {
+        result.bindings[i] = scopes.BindingSpelling(SymbolId{static_cast<std::uint32_t>(i)});
+        result.names[tree.symbols[i].name.value] = result.bindings[i];
+      }
+      for (std::size_t i = 0; i < tree.names.size(); ++i)
+        if (!result.names[i]) result.names[i] = scopes.NameSpelling(NameId{static_cast<std::uint32_t>(i)});
+    }
+  });
   return result;
 }
 std::vector<std::uint8_t> ResolveTreeReferences(const FunctionTree& tree,

@@ -193,17 +193,16 @@ void CheckClassNames(const std::function<std::shared_ptr<abcd::source::ClassTree
     const auto prepared = std::get<SourceVariables>(PrepareSourceVariables(projected));
     // The fixture uses loops/readable planning but no array or object-rest
     // surface. Only owned projection arrays may remain charged after return.
-    const auto bytes = []<class T>(const std::vector<T>& values) {
+    const auto bytes = []<class T, class Alloc>(const std::vector<T, Alloc>& values) {
       return values.capacity() * sizeof(T);
     };
     const auto& loops = prepared.loops;
     const auto& readable = prepared.readable;
     const auto syntax_storage = prepared.nullish.Storage() + prepared.braces.retained_bytes +
-        bytes(prepared.readable_equalities) + bytes(loops.meanings) + bytes(loops.conditions) +
+        bytes(prepared.readable_equalities) + bytes(loops.headers) + bytes(loops.conditions) +
         bytes(loops.transitions) + bytes(loops.tail_starts) + bytes(loops.initializer_roots) +
-        bytes(loops.initializers) + bytes(loops.initializer_owners) + bytes(readable.guards) +
-        bytes(readable.branches) + bytes(readable.plain_breaks) + bytes(readable.omit_labels) +
-        bytes(readable.omit_snapshots) + bytes(readable.omit_continues) + bytes(readable.switch_values);
+        bytes(loops.initializers) + bytes(loops.initializer_owners) + bytes(readable.statements) +
+        bytes(readable.switch_values);
     const auto& bindings = prepared.bindings;
     Check(parameter ? bindings.aliases[saved.value] == SymbolId{1} : bindings.replacements[read.value] == source);
     Check(Names(projected).Lookup(*definition).named);

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "value_operation.h"
 #include "abcd/analysis/value_simplify.h"
 
@@ -10,6 +11,7 @@
 #include <type_traits>
 
 #include "value_edits.h"
+#include "value_columns.h"
 #include "value_phi_literals.h"
 #include "value_flow.h"
 #include "method_analysis_context.h"
@@ -23,7 +25,7 @@ using Error = ValueSimplifyError;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
-template <typename T> void Reserve(std::vector<T>& items, std::size_t count) {
+template <typename T, typename Alloc> void Reserve(std::vector<T, Alloc>& items, std::size_t count) {
   Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
   items.reserve(count);
 }
@@ -43,28 +45,57 @@ void CheckFlow(const ValueProgram& graph, const ValueProgram* unchanged_cfg = nu
   }
 }
 
-ValueProgram Clone(const ValueProgram& input) {
-  ValueProgram candidate;
-  candidate.revision = input.revision;
-  candidate.cfg_revision = input.cfg_revision;
-  candidate.arguments = input.arguments;
-  const auto copy = [&](const auto& from, auto& to) {
-    Reserve(to, from.size());
-    to.assign(from.begin(), from.end());
-  };
-  copy(input.blocks, candidate.blocks);
-  copy(input.edges, candidate.edges);
-  copy(input.ops, candidate.ops);
-  copy(input.values, candidate.values);
-  copy(input.uses, candidate.uses);
-  copy(input.origins, candidate.origins);
-  copy(input.exceptional_exits, candidate.exceptional_exits);
-  copy(input.input.sites, candidate.input.sites);
-  copy(input.input.values, candidate.input.values);
-  return candidate;
-}
+}  // namespace
 
-void CheckRewrite(const ValueProgram& before, const ValueProgram& after,
+// The original remains intact until publication. All speculative writes
+// are in the six editable columns. The immutable correspondence and exit
+// tables remain with their owner even during tail specialization.
+class NormalRewrite {
+ public:
+  explicit NormalRewrite(ValueProgram& original)
+      : original_(original), rows_(WorkerContext::Current().ValueRows()) {
+    edits_.revision = original.revision;
+    edits_.cfg_revision = original.cfg_revision;
+    edits_.arguments = original.arguments;
+    const auto copy = [](auto& spare, const auto& from, auto& to) {
+      Require(from.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+      spare.Reserve(to, from.size());
+      to.assign(from.begin(), from.end());
+    };
+    copy(rows_.blocks, original.blocks, edits_.blocks);
+    copy(rows_.edges, original.edges, edits_.edges);
+    copy(rows_.ops, original.ops, edits_.ops);
+    copy(rows_.values, original.values, edits_.values);
+    copy(rows_.uses, original.uses, edits_.uses);
+    copy(rows_.origins, original.origins, edits_.origins);
+  }
+  NormalRewrite(const NormalRewrite&) = delete;
+  NormalRewrite& operator=(const NormalRewrite&) = delete;
+  ~NormalRewrite() { rows_.RetireEdits(edits_); }
+
+  ValueProgram& Edits() { return edits_; }
+  void Verify(bool changed, std::span<const ValueId> canonical) const;
+
+  void Publish() {
+    // Recheck after CFG edits. No operation that can fail may follow the
+    // transfer of the original evidence.
+    Require(edits_.input.sites.empty() && edits_.input.values.empty() &&
+            edits_.exceptional_exits.empty(), Error::kInvalidGraph);
+    static_assert(std::is_nothrow_move_assignable_v<ValueProgram>);
+    edits_.input = std::move(original_.input);
+    edits_.exceptional_exits = std::move(original_.exceptional_exits);
+    rows_.RetireEdits(original_);
+    original_ = std::move(edits_);
+  }
+
+ private:
+  ValueProgram& original_;
+  detail::ValueColumns& rows_;
+  ValueProgram edits_;
+};
+
+namespace {
+void CheckRewrite(const ValueProgram& before, ValueRewriteView after,
                   std::span<const ValueId> canonical) {
   const auto rewritten = VerifyValueRewrite(before, after, canonical);
   if (const auto* error = std::get_if<ValueRewriteError>(&rewritten)) {
@@ -74,21 +105,32 @@ void CheckRewrite(const ValueProgram& before, const ValueProgram& after,
   }
 }
 
+}  // namespace
+
+void NormalRewrite::Verify(bool changed, std::span<const ValueId> canonical) const {
+  // CheckValueOnlyRewrite already checks every use of this exact draft.
+  // Consume that proof here, with no intervening mutation or publication.
+  if (changed) CheckFlow(edits_, &original_);
+  CheckRewrite(original_, ValueRewriteView{edits_, original_, changed}, canonical);
+}
+
+namespace {
 enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
 struct BatchScratch {
-  std::vector<ValueId> canonical;
-  std::vector<AliasVisit> visit;
-  std::vector<ValueId> pending;
-  std::vector<std::uint8_t> live_ops;
-  std::vector<std::uint8_t> live_values;
-  std::vector<std::optional<UseId>> phi_head;
-  std::vector<std::optional<UseId>> phi_next;
-  BatchScratch(const ValueProgram& graph, bool has_phi) {
+  PhaseArena memory;
+  std::span<ValueId> canonical;
+  std::pmr::vector<AliasVisit> visit{&memory};
+  std::pmr::vector<ValueId> pending{&memory};
+  std::pmr::vector<std::uint8_t> live_ops{&memory};
+  std::pmr::vector<std::uint8_t> live_values{&memory};
+  std::pmr::vector<std::optional<UseId>> phi_head{&memory};
+  std::pmr::vector<std::optional<UseId>> phi_next{&memory};
+  BatchScratch(const ValueProgram& graph, bool has_phi, std::span<ValueId> roots)
+      : canonical(roots) {
     const auto sized = [&](auto& items, std::size_t size) {
       Reserve(items, size);
       items.resize(size);
     };
-    sized(canonical, graph.values.size());
     Reserve(pending, graph.values.size());
     sized(live_ops, graph.ops.size());
     sized(live_values, graph.values.size());
@@ -101,9 +143,6 @@ struct BatchScratch {
 
 void Canonicalize(ValueProgram& graph, BatchScratch& scratch, ValueSimplifyStats& stats) {
   auto& aliases = scratch.canonical;
-  for (std::size_t i = 0; i < aliases.size(); ++i) {
-    aliases[i] = ValueId{static_cast<std::uint32_t>(i)};
-  }
   for (const auto& op : graph.ops) {
     if (op.life != ValueLife::kLive || !IsValueOperation<ValueCopy>(op.operation) ||
         !CanErasePureOp(op) || !op.result || op.use_count != 1) continue;
@@ -228,10 +267,11 @@ void MarkLive(const ValueProgram& graph, BatchScratch& scratch) {
 // removes cross-entry diamonds without moving or duplicating property reads.
 void SpecializePureTails(ValueProgram& graph, ValueSimplifyStats& stats) {
   struct Candidate { std::optional<OpId> literal; OpId jump; };
-  std::vector<std::optional<Candidate>> candidates;
-  std::vector<std::optional<EdgeId>> first, next;
-  std::vector<std::optional<UseId>> phi_first, phi_next;
-  std::vector<bool> phi_blocks;
+  PhaseArena memory;
+  std::pmr::vector<std::optional<Candidate>> candidates{&memory};
+  std::pmr::vector<std::optional<EdgeId>> first{&memory}, next{&memory};
+  std::pmr::vector<std::optional<UseId>> phi_first{&memory}, phi_next{&memory};
+  std::pmr::vector<bool> phi_blocks(&memory);
   const auto size = [&](auto& values, std::size_t count) {
     Reserve(values, count); values.resize(count);
   };
@@ -294,7 +334,7 @@ void SpecializePureTails(ValueProgram& graph, ValueSimplifyStats& stats) {
   // A tail must eventually leave the copy/jump chain. In particular, do not
   // manufacture more blocks each time simplification sees a pure jump cycle.
   enum class TailState : std::uint8_t { kUnknown, kVisiting, kExit, kCycle };
-  std::vector<TailState> states; std::vector<std::size_t> path;
+  std::pmr::vector<TailState> states{&memory}; std::pmr::vector<std::size_t> path{&memory};
   size(states, blocks); Reserve(path, blocks);
   for (std::size_t b = 1; b < blocks; ++b) {
     if (!candidates[b] || states[b] != TailState::kUnknown) continue;
@@ -407,8 +447,9 @@ void RematerializePhiLiterals(ValueProgram& graph,
   const auto edges = graph.edges.size(), uses = graph.uses.size(),
              ops = graph.ops.size();
   if (!edges) return;
-  std::vector<std::optional<UseId>> heads, next;
-  std::vector<std::optional<OpId>> producers;
+  PhaseArena memory;
+  std::pmr::vector<std::optional<UseId>> heads{&memory}, next{&memory};
+  std::pmr::vector<std::optional<OpId>> producers{&memory};
   const auto size = [&](auto& a, std::size_t n) {
     Reserve(a, n);
     a.resize(n);
@@ -418,8 +459,8 @@ void RematerializePhiLiterals(ValueProgram& graph,
     ValueId owner, value;
     EdgeId edge;
   };
-  std::vector<Occurrence> occurrences;
-  std::vector<WorkEdge> original_edges;
+  std::pmr::vector<Occurrence> occurrences{&memory};
+  std::pmr::vector<WorkEdge> original_edges{&memory};
 
   const auto blocks = graph.blocks.size(), values = graph.values.size();
   std::size_t count = 0, splits = 0;
@@ -692,50 +733,49 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
     Require(topology != nullptr, Error::kInvalidGraph);
     const bool has_phi = topology->has_live_phi;
     ValueSimplifyStats stats{expected};
-    if (!has_phi && graph.blocks.size() == 1 &&
-        std::none_of(graph.ops.begin(), graph.ops.end(), [](const ValueOp& op) {
-          return op.life == ValueLife::kLive && CanErasePureOp(op);
-        })) {
-      // No producer can be forwarded or deleted, and the invocation block
-      // cannot be split. Still check origin ownership and correspondence.
-      std::vector<ValueId> identity;
-      Reserve(identity, graph.values.size());
-      for (std::size_t i = 0; i < graph.values.size(); ++i)
-        identity.push_back(ValueId{static_cast<std::uint32_t>(i)});
-      CheckRewrite(graph, graph, identity);
-      return stats;
-    }
-    auto candidate = Clone(graph);
-    std::vector<ValueId> canonical;
+    std::optional<NormalRewrite> rewrite;
     {
-      BatchScratch scratch{candidate, has_phi};
-      Canonicalize(candidate, scratch, stats);
-      if (has_phi) {
-        const auto phis = SimplifyPhis(candidate, scratch.canonical);
-        if (const auto* error = std::get_if<ValueSimplifyError>(&phis)) throw *error;
-        stats.replaced_uses += std::get<PhiSimplifyStats>(phis).replaced_uses;
+      PhaseArena memory;
+      std::pmr::vector<ValueId> canonical{&memory};
+      Reserve(canonical, graph.values.size());
+      for (std::size_t i = 0; i < graph.values.size(); ++i)
+        canonical.push_back(ValueId{static_cast<std::uint32_t>(i)});
+      if (!has_phi && graph.blocks.size() == 1 &&
+          std::none_of(graph.ops.begin(), graph.ops.end(), [](const ValueOp& op) {
+            return op.life == ValueLife::kLive && CanErasePureOp(op);
+          })) {
+        // No forwarding, deletion or block splitting. Verify identity too.
+        CheckRewrite(graph, graph, canonical);
+        return stats;
       }
-      PropagateLiterals(candidate, stats);
-      MarkLive(candidate, scratch);
-      for (std::size_t i = 0; i < candidate.ops.size(); ++i) {
-        if (candidate.ops[i].life == ValueLife::kLive && !scratch.live_ops[i])
-          ++stats.removed_ops;
+      auto& candidate = rewrite.emplace(graph).Edits();
+      {
+        BatchScratch scratch{candidate, has_phi, canonical};
+        Canonicalize(candidate, scratch, stats);
+        if (has_phi) {
+          const auto phis = SimplifyPhis(candidate, scratch.canonical);
+          if (const auto* error = std::get_if<ValueSimplifyError>(&phis)) throw *error;
+          stats.replaced_uses += std::get<PhiSimplifyStats>(phis).replaced_uses;
+        }
+        PropagateLiterals(candidate, stats);
+        MarkLive(candidate, scratch);
+        for (std::size_t i = 0; i < candidate.ops.size(); ++i) {
+          if (candidate.ops[i].life == ValueLife::kLive && !scratch.live_ops[i])
+            ++stats.removed_ops;
+        }
+        for (std::size_t i = 0; has_phi && i < candidate.values.size(); ++i) {
+          const auto& value = candidate.values[i];
+          if (value.life == ValueLife::kLive && !scratch.live_values[i] &&
+              std::holds_alternative<PhiDefinition>(value.origin)) ++stats.removed_phis;
+        }
+        if (stats.removed_ops || stats.removed_phis)
+          Require(!EraseUnmarkedValues(candidate, scratch.live_ops, scratch.live_values),
+                  Error::kInvalidGraph);
       }
-      for (std::size_t i = 0; has_phi && i < candidate.values.size(); ++i) {
-        const auto& value = candidate.values[i];
-        if (value.life == ValueLife::kLive && !scratch.live_values[i] &&
-            std::holds_alternative<PhiDefinition>(value.origin)) ++stats.removed_phis;
-      }
-      if (stats.removed_ops || stats.removed_phis)
-        Require(!EraseUnmarkedValues(candidate, scratch.live_ops, scratch.live_values),
-                Error::kInvalidGraph);
-      canonical = std::move(scratch.canonical);
+      // Only the representative map survives into independent verification.
+      rewrite->Verify(stats.replaced_uses || stats.removed_ops || stats.removed_phis, canonical);
     }
-    // Keep only the representative map across the independent proof.
-    if (stats.replaced_uses || stats.removed_ops || stats.removed_phis)
-      CheckFlow(candidate, &graph);
-    CheckRewrite(graph, candidate, canonical);
-    std::vector<ValueId>{}.swap(canonical);
+    auto& candidate = rewrite->Edits();
     SpecializePureTails(candidate, stats);
     if (has_phi) RematerializePhiLiterals(candidate, stats);
     if (stats.specialized_edges) {
@@ -748,8 +788,7 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> SimplifyValues(
             Error::kRevisionLimit);
     candidate.revision.value = expected.value + 1;
     stats.revision = candidate.revision;
-    static_assert(std::is_nothrow_move_assignable_v<ValueProgram>);
-    graph = std::move(candidate);
+    rewrite->Publish();
     return stats;
   } catch (Error error) {
     return error;
@@ -764,7 +803,8 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> MaterializePhiLiterals(
   if (graph.revision != expected) return Error::kStaleRevision;
   if (!graph.phases.empty()) return Error::kUnsupportedFlow;
   try {
-    auto candidate = Clone(graph);
+    NormalRewrite rewrite(graph);
+    auto& candidate = rewrite.Edits();
     CheckFlow(candidate);
     ValueSimplifyStats stats{expected};
     RematerializePhiLiterals(candidate, stats);
@@ -773,7 +813,7 @@ std::variant<ValueSimplifyStats, ValueSimplifyError> MaterializePhiLiterals(
         candidate.cfg_revision.value != std::numeric_limits<std::uint64_t>::max(), Error::kRevisionLimit);
     ++candidate.cfg_revision.value; candidate.revision.value = expected.value + 1;
     stats.revision = candidate.revision;
-    graph = std::move(candidate);
+    rewrite.Publish();
     return stats;
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;

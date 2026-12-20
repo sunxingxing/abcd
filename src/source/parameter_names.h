@@ -44,6 +44,8 @@ using ParameterNameResult =
     const abc::DebugScopes& scopes, abc::ProfileId profile,
     ParameterNameDomain domain = ParameterNameDomain::kLegacyWriter,
     std::vector<ParameterTypeHint>* types = nullptr);
+// A retained naming projection contains all locals and terminal metadata.
+// Consumers needing positions must request ReadDebugScopes instead.
 [[nodiscard]] ParameterNameResult RecoverParameterNames(
     const corpus::AbcFile& file, const abc::Header& header,
     const abc::MethodInfo& method, const abc::FrameLayout& frame,

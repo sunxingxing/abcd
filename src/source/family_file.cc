@@ -24,8 +24,17 @@
 #include "module_aliases.h"
 #include "phased_capture_evaluation.h"
 #include "../analysis/value_phi.h"
+#include "../analysis/value_columns.h"
 
 namespace abcd::source {
+void FamilyFunction::RetirePrivateInput() {
+  if (std::holds_alternative<RetiredInput>(input_) || Defaults()) return;
+  const RetiredInput stamp{Identity(), Method(), Record()};
+  if (auto* normal = std::get_if<FileFunction>(&input_))
+    WorkerContext::Current().ValueRows().Retire(normal->values.graph);
+  input_.emplace<RetiredInput>(stamp);
+}
+
 namespace {
 using Error = FamilyFileError;
 struct CaptureCreation {

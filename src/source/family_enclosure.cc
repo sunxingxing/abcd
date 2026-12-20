@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <type_traits>
 
-#include "tree_structure.h"
+#include "tree_scope_rows.h"
 #include "abcd/source/module_enclosure.h"
 
 namespace abcd::source {
@@ -32,12 +32,12 @@ class EnclosureCheck {
     const auto count = family_.members.size();
     Require(count && family_.root.value < count && family_.parents.size() == count, Error::kLayout);
     Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-    structures_.resize(count); offsets_.resize(count);
+    structures_.reserve(count); offsets_.resize(count);
     std::size_t scopes = 0, bindings = 0, modules = 0;
     for (std::size_t i = 0; i < count; ++i) {
       member_ = FamilyId{static_cast<std::uint32_t>(i)};
       const auto& tree = family_.members[i].tree;
-      auto checked = VerifyTreeStructure(tree, extent_ == EnclosureExtent::kDestination ? scope_ : nullptr);
+      auto checked = VerifyTreeScopes(tree, memory_, extent_ == EnclosureExtent::kDestination ? scope_ : nullptr);
       if (const auto* error = std::get_if<TreeStructureError>(&checked)) {
         switch (*error) {
           case TreeStructureError::kResourceLimit: Fail(Error::kResourceLimit);
@@ -45,8 +45,7 @@ class EnclosureCheck {
           default: Fail(Error::kStructure);
         }
       }
-      auto structure = std::get<TreeStructure>(std::move(checked));
-      structures_[i] = std::move(structure);
+      structures_.push_back(std::get<TreeScopeRows>(std::move(checked)));
       if (extent_ == EnclosureExtent::kDestination && (!tree.modules.empty() || tree.module_scope)) {
         Require(family_.members[i].record.has_value() && scope_ && scope_->module_enclosure,
             Error::kMissingModuleContext);
@@ -70,7 +69,7 @@ class EnclosureCheck {
       naming |= property.name_setting == analysis::PropertyNameSetting::kPropertyKey;
     }
     if (naming) {
-      std::vector<std::pair<FunctionOwnerId, std::size_t>> owners;
+      std::pmr::vector<std::pair<FunctionOwnerId, std::size_t>> owners{&memory_};
       owners.resize(count);
       for (std::size_t i = 0; i < count; ++i) { owners[i] = {family_.members[i].tree.owner, i}; }
       std::sort(owners.begin(), owners.end(), [&](const auto& a, const auto& b) { return a.first < b.first; });
@@ -125,7 +124,7 @@ class EnclosureCheck {
       // Module-owned locals are declarations of the same binding referenced by
       // descendant module aliases, not unrelated lexical shadowing. Classify by
       // the checked alias table, not BindingKind: local aliases use kLocal.
-      std::vector<std::uint8_t> module_symbols;
+      std::pmr::vector<std::uint8_t> module_symbols{&memory_};
       if (!tree.modules.empty()) module_symbols.resize(tree.symbols.size());
       for (const auto& alias : tree.modules) { module_symbols[alias.symbol.value] = 1; }
       std::size_t symbol_index = 0;
@@ -342,7 +341,7 @@ class EnclosureCheck {
   FamilyId member_{0};
   std::optional<NameId> name_;
   PhaseArena memory_;
-  std::pmr::vector<TreeStructure> structures_{&memory_};
+  std::pmr::vector<TreeScopeRows> structures_{&memory_};
   std::pmr::vector<std::size_t> offsets_{&memory_};
   std::pmr::vector<std::optional<std::size_t>> parents_{&memory_};
   std::pmr::vector<ScopeInterval> intervals_{&memory_};

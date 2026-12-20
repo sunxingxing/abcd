@@ -4,6 +4,7 @@
 #include "../phase_arena.h"
 #include "method_performance.h"
 #include "flow_liveness.h"
+#include "flow_kind_scratch.h"
 #include "projection_analyses.h"
 #include "flow_definition_index.h"
 #include "live_bindings.h"
@@ -53,6 +54,12 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   using Error=TreeStructureError;
   try {
     PhaseArena memory;LivenessResult result;
+    auto* storage = solved ? solved->storage : nullptr;
+    if (storage) {
+      result.liveness.live_definitions.swap(roots == Roots::kAllReads
+          ? storage->live_definitions : storage->demanded_definitions);
+      if (roots == Roots::kObservable) result.retained.swap(storage->retained_regions);
+    }
     result.liveness.live_definitions.resize(flow.definitions.size());
     // Value-only completion graphs can name bindings without a lexical table.
     const auto bindings = flow.bindings.empty() ? std::nullopt : std::optional{flow.bindings.size()};
@@ -67,9 +74,13 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       result.retained.resize(flow.discarded.size());
       heads.resize(flow.discarded.size());
     }
-    if (solved && &solved->Projection().flow == &flow)
+    if (roots == Roots::kAllReads && solved && &solved->Projection().flow == &flow)
       result.liveness.reachable = solved->TakeReachability();
     if(roots==Roots::kAllReads && result.liveness.reachable.empty()) {
+      if (storage) {
+        result.liveness.reachable.swap(storage->work_reached);
+        result.liveness.reachable.clear();
+      }
       result.liveness.reachable.resize(flow.events.size());
       std::pmr::vector<FlowPoint> reachable(&memory);
       if(!flow.events.empty()){
@@ -122,12 +133,10 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       }
       if (roots == Roots::kObservable && event.discarded) retain(*event.discarded);
     };
-    for(std::size_t i=0;i<flow.events.size();++i) {
-      const auto& event=flow.events[i];if(!event.read)continue;
+    const auto seed_read = [&](FlowPoint point, const FlowEvent& event) {
       // Implicit value transport is demanded by its destination definition,
       // never by merely constructing a copied environment with dead values.
-      if(event.kind==FlowEventKind::kCopyInput)continue;
-      const FlowPoint point{static_cast<std::uint32_t>(i)};
+      if (event.kind == FlowEventKind::kCopyInput) return;
       if(roots==Roots::kObservable && event.discarded) {
         RequireTree(event.discarded->value < heads.size(), Error::kOwnership);
         auto& head = heads[event.discarded->value];
@@ -138,6 +147,20 @@ std::variant<LivenessResult,TreeStructureError> Solve(
         }
         head.point = point;
       } else add({point,*event.read});
+    };
+    if (solved && solved->read_layout == FlowReadLayout::kEmittedReferences) {
+      RequireTree(&solved->Projection().flow == &flow, Error::kOwnership);
+      for (const auto& ref : flow.references) {
+        if (ref.kind != FlowReferenceKind::kRead) continue;
+        RequireTree(ref.point.value < flow.events.size(), Error::kOwnership);
+        const auto& event = flow.events[ref.point.value];
+        RequireTree(event.read == ref.binding, Error::kOwnership);
+        seed_read(ref.point, event);
+      }
+    } else {
+      for (std::size_t i = 0; i < flow.events.size(); ++i)
+        if (flow.events[i].read)
+          seed_read(FlowPoint{static_cast<std::uint32_t>(i)}, flow.events[i]);
     }
     if(roots==Roots::kObservable)for(std::size_t i=0;i<flow.discarded.size();++i) {
       if(flow.discarded[i].effect==ExpressionEvaluation::kRequired)retain({static_cast<std::uint32_t>(i)});
@@ -190,23 +213,23 @@ std::variant<LivenessResult,TreeStructureError> Solve(
       pending.pop_back();
       const bool summarize=use_paths && fact.binding.value<flow.bindings.size() && flow.bindings[fact.binding.value].exposure==FlowBindingExposure::kObservable &&
           flow.bindings[fact.binding.value].kind!=BindingKind::kCompilerTemporary;
+      const auto transfer_binding = flow.TransferForBinding(fact.binding);
       const auto jump=[&] {
         if(!summarize)return true;
         if (!paths) {
-          if (shared) paths = &shared->Get();
+          if (shared) paths = &shared->Get().paths;
           else if (actions) paths = &local.emplace(flow, *actions);
           else paths = &local.emplace(flow, BindingActions(flow));
         }
         const auto from=paths->Source(fact,false);
         if(from==fact)return true;
         const auto first=flow.events[fact.point.value].incoming;
-        if(!first || flow.TransferBinding(fact.binding,flow.edges[*first])!=FlowUnitTransfer::kPreserved)return true;
+        if(!first || transfer_binding(flow.edges[*first])!=FlowUnitTransfer::kPreserved)return true;
         fact=from;
         return facts.Insert(fact);
       };
       if(!jump())continue;
       auto edge = flow.events[fact.point.value].incoming;
-      const auto transfer_binding = flow.TransferForBinding(fact.binding);
       while (edge) {
         const auto& link = flow.edges[*edge];
         edge = link.incoming;
@@ -243,27 +266,49 @@ std::variant<LivenessResult,TreeStructureError> Solve(
   catch(const std::length_error&){return Error::kResourceLimit;}
 }
 }
-BindingPaths detail::FullBindingPaths::Build(const ProjectionInputs& in) {
+detail::FullBindingPaths::Result detail::FullBindingPaths::Build(const ProjectionInputs& in) {
   const auto& p = in.Projection();
-  if (auto paths = in.TakeLivenessPaths()) return std::move(*paths);
-  if (p.binding_actions) return BindingPaths(p.flow, *p.binding_actions);
-  return BindingPaths(p.flow, BindingActions(p.flow));
+  if (auto paths = in.TakeLivenessPaths()) return {std::move(*paths), in.path_spare};
+  const auto build = [&](const BindingActions& actions) -> Result {
+    return {BindingPaths(p.flow, actions, {}, {}, in.path_spare), in.path_spare};
+  };
+  return p.binding_actions ? build(*p.binding_actions) : build(BindingActions(p.flow));
 }
 
-FlowLiveness detail::AllReads::Build(const ProjectionInputs& in, const Request<FullBindingPaths>& paths) {
+namespace {
+void ReturnRows(std::vector<std::uint8_t>& rows, std::vector<std::uint8_t>& spare) noexcept {
+  rows.clear();
+  if (rows.capacity() > spare.capacity()) spare.swap(rows);
+}
+}  // namespace
+
+template<> detail::LiveResult<FlowLiveness>::~LiveResult() {
+  if (!spare) return;
+  ReturnRows(live_definitions, spare->live_definitions);
+  // TakeReachability may have moved the joint solver's output into this
+  // slot. Return only capacity, never the proof or a candidate's bits.
+  ReturnRows(reachable, spare->work_reached);
+}
+template<> detail::LiveResult<FlowDemand>::~LiveResult() {
+  if (!spare) return;
+  ReturnRows(definitions, spare->demanded_definitions);
+  ReturnRows(retained, spare->retained_regions);
+}
+
+detail::AllReads::Result detail::AllReads::Build(const ProjectionInputs& in, const Request<FullBindingPaths>& paths) {
   const auto& p = in.Projection();
   auto solved = Solve(p.flow, Roots::kAllReads, {}, nullptr, true, nullptr, &paths, &in);
   if (const auto* error = std::get_if<TreeStructureError>(&solved)) throw *error;
   in.cost.live_facts += std::get<LivenessResult>(solved).liveness.live_in.size();
-  return std::move(std::get<LivenessResult>(solved).liveness);
+  return {std::move(std::get<LivenessResult>(solved).liveness), in.storage};
 }
 
-FlowDemand detail::ObservableDemand::Build(const ProjectionInputs& in, const Request<FullBindingPaths>& paths) {
+detail::ObservableDemand::Result detail::ObservableDemand::Build(const ProjectionInputs& in, const Request<FullBindingPaths>& paths) {
   const auto& p = in.Projection();
-  auto solved = Solve(p.flow, Roots::kObservable, {}, nullptr, false, nullptr, &paths);
+  auto solved = Solve(p.flow, Roots::kObservable, {}, nullptr, false, nullptr, &paths, &in);
   if (const auto* error = std::get_if<TreeStructureError>(&solved)) throw *error;
   auto facts = std::get<LivenessResult>(std::move(solved));
-  return {std::move(facts.liveness.live_definitions), std::move(facts.retained), &p.flow};
+  return {FlowDemand{std::move(facts.liveness.live_definitions), std::move(facts.retained), &p.flow}, in.storage};
 }
 
 std::variant<FlowLiveness,TreeStructureError> AnalyzeInitializerLiveness(const RecoveryFlow& flow, const BindingActions* actions) {

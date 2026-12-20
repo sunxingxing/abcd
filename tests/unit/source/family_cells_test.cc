@@ -182,6 +182,9 @@ void SignatureDemand(bool local,Access access) {
   auto projected=DefaultBody::BuildCellParameter(values.graph,*values.environments,*values.cells,parameters,0);
   test::Check(std::holds_alternative<DefaultBody>(projected));
   function.SetDefaults(std::get<DefaultBody>(std::move(projected)));values.graph=function.Defaults()->Graph();
+  const auto* retained = values.graph.ops.data();
+  function.RetirePrivateInput();
+  test::Check(function.Graph().ops.data() == retained);
   values.environments=std::get<ValueEnvironments>(BuildValueEnvironments(values.graph));
   values.cells=std::get<CellPlan>(BuildCellPlan(values.graph,*values.environments));
   const auto result=PlanFamilyCells(family);test::Check(std::holds_alternative<std::monostate>(result));
@@ -402,6 +405,26 @@ void EntryDemand(Access own, Access initializer) {
   const auto cause = std::get<CaptureFailure>(error.cause);
   test::Check(cause.kind == CaptureError::kScope && std::get<ScopeError>(cause.cause) == ScopeError::kInitialization);
 }
+void RetireNormalInputs() {
+  Fixture fixture(Access::kRead, Access::kRead, false);
+  auto first = fixture.Read({0}, false);
+  auto sibling = fixture.Read({0}, false);
+  const auto* sibling_ops = sibling.Graph().ops.data();
+  const auto* sites = first.Graph().input.sites.data();
+  const auto* values = first.Graph().input.values.data();
+  const auto method = first.Method();
+  const auto record = first.Record();
+  test::Check(sites && values && first.Graph().ops.data() != sibling_ops);
+  first.RetirePrivateInput();
+  first.RetirePrivateInput();
+  test::Check(first.Method() == method && first.Record() == record);
+  auto retry = fixture.Read({0}, false);
+  test::Check(retry.Graph().input.sites.data() == sites && retry.Graph().input.values.data() == values);
+  test::Check(retry.Graph().input.sites == sibling.Graph().input.sites);
+  test::Check(retry.Graph().input.values == sibling.Graph().input.values);
+  test::Check(sibling.Graph().ops.data() == sibling_ops && !VerifyValueUses(sibling.Graph()));
+  test::Check(!VerifyValueUses(retry.Graph()));
+}
 void MissingMapping() {
   Fixture fixture(Access::kRead, Access::kRead, true);
   auto family = fixture.Family(true, true);
@@ -412,6 +435,7 @@ void MissingMapping() {
 }
 }  // namespace
 int main() {
+  RetireNormalInputs();
   std::pair<std::uint64_t, std::size_t> previous_partition{};
   for (auto count : {1U, 2U, 200U, 201U, 400U, 800U}) {
     const auto cost = SignaturePartition(count);

@@ -45,6 +45,21 @@ struct ExpressionForest {
   // A module or deferred-cell store emitted as its binding's declaration:
   // operations holds the stored value and this the declared symbol.
   std::vector<std::optional<SymbolId>> initializations;
+  // Both OpId columns are absent until the first placement of that kind.
+  [[nodiscard]] std::optional<PropertyId> Initializer(analysis::OpId op) const {
+    return initializers.empty() ? std::nullopt : initializers[op.value];
+  }
+  [[nodiscard]] std::optional<SymbolId> Initialization(analysis::OpId op) const {
+    return initializations.empty() ? std::nullopt : initializations[op.value];
+  }
+  void SetInitializer(analysis::OpId op, PropertyId property) {
+    if (initializers.empty()) initializers.resize(operations.size());
+    initializers[op.value] = property;
+  }
+  void SetInitialization(analysis::OpId op, SymbolId symbol) {
+    if (initializations.empty()) initializations.resize(operations.size());
+    initializations[op.value] = symbol;
+  }
   std::vector<std::optional<ExprId>> for_of_exits;
   std::vector<ExprId> close_assignments; // ForOfCloseStages ordinal; transfer writes only.
   // Flat, exclusively owned assignment roots, in each verified copy schedule's

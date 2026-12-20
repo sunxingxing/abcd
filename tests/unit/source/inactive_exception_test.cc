@@ -66,6 +66,15 @@ void Inactive(unsigned count,bool tree) {
     const auto verified=VerifyExceptionTreeFlow(graph,context,evaluation,draft.tree);
     test::Check(std::holds_alternative<TreeFlow>(verified));auto flow=std::get<TreeFlow>(verified);
     auto original=RetainOriginalFlow(graph,draft.tree,flow);VerifyInactiveOriginalRegions(*original);
+    const auto owner = original->blocks.get_allocator().block;
+    test::Check(owner && original->phases.get_allocator().block == owner);
+    test::Check(original->blocks.size() == graph.blocks.size() &&
+                original->phases.size() == graph.phases.size());
+    auto detached = *original;
+    test::Check(!detached.blocks.get_allocator().block && !detached.phases.get_allocator().block);
+    detached.phases.clear();
+    test::Check(!original->phases.empty());
+    VerifyInactiveOriginalRegions(*original);
     const auto rejects=[&]{bool refused=false;try{VerifyInactiveOriginalRegions(*original);}catch(TreeStructureError e){refused=e==TreeStructureError::kOwnership;}test::Check(refused);};
     ++original->inactive_regions[0].nonthrowing;rejects();--original->inactive_regions[0].nonthrowing;
     original->inactive_regions.clear();rejects();
@@ -140,10 +149,10 @@ void SharedCatchEntry(bool inferred, bool two_live) {
     test::Check(std::holds_alternative<ExceptionPlanError>(VerifyExceptionPlan(body, graph, input, forged)));
 
     OriginalFlow original;
-    original.blocks = graph.blocks;
-    original.edges = graph.edges;
-    original.phases = graph.phases;
-    original.exceptional_exits = graph.exceptional_exits;
+    original.blocks.assign(graph.blocks.begin(), graph.blocks.end());
+    original.edges.assign(graph.edges.begin(), graph.edges.end());
+    original.phases.assign(graph.phases.begin(), graph.phases.end());
+    original.exceptional_exits.assign(graph.exceptional_exits.begin(), graph.exceptional_exits.end());
     original.operations.resize(graph.ops.size());
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       original.operations[i].block = graph.ops[i].block;

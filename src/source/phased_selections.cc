@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include <algorithm>
 #include <array>
 #include <map>
@@ -229,8 +230,9 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   std::vector<SelectionRegion> result;
   if (!evaluation.phis || evaluation.phis->flow != PhiFlow::kPhased) return result;
   const bool expanded_prefix = evaluation.phase_prefix_domain == PhasePrefixDomain::kSelection;
-  std::vector<std::optional<UseId>> inputs;
-  std::vector<std::uint32_t> copies, uses, incoming;
+  PhaseArena arm_scratch;
+  std::pmr::vector<std::optional<UseId>> inputs{&arm_scratch};
+  std::pmr::vector<std::uint32_t> copies{&arm_scratch}, uses{&arm_scratch}, incoming{&arm_scratch};
   std::optional<ReferenceArguments> reference_inputs;
   const auto references = [&]() -> const ReferenceArguments& {
     if (!reference_inputs) reference_inputs.emplace(graph, evaluation, std::span<const std::uint8_t>{},
@@ -253,7 +255,6 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   for (const auto& edge : graph.edges) {
     if (edge.kind != FlowEdgeKind::kException) ++incoming[edge.target.value];
   }
-  auto& arm_scratch = *std::pmr::new_delete_resource();
   const auto by_value = [&](ValueId left, ValueId right) { return left < right; };
   std::pmr::map<ValueId, bool, decltype(by_value)> exception_consumers(by_value, &arm_scratch);
   const auto exception_only = [&](ValueId value) {
@@ -344,7 +345,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     if (use.life == ValueLife::kLive)
       if (const auto* value = std::get_if<ValueId>(&use.owner)) ++uses[value->value];
   }
-  std::vector<std::uint8_t> staged;
+  std::pmr::vector<std::uint8_t> staged{&arm_scratch};
   staged.resize(graph.ops.size());
   if (evaluation.exceptions && evaluation.exception_stage_domain == ExceptionStageDomain::kOriginal) for (std::size_t i = 0; i < evaluation.exceptions->placements.size(); ++i) {
     const auto* stage = std::get_if<ThrowCopies>(&evaluation.exceptions->placements[i]);
@@ -375,13 +376,13 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return special && *special == SpecialValue::kUndefined;
   };
   // `a?.b?.c`: an arm may end in an already found selection sharing this join.
-  std::vector<std::uint32_t> header_regions;  // region index + 1, only when chains are possible
+  std::pmr::vector<std::uint32_t> header_regions{&arm_scratch};  // region index + 1, only when chains are possible
   std::span<const std::optional<OpId>> prefix_owner;
-  std::vector<std::size_t> region_leaves;
-  std::vector<OpId> pending;
+  std::pmr::vector<std::size_t> region_leaves{&arm_scratch};
+  std::pmr::vector<OpId> pending{&arm_scratch};
   std::optional<SelectionDependencies> selection_dependencies;
   std::vector<std::optional<OpId>> predicate_roots;
-  std::vector<std::size_t> prefix_visits;
+  std::pmr::vector<std::size_t> prefix_visits{&arm_scratch};
   std::size_t prefix_epoch = 0;
   // Both scalar tests and nested regions over the same phi can belong to one
   // decision that consumes a retained prefix value.
@@ -692,7 +693,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return count == expected;
   };
   std::vector<OpId> eager_roots;
-  std::vector<std::optional<UseId>> observations;
+  std::pmr::vector<std::optional<UseId>> observations{&arm_scratch};
   struct UniqueArmOwner {
     std::optional<OpId> allocation;
     bool shared = false;
@@ -702,7 +703,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     std::optional<OpId> Unique() const { return shared ? std::nullopt : allocation; }
   };
-  std::vector<UniqueArmOwner> array_phi_roots, array_transports;
+  std::pmr::vector<UniqueArmOwner> array_phi_roots{&arm_scratch}, array_transports{&arm_scratch};
   if (expanded_prefix && HasArraySelections(evaluation) && !evaluation.literal_arm_inputs.empty()) {
     const auto& arrays = *ArrayInitializations(evaluation);
     for (const auto& array : arrays.arrays) {
@@ -769,7 +770,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     return root;
   };
-  std::vector<UniqueArmOwner> prefix_consumers;
+  std::pmr::vector<UniqueArmOwner> prefix_consumers{&arm_scratch};
   const auto prefix_consumer = [&](OpId id) -> std::optional<OpId> {
     if (prefix_consumers.empty()) {
       prefix_consumers.resize(graph.ops.size());
@@ -846,7 +847,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     }
     return {};
   };
-  std::vector<OpId> phi_roots;
+  std::pmr::vector<OpId> phi_roots{&arm_scratch};
   std::pmr::vector<OpId> arm_effects(&arm_scratch);
   std::pmr::vector<OpId> copy_sources(&arm_scratch);
   const auto copy_arm_effects = [&](EdgeId edge, std::size_t first) {
@@ -1313,7 +1314,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   };
   // Only proved condition chains publish links. Raw block IDs remain the
   // lookup keys, with no dormant path/prefix vectors in other phase blocks.
-  std::vector<std::uint32_t> link_slots;
+  std::pmr::vector<std::uint32_t> link_slots{&arm_scratch};
   std::pmr::vector<ConditionLink> links(&arm_scratch);
   const auto link_at = [&](std::size_t block) -> const ConditionLink* {
     if (link_slots.empty() || !link_slots[block]) return nullptr;
@@ -1326,11 +1327,11 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     links.push_back(std::move(link));
     link_slots[block] = static_cast<std::uint32_t>(links.size());
   };
-  std::vector<std::uint8_t> parent;
-  std::vector<WorkBlockId> scratch;
+  std::pmr::vector<std::uint8_t> parent{&arm_scratch};
+  std::pmr::vector<WorkBlockId> scratch{&arm_scratch};
   parent.resize(graph.blocks.size());
   scratch.resize(graph.blocks.size());
-  std::vector<std::optional<OpId>> scalar_owners, enclosure_owners;
+  std::pmr::vector<std::optional<OpId>> scalar_owners{&arm_scratch}, enclosure_owners{&arm_scratch};
   const auto scalar_prefixes = [&]() -> std::span<const std::optional<OpId>> {
     if (scalar_owners.empty()) {
       scalar_owners.resize(graph.ops.size());
@@ -1370,7 +1371,7 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
     return predicate_branch(*call);
   };
   std::vector<std::size_t> pending_prefixes;
-  std::vector<OpId> pending_immediates;
+  std::pmr::vector<OpId> pending_immediates{&arm_scratch};
   std::pmr::vector<ConditionPrefix> pending_effects(&arm_scratch);
   std::pmr::vector<ConditionPrefix> condition_effects(&arm_scratch);
   const auto record_effects = [&](ConditionLink& link) {
@@ -1884,8 +1885,8 @@ static std::vector<SelectionRegion> DiscoverPhasedPhiSelections(const analysis::
   }
   // Nested selection proof consumes the published regions, not the scratch
   // links that discovered them or their tentative event prefixes.
-  const auto retire = [&]<class T>(std::vector<T>& column) {
-    std::vector<T>{}.swap(column);
+  const auto retire = []<class T, class A>(std::vector<T, A>& column) {
+    std::vector<T, A>{column.get_allocator()}.swap(column);
   };
   if (selection_dependencies) {
     selection_dependencies.reset();

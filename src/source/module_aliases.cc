@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "module_aliases.h"
 #include "record_module_reads.h"
@@ -122,7 +123,7 @@ class AliasBinder {
       local_bindings = std::get<SharedBindingNames>(std::move(named));
     }
     struct AliasEntry { ModuleSymbol target; std::optional<std::size_t> read; bool writable; };
-    std::vector<AliasEntry> entries;
+    std::pmr::vector<AliasEntry> entries{&scratch_};
     Require(result_.writes.size() <= kMaxId - count, Error::kResourceLimit);
     entries.reserve(count + result_.writes.size());
     for (std::size_t i = 0; i < count; ++i) {
@@ -250,7 +251,7 @@ class AliasBinder {
         return false;
       }
       effects_.emplace(std::get<EffectOrder>(std::move(built)));
-      guard_slots_.emplace();
+      guard_slots_.emplace(&scratch_);
       guard_slots_->reserve(input_.guards.pairs.size());
       for (const auto& pair : input_.guards.pairs) {
         if (!pair.guard || pair.read.value >= graph.ops.size()) continue;
@@ -307,7 +308,7 @@ class AliasBinder {
     std::sort(entities_.begin(), entities_.end());
     entities_.erase(std::unique(entities_.begin(), entities_.end()), entities_.end());
     decoded_.reserve(entities_.size()); classes_.reserve(entities_.size());
-    std::vector<std::size_t> order;
+    std::pmr::vector<std::size_t> order{&scratch_};
     order.reserve(entities_.size());
     for (const auto entity : entities_) {
       auto parsed = abc::ReadStringEntity(file_, header_, entity);
@@ -332,17 +333,18 @@ class AliasBinder {
     }
   }
   std::optional<EffectOrder> effects_;
-  std::optional<std::vector<std::pair<analysis::OpId, analysis::ModuleSlot>>> guard_slots_;
+  PhaseArena scratch_;
+  std::optional<std::pmr::vector<std::pair<analysis::OpId, analysis::ModuleSlot>>> guard_slots_;
   const corpus::AbcFile& file_;
   const abc::Header& header_;
   const abc::MetadataIndex& index_;
   AliasSource input_;
   const RecordModuleContext& context_;
   ModuleAliases result_;
-  std::vector<std::variant<std::monostate, abc::PoolIndex, abc::EntityOffset>> guard_names_;
-  std::vector<abc::EntityOffset> local_names_, entities_;
-  std::vector<std::size_t> order_, classes_;
-  std::vector<std::u16string> decoded_;
+  std::pmr::vector<std::variant<std::monostate, abc::PoolIndex, abc::EntityOffset>> guard_names_{&scratch_};
+  std::pmr::vector<abc::EntityOffset> local_names_{&scratch_}, entities_{&scratch_};
+  std::pmr::vector<std::size_t> order_{&scratch_}, classes_{&scratch_};
+  std::pmr::vector<std::u16string> decoded_{&scratch_};
 };
 std::variant<ModuleAliases, ModuleAliasFailure> BindAliases(
     const corpus::AbcFile& file, const abc::Header& header,

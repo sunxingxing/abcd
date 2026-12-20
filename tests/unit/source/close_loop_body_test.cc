@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/close_loop_body.h"
+#include "../../../src/sparse_id_set.h"
 #include "analysis/ssa_fixture.h"
 #include <algorithm>
 #include <iostream>
@@ -117,6 +118,16 @@ void Case(unsigned padding,Change change) {
 }
 }
 int main() {
+  {
+    std::pmr::monotonic_buffer_resource memory;
+    SparseIdSet<ExceptionNodeId> marked(&memory);
+    for (const auto id : {0U, 256U, 63U, 64U, 255U, UINT32_MAX, UINT32_MAX - 256U}) {
+      Check(!marked.Contains({id}));
+      Check(marked.Insert({id}));
+      Check(marked.Contains({id}) && !marked.Insert({id}));
+    }
+    Check(!marked.Contains({257}) && !marked.Contains({UINT32_MAX - 1U}));
+  }
   for(auto change:{Change::kNone,Change::kExtended,Change::kOtherDispatch,Change::kExit,Change::kIdentity,Change::kCommitIdentity,Change::kMissingEntry})Case(0,change);
   for(auto change:{Change::kBodyReentry,Change::kReentryCopy,Change::kReentryEffect})Case(0,change);
   for(unsigned n:{200,201,400,800}) {

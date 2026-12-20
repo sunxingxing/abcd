@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../analysis/value_operation.h"
+#include "../phase_arena.h"
 #include "selection_arm_coverage.h"
 #include "assignment_values.h"
 #include "evaluation_aliases.h"
@@ -77,10 +78,11 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
         TreeStructureError::kResourceLimit);
     const auto op_count = static_cast<std::uint32_t>(graph.ops.size());
     const auto count = op_count + static_cast<std::uint32_t>(graph.values.size());
-    std::vector<std::optional<std::uint32_t>> parents;
-    std::vector<Events> phi_events;
-    parents.resize(count);
-    phi_events.resize(graph.values.size());
+    // Valid indices are strictly below count, including when count is UINT32_MAX.
+    // The verified parent doubles as the return link for the iterative walk.
+    PhaseArena scratch;
+    std::pmr::vector<std::uint32_t> parents(count, count, &scratch);
+    std::pmr::vector<Events> phi_events(graph.values.size(), &scratch);
     const auto slot = [&](const Node& node) -> std::uint32_t {
       if (const auto* op = std::get_if<OpId>(&node)) {
         RequireTree(op->value < op_count, TreeStructureError::kOwnership);
@@ -115,12 +117,12 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
       // dropping it would lose the guard's exceptional obligation. The common
       // module index validates the original pair before this ownership edge.
       if (placement.kind == EvaluationKind::kModuleGuard && !modules->peers.empty() && modules->peers[i])
-        parents[i] = modules->peers[i]->value;
+        parents[i] = slot(*modules->peers[i]);
       // Replay the checked installation at its original allocation, keeping
       // its original events in the total for this arm.
       if (placement.kind == EvaluationKind::kMemberProjection)
         if (const auto allocation = ObjectInstallationOwner(graph, member_owners, i))
-          parents[i] = allocation->value;
+          parents[i] = slot(*allocation);
       // Any verified expression yielding this phi input can own an arm.
       // Coverage counts its full native operand forest against the dominated
       // region; the producer's operation kind is not a syntax admission list.
@@ -150,11 +152,11 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
               plan.operations[cell->store.value].kind == EvaluationKind::kCellUpdate,
               TreeStructureError::kOwnership);
           for (const auto part : {cell->load, cell->update, cell->store}) {
-            RequireTree(!parents[part.value], TreeStructureError::kOwnership);
+            RequireTree(parents[part.value] == count, TreeStructureError::kOwnership);
             parents[part.value] = id.value;
           }
         } else if (const auto update = PostfixUpdateOf(graph, plan, id)) {
-          RequireTree(!parents[update->value], TreeStructureError::kOwnership);
+          RequireTree(parents[update->value] == count, TreeStructureError::kOwnership);
           parents[update->value] = id.value;
         }
       }
@@ -168,7 +170,7 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
       for (std::size_t d = 0; d < object.count; ++d) {
         const auto field = plan.literals->definitions[object.first + d];
         if (plan.operations[field.value].kind == EvaluationKind::kInitializer)
-          parents[field.value] = allocation.value;
+          parents[field.value] = slot(allocation);
       }
     }
     // A sealed field owns its test and both discarded arms. The leaves keep
@@ -178,8 +180,8 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
       RequireTree(field.field.value < graph.ops.size() &&
           plan.operations[field.field.value].kind == EvaluationKind::kInitializer, TreeStructureError::kOwnership);
       const auto attach_effect = [&](OpId root) {
-        RequireTree(root.value < graph.ops.size() && !parents[root.value], TreeStructureError::kOwnership);
-        parents[root.value] = field.field.value;
+        RequireTree(root.value < graph.ops.size() && parents[root.value] == count, TreeStructureError::kOwnership);
+        parents[root.value] = slot(field.field);
       };
       attach_effect(field.selection.branch);
       for (const auto& arm : field.selection.arms) for (const auto root : arm.roots) attach_effect(root);
@@ -188,7 +190,7 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
     // steps. Their operand placements above already lead to those steps.
     if (const auto* arrays = ArrayInitializations(plan)) for (const auto& array : arrays->arrays) {
       for (std::size_t i = 0; i < array.count; ++i) {
-        parents[arrays->steps[array.first + i].operation.value] = array.allocation.value;
+        parents[arrays->steps[array.first + i].operation.value] = slot(array.allocation);
       }
     }
     // A published selection owns its structured child selections as well as
@@ -197,12 +199,11 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
     if (!selections.empty()) {
       {
         enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-        std::vector<std::optional<std::size_t>> selected;
-        std::vector<Visit> selection_state;
-        std::vector<std::uint8_t> native;
-        std::vector<std::size_t> selection_path;
-        selected.resize(graph.ops.size()); selection_state.resize(selections.size());
-        native.resize(selections.size()); selection_path.resize(selections.size());
+        PhaseArena selection_scratch;
+        std::pmr::vector<std::optional<std::size_t>> selected(graph.ops.size(), &selection_scratch);
+        std::pmr::vector<Visit> selection_state(selections.size(), &selection_scratch);
+        std::pmr::vector<std::uint8_t> native(selections.size(), &selection_scratch);
+        std::pmr::vector<std::size_t> selection_path(selections.size(), &selection_scratch);
         for (std::size_t i = 0; i < selections.size(); ++i) {
           selected[selections[i].branch.value] = i;
           const auto& region = selections[i]; const auto& placement = plan.operations[region.branch.value];
@@ -234,18 +235,18 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
           if (!native[i]) continue; const auto& region = selections[i];
           parents[region.branch.value] = slot(region.merged);
           for (const auto effect : region.arm_effects) {
-            RequireTree(!parents[effect.value], TreeStructureError::kOwnership);
+            RequireTree(parents[effect.value] == count, TreeStructureError::kOwnership);
             parents[effect.value] = slot(region.merged);
           }
           for (const auto& condition : region.conditions) {
             parents[condition.branch.value] = slot(region.merged);
           }
           if (region.original_prefix) for (const auto prefix : *region.original_prefix) {
-            RequireTree(!parents[prefix.value], TreeStructureError::kOwnership);
+            RequireTree(parents[prefix.value] == count, TreeStructureError::kOwnership);
             parents[prefix.value] = slot(region.branch);
           }
           for (const auto& prefix : region.original_condition_prefixes) {
-            RequireTree(!parents[prefix.operation.value], TreeStructureError::kOwnership);
+            RequireTree(parents[prefix.operation.value] == count, TreeStructureError::kOwnership);
             parents[prefix.operation.value] = slot(prefix.branch);
           }
           if (region.logical) for (const auto branch : region.logical->shared_branches) {
@@ -257,36 +258,33 @@ void SelectionArmCoverage::Build(const EvaluationPlan& plan,
     // This is the expression ownership forest, not CFG adjacency. Visit
     // each root once to assign subtree intervals and merge event bounds on
     // exit. A component without a root violates the single-parent proof.
-    std::vector<std::optional<std::uint32_t>> heads, next;
-    std::vector<std::uint32_t> path;
-    heads.resize(count);
-    next.resize(count);
-    path.resize(count);
+    std::pmr::vector<std::uint32_t> heads(count, count, &scratch);
+    std::pmr::vector<std::uint32_t> next(count, &scratch);
     for (std::uint32_t i = 0; i < count; ++i) {
-      if (!parents[i]) continue;
-      const auto parent = *parents[i];
+      const auto parent = parents[i];
+      if (parent == count) continue;
+      RequireTree(parent < count, TreeStructureError::kOwnership);
       next[i] = heads[parent];
       heads[parent] = i;
     }
     std::uint32_t point = 0;
     for (std::uint32_t i = 0; i < count; ++i) {
-      if (parents[i]) continue;
-      std::size_t depth = 1;
-      path[0] = i;
-      event(i).ownership_begin = point++;
-      while (depth) {
-        const auto at = path[depth - 1];
-        if (const auto child = heads[at]) {
-          heads[at] = next[*child];
-          path[depth++] = *child;
-          event(*child).ownership_begin = point++;
+      if (parents[i] != count) continue;
+      auto at = i;
+      event(at).ownership_begin = point++;
+      for (;;) {
+        if (const auto child = heads[at]; child != count) {
+          heads[at] = next[child];
+          at = child;
+          event(at).ownership_begin = point++;
           continue;
         }
         auto& child = event(at);
         child.ownership_end = point;
-        --depth;
-        if (!depth || !child.count) continue;
-        auto& parent = event(path[depth - 1]);
+        at = parents[at];
+        if (at == count) break;
+        if (!child.count) continue;
+        auto& parent = event(at);
         parent.first = parent.count ? std::min(parent.first, child.first) : child.first;
         parent.last = parent.count ? std::max(parent.last, child.last) : child.last;
         parent.count += child.count;
@@ -336,8 +334,8 @@ void SelectionArmCoverage::IndexDominatedOwners() {
     range.end = std::max(range.end, point + 1);
   }
   {
-    std::vector<WorkBlockId> order;
-    order.resize(dominators_->nodes.size());
+    PhaseArena scratch;
+    std::pmr::vector<WorkBlockId> order(dominators_->nodes.size(), &scratch);
     std::size_t reachable = 0;
     for (std::uint32_t i = 0; i < dominators_->nodes.size(); ++i) {
       const auto point = dominators_->nodes[i].begin;
@@ -439,8 +437,8 @@ bool SelectionArmCoverage::CoversLinearSequenceFrom(WorkBlockId start, EdgeId ex
   const auto arm = dominators_->nodes[enclosing_arm->value];
   if (!arm.begin || suffix.begin < arm.begin || suffix.begin >= arm.end) return false;
   const bool covered = [&] {
-    std::vector<OwnershipRange> owners;
-    owners.resize(roots.size());
+    PhaseArena scratch;
+    std::pmr::vector<OwnershipRange> owners(roots.size(), &scratch);
     for (std::size_t i = 0; i < roots.size(); ++i) {
       if (roots[i].value >= events_.size()) return false;
       const auto& event = events_[roots[i].value];
@@ -478,8 +476,8 @@ bool SelectionArmCoverage::CoversRegion(WorkBlockId start, std::span<const OpId>
   }
   bool covered = true;
   {
-    std::vector<OpId> ordered; ordered.resize(roots.size());
-    std::copy(roots.begin(), roots.end(), ordered.begin());
+    PhaseArena scratch;
+    std::pmr::vector<OpId> ordered(roots.begin(), roots.end(), &scratch);
     for (const auto root : ordered) {
       if (root.value >= events_.size()) covered = false;
     }

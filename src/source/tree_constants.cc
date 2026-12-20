@@ -3,6 +3,7 @@
 
 #include "../analysis/value_operation.h"
 #include "tree_constants.h"
+#include "../phase_arena.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -86,7 +87,7 @@ class ConstantResolver {
       }
     }
     if (!signature_.empty()) {
-      std::vector<std::uint8_t> seen;
+      std::pmr::vector<std::uint8_t> seen{&scratch_};
       seen.resize(graph_.ops.size());
       for (const auto& literal : signature_) {
         if (literal.operation.value >= graph_.ops.size() || seen[literal.operation.value]) throw Error::kSignatureLiteral;
@@ -193,7 +194,11 @@ class ConstantResolver {
   void ResolveUses(std::size_t indexed_names, bool needs_number_type,
                    std::span<ExpressionConstant> operations,
                    std::vector<std::u16string>& output_texts) {
-    std::sort(uses_.begin(), uses_.end(), [&](const auto& a, const auto& b) {
+    const auto sort_if_needed = [&](auto less) {
+      if (!std::is_sorted(uses_.begin(), uses_.end(), less))
+        std::sort(uses_.begin(), uses_.end(), less);
+    };
+    sort_if_needed([](const auto& a, const auto& b) {
       return std::get<abc::PoolIndex>(a.reference) < std::get<abc::PoolIndex>(b.reference);
     });
     for (std::size_t first = 0; first < uses_.size();) {
@@ -206,7 +211,7 @@ class ConstantResolver {
       for (auto i = first; i < end; ++i) { uses_[i].reference = target->offset; }
       first = end;
     }
-    std::sort(uses_.begin(), uses_.end(), [&](const auto& a, const auto& b) {
+    sort_if_needed([](const auto& a, const auto& b) {
       const auto left = std::get<abc::EntityOffset>(a.reference);
       const auto right = std::get<abc::EntityOffset>(b.reference);
       return left != right ? left < right : a.use < b.use;
@@ -239,13 +244,17 @@ class ConstantResolver {
           if (!name) {
             if (IsElementName(*text)) throw Error::kElementName;
             name = NameId{static_cast<std::uint32_t>(result_.names.size())};
-            result_.names.emplace_back(*text);
+            // Members precede other uses of this entity. Transfer the
+            // decoded buffer to the name, borrowing it for any later uses.
+            result_.names.emplace_back(std::move(*text));
+            text = &result_.names.back();
           }
           if (!operations.empty()) operations[use.operation.value] = *name;
         } else {
           if (!literal) {
             literal = TextId{static_cast<std::uint32_t>(output_texts.size())};
-            output_texts.push_back(std::move(*text));
+            if (name) output_texts.push_back(*text);
+            else output_texts.push_back(std::move(*text));
             text = &output_texts.back();
           }
           if (use.use == TextUse::kNamedGuard) {
@@ -270,7 +279,8 @@ class ConstantResolver {
   abc::EntityOffset method_;
   const analysis::ValueProgram& graph_;
   TreeConstants result_;
-  std::vector<ConstantUse> uses_;
+  PhaseArena scratch_;
+  std::pmr::vector<ConstantUse> uses_{&scratch_};
   std::span<const SignatureConstant> signature_;
   std::span<const analysis::OpId> named_guards_;
 };

@@ -14,6 +14,8 @@
 #include <memory>
 #include <memory_resource>
 #include <optional>
+#include <span>
+#include <type_traits>
 
 namespace abcd::source {
 // Store binding facts in point/word order. Compact binding universes use
@@ -104,18 +106,30 @@ class LiveBindings {
   // traversal without searching a tree for every live (point, binding).
   static constexpr std::size_t kTilePoints = 32;
   using Tile = std::array<std::uint64_t, kTilePoints>;
-  using Column = std::array<std::unique_ptr<Tile>, kPointsPerSlab / kTilePoints>;
+  using Column = std::array<Tile*, kPointsPerSlab / kTilePoints>;
   // Bound the column directory by the size of one full bitmap column.
   static constexpr std::size_t kDirectColumns =
-      kPointsPerSlab * sizeof(std::uint64_t) / sizeof(std::unique_ptr<Column>);
+      kPointsPerSlab * sizeof(std::uint64_t) / sizeof(Column*);
   struct Slab {
     // Delay the directory until the second distinct word in this slab.
     Word first{};
     std::uint64_t first_bits = 0;
     std::array<std::uint64_t, kPointsPerSlab / kWordBits> rows{};
     std::array<std::uint64_t, (kDirectColumns + kWordBits - 1) / kWordBits> occupied{};
-    std::vector<std::unique_ptr<Column>> columns;
+    // Tiled and sparse layouts are mutually exclusive. Allocate all the
+    // tile links and bitmaps from this slab's existing resource, so ordered
+    // publication can still release a slab before visiting the next one.
     std::pmr::monotonic_buffer_resource storage;
+    std::span<Column*> columns;
+    void OpenColumns(std::size_t count) {
+      auto* links = std::pmr::polymorphic_allocator<Column*>{&storage}.allocate(count);
+      std::uninitialized_value_construct_n(links, count);
+      columns = {links, count};
+    }
+    template<class T> T* NewRow() {
+      static_assert(std::is_trivially_destructible_v<T>);
+      return std::construct_at(static_cast<T*>(storage.allocate(sizeof(T), alignof(T))));
+    }
     std::optional<SparseWords> sparse;
     std::vector<std::uint64_t> dense;
   };
@@ -182,12 +196,12 @@ class LiveBindings {
   static std::uint64_t& TileBits(Slab& slab, Word word) {
     auto& column = slab.columns[word.index];
     if (!column) {
-      column = std::make_unique<Column>();
+      column = slab.NewRow<Column>();
       slab.occupied[word.index / kWordBits] |= std::uint64_t{1} << (word.index % kWordBits);
     }
     const auto row = word.point.value % kPointsPerSlab;
     auto& tile = (*column)[row / kTilePoints];
-    if (!tile) tile = std::make_unique<Tile>();
+    if (!tile) tile = slab.NewRow<Tile>();
     auto& bits = (*tile)[row % kTilePoints];
     if (!bits) slab.rows[row / kWordBits] |= std::uint64_t{1} << (row % kWordBits);
     return bits;
@@ -202,7 +216,7 @@ class LiveBindings {
         if (!slab->first_bits) slab->first = word;
         if (slab->first.point == word.point && slab->first.index == word.index)
           return slab->first_bits;
-        slab->columns.resize(wide_words_);
+        slab->OpenColumns(wide_words_);
         TileBits(*slab, slab->first) = slab->first_bits;
         slab->first_bits = 0;
       }

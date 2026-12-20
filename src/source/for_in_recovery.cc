@@ -338,7 +338,7 @@ void VerifyForInRecovery(const FunctionTree& tree, RecoveryFlow& flow, std::span
       const auto& native = raw.enumerations[input.loop];
       const auto& ports = *flow.enumerations[native.statement.value];
       const auto before = flow.actions[input.expression.value]->before;
-      if (proof.order.tree.nodes[before.value].begin)
+      if (proof.order.Tree().nodes[before.value].begin)
         Need(proof.order.Dominates(ports.key_commit, before));
     }
   }

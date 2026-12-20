@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include "../phase_arena.h"
 #include "value_edits.h"
 #include "value_phi_equations.h"
 
@@ -16,10 +17,6 @@ namespace {
 using Error = ValueRewriteError;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
-}
-template <typename T> void Size(std::vector<T>& items, std::size_t count) {
-  Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-  items.resize(count);
 }
 void Uses(const ValueProgram& graph) {
   if (const auto error = VerifyValueUses(graph))
@@ -86,13 +83,22 @@ bool SameRead(const std::optional<InputRead>& a, const std::optional<InputRead>&
   if (a.has_value() != b.has_value()) return false;
   return !a || (a->site == b->site && a->ordinal == b->ordinal);
 }
+// A reached phi still has to prove every contribution. Only identity
+// and independently verified equal phi equations are fixed anchors.
+enum class Anchor : std::uint8_t { kWaiting, kFixed, kReached };
 enum class OriginUse : std::uint8_t { kUnused, kRetained, kElided };
 }  // namespace
 
 std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
-    const ValueProgram& before, const ValueProgram& after,
+    const ValueProgram& before, ValueRewriteView target,
     std::span<const ValueId> representatives) {
   try {
+    const auto& after = target.work;
+    const auto& evidence = target.evidence;
+    if (&after != &evidence) {
+      Require(&evidence == &before && after.input.sites.empty() && after.input.values.empty() &&
+              after.exceptional_exits.empty(), Error::kShape);
+    }
     Require(before.phases.empty() && after.phases.empty(), Error::kEffect);
     Require(before.arguments == after.arguments, Error::kEffect);
     Require(before.revision == after.revision && before.cfg_revision == after.cfg_revision,
@@ -100,19 +106,20 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
     Require(before.blocks.size() == after.blocks.size() && before.edges.size() == after.edges.size() &&
         before.ops.size() == after.ops.size() && before.values.size() == after.values.size() &&
         before.uses.size() == after.uses.size() && before.origins.size() == after.origins.size() &&
-        before.exceptional_exits.size() == after.exceptional_exits.size() &&
-        before.input.sites.size() == after.input.sites.size() &&
-        before.input.values.size() == after.input.values.size() &&
+        before.exceptional_exits.size() == evidence.exceptional_exits.size() &&
+        before.input.sites.size() == evidence.input.sites.size() &&
+        before.input.values.size() == evidence.input.values.size() &&
         representatives.size() == before.values.size(), Error::kShape);
     Uses(before);
-    Uses(after);
-    std::vector<std::uint8_t> anchored;
-    std::vector<ValueId> pending;
-    std::vector<OriginUse> origins;
-    Size(anchored, before.values.size());
-    Size(pending, before.values.size());
-    Size(origins, before.origins.size());
-    std::size_t count = 0;
+    if (&before != &after && !target.UsesChecked()) Uses(after);
+    Require(before.values.size() <= std::numeric_limits<std::uint32_t>::max() &&
+            before.origins.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+    PhaseArena scratch;
+    std::pmr::vector<Anchor> anchors{&scratch};
+    anchors.reserve(before.values.size());
+    std::pmr::vector<OriginUse> origins(before.origins.size(), &scratch);
+    std::size_t aliases = 0;
+    std::size_t first_phi = before.values.size();
     for (std::size_t i = 0; i < before.blocks.size(); ++i) {
       const auto& a = before.blocks[i]; const auto& b = after.blocks[i];
       Require(a.first_op == b.first_op && a.op_count == b.op_count &&
@@ -129,7 +136,9 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
               (a.life != ValueLife::kRemoved || b.life == ValueLife::kRemoved), Error::kDefinition);
       const auto root = representatives[i];
       Require(root.value < representatives.size() && representatives[root.value] == root, Error::kAlias);
-      if (root.value == i) { anchored[i] = 1; pending[count++] = root; continue; }
+      anchors.push_back(root.value == i ? Anchor::kFixed : Anchor::kWaiting);
+      if (root.value == i) continue;
+      ++aliases;
       const auto domain = before.values[root.value].domain;
       Require(a.life == ValueLife::kLive && !domain.IsEmpty() &&
               domain.Join(a.domain) == a.domain, Error::kAlias);
@@ -141,12 +150,15 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
         const auto* input = std::get_if<ValueId>(&use.operand);
         Require(input && use.role == OperandRole::kInput && use.purpose == ReadPurpose::kOperand &&
                 representatives[input->value] == root, Error::kAlias);
-      } else Require(std::holds_alternative<PhiDefinition>(a.origin), Error::kAlias);
+      } else {
+        Require(std::holds_alternative<PhiDefinition>(a.origin), Error::kAlias);
+        if (first_phi == before.values.size()) first_phi = i;
+      }
     }
     std::optional<PhiEquationInputs> equations;
-    for (std::uint32_t i = 0; i < before.values.size(); ++i) {
+    for (std::size_t i = first_phi; i < before.values.size(); ++i) {
       const auto root = representatives[i];
-      if (root == ValueId{i}) continue;
+      if (root.value == i) continue;
       const auto* phi = std::get_if<PhiDefinition>(&before.values[i].origin);
       const auto* peer = std::get_if<PhiDefinition>(&before.values[root.value].origin);
       if (!phi || !peer || phi->block != peer->block) continue;
@@ -173,7 +185,7 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
           break;
         }
       }
-      if (equal) { anchored[i] = 1; pending[count++] = ValueId{i}; }
+      if (equal) { anchors[i] = Anchor::kFixed; --aliases; }
     }
     for (std::size_t i = 0; i < before.ops.size(); ++i) {
       const auto& a = before.ops[i]; const auto& b = after.ops[i];
@@ -192,6 +204,19 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
       origins[a.origin.value] = a.life == ValueLife::kLive && b.life == ValueLife::kRemoved
           ? OriginUse::kElided : OriginUse::kRetained;
     }
+    // The operand check already visits every live arc. Seed only aliases
+    // reached from a fixed equation there; queue the transitive frontier.
+    std::pmr::vector<ValueId> pending{&scratch};
+    pending.reserve(aliases);
+    const auto reach = [&](ValueId source, const OperandUse& occurrence) {
+      std::optional<ValueId> dependent;
+      if (const auto* op = std::get_if<OpId>(&occurrence.owner)) dependent = before.ops[op->value].result;
+      else dependent = std::get<ValueId>(occurrence.owner);
+      if (!dependent || anchors[dependent->value] != Anchor::kWaiting ||
+          representatives[dependent->value] != representatives[source.value]) return;
+      anchors[dependent->value] = Anchor::kReached;
+      pending.push_back(*dependent);
+    };
     for (std::size_t i = 0; i < before.uses.size(); ++i) {
       const auto& a = before.uses[i]; const auto& b = after.uses[i];
       Require(a.owner == b.owner && a.role == b.role && a.purpose == b.purpose &&
@@ -221,27 +246,20 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
               !std::holds_alternative<ValueId>(literal.operand) && SameLiteral(literal.operand, b.operand), Error::kOperand);
         }
         if (const auto* phi = std::get_if<ValueId>(&a.owner);
-            phi && representatives[phi->value] != *phi && !anchored[phi->value])
+            phi && anchors[phi->value] != Anchor::kFixed)
           Require(representatives[value->value] == representatives[phi->value], Error::kAlias);
+        if (pending.size() < aliases && anchors[value->value] == Anchor::kFixed)
+          reach(*value, a);
       } else Require(SameLiteral(a.operand, b.operand), Error::kOperand);
     }
-    // Every substituted equation must be grounded. A queue over original use
-    // lists proves reachability from fixed representatives in O(V+U), even for
-    // phi cycles; it does not rerun the optimizer's SCC selection algorithm.
-    for (std::size_t i = 0; i < count; ++i) {
+    // A row enters pending exactly once. A closed cycle with no external
+    // anchor cannot seed itself. This proof is independent of the optimizer.
+    for (std::size_t i = 0; i < pending.size() && pending.size() < aliases; ++i) {
       const auto value = pending[i];
-      for (auto use = before.values[value.value].first_use; use; use = before.uses[use->value].next) {
-        const auto& occurrence = before.uses[use->value];
-        std::optional<ValueId> dependent;
-        if (const auto* op = std::get_if<OpId>(&occurrence.owner)) dependent = before.ops[op->value].result;
-        else dependent = std::get<ValueId>(occurrence.owner);
-        if (!dependent || anchored[dependent->value] ||
-            representatives[dependent->value] != representatives[value.value]) continue;
-        anchored[dependent->value] = 1;
-        pending[count++] = *dependent;
-      }
+      for (auto use = before.values[value.value].first_use; use; use = before.uses[use->value].next)
+        reach(value, before.uses[use->value]);
     }
-    for (const auto reached : anchored) { Require(reached != 0, Error::kUnanchored); }
+    Require(pending.size() == aliases, Error::kUnanchored);
     for (std::size_t i = 0; i < before.origins.size(); ++i) {
       const auto& a = before.origins[i]; const auto& b = after.origins[i];
       const auto disposition = origins[i] == OriginUse::kElided ? OriginDisposition::kElidedPure : a.disposition;
@@ -249,12 +267,12 @@ std::variant<ValueRewriteProof, ValueRewriteError> VerifyValueRewrite(
               b.disposition == disposition, Error::kOrigin);
     }
     for (std::size_t i = 0; i < before.exceptional_exits.size(); ++i) {
-      const auto& a = before.exceptional_exits[i]; const auto& b = after.exceptional_exits[i];
+      const auto& a = before.exceptional_exits[i]; const auto& b = evidence.exceptional_exits[i];
       Require(a.op == b.op && a.origin == b.origin && a.before_throw == b.before_throw &&
               a.handler == b.handler,
               Error::kEffect);
     }
-    Require(before.input.sites == after.input.sites && before.input.values == after.input.values,
+    Require(before.input.sites == evidence.input.sites && before.input.values == evidence.input.values,
             Error::kOrigin);
     return ValueRewriteProof{before.revision, before.cfg_revision,
                               {}};

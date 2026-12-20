@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "binding_normalization.h"
+#include "../phase_arena.h"
 #include <limits>
 namespace abcd::source {
 std::optional<BindingMaps> NormalizeBindingProjection(std::size_t bindings,
@@ -26,7 +27,9 @@ std::optional<BindingMaps> NormalizeBindingProjection(std::size_t bindings,
   enum class State : std::uint8_t {kUnseen,kActive,kDone};
   // Iterative functional-graph traversal with path compression. A cycle is an
   // invalid representative certificate, not a restriction on source CFG loops.
-  std::vector<State> states;std::vector<SymbolId> roots,path;
+  PhaseArena memory;
+  std::pmr::vector<State> states{&memory};
+  std::pmr::vector<SymbolId> roots{&memory}, path{&memory};
   states.resize(bindings);roots.resize(bindings);path.resize(bindings);
   for(std::size_t i=0;i<bindings;++i) {
     if(states[i]==State::kDone)continue;
@@ -44,7 +47,6 @@ std::optional<BindingMaps> NormalizeBindingProjection(std::size_t bindings,
   };
   rewrite(aliases,result.aliases);rewrite(storage,result.storage);
   const auto scratch=states.capacity()*sizeof(State)+(roots.capacity()+path.capacity())*sizeof(SymbolId);
-  std::vector<State>{}.swap(states);std::vector<SymbolId>{}.swap(roots);std::vector<SymbolId>{}.swap(path);
   return result;
 }
 CanonicalBindingProjection::CanonicalBindingProjection(std::size_t bindings,

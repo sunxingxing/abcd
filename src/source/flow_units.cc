@@ -86,7 +86,7 @@ std::variant<FlowUnitRelations,TreeStructureError> AnalyzeFlowUnits(
         }
       }
       const auto reachable = [&](FlowPoint point) {
-        return dominance ? dominance->tree.nodes[point.value].begin != 0 : reached[point.value] != 0;
+        return dominance ? dominance->Tree().nodes[point.value].begin != 0 : reached[point.value] != 0;
       };
       using Observation=std::pair<FlowPoint,std::size_t>;
       std::pmr::vector<Observation> observations(&memory);

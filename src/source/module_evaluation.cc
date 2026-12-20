@@ -35,13 +35,14 @@ std::optional<TemporaryReason> RootTemporaryReason(const analysis::ValueProgram&
       ? TemporaryReason::kPredicateSnapshot : TemporaryReason::kEffectSnapshot;
 }
 
-std::vector<EvaluationUses> IndexEvaluationUses(const analysis::ValueProgram& graph,
+std::pmr::vector<EvaluationUses> IndexEvaluationUses(
+    std::pmr::memory_resource& rows, const analysis::ValueProgram& graph,
     const EvaluationPlan& plan, const ModuleEvaluationIndex& modules,
     std::span<const std::uint8_t> literal_allocations,
     std::span<const std::optional<analysis::OpId>> class_projection,
     const CellEvaluation* initialized_cells, std::span<const analysis::OpId> receiver_guards) {
   using namespace analysis;
-  std::vector<EvaluationUses> result; result.resize(graph.ops.size());
+  std::pmr::vector<EvaluationUses> result(graph.ops.size(), &rows);
   for (std::size_t i=0;i<graph.uses.size();++i) {
     const auto& use = graph.uses[i];
     const auto use_id = UseId{static_cast<std::uint32_t>(i)};

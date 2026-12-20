@@ -5,12 +5,13 @@
 
 #include <algorithm>
 #include <new>
-#include <set>
+#include <memory_resource>
 #include <type_traits>
 #include <vector>
 
 #include "abcd/corpus/abc_file.h"
 #include "method_role_uses.h"
+#include "../sparse_id_set.h"
 
 namespace abcd::analysis {
 namespace {
@@ -121,11 +122,11 @@ std::variant<MethodRoleIndex, MethodRoleFailure> MethodRoleIndex::Build(
     // kLiteralArray entries (24.0 emits them). Arrays are deduplicated on enqueue.
     // O((A + E) log A) for A distinct arrays and E nested
     // references; cycles and shared subarrays are visited once.
-    std::set<abc::EntityOffset> visited;
+    std::pmr::monotonic_buffer_resource groups(std::pmr::new_delete_resource());
+    SparseIdSet<abc::EntityOffset> visited(&groups);
     std::vector<abc::EntityOffset> pending;
     const auto enqueue = [&](abc::EntityOffset target) {
-      if (visited.count(target)) return;
-      visited.insert(target);
+      if (!visited.Insert(target)) return;
       if (pending.size() == pending.capacity()) {
         const auto grown = pending.empty() ? std::size_t{16} : pending.size() * 2;
         pending.reserve(grown);

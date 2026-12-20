@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_REFERENCE_ARGUMENTS_H_
 #define ABCD_SOURCE_REFERENCE_ARGUMENTS_H_
+#include "../phase_arena.h"
 #include "call_plan.h"
 #include "evaluation_aliases.h"
 #include "logical_evaluation.h"
@@ -74,20 +75,32 @@ enum class ReferenceArgumentCalls : std::uint8_t { kUnplaced, kAllMembers };
 // member so an already proven argument can be rederived after composition.
 // This is a proposal for selection discovery, not relocation permission.
 struct ReferenceArguments {
-  std::vector<std::uint8_t> calls;
+  std::pmr::vector<std::uint8_t> calls;
   // Per operation: 0, or the owning member call's index + 1, or kUnowned for
   // the element tree of a staged indexed array that has no consuming call.
   static constexpr std::uint32_t kUnowned = std::numeric_limits<std::uint32_t>::max();
-  std::vector<std::uint32_t> arguments;
+  std::pmr::vector<std::uint32_t> arguments;
   // Phi edges are argument occurrences too. Retain the same solved forest
   // roots rather than discarding value ownership at a register/phi boundary.
-  std::vector<std::uint32_t> value_roots;
+  std::pmr::vector<std::uint32_t> value_roots;
   ReferenceArguments(const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
       std::span<const std::uint8_t> member_calls = {},
       ReferenceArgumentCalls domain = ReferenceArgumentCalls::kUnplaced,
       std::span<const SelectionRegion> selections = {},
       std::span<const PhaseSelectionOperand> published = {},
-      std::span<const SelectionConsumer> continuations = {}) {
+      std::span<const SelectionConsumer> continuations = {})
+      : ReferenceArguments(*std::pmr::new_delete_resource(), graph, evaluation, member_calls,
+                           domain, selections, published, continuations) {}
+  // Only synchronous consumers supply a lexical arena. Discovery may
+  // transfer its index to a caller and uses the owning overload above.
+  ReferenceArguments(std::pmr::memory_resource& rows,
+      const analysis::ValueProgram& graph, const EvaluationPlan& evaluation,
+      std::span<const std::uint8_t> member_calls = {},
+      ReferenceArgumentCalls domain = ReferenceArgumentCalls::kUnplaced,
+      std::span<const SelectionRegion> selections = {},
+      std::span<const PhaseSelectionOperand> published = {},
+      std::span<const SelectionConsumer> continuations = {})
+      : calls(&rows), arguments(&rows), value_roots(&rows) {
     using namespace analysis;
     RequireTree((member_calls.empty() || member_calls.size() == graph.ops.size()) &&
                     (continuations.empty() || continuations.size() == graph.ops.size()),
@@ -131,8 +144,9 @@ struct ReferenceArguments {
     }
     {
       using Node = std::variant<OpId, ValueId>;
-      std::vector<std::optional<Node>> op_parents, value_parents;
-      std::vector<std::uint8_t> indexed;
+      PhaseArena memory;
+      std::pmr::vector<std::optional<Node>> op_parents{&memory}, value_parents{&memory};
+      std::pmr::vector<std::uint8_t> indexed{&memory};
       op_parents.resize(graph.ops.size());
       value_parents.resize(graph.values.size());
       indexed.resize(graph.ops.size());
@@ -151,10 +165,10 @@ struct ReferenceArguments {
       // The raw observations are only needed to establish the parents and
       // local candidates. Destroy their census before visiting that forest.
       {
-        std::vector<std::optional<OpId>> definitions;
-        std::vector<std::optional<UseId>> sole;
-        std::vector<std::optional<ValueId>> keep;
-        std::vector<std::uint8_t> multiple, multiple_keeps, literals;
+        std::pmr::vector<std::optional<OpId>> definitions{&memory};
+        std::pmr::vector<std::optional<UseId>> sole{&memory};
+        std::pmr::vector<std::optional<ValueId>> keep{&memory};
+        std::pmr::vector<std::uint8_t> multiple{&memory}, multiple_keeps{&memory}, literals{&memory};
         definitions.resize(graph.ops.size());
         sole.resize(graph.values.size());
         keep.resize(graph.values.size());
@@ -309,7 +323,7 @@ struct ReferenceArguments {
       }
       ReferenceCompletionOrder order(graph, evaluation);
       enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-      std::vector<Visit> op_state, value_state;
+      std::pmr::vector<Visit> op_state{&memory}, value_state{&memory};
       op_state.resize(graph.ops.size());
       value_state.resize(graph.values.size());
       const auto state=[&](const Node& node)->Visit& {

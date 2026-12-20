@@ -9,6 +9,8 @@
 #include <bit>
 #include <cstdint>
 #include <memory>
+#include <memory_resource>
+#include <optional>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -60,8 +62,10 @@ class ConstantPoolEntries {
     auto& part = parts_[hash & (kParts - 1)];
     std::unique_lock lock(part.mutex);
     const auto lookup = [&]() -> const Value* {
-      const auto found = part.values.find(key);
-      if (found == part.values.end()) return nullptr;
+      if (!part.table) return nullptr;
+      const auto& values = part.table->values;
+      const auto found = values.find(key);
+      if (found == values.end()) return nullptr;
       recent = {owner, key, &found->second};
       return recent.value;
     };
@@ -82,17 +86,27 @@ class ConstantPoolEntries {
     auto decoded = read();
     if (const auto* failure = std::get_if<Error>(&decoded)) return *failure;
     lock.lock();
-    const auto added = part.values.try_emplace(key, std::get<Value>(std::move(decoded)));
+    if (!part.table) part.table.emplace();
+    const auto added = part.table->values.try_emplace(key, std::get<Value>(std::move(decoded)));
     recent = {owner, key, &added.first->second};
     return recent.value;
   }
 
  private:
   static constexpr std::size_t kParts = 32;
+  // File-owned nodes never move on rehash. Only the publishing shard
+  // accesses its allocator, always under its mutex. Thread-local readers
+  // borrow the immutable payload and never touch the table or the pool.
+  struct Table {
+    std::pmr::unsynchronized_pool_resource nodes{
+        std::pmr::pool_options{256, 128}, std::pmr::new_delete_resource()};
+    std::pmr::unordered_map<std::uint64_t, Value> values{&nodes};
+  };
   struct Part {
     std::mutex mutex;
     std::mutex decoder;
-    std::unordered_map<std::uint64_t, Value> values;
+    // Empty shards, including failed decodes, do not allocate a pool.
+    std::optional<Table> table;
   };
   struct Recent {
     std::uint64_t owner = 0;

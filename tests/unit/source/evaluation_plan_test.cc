@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/normal_plan_checks.h"
+#include "../../../src/source/evaluation_aliases.h"
 #include "../../support/analysis/ssa_fixture.h"
 #include "abcd/analysis/value_import.h"
 #include "abcd/analysis/value_simplify.h"
@@ -542,7 +543,42 @@ void ClassCreation(unsigned count, bool absent, bool barrier) {
   }
 
 }
+// Supply the snapshot links directly to isolate compression from discovery.
+void SnapshotAliasChains() {
+  using analysis::ValueId;
+  for (const unsigned n : {4U, 200U, 201U, 4096U}) {
+    Fixture fixture;
+    for (unsigned i = 0; i < n; ++i) fixture.Read();
+    fixture.Return(ValueId{n});
+    auto& graph = fixture.graph;
+    graph.blocks = {{{0}, static_cast<std::uint32_t>(graph.ops.size()), {0}, 0}};
+    std::vector<std::optional<ValueId>> links(n + 1);
+    for (unsigned i = 1; i < n; ++i) links[i] = ValueId{i + 1};
+    const auto check = [&](bool cyclic) {
+      EvaluationPlan plan{graph.revision, graph.cfg_revision};
+      plan.operations.resize(graph.ops.size());
+      const auto built = BuildEvaluationAliases(graph, plan, nullptr, links);
+      if (cyclic) {
+        Check(std::get<EvaluationFailure>(built) == EvaluationError::kOwnership);
+        return;
+      }
+      Check(std::holds_alternative<EvaluationAliasesBuilt>(built));
+      Check(plan.aliases.front() == ValueId{0});
+      for (unsigned i = 1; i <= n; ++i) Check(plan.aliases[i] == ValueId{n});
+    };
+    check(false);
+    links[n] = ValueId{n / 2};
+    check(true);
+    links[n] = ValueId{n - 1};
+    check(true);
+    links[n].reset();
+    links[1] = ValueId{n / 2};
+    check(false);
+  }
+}
+
 int main() {
+  SnapshotAliasChains();
   CheckedNormalPlan();
   ConstructorProtocol();
   // Import support must not authorize a made-up ordinary write expression.

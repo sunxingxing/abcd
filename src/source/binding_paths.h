@@ -5,7 +5,7 @@
 #include "flow_dominance.h"
 #include <bit>
 #include "binding_actions.h"
-#include "../phase_arena.h"
+#include <algorithm>
 
 namespace abcd::source {
 // Pointer-free path data can move with a projection. Callback boundaries
@@ -15,13 +15,22 @@ struct BindingPathIndex {
   // itself names a point, so no leaf allocation or leaf load is needed.
   struct MapNode {FlowLink left,right;};
   std::vector<MapNode> maps;
-  struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t depth=0;};
+  struct State {FlowLink map;FlowPoint root;FlowOptionalId<FlowPoint> callback;std::uint32_t rank=0;};
   std::vector<State> states;
-  LiveBinding Forward(const RecoveryFlow& flow, LiveBinding fact) const {
-    if (states[fact.point.value].root == fact.point || flow.bindings[fact.binding.value].MayBeChangedByUserCode()) return fact;
+  void Retire(BindingPathIndex& spare) && {
+    if (maps.capacity() > spare.maps.capacity()) spare.maps.swap(maps);
+    if (states.capacity() > spare.states.capacity()) spare.states.swap(states);
+    spare.maps.clear();
+    spare.states.clear();
+  }
+  // The caller established that user code cannot change this binding.
+  // Reuse the same binding transfer as the incoming-edge walk, but test
+  // the predecessor's own edge separately for resets and abrupt exits.
+  LiveBinding ForwardClosed(const RecoveryFlow& flow, LiveBinding fact, const auto& transfer) const {
+    if (states[fact.point.value].root == fact.point) return fact;
     const auto edge = flow.events[fact.point.value].incoming;
     if (!edge || flow.edges[*edge].incoming ||
-        flow.TransferBinding(fact.binding, flow.edges[*edge]) != FlowUnitTransfer::kPreserved)
+        transfer(flow.edges[*edge]) != FlowUnitTransfer::kPreserved)
       return fact;
     return Lookup(flow, fact, false);
   }
@@ -38,19 +47,33 @@ struct BindingPathIndex {
       else {node=maps[*node].right;first=middle;}
     }
     if(callbacks&&state.callback&&flow.bindings[fact.binding.value].MayBeChangedByUserCode()&&
-        states[point.value].depth<states[state.callback->value].depth)point=*state.callback;
+        states[point.value].rank<states[state.callback->value].rank)point=*state.callback;
     return LiveBinding{point,fact.binding};
   }
 };
 class BindingPaths : private BindingPathIndex {
  public:
   BindingPaths(const RecoveryFlow& flow, const BindingActions& actions, std::span<const std::uint8_t> reachable = {},
-      std::vector<SoleFlowEdge> supplied_parents = {}) : flow(flow),reachable(reachable) {
+      std::span<const SoleFlowEdge> supplied_parents = {}, BindingPathIndex* spare = nullptr,
+      const FlowReachability::PhysicalHeads* direct = nullptr)
+      : flow(flow),reachable(reachable) {
+    if (spare) {
+      maps.swap(spare->maps);
+      states.swap(spare->states);
+      maps.clear();
+      states.clear();  // Even an unreachable root must lose its callback and rank.
+    }
     using Error=TreeStructureError;
     const auto count=flow.events.size();
     RequireTree(count<=UINT32_MAX,Error::kResourceLimit);
-    PhaseArena memory;
-    std::pmr::vector<FlowPoint> pending(&memory);
+    // Callback and write destinations are ancestors of the same query.
+    // A parent-before-child rank orders them exactly as depth did. Until a
+    // point is popped, its rank slot links the pending stack instead.
+    std::uint32_t pending = UINT32_MAX;
+    const auto push = [&](FlowPoint point) {
+      states[point.value].rank = pending;
+      pending = point.value;
+    };
     std::size_t expected = count;
     // Single-predecessor regions form a forest even when a node branches.
     // This is sparse evaluation graph construction, never a recovery admission:
@@ -74,10 +97,8 @@ class BindingPaths : private BindingPathIndex {
       return unchanged(scopes.events)&&unchanged(scopes.loop_events);
     };
     const bool supplied=!supplied_parents.empty();
-    RequireTree((!supplied || supplied_parents.size()==count) && (reachable.empty() || reachable.size()==count), Error::kOwnership);
-    std::pmr::vector<SoleFlowEdge> local(&memory);
-    if (!supplied) local.resize(count);
-    const auto parents = supplied ? std::span(supplied_parents) : std::span(local);
+    RequireTree((!supplied || supplied_parents.size()==count) && (reachable.empty() || reachable.size()==count) &&
+                (!direct || (!supplied && reachable.size() == count && direct->Matches(flow))), Error::kOwnership);
     states.resize(count);
     for(std::size_t i=0;i<count;++i) {
       // Rootless cycles are possible in all-point liveness. Leave
@@ -88,57 +109,95 @@ class BindingPaths : private BindingPathIndex {
         if (flow.events[i].incoming || flow.events[i].outgoing) complete_ = false;
         continue;
       }
-      if (!supplied) for (auto edge = flow.events[i].incoming; edge; edge = flow.edges[*edge].incoming) {
-        RequireTree(flow.edges[*edge].from.value<count,Error::kTarget);
-        if (reachable.empty() || reachable[flow.edges[*edge].from.value]) parents[i].Add(*edge);
+      FlowLink parent;
+      if (direct) parent = direct->Only(i);
+      else if (supplied) parent = supplied_parents[i].Only();
+      else {
+        SoleFlowEdge local;
+        for (auto edge = flow.events[i].incoming; edge; edge = flow.edges[*edge].incoming) {
+          RequireTree(flow.edges[*edge].from.value<count,Error::kTarget);
+          if (reachable.empty() || reachable[flow.edges[*edge].from.value]) local.Add(*edge);
+        }
+        parent = local.Only();
       }
-      const auto parent = parents[i].Only();
-      if (FlowPoint{static_cast<std::uint32_t>(i)} == flow.entry || !parent || !same_context(flow.edges[*parent])) {
-        parents[i].Reset();
-        pending.push_back({static_cast<std::uint32_t>(i)});
+      if (states[i].root == flow.entry || !parent || !same_context(flow.edges[*parent])) {
+        push(states[i].root);
+      } else {
+        // Until reached from a root, the map slot holds the sole accepted
+        // edge. Never edit the shared census to encode a local boundary.
+        states[i].map = parent;
       }
     }
-    // Path-copying array: O(log B) per actual binding action, O(log B) per
-    // query. No B-element environment copy and no graph walk per binding.
-    // Estimate one root-to-leaf update per action. Branches may need
-    // more, unreachable actions none. Grow normally beyond the estimate.
-    if (flow.bindings.size() > 1 && actions.Size()) {
-      const auto depth = std::bit_width(flow.bindings.size() - 1);
-      const auto sites = std::min(expected, actions.Size());
-      if (sites <= maps.max_size() / depth) maps.reserve(sites * depth);
-    }
-    const auto set=[&](auto&& self,FlowLink prior,std::size_t first,std::size_t last,SymbolId binding,FlowPoint value)->FlowLink {
-      RequireTree(first<last&&binding.value>=first&&binding.value<last,Error::kBinding);
-      if (last-first == 1) return FlowLink{value.value};
-      RequireTree(maps.size()<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
-      const auto id=maps.size();maps.push_back(prior?maps[*prior]:MapNode{});
-      const auto middle=first+(last-first)/2;
-      if(binding.value<middle){const auto child=self(self,maps[id].left,first,middle,binding,value);maps[id].left=child;}
-      else {const auto child=self(self,maps[id].right,middle,last,binding,value);maps[id].right=child;}
-      return FlowLink{id};
+    // ActionsAt is sorted and unique. Clone each affected internal node
+    // once per route, sharing untouched subtrees with the parent. Hold the
+    // row by value across recursive calls that may relocate the vector.
+    using Updates = std::span<const std::uint32_t>;
+    const auto update = [&](auto&& self, FlowLink prior, std::size_t first, std::size_t last,
+                            Updates writes, FlowPoint value) -> FlowLink {
+      if (last - first == 1) return FlowLink{value.value};
+      auto row = prior ? maps[*prior] : MapNode{};
+      const auto middle = first + (last - first) / 2;
+      if (writes.back() < middle) {
+        row.left = self(self, row.left, first, middle, writes, value);
+      } else if (writes.front() >= middle) {
+        row.right = self(self, row.right, middle, last, writes, value);
+      } else {
+        const auto split = std::lower_bound(writes.begin(), writes.end(), middle);
+        const auto n = static_cast<std::size_t>(split - writes.begin());
+        row.left = self(self, row.left, first, middle, writes.first(n), value);
+        row.right = self(self, row.right, middle, last, writes.subspan(n), value);
+      }
+      const FlowLink id{maps.size()};
+      maps.push_back(row);
+      return id;
     };
-    std::size_t visited=0;
-    while(!pending.empty()) {
-      const auto point=pending.back();pending.pop_back();++visited;
+    std::size_t visited = 0;
+    while (pending != UINT32_MAX) {
+      const FlowPoint point{pending};
+      auto& rank = states[point.value].rank;
+      pending = rank;
+      rank = static_cast<std::uint32_t>(visited++);
       // Install the child state while visiting the edge. Its sole parent
       // is final, and sibling paths keep independent action destinations.
       for(auto edge=flow.events[point.value].outgoing;edge;edge=flow.edges[*edge].outgoing) {
         const auto& route = flow.edges[*edge];
         const auto target = route.to;
         RequireTree(target.value<count,Error::kTarget);
-        if (!parents[target.value].Is(*edge)) continue;
         auto& state = states[target.value];
-        state = states[route.from.value];
-        ++state.depth;
-        for (const auto& action : actions.ActionsAt(route.from))
-          state.map = set(set, state.map, 0, flow.bindings.size(), action.binding, target);
+        if (state.root != target || state.map != edge) continue;
+        const auto writes = actions.ActionsAt(route.from);
+        const auto width = flow.bindings.size();
+        // The final binding is the maximum in this sorted, unique row.
+        RequireTree(writes.empty() || writes.back() < width, Error::kBinding);
+        if (!writes.empty() && writes.size() == width) {
+          // Every source resolves to this point, including after a callback.
+          // Start a new identity map instead of building an entire tree.
+          state = {};
+          state.root = target;
+        } else {
+          state = states[route.from.value];
+          if (!writes.empty()) {
+            if (maps.empty()) {
+              const auto depth = std::bit_width(width - 1);
+              const auto sites = std::min(expected, actions.Size());
+              if (sites <= maps.max_size() / depth) maps.reserve(sites * depth);
+            }
+            state.map = update(update, state.map, 0, width, writes, target);
+          }
+        }
         if (flow.events[route.from.value].MayInvokeUserCode(route.completion)) state.callback = target;
-        pending.push_back(target);
+        push(target);
       }
     }
-    if (!reachable.empty()) RequireTree(visited == expected, Error::kOwnership);
+    if (visited != expected) {
+      RequireTree(reachable.empty(), Error::kOwnership);
+      // Unrooted cycles keep identity. Discard their temporary edge IDs
+      // before handing the index to clients or the next candidate.
+      for (std::size_t i = 0; i < count; ++i)
+        if (states[i].root.value == i) states[i].map.reset();
+    }
   }
-  LiveBinding Forward(LiveBinding fact) const { return BindingPathIndex::Forward(flow, fact); }
+  using BindingPathIndex::ForwardClosed;
   bool Complete() const { return complete_; }
   BindingPathIndex ReleaseReachable() && {
     return std::move(static_cast<BindingPathIndex&>(*this));

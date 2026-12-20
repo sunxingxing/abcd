@@ -40,9 +40,10 @@ void Expression(ValueOperands& plan, const ScalarExpression& expression) {
 }
 }  // namespace
 
-std::variant<ValueOperands, OperandError> DescribeValueOperands(
-    const SemanticInstruction& instruction) {
-  ValueOperands plan;
+std::optional<OperandError> DescribeValueOperands(
+    const SemanticInstruction& instruction, ValueOperands& plan) {
+  plan.count = 0;
+  plan.write.reset();
   const bool supported = std::visit([&](const auto& op) {
     using T = std::decay_t<decltype(op)>;
     if constexpr (std::is_same_v<T, ScalarAssignment>) {
@@ -228,6 +229,12 @@ std::variant<ValueOperands, OperandError> DescribeValueOperands(
   if (plan.write.has_value() != effect.write.has_value() ||
       (plan.write && !SameSlot(*plan.write, *effect.write)))
     return OperandError::kWriteSlot;
+  return {};
+}
+std::variant<ValueOperands, OperandError> DescribeValueOperands(
+    const SemanticInstruction& instruction) {
+  ValueOperands plan;
+  if (auto error = DescribeValueOperands(instruction, plan)) return *error;
   return plan;
 }
 }  // namespace abcd::analysis
