@@ -254,6 +254,23 @@ try {
       const fault = new Error('conversion');
       assert.throws(() => rebuilt.create({[Symbol.toPrimitive]() { throw fault; }}), e => e === fault);
     }
+    for (const [variant, fields] of [
+      ['first', 'Factory: class {}, [key]: function() {}'],
+      ['last', '[key]: function() {}, Factory: class {}'],
+    ]) {
+      const input = `export function assemble(key) { return {${fields}}; }`;
+      const built = recover(`class-key-${variant}-O${level}`, input, level);
+      assert.equal(built.record.source_status, 0, JSON.stringify(built.record.source_failure));
+      const original = await load(input);
+      const restored = await load(built.source);
+      for (const key of ['callback', 'Factory', Symbol('run')]) {
+        const observe = module => {
+          const obj = module.assemble(key);
+          return Reflect.ownKeys(obj).map(k => [k, obj[k].name, obj[k].prototype.constructor === obj[k]]);
+        };
+        assert.deepEqual(observe(restored), observe(original));
+      }
+    }
     const iterator = actual.Buffered.build();
     assert.strictEqual(iterator[Symbol.iterator](), iterator);
     assert.equal(iterator.next(), true);

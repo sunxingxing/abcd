@@ -445,12 +445,12 @@ bool AbsentHeritage(const analysis::ValueProgram& graph, const analysis::ValueOp
   return std::holds_alternative<analysis::ValueClassCreation>(op.operation) && value &&
       graph.values[value->value].domain == analysis::ValueKinds::Hole();
 }
-bool LiteralExpression(const analysis::ValueProgram& graph, const analysis::ValueOp& op, std::size_t index, Guards guards, SourceContract contract, bool property_name = false) {
+bool LiteralExpression(const analysis::ValueProgram& graph, const analysis::ValueOp& op, std::size_t index, Guards guards, SourceContract contract, bool property_initializer = false) {
   const auto* global=std::get_if<analysis::ValueGlobalRead>(&op.operation);
   if(global && global->lookup==analysis::GlobalLookup::kVar && !GlobalScripts(contract))return false;
   const auto shape = DescribeEvaluation(op.operation);
   if (!shape || !shape->expression || shape->Count() != op.use_count ||
-      (shape->inputs != InputEvaluation::kEager && !(property_name && shape->inputs == InputEvaluation::kClassHeritage)) || !op.result ||
+      (shape->inputs != InputEvaluation::kEager && !(property_initializer && shape->inputs == InputEvaluation::kClassHeritage)) || !op.result ||
       !graph.values[op.result->value].domain.IsLanguage()) return false;
   switch (shape->source) {
     case SourceEvaluation::kPure:
@@ -563,7 +563,8 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
     const auto& op = graph.ops[i]; const auto use = *plan.nested[i];
     const auto* naming_parent = std::get_if<analysis::OpId>(&graph.uses[use.value].owner);
     Require(op.life == analysis::ValueLife::kLive && (Aggregate(op.operation) || LiteralExpression(graph, op, i, guards, contract,
-        naming_parent && NamesValue(graph.ops[naming_parent->value]))) && op.result &&
+        naming_parent && IsLiteralDefinition(graph.ops[naming_parent->value].operation) &&
+        use.value == graph.ops[naming_parent->value].first_use.value + StoredOrdinal(graph.ops[naming_parent->value]))) && op.result &&
         use.value < graph.uses.size(), Error::kDefinition);
     const auto& occurrence = graph.uses[use.value];
     const auto* parent = std::get_if<analysis::OpId>(&occurrence.owner);
@@ -690,15 +691,15 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
         projected[i] == stack[depth - 1] &&
         std::holds_alternative<analysis::ValueObjectAllocation>(
             graph.ops[stack[depth - 1].value].operation);
-    // Projection suppresses separate syntax, not the active owner's
-    // creation effects or the definition that closes its interval.
-    if (!own_member && !projected.empty() && projected[i] && plan.nested[projected[i]->value] &&
-        !projected_array(*projected[i])) continue;
     if (op.life != analysis::ValueLife::kLive || path.Alias(id) || path.InitializedGuard(id)) continue;
     if (path.ComputedNames() && !path.Phased() && HasOrderedEffect(op)) {
       if (depth) Require(previous_effect && path.MustFollow(*previous_effect, id), Error::kFlow);
       previous_effect = id;
     }
+    // Check the original effect chain before suppressing projected syntax.
+    // A verified prototype read can separate a class from its property store.
+    if (!own_member && !projected.empty() && projected[i] && plan.nested[projected[i]->value] &&
+        !projected_array(*projected[i])) continue;
     // Every effect folded into native aggregate syntax retains the outer
     // allocation's dispatch and staged catch values, not merely a normal path.
     // Comparing each site's copy bundle once is bounded by original copy volume.
@@ -1393,7 +1394,7 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
         const auto* value = std::get_if<analysis::ValueId>(&operand);
         const auto* result = value ? std::get_if<analysis::OpResult>(&graph.values[value->value].origin) : nullptr;
         if (!result || !(Aggregate(graph.ops[result->op.value].operation) || LiteralExpression(graph, graph.ops[result->op.value], result->op.value, guards, contract,
-            NamesValue(definition))) ||
+            ordinal == StoredOrdinal(definition))) ||
             !path.Before(graph.ops[object.allocation.value], graph.ops[result->op.value])) continue;
         if (plan.nested.empty()) {
           plan.nested.resize(graph.ops.size());
