@@ -392,9 +392,6 @@ PrivateClassUses FindClassUses(
         const auto origin = home_of(*base);
         if (origin.kind!=HomeKind::kReceiver || !same_receiver(receiver,*receivers[origin.seed.value]))
           return false;
-        // The fragment emitter publishes instance members only. Static
-        // installations still establish the method's class and observations.
-        if (!receiver.prototype) return true;
         const auto* named = std::get_if<OwnWrite>(&op);
         const auto accessor = std::holds_alternative<DefineAccessor>(op);
         const auto kind = !accessor ? abc::ClassMethodKind::kOrdinary :
@@ -417,7 +414,8 @@ PrivateClassUses FindClassUses(
           }
         }
         result.members.push_back(PrivateMemberCreation{instruction(receiver.klass).pc,
-            instruction(home.capture->creation).pc,home.capture->depth,receiver.prototype->key,
+            instruction(home.capture->creation).pc,home.capture->depth,
+            receiver.prototype ? std::optional{receiver.prototype->key} : std::nullopt,
             instruction(observer).pc,key,kind});
         return true;
       };
@@ -1067,11 +1065,15 @@ bool EnvironmentCleanup::EntryPreserves(const PrivateNamePreparation& site, cons
 }
 
 std::span<const PrivateMemberCreation> EnvironmentCleanup::PrivateMemberCreationsAt(abc::CodeOffset klass) const {
-  return std::ranges::equal_range(private_members_,klass,{},&PrivateMemberCreation::class_site);
+  // Only prototype members can be published by the partial-entry route.
+  // Static installations sort first and remain available to the full tree.
+  const auto members = std::ranges::equal_range(private_members_, klass, {}, &PrivateMemberCreation::class_site);
+  return {std::ranges::partition_point(members, [](const auto& member) { return !member.prototype_key; }),
+          members.end()};
 }
 
 std::span<const PrivateMemberCreation> EnvironmentCleanup::PrivateMemberInstallationAt(
-    abc::CodeOffset klass, abc::PoolIndex prototype, abc::CodeOffset creation,
+    abc::CodeOffset klass, std::optional<abc::PoolIndex> prototype, abc::CodeOffset creation,
     abc::CodeOffset installation, abc::ClassMethodKind kind) const {
   return std::ranges::equal_range(private_members_, std::tuple(klass, prototype, creation, installation, kind),
       {}, [](const auto& member) {

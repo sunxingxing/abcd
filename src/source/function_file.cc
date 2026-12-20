@@ -403,11 +403,11 @@ std::vector<BoundPrivateFieldUse> BindPrivateFields(const corpus::AbcFile& file,
           current->creation == member.creation);
       if (!same_depth) continue;
       if (last != member.prototype_key) {
-        prototype = std::ranges::binary_search(proved,std::optional{member.prototype_key},{},
+        prototype = std::ranges::binary_search(proved,member.prototype_key,{},
             &PrivateClassDirectUse::prototype_key);
         if (!prototype) {
 
-          prototype = CheckPrototypeKey(file,header,index,creator.offset,member.prototype_key);
+          prototype = CheckPrototypeKey(file,header,index,creator.offset,*member.prototype_key);
         }
         last = member.prototype_key;
       }

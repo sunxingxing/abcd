@@ -31,7 +31,8 @@ sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
 private_handlers = {'private_handler', 'private_receiver_handler', 'private_brand_handler'}
 class_keys = {'class_key_value', 'class_key_method'}
-published = class_keys | private_handlers | {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
+static_private_members = {'private_static_check', 'private_static_access'}
+published = static_private_members | class_keys | private_handlers | {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
              'instance_derived', 'mixed_owners', 'public_tdz', 'static_block', 'relocated_static'}
 approximate = {'computed', 'computed_pair', 'computed_derived'}
 refusals = {
@@ -99,6 +100,15 @@ try {
     result.prototype=Object.getPrototypeOf(c)===C.prototype;
   }
   if(result.descriptor && result.descriptor.value===C)result.descriptor.value='self';
+  if (C.contains) {
+    const other = Object.create(C.prototype);
+    result.brand = [C.contains(c), C.contains(other), C.contains(C)];
+    try { C.contains(null); } catch (error) { result.invalid = error.name; }
+    if (C.inspect) {
+      result.amount = C.inspect(c);
+      try { C.inspect(other); } catch (error) { result.foreign = error.name; }
+    }
+  }
   if(module.Before) {result.before=module.Before.x;result.previous=module.previous;}
   if('read' in c){c.value=8;result.after=c.read();}
   if(module.Early && module.Access){
@@ -140,7 +150,7 @@ for source in sources:
     original.write_text(source.read_text())
     row={'fixture':name,'compilations':[]}
     levels = [('default', None), ('O0', 0), ('O1', 1)]
-    if name in approximate | private_handlers | class_keys | {'class_key_effect', 'private_static_handler'}:
+    if name in approximate | private_handlers | class_keys | static_private_members | {'class_key_effect', 'private_static_handler'}:
         levels.append(('O2', 2))
     for mode, level in levels:
         abc=out/(mode+'.abc')
@@ -177,7 +187,7 @@ for source in sources:
         else:
             assert result['published'],(name,record)
             emitted=exported/record['source']
-        if emitted.suffix == '.ets' and name in private_handlers:
+        if emitted.suffix == '.ets' and name in private_handlers | static_private_members:
             module = out/(mode+'-node.mjs')
             module.write_bytes(emitted.read_bytes())
             emitted = module
