@@ -63,13 +63,14 @@ class ReachingConditions final {
     if (rows_.empty()) rows_.resize(graph_.NodeCount());
     if (rows_[header.value].role != Role::kNone) return false;
     const auto start = affected_.size();
-    rows_[target.value].outcome = kHit;
+    // Query-local outcomes never own a committed follow. Advancing the
+    // stamp discards even unfinished DFS frames without a second vertex
+    // walk. On wrap, invalidate stamps only and keep all accepted roles.
+    if (++query_ == 0) {
+      for (auto& row : rows_) row.query = 0;
+      ++query_;
+    }
     const bool accepted = Resolve(header, target);
-    rows_[target.value].outcome = 0;
-    // Includes unfinished frames on refusal. No previous contribution
-    // depends on temporary reachability facts from a different target.
-    for (const auto id : touched_) rows_[id.value].outcome = 0;
-    touched_.clear();
     stack_.clear();
     if (!accepted) {
       affected_.resize(start);
@@ -109,6 +110,7 @@ class ReachingConditions final {
     std::uint32_t target = 0;
     Role role = Role::kNone;
     std::uint8_t outcome = 0;
+    std::uint16_t query = 0;
   };
   static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4;
   struct Frame {
@@ -126,7 +128,7 @@ class ReachingConditions final {
   };
   ReachingConditions(const ControlAnalysisDomain& domain, std::pmr::memory_resource* memory)
       : domain_(domain), graph_(domain.Graph()), rows_(memory), affected_(memory),
-        touched_(memory), stack_(memory) {}
+        stack_(memory) {}
 
   bool Enter(ControlNodeId id, bool header) {
     if (!header && domain_.Entry(id)) return false;
@@ -140,8 +142,9 @@ class ReachingConditions final {
       if (!local.AllAbrupt() || local.Contains(AbruptKind::kOpaque)) return false;
       frame.result = kBypass;
     }
-    rows_[id.value].outcome = kPending;
-    touched_.push_back(id);
+    auto& row = rows_[id.value];
+    row.query = query_;
+    row.outcome = kPending;
     stack_.push_back(frame);
     return true;
   }
@@ -162,11 +165,16 @@ class ReachingConditions final {
         if (child == target) {
           frame.direct = true;
           ++incoming;
+          frame.Include(kHit);
+          continue;
         }
-        const auto cached = rows_[child.value].outcome;
-        if (cached == kPending) return false;
-        if (cached) frame.Include(cached);
-        else if (!Enter(child, false)) return false;
+        const auto& row = rows_[child.value];
+        if (row.query != query_) {
+          if (!Enter(child, false)) return false;
+        } else {
+          if (row.outcome == kPending) return false;
+          frame.Include(row.outcome);
+        }
         continue;
       }
       const auto result = frame.result;
@@ -189,7 +197,8 @@ class ReachingConditions final {
   const ControlAnalysisDomain& domain_;
   const ControlGraphView& graph_;
   std::pmr::vector<Row> rows_;
-  std::pmr::vector<ControlNodeId> affected_, touched_;
+  std::pmr::vector<ControlNodeId> affected_;
+  std::uint16_t query_ = 0;
   std::pmr::vector<Frame> stack_;
   std::size_t first_affected_ = 0;
 };
