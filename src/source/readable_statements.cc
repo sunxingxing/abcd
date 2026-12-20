@@ -651,6 +651,23 @@ struct Continuations {
       if (removed[key] >= uses[key]) continue;
       tests.clear();
       std::size_t extra_exits = 0;
+      const auto collect = [&](StmtId child) {
+        if (nested && Get<BlockStmt>(child)) {
+          if (auto choice = NestedChoice(child,id,uses)) {
+            tests.emplace_back(child,*choice);
+            extra_exits += choice->both_exit;
+          }
+          return;
+        }
+        const auto* branch = Get<IfStmt>(child);
+        if (!branch || branch->alternate || !Simple(child)) return;
+        const auto arm = branch->consequent;
+        const auto* body = Get<BlockStmt>(arm);
+        if (!body || body->label || !Simple(arm) || !body->child_count ||
+            !facts[arm.value].plain_scope) return;
+        if (ExitTo(At(*body,body->child_count-1),id))
+          tests.emplace_back(child,Choice{Style::kKeep});
+      };
       bool safe = true;
       for (unsigned i = 0; i < block->child_count; ++i) {
         const auto child = At(*block,i);
@@ -661,24 +678,25 @@ struct Continuations {
             style == Style::kGuardTail || style == Style::kMatchLoop ||
             style == Style::kMatchBody || style == Style::kCaseTail ||
             (!tests.empty() && !LocalDeclaration(child))) { safe = false; break; }
-        if (i+1 == block->child_count) continue;
-        if (nested && Get<BlockStmt>(child)) {
-          if (auto choice = NestedChoice(child,id,uses)) {
-            tests.emplace_back(child,*choice);
-            extra_exits += choice->both_exit;
-          }
-          continue;
+        if (i+1 < block->child_count) collect(child);
+      }
+      // A choice ending in a direct exit bypasses the owner's suffix.
+      // Earlier exits in that same arm therefore skip only its local tail.
+      // Use the pending choices as a worklist and commit all levels together.
+      for (std::size_t pos=0; safe && pos<tests.size() &&
+           tests.size()+extra_exits+removed[key]<uses[key]; ++pos) {
+        const auto [test,choice] = tests[pos];
+        if (choice.branch != Style::kChoiceElse) continue;
+        const auto& inner = *Get<BlockStmt>(test);
+        if (!ExitTo(At(inner,inner.child_count-1),id)) continue;
+        const auto before = tests.size();
+        auto end = inner.child_count-1;
+        while (end>1 && Hidden(At(inner,end-1))) --end;
+        for (unsigned i=1; i<end; ++i) {
+          const auto child = At(inner,i);
+          if (tests.size()!=before && !LocalDeclaration(child)) { safe=false; break; }
+          if (i+1<end) collect(child);
         }
-        const auto* branch = Get<IfStmt>(child);
-        if (!branch || branch->alternate || !Simple(child)) continue;
-        const auto arm = branch->consequent;
-        const auto* body = Get<BlockStmt>(arm);
-        if (!body || body->label || !Simple(arm) || !body->child_count ||
-            !facts[arm.value].plain_scope) continue;
-        const auto last = At(*body,body->child_count-1);
-        const auto* jump = Get<BreakStmt>(last);
-        if (jump && jump->target == id && jump->label == block->label && Simple(last) &&
-            !Row(last).omit_break && !Row(last).plain_break) tests.emplace_back(child,Choice{Style::kKeep});
       }
       if (!safe || tests.empty() || tests.size() + extra_exits + removed[key] != uses[key] ||
           tests.size() + facts[id.value].depth > 10) continue;
@@ -712,7 +730,7 @@ struct Continuations {
           continue;
         }
         const auto& body = *Get<BlockStmt>(Get<IfStmt>(test)->consequent);
-        if (body.child_count == 1) Row(test).branch = Style::kGuardSuffix;
+        if (OnlyExit(Get<IfStmt>(test)->consequent,id)) Row(test).branch = Style::kGuardSuffix;
         else {
           Row(test).branch = Style::kElseSuffix;
           Row(At(body,body.child_count-1)).omit_break = true;
@@ -2168,9 +2186,13 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     if (regions && out.statements[i].omit_label && control.facts[i].plain_scope &&
         out.statements[i].branch == ReadableBranch::kKeep) {
       const auto* block = std::get_if<BlockStmt>(&tree.statements[i].statement);
+      // A leading guard owns the inline block form. Later guards close
+      // themselves in the list cursor and need no extra enclosing braces.
       if (block && block->child_count &&
-          std::ranges::none_of(std::span(tree.children).subspan(block->first_child,block->child_count),
-              [&](StmtId child) { return out.statements[child.value].branch == ReadableBranch::kGuardSuffix; }))
+          control.Row(control.At(*block,0)).branch != ReadableBranch::kGuardSuffix &&
+          (control.Get<BlockStmt>(control.facts[i].parent) ||
+           std::ranges::none_of(std::span(tree.children).subspan(block->first_child,block->child_count),
+               [&](StmtId child) { return out.statements[child.value].branch == ReadableBranch::kGuardSuffix; })))
         out.statements[i].branch = ReadableBranch::kFlat;
     }
     if(const auto* sw=std::get_if<SwitchStmt>(&tree.statements[i].statement);sw&&sw->label)
