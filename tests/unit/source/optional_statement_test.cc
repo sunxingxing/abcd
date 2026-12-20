@@ -407,6 +407,54 @@ void CheckRepeatedExpressionSave(CopyHistory history, bool continuation) {
   }
 }
 
+enum class DefaultCase { kSplit, kCombined, kUnequal, kOtherTarget, kEffect, kPartial, kStorePresent, kFormation };
+void CheckDefault(DefaultCase mode) {
+  Syntax s(1,false,false,false,false);
+  auto& t = s.tree;
+  t.statements.clear(); t.children.clear(); t.expressions.clear(); t.arguments.clear();
+  t.scopes.resize(2);
+  const auto read = s.E(SymbolExpr{{0}});
+  const auto first = mode == DefaultCase::kFormation ?
+      s.E(AssignmentExpr{SymbolTarget{{0}},read}) : read;
+  const auto nil = s.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual, first, s.E(TreeLiteral{NullLiteral{}})});
+  const auto absent = [&] {
+    return s.E(BinaryExpr{analysis::BinaryOperator::kStrictEqual,
+        s.E(TreeLiteral{UndefinedLiteral{}}), s.E(SymbolExpr{{0}})});
+  };
+  const auto store = [&](unsigned target, int number) {
+    return s.S(ExpressionStmt{s.E(AssignmentExpr{SymbolTarget{{target}},s.E(TreeLiteral{IntegerLiteral{number}})})});
+  };
+  const auto a = store(0, 7);
+  auto yes = mode == DefaultCase::kEffect ? s.B({store(1, 3), a}) : s.B({a});
+  const auto condition = mode == DefaultCase::kCombined ?
+      s.E(LogicalExpr{TreeLogical::kOr, nil, absent()}) : nil;
+  std::optional<StmtId> no;
+  if (mode != DefaultCase::kPartial && mode != DefaultCase::kCombined) {
+    const auto b = store(mode == DefaultCase::kOtherTarget ? 1 : 0, mode == DefaultCase::kUnequal ? 8 : 7);
+    std::optional<StmtId> other;
+    if (mode == DefaultCase::kStorePresent) other = s.B({store(0, 9)});
+    const auto inner = s.S(IfStmt{absent(),s.B({b}),other});
+    no = s.B({inner});
+    const auto scope = std::get<BlockStmt>(t.statements[no->value].statement).scope;
+    const auto& nested = std::get<IfStmt>(t.statements[inner.value].statement);
+    for (auto arm : {std::optional{nested.consequent},other})
+      if (arm) t.scopes[std::get<BlockStmt>(t.statements[arm->value].statement).scope.value].parent = scope;
+  }
+  const auto root = s.S(IfStmt{condition,yes,no});
+  t.children.push_back(root);
+  t.children.push_back(s.S(ReturnStmt{s.E(SymbolExpr{{0}})}));
+  t.body = s.S(BlockStmt{{1},static_cast<std::uint32_t>(t.children.size()-2),2});
+  const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(t));
+  const bool expected = mode == DefaultCase::kSplit || mode == DefaultCase::kCombined;
+  Check((plan.statement_forms[root.value] == NullishStatementForm::kConditionalStore) == expected);
+  if (!expected) return;
+  std::ostringstream source;
+  const auto printed = PrintFunctionTree(t,source);
+  Check(std::holds_alternative<PrintedFunction>(printed));
+  Check(source.str().find("value ?" "?= 7;") != std::string::npos);
+  const auto span = std::get<PrintedFunction>(printed).expressions[read.value];
+  Check(span.begin < span.end);
+}
 }
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--guarded-completion-source") {
@@ -414,6 +462,9 @@ int main(int argc, char** argv) {
     return 0;
   }
   CheckGuardedCompletion(false);
+  for (auto mode : {DefaultCase::kSplit, DefaultCase::kCombined, DefaultCase::kUnequal,
+       DefaultCase::kOtherTarget, DefaultCase::kEffect, DefaultCase::kPartial, DefaultCase::kStorePresent, DefaultCase::kFormation})
+    CheckDefault(mode);
   CheckGuardedCompletion(true);
   for (const auto use : {GuardedResultUse::kTakenTail, GuardedResultUse::kSkippedTail,
       GuardedResultUse::kBeforeCall, GuardedResultUse::kAfterGuard}) CheckGuardedCompletion(false, use);

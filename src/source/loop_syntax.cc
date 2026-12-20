@@ -77,7 +77,7 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
         // Do not independently relocate pieces of it into a for-update/header.
         if(nullish && !nullish->statement_forms.empty()) {
           const auto owner=nullish->statement_omitted_by[id.value].value_or(id);
-          if(nullish->statement_forms[owner.value]==NullishStatementForm::kProgram)continue;
+          if(nullish->statement_forms[owner.value]!=NullishStatementForm::kExpression)continue;
         }
         const auto& node = tree.statements[id.value].statement;
         auto& meaning = meanings[id.value];
@@ -121,7 +121,7 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
                 break;
               }
               if (const auto* branch = std::get_if<IfStmt>(&tree.statements[child.value].statement); branch &&
-                  !(nullish && !nullish->statement_forms.empty() && nullish->statement_forms[child.value]==NullishStatementForm::kProgram)) {
+                  !(nullish && !nullish->statement_forms.empty() && nullish->statement_forms[child.value]!=NullishStatementForm::kExpression)) {
                 const auto& yes = meanings[branch->consequent.value];
                 const auto no = branch->alternate ? meanings[branch->alternate->value] : Normal();
                 const auto exits = [&](const LoopCompletionMeaning& arm) {
