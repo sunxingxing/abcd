@@ -309,6 +309,50 @@ void MultiExit() {
   damaged.nodes[n - 1].arms->taken = ControlId{8};
   Rejected(graph, damaged);
 }
+void MultipleContinuations() {
+  std::vector<Targets> targets(19);
+  for (auto base : {0U, 6U, 13U}) {
+    targets[base] = {base+1, base+2};
+    targets[base+1] = {base+3, base+4};
+    targets[base+2] = {base+3, {}};
+    targets[base+3] = {base+4, base+5};
+  }
+  // An independent query can enter the same conditional contributors.
+  // Even with a distinct header it cannot replace the first proof.
+  targets[12] = {1, 4};
+  const auto graph = Graph(targets);
+  std::vector<std::uint8_t> roots(targets.size());
+  roots[0] = roots[6] = roots[12] = roots[13] = 1;
+  const ControlGraphView original{graph};
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> arcs;
+  for (std::uint32_t i = 0; i < original.NodeCount(); ++i) nodes.push_back(original.Node({i}));
+  for (std::uint32_t i = 0; i < original.ArcCount(); ++i) arcs.push_back(original.Arc({i}));
+  nodes[16].completion = ControlCompletion::kAfterClose;
+  const ControlAnalysisDomain domain(
+      ControlGraphView(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs}), roots);
+  for (auto base : {0U, 6U}) {
+    const auto other = 6U - base;
+    auto plan = ReachingConditions::Analyze(domain, {base}, {base+4}, std::pmr::get_default_resource());
+    assert(plan);
+    const auto initial = plan->Affected().size();
+    assert(!plan->Extend({base}, {base+4}));
+    assert(!plan->Extend({13}, {17}) && !plan->Follow(13, 19));
+    if (!base) assert(!plan->Extend({12}, {4}));
+    // This unsuccessful query walks a bypass before the next valid one.
+    assert(!plan->Extend({other}, {other+5}));
+    assert(plan->Affected().size() == initial && plan->Follow(base, 19) == base+4);
+    assert(plan->Extend({other}, {other+4}));
+    for (const auto id : plan->Affected()) assert(id.value >= other && id.value < other+4);
+    for (auto start : {0U, 6U}) {
+      assert(plan->Follow(start, 19) == start+4);
+      assert(plan->Follow(start+3, start+4) == start+4);
+      assert(!plan->Follow(start+3, 19));
+    }
+    assert(!plan->Extend({12}, {4}) && !plan->Follow(12, 19));
+  }
+}
+
 // Alternate the order of two independent entries. A layout retry in the
 // shared suffix must preserve both a completed prefix and a pending entry.
 void IndependentEntryOrder() {
@@ -388,6 +432,7 @@ void Check(std::uint32_t count) {
 }  // namespace
 int main() {
   ConditionalContinuation();
+  MultipleContinuations();
   IndependentEntryOrder();
   CompletionKinds();
   MixedPredicateQueries();

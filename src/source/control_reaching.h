@@ -49,48 +49,75 @@ class ReachingConditions final {
   // and lexical ownership. Never expose a partially resolved candidate.
   static std::optional<ReachingConditions> Analyze(const ControlAnalysisDomain& domain,
       ControlNodeId header, ControlNodeId target, std::pmr::memory_resource* memory) {
-    const auto& graph = domain.Graph();
-    if (!domain.Current() || header == target || header.value >= graph.NodeCount() || target.value >= graph.NodeCount() ||
-        graph.Node(header).arc_count != analysis::kMaxNormalSuccessors) return {};
-    ReachingConditions result(domain, header, target, memory);
-    if (!result.Resolve()) return {};
+    ReachingConditions result(domain, memory);
+    if (!result.Extend(header, target)) return {};
     return result;
+  }
+
+  // Commit only non-overlapping contributions. Every successful extension
+  // consumes a new header, so a repeated ownership conflict terminates
+  // without an iteration limit. The original graph and entry set are fixed.
+  bool Extend(ControlNodeId header, ControlNodeId target) {
+    if (!domain_.Current() || header == target || header.value >= graph_.NodeCount() ||
+        target.value >= graph_.NodeCount() || domain_.Entry(target) ||
+        graph_.Node(header).arc_count != analysis::kMaxNormalSuccessors ||
+        (!bindings_.empty() && bindings_[header.value].role != Role::kNone)) return false;
+    header_ = header;
+    target_ = target;
+    support_.clear();
+    stack_.clear();
+    outcomes_.resize(graph_.NodeCount());
+    if (!Resolve()) {
+      // A refused walk may leave unfinished frames in addition to the
+      // completed postorder. Published follows never borrow these rows.
+      for (const auto& frame : stack_) outcomes_[frame.id.value] = 0;
+      for (const auto id : support_) outcomes_[id.value] = 0;
+      outcomes_[target.value] = 0;
+      return false;
+    }
+    outcomes_[target.value] = 0;
+    if (bindings_.empty()) bindings_.resize(graph_.NodeCount());
+    affected_.swap(support_);
+    first_affected_ = first_guard_;
+    for (const auto id : Affected())
+      bindings_[id.value] = {target.value, id == header ? Role::kHeader : Role::kGuard};
+    return true;
   }
 
   bool AppliesTo(const ControlAnalysisDomain& domain) const {
     return &domain_ == &domain && domain.Current();
   }
 
-  // Only these nodes can see a different follow. Their original task
+  // Only the latest accepted contribution changes the layout. Task
   // bounds still decide whether a conditional contribution is active.
   std::span<const ControlNodeId> Affected() const {
     return std::span{affected_}.subspan(first_affected_);
   }
 
   std::optional<std::uint32_t> Follow(std::uint32_t id, std::uint32_t stop) const {
-    if (id == header_.value) return target_.value;
+    const auto& binding = bindings_[id];
+    if (binding.role == Role::kHeader) return binding.target;
     // Earlier private joins keep their owners. Only direct, conditional
     // contributors to the boundary disjunction can open a guard here.
-    if (stop == target_.value && (outcomes_[id] & kGuard)) return target_.value;
+    if (binding.role == Role::kGuard && stop == binding.target) return binding.target;
     return {};
   }
 
  private:
-  ReachingConditions(const ControlAnalysisDomain& domain, ControlNodeId header, ControlNodeId target,
-                     std::pmr::memory_resource* memory)
-      : domain_(domain), graph_(domain.Graph()), header_(header), target_(target), outcomes_(memory), affected_(memory) {}
+  enum class Role : std::uint8_t { kNone, kHeader, kGuard };
+  struct Binding { std::uint32_t target; Role role; };
+  struct Frame {
+    ControlNodeId id;
+    std::uint8_t next = 0;
+    std::uint8_t result = 0;
+  };
+  ReachingConditions(const ControlAnalysisDomain& domain, std::pmr::memory_resource* memory)
+      : domain_(domain), graph_(domain.Graph()), outcomes_(memory), affected_(memory),
+        support_(memory), bindings_(memory), stack_(memory) {}
 
   bool Resolve() {
-    if (domain_.Entry(target_)) return false;
-    outcomes_.resize(graph_.NodeCount());
     outcomes_[target_.value] = kHit;
-    struct Frame {
-      ControlNodeId id;
-      std::uint8_t next = 0;
-      std::uint8_t result = 0;
-    };
-    auto& support = affected_;
-    std::pmr::vector<Frame> stack{outcomes_.get_allocator().resource()};
+    auto& stack = stack_;
     stack.push_back({header_});
     while (!stack.empty()) {
       auto& frame = stack.back();
@@ -118,7 +145,7 @@ class ReachingConditions final {
       }
       const auto result = frame.result;
       outcomes_[frame.id.value] = result;
-      if (result & kHit) support.push_back(frame.id);
+      support_.push_back(frame.id);
       stack.pop_back();
       if (!stack.empty()) stack.back().result |= result;
     }
@@ -135,11 +162,17 @@ class ReachingConditions final {
     std::size_t incoming = 0;
     // Compact the consumed end of the DFS order in place. The prefix
     // still waiting to propagate is never overwritten.
-    auto first = affected_.size();
+    auto first = support_.size();
+    bool disjoint = true;
     for (auto index = first; index != 0;) {
-      const auto id = affected_[--index];
+      const auto id = support_[--index];
       auto& source = outcomes_[id.value];
+      if (!(source & kHit)) {
+        source = 0;
+        continue;
+      }
       const auto node = graph_.Node(id);
+      bool guard = false;
       for (std::uint8_t edge = 0; edge < node.arc_count; ++edge) {
         const auto to = graph_.Arc({node.first_arc.value + edge}).target;
         auto& destination = outcomes_[to.value];
@@ -147,24 +180,30 @@ class ReachingConditions final {
         destination |= id == header_ ? (kFirstArm << edge) : (source & kBothArms);
         if (to == target_) {
           ++incoming;
-          if (source & kBypass) source |= kGuard;
+          guard = source & kBypass;
         }
       }
-      if (id == header_ || (source & kGuard)) affected_[--first] = id;
+      source = 0;
+      if (id == header_ || guard) {
+        if (!bindings_.empty() && bindings_[id.value].role != Role::kNone) disjoint = false;
+        support_[--first] = id;
+      }
     }
-    first_affected_ = first;
+    first_guard_ = first;
     // Two paths which have already merged into one incoming edge are
     // a different region. Do not displace that nearer join.
-    return incoming > 1 && (outcomes_[target_.value] & kBothArms) == kBothArms;
+    return disjoint && incoming > 1 && (outcomes_[target_.value] & kBothArms) == kBothArms;
   }
   static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4;
-  static constexpr std::uint8_t kFirstArm = 8, kBothArms = 24, kGuard = 32;
+  static constexpr std::uint8_t kFirstArm = 8, kBothArms = 24;
   const ControlAnalysisDomain& domain_;
   const ControlGraphView& graph_;
-  ControlNodeId header_, target_;
+  ControlNodeId header_{}, target_{};
   std::pmr::vector<std::uint8_t> outcomes_;
-  std::pmr::vector<ControlNodeId> affected_;
-  std::size_t first_affected_ = 0;
+  std::pmr::vector<ControlNodeId> affected_, support_;
+  std::pmr::vector<Binding> bindings_;
+  std::pmr::vector<Frame> stack_;
+  std::size_t first_affected_ = 0, first_guard_ = 0;
 };
 }  // namespace abcd::source
 #endif

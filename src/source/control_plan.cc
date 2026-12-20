@@ -31,7 +31,7 @@ struct RegionTask { std::uint32_t first; std::uint32_t stop; bool retain_stop = 
 // depend on their head and cannot be restarted in isolation.
 struct RegionOwner {
   std::uint32_t first, stop, previous, pending;
-  bool resumable;
+  bool cursor, retain_stop;
 };
 static_assert(sizeof(RegionOwner) <= sizeof(RegionTask));
 struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false; };
@@ -254,13 +254,10 @@ class MethodAnalysisContext::StructuralRecovery final {
       owned_.swap(marks);
       Postdominators(); CompleteFollows(); Decisions();
       owned_.swap(marks);
-      if (!changed_decision_) {
-        // Identical follow and decision inputs reproduce the same refusal.
-        // Keep its typed diagnostic, pending tasks and rollback boundary.
-        if (!changed_follow_) return conflict;
-        const auto restart = FirstChangedFollow();
-        if (restart && RewindTo(*restart)) return Regions(nullptr, restart);
-      }
+      // Identical inputs reproduce the original typed refusal.
+      if (!changed_decision_ && !changed_follow_) return conflict;
+      const auto restart = FirstChangedRegion();
+      if (restart && RewindTo(*restart)) return Regions(nullptr, restart);
       ResetLayout();
       return Regions();
     };
@@ -307,29 +304,33 @@ class MethodAnalysisContext::StructuralRecovery final {
     while (covered_) UndoClaim();
     pending_ = 0;
   }
-  std::optional<std::uint32_t> FirstChangedFollow() const {
-    // An unchanged decision still queries the lexical ancestry of its
-    // shared arm and enclosing stop. Inspect the actual claims, not every
-    // vertex in the graph. A change inside a compound ownership unit
-    // falls back to a fresh census unless an earlier cursor is dirty too.
+  std::optional<std::uint32_t> FirstChangedRegion() const {
+    // Operand claims immediately follow their decision head. Fold their
+    // invalidations back into that cursor even when a changed internal
+    // prefix left the head's join and tail certificate unchanged.
     std::optional<std::uint32_t> first;
+    bool dirty = false;
     auto id = last_owned_;
     for (auto left = covered_; left; --left) {
       const auto& owner = owners_[id];
-      if (changes_[id] & kAncestryChanged) {
-        first = id;
-      } else if (const auto& decision = decisions_[id]) {
+      dirty |= (changes_[id] & (kAncestryChanged | kDecisionChanged)) != 0;
+      if (!dirty && decisions_[id]) {
+        const auto& decision = decisions_[id];
         const auto block = graph_.Node({id});
         const auto shared = graph_.Arc({block.first_arc.value +
             (decision->evaluate_on_taken ? 1U : 0U)}).target.value;
-        if ((changes_[shared] | changes_[owner.stop]) & kAncestryChanged) first = id;
+        dirty = (changes_[shared] | changes_[owner.stop]) & kAncestryChanged;
+      }
+      if (owner.cursor && dirty) {
+        first = id;
+        dirty = false;
       }
       id = owner.previous;
     }
     return first;
   }
   bool RewindTo(std::uint32_t header) {
-    if (!owned_[header] || !owners_[header].resumable) return false;
+    if (!owned_[header] || !owners_[header].cursor) return false;
     const auto saved = owners_[header];
     if (pending_ < saved.pending || saved.pending >= tasks_.size()) return false;
     // Tasks below the saved stack height must never have been popped,
@@ -341,7 +342,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     UndoClaim();
     pending_ = saved.pending;
     // Preserve the original task bounds for typed refusal diagnostics.
-    tasks_[pending_++] = {saved.first, saved.stop};
+    // A regional evaluation prefix retains the edge to its predicate.
+    // The cursor itself has just been unclaimed, so no duplicate can
+    // consume its incoming diagnostic before Regions advances again.
+    tasks_[pending_++] = {saved.first, saved.stop, saved.retain_stop};
     return true;
   }
   bool ResumeAt(std::uint32_t header, const ReachingConditions& reaching) {
@@ -354,19 +358,30 @@ class MethodAnalysisContext::StructuralRecovery final {
     return true;
   }
   bool RecoverContinuation(std::uint32_t target) {
-    if (roots_[target] || indegree_[target] < 2 || !scope_demands_.empty()) return false;
-    const auto header = dominance_.Parent(target);
-    if (header == exit_ || !closed_suffix_[header] ||
-        graph_.Node({header}).arc_count != analysis::kMaxNormalSuccessors ||
-        post_.Common(header, target) == target) return false;
-    // Restrict the new preference to a failed ownership census. The
-    // original conflict remains the diagnostic if this proposal fails.
-    const auto reaching = ReachingConditions::Analyze(*domain_, {header}, {target}, &scratch_);
+    if (!scope_demands_.empty()) return false;
+    const auto candidate = [&](std::uint32_t node) -> std::optional<ControlNodeId> {
+      if (roots_[node] || indegree_[node] < 2) return {};
+      const auto header = dominance_.Parent(node);
+      if (header == exit_ || !closed_suffix_[header] || post_.Common(header, node) == node) return {};
+      return ControlNodeId{header};
+    };
+    auto header = candidate(target);
+    if (!header) return false;
+    auto reaching = ReachingConditions::Analyze(*domain_, *header, {target}, &scratch_);
     if (!reaching) return false;
-    const bool resume = ResumeAt(header, *reaching);
-    if (!resume) ResetLayout();
     try {
-      return !Regions(&*reaching, resume ? std::optional{header} : std::nullopt);
+      for (;;) {
+        // A subsequent duplicate may belong to an independent region.
+        // Retain the earlier proofs even when the pending stack requires
+        // a cold census. A rejected extension preserves the first refusal.
+        const bool resume = ResumeAt(header->value, *reaching);
+        if (!resume) ResetLayout();
+        const auto failure = Regions(&*reaching, resume ? std::optional{header->value} : std::nullopt);
+        if (!failure) return true;
+        target = failure->control.node.node;
+        header = candidate(target);
+        if (!header || !reaching->Extend(*header, {target})) return false;
+      }
     } catch (const ControlFailure&) {
       return false;
     } catch (Error error) {
@@ -841,22 +856,29 @@ class MethodAnalysisContext::StructuralRecovery final {
     return query.result;
   }
   bool DecisionDirty(const ControlVertex& node) {
-    // A changed mode may enable or reject a formerly absent decision.
-    if (refined_ != previous_refinement_) return true;
+    const bool mode_changed = refined_ != previous_refinement_;
     for (std::uint8_t e = 0; e < node.arc_count; ++e) {
       const auto entry = graph_.Arc({node.first_arc.value + e}).target.value;
-      if (changes_[entry] & kAncestryChanged) return true;
       const auto* query = predicates_.At(entry);
       if (!query) continue;
+      // A linear prefix always reaches its final predicate. Only a
+      // regional query can choose another predicate as follows change.
+      const bool linear = query->resolution == PredicateGraph::Resolution::kLinear;
+      if (!linear && (mode_changed || (changes_[entry] & kAncestryChanged))) return true;
       const auto predicate = ResolveCandidate(*query, entry).id;
       if (!predicate) continue;
       // The ending test may have a new nested tail, or either of its
       // successors may have changed ancestry while the test kept its join.
       if (changes_[predicate->value] & kDecisionChanged) return true;
       const auto test = graph_.Node({predicate->value});
-      for (std::uint8_t c = 0; c < test.arc_count; ++c)
-        if (changes_[graph_.Arc({test.first_arc.value + c}).target.value] & kAncestryChanged)
+      const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
+      for (std::uint8_t c = 0; c < test.arc_count; ++c) {
+        const auto arm = graph_.Arc({test.first_arc.value + c}).target.value;
+        if (changes_[arm] & kAncestryChanged) return true;
+        // This is the only refinement veto left for a linear query.
+        if (mode_changed && arm != shared && private_terminal_[arm] && !closed_suffix_[shared])
           return true;
+      }
     }
     return false;
   }
@@ -1042,7 +1064,7 @@ class MethodAnalysisContext::StructuralRecovery final {
          Bounds(task), Bounds(owners_[node])}};
     owned_[node] = 1;
     owners_[node] = {task.first, task.stop, last_owned_, static_cast<std::uint32_t>(pending_),
-                     cursor && !task.retain_stop};
+                     cursor, task.retain_stop};
     last_owned_ = node;
     ++covered_;
     return {};
