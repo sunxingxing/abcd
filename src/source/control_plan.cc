@@ -35,7 +35,11 @@ struct RegionOwner {
 };
 static_assert(sizeof(RegionOwner) <= sizeof(RegionTask));
 struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false; };
-struct DecisionTail { ControlId predicate, fallback; bool declaration; };
+struct DecisionTail {
+  ControlId predicate, fallback;
+  bool declaration;
+  bool operator==(const DecisionTail&) const = default;
+};
 // One table per relation. Entry dominance, all-path postdominance and
 // lexical regions have different parents even on the same graph.
 class AncestorIndex {
@@ -239,10 +243,25 @@ class MethodAnalysisContext::StructuralRecovery final {
     // single-predecessor summary. Refine follows before final verification;
     // never retry a failed verifier or delete/duplicate an original vertex.
     auto conflict = Regions();
+    std::pmr::vector<std::uint8_t> marks{&scratch_};
     const auto retry = [&] {
-      ResetLayout();
-      for (const auto id : predicates_.decisions) decisions_[id].reset();
+      // The follow and predicate walks normally borrow the ownership
+      // bitmap. On a retry retain the previous claims until their inputs
+      // have been compared. Both walks clear all their temporary marks.
+      marks.resize(exit_);
+      changes_.resize(exit_ + 1);
+      changed_decision_ = changed_follow_ = false;
+      owned_.swap(marks);
       Postdominators(); CompleteFollows(); Decisions();
+      owned_.swap(marks);
+      if (!changed_decision_) {
+        // Identical follow and decision inputs reproduce the same refusal.
+        // Keep its typed diagnostic, pending tasks and rollback boundary.
+        if (!changed_follow_) return conflict;
+        const auto restart = FirstChangedFollow();
+        if (restart && RewindTo(*restart)) return Regions(nullptr, restart);
+      }
+      ResetLayout();
       return Regions();
     };
     if (conflict && RefineSharedTerminals(conflict->control.node.node)) conflict = retry();
@@ -288,7 +307,28 @@ class MethodAnalysisContext::StructuralRecovery final {
     while (covered_) UndoClaim();
     pending_ = 0;
   }
-  bool ResumeAt(std::uint32_t header, const ReachingConditions& reaching) {
+  std::optional<std::uint32_t> FirstChangedFollow() const {
+    // An unchanged decision still queries the lexical ancestry of its
+    // shared arm and enclosing stop. Inspect the actual claims, not every
+    // vertex in the graph. A change inside a compound ownership unit
+    // falls back to a fresh census unless an earlier cursor is dirty too.
+    std::optional<std::uint32_t> first;
+    auto id = last_owned_;
+    for (auto left = covered_; left; --left) {
+      const auto& owner = owners_[id];
+      if (changes_[id] & kAncestryChanged) {
+        first = id;
+      } else if (const auto& decision = decisions_[id]) {
+        const auto block = graph_.Node({id});
+        const auto shared = graph_.Arc({block.first_arc.value +
+            (decision->evaluate_on_taken ? 1U : 0U)}).target.value;
+        if ((changes_[shared] | changes_[owner.stop]) & kAncestryChanged) first = id;
+      }
+      id = owner.previous;
+    }
+    return first;
+  }
+  bool RewindTo(std::uint32_t header) {
     if (!owned_[header] || !owners_[header].resumable) return false;
     const auto saved = owners_[header];
     if (pending_ < saved.pending || saved.pending >= tasks_.size()) return false;
@@ -299,13 +339,18 @@ class MethodAnalysisContext::StructuralRecovery final {
       UndoClaim();
     }
     UndoClaim();
+    pending_ = saved.pending;
+    // Preserve the original task bounds for typed refusal diagnostics.
+    tasks_[pending_++] = {saved.first, saved.stop};
+    return true;
+  }
+  bool ResumeAt(std::uint32_t header, const ReachingConditions& reaching) {
+    if (!RewindTo(header)) return false;
     // A lexical follow can be claimed before its physical dominator.
     // Never retain such a prefix when this proposal changes its follow.
     for (const auto id : reaching.Affected()) {
       if (owned_[id.value] && reaching.Follow(id.value, owners_[id.value].stop)) return false;
     }
-    pending_ = saved.pending;
-    tasks_[pending_++] = {header, saved.stop};
     return true;
   }
   bool RecoverContinuation(std::uint32_t target) {
@@ -321,7 +366,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     const bool resume = ResumeAt(header, *reaching);
     if (!resume) ResetLayout();
     try {
-      return !Regions(&*reaching, resume);
+      return !Regions(&*reaching, resume ? std::optional{header} : std::nullopt);
     } catch (const ControlFailure&) {
       return false;
     } catch (Error error) {
@@ -485,6 +530,20 @@ class MethodAnalysisContext::StructuralRecovery final {
     refined_ = found;
     return found;
   }
+  static constexpr std::uint8_t kAncestryChanged = 1;
+  static constexpr std::uint8_t kDecisionChanged = 2;
+  void SetFollow(std::uint32_t id, std::uint32_t join) {
+    if (!changes_.empty()) {
+      // The parent has already been processed. Both its identity and
+      // complete ancestor chain must be stable to borrow a lifting row.
+      changes_[id] = 0;
+      if (parent_[id] == join && !changes_[join]) return;
+      changes_[id] = kAncestryChanged;
+      changed_follow_ = true;
+    }
+    parent_[id] = join;
+    regions_.Attach(id, join);
+  }
   void Postdominators() {
     // A DAG permits the follow-tree recurrence in one reverse topological
     // pass. Private abrupt arms do not constrain the continuing join: nested
@@ -504,8 +563,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       // Refined abrupt layouts are separate proposals; keep their census.
       const auto boundary = refined_ ? std::nullopt : boundaries_.Join(graph_, id);
       if (boundary) {
-        parent_[id] = *boundary;
-        regions_.Attach(id, *boundary);
+        SetFollow(id, *boundary);
         // The only ancestry dependency of a closed region is its exit.
         if (owned_[*boundary]) {
           owned_[id] = 1;
@@ -533,8 +591,7 @@ class MethodAnalysisContext::StructuralRecovery final {
           join = e == 0 ? target : regions_.Common(join, target);
         }
       }
-      parent_[id] = join;
-      regions_.Attach(id, join);
+      SetFollow(id, join);
       // Seed virtual joins, then close over their predecessors in the
       // existing reverse order. A concrete parent is a reachable successor,
       // so a vertex outside this closure cannot acquire new ancestry.
@@ -584,6 +641,10 @@ class MethodAnalysisContext::StructuralRecovery final {
       if (join != parent_[id] || (join != exit_ && owned_[join])) {
         parent_[id] = join;
         regions_.Attach(id, join);
+        if (!changes_.empty()) {
+          changes_[id] |= kAncestryChanged;
+          changed_follow_ = true;
+        }
         owned_[id] = 1;
       }
     }
@@ -643,7 +704,17 @@ class MethodAnalysisContext::StructuralRecovery final {
       }
     }
   }
+  bool NeedsResolution(const PredicateGraph::Query& query) const {
+    if (!query.NeedsFollow(refined_)) return false;
+    // Entering refined mode changes the meaning of a closed boundary.
+    // Other queries depend only on their immutable edge and follow path.
+    if (changes_.empty() || (query.resolution == PredicateGraph::Resolution::kClosed &&
+                             refined_ != previous_refinement_)) return true;
+    return changes_[graph_.Arc(query.incoming).target.value] & kAncestryChanged;
+  }
   void RegionalPredicates() {
+    if (!changes_.empty() && std::ranges::none_of(predicates_.queries,
+        [&](const auto& query) { return NeedsResolution(query); })) return;
     std::pmr::vector<std::optional<ControlId>> first_child{&scratch_}, next_child{&scratch_}, nearest{&scratch_};
     first_child.resize(exit_ + 1); next_child.resize(exit_);
     nearest.resize(exit_);
@@ -653,7 +724,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     // between CompleteFollows and Regions and cleared on the way out.
     std::uint32_t height = 0;
     for (const auto& query : predicates_.queries) {
-      if (!query.NeedsFollow(refined_)) continue;
+      if (!NeedsResolution(query)) continue;
       auto id = graph_.Arc(query.incoming).target.value;
       height = std::max(height, regions_.Depth(id));
       while (id != exit_ && !owned_[id]) {
@@ -711,7 +782,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
               abrupt = abrupt || private_terminal_[graph_.Arc({node.first_arc.value + e}).target.value];
             }
-          if (auto* query = predicates_.At(id); query && query->NeedsFollow(refined_)) {
+          if (auto* query = predicates_.At(id); query && NeedsResolution(*query)) {
             // An earlier proposal may have found a different predicate.
             // Rejecting this prefix must not leak its stale decision.
             query->result = {};
@@ -763,6 +834,32 @@ class MethodAnalysisContext::StructuralRecovery final {
       post_.Attach(id, parent);
     }
   }
+  RegionalPredicate ResolveCandidate(const PredicateGraph::Query& query, std::uint32_t entry) const {
+    if (query.resolution == PredicateGraph::Resolution::kClosed && !refined_)
+      return {ControlId{post_.Parent(entry)},
+              graph_.Node({entry}).prefix == ControlPrefixPlacement::kLinearDeclaration};
+    return query.result;
+  }
+  bool DecisionDirty(const ControlVertex& node) {
+    // A changed mode may enable or reject a formerly absent decision.
+    if (refined_ != previous_refinement_) return true;
+    for (std::uint8_t e = 0; e < node.arc_count; ++e) {
+      const auto entry = graph_.Arc({node.first_arc.value + e}).target.value;
+      if (changes_[entry] & kAncestryChanged) return true;
+      const auto* query = predicates_.At(entry);
+      if (!query) continue;
+      const auto predicate = ResolveCandidate(*query, entry).id;
+      if (!predicate) continue;
+      // The ending test may have a new nested tail, or either of its
+      // successors may have changed ancestry while the test kept its join.
+      if (changes_[predicate->value] & kDecisionChanged) return true;
+      const auto test = graph_.Node({predicate->value});
+      for (std::uint8_t c = 0; c < test.arc_count; ++c)
+        if (changes_[graph_.Arc({test.first_arc.value + c}).target.value] & kAncestryChanged)
+          return true;
+    }
+    return false;
+  }
   void Decisions() {
     // Reverse-topological path summaries cross Before/Commit and ordinary
     // linear evaluation without a suffix walk per branch. Independent roots
@@ -774,56 +871,68 @@ class MethodAnalysisContext::StructuralRecovery final {
     // contributes its tail in O(1), without re-walking the nested chain.
     for (const auto id : predicates_.decisions) {
       const auto node = graph_.Node({id});
-      for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-        const auto evaluate = graph_.Arc({node.first_arc.value + e}).target.value;
-        const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
-        const auto* query = predicates_.At(evaluate);
-        if (!query) continue;
-        auto candidate = query->result;
-        // A refined proposal can temporarily change the lexical parent of
-        // an otherwise closed region. Restore the immutable boundary when
-        // switching back to the normal-completion proposal.
-        if (query->resolution == PredicateGraph::Resolution::kClosed && !refined_)
-          candidate = {ControlId{post_.Parent(evaluate)},
-                       graph_.Node({evaluate}).prefix == ControlPrefixPlacement::kLinearDeclaration};
-        if (!candidate.id) continue;
-        const auto predicate = *candidate.id;
-        // A refined lexical follow may skip an abrupt arm. It does not prove
-        // that a regional decision prefix reaches its final predicate.
-        if (refined_ && post_.Common(predicate.value, evaluate) != predicate.value)
-          continue;
-        const auto& child = graph_.Node({predicate.value});
-        for (std::uint8_t c = 0; c < child.arc_count; ++c) {
-          if (graph_.Arc({child.first_arc.value + c}).target.value != shared) continue;
-          const auto other = graph_.Arc({child.first_arc.value + (1 - c)}).target.value;
-          if (other == shared) continue;
-          const auto& tail = decisions_[predicate.value];
-          // Both arms participate here: the lexical early-exit choice may be
-          // the shared arm itself when the other arm terminates privately.
-          // Retain the actual arm LCA, or the private other entry at virtual exit.
-          // A private abrupt fallback cannot become the follow of a shared
-          // continuing arm with an outside entry. Keep this outer guard as
-          // ordinary if/else; the inner shared terminal decision remains one
-          // region. This changes factoring, never the original arcs.
-          if (refined_ && private_terminal_[other] && !closed_suffix_[shared]) continue;
-          const auto common = regions_.Common(shared, other);
-          // With no common follow, the other arm serves as the lexical
-          // continuation only if the shared arm cannot fall through. A path
-          // ending at a normal port must not execute the fallback, even when
-          // the fallback itself returns/throws. With no common follow, retain
-          // both arms as an if/else rather than inventing an early completion.
-          const bool open = common == exit_ && exits_[shared].HasNormal();
-          const auto join = tail && tail->evaluate.value == other &&
-              tail->evaluate_on_taken == (c != 0) ? tail->join :
-              ControlId{static_cast<std::uint32_t>(common != exit_ ? common : open ? exit_ : other)};
-          if (join.value == shared) continue; // This arm is an unconditional follow, not a decision body.
-          decision_tails_[id] = tail ? decision_tails_[predicate.value] : DecisionTail{predicate, {other}, false};
-          decision_tails_[id].declaration |= candidate.declaration;
-          decisions_[id] = ControlDecision{{evaluate}, e == 0, c == 0, join,
-              predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
-              predicates_.linear[evaluate].EndsAt(predicate) ? DecisionPrefix::kLinear : DecisionPrefix::kRegion,
-              decision_tails_[id].declaration};
-        }
+      if (changes_.empty()) {
+        ReduceDecision(id, node);
+        continue;
+      }
+      if (!DecisionDirty(node)) continue;
+      const auto old = decisions_[id];
+      const auto old_tail = decision_tails_[id];
+      decisions_[id].reset();
+      ReduceDecision(id, node);
+      // A changed input need not change the selected representation.
+      // Stop at the first identical decision and tail certificate.
+      if (old != decisions_[id] || (old && old_tail != decision_tails_[id])) {
+        changes_[id] |= kDecisionChanged;
+        changed_decision_ = true;
+      }
+    }
+    previous_refinement_ = refined_;
+  }
+  void ReduceDecision(std::uint32_t id, const ControlVertex& node) {
+    for (std::uint8_t e = 0; e < node.arc_count; ++e) {
+      const auto evaluate = graph_.Arc({node.first_arc.value + e}).target.value;
+      const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
+      const auto* query = predicates_.At(evaluate);
+      if (!query) continue;
+      const auto candidate = ResolveCandidate(*query, evaluate);
+      if (!candidate.id) continue;
+      const auto predicate = *candidate.id;
+      // A refined lexical follow may skip an abrupt arm. It does not prove
+      // that a regional decision prefix reaches its final predicate.
+      if (refined_ && post_.Common(predicate.value, evaluate) != predicate.value)
+        continue;
+      const auto& child = graph_.Node({predicate.value});
+      for (std::uint8_t c = 0; c < child.arc_count; ++c) {
+        if (graph_.Arc({child.first_arc.value + c}).target.value != shared) continue;
+        const auto other = graph_.Arc({child.first_arc.value + (1 - c)}).target.value;
+        if (other == shared) continue;
+        const auto& tail = decisions_[predicate.value];
+        // Both arms participate here: the lexical early-exit choice may be
+        // the shared arm itself when the other arm terminates privately.
+        // Retain the actual arm LCA, or the private other entry at virtual exit.
+        // A private abrupt fallback cannot become the follow of a shared
+        // continuing arm with an outside entry. Keep this outer guard as
+        // ordinary if/else; the inner shared terminal decision remains one
+        // region. This changes factoring, never the original arcs.
+        if (refined_ && private_terminal_[other] && !closed_suffix_[shared]) continue;
+        const auto common = regions_.Common(shared, other);
+        // With no common follow, the other arm serves as the lexical
+        // continuation only if the shared arm cannot fall through. A path
+        // ending at a normal port must not execute the fallback, even when
+        // the fallback itself returns/throws. With no common follow, retain
+        // both arms as an if/else rather than inventing an early completion.
+        const bool open = common == exit_ && exits_[shared].HasNormal();
+        const auto join = tail && tail->evaluate.value == other &&
+            tail->evaluate_on_taken == (c != 0) ? tail->join :
+            ControlId{static_cast<std::uint32_t>(common != exit_ ? common : open ? exit_ : other)};
+        if (join.value == shared) continue; // This arm is an unconditional follow, not a decision body.
+        decision_tails_[id] = tail ? decision_tails_[predicate.value] : DecisionTail{predicate, {other}, false};
+        decision_tails_[id].declaration |= candidate.declaration;
+        decisions_[id] = ControlDecision{{evaluate}, e == 0, c == 0, join,
+            predicate.value == evaluate ? std::nullopt : std::optional<ControlId>{predicate},
+            predicates_.linear[evaluate].EndsAt(predicate) ? DecisionPrefix::kLinear : DecisionPrefix::kRegion,
+            decision_tails_[id].declaration};
       }
     }
   }
@@ -960,7 +1069,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     return {};
   }
   std::optional<ControlFailure> Regions(const ReachingConditions* reaching = nullptr,
-                                        bool resume = false) {
+                                        std::optional<std::uint32_t> resume = {}) {
     Require(!reaching || reaching->AppliesTo(*domain_), Error::kInvalidGraph);
     auto& pending = pending_;
     if (!resume) {
@@ -971,7 +1080,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     while (pending != 0) {
       const auto task = tasks_[--pending];
-      auto cursor = task.first;
+      auto cursor = resume.value_or(task.first);
+      resume.reset();
       auto incoming = task.incoming;
       while (cursor != task.stop && cursor != exit_) {
         const auto forced = reaching ? reaching->Follow(cursor, task.stop) : std::nullopt;
@@ -1105,6 +1215,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     return {};
   }
   bool refined_ = false;
+  bool previous_refinement_ = false;
+  bool changed_decision_ = false, changed_follow_ = false;
   bool completion_follows_ = false;
   ControlGraphView graph_;
   std::span<const ControlId> entries_;
@@ -1112,7 +1224,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   std::size_t levels_;
   std::span<const ControlScopeDemand> scope_demands_;
   PhaseArena scratch_;
-  std::pmr::vector<std::uint8_t> roots_{&scratch_};
+  std::pmr::vector<std::uint8_t> roots_{&scratch_}, changes_{&scratch_};
   std::optional<ControlAnalysisDomain> domain_;
   std::pmr::vector<std::uint32_t> affected_{&scratch_}, multiple_exits_{&scratch_};
   std::pmr::vector<std::optional<std::uint32_t>> capture_depth_{&scratch_};
