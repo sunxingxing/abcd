@@ -107,6 +107,58 @@ void CheckNativeLoopTail() {
     Check(!Plan(caught, &original).statements[5].plain_break);
   }
 }
+// The deepest alternate begins as a single decision, then expands to
+// a guard and a continuing list. All outer else-if links depend on it.
+void CheckGuardPropagation() {
+  auto tree = Branch(0);
+  tree.statements[0].statement = BlockStmt{{1},0,1};
+  tree.children = {{1}};
+  constexpr unsigned length = 4;
+  for (unsigned i = 0; i < length; ++i) {
+    const auto id = 1 + 4*i, scope = 2 + 2*i;
+    tree.scopes.push_back({ScopeKind::kBlock,ScopeId{scope-1}});
+    tree.scopes.push_back({ScopeKind::kBlock,ScopeId{scope-1}});
+    tree.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    tree.statements.push_back({IfStmt{{i},{id+1},StmtId{id+3}},{0}});
+    tree.statements.push_back({BlockStmt{{scope},1+2*i,1},{0}});
+    tree.statements.push_back({ReturnStmt{},{0}});
+    tree.statements.push_back({BlockStmt{{scope+1},2+2*i,i+1==length ? 2U : 1U},{0}});
+    tree.children.push_back({id+2});
+    tree.children.push_back({id+4});
+  }
+  tree.children.push_back({18});
+  tree.children.push_back({20});
+  tree.children.push_back({22});
+  tree.scopes.push_back({ScopeKind::kBlock,ScopeId{9}});
+  tree.scopes.push_back({ScopeKind::kBlock,ScopeId{10}});
+  tree.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  tree.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  tree.statements.push_back({DebuggerStmt{},{0}});
+  tree.statements.push_back({IfStmt{{4},{19},{}},{0}});
+  tree.statements.push_back({BlockStmt{{10},10,1},{0}});
+  tree.statements.push_back({IfStmt{{5},{21},{}},{0}});
+  tree.statements.push_back({BlockStmt{{11},11,1},{0}});
+  tree.statements.push_back({DebuggerStmt{},{0}});
+  for (bool reverse : {false,true}) {
+    auto sequence = tree;
+    if (reverse) {
+      auto& branch = std::get<IfStmt>(sequence.statements[5].statement);
+      std::swap(branch.consequent,*branch.alternate);
+    }
+    const auto plan = Plan(sequence);
+    for (unsigned i = 0; i < length; ++i)
+      Check(plan.statements[1+4*i].branch ==
+          (reverse && i == 1 ? ReadableBranch::kEndElse : ReadableBranch::kEndThen));
+    Check(Print(sequence).find(" else ") == std::string::npos);
+    // One normal predecessor must retain the conditional suffix.
+    sequence.statements[7].statement = DebuggerStmt{};
+    const auto open = Plan(sequence);
+    Check(!RequiresElseBlock(open.statements[5].branch));
+    Check(!RequiresElseBlock(open.statements[1].branch));
+    Check(Print(sequence).find(" else ") != std::string::npos);
+  }
+}
+
 void CheckControlSurface() {
   auto tail = Branch(0);
   tail.children = {{1},{16}};
@@ -3725,6 +3777,7 @@ int main(int argc,char**){
  CheckLiftedAlternative();
  CheckMovedAlternative();
  CheckSharedArmContinuation();
+ CheckGuardPropagation();
  CheckControlSurface();
  CheckJoinedExits();
  CheckContinuations();
