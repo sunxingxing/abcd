@@ -553,13 +553,52 @@ struct Continuations {
     }
   }
 
+  // A nested decision may take the enclosing suffix by leaving its
+  // own block, or execute its local effects and then skip that suffix.
+  // The inner label must have exactly one entry to its continuation.
+  std::optional<Style> NestedChoice(StmtId id, StmtId owner,
+                                    const std::pmr::vector<std::uint32_t>& uses) const {
+    const auto* block = Get<BlockStmt>(id);
+    if (!block || !block->label || block->child_count < 2 || !Simple(id) ||
+        !facts[id.value].plain_scope || uses[block->label->value] != 1) return {};
+    const auto last = At(*block,block->child_count-1);
+    const auto* skip = Get<BreakStmt>(last);
+    if (!skip || skip->target != owner || !skip->label || !Simple(last) ||
+        Row(last).omit_break || Row(last).plain_break) return {};
+    const auto head = At(*block,0);
+    const auto* test = Get<IfStmt>(head);
+    const auto& row = Row(head);
+    if (!test || !Clear(head) || row.join_next || row.join_previous) return {};
+    const bool inverted = row.branch == Style::kInvert;
+    if (test->alternate ? (!inverted && row.branch != Style::kDropElse)
+                        : (row.branch != Style::kKeep && row.branch != Style::kGuardSuffix)) return {};
+    const auto arm = inverted ? *test->alternate : test->consequent;
+    const auto* path = Get<BlockStmt>(arm);
+    if (!path || path->label || !path->child_count || !facts[arm.value].plain_scope ||
+        !Simple(arm)) return {};
+    for (unsigned i=0; i+1<path->child_count; ++i)
+      if (!Hidden(At(*path,i))) return {};
+    const auto edge = At(*path,path->child_count-1);
+    const auto* enter = Get<BreakStmt>(edge);
+    if (!enter || enter->target != id || enter->label != block->label ||
+        !Simple(edge) || Row(edge).plain_break || Row(edge).omit_break) return {};
+    bool effects = false;
+    for (unsigned i=1; i+1<block->child_count; ++i) {
+      const auto child = At(*block,i);
+      if (Hidden(child)) continue;
+      if (!Simple(child)) return {};
+      effects = true;
+    }
+    return effects ? Style::kChoiceElse : Style::kChoiceGate;
+  }
   // A branch finishing at the end of this very block bypasses precisely
   // the remaining siblings. Keep any prefix effects inside that arm and
   // make the rest its alternative. Only split a lexical scope if the
   // binding projection proves the moved declarations private to the suffix.
+  using AlternativeList = std::pmr::vector<std::pair<StmtId, Style>>;
   void Alternatives(const std::pmr::vector<std::uint32_t>& uses,
                     std::pmr::vector<std::uint32_t>& removed,
-                    std::pmr::vector<StmtId>& tests) {
+                    AlternativeList& tests, bool nested) {
     for (auto id : tree.labels) {
       const auto* block = Get<BlockStmt>(id);
       if (!block || !block->label || !Simple(id) || !facts[id.value].plain_scope ||
@@ -575,8 +614,13 @@ struct Continuations {
             style == Style::kGuardTail || style == Style::kMatchLoop ||
             style == Style::kMatchBody || style == Style::kCaseTail ||
             (!tests.empty() && !LocalDeclaration(child))) { safe = false; break; }
+        if (i+1 == block->child_count) continue;
+        if (nested && Get<BlockStmt>(child)) {
+          if (auto choice = NestedChoice(child,id,uses)) tests.emplace_back(child,*choice);
+          continue;
+        }
         const auto* branch = Get<IfStmt>(child);
-        if (!branch || branch->alternate || !Simple(child) || i+1 == block->child_count) continue;
+        if (!branch || branch->alternate || !Simple(child)) continue;
         const auto arm = branch->consequent;
         const auto* body = Get<BlockStmt>(arm);
         if (!body || body->label || !Simple(arm) || !body->child_count ||
@@ -584,11 +628,20 @@ struct Continuations {
         const auto last = At(*body,body->child_count-1);
         const auto* jump = Get<BreakStmt>(last);
         if (jump && jump->target == id && jump->label == block->label && Simple(last) &&
-            !Row(last).omit_break && !Row(last).plain_break) tests.push_back(child);
+            !Row(last).omit_break && !Row(last).plain_break) tests.emplace_back(child,Style::kKeep);
       }
       if (!safe || tests.empty() || tests.size() + removed[key] != uses[key] ||
           tests.size() + facts[id.value].depth > 10) continue;
-      for (auto test : tests) {
+      for (auto [test,style] : tests) {
+        if (const auto* inner = Get<BlockStmt>(test)) {
+          const auto head = At(*inner,0);
+          const bool inverse = (Row(head).branch == Style::kInvert) != (style == Style::kChoiceElse);
+          Row(head).branch = inverse ? Style::kChoiceInverse : Style::kChoiceTest;
+          Row(At(*inner,inner->child_count-1)).omit_break = true;
+          Row(test).branch = style;
+          removed[inner->label->value] = uses[inner->label->value];
+          continue;
+        }
         const auto& body = *Get<BlockStmt>(Get<IfStmt>(test)->consequent);
         if (body.child_count == 1) Row(test).branch = Style::kGuardSuffix;
         else {
@@ -899,7 +952,7 @@ struct Continuations {
   }
   void NormalExits(const std::pmr::vector<std::uint32_t>& uses,
                    std::pmr::vector<std::uint32_t>& removed,
-                   std::pmr::vector<StmtId>& tests) {
+                   AlternativeList& tests) {
     std::pmr::vector<StmtId> next(tree.statements.size(),tree.body,order.get_allocator());
     for (auto id:order) {
       const auto style=Row(id).branch;
@@ -983,7 +1036,7 @@ struct Continuations {
       }
     }
     // Prefer an ordinary else over introducing a synthetic match flag.
-    Alternatives(uses, removed, tests);
+    Alternatives(uses, removed, tests, false);
     if (!tree.native_capture_slots.empty()) return;
     // If a single path reaching a join skips its suffix, preserve just
     // the outcome of that path. Never turn an intervening effect into a
@@ -2023,7 +2076,8 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
       else if (empty[b->consequent.value]) control.Row(id).branch = ReadableBranch::kInvert;
     }
     if (!label_uses.empty()) {
-      control.NormalExits(label_uses,removed_uses,run);
+      Continuations::AlternativeList alternatives(run.get_allocator());
+      control.NormalExits(label_uses,removed_uses,alternatives);
       // Visit the relocated source before its enclosing continuation.
       for (auto it = control.order.rbegin(); it != control.order.rend(); ++it) {
         const auto id = *it;
@@ -2032,6 +2086,8 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
         if (const auto* list = control.Get<BlockStmt>(id))
           branches.GuardCases(id,*list,run,label_uses,removed_uses);
       }
+      // Leave dispatch chains intact until GuardCases has selected switches.
+      control.Alternatives(label_uses,removed_uses,alternatives,true);
       control.SearchLoops(label_uses,removed_uses);
       control.MovedTails(removed_uses);
     }
