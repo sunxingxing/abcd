@@ -2089,8 +2089,19 @@ struct Continuations {
     return kind == BindingKind::kCompilerTemporary || kind == BindingKind::kLocal ? write : nullptr;
   }
   const BooleanLiteral* StoredBoolean(const AssignmentExpr& write) const {
-    const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[write.value.value].expression);
-    return literal ? std::get_if<BooleanLiteral>(literal) : nullptr;
+    const auto& rhs = tree.expressions[write.value.value].expression;
+    if (const auto* literal = std::get_if<TreeLiteral>(&rhs))
+      return std::get_if<BooleanLiteral>(literal);
+    // A phi edge copy can still name a temporary after propagation.
+    // Use only the literal actually selected by the binding projection,
+    // with the same occurrence-before-storage precedence as the printer.
+    const auto* read = std::get_if<SymbolExpr>(&rhs);
+    if (!read || bindings.literals.empty() || read->approximate_import ||
+        read->loading != analysis::ModuleLoading::kOrdinary ||
+        read->domain != analysis::ModuleDomain::kOrdinary ||
+        tree.symbols[read->symbol.value].kind != BindingKind::kCompilerTemporary) return nullptr;
+    const auto value = bindings.ReadLiteral(write.value,read->symbol);
+    return value ? std::get_if<BooleanLiteral>(&bindings.primitives[value->value]) : nullptr;
   }
   const AssignmentExpr* LocalStore(StmtId id) const {
     if (Row(id).omit_snapshot || Row(id).guard != ReadableGuard::kNone ||
@@ -2114,6 +2125,49 @@ struct Continuations {
         (bindings.literals.empty() ? bindings.read_literals.empty() : !bindings.ReadLiteral(id,slot)) &&
         bindings.ReadBinding(id,slot) == slot;
   }
+  // Read the original list backwards without materializing another view.
+  // Only binding-owned boundary entries have no residual evaluation.
+  std::uint32_t BeforeBoundaries(const BlockStmt& list, std::uint32_t end) const {
+    while (end) {
+      const auto id = At(list,end-1);
+      if (!Hidden(id) || !BoundaryOnlyExpression(tree,bindings,nullish,loops,id) ||
+          Row(id).branch != Style::kKeep || Row(id).join_previous || Row(id).join_next) break;
+      --end;
+    }
+    return end;
+  }
+
+  // The suffix can be in the loop body itself or in the final region
+  // of a wrapper. Walk only the owner chain, retaining all scopes. A
+  // retired label is transparent only when no other completion owns it.
+  bool LatchContainer(StmtId id, const BlockStmt& list) const {
+    const auto& row = Row(id);
+    return (!list.label || row.omit_label) && !row.join_previous && !row.join_next &&
+        (row.branch == Style::kKeep || row.branch == Style::kFlat) &&
+        facts[id.value].suffix_completion == Style::kKeep && Clear(id);
+  }
+  bool FallsIntoLoop(StmtId tail, StmtId loop, const ContinueStmt* latch) const {
+    const auto body = Get<LoopStmt>(loop)->body;
+    while (tail != body) {
+      if (tail == tree.body) return false;
+      const auto owner = facts[tail.value].parent;
+      const auto* list = Get<BlockStmt>(owner);
+      if (!list || !LatchContainer(owner,*list)) return false;
+      auto end = BeforeBoundaries(*list,list->child_count);
+      if (!end) return false;
+      const auto last = At(*list,end-1);
+      if (last != tail) {
+        if (latch || !Simple(last) || !Row(last).omit_continue) return false;
+        latch = Get<ContinueStmt>(last);
+        if (!latch || latch->label) return false;
+        end = BeforeBoundaries(*list,end-1);
+        if (!end || At(*list,end-1) != tail) return false;
+      }
+      tail = owner;
+    }
+    return !latch || latch->target == loop;
+  }
+
   // A two-definition private selector encodes the edge to the next
   // iteration. Its early predecessor owns the only action on a miss.
   // The ordinary predecessor falls directly into the same loop latch.
@@ -2126,10 +2180,24 @@ struct Continuations {
         uses[block->label->value] != 1 || removed[block->label->value] || !ExitTo(jump,region)) return;
     const auto parent = facts[region.value].parent;
     const auto* list = Get<BlockStmt>(parent);
-    if (!list || list->label || list->child_count < 3 || !Simple(parent) ||
-        At(*list,list->child_count-3) != region) return;
-    const auto gate = At(*list,list->child_count-2);
-    const auto action = At(*list,list->child_count-1);
+    if (!list || list->child_count < 3 || !LatchContainer(parent,*list)) return;
+    auto end = BeforeBoundaries(*list,list->child_count);
+    if (end < 3) return;
+    // LoopControl represents a back edge as a transfer even when the
+    // surface plan already proved it identical to implicit fallthrough.
+    const auto last = At(*list,end-1);
+    const auto* latch = Get<ContinueStmt>(last);
+    if (latch) {
+      if (latch->label || !Simple(last) || !Row(last).omit_continue) return;
+      end = BeforeBoundaries(*list,end-1);
+      if (end < 3) return;
+    }
+    const auto action = At(*list,end-1);
+    end = BeforeBoundaries(*list,end-1);
+    if (end < 2) return;
+    const auto gate = At(*list,end-1);
+    end = BeforeBoundaries(*list,end-1);
+    if (!end || At(*list,end-1) != region) return;
     const auto* test = Get<IfStmt>(gate);
     const auto* effect = Get<ExpressionStmt>(action);
     if (!test || test->alternate || !Simple(gate) || !OriginalOperand(test->condition) ||
@@ -2142,24 +2210,17 @@ struct Continuations {
     const auto advance = At(*body,0);
     const auto* next = Get<ContinueStmt>(advance);
     if (!next || next->label || !Simple(advance) || Row(advance).omit_continue ||
-        !Get<LoopStmt>(next->target) || !Simple(next->target)) return;
-    // The normal path must fall off this exact ordinary loop body.
-    // In particular no intervening finally, switch or iterator close.
-    auto tail = parent;
-    while (tail != tree.body && facts[tail.value].parent != next->target) {
-      const auto owner = facts[tail.value].parent;
-      const auto* wrapper = Get<BlockStmt>(owner);
-      if (!wrapper || wrapper->label || !Simple(owner) || !wrapper->child_count ||
-          At(*wrapper,wrapper->child_count-1) != tail) break;
-      tail = owner;
-    }
-    if (tail != Get<LoopStmt>(next->target)->body) return;
+        !Get<LoopStmt>(next->target) || !Simple(next->target) ||
+        !FallsIntoLoop(parent,next->target,latch)) return;
     const auto arm = facts[jump.value].parent;
     const auto* path = Get<BlockStmt>(arm);
     if (!path || path->child_count < 2 || At(*path,path->child_count-1) != jump ||
         !OpenPath(jump,region,PathUse::kLoopAction)) return;
-    const auto miss = At(*path,path->child_count-2);
-    const auto hit = At(*block,block->child_count-1);
+    const auto miss_end = BeforeBoundaries(*path,path->child_count-1);
+    const auto hit_end = BeforeBoundaries(*block,block->child_count);
+    if (!miss_end || hit_end < 2) return;
+    const auto miss = At(*path,miss_end-1);
+    const auto hit = At(*block,hit_end-1);
     const auto* a = LocalStore(miss);
     const auto* b = LocalStore(hit);
     if (!SameDestination(a,b)) return;
