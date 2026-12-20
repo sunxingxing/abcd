@@ -1442,6 +1442,21 @@ void SharedConditionTree() {
     Check(logical.operation == TreeLogical::kOr && !branch.alternate);
     tree.expressions[branch.condition.value].expression = LogicalExpr{TreeLogical::kAnd, logical.left, logical.right};
     Check(std::holds_alternative<TreeSemanticError>(oriented.Verify(tree)));
+
+    // Bypass the write on the first short-circuit edge. Both reads still
+    // observe the original receiver, and the second is now an AND operand.
+    oriented.graph.edges[head_taken ? 1 : 0].target = {3};
+    auto guarded = std::get<ConstructedFunction>(oriented.Build()).tree;
+    Check(std::holds_alternative<TreeSemantics>(oriented.Verify(guarded)));
+    const auto& block = std::get<BlockStmt>(guarded.statements[guarded.body.value].statement);
+    const auto& test = std::get<IfStmt>(guarded.statements[guarded.children[block.first_child].value].statement);
+    auto& conjunction = std::get<LogicalExpr>(guarded.expressions[test.condition.value].expression);
+    Check(conjunction.operation == TreeLogical::kAnd && !test.alternate);
+    conjunction.operation = TreeLogical::kOr;
+    Check(std::holds_alternative<TreeSemanticError>(oriented.Verify(guarded)));
+    conjunction.operation = TreeLogical::kAnd;
+    std::swap(conjunction.left, conjunction.right);
+    Check(std::holds_alternative<TreeSemanticError>(oriented.Verify(guarded)));
   }
 }
 void BranchTree() {

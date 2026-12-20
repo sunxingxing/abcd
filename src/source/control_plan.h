@@ -79,6 +79,15 @@ struct ControlNode {
   std::optional<ControlDecision> decision;
   bool operator==(const ControlNode&) const = default;
 };
+// A one-sided branch may guard another test only if the skipped edge
+// reaches the very same physical continuation. Synthetic ports and shared
+// decisions have their own transfer protocols.
+inline std::optional<ControlId> GuardBody(const ControlNode& node) {
+  if (node.decision || !node.arms || !std::holds_alternative<std::monostate>(node.synthetic) ||
+      node.arms->taken.has_value() == node.arms->fallthrough.has_value()) return {};
+  return node.arms->taken ? node.arms->taken : node.arms->fallthrough;
+}
+
 struct ControlLoop {
   analysis::WorkBlockId header;
   std::optional<LoopId> parent;

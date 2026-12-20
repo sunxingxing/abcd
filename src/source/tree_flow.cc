@@ -642,6 +642,7 @@ class FlowCheck {
             (!iteration_ || (exceptions_->control.region_roles[i]!=ExceptionRegionRole::kProtocolOwned && exceptions_->control.region_roles[i]!=ExceptionRegionRole::kForwardedTry))), Error::kControl);
       }
     }
+    Require(pending_guards_ == 0, Error::kPlacement);
     VerifyConcurrentTree(graph_,evaluation_,tree_,flow_);
     sequences_.Finish(graph_, evaluation_, iteration_ ? &*iteration_ : nullptr, flow_);
     flow_.value_revision = graph_.revision;
@@ -1105,6 +1106,62 @@ class FlowCheck {
   bool DecisionCopies(const analysis::WorkBlock& block) const {
     return edges_->HasCopies(block.first_edge) || edges_->HasCopies(analysis::EdgeId{block.first_edge.value + 1});
   }
+  // An expression placement is a proposal only. Reconstruct the chain
+  // from the verified control arms and consume each physical edge once.
+  bool GuardChain(const ControlNode& root, const IfStmt& syntax, StmtId parent,
+                  std::uint32_t child, std::size_t& pending) {
+    if (!GuardBody(root) || syntax.alternate) return false;
+    const auto* part = &root;
+    auto expression = syntax.condition;
+    const auto root_op = DecisionPredicate(root);
+    const auto& first = DecisionBlock(root);
+    Require(first.edge_count == 2, Error::kControl);
+    const auto stop = graph_.edges[first.first_edge.value + (root.arms->taken ? 1U : 0U)].target;
+    while (true) {
+      const auto body = *GuardBody(*part);
+      const auto& next = control_.nodes[body.value];
+      const bool more = !next.next && GuardBody(next) &&
+          decision_branches_[DecisionPredicate(next).value] == kPendingGuard;
+      if (!more && part == &root) return false;
+      const auto& block = DecisionBlock(*part);
+      const auto at = DecisionPredicate(*part).value;
+      const bool taken = part->arms->taken.has_value();
+      Require(block.edge_count == 2 && !DecisionCopies(block) &&
+          graph_.edges[block.first_edge.value + (taken ? 1U : 0U)].target == stop, Error::kControl);
+      auto condition = expression;
+      if (more) {
+        const auto& wrapper = tree_.expressions[expression.value];
+        const auto* logical = std::get_if<LogicalExpr>(&wrapper.expression);
+        Require(logical && logical->operation == TreeLogical::kAnd &&
+            wrapper.origin.value == graph_.ops[at].origin.value, Error::kControl);
+        condition = logical->left;
+        expression = logical->right;
+      }
+      if (part != &root) {
+        Require(decision_branches_[at] == kPendingGuard && flow_.expressions[at] == condition,
+                Error::kPlacement);
+        decision_branches_[at] = 0;
+        --pending_guards_;
+        for (auto i = block.first_op.value; i < at; ++i) {
+          if (graph_.ops[i].life != analysis::ValueLife::kLive) continue;
+          Require(evaluation_.operations[i].kind == EvaluationKind::kInline, Error::kPlacement);
+          DecisionOperation(analysis::OpId{i}, parent, child);
+        }
+      }
+      flow_.expressions[at] = condition;
+      flow_.branch_polarity[at] = taken ? BranchPolarity::kTaken : BranchPolarity::kFallthrough;
+      std::uint32_t empty = 0;
+      edges_->Consume(analysis::EdgeId{block.first_edge.value + (taken ? 1U : 0U)}, BlockStmt{}, empty);
+      const analysis::EdgeId selected{block.first_edge.value + (taken ? 0U : 1U)};
+      if (!more) {
+        Arm(body, syntax.consequent, TreeOriginId{graph_.ops[root_op.value].origin.value}, selected, pending);
+        return true;
+      }
+      edges_->Consume(selected, BlockStmt{}, empty);
+      part = &next;
+    }
+  }
+
   void Decision(const ControlNode& node, const IfStmt& syntax, StmtId parent,
       std::uint32_t child, std::size_t& pending) {
     const auto& root = DecisionBlock(node);
@@ -2693,6 +2750,7 @@ class FlowCheck {
             if (node.decision) {
               Decision(node, *branch, region.block, child - 1, pending); continue;
             }
+            if (pending_guards_ && GuardChain(node, *branch, region.block, child - 1, pending)) continue;
             flow_.expressions[id.value] = branch->condition;
             const TreeOriginId origin{op.origin.value};
             if (!node.arms->taken && node.arms->fallthrough && !branch->alternate) {
@@ -3030,6 +3088,14 @@ class FlowCheck {
            (logicals_[*logical_branches_[i]].parent || logicals_[*logical_branches_[i]].prefix_parent))) {
         const auto* expression = std::get_if<ExprId>(&placement);
         Require(expression != nullptr, Error::kPlacement); flow_.expressions[i] = *expression;
+      } else if (evaluation_.operations[i].kind == EvaluationKind::kRoot &&
+          analysis::IsValueOperation<analysis::ValueBranch>(op.operation) &&
+          std::holds_alternative<ExprId>(placement) && !exceptions_ && !control_.switches &&
+          !control_.forward_regions && control_.loops.empty() && control_.forwarding.empty() &&
+          (logical_branches_.empty() || !logical_branches_[i])) {
+        decision_branches_[i] = kPendingGuard;
+        ++pending_guards_;
+        flow_.expressions[i] = std::get<ExprId>(placement);
       } else if (exceptions_ && analysis::IsValueOperation<analysis::ValueBranch>(op.operation) &&
           !logical_branches_.empty() && logical_branches_[i] && std::holds_alternative<ExprId>(placement)) {
         // The decision walk must consume this retained phi assignment at its
@@ -3443,6 +3509,8 @@ class FlowCheck {
   std::span<const SelectionRegion> logicals_;
   std::pmr::vector<std::optional<std::size_t>> logical_branches_{&verification_};
   std::pmr::vector<std::uint8_t> original_prefixes_{&verification_};
+  static constexpr std::uint8_t kPendingGuard = 2;
+  std::size_t pending_guards_ = 0;
   std::pmr::vector<std::uint8_t> decision_branches_{&verification_};
   std::pmr::vector<std::optional<std::size_t>> placements_{&verification_};
   std::pmr::vector<std::uint8_t> assigned_{&verification_}, declared_{&verification_};
