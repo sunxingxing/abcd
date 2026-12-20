@@ -284,7 +284,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         post_.Common(header, target) == target) return false;
     // Restrict the new preference to a failed ownership census. The
     // original conflict remains the diagnostic if this proposal fails.
-    const auto reaching = ReachingConditions::Analyze(graph_, {header}, {target}, &scratch_);
+    const auto reaching = ReachingConditions::Analyze(*domain_, {header}, {target}, &scratch_);
     if (!reaching) return false;
     ResetLayout();
     try {
@@ -348,6 +348,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       Require(entry.value < exit_, Error::kInvalidGraph);
       roots_[entry.value] = 1;
     }
+    domain_.emplace(graph_, roots_);
     const auto& roots = roots_;
     for (std::size_t i = 0; i < exit_; ++i) {
       first[i + 1] = first[i] + indegree_[i]; cursor[i] = first[i];
@@ -921,6 +922,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     return {};
   }
   std::optional<ControlFailure> Regions(const ReachingConditions* reaching = nullptr) {
+    Require(!reaching || reaching->AppliesTo(*domain_), Error::kInvalidGraph);
     std::size_t pending = 0;
     for (const auto entry : entries_) {
       Require(entry.value < exit_, Error::kInvalidGraph);
@@ -1074,6 +1076,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   std::span<const ControlScopeDemand> scope_demands_;
   PhaseArena scratch_;
   std::pmr::vector<std::uint8_t> roots_{&scratch_};
+  std::optional<ControlAnalysisDomain> domain_;
   std::pmr::vector<std::uint32_t> affected_{&scratch_}, multiple_exits_{&scratch_};
   std::pmr::vector<std::optional<std::uint32_t>> capture_depth_{&scratch_};
   ControlPlan plan_;
