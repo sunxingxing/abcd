@@ -25,17 +25,6 @@ constexpr bool IsJoinedBranch(ReadableBranch branch) {
   return branch == ReadableBranch::kJoinedArms || branch == ReadableBranch::kJoinedArmsExit ||
          branch == ReadableBranch::kJoinedTerminal;
 }
-// Used only for strict comparisons already accepted by dispatch recovery.
-// Each leaf of a logical condition can have its own operand order.
-inline bool CaseSelectorOnRight(const FunctionTree& tree, ExprId condition) {
-  if (const auto* negation = std::get_if<UnaryExpr>(&tree.expressions[condition.value].expression))
-    condition = negation->operand;
-  const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[condition.value].expression);
-  if (!cmp || !std::holds_alternative<SymbolExpr>(tree.expressions[cmp->right.value].expression))
-    return false;
-  const auto& key = tree.expressions[cmp->left.value].expression;
-  return std::holds_alternative<TreeLiteral>(key) || std::holds_alternative<MemberExpr>(key);
-}
 struct ReceiverInitializer {
   StmtId statement;
   ExprId assignment;
@@ -78,6 +67,12 @@ struct ReadableStatements {
   // Rare cross-statement continuations. Indexed by the original statement.
   std::vector<StmtId> continuation;
   bool match_binding = false;
+  // A grouped case can mix key === selector and selector === key.
+  // Allocate only when a grouped leaf needs its operands reversed.
+  std::vector<bool> reversed_case_operands;
+  bool SelectorOnRight(ExprId leaf) const {
+    return !reversed_case_operands.empty() && reversed_case_operands[leaf.value];
+  }
   std::vector<std::optional<ExprId>> switch_values;
   std::optional<ExprId> SwitchValue(StmtId id) const {
     return switch_values.empty() ? std::nullopt : switch_values[id.value];
