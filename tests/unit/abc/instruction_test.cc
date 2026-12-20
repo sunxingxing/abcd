@@ -164,8 +164,14 @@ int main() {
     const auto version9 = abcd::abc::DecodeInstruction(
         std::span(bytes).first(encoding.size), ProfileId::kDynamic9);
     switch (static_cast<Opcode>(encoding.opcode)) {
-      case Opcode::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16:
       case Opcode::kCALLRUNTIME_DEFINEFIELDBYVALUE_PREF_IMM8_V8_V8:
+        Check(std::holds_alternative<DecodedInstruction>(version9));
+        for (std::size_t length = 0; length < encoding.size; ++length) {
+          const auto partial = abcd::abc::DecodeInstruction(std::span(bytes).first(length), ProfileId::kDynamic9);
+          Check(std::get<InstructionError>(partial) == InstructionError::kTruncated);
+        }
+        break;
+      case Opcode::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16:
       case Opcode::kCALLRUNTIME_DEFINESENDABLECLASS_PREF_IMM16_ID16_ID16_IMM16_V8:
         Check(std::holds_alternative<DecodedInstruction>(api11));
         Check(std::get<InstructionError>(version9) ==
@@ -214,7 +220,7 @@ int main() {
     }
   }
   // Complete public inventories in the OpenHarmony v3.2/v4.0 and v4.1 ISAs.
-  Check(version9_encodings == 294);
+  Check(version9_encodings == 294 + 1);  // One frontend compatibility encoding.
   Check(api11_encodings == 306);
 
   std::array<bool, UINT16_MAX + 1> valid_opcodes{};

@@ -4765,12 +4765,11 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
         }
         continue;
       }
-      if (const auto* computed = std::get_if<ValueComputedOwnWrite>(&op.operation)) {
+      if (std::holds_alternative<ValueComputedOwnWrite>(op.operation)) {
         const UseId key{op.first_use.value + 1};
         // Unknown keys can call user code during coercion. The final
         // definition keeps that coercion at its original site.
-        if (computed->kind != OwnWriteKind::kDefineField ||
-            computed->name_setting != PropertyNameSetting::kNone ||
+        if (!IsComputedDataDefinition(op.operation) ||
             (id != last && !CoercionPrimitive(graph, ResolveEvaluationOperand(plan, graph.uses[key.value].operand))) ||
             !input_available(id, key)) { valid = false; break; }
       } else if (const auto* mutation = std::get_if<ValueCopyProperties>(&op.operation)) {

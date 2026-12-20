@@ -49,8 +49,65 @@ function observe(run, proto, fail) {
   }
 }
 
+
+async function checkComputedDefinitions(dir) {
+  const program = `
+    export function assemble(base, key, rest) {
+      return {__proto__: base, [key]: 23, get total() { return this.cost; }, ...rest};
+    }
+    export function plain(key) {
+      return {[key]: 17, get answer() { return 42; }};
+    }
+    export function assign(base, key) {
+      const item = {__proto__: base};
+      item[key] = 23;
+      return item;
+    }
+  `;
+  const input = join(dir, 'definitions.js');
+  writeFileSync(input, program);
+  const reference = await import('data:text/javascript,' + encodeURIComponent(program));
+  const observeDefinition = (module, key) => {
+    const trace = [];
+    const parent = {set rate(x) { trace.push(x); }};
+    const computed = {[Symbol.toPrimitive](hint) {
+      trace.push(hint);
+      if (key === null) throw new RangeError();
+      return key;
+    }};
+    const rest = {get cost() { trace.push('cost'); return 3; }};
+    try {
+      const item = module.assemble(parent, computed, rest);
+      const plain = module.plain(computed);
+      const assigned = module.assign(parent, computed);
+      return {trace, keys: Reflect.ownKeys(item), proto: Object.getPrototypeOf(item) === parent,
+        descriptor: Object.getOwnPropertyDescriptor(item, key), total: item.total,
+        plain: plain[key], assigned: Object.hasOwn(assigned, key)};
+    } catch (error) {
+      if (key !== null || !(error instanceof RangeError)) throw error;
+      return {trace, error: error.name};
+    }
+  };
+  for (const api of [9, 10, 11, 18]) for (const level of [0, 1, 2]) {
+    const name = 'definitions-' + api + '-' + level;
+    const abc = join(dir, name + '.abc');
+    const output = join(dir, name);
+    execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=' + api,
+      '--opt-level=' + level, '--output=' + abc, input]);
+    execFileSync(structure, [abc, output, '--workers', '8', '--debug-artifacts']);
+    const {records} = JSON.parse(readFileSync(join(output, 'manifest.json')));
+    const record = records.find(item => item.source_status !== 2);
+    assert.ok(record?.source_complete, name + JSON.stringify(record?.source_failure));
+    const recovered = await import(pathToFileURL(join(output, record.source)));
+    for (const key of ['rate', '__proto__', 'cost', Symbol('id'), 5, null]) {
+      assert.deepEqual(observeDefinition(recovered, key), observeDefinition(reference, key), name);
+    }
+  }
+}
+
 const dir = mkdtempSync(join(tmpdir(), 'abcd-object-proto-members-'));
 try {
+  await checkComputedDefinitions(dir);
   const input = join(dir, 'proto.js');
   writeFileSync(input, source);
   for (const level of [0, 1, 2]) {
@@ -87,7 +144,7 @@ try {
       }
     }
   }
-  console.log('Object prototype setters with members: 32 behavior comparisons passed');
+  console.log('Object prototype setters with members: 120 behavior comparisons passed');
 } finally {
   rmSync(dir, {recursive: true, force: true});
 }

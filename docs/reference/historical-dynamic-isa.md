@@ -19,7 +19,12 @@ Comparing by encoded prefix, opcode and format shows that the v4.1 ISA is a
 superset of both inventories. It adds 12 private-field, field-initializer and
 Sendable encodings. After normalizing the later immediate type annotations,
 the 294 historical encodings retain the same formats and operand signatures
-in v7. The historical decoder gate rejects additions before operand decoding.
+in v7. The decoder also accepts one frontend compatibility encoding for this
+header. The pinned frontend in `es2panda/compiler/base/literals.cpp`,
+`Literals::GetTemplateObject`, uses `callruntime.definefieldbyvalue` for
+the cooked and raw arrays even with `--target-api-version=9` or `10`.
+This permits decoding current compiler output without implying that an old
+runtime can execute that instruction. Other later additions remain excluded.
 All admitted encodings use the same operand table, lowering and source proofs.
 
 Two older schema annotations differ. v3.2 marks `poplexenv` as writing the

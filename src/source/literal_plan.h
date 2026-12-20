@@ -13,16 +13,19 @@
 namespace abcd::source {
 inline bool IsComputedDataDefinition(const analysis::ValueOperation& operation) {
   const auto* write = std::get_if<analysis::ValueComputedOwnWrite>(&operation);
-  return write && write->kind == analysis::OwnWriteKind::kDefineField &&
+  // STOWNBYVALUE and DEFINEFIELDBYVALUE both define enumerable data
+  // properties on a fresh ordinary object. Class receivers are separate.
+  return write && (write->kind == analysis::OwnWriteKind::kDefineField ||
+                   write->kind == analysis::OwnWriteKind::kStore) &&
       write->name_setting == analysis::PropertyNameSetting::kNone;
 }
 // A computed object-literal member: the name-setting store
 // (STOWNBYVALUEWITHNAMESET) or a CreateDataProperty definition
-// (DEFINEFIELDBYVALUE). Literal planning proves each one's evaluation order.
+// (DEFINEFIELDBYVALUE or STOWNBYVALUE). Literal planning proves each one's evaluation order.
 inline bool IsComputedLiteralDefinition(const analysis::ValueOperation& operation) {
   const auto* own = std::get_if<analysis::ValueComputedOwnWrite>(&operation);
   return own && (own->name_setting == analysis::PropertyNameSetting::kPropertyKey ||
-                 own->kind == analysis::OwnWriteKind::kDefineField);
+                 IsComputedDataDefinition(operation));
 }
 inline bool IsLiteralDefinition(const analysis::ValueOperation& operation) {
   return IsComputedLiteralDefinition(operation) ||

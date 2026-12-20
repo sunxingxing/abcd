@@ -753,8 +753,7 @@ void VerifyNesting(const analysis::ValueProgram& graph, const LiteralPlan& plan,
           else {
             if (!inert.empty() && ordinal == StoredOrdinal(op)) {
               const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
-              if (computed && computed->kind == analysis::OwnWriteKind::kDefineField &&
-                  computed->name_setting == analysis::PropertyNameSetting::kNone &&
+              if (computed && IsComputedDataDefinition(op.operation) &&
                   !inert[result->op.value] && !CoercionPrimitive(graph,
                     path.Resolve(graph.uses[op.first_use.value + 1].operand))) {
                 if (late_computed_keys.empty()) late_computed_keys.resize(graph.ops.size());
@@ -1210,11 +1209,11 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
           const auto* key_origin = key_id ? std::get_if<analysis::OpResult>(&graph.values[key_id->value].origin) : nullptr;
           const bool nested_key = key_origin && !plan.nested.empty() && plan.nested[key_origin->op.value] == key_use;
           if (computed->name_setting == analysis::PropertyNameSetting::kNone) {
-            // DEFINEFIELDBYVALUE converts the key at the write. Native syntax
+            // A computed data definition converts the key at the write. Native syntax
             // converts it before the RHS. Available RHSs only read snapshots,
             // and primitive keys cannot call user code. Otherwise the nesting
             // proof must show that the entire inlined RHS is inert.
-            Require(computed->kind == analysis::OwnWriteKind::kDefineField, Error::kDefinition);
+            Require(IsComputedDataDefinition(op.operation), Error::kDefinition);
             check_key_order |= nested && !CoercionPrimitive(graph, key);
           } else {
             Require(ComputedFunctionNames(contract) && computed->kind == analysis::OwnWriteKind::kStore &&
