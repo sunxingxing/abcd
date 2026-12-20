@@ -831,23 +831,39 @@ void SelectConditionalStore(const FunctionTree& tree, StmtId id, const IfStmt& b
   const auto* symbol = meaning.reference ? std::get_if<SymbolId>(&*meaning.reference) : nullptr;
   if (!symbol || symbol->value >= tree.symbols.size()) return;
   const auto& other = meaning.results[static_cast<std::size_t>(NullishDomain::kOther)];
-  if (other.expression || other.assignment || other.destination) return;
+  // A join can also write a separate result on every path. Preserve
+  // that write even if binding allocation later coalesces both cells.
+  const bool total = other.destination.has_value();
+  if (total) {
+    const auto* value = other.expression ? std::get_if<ExprId>(&*other.expression) : nullptr;
+    if (!other.assignment || !value || StableReference(tree,*value) != meaning.reference ||
+        other.destination->value >= tree.symbols.size()) return;
+  } else if (other.expression || other.assignment) return;
+  const auto destination = other.destination.value_or(*symbol);
   const auto& nil = meaning.results[static_cast<std::size_t>(NullishDomain::kNull)];
   const auto& absent = meaning.results[static_cast<std::size_t>(NullishDomain::kUndefined)];
-  if (nil.destination != *symbol || absent.destination != *symbol ||
+  if (nil.destination != destination || absent.destination != destination ||
       !nil.assignment || !absent.assignment || !nil.expression || !absent.expression) return;
   for (const auto& part : meaning.results) {
     if (!part.valid || !part.formation.valid || part.formation.expression ||
         !part.formation.preceding_read || part.effects || part.transported_assignment ||
         part.Abrupt()) return;
   }
-  const auto kind = tree.symbols[symbol->value].kind;
-  if (kind != BindingKind::kCompilerTemporary && kind != BindingKind::kLocal &&
-      kind != BindingKind::kParameter) return;
+  const auto local = [&](SymbolId id) {
+    const auto kind = tree.symbols[id.value].kind;
+    return kind == BindingKind::kCompilerTemporary || kind == BindingKind::kLocal ||
+        kind == BindingKind::kParameter;
+  };
+  if (!local(*symbol) || !local(destination)) return;
   const auto* lhs = std::get_if<ExprId>(&*nil.expression);
   const auto* rhs = std::get_if<ExprId>(&*absent.expression);
-  if (!lhs || !rhs || !std::holds_alternative<TreeLiteral>(tree.expressions[lhs->value].expression) ||
-      !SameResult(tree, texts, *lhs, *rhs)) return;
+  if (!lhs || !rhs || !SameResult(tree, texts, *lhs, *rhs)) return;
+  const auto& fallback = tree.expressions[lhs->value].expression;
+  if (!std::holds_alternative<TreeLiteral>(fallback)) {
+    const auto* saved = std::get_if<SymbolExpr>(&fallback);
+    if (!total || !saved || saved->symbol.value >= tree.symbols.size() ||
+        !local(saved->symbol) || saved->symbol == *symbol || saved->symbol == destination) return;
+  }
 
   // Retain the first physical read as the LHS, never a replayed getter
   // or a new evaluation of the expression that originally formed the cell.
@@ -864,7 +880,8 @@ void SelectConditionalStore(const FunctionTree& tree, StmtId id, const IfStmt& b
   if (StableReference(tree, read) != meaning.reference || plan.omitted_by[read.value]) return;
   plan.statement_projections[id.value] = NullishFallbackSyntax{read, *lhs};
   plan.statement_assignments[id.value] = nil.assignment;
-  plan.statement_forms[id.value] = NullishStatementForm::kConditionalStore;
+  plan.statement_forms[id.value] = total ? NullishStatementForm::kDefaultStore
+                                         : NullishStatementForm::kConditionalStore;
 }
 
 std::optional<NullishProjection> ProjectOptional(const FunctionTree& tree, ExprId result,
