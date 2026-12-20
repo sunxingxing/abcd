@@ -80,10 +80,18 @@ struct ControlNode {
   bool operator==(const ControlNode&) const = default;
 };
 // A one-sided branch may guard another test only if the skipped edge
-// reaches the very same physical continuation. Synthetic ports and shared
-// decisions have their own transfer protocols.
+// reaches the very same physical continuation. For a disjunction this
+// is the last miss, not the edge that evaluates the next operand.
+struct DecisionEnd {
+  const ControlNode* last;
+  bool taken;
+  std::optional<ControlId> Fallback() const {
+    return taken ? last->arms->fallthrough : last->arms->taken;
+  }
+};
+
 inline std::optional<ControlId> GuardBody(const ControlNode& node) {
-  if (node.decision || !node.arms || !std::holds_alternative<std::monostate>(node.synthetic) ||
+  if (!node.arms || !std::holds_alternative<std::monostate>(node.synthetic) ||
       node.arms->taken.has_value() == node.arms->fallthrough.has_value()) return {};
   return node.arms->taken ? node.arms->taken : node.arms->fallthrough;
 }
