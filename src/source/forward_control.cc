@@ -25,6 +25,7 @@ class ForwardTransfers {
       Require(!node.arc_count && node.termination == ControlTermination::kNormal);
       targets_[transfer.source.value] = &transfer;
       exits[i] = transfer.exit;
+      if (transfer.replaces_port) ++replacements;
     }
   }
 
@@ -39,6 +40,7 @@ class ForwardTransfers {
   }
 
   std::vector<NestedForwardExit> exits;
+  std::size_t replacements = 0;
 
  private:
   std::vector<const NestedForwardTransfer*> targets_;
@@ -52,7 +54,8 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   regions.layout=std::move(forest.layout);regions.components=std::move(forest.components);
   const auto size=view.NodeCount(),scopes=regions.layout.scopes.size(),roots=entries.size();
   Require(size+scopes+roots<=std::numeric_limits<std::uint32_t>::max());
-  const auto capacity=size+scopes+roots+view.ArcCount()+size;
+  Require(nested.replacements <= forest.transfer_count);
+  const auto capacity=size+scopes+roots+(forest.transfer_count-nested.replacements);
   Require(capacity<=std::numeric_limits<std::uint32_t>::max());
   ControlPlan plan;plan.view=view.Kind();plan.revision=view.Revision();plan.cfg_revision=view.CfgRevision();
   plan.nodes.resize(capacity);plan.edges.resize(view.ArcCount());
@@ -111,14 +114,13 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
       else append(transfer(scope,analysis::WorkBlockId{id.value},{id.value}));
     }
   }
-  Require(depth==1);plan.nodes.resize(count);
+  Require(depth==1 && count==capacity);
   for(std::uint32_t e=0;e<view.ArcCount();++e) {
     const auto edge=view.Arc({e});const auto& owner=plan.nodes[edge.source.value];
     const auto placement=owner.arms?(edge.successor?EdgePlacement::kFallthrough:EdgePlacement::kTaken):
         owner.next?EdgePlacement::kNext:EdgePlacement::kJoin;
     plan.edges[e]={{e},{edge.source.value},placement};
   }
-  const auto& layout=regions.layout;
   plan.forward_regions=std::make_shared<ForwardRegions>(std::move(regions));return plan;
 }
 void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeId> entries,
@@ -128,10 +130,11 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       plan.loops.empty() && plan.forwarding.empty() && !plan.switches && plan.edges.size()==view.ArcCount());
   const auto& regions=*plan.forward_regions;const auto& layout=regions.layout;
   const ForwardTransfers nested(view, transfers);
-  VerifyForwardComponents(view,entries,layout,regions.components,nested.exits);
+  const auto transfers_needed=VerifyForwardComponents(view,entries,layout,regions.components,nested.exits);
   const auto size=view.NodeCount(),scopes=layout.scopes.size(),roots=entries.size();
   Require(regions.regions.size()==scopes+roots && regions.entries.size()==roots && regions.outer.value==scopes &&
-      plan.entry==regions.regions[scopes].wrapper && plan.nodes.size()>=size+scopes+roots);
+      plan.entry==regions.regions[scopes].wrapper && transfers_needed>=nested.replacements &&
+      plan.nodes.size()==size+scopes+roots+(transfers_needed-nested.replacements));
   std::vector<std::uint32_t> position;std::vector<std::uint8_t> seen,entered;
   position.resize(size);seen.resize(plan.nodes.size());entered.resize(scopes+roots);
   for(std::uint32_t i=0;i<size;++i){position[layout.order[i].value]=i;}
