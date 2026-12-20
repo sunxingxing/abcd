@@ -3,6 +3,7 @@
 
 #include "../../support/source/numbered_name.h"
 #include "../../../src/source/function_tree.h"
+#include "../../../src/source/selection_predicate.h"
 #include "../../../src/source/function_values.h"
 #include "../../support/analysis/pure_control_oracle.h"
 #include "../../../src/source/tree_structure.h"
@@ -1411,6 +1412,34 @@ void EmptyTakenBranch() {
   std::get<UnaryExpr>(wrong.expressions[branch.condition.value].expression).operation = TreeUnary::kPlus;
   Check(std::holds_alternative<TreeSemanticError>(fixture.Verify(wrong)));
 }
+void PredicateEvidence() {
+  using namespace analysis;
+  for (auto constant : {SpecialValue::kNull, SpecialValue::kUndefined}) {
+    Fixture f;
+    const auto load = f.Add(0, 0, 0, ValueCopy{}, true, {{OperandRole::kInput, constant}});
+    const auto cmp = f.Add(0, 1, 1, ValueBinary{BinaryOperator::kStrictNotEqual}, true,
+        {{OperandRole::kLeft, *f.graph.ops[load.value].result}, {OperandRole::kRight, ValueId{0}}});
+    const EvaluationPlan plan{};
+    auto& test = f.graph.ops[cmp.value];
+    const auto* subject = &f.graph.uses[test.first_use.value + 1];
+    const auto direct = ConstantEvidence::kResolvedOperand;
+    const auto copied = ConstantEvidence::kAllowSelectionCopy;
+    Check(!InspectNullishTest(f.graph, plan, test, direct, subject));
+    const auto proof = InspectNullishTest(f.graph, plan, test, copied, subject);
+    Check(proof && proof->constant == constant && !proof->true_on_equal &&
+        proof->input.value == test.first_use.value + 1);
+    Check(!InspectNullishTest(f.graph, plan, test, copied, &f.graph.uses[test.first_use.value]));
+    f.graph.ops[load.value].normal = LanguageEffect::kUserCode;
+    Check(!InspectNullishTest(f.graph, plan, test, copied, subject));
+    f.graph.uses[test.first_use.value].operand = constant;
+    test.operation = ValueBinary{BinaryOperator::kStrictEqual};
+    const auto positive = InspectNullishTest(f.graph, plan, test, direct);
+    Check(positive && positive->true_on_equal && positive->constant == constant);
+    test.operation = ValueBinary{BinaryOperator::kEqual};
+    Check(!InspectNullishTest(f.graph, plan, test, copied));
+  }
+}
+
 // (A || B) && (C || D). The right-hand pair is entered by two
 // distinct edges. Each property read is a separate observable event.
 void MixedConditionTree() {
@@ -2701,6 +2730,7 @@ int main(int argc,char** argv) {
   ComputedStoreTree();
   EmptyTakenBranch();
   SharedConditionTree();
+  PredicateEvidence();
   MixedConditionTree();
   BranchTree();
   SnapshotTree();

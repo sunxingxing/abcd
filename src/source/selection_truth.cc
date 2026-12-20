@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../phase_arena.h"
+#include "selection_predicate.h"
 #include "logical_regions.h"
 #include "evaluation_plan.h"
 #include "tree_checks.h"
@@ -138,17 +139,12 @@ void ProjectSelectionLogicals(const ValueProgram& graph, const ControlPlan& cont
         !std::holds_alternative<ValueBranch>(graph.ops[roots[i].value].operation)) continue;
     Predicate predicate = Predicate::kCopy; bool inverted = false;
     std::optional<UseId> occurrence;
-    if (const auto* binary = std::get_if<ValueBinary>(&op.operation)) {
-      if (op.use_count != 2 || (binary->op != BinaryOperator::kStrictEqual && binary->op != BinaryOperator::kStrictNotEqual)) continue;
-      for (unsigned i = 0; i < op.use_count; ++i) {
-        const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[op.first_use.value + i].operand);
-        const auto* constant = std::get_if<SpecialValue>(&operand);
-        if (!constant || (*constant != SpecialValue::kNull && *constant != SpecialValue::kUndefined)) continue;
-        predicate = *constant == SpecialValue::kNull ? Predicate::kNull : Predicate::kUndefined;
-        occurrence = UseId{op.first_use.value + 1 - i}; break;
-      }
-      if (!occurrence) continue;
-      inverted = binary->op == BinaryOperator::kStrictNotEqual;
+    if (std::holds_alternative<ValueBinary>(op.operation)) {
+      const auto test = InspectNullishTest(graph, evaluation, op, ConstantEvidence::kResolvedOperand);
+      if (!test) continue;
+      predicate = test->constant == SpecialValue::kNull ? Predicate::kNull : Predicate::kUndefined;
+      occurrence = test->input;
+      inverted = !test->true_on_equal;
     } else if (op.use_count == 1) occurrence = op.first_use;
     else continue;
     const auto operand = ResolveEvaluationOperand(evaluation, graph.uses[occurrence->value].operand);

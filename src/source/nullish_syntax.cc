@@ -3,6 +3,7 @@
 
 #include "../phase_arena.h"
 #include "nullish_syntax.h"
+#include "predicate_facts.h"
 #include "expression_grammar.h"
 #include "recovery_scratch.h"
 #include "statement_program.h"
@@ -477,8 +478,8 @@ Meaning Interpret(const FunctionTree& tree, ExprId id, std::span<const Meaning> 
     return result;
   }
   if (const auto* binary = std::get_if<BinaryExpr>(&expression)) {
-    if (binary->operation != analysis::BinaryOperator::kStrictEqual &&
-        binary->operation != analysis::BinaryOperator::kStrictNotEqual) return result;
+    const auto polarity = TruthOnEquality(binary->operation);
+    if (!polarity) return result;
     auto input = binary->left;
     auto reference = FormedReference(tree, input);
     auto constant = binary->right;
@@ -494,8 +495,7 @@ Meaning Interpret(const FunctionTree& tree, ExprId id, std::span<const Meaning> 
     result.formations = meanings[input.value].formations;
     for (std::size_t domain = 0; domain < kDomains; ++domain) {
       const bool matches = domain == static_cast<std::size_t>(*equal);
-      const bool positive = binary->operation == analysis::BinaryOperator::kStrictEqual;
-      result.truths[domain] = matches == positive ? Truth::kTrue : Truth::kFalse;
+      result.truths[domain] = matches == *polarity ? Truth::kTrue : Truth::kFalse;
     }
     return result;
   }
