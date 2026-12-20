@@ -108,6 +108,15 @@ class ReturnPair {
     const auto last = flow_.nodes[port.transported.front().before.value].instruction.value;
     std::vector<std::uint8_t> covered(end - begin), kept(end - begin);
     for (auto i : open_.members) covered[i - begin] = true;
+    std::vector<std::size_t> private_sites;
+    if (!tails_.empty()) private_sites.assign(open_.members.begin(), open_.members.end());
+    for (auto pc : tails_) {
+      const auto it = std::ranges::lower_bound(body_.instructions, pc, {}, &abc::BodyInstruction::offset);
+      const auto index = static_cast<std::size_t>(it - body_.instructions.begin());
+      if (index < begin || index >= end || it->offset != pc) return {};
+      private_sites.push_back(index);
+      covered[index - begin] = true;
+    }
     std::size_t first = last;
     const auto mark = [&](ExceptionNodeId id, bool retain) {
       const auto i = flow_.nodes[id.value].instruction.value;
@@ -157,7 +166,7 @@ class ReturnPair {
     // The compact projection needs distinct coordinates for NEXT and
     // the restored accumulator. Do not borrow an external continuation.
     if (save + 1 >= port.dispatch->branch || last + 1 >= end) return {};
-    DelegateFinalizer result{save, save + 1, port.dispatch->branch, first, last, end - 1, {}};
+    DelegateFinalizer result{save, save + 1, port.dispatch->branch, first, last, end - 1, {}, {}, std::move(private_sites)};
     for (const auto& [left, right] : peers_) {
       const auto& nested = children_.at(left);
       if (nested.begin < first || nested.end > last) return {};
@@ -202,8 +211,11 @@ class ReturnPair {
   }
 
   bool Check() {
-    if (!open_.without_method || !open_.completed_method ||
-        open_.delegate.origin.execution != YieldExecution::kSynchronous) return false;
+    if (!open_.without_method || !open_.completed_method) return false;
+    const bool async = open_.delegate.origin.execution == YieldExecution::kAsynchronous;
+    if (async && (!open_.without_method->pending_await || open_.completed_method->pending_await ||
+        open_.without_method->transported.size() != 1 || open_.completed_method->transported.size() != 1))
+      return false;
     const auto target = [&](CompletionEdge edge) {
       return flow_.nodes[edge.source.value].successors[edge.successor].target;
     };
@@ -212,6 +224,16 @@ class ReturnPair {
       auto [left_edge, right_edge] = pending_[i];
       auto a = target(left_edge), b = target(right_edge);
       if (!Advance(a, left_edge, i, left_arrivals_) || !Advance(b, right_edge, i, right_arrivals_)) return false;
+      // A missing return method forwards a pending value through await.
+      // A completed method instead settles its already resolved result.
+      // Compare source effects only up to this cut and independently certify
+      // both tails from the actual paired incoming edges.
+      if (async && a == open_.without_method->transported.front().before) {
+        if (forwarded_ || !Tail(*open_.without_method, left_edge) ||
+            !Tail(*open_.completed_method, right_edge)) return false;
+        forwarded_ = true;
+        continue;
+      }
       if (const auto prior = pairs_.find(a); prior != pairs_.end()) {
         if (prior->second != b) return false;
         continue;
@@ -227,17 +249,30 @@ class ReturnPair {
         const auto& right = flow_.instructions[y.instruction.value];
         const auto& first = body_.instructions[x.instruction.value];
         const auto& second = body_.instructions[y.instruction.value];
-        // Compare the raw suspension events before the retained arm goes
-        // through the ordinary synchronous yield protocol verifier. The
-        // observation IR itself represents these operations as NoOperation.
+        // Compare suspension kinds here and their ordered SSA inputs below.
+        // Register allocation can differ between the two copies. State changes
+        // also carry an immediate which is not part of the SSA input list.
         if (ObserveCoroutine(first, frame_.registers) || ObserveCoroutine(second, frame_.registers)) {
           const auto opcode = first.decoded.opcode;
           if (opcode != second.decoded.opcode ||
-              (opcode != abc::Opcode::kCREATEITERRESULTOBJ_V8_V8 &&
-               opcode != abc::Opcode::kSUSPENDGENERATOR_V8 &&
-               opcode != abc::Opcode::kRESUMEGENERATOR &&
-               opcode != abc::Opcode::kGETRESUMEMODE) ||
               !ObserveCoroutine(first, frame_.registers) || !ObserveCoroutine(second, frame_.registers)) return false;
+          switch (opcode) {
+            case abc::Opcode::kSETGENERATORSTATE_IMM8:
+              if (!async || first.decoded.operands[0].raw_bits != second.decoded.operands[0].raw_bits) return false;
+              break;
+            case abc::Opcode::kASYNCFUNCTIONAWAITUNCAUGHT_V8:
+            case abc::Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8:
+              if (!async) return false;
+              break;
+            case abc::Opcode::kCREATEITERRESULTOBJ_V8_V8:
+              if (async) return false;
+              break;
+            case abc::Opcode::kSUSPENDGENERATOR_V8:
+            case abc::Opcode::kRESUMEGENERATOR:
+            case abc::Opcode::kGETRESUMEMODE:
+              break;
+            default: return false;
+          }
         } else if (!SameAction(names_, left, right)) return false;
         const auto u = ssa_.Reads(a), v = ssa_.Reads(b);
         bool payload = false;
@@ -251,7 +286,7 @@ class ReturnPair {
           const auto resumed = [&](SsaValueId value) {
             const auto* def = std::get_if<InstructionValue>(&ssa_.Values()[Origin(value).value].origin);
             return def && body_.instructions[flow_.nodes[def->instruction.value].instruction.value].decoded.opcode ==
-                abc::Opcode::kRESUMEGENERATOR;
+                (async ? abc::Opcode::kASYNCGENERATORRESOLVE_V8_V8_V8 : abc::Opcode::kRESUMEGENERATOR);
           };
           if (!payload && (u.size() != 1 || v.size() != 1 || !resumed(u.front().value) ||
                            !resumed(v.front().value))) return false;
@@ -267,6 +302,7 @@ class ReturnPair {
       // RETURN. Continue comparison at each normal result's Commit.
       if (x.phase == ExceptionPhase::kCommit &&
           std::holds_alternative<AcquireIterator>(flow_.instructions[x.instruction.value].operation)) {
+        if (async) return false;
         const auto* left = Closed(x.instruction.value);
         const auto* right = Closed(y.instruction.value);
         if (left || right) {
@@ -346,6 +382,26 @@ class ReturnPair {
   }
 
  private:
+  bool Tail(const DelegateReturnPort& port, CompletionEdge edge) {
+    const auto& delegate = open_.delegate;
+    auto proof = ProveDelegateReturnTail(body_, delegate.begin, delegate.end,
+        delegate.origin.state, frame_, names_, flow_, dispatch_, ssa_, constants_, port, edge);
+    if (const auto* error = std::get_if<FunctionEmitError>(&proof)) {
+      if (*error != FunctionEmitError::kKind) throw *error;
+      return false;
+    }
+    const auto& tail = std::get<DelegateReturnTail>(proof);
+    // Projected rejection must use the same handler as delegation.
+    // A surrounding iterator's close handler requires a separate proof.
+    for (const auto& rejection : tail.rejections) {
+      const auto source = std::visit([](const auto& exit) { return exit.source; }, rejection);
+      const auto pc = body_.instructions[flow_.nodes[source.value].instruction.value].offset;
+      if (dispatch_.Find(pc) != dispatch_.Find(body_.instructions[delegate.begin].offset)) return false;
+    }
+    tails_.insert(tails_.end(), tail.members.begin(), tail.members.end());
+    return true;
+  }
+
   const GeneratorDelegate* Closed(std::size_t start) {
     const auto next = children_.lower_bound(start);
     if (next != children_.end() && next->first == start) return &next->second;
@@ -412,6 +468,7 @@ class ReturnPair {
   DelegateOrigins& state_origins_;
   std::map<std::size_t, GeneratorDelegate> children_;
   std::map<std::size_t, std::size_t> peers_;
+  std::vector<abc::CodeOffset> tails_;
   bool forwarded_ = false;
   std::map<ExceptionNodeId, ExceptionNodeId> pairs_;
   std::map<ExceptionNodeId, ExceptionNodeId> next_;

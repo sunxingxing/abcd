@@ -675,6 +675,12 @@ void MarkDelegateDefinitions(const abc::MethodBody& body, const analysis::Except
         yields = yields.subspan(1);
       if (!yields.empty() && delegate.begin < yields.front().prefix && yields.front().prefix <= i &&
           yields.front().suspend + yields.front().resume.protocol_size <= delegate.end) continue;
+      // Async cleanup suspensions have an independent await/yield proof.
+      // Their projected resume definitions are not iterator machinery.
+      if (const auto& route = delegate.origin.return_route; route &&
+          delegate.origin.execution == YieldExecution::kAsynchronous &&
+          body.instructions[i].offset >= route->cleanup && body.instructions[i].offset < route->payload &&
+          (protocol[i] == ProtocolPart::kResume || protocol[i] == ProtocolPart::kNextTransfer)) continue;
       if (!project || (delegate.origin.return_route && protocol[i] == ProtocolPart::kSource)) continue;
       if (const auto id = ssa.Write(node(i, ExceptionPhase::kCommit))) {
         // Native yield supplies the same completed value in acc. Every
@@ -791,7 +797,7 @@ void VerifyAsyncResumeModes(const abc::MethodBody& body, const abc::FrameLayout&
   };
   VerifyRetainedRegisterUses(original, ssa, visited, pending, kRetained,
       [&](std::size_t site, const SsaRead& use) {
-        return retained[site] && (transport.empty() || !transport[site]) &&
+        return retained[site] && !ProjectedReturn(protocol[site]) && (transport.empty() || !transport[site]) &&
             !(protocol[site] == ProtocolPart::kNextTransfer &&
                 std::holds_alternative<Accumulator>(ssa.Values()[use.value.value].slot));
       },
@@ -1691,6 +1697,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     std::vector<ProtocolPart> protocol(code.size(), ProtocolPart::kSource);
     std::vector<YieldProtocol> yields;
     yields.reserve(yield_count);
+    std::vector<std::size_t> private_sites;
     std::vector<GeneratorDelegate> delegates; delegates.reserve(yield_count);
     std::vector<analysis::AwaitRegion> await_regions;
     std::vector<AsyncYieldChecks> async_mode_tests;
@@ -1835,10 +1842,8 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
           delegate.origin.return_iterator = proved->acquisition;
           parsed = std::move(delegate);
         } else {
-          if (!asynchronous) {
-            if (!MatchDelegateReturnEffects(body, frame, *names, *original_flow, *registers, *open,
-                    original_dispatch, delegate_constants, delegate_origins, &arm))
-              return failure;
+          if (MatchDelegateReturnEffects(body, frame, *names, *original_flow, *registers, *open,
+                  original_dispatch, delegate_constants, delegate_origins, &arm)) {
             if (!arm) { failure.cause = Check::kReturnCleanup; return failure; }
             auto delegate = open->delegate;
             delegate.nested = std::move(arm->nested);
@@ -1848,6 +1853,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
                 code[arm->branch].offset, code[arm->cleanup].offset, terminal, terminal};
             parsed = std::move(delegate);
           } else {
+            if (!asynchronous) return failure;
             deferred = DeferredDelegate{code[i].offset, open->delegate.origin.continuation, port};
             break;
           }
@@ -1868,6 +1874,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         std::fill(protocol.begin() + arm->cleanup, protocol.begin() + arm->completion, ProtocolPart::kSource);
         for (auto copy : arm->pending_copies) protocol[copy] = ProtocolPart::kPayloadCopy;
         protocol[arm->completion] = ProtocolPart::kDelegateTerminal;
+        private_sites.insert(private_sites.end(), arm->private_sites.begin(), arm->private_sites.end());
         for (const auto& nested : delegate.nested) {
           std::fill(retained.begin() + nested.begin + 1, retained.begin() + nested.end, 0);
           std::fill(protocol.begin() + nested.begin, protocol.begin() + nested.end, ProtocolPart::kResume);
@@ -1886,8 +1893,19 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         return GeneratorCompletionFailure{Error::kKind, Check::kDelegateCleanup, deferred->port};
       };
       const auto implicit_exit = explicit_exit.value_or(handler - kAsyncExitSize);
+      // Restore only the selected source cleanup for await discovery.
+      // Keep the delegate sealed against unrelated control-flow entries.
+      const auto seal_cleanups = [&](bool sealed) {
+        for (const auto& delegate : delegates) {
+          if (!delegate.origin.return_route) continue;
+          for (auto i = delegate.begin; i < delegate.end; ++i)
+            if (protocol[i] == ProtocolPart::kSource) interior[i] = sealed;
+        }
+      };
+      seal_cleanups(false);
       auto found = analysis::FindAwaitRegions(body, profile, frame.registers,
           explicit_exit ? std::optional{code[*explicit_exit].offset} : std::nullopt, interior);
+      seal_cleanups(true);
       if (const auto* error = std::get_if<analysis::AwaitRegionFailure>(&found)) {
         const auto check = error->kind == analysis::AwaitRegionError::kUnsupportedShape
             ? Check::kAwaitLayout : Check::kProjection;
@@ -2390,8 +2408,9 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         auto& site = result.body.instructions.back();
         const auto size = site.decoded.size;
         if (protocol[i] == ProtocolPart::kDelegateSave) {
-          // A recycled state slot is legal only after the SSA audit above.
-          Require(!spill && (verified_resume_registers || resume_failure));
+          // Synchronous SSA is checked above. Async delegates must pass
+          // VerifyAsyncResumeModes before this projection can be published.
+          Require(!spill && (verified_resume_registers || resume_failure || (asynchronous && async_registers)));
           spill = site.decoded;
         } else if (protocol[i] == ProtocolPart::kDelegateReload) {
           Require(spill.has_value());
@@ -2564,6 +2583,14 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       const auto cover_async_writes = [&] {
         if (!asynchronous || indexed_async_writes) return;
         indexed_async_writes = true;
+        // Only successful protocol commits can end a prior resume probe.
+        // Delegate and settlement proofs own the reads. VerifyAsyncResumeModes
+        // checked that no retained observer consumes the private definition.
+        if (!private_sites.empty()) {
+          covered.resize(code.size());
+          for (auto i : private_sites)
+            if (!retained[i] && protocol[i] == ProtocolPart::kResume) covered[i] = 1;
+        }
         // A direct yield with no RETURN cleanup has no source observer
         // inside its protocol. Its role-specific NEXT and handler probes
         // independently cover native paths bypassing each private write.

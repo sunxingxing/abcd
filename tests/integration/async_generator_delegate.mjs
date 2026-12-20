@@ -258,6 +258,59 @@ function checkSyncPorts(abc, preserves, otherReturn = false, escapes = true, nes
 
 try {
   for (const opt of [0, 1, 2]) {
+    for (const [form, cleanup] of [['argument', 'yield marker;'], ['constant', 'yield 42;'],
+        ['prefix', 'yield marker;'], ['call', 'notify();']]) {
+      const base = join(temporary, `async-cleanup-${form}-O${opt}`);
+      const source = `export async function* run(input, marker, notify) {
+        try { ${form === 'prefix' ? 'yield await notify();' : ''} yield* input; } finally { ${cleanup} }
+      }`;
+      writeFileSync(base + '.js', source);
+      const abc = base + '.abc';
+      execFileSync(compiler, ['--module', '--merge-abc', '--extension=js', '--target-api-version=18',
+        `--opt-level=${opt}`, `--output=${abc}`, base + '.js']);
+      const [ports] = inspectReturns(abc);
+      assert.ok(ports?.paired, base);
+      const record = exportRecord(abc, base);
+      assert.equal(record.source_status, 5, JSON.stringify(record.source_failure));
+      const text = readFileSync(join(base, record.approximate_source), 'utf8');
+      assert.match(text, /APPROXIMATE/);
+      const {run} = await import('data:text/javascript,' + encodeURIComponent(text));
+      for (const closes of [true, false]) {
+        for (const action of ['next', 'return', 'throw']) {
+          const events = [];
+          const input = { [Symbol.asyncIterator]() { return this; },
+            async next() { return {value: 5, done: false}; } };
+          if (closes) input.return = async value => ({value: value + 2, done: true});
+          const it = run(input, 37, () => events.push('notify'));
+          if (form === 'prefix') assert.deepEqual(await it.next(), {value: 1, done: false});
+          assert.deepEqual(await it.next(), {value: 5, done: false});
+          const result = await it.return(11);
+          const completed = {value: closes ? 13 : 11, done: true};
+          if (form === 'call') {
+            assert.deepEqual(result, completed);
+            assert.deepEqual(events, ['notify']);
+            continue;
+          }
+          const suspended = {value: form === 'constant' ? 42 : 37, done: false};
+          assert.deepEqual(result, suspended);
+          if (action === 'throw') {
+            // The original handler also covers the inlined cleanup.
+            assert.deepEqual(await it.throw(19), suspended);
+            await assert.rejects(it.next(), error => error === 19);
+          } else {
+            assert.deepEqual(await it[action](8), action === 'next' ? completed : {value: 8, done: true});
+          }
+        }
+      }
+      for (const role of ['without_method', 'completed_method']) {
+        const changed = base + '-' + role + '.abc';
+        changePendingReturn(abc, changed, ports[role]);
+        assert.equal(inspectReturns(changed)[0]?.paired, false);
+        assert.equal(exportRecord(changed, changed + '-out').source_status, 3);
+      }
+    }
+  }
+  for (const opt of [0, 1, 2]) {
     for (const [name, cleanup, preserves, otherReturn] of [
       ['conditional', 'if (flag) cleanup();', true],
       ['guarded', 'try { if (flag) cleanup(() => other); } catch (error) { cleanup(error); }', true],
