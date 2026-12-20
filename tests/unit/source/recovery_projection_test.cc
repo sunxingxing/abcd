@@ -484,7 +484,7 @@ void FixedRecoveryInputs() {
 // Independent source programs exercise control/value feedback. Their domains
 // are checked against literal language outcomes, then emitted source is run
 // against separately written JS, never against this graph or its facts.
-std::pair<std::uint64_t,std::size_t> ControlCompletions(unsigned form,bool reverse,bool split,
+std::pair<std::uint64_t,std::size_t> CheckControlCompletions(unsigned form,bool reverse,bool split,
     unsigned copies,bool original,bool emit=false) {
   Fixture f(0,false);auto& tree=f.tree;
   const auto expr=[&](TreeExpression node,FlowValueEquation equation=UnknownFlowValue{}) {
@@ -8846,10 +8846,10 @@ int main(int argc,char** argv) {
   }
   if(argc==2&&std::string_view(argv[1])=="--control-paths") {
     for(unsigned form=0;form<10;++form)for(bool original:{false,true})for(bool reverse:{false,true})for(bool split:{false,true})
-      ControlCompletions(form,reverse,split,0,original,true);
-    for(unsigned form:{4U,5U})for(bool reverse:{false,true})ControlCompletions(form,reverse,false,1,false,true);
+      CheckControlCompletions(form,reverse,split,0,original,true);
+    for(unsigned form:{4U,5U})for(bool reverse:{false,true})CheckControlCompletions(form,reverse,false,1,false,true);
     for(unsigned copies:{200U,201U,400U,800U})for(bool reverse:{false,true})
-      ControlCompletions(0,reverse,false,copies,false,true);
+      CheckControlCompletions(0,reverse,false,copies,false,true);
     return 0;
   }
   if(argc==2&&std::string_view(argv[1])=="--closure-raw") {
@@ -8953,11 +8953,11 @@ int main(int argc,char** argv) {
   }
   for(unsigned form=0;form<4;++form){ScopeExitSource(form,0,false,false);ScopeExitSource(form,0,false,false,true);}
   for(unsigned form=0;form<10;++form)for(bool original:{false,true})for(bool reverse:{false,true})for(bool split:{false,true})
-    ControlCompletions(form,reverse,split,0,original);
-  for(unsigned form:{4U,5U})for(bool reverse:{false,true})ControlCompletions(form,reverse,false,1,false);
+    CheckControlCompletions(form,reverse,split,0,original);
+  for(unsigned form:{4U,5U})for(bool reverse:{false,true})CheckControlCompletions(form,reverse,false,1,false);
   std::pair<std::uint64_t,std::size_t> control_cost{};
   for(unsigned copies:{200U,201U,400U,800U}) {
-    const auto cost=ControlCompletions(0,false,false,copies,false);Check(cost==ControlCompletions(0,true,false,copies,false));
+    const auto cost=CheckControlCompletions(0,false,false,copies,false);Check(cost==CheckControlCompletions(0,true,false,copies,false));
     if(control_cost.first){const double ratio=copies==201?1.1:2.5;Check(cost.first<control_cost.first*ratio);Check(cost.second<control_cost.second*ratio);}
     control_cost=cost;std::cout<<"control copies="<<copies<<" work="<<cost.first<<" bytes="<<cost.second<<'\n';
   }
