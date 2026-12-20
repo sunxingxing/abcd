@@ -162,6 +162,24 @@ try {
   assert.equal(record.source_omitted_members,undefined);
   const text = readFileSync(join(out,record.source ?? record.approximate_source),'utf8');
   const {Fixture} = await load(text);
+  // A close fault selects the Ark shared function environment. A next
+  // fault keeps the ordinary receiver slot (see break_close_frame.mjs).
+  if (numeric) for (const phase of ['next', 'close']) {
+   const instance = new Fixture();
+   const fault = new Error('close');
+   const events = [];
+   const iterable = {[Symbol.iterator]() {
+    return {next() { if (phase === 'next') throw fault; return {value: 1, done: false}; },
+            return() { events.push('close'); throw fault; }};
+   }};
+   const result = instance.run(iterable, value => {
+    if (value === fault) events.push('caught');
+    return value;
+   });
+   assert.deepEqual(events, phase === 'next' ? ['caught'] : ['close', 'caught'], label);
+   const shared = function () { 'use sendable'; }.constructor;
+   assert.equal((result.pair ?? result).value, phase === 'next' ? instance : shared, label);
+  }
   for (const nonempty of [true,false]) {
    const instance = new Fixture();
    const input = nonempty ? (numeric ? [1] : [[1]]) : [];
