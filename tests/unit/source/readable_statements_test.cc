@@ -120,6 +120,26 @@ void CheckControlSurface() {
   }
   tail.statements.push_back({ReturnStmt{},{0}});
   Check(Plan(tail).statements[1].branch == ReadableBranch::kFallthroughReturn);
+  // The continuing side of a terminal split has the same completion
+  // as the function tail. Reversing the split must retain that fact.
+  for (bool reverse : {false,true}) {
+    auto split = tail;
+    split.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+    split.statements.push_back({BlockStmt{{7},11,1},{0}});
+    split.statements.push_back({ReturnStmt{},{0}});
+    split.children.push_back({18});
+    auto& outer = std::get<IfStmt>(split.statements[1].statement);
+    outer.alternate = StmtId{17};
+    if (reverse) std::swap(outer.consequent,*outer.alternate);
+    const auto selected = Plan(split);
+    Check(selected.statements[1].branch ==
+          (reverse ? ReadableBranch::kEndThen : ReadableBranch::kEndElse));
+    Check(selected.statements[4].branch == ReadableBranch::kFallthroughReturn);
+    Check(Print(split).find("if (!true) { return; }") != std::string::npos);
+    // A real effect after the split breaks the normal completion edge.
+    split.statements[16].statement = DebuggerStmt{};
+    Check(Plan(split).statements[4].branch == ReadableBranch::kKeep);
+  }
   const auto guarded_tail = Print(tail);
   Check(guarded_tail.find("if (!true) { return; }") != std::string::npos);
   Check(guarded_tail.find("\n\n") == std::string::npos);
@@ -298,6 +318,18 @@ void CheckControlSurface() {
   // Forwarded case expressions retain their original print sites. A
   // forwarded selector or an argument-bearing factory is not covered.
   members.expressions[1].expression = SymbolExpr{{0}};
+  // A projected name stays at its original case site. It is not a
+  // constant and cannot license caching a selector visible to a getter.
+  evidence.b.replacements[1] = ExprId{12};
+  members.expressions[12].expression = SymbolExpr{{0}};
+  Check(dispatch());
+  evidence.b.scope_uses[0].closed_storage = false;
+  Check(!dispatch());
+  evidence.b.replacements[1] = ExprId{5};
+  Check(dispatch());
+  evidence.b.scope_uses[0].closed_storage = true;
+  members.expressions[12].expression = CallExpr{{13},{0,0},CallReference::kValue};
+  std::get<CallExpr>(members.expressions[12].expression).arguments.count = 1;
   evidence.b.replacements[1] = ExprId{14};
   Check(!dispatch());
   std::get<CallExpr>(members.expressions[12].expression).arguments.count = 0;
