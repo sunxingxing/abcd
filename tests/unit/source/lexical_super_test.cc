@@ -74,6 +74,19 @@ bool Pass(const FunctionTree& tree) {
 }
 }
 int main() {
+  {
+    auto literal = Make();
+    auto& method = literal.members[1].tree;
+    method.home_object = HomeObjectBinding::kObject;
+    Check(!Pass(literal));  // An arrow cannot own a new home.
+    method.callable = CallableKind::kMethod;
+    Check(!Pass(literal));  // Captured outer this is a different receiver.
+    method.expressions[0].expression = ThisExpr{method.owner};
+    Check(Pass(literal));
+    Check(!Pass(method));  // No enclosing literal in standalone output.
+    method.expressions[0].expression = ThisExpr{literal.members[0].tree.owner};
+    Check(!Pass(literal));
+  }
   auto replaced = Make(3);
   replaced.members[1].tree.invocation = InvocationForm::kReceiverMethod;
   Check(!Pass(replaced));

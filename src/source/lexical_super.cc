@@ -66,7 +66,9 @@ class Check {
           Require(homes[id.value].owner.has_value(), Error::kHomeObject);
       }
       auto& home = homes[id.value];
-      if (tree.home_object == HomeObjectBinding::kClass) home = {tree.owner};
+      if (tree.home_object == HomeObjectBinding::kObject)
+        Require(id != family.root && IsMethodCallable(tree.callable), Error::kHomeObject);
+      if (tree.home_object == HomeObjectBinding::kClass || tree.home_object == HomeObjectBinding::kObject) home = {tree.owner};
       if (tree.invocation != InvocationForm::kDeclared) home.replaced = true;
       if (home.owner) Collect(tree, family.members[id.value].flow.original.get(), *home.owner, receivers, home.replaced);
     }
@@ -75,7 +77,8 @@ class Check {
     return Solve();
   }
   std::monostate Run(const FunctionTree& tree, const OriginalFlow* original) {
-    Require(tree.home_object != HomeObjectBinding::kLexicalClass, Error::kHomeObject);
+    Require(tree.home_object != HomeObjectBinding::kLexicalClass &&
+        tree.home_object != HomeObjectBinding::kObject, Error::kHomeObject);
     if (tree.home_object == HomeObjectBinding::kClass) Collect(tree, original, tree.owner, {});
     if (obligations_.empty()) return {};
     for (const auto& node : tree.expressions) {

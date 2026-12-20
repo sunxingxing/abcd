@@ -316,7 +316,7 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
           // object-literal method (`{ m() {} }`) inside this body; class
           // methods are only roots of class-context families.
           (&member != &family.members[family.root.value] && IsMethodCallable(member.tree.callable) &&
-           member.tree.home_object == HomeObjectBinding::kNone) ||
+           member.tree.home_object == HomeObjectBinding::kObject) ||
           (&member == &family.members[family.root.value] && root.ClassContext() &&
            (IsMethodCallable(member.tree.callable) || member.tree.callable == CallableKind::kBaseConstructor ||
             member.tree.callable == CallableKind::kDerivedConstructor)), Error::kCallable);
@@ -327,7 +327,8 @@ std::variant<PreparedFamily, FamilyPrepareFailure> PreparedFamily::Finish(
            family.members[parent->function.value].tree.home_object == HomeObjectBinding::kLexicalClass);
       Require(member.tree.home_object ==
           ((&member == &family.members[family.root.value] && root.ClassContext()) ?
-              HomeObjectBinding::kClass : lexical ? HomeObjectBinding::kLexicalClass :
+              HomeObjectBinding::kClass : parent && IsMethodCallable(member.tree.callable) ?
+              HomeObjectBinding::kObject : lexical ? HomeObjectBinding::kLexicalClass :
               HomeObjectBinding::kNone), Error::kCallable);
       if (const auto& frame = member.tree.conditional_binding_join) {
         // A proved frame selection can survive family preparation. Record

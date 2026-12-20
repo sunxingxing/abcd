@@ -299,7 +299,35 @@ try {
     assert.equal(iterator.next(), true);
     assert.throws(() => new iterator[Symbol.iterator](), TypeError);
     assert.deepEqual(Reflect.ownKeys(iterator), ['next', Symbol.iterator]);
-    assert.notEqual(recover(`super-O${level}`, superMethod, level).record.source_status, 0);
+    for (const [form, input] of [
+      ['computed', superMethod],
+      ['buffered', `export function build() { return {probe() { return super.answer; }}; }`],
+      ['getter', `export function build() { return {get probe() { return super.answer; }}; }`],
+      ['installed', `export function build(key, proto) {
+        return {__proto__: proto, probe(v) { super.score = v; return super.read(); }};
+      }`],
+    ]) {
+      const recovered = recover(`super-${form}-O${level}`, input, level);
+      assert.equal(recovered.record.source_status, 0, JSON.stringify(recovered.record.source_failure));
+      const {build} = await load(recovered.source);
+      const key = form === 'computed' ? Symbol('query') : 'probe';
+      const prototype = delta => ({
+        get answer() { return this.data + delta; },
+        set score(v) { this.data = v + delta; },
+        read() { return this.data; },
+      });
+      const obj = build(key, prototype(1));
+      if (form !== 'installed') Object.setPrototypeOf(obj, prototype(1));
+      const receiver = {data: 10, answer: -1, read() { throw new Error(); }};
+      const method = form === 'getter' ? Object.getOwnPropertyDescriptor(obj, key).get : obj[key];
+      assert.equal(method.call(receiver, 10), 11);
+      Object.setPrototypeOf(obj, prototype(5));
+      assert.equal(method.call(receiver, 10), 15);
+      assert.equal(receiver.data, form === 'installed' ? 15 : 10);
+      assert.equal(obj.data, undefined);
+      Object.setPrototypeOf(obj, null);
+      assert.throws(() => method.call(receiver, 10), TypeError);
+    }
     const restoredSpread = recover(`spread-methods-O${level}`, spreadMethods, level);
     assert.equal(restoredSpread.record.source_status, 0, JSON.stringify(restoredSpread.record.source_failure));
     const actualSpread = await load(restoredSpread.source);

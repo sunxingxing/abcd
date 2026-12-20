@@ -1689,7 +1689,8 @@ class OperandCheck {
   }
   void PropertyReceiver(analysis::PropertyLookup lookup, ExprId access, ExprId base) {
     if (lookup == analysis::PropertyLookup::kSuper) {
-      RequireMeaning(tree_.home_object == HomeObjectBinding::kClass ||
+      RequireMeaning(tree_.home_object == HomeObjectBinding::kObject ||
+          tree_.home_object == HomeObjectBinding::kClass ||
           tree_.home_object == HomeObjectBinding::kLexicalClass, Error::kSuperHomeObject);
       RequireMeaning(SuperReceiverForm(tree_, base).has_value(), Error::kSuperReceiver);
     }
