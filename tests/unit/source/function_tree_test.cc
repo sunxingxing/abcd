@@ -1521,6 +1521,51 @@ void PreserveReferenceGuards() {
   }
 }
 
+void BoundedNestedGuard() {
+  using namespace analysis;
+  // The outer condition has two effectful arms. Both inner misses
+  // converge on write 4, which must stay outside the conjunction.
+  Fixture f;
+  for (std::uint32_t b = 0; b < 3; ++b) {
+    const auto read = f.Add(b, 0, b*10, ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}}, kRead);
+    const auto test = f.Add(b, 1, b*10+1, ValueBinary{BinaryOperator::kStrictEqual}, true,
+        {{OperandRole::kLeft, *f.graph.ops[read.value].result}, {OperandRole::kRight, SpecialValue::kUndefined}});
+    f.Add(b, 2, b*10+2, ValueBranch{UnaryOperator::kTrueOrNonzeroNumber}, false,
+          {{OperandRole::kCondition, *f.graph.ops[test.value].result}});
+  }
+  for (std::uint32_t b = 3; b < 6; ++b) {
+    f.Add(b, 0, b*10, ValueNamedWrite{{0}}, false,
+          {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, analysis::IntegerLiteral{static_cast<int>(b)}}}, kWrite);
+    f.Add(b, 1, b*10+1, ValueJump{}, false, {});
+  }
+  f.Add(6, 0, 60, ValueReturn{}, false, {{OperandRole::kReturnValue, SpecialValue::kUndefined}});
+  f.graph.blocks = {{{0},3,{0},2}, {{3},3,{2},2}, {{6},3,{4},2}, {{9},2,{6},1},
+                    {{11},2,{7},1}, {{13},2,{8},1}, {{15},1,{9},0}};
+  f.graph.edges = {{{0},{1},FlowEdgeKind::kTaken,0}, {{0},{5},FlowEdgeKind::kFallthrough,1},
+      {{1},{2},FlowEdgeKind::kTaken,0}, {{1},{4},FlowEdgeKind::kFallthrough,1},
+      {{2},{3},FlowEdgeKind::kTaken,0}, {{2},{4},FlowEdgeKind::kFallthrough,1},
+      {{3},{4},FlowEdgeKind::kFallthrough,0}, {{4},{6},FlowEdgeKind::kFallthrough,0},
+      {{5},{6},FlowEdgeKind::kFallthrough,0}};
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    auto oriented = f;
+    for (unsigned b = 0; b < 3; ++b)
+      if (mask & (1U << b)) std::swap(oriented.graph.edges[2*b].target, oriented.graph.edges[2*b+1].target);
+    auto tree = std::get<ConstructedFunction>(oriented.Build()).tree;
+    Check(std::holds_alternative<TreeSemantics>(oriented.Verify(tree)));
+    const auto& body = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+    const auto& outer = std::get<IfStmt>(tree.statements[tree.children[body.first_child].value].statement);
+    Check(outer.alternate.has_value());
+    const auto arm = mask & 1U ? *outer.alternate : outer.consequent;
+    const auto& block = std::get<BlockStmt>(tree.statements[arm.value].statement);
+    Check(block.child_count == 2);
+    const auto& guard = std::get<IfStmt>(tree.statements[tree.children[block.first_child].value].statement);
+    const auto& both = std::get<LogicalExpr>(tree.expressions[guard.condition.value].expression);
+    Check(!guard.alternate && both.operation == TreeLogical::kAnd);
+    std::swap(tree.children[block.first_child], tree.children[block.first_child+1]);
+    Check(std::holds_alternative<TreeSemanticError>(oriented.Verify(tree)));
+  }
+}
+
 void SequencedGuard() {
   using namespace analysis;
   // An effect in an earlier basic block precedes both receiver reads.
@@ -2807,6 +2852,7 @@ int main(int argc,char** argv) {
   ComputedStoreTree();
   EmptyTakenBranch();
   PreserveReferenceGuards();
+  BoundedNestedGuard();
   SequencedGuard();
   SharedConditionTree();
   PredicateEvidence();

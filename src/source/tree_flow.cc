@@ -1136,6 +1136,10 @@ class FlowCheck {
       }
       if (part != &root) {
         Require(decision_branches_[at] == kPendingGuard, Error::kPlacement);
+        if (control_.forward_regions) {
+          Require(!forward_prefixes_[part->block.value].value_or(0) &&
+                  std::holds_alternative<std::monostate>(next.synthetic), Error::kControl);
+        }
         decision_branches_[at] = 0;
         --pending_guards_;
         for (auto i = block.first_op.value; i < at; ++i) {
@@ -1169,6 +1173,14 @@ class FlowCheck {
       std::uint32_t empty = 0;
       const analysis::EdgeId selected{block.first_edge.value + (taken ? 0U : 1U)};
       if (!more) {
+        // A nested guard must finish inside this arm, at its original
+        // physical continuation, before control returns to the parent.
+        if (parent != tree_.body || control_.forward_regions) {
+          Require(root.next.has_value(), Error::kControl);
+          const auto& join = control_.nodes[root.next->value];
+          Require(std::holds_alternative<std::monostate>(join.synthetic) &&
+                  join.block == miss, Error::kControl);
+        }
         Arm(body, syntax.consequent, TreeOriginId{graph_.ops[root_op.value].origin.value}, selected, pending);
         return true;
       }
@@ -3112,8 +3124,7 @@ class FlowCheck {
         Require(expression != nullptr, Error::kPlacement); flow_.expressions[i] = *expression;
       } else if (evaluation_.operations[i].kind == EvaluationKind::kRoot &&
           analysis::IsValueOperation<analysis::ValueBranch>(op.operation) &&
-          std::holds_alternative<ExprId>(placement) && !exceptions_ && !control_.switches &&
-          !control_.forward_regions && control_.loops.empty() && control_.forwarding.empty() &&
+          std::holds_alternative<ExprId>(placement) && !exceptions_ && SupportsGuardChains(control_) &&
           (logical_branches_.empty() || !logical_branches_[i])) {
         decision_branches_[i] = kPendingGuard;
         ++pending_guards_;
