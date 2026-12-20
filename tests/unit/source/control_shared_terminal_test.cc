@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/control_skeleton.h"
+#include "../../../src/source/control_reaching.h"
 
 #include <array>
 #include <cassert>
@@ -56,6 +57,60 @@ analysis::ValueProgram Split(const analysis::ValueProgram& graph) {
 void Rejected(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   assert(std::holds_alternative<ControlError>(VerifyControlPlan(graph, plan)));
 }
+// Two predecessors reach the same conditional subtree. Either its
+// taken edge reaches the continuation or its miss completes abruptly.
+// Keep an independent path straight to the continuation as well.
+void ConditionalContinuation() {
+  std::vector<Targets> targets(6);
+  targets[0] = {1, 2};
+  targets[1] = {3, 4};
+  targets[2] = {3, {}};
+  targets[3] = {4, 5};
+  const auto graph = Graph(targets);
+  const ControlGraphView original(graph);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> arcs;
+  for (std::uint32_t i = 0; i < original.NodeCount(); ++i) nodes.push_back(original.Node({i}));
+  for (std::uint32_t i = 0; i < original.ArcCount(); ++i) arcs.push_back(original.Arc({i}));
+  const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+  const auto query = [&] {
+    return ReachingConditions::Analyze(view, {0}, {4}, std::pmr::get_default_resource());
+  };
+  for (const auto kind : {AbruptKind::kReturn, AbruptKind::kThrow,
+                           AbruptKind::kBreak, AbruptKind::kContinue}) {
+    nodes[5].MarkAbrupt(kind);
+    const auto result = query();
+    assert(result && result->Follow(0, 6) == 4);
+    assert(result->Follow(1, 4) == 4 && result->Follow(3, 4) == 4);
+    assert(!result->Follow(3, 5) && !result->Follow(2, 4) && !result->Follow(4, 4));
+  }
+  nodes[5].MarkAbrupt(AbruptKind::kOpaque);
+  assert(!query());
+  nodes[5].termination = ControlTermination::kNormal;
+  assert(!query());
+  nodes[5].termination = ControlTermination::kExitless;
+  assert(!query());
+  nodes[5] = original.Node({5});
+  for (const auto completion : {ControlCompletion::kPreserving, ControlCompletion::kAfterClose}) {
+    nodes[3].completion = completion;
+    assert(!query());
+  }
+  nodes[3] = original.Node({3});
+  nodes[3].try_transfer = true;
+  assert(!query());
+  nodes[3] = original.Node({3});
+  nodes[3].prefix = ControlPrefixPlacement::kLinearDeclaration;
+  assert(!query());
+  nodes[3] = original.Node({3});
+  const auto miss = nodes[3].first_arc.value + 1;
+  arcs[miss].target = {4}; // Every path now reaches the same ordinary postdominator.
+  assert(!query());
+  arcs[miss].target = {1}; // No interpretation as an acyclic expression.
+  assert(!query());
+  arcs[miss] = original.Arc({miss});
+  assert(query());
+}
+
 void CompletionKinds() {
   ControlVertex normal{};
   ControlCompletions kinds(normal);
@@ -245,6 +300,7 @@ void Check(std::uint32_t count) {
 }
 }  // namespace
 int main() {
+  ConditionalContinuation();
   CompletionKinds();
   MixedPredicateQueries();
   MultiExit();
