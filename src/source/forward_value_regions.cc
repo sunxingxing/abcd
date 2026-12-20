@@ -178,73 +178,98 @@ struct Projection {
   }
 };
 
-Projection LocalProjection(ControlGraphView graph, const ForwardValueRegion& region,
-    std::size_t index, std::span<const Membership> members) {
-  Projection local;
-  const auto count = static_cast<std::uint32_t>(region.blocks.size() - 1);
-  local.blocks.resize(region.blocks.size());
-  std::uint32_t arcs = 0;
-  for (std::uint32_t i = 0; i < count; ++i) {
-    auto node = graph.Node(region.blocks[i]);
-    // A genuine abrupt or exitless port prevents this region from having a
-    // single continuation. Every operation remains in exactly one real block.
-    Require(node.arc_count && node.termination == ControlTermination::kNormal &&
-        (graph.Kind() != ControlViewKind::kProjection || node.prefix == ControlPrefixPlacement::kLinear));
-    const auto degree = node.arc_count;
-    node.first_arc = {arcs};
-    local.blocks[i] = node;
-    arcs += degree;
-  }
-  local.blocks[count] = {{arcs}, 0};
-  local.arcs.resize(arcs);
-  for (std::uint32_t i = 0; i < count; ++i) {
-    const auto node = graph.Node(region.blocks[i]);
-    for (std::uint32_t j = 0; j < node.arc_count; ++j) {
-      const EdgeId site{node.first_arc.value + j};
-      const auto arc = graph.Arc({site.value});
-      const auto target = members[arc.target.value];
-      Require(arc.target == region.blocks.back() || (target && target->region == index));
-      const auto inside = local.blocks[i].first_arc.value + j;
-      local.arcs[inside] = {{i}, arc.target == region.blocks.back() ? ControlNodeId{count} : target->local,
-          arc.kind, arc.successor};
+// Only the row storage survives between siblings. A view expires at
+// the next projection, including after a refused proposal. Its control
+// skeleton owns translated IDs and never retains either borrowed span.
+class LocalProjection {
+ public:
+  explicit LocalProjection(std::pmr::memory_resource* scratch) : blocks_(scratch), arcs_(scratch) {}
+
+  ControlGraphView Project(ControlGraphView graph, const ForwardValueRegion& region,
+                           std::size_t index, std::span<const Membership> members) {
+    const auto count = static_cast<std::uint32_t>(region.blocks.size() - 1);
+    blocks_.resize(region.blocks.size());
+    arcs_.clear();
+    // The header has two arms; every other member has at least one.
+    if (!arcs_.capacity()) arcs_.reserve(region.blocks.size());
+    for (std::uint32_t i = 0; i < count; ++i) {
+      auto node = graph.Node(region.blocks[i]);
+      // Only the exclusive continuation may be a terminal port.
+      Require(node.arc_count && node.termination == ControlTermination::kNormal &&
+          (graph.Kind() != ControlViewKind::kProjection || node.prefix == ControlPrefixPlacement::kLinear));
+      const auto first = node.first_arc.value;
+      Require(first <= graph.ArcCount() && node.arc_count <= graph.ArcCount() - first);
+      node.first_arc = {static_cast<std::uint32_t>(arcs_.size())};
+      blocks_[i] = node;
+      for (std::uint32_t j = 0; j < node.arc_count; ++j) {
+        const auto arc = graph.Arc({first + j});
+        Require(arc.source == region.blocks[i] && arc.successor == j && arc.target.value < members.size());
+        const auto& target = members[arc.target.value];
+        const bool leaves = arc.target == region.blocks.back();
+        Require(leaves || (target && target->region == index));
+        arcs_.push_back({{i}, leaves ? ControlNodeId{count} : target->local, arc.kind, arc.successor});
+      }
     }
+    blocks_[count] = {{static_cast<std::uint32_t>(arcs_.size())}, 0};
+    return ControlGraphView(ControlProjection{graph.Revision(), graph.CfgRevision(), blocks_, arcs_});
   }
-  return local;
-}
+
+ private:
+  std::pmr::vector<ControlVertex> blocks_;
+  std::pmr::vector<ControlLink> arcs_;
+};
 
 struct EnclosingProjection {
   Projection graph;
   std::vector<ControlNodeId> originals, entries;
   std::vector<NestedForwardTransfer> transfers;
+  std::optional<analysis::WorkBlockId> declaration;
+  std::vector<analysis::WorkBlockId> captures;
+
+  std::optional<ForwardCaptureScopeDemand> Scope() const {
+    if (!declaration) return {};
+    return ForwardCaptureScopeDemand{*declaration, captures};
+  }
 };
 
 EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const ForwardValueRegion> regions,
     std::span<const Membership> members, std::span<const ControlNodeId> entries,
-    std::span<const NestedForwardTransfer> transfers) {
+    std::span<const NestedForwardTransfer> transfers,
+    std::optional<ForwardCaptureScopeDemand> scope = {}) {
   EnclosingProjection outer;
-  std::vector<std::optional<ControlNodeId>> position;
-  std::vector<std::optional<std::size_t>> continuations;
-  position.resize(graph.NodeCount());
-  continuations.resize(graph.NodeCount());
+  constexpr auto absent = std::numeric_limits<std::uint32_t>::max();
+  Require(graph.NodeCount() < absent && regions.size() <= graph.NodeCount());
+  struct Row {
+    std::uint32_t position = absent;
+    std::uint32_t continuation = absent;
+  };
+  PhaseArena scratch;
+  std::pmr::vector<Row> rows(graph.NodeCount(), &scratch);
+  const auto position = [&](std::uint32_t original) {
+    Require(original < rows.size() && rows[original].position != absent);
+    return ControlNodeId{rows[original].position};
+  };
   for (std::size_t r = 0; r < regions.size(); ++r) {
     const auto join = regions[r].blocks.back();
-    Require(!continuations[join.value]);
-    continuations[join.value] = r;
+    Require(rows[join.value].continuation == absent);
+    rows[join.value].continuation = static_cast<std::uint32_t>(r);
   }
   // Independent entry/exit census on every original edge. The continuation
   // has no external predecessor, so a contracted atom's sole successor can
   // remain adjacent without a synthetic transfer carrying a fictitious edge.
   for (std::uint32_t i = 0; i < graph.ArcCount(); ++i) {
     const auto arc = graph.Arc({i});
-    const auto from = members[arc.source.value], to = members[arc.target.value];
-    if (const auto continuation = continuations[arc.target.value])
-      Require(from && from->region == *continuation);
+    Require(arc.source.value < members.size() && arc.target.value < members.size());
+    const auto& from = members[arc.source.value];
+    const auto& to = members[arc.target.value];
+    const auto continuation = rows[arc.target.value].continuation;
+    if (continuation != absent) Require(from && from->region == continuation);
     if (to && to->local.value) Require(from && from->region == to->region);
   }
   std::uint32_t count = 0, arcs = 0;
   for (std::uint32_t i = 0; i < graph.NodeCount(); ++i) {
     if (members[i] && members[i]->local.value) continue;
-    position[i] = ControlNodeId{count++};
+    rows[i].position = count++;
     arcs += members[i] ? 1 : graph.Node({i}).arc_count;
   }
   outer.originals.resize(count);
@@ -253,14 +278,13 @@ EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const Forw
   outer.graph.originals.resize(arcs);
   std::uint32_t first = 0;
   for (std::uint32_t i = 0; i < graph.NodeCount(); ++i) {
-    if (!position[i]) continue;
-    const auto id = *position[i];
+    if (rows[i].position == absent) continue;
+    const ControlNodeId id{rows[i].position};
     outer.originals[id.value] = {i};
     if (const auto member = members[i]) {
-      const auto target = position[regions[member->region].blocks.back().value];
-      Require(target.has_value());
+      const auto target = position(regions[member->region].blocks.back().value);
       outer.graph.blocks[id.value] = {{first}, 1};
-      outer.graph.arcs[first++] = {id, *target, analysis::FlowEdgeKind::kFallthrough, 0};
+      outer.graph.arcs[first++] = {id, target, analysis::FlowEdgeKind::kFallthrough, 0};
       continue;
     }
     auto node = graph.Node({i});
@@ -269,17 +293,16 @@ EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const Forw
     outer.graph.blocks[id.value] = node;
     for (std::uint32_t j = 0; j < node.arc_count; ++j) {
       const auto arc = graph.Arc({original + j});
-      const auto target = position[arc.target.value];
-      Require(target.has_value());
-      outer.graph.arcs[first] = {id, *target, arc.kind, arc.successor};
+      const auto target = position(arc.target.value);
+      outer.graph.arcs[first] = {id, target, arc.kind, arc.successor};
       outer.graph.originals[first++] = EdgeId{original + j};
     }
   }
   Require(first == arcs);
   const auto retain = [&](ControlNodeId node, bool enters_region) {
-    Require(node.value < position.size() && position[node.value] && !continuations[node.value] &&
+    Require(node.value < rows.size() && rows[node.value].continuation == absent &&
         (enters_region || !members[node.value]));
-    return *position[node.value];
+    return position(node.value);
   };
   outer.entries.resize(entries.size());
   outer.transfers.resize(transfers.size());
@@ -290,6 +313,14 @@ EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const Forw
     const auto& transfer = transfers[i];
     outer.transfers[i] = {retain(transfer.source, false),
         {retain(transfer.exit.anchor, false), retain(transfer.exit.target, true)}, transfer.replaces_port};
+  }
+  // Capture endpoints can be continuations. Only an endpoint hidden
+  // inside a contracted region lacks a valid outer position.
+  if (scope) {
+    outer.declaration = analysis::WorkBlockId{position(scope->declaration.value).value};
+    outer.captures.reserve(scope->captures.size());
+    for (const auto site : scope->captures)
+      outer.captures.push_back({position(site.value).value});
   }
   return outer;
 }
@@ -316,7 +347,7 @@ ControlNode Translate(ControlNode node, analysis::WorkBlockId block, Map map) {
 template<class Plan, class Forward>
 void MapRegions(ControlGraphView graph, const ForwardValueRegions& certificate,
     const EnclosingProjection& projection, std::span<const Membership> members,
-    Plan& plan, Forward& forward) {
+    Plan& plan, Forward& forward, LocalProjection& local) {
   constexpr bool verify = std::is_const_v<Plan>;
   static_assert(verify == std::is_const_v<Forward>);
   const auto assign = [](auto& slot, auto value) {
@@ -386,8 +417,7 @@ void MapRegions(ControlGraphView graph, const ForwardValueRegions& certificate,
     Require(region.control.nodes.size() == region.blocks.size() &&
         region.control.nodes.front().next == join);
     if constexpr (verify) {
-      const auto local = LocalProjection(graph, region, r, members);
-      VerifyControlSkeleton(local.View(graph), {&root, 1}, region.control);
+      VerifyControlSkeleton(local.Project(graph, region, r, members), {&root, 1}, region.control);
     }
     std::size_t placed = 0;
     for (std::uint32_t i = 0; i < join.value; ++i) {
@@ -439,7 +469,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     const ForwardRegionInput& input, std::span<const std::uint8_t> joins) {
   const auto size = view.NodeCount();
   const auto groups = input.groups;
-  auto scope = input.capture;
+  const auto& scope = input.capture;
   const bool normal = input.normal_values.has_value();
   if (!joins.empty()) Require(joins.size() == size);
   const auto boundaries = IndexBoundaries(view, entries, transfers);
@@ -551,6 +581,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     if (end[h] && blocked[h] != Boundary::kOwned) propose(h, enclosing);
   }
   if (proof->regions.empty()) return {};
+  LocalProjection local(&scratch);
   const ControlId root{0};
   const auto prepare = [&](ForwardValueRegion& region, std::size_t i,
                            std::span<const Membership> proposed_members) {
@@ -560,8 +591,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     if (!groups.offsets.empty() && std::ranges::any_of(std::span(region.blocks).first(region.blocks.size() - 1),
         [&](auto node) { return !std::ranges::equal(groups.At(node), membership); })) return false;
     try {
-      const auto local = LocalProjection(view, region, i, proposed_members);
-      region.control = BuildControlSkeleton(local.View(view), {&root, 1});
+      region.control = BuildControlSkeleton(local.Project(view, region, i, proposed_members), {&root, 1});
       if (region.control.nodes.front().next != ControlId{static_cast<std::uint32_t>(region.blocks.size() - 1)}) return false;
     } catch (Error error) {
       if (error == Error::kResourceLimit || error == Error::kWorkLimit) throw;
@@ -607,19 +637,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     if (proof->regions.size() != accepted) validate(accepted, false);
   }
   if (proof->regions.empty()) return {};
-  auto outer = OuterProjection(view, proof->regions, members, entries, transfers);
-  std::vector<analysis::WorkBlockId> captures;
-  if (scope) {
-    const auto project = [&](analysis::WorkBlockId node) {
-      const auto original = std::lower_bound(outer.originals.begin(), outer.originals.end(),
-          ControlNodeId{node.value});
-      Require(original != outer.originals.end() && original->value == node.value);
-      return analysis::WorkBlockId{static_cast<std::uint32_t>(original - outer.originals.begin())};
-    };
-    captures.resize(scope->captures.size());
-    std::ranges::transform(scope->captures, captures.begin(), project);
-    scope = ForwardCaptureScopeDemand{project(scope->declaration), captures};
-  }
+  auto outer = OuterProjection(view, proof->regions, members, entries, transfers, scope);
   ForwardOrderGroupIndex projected_groups;
   if (!groups.offsets.empty()) {
     projected_groups.count = groups.count;
@@ -632,13 +650,13 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     }
     projected_groups.offsets.push_back(static_cast<std::uint32_t>(projected_groups.groups.size()));
   }
-  proof->outer = BuildForwardControlView(outer.graph.View(view), outer.entries, outer.transfers, scope,
+  proof->outer = BuildForwardControlView(outer.graph.View(view), outer.entries, outer.transfers, outer.Scope(),
       projected_groups.View());
   // Translation is the last reader of the projection. Transfer its
   // original IDs to the certificate before exposing the plan.
   ControlPlan result;
   auto forward = std::make_shared<ForwardRegions>();
-  MapRegions(view, *proof, outer, members, result, *forward);
+  MapRegions(view, *proof, outer, members, result, *forward, local);
   proof->outer_nodes = std::move(outer.originals);
   forward->value_regions = std::move(proof);
   result.forward_regions = std::move(forward);
@@ -708,7 +726,8 @@ static void VerifyRegions(ControlGraphView view, std::span<const ControlNodeId> 
   Require(proof->outer_nodes == outer.originals);
   VerifyForwardControlView(outer.graph.View(view), outer.entries, proof->outer, outer.transfers);
   Require(plan.forward_regions->layout == ForwardLayout{});
-  MapRegions(view, *proof, outer, members, plan, *plan.forward_regions);
+  LocalProjection local(&scratch);
+  MapRegions(view, *proof, outer, members, plan, *plan.forward_regions, local);
 }
 void VerifyForwardValueRegions(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   const ControlNodeId entry{0};

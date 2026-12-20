@@ -205,6 +205,25 @@ void CaptureScopeOrdering() {
     Check(std::ranges::find(sibling_order, ControlNodeId{capture.value}) < std::ranges::find(sibling_order, ControlNodeId{1}));
   VerifyForwardControlView(arm_view, {&entry, 1}, sibling);
   ExecutePlan(arms, sibling);
+
+  // The arm-local diamond maps 2 to its header and 5 to its exclusive
+  // continuation. A capture inside a hidden block must force the flat
+  // layout; a capture at either retained endpoint must not.
+  const analysis::WorkBlockId retained[]{{2}, {5}};
+  for (bool hidden : {false, true}) {
+    const auto sites = hidden ? std::span<const analysis::WorkBlockId>{sibling_captures}
+                              : std::span<const analysis::WorkBlockId>{retained};
+    const auto scoped = BuildScopedForwardControl(arm_view, {&entry, 1}, {},
+        {.capture = ForwardCaptureScopeDemand{{1}, sites}});
+    VerifyScopedForwardControl(arm_view, {&entry, 1}, {}, scoped);
+    ExecutePlan(arms, scoped);
+    const auto regions = LocalForwardValueRegions(*scoped.forward_regions);
+    Check(regions.size() == (hidden ? 0U : 1U));
+    if (!hidden) {
+      Check(regions.front().blocks.front() == ControlNodeId{2});
+      Check(regions.front().blocks.back() == ControlNodeId{5});
+    }
+  }
 }
 std::uint64_t Verify(const std::vector<Targets>& targets) {
   const auto graph=Graph(targets);const ControlGraphView view(graph);
