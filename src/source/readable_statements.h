@@ -11,15 +11,15 @@ enum class ReadableGuard : std::uint8_t {
   kNone, kNoCertificate, kBinding, kRhsEffect, kProjection, kRemove
 };
 enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert,
-  kGuardSuffix, kGuardGroup, kDisjunct, kNegatedDisjunct, kDispatch, kCase, kCaseList,
+  kGuardSuffix, kGuardGroup, kPredicateTerm, kDisjunct, kNegatedDisjunct, kDispatch, kCase, kCaseList,
   kGuardReturn, kMoved, kFlipChain, kEndThen, kEndElse,
-  kExitTail, kGuardTransfer, kGuardTail, kReturn, kReturnTrue, kReturnFalse, kReturnNull, kLoopExit, kRelocate, kDetached, kFlat,
+  kExitTail, kGuardTransfer, kGuardTail, kReturn, kReturnTrue, kReturnFalse, kReturnNull, kLoopExit, kRelocate, kDetached, kTrySuccess, kFlat,
   kSelectionScope, kSelectLiteral, kSelectionStore, kSelectedStore,
   kMatchScope, kMatchTest, kMatchBody, kMatchLoop, kMatchBreak, kSharedCondition, kSearchMiss, kSearchElse, kPropagateMatch, kPropagateSelection,
   kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kJoinedTerminal, kJoinedDecision, kSkipJoin, kReturnStored,
-  kGuardCase, kCaseKey, kCaseTail, kTransferCase, kInlineTransfer, kElseSuffix, kContinue, kReturnLocal,
+  kGuardCase, kCaseKey, kCaseTail, kTransferCase, kInlineTransfer, kElseSuffix, kContinue, kReturnLocal, kThrowLocal,
   kChoiceGate, kChoiceElse, kChoiceTest, kChoiceInverse,
-  kFallthroughReturn, kNextIteration, kDetachedReturn, kDeadReturn, kSharedStore, kTerminalAtExit, kForwardExit, kBreakAtJoin, kNegatedChain,
+  kFallthroughReturn, kNextIteration, kDetachedReturn, kDetachedThrow, kDetachedContinue, kDetachedBreak, kDetachedForward, kDeadReturn, kSharedStore, kTerminalAtExit, kForwardExit, kBreakAtJoin, kNegatedChain,
   kFallthroughCases, kFallthroughHead, kFallthroughKey, kFallthroughDefault, kSwitchExit };
 constexpr bool IsJoinedBranch(ReadableBranch branch) {
   return branch == ReadableBranch::kJoinedArms || branch == ReadableBranch::kJoinedArmsExit ||
@@ -65,7 +65,9 @@ struct ReadableStatement {
   bool selector_on_right : 1 = false;
   bool dispatch_rejected : 1 = false;
   bool Detached() const {
-    return branch == ReadableBranch::kDetached || branch == ReadableBranch::kDetachedReturn;
+    return branch == ReadableBranch::kDetached || branch == ReadableBranch::kDetachedReturn ||
+           branch == ReadableBranch::kDetachedContinue || branch == ReadableBranch::kDetachedBreak ||
+           branch == ReadableBranch::kDetachedForward || branch == ReadableBranch::kDetachedThrow;
   }
   bool operator==(const ReadableStatement&) const = default;
 };
