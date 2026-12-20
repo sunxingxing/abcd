@@ -194,7 +194,9 @@ struct Continuations {
           f.captures_break |= facts[child.value].captures_break;
         });
       }
-      if (Get<IfStmt>(id)) ++f.depth;
+      // Use the same decision depth before and after guard folding so
+      // an enclosing early return does not turn back into a nested arm.
+      if (const auto* branch = Get<IfStmt>(id)) f.depth += 1 + branch->folded_guards;
       if (id != tree.body) {
         auto& parent = facts[f.parent.value];
         parent.depth = std::max(parent.depth,f.depth);
@@ -4601,7 +4603,8 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
   bool inline_close = false;
   for(std::size_t i=0;i<count;++i){
     const auto& node=tree.statements[i].statement;
-    decisions += std::holds_alternative<IfStmt>(node);
+    if (const auto* branch = std::get_if<IfStmt>(&node))
+      decisions += 1 + branch->folded_guards;
     std::optional<StmtId> body;
     if(const auto* l=std::get_if<LoopStmt>(&node))body=l->body;
     else if(const auto* f=std::get_if<ForInStmt>(&node))body=f->body;

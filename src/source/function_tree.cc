@@ -2459,12 +2459,13 @@ class TreeBuilder {
       part = &next;
     }
     if (part == &root) return false;
+    const auto folded = nested ? static_cast<std::uint32_t>(decision_path_.size() - 1) : 0U;
     const auto condition = FoldDecision(TreeLogical::kAnd);
     const TreeOriginId origin{graph_.ops[op.value].origin.value};
     const auto& last = DecisionBlock(*part);
     const analysis::EdgeId edge{last.first_edge.value + (part->arms->taken ? 0U : 1U)};
     const auto body = Arm(draft, origin, GuardBody(*part), edge);
-    const auto statement = Statement(IfStmt{condition, drafts_[body].statement, {}}, origin);
+    const auto statement = Statement(IfStmt{condition, drafts_[body].statement, {}, folded}, origin);
     Append(draft, statement);
     tree_.operations.push_back({op, statement});
     return true;

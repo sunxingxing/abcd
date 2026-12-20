@@ -1560,7 +1560,7 @@ void BoundedNestedGuard() {
     Check(block.child_count == 2);
     const auto& guard = std::get<IfStmt>(tree.statements[tree.children[block.first_child].value].statement);
     const auto& both = std::get<LogicalExpr>(tree.expressions[guard.condition.value].expression);
-    Check(!guard.alternate && both.operation == TreeLogical::kAnd);
+    Check(!guard.alternate && guard.folded_guards == 1 && both.operation == TreeLogical::kAnd);
     std::swap(tree.children[block.first_child], tree.children[block.first_child+1]);
     Check(std::holds_alternative<TreeSemanticError>(oriented.Verify(tree)));
   }

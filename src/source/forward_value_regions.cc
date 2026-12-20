@@ -478,7 +478,27 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   const bool projected = view.Kind() == ControlViewKind::kProjection;
   // Both normal and phased joins can own a nested conditional. Keep
   // capture-sensitive layouts with their existing lexical owner.
-  const bool normal_envelopes = normal && !scope;
+  // A nested transfer or activation group can own a declaration in the
+  // original forward layout. Keep the established live-join boundaries
+  // until their lexical placement is proven in the enclosing projection.
+  bool normal_envelopes = normal && !scope && transfers.empty() && groups.offsets.empty() &&
+      entries.size() == 1;
+  // Every live merge must have a unique owning decision. Otherwise a
+  // loop-carried or cross-region value can have a declaration outside the
+  // candidate's closed control interval. Preserve the existing value-only
+  // layout in that domain. The projected join is still in original IDs.
+  if (normal_envelopes) {
+    for (std::uint32_t j = 0; j < joins.size(); ++j) {
+      if (!joins[j]) continue;
+      const auto owner = dom[j].parent;
+      if (!owner || owner->value >= size || post[owner->value].parent != BlockId{j} ||
+          view.Node({owner->value}).arc_count != analysis::kMaxNormalSuccessors) {
+        normal_envelopes = false;
+        break;
+      }
+    }
+  }
+  if (normal && !normal_envelopes && joins.empty()) return {};
   const bool enclosing = normal_envelopes || (!normal && !joins.empty());
   PhaseArena scratch;
   std::pmr::vector<ControlNodeId> order{&scratch};
@@ -554,6 +574,10 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     const bool value = !values.empty() && joins[j.value];
     const auto live = values.empty() ? 0U : interior(values);
     if (!value && live) return;
+    // A mixed layout already has value-producing regions. A statement
+    // interval preceding another decision could split its declaration
+    // corridor. Only a terminal follow is independent of later decisions.
+    if (normal_envelopes && !joins.empty() && !value && view.Node(j).arc_count) return;
     const auto nested = value ? live : interior(prefix);
     if ((!input.scopes.empty() || !value || nested > 1) &&
         !protected_prefix.empty() && interior(protected_prefix)) return;

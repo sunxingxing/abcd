@@ -724,6 +724,21 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
 // The first diamond owns a nested test, the second starts at its join.
 // An inner live value has priority over a statement-only parent.
 void StatementRegions() {
+  // Join 3 can be bypassed from its immediate dominator 0. Without
+  // an owner for that value keep the terminal diamond in its original
+  // forward layout too. Removing that live demand makes it independent.
+  auto crossing = Graph({{1,2}, {3,4}, {3,{}}, {4,{}}, {5,6}, {7,{}}, {7,{}}, {}});
+  crossing.values.push_back({analysis::PhiDefinition{{3}}, {}, {}});
+  const auto mixed = BuildForwardControl(crossing);
+  VerifyForwardControl(crossing, mixed);
+  ExecutePlan(crossing, mixed);
+  Check(LocalForwardValueRegions(*mixed.forward_regions).empty());
+  crossing.values.clear();
+  const auto statements = BuildForwardControl(crossing);
+  VerifyForwardControl(crossing, statements);
+  ExecutePlan(crossing, statements);
+  Check(!LocalForwardValueRegions(*statements.forward_regions).empty());
+
   for (unsigned mask = 0; mask < 8; ++mask) {
     auto graph = Graph({{1, 5}, {2, 3}, {4, {}}, {4, {}}, {6, {}},
                         {6, {}}, {7, 8}, {9, {}}, {9, {}}, {}});
