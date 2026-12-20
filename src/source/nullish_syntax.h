@@ -50,7 +50,7 @@ using NullishProjection = std::variant<OptionalMemberSyntax, OptionalCallSyntax,
 struct NullishExpressionPrefix {
   ExprId first, predicate;
 };
-enum class NullishStatementForm : std::uint8_t { kExpression, kProgram };
+enum class NullishStatementForm : std::uint8_t { kExpression, kProgram, kConditionalStore };
 struct GuardedCallCompletion {
   NullishEffectId skipped, taken;
   // Both paths can reduce to copies retired by binding allocation.

@@ -822,6 +822,51 @@ StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
   // no discarded-expression summary; their verified original syntax remains.
   return result;
 }
+// A conditional default is a write on two domains only. It must not
+// participate in optional-value transport, which assumes a total store.
+// Resolve it at activation, after all enclosing projections had first choice.
+void SelectConditionalStore(const FunctionTree& tree, StmtId id, const IfStmt& branch,
+                            const StatementMeaning& meaning, std::span<const TextId> texts,
+                            NullishSyntax& plan) {
+  const auto* symbol = meaning.reference ? std::get_if<SymbolId>(&*meaning.reference) : nullptr;
+  if (!symbol || symbol->value >= tree.symbols.size()) return;
+  const auto& other = meaning.results[static_cast<std::size_t>(NullishDomain::kOther)];
+  if (other.expression || other.assignment || other.destination) return;
+  const auto& nil = meaning.results[static_cast<std::size_t>(NullishDomain::kNull)];
+  const auto& absent = meaning.results[static_cast<std::size_t>(NullishDomain::kUndefined)];
+  if (nil.destination != *symbol || absent.destination != *symbol ||
+      !nil.assignment || !absent.assignment || !nil.expression || !absent.expression) return;
+  for (const auto& part : meaning.results) {
+    if (!part.valid || !part.formation.valid || part.formation.expression ||
+        !part.formation.preceding_read || part.effects || part.transported_assignment ||
+        part.Abrupt()) return;
+  }
+  const auto kind = tree.symbols[symbol->value].kind;
+  if (kind != BindingKind::kCompilerTemporary && kind != BindingKind::kLocal &&
+      kind != BindingKind::kParameter) return;
+  const auto* lhs = std::get_if<ExprId>(&*nil.expression);
+  const auto* rhs = std::get_if<ExprId>(&*absent.expression);
+  if (!lhs || !rhs || !std::holds_alternative<TreeLiteral>(tree.expressions[lhs->value].expression) ||
+      !SameResult(tree, texts, *lhs, *rhs)) return;
+
+  // Retain the first physical read as the LHS, never a replayed getter
+  // or a new evaluation of the expression that originally formed the cell.
+  auto first = branch.condition;
+  while (true) {
+    const auto& expr = tree.expressions[first.value].expression;
+    if (const auto* unary = std::get_if<UnaryExpr>(&expr)) first = unary->operand;
+    else if (const auto* logical = std::get_if<LogicalExpr>(&expr)) first = logical->left;
+    else break;
+  }
+  const auto* test = std::get_if<BinaryExpr>(&tree.expressions[first.value].expression);
+  if (!test) return;
+  const auto read = StableReference(tree, test->left) == meaning.reference ? test->left : test->right;
+  if (StableReference(tree, read) != meaning.reference || plan.omitted_by[read.value]) return;
+  plan.statement_projections[id.value] = NullishFallbackSyntax{read, *lhs};
+  plan.statement_assignments[id.value] = nil.assignment;
+  plan.statement_forms[id.value] = NullishStatementForm::kConditionalStore;
+}
+
 std::optional<NullishProjection> ProjectOptional(const FunctionTree& tree, ExprId result,
     const Reference& reference, std::optional<ExprId> formed, std::span<const PostfixPath> paths,
     std::optional<PrivateReads>& reads, std::optional<ExprId> expression_guard = {}) {
@@ -2340,6 +2385,10 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
       };
       for(std::size_t at=0;at<ready;++at) {
         const auto id=order[at];
+        if (!plan.statement_omitted_by[id.value] && !plan.statement_projections[id.value]) {
+          if (const auto* branch = std::get_if<IfStmt>(&tree.statements[id.value].statement))
+            SelectConditionalStore(tree, id, *branch, assigned[id.value], texts, plan);
+        }
         const auto selected=plan.statement_omitted_by[id.value] ? plan.statement_omitted_by[id.value] :
           plan.statement_projections[id.value] ? std::optional{id} : std::nullopt;
         if(selected==id && plan.statement_projections[id.value]) {

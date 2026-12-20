@@ -138,7 +138,8 @@ class Initializers {
     // original RHS to a copy or return would detach the call from its guard.
     for (std::size_t i = 0; i < nullish_.statement_assignments.size(); ++i) {
       const auto assignment = nullish_.statement_assignments[i];
-      if (!assignment || (!nullish_.statement_transfers[i] &&
+      if (!assignment || (nullish_.statement_forms[i] != NullishStatementForm::kConditionalStore &&
+          !nullish_.statement_transfers[i] &&
           (nullish_.statement_tail_effects.empty() || !nullish_.statement_tail_effects[i]) &&
           (nullish_.guarded_call_completions.empty() || !nullish_.guarded_call_completions[i]))) continue;
       const auto& store = std::get<AssignmentExpr>(tree.expressions[assignment->value].expression);

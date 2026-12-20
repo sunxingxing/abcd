@@ -4375,6 +4375,16 @@ class TreePrinter {
         PrintNullishStatementValue(at.id, true);
         return;
       }
+      if (Nullish().statement_forms[at.id.value] == NullishStatementForm::kConditionalStore) {
+        const auto& syntax = std::get<NullishFallbackSyntax>(*Nullish().statement_projections[at.id.value]);
+        Push(std::string_view(";"));
+        BeginExpression(*Nullish().statement_assignments[at.id.value]);
+        Push(ExpressionOperand{syntax.fallback, {ExpressionGrammar::kAssignmentValue, OperandSide::kRight}});
+        Push(std::string_view(" ?" "?= "));
+        BeginExpression(syntax.value);
+        Name(std::get<SymbolExpr>(Tree().expressions[syntax.value.value].expression).symbol);
+        return;
+      }
       const bool program=Nullish().statement_forms[at.id.value]==NullishStatementForm::kProgram;
       if(program) {
         Append("{\n");Run(Indent{at.depth+1});Push(std::string_view("}"));Push(Indent{at.depth});
