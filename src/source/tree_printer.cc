@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "predicate_projection.h"
 #include "../phase_arena.h"
 #include "static_elements.h"
 #include "record_close_frames.h"
@@ -215,7 +216,7 @@ struct Statement {
   bool predicate_cases = false;
 };
 struct EndStatement { StmtId id; };
-struct EndMovedSuffix { StmtId parent; };
+struct EndMovedSuffix { StmtId parent; std::size_t depth; };
 struct PrintReceiverContinuation { Statement statement; ExprId expression; std::optional<SymbolId> binding = {}; };
 struct PrintedReceiver { std::size_t owner; ExprId expression; std::optional<SymbolId> binding; bool used = false; };
 struct EndReceiverContinuation { std::optional<PrintedReceiver> previous; };
@@ -3058,14 +3059,9 @@ class TreePrinter {
     Result().expression_extents[id.value] = GeneratedExtent::kSpan;
     Push(EndExpression{id});
   }
-  std::optional<bool> BooleanLiteralValue(ExprId id) const {
-    const auto* literal = std::get_if<TreeLiteral>(&Tree().expressions[id.value].expression);
-    const auto* boolean = literal ? std::get_if<BooleanLiteral>(literal) : nullptr;
-    return boolean ? std::optional{boolean->value} : std::nullopt;
-  }
   bool BooleanChoice(ConditionalExpr node, ExpressionOperand operand, bool inverted) {
-    const auto yes = BooleanLiteralValue(node.consequent);
-    const auto no = BooleanLiteralValue(node.alternate);
+    const auto yes = BooleanLiteralValue(Tree(), node.consequent);
+    const auto no = BooleanLiteralValue(Tree(), node.alternate);
     if (!yes || !no) return false;
     // The omitted literal branches retain ranges covering their normalized
     // expression. Constant selections still evaluate the original condition;
@@ -3106,7 +3102,7 @@ class TreePrinter {
       Push(operand); return;
     }
     if (const auto* conditional = std::get_if<ConditionalExpr>(&expression);
-        conditional && BooleanLiteralValue(conditional->consequent) && BooleanLiteralValue(conditional->alternate)) {
+        conditional && BooleanLiteralValue(Tree(), conditional->consequent) && BooleanLiteralValue(Tree(), conditional->alternate)) {
       BeginExpression(id);
       BooleanChoice(*conditional, operand.expression, operand.inverted);
       return;
@@ -4754,7 +4750,7 @@ class TreePrinter {
           Initializers().transports[id.value])
         return false;
       const auto replacement = Initializers().replacements[id.value];
-      if (!replacement) return BooleanLiteralValue(id) == result;
+      if (!replacement) return BooleanLiteralValue(Tree(), id) == result;
       const auto* sequence =
           std::get_if<SequenceExpr>(&Tree().expressions[id.value].expression);
       // Only follow removals of earlier operands in this owned edge program.
@@ -5247,10 +5243,7 @@ class TreePrinter {
     } else if (row.branch == ReadableBranch::kReturnLocal || row.branch == ReadableBranch::kThrowLocal) {
       CopiedCompletion(Variables().readable.continuation[at.id.value]);
     } else if (row.branch == ReadableBranch::kActionContinue) {
-      Push(std::string_view("continue;"));
-      Push(Indent{at.depth});
-      Push(std::string_view("\n"));
-      Push(Statement{Variables().readable.continuation[at.id.value], at.depth, BlockForm::kBraced, true});
+      ActionContinue(at.id,at.depth);
     } else if (row.branch == ReadableBranch::kContinue) Append("continue;");
     else if (row.branch == ReadableBranch::kReturn) Append("return;");
     else if (row.branch == ReadableBranch::kReturnTrue) Append("return true;");
@@ -5425,9 +5418,19 @@ class TreePrinter {
     }
     Append(";");
   }
+  void ActionContinue(StmtId owner, std::size_t depth) {
+    Push(std::string_view("continue;"));
+    Push(Indent{depth});
+    Push(std::string_view("\n"));
+    Push(Statement{Variables().readable.continuation[owner.value], depth, BlockForm::kBraced, true});
+  }
   void Run(EndMovedSuffix end) {
     const auto& plan = Variables().readable;
     const auto completion = plan.statements[end.parent.value].branch;
+    if (completion == ReadableBranch::kDetachedActionContinue) {
+      ActionContinue(end.parent,end.depth);
+      return;
+    }
     if (completion == ReadableBranch::kDetachedContinue) { Append("continue;"); return; }
     if (completion == ReadableBranch::kDetachedBreak) { Append("break;"); return; }
     if (completion == ReadableBranch::kDetachedReturn || completion == ReadableBranch::kDetachedThrow) {
@@ -5704,7 +5707,7 @@ class TreePrinter {
       }
       if (row.branch == ReadableBranch::kRelocateJoin || row.branch == ReadableBranch::kJoinedArmsExit) {
         Push(std::string_view("\n"));
-        Push(EndMovedSuffix{parent});
+        Push(EndMovedSuffix{parent,depth});
         Push(Indent{depth});
       }
       if (row.branch == ReadableBranch::kJoinedTerminal) {
