@@ -1376,7 +1376,8 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
             const auto position = reference ? lookup.Find(reference->offset) : std::nullopt;
             if (!position || !bind(store, *position, SendableModuleBinding::Kind::kClass)) return fail(Error::kInitializer);
           }
-        } else {
+        }
+        if (!module_slots.class_storage || module_slots.readers->functions) {
           const auto& storage = module_slots.readers->functions;
           if (!storage || !storage->Matches(graph)) return fail(Error::kInitializer);
           for (const auto& store : storage->stores)

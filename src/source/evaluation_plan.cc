@@ -297,9 +297,8 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     plan.class_projection = std::get<ClassProjection>(std::move(projected));
     plan.sendable_function_storage = array_source.constants.sendable_function_storage;
-    if (plan.sendable_function_storage)
-      Require(flow == EvaluationFlow::kPhased && plan.sendable_function_storage->Matches(graph) &&
-          !plan.class_projection.sendable_allocation, Error::kOwnership);
+    Require((!plan.sendable_function_storage || flow == EvaluationFlow::kPhased) &&
+        CoversSendableHead(graph, plan.class_projection, plan.sendable_function_storage.get()), Error::kOwnership);
     if (!plan.class_projection.sendable_stores.empty()) plan.sendable_environments = sendable_environments;
     const auto* member_guards = analysis::PhasedAvailabilityScope::GuardedEvidence(graph);
     auto members = ProjectEvaluationMembers(graph, plan.class_projection.owners, object_definitions, member_guards ? member_guards->reads : plan.guarded_reads);

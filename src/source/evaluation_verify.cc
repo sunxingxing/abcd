@@ -274,9 +274,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       return *error == ClassInitializerError::kResourceLimit ? Error::kResourceLimit :
           *error == ClassInitializerError::kWorkLimit ? Error::kWorkLimit : Error::kOwnership;
     const auto& projection = std::get<ClassProjection>(projected);
-    if (plan.sendable_function_storage)
-      Require(flow == EvaluationFlow::kPhased && plan.sendable_function_storage->Matches(graph) &&
-          !projection.sendable_allocation, Error::kOwnership);
+    Require((!plan.sendable_function_storage || flow == EvaluationFlow::kPhased) &&
+        CoversSendableHead(graph, projection, plan.sendable_function_storage.get()), Error::kOwnership);
 
     Require(projection.owners == plan.class_projection.owners && projection.prototypes == plan.class_projection.prototypes &&
             projection.key_evaluations == plan.class_projection.key_evaluations &&

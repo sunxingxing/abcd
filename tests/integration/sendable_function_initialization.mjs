@@ -88,6 +88,39 @@ const observeReader = ({ Reader }, invoke) => {
 };
 try {
   writeFileSync(join(directory, 'constants.mjs'), 'export const firstValue = 7;');
+  // Both kinds of declaration share the entry head. A lexical read
+  // in a Sendable function must not borrow the proof for a module slot.
+  for (const level of [0, 1, 2]) {
+    for (const [label, expression, prefix] of [
+      ['single', 'add(5)', ''],
+      ['chain', 'add(twice(3))', 'function twice(n) { "use sendable"; return n * 2; }'],
+      ['lexical', 'add(5)', 'const external = 4;'],
+    ]) {
+      const reject = label === 'lexical';
+      const original = reject ? `${prefix} export function make() { "use sendable"; return external; }` : `${prefix}
+        function add(n) { "use sendable"; return n + 1; }
+        class Box { constructor() { "use sendable"; this.total = ${expression}; } }
+        export function make() { "use sendable"; return new Box(); }`;
+      const id = label + level;
+      const source = join(directory, id + (reject ? '.js' : '.ts'));
+      const abc = join(directory, id + '.abc');
+      const out = join(directory, id);
+      const options = ['--module', '--merge-abc', reject ? '--extension=js' : '--extension=ts', '--target-api-version=18',
+        '--dump-assembly', `--opt-level=${level}`];
+      writeFileSync(source, original);
+      const assembly = run(compiler, [...options, `--output=${abc}`, source]);
+      run(exporter, ['d', abc, '-o', out, '--debug-artifacts'], reject ? 3 : 0);
+      const { records } = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'));
+      const record = records.find(entry => entry.source_status !== 2);
+      assert.equal(record.source_status, reject ? 3 : 0);
+      if (reject) continue;
+      const emitted = join(out, record.source);
+      const rebuilt = run(compiler, [...options, `--output=${abc}.rebuilt.abc`, emitted]);
+      assert.deepEqual(sendableEvents(rebuilt).sort(), sendableEvents(assembly).sort());
+      const recovered = await load(readFileSync(emitted, 'utf8'), id + '-out');
+      assert.equal(recovered.make().total, (await load(original, id + '-original')).make().total);
+    }
+  }
   let fixture = 0;
   for (const reader of [
     'export function read(call) { return call(first, second); }',

@@ -837,7 +837,7 @@ class FamilyReader {
             index_.methods[site->resolved.position.value].owner_offset != record->offset) return;
       }
     }
-    if (!class_allocation && initialized && !readers.methods.empty())
+    if (initialized && initialized->head == *allocation && !readers.methods.empty())
       InitializedModuleFunctions(entry, *initialized, readers);
     if (!class_allocation && readers.initialized_functions.empty()) return;
     auto shared = std::make_shared<const SendableModuleSlots::Census>(std::move(readers));
