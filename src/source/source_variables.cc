@@ -279,24 +279,36 @@ void VerifyGeneratorInvocationBindings(const FunctionTree& tree, const BindingIn
         check_binding(at, declaration->symbol);
     }
 }
-}  // namespace
 
-std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
-    const FunctionTree& tree,const OriginalFlow* original) {
-  const MethodPerformanceScope performance(MethodPhase::kSourceVariables, true);
-  TreePrintTrace trace(true);
-  TreePrintSiteScope site(TreePrintSite::kVariableProjection);
-  TreePrintLocationScope location(tree);
-  try {
-    SourceVariables result;result.tree=&tree;result.original=original;
-    if(original)CheckOriginalFlow(tree,*original);
-    const auto consume=[&]<class T>(std::variant<T,TreeStructureError> planned) {
-      if(const auto* error=std::get_if<TreeStructureError>(&planned))throw *error;
-      auto facts=std::get<T>(std::move(planned));
-      return facts;
-    };
-    result.nullish=consume(PlanNullishSyntax(tree));
-    result.loops=consume(PlanLoopSyntax(tree,&result.nullish));
+// A single preparation owns all outputs. Never publish a partial projection or
+// carry it across edits to the checked tree or its original-flow evidence.
+struct AstPassManager {
+  const FunctionTree& tree;
+  const OriginalFlow* original;
+  TreePrintTrace& trace;
+  SourceVariables& result;
+
+  template<class T>
+  static T Consume(std::variant<T, TreeStructureError> planned) {
+    if (const auto* error = std::get_if<TreeStructureError>(&planned)) throw *error;
+    return std::get<T>(std::move(planned));
+  }
+
+  void Run() {
+    if (original) CheckOriginalFlow(tree, *original);
+    PlanSyntax();
+    RecoverBindings();
+    ProjectObjectRests();
+    PlanSurfaces();
+  }
+
+  void PlanSyntax() {
+    result.nullish=Consume(PlanNullishSyntax(tree));
+    result.loops=Consume(PlanLoopSyntax(tree,&result.nullish));
+  }
+
+  // Finalizes guarded calls. Consumers must see the post-binding nullish plan.
+  void RecoverBindings() {
     GeneratorInvocationSyntax invocation;
     if (tree.generator_invocation_end && IsGeneratorCallable(tree.callable))
       RequireTree(original, TreeStructureError::kOwnership);
@@ -306,7 +318,7 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
         invocation.prefix ? &invocation : nullptr);
     if(std::holds_alternative<TreeStructureError>(bindings) && !trace.failure.obligation)
       trace.failure.obligation=TreeObligation::kBindings;
-    result.bindings=consume(std::move(bindings));
+    result.bindings=Consume(std::move(bindings));
     PrepareGuardedCallCompletions(result.nullish, result.bindings);
     VerifyGeneratorInvocationBindings(tree, result.bindings, invocation);
     result.generator_prefix = invocation.prefix;
@@ -314,6 +326,9 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
       result.generator_formal_properties = PlanGeneratorFormalProperties(tree, result.bindings, invocation);
     std::vector<ExprId>{}.swap(invocation.formal_reads);
     std::vector<std::uint32_t>{}.swap(invocation.statement_roots);
+  }
+
+  void ProjectObjectRests() {
     if(original&&!original->object_rests.empty()) {
       VerifyObjectRestSurface(tree,*original);
       result.object_rests.resize(tree.statements.size());
@@ -332,12 +347,30 @@ std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
         }
       }
     }
+  }
+
+  // Array patterns depend on readable statement ownership. Equalities depend
+  // on the binding replacements, not the emitted spelling of those patterns.
+  void PlanSurfaces() {
     result.braces=BuildBracePlan(tree,result.bindings,result.nullish,result.loops);
     // Publish the plan built against these immutable inputs. The comparison
     // verifier rebuilds the same plan for externally supplied proposals.
     result.readable=BuildReadableStatements(tree,result.bindings,result.nullish,result.loops,original);
     result.array_patterns=PlanArrayPatternSurfaces(tree,result.bindings,result.loops,result.readable,original);
     result.readable_equalities=BuildEqualityProjections(tree,result.bindings.replacements);
+  }
+};
+}  // namespace
+
+std::variant<SourceVariables,TreeStructureError> PrepareSourceVariables(
+    const FunctionTree& tree,const OriginalFlow* original) {
+  const MethodPerformanceScope performance(MethodPhase::kSourceVariables, true);
+  TreePrintTrace trace(true);
+  TreePrintSiteScope site(TreePrintSite::kVariableProjection);
+  TreePrintLocationScope location(tree);
+  try {
+    SourceVariables result;result.tree=&tree;result.original=original;
+    AstPassManager{tree, original, trace, result}.Run();
     return result;
   }catch(TreeStructureError error){trace.failure.cause=error;trace.Propagate();return error;}
   catch(const std::bad_alloc&){ trace.Propagate();return TreeStructureError::kResourceLimit;}
