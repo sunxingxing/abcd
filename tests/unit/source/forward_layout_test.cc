@@ -387,6 +387,30 @@ void ForestFailures() {
   Refuses([&]{(void)BuildForwardForestLayout(ControlGraphView(cycle),roots);},ControlError::kCycle);
 }
 
+void PrivateCompletionPlacement() {
+  // 0 branches to 1 and 2. Only 1 enters 3, whereas 4 is a shared join.
+  // Normal ports must retain their order even with the same graph shape.
+  auto graph = Graph({{1, 2}, {4, 3}, {4, {}}, {}, {}});
+  auto& leaf = graph.ops[graph.blocks[3].first_op.value];
+  leaf.operation = analysis::ValueNop{};
+  const auto baseline = BuildForwardLayout(ControlGraphView(graph), {0});
+  Check(baseline.order[2].value == 2 && baseline.targets[3]);
+  VerifyForwardLayout(ControlGraphView(graph), {0}, baseline);
+  for (bool throws : {false, true}) {
+    leaf.operation = throws ? analysis::ValueOperation{analysis::ValueThrow{}} :
+                              analysis::ValueOperation{analysis::ValueReturn{}};
+    const ControlGraphView view(graph);
+    const auto layout = BuildForwardLayout(view, {0});
+    Check(layout.order[2].value == 3 && !layout.targets[3]);
+    Check(layout.scopes.size() + 1 == baseline.scopes.size());
+    VerifyForwardLayout(view, {0}, layout);
+    const ControlNodeId root{0};
+    const auto plan = BuildForwardControlView(view, {&root, 1});
+    VerifyForwardControlView(view, {&root, 1}, plan);
+    ExecutePlan(graph, plan);
+  }
+}
+
 void ReadyCorridors() {
   // Two arms become ready together. Interleaving them would put a forward
   // label between independent statements on one uninterrupted path.
@@ -428,7 +452,12 @@ void ActivationReadyOrder(std::uint32_t count, bool reverse, bool external_prede
   VerifyForwardForestLayout(view, roots, grouped);
   const auto& order = grouped.layout.order;
   Check(order[0] == roots[0] && order[1].value == id(activation));
-  Check(baseline.layout.order[2].value == id(outside));
+  // The unconstrained normal layout can put the private return directly
+  // after its test. Explicit activation groups retain their own precedence.
+  Check(baseline.layout.order[2].value == id(sibling));
+  Check(baseline.layout.order[3].value == id(outside));
+  Check(!baseline.layout.targets[id(sibling)]);
+  VerifyForwardForestLayout(view, roots, baseline);
   if (external_predecessor) {
     // An outside input can keep an internal candidate disabled. The ready
     // preference cannot move it ahead of this physical predecessor.
@@ -698,6 +727,7 @@ int main() {
     NestedValueRegions(count, false, NestedBranch::kCrossing);
   DeferredStoreOrdering();
   CaptureScopeOrdering();
+  PrivateCompletionPlacement();
   ReadyCorridors();
   NestedLoopForward();
   SharedLoopContinuation();
