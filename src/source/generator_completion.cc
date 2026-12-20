@@ -949,7 +949,8 @@ void VerifyResumeRegisters(const abc::MethodBody& body, const abc::FrameLayout& 
         kThrowConstant, visited, pending, failure);
     for (const auto step : {kSuspend, kStateForValue, kStateForMode}) {
       failure = {Error::kKind, Check::kStateDefinition, body.instructions[item.suspend + step].offset};
-      const auto actual = read(item.suspend + step, state);
+      const auto actual = read(item.suspend + step, resume.origin.state);
+      Require(actual.has_value());
       verify_state(actual);
     }
     failure = {Error::kKind, Check::kErasedDefinition, resume.origin.suspend};
@@ -1276,14 +1277,14 @@ std::vector<std::uint8_t> ValidateCleanup(const abc::MethodBody& body, std::size
           failure.pc = site.offset;
           throw Error::kKind;
         }
-        // Ordinary nested resumes still own independent mode slots.
+        // The pending result remains live, but the mode has already been consumed.
         if (!asynchronous) {
           // The delegate's symbolic execution proves each mode input.
           // Its scratch writes may reuse the consumed outer discriminator.
-          // A nested yield may reuse the consumed mode for its independently
-          // proved false done flag. Its resume slots remain disjoint.
+          // Nested yield setup and dispatch own their mode reads. Source
+          // reads still require the original SSA check against every mode store.
           Require(!covers(mode) || mode == state || protocol[i] == ProtocolPart::kSource ||
-                  in_delegate || protocol[i] == ProtocolPart::kYieldPrefix);
+                  in_delegate || protocol[i] == ProtocolPart::kYieldPrefix || protocol[i] == ProtocolPart::kResume);
           resume.reads_cleanup_mode |= protocol[i] == ProtocolPart::kSource &&
               window.access != abc::OperandAccess::kWrite && covers(mode);
         }
@@ -2080,7 +2081,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       if (protocol[site] == ProtocolPart::kResume || !Op(create, Opcode::kCREATEITERRESULTOBJ_V8_V8)) continue;
       failure = {Error::kKind, Check::kYield, create.offset};
       const auto value = Reg(create), done = Reg(create, 1);
-      Require(value != done && value != state && done != state && value.value < frame.registers &&
+      Require(site + 1 < handler && Op(code[site + 1], Opcode::kSUSPENDGENERATOR_V8));
+      const auto active_state = Reg(code[site + 1]);
+      Require(active_state.value < frame.locals && value != done && value != active_state &&
+          done != active_state && value.value < frame.registers &&
           done.value < frame.locals);
       // The sealed prefix proves false locally. Otherwise retain every producer
       // in source order and prove the done operand over all incoming SSA edges.
@@ -2096,8 +2100,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         VerifyOriginalConstant(body, graph, *delegate_registers, site, done, 1, false_done, done_inputs, failure);
       }
       const auto suspend = site + 1;
-      Require(suspend < handler);
-      auto resume = Resume(body, suspend, state, frame, failure);
+      auto resume = Resume(body, suspend, active_state, frame, failure);
       const auto occupied = resume.protocol_size + resume.continuation_reload.has_value();
       Require(occupied <= handler - suspend);
       Require(i >= cleanup_end || (!resume.cleanup && suspend + occupied <= cleanup_end));
@@ -2322,9 +2325,10 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     failure = {Error::kKind, Check::kErasedDefinition, code[first].offset};
     const bool initial_observed = async_entry &&
         InitialSlotsObserved(body, first, handler, initial_slots, frame, failure);
-    bool needs_original = false;
+    bool needs_original = false, relocated_state = false;
     if (entry_resume) {
       const auto collect = [&](const ResumeRegion& resume) {
+        relocated_state |= resume.origin.state != state;
         needs_original |= resume.origin.resume_mode == state || resume.return_test.has_value() || resume.throw_test.has_value() ||
             resume.discarded_accumulator.has_value() || resume.reads_cleanup_mode || resume.throw_copies != 0;
       };
@@ -2358,6 +2362,7 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
     // Select them before emission, but keep projection failures first: an
     // unclaimed VM instruction cannot be diagnosed as ordinary source.
     if (entry_resume && (entry_resume->return_test || entry_resume->throw_test ||
+        relocated_state ||
         std::ranges::any_of(delegates, [](const auto& item) {
           return std::holds_alternative<analysis::DelegateErasedDefinitions>(*item.origin.private_registers);
         }))) {
