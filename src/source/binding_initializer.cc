@@ -118,6 +118,7 @@ class Initializers {
     completions_.resize(tree.expressions.size());
     container_parents_.resize(tree.statements.size());
     container_order_.resize(tree.statements.size());
+    statement_order_.resize(tree.statements.size());
     uses_.resize(tree.symbols.size()); projected_.resize(tree.statements.size());
     original_declarations_.resize(tree.symbols.size());
     declaration_sites_.resize(tree.symbols.size());
@@ -250,6 +251,7 @@ class Initializers {
         }
       }
     }
+    std::uint32_t ordinal = 0;
     std::size_t pending = 1; statements_[0] = {tree_.body};statements_[0].scope=tree_.body_scope;
     while (pending) {
       auto& visit = statements_[pending - 1];
@@ -265,6 +267,7 @@ class Initializers {
         if (retained_bodies_[visit.statement.value] == visit.projector && visit.projector) {
           visit.projector.reset(); visit.projected = false;
         }
+        statement_order_[visit.statement.value] = ordinal++;
         visit.entered = true; visit.projected |= projected_[visit.statement.value] != 0;
         if (!visit.projector) visit.projector = projectors_[visit.statement.value];
         // A prospective ForDeclaration owns test/body/update as one lexical
@@ -2234,19 +2237,9 @@ class Initializers {
       for (std::size_t i = 0; i < flow.bindings.size(); ++i)
         plan_.scope_uses[i].stable_entry = flow.bindings[i].stable_entry;
     }
-    // Container intervals intentionally omit ordinary statements; use a full
-    // semantic statement order for destination partitioning, never arena IDs.
-    PhaseArena scope_rows;
-    std::pmr::vector<std::size_t> order{&scope_rows};
-    std::pmr::vector<StmtId> pending{&scope_rows};
-    order.resize(tree_.statements.size());pending.resize(tree_.statements.size());
-    std::size_t count=1,ordinal=0;pending[0]=tree_.body;
-    while(count) {
-      const auto id=pending[--count];order[id.value]=ordinal++;
-      const auto start=count;
-      StatementChildren(tree_,id,[&](StmtId child){pending[count++]=child;});
-      std::reverse(pending.begin()+start,pending.begin()+count);
-    }
+    // Reuse the full StatementChild preorder recorded by PrepareBindingScopes.
+    // Projections can omit events, but cannot renumber syntax owners.
+    const auto& order = statement_order_;
     for(const auto& definition:flow.definitions) {
       const auto binding=definition.binding;
       if(flow.bindings[binding.value].exposure!=FlowBindingExposure::kPrivate)continue;
@@ -2266,6 +2259,7 @@ class Initializers {
     };
     for (const auto& reference : flow.references) {
       auto& use = plan_.scope_uses[reference.binding.value];
+      use.closed_storage = cells_.access[reference.binding.value] == CellVisibility::kClosed;
       if (reference.kind == FlowReferenceKind::kWrite && use.declaration &&
           reference.site == FlowReferenceSite{*use.declaration}) continue;
       if (has_array_steps_ && use.private_temporary && use.references < BindingScopeUse::kReferenceSaturation)
@@ -2543,6 +2537,7 @@ class Initializers {
   std::pmr::vector<std::uint8_t> projected_{&kind_scratch_.arena};
   std::pmr::vector<ContainerRange> containers_{&kind_scratch_.arena};
   std::pmr::vector<std::optional<StmtId>> container_parents_{&kind_scratch_.arena};
+  std::pmr::vector<std::uint32_t> statement_order_{&kind_scratch_.arena};
   std::pmr::vector<StmtId> container_order_{&kind_scratch_.arena};
   std::pmr::vector<std::optional<StmtId>> lexical_{&kind_scratch_.arena}, projectors_{&kind_scratch_.arena};
   std::pmr::vector<std::optional<StmtId>> retained_bodies_{&kind_scratch_.arena};

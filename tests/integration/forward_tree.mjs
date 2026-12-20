@@ -35,9 +35,12 @@ for(const row of rows){
  const observeCase=row.loop?observeLoop:observe;
  const expected=observeCase((seed,report,flag)=>{let saved=seed();if(row.loop){while(flag()){if(row.phi)saved=seed();else report(saved);report(saved);}return saved;}if(flag!==false&&flag!==0){if(row.phi)saved=seed();else report(saved);}report(saved);return saved;});cases+=expected.length;
  const generated=Function('return ('+row.source+');')();assert.deepEqual(observeCase(generated),expected);
- const noTransfer=row.source.replace(/break\s+[$\w]+\s*;/,';');
- const transfer=noTransfer!==row.source;
- const mutant=transfer?noTransfer:row.source.replace(/\bif \([^\n]+\) \{/,'if (false) {');
+ // Structured guards may remove every forward label. Mutate the
+ // loop exit to an early return, never disable its termination test.
+ const transfer=row.loop || /\bbreak\s+[$\w]+\s*;/.test(row.source);
+ const mutant=row.loop ? row.source.replace(/\bbreak\s*;/,'return;')
+   : transfer ? row.source.replace(/\bbreak\s+[$\w]+\s*;/,';')
+   : row.source.replace(/\bif \([^\n]+\) \{/,'if (false) {');
  assert.notEqual(mutant,row.source);
  assert.notDeepEqual(observeCase(Function('return ('+mutant+');')()),expected);
  ++mutants[transfer?'transfer':'branch'];
