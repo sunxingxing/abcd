@@ -145,6 +145,21 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // their own lexical placement protocol.
   const bool private_returns = graph.Kind() == ControlViewKind::kNormal &&
       exits.empty() && !scope && groups.offsets.empty();
+  // Each lookahead starts on a distinct private branch arm. Stop before
+  // any join, including one whose other predecessors already ran. The
+  // remaining single-entry corridors cannot intersect or enter a cycle.
+  // Their internal edges are already adjacent under the sole-successor rule.
+  const auto private_completion = [&](ControlNodeId at) {
+    while (true) {
+      const auto node = graph.Node(at);
+      if (!node.arc_count)
+        return node.termination == ControlTermination::kAbrupt &&
+            (node.abrupt == AbruptKind::kReturn || node.abrupt == AbruptKind::kThrow);
+      if (node.arc_count != 1) return false;
+      at = graph.Arc(node.first_arc).target;
+      if (owner[at.value] || incoming[at.value] != 1) return false;
+    }
+  };
   std::size_t ordered = 0;
   {
     std::vector<ControlNodeId> ready;
@@ -205,9 +220,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           store = position[id.value];
         // Snapshot the alternatives before enqueuing either arm. With an
         // unrelated sibling already waiting, neither outgoing edge would be
-        // adjacent. A newly ready, single-predecessor abrupt leaf can take
-        // that slot: it loses one label and one jump, has no outgoing arc,
-        // and removing it from the later queue cannot break any fallthrough.
+        // adjacent. A private abrupt path can take that slot. It loses
+        // one label and one jump, has no external outgoing arc, and removing
+        // it from the later queue cannot break any fallthrough.
         const bool queued_sibling = private_returns && head < tail &&
             node.arc_count == analysis::kMaxNormalSuccessors;
         const auto visit = [&](ControlNodeId target, bool continuation) {
@@ -225,13 +240,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             }
             return;
           }
-          if (queued_sibling && !next && !predecessor) {
-            const auto leaf = graph.Node(target);
-            if (!leaf.arc_count && leaf.termination == ControlTermination::kAbrupt &&
-                (leaf.abrupt == AbruptKind::kReturn || leaf.abrupt == AbruptKind::kThrow)) {
-              next = target;
-              return;
-            }
+          if (queued_sibling && !next && !predecessor && private_completion(target)) {
+            next = target;
+            return;
           }
           const bool inside = store && (!predecessor || *predecessor >= *store);
           if (predecessor) {

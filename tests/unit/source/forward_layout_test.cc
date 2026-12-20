@@ -411,6 +411,30 @@ void PrivateCompletionPlacement() {
   }
 }
 
+void PrivateCompletionCorridors() {
+  const auto check = [](const analysis::ValueProgram& graph, bool private_arm,
+                        std::size_t after_test = 2) {
+    const ControlGraphView view(graph);
+    const ControlNodeId entry{0};
+    const auto plan = BuildForwardControlView(view, {&entry, 1});
+    VerifyForwardControlView(view, {&entry, 1}, plan);
+    const auto& layout = plan.forward_regions->layout;
+    if (private_arm) {
+      Check(layout.order[2].value == 3 && layout.order[3].value == 5 && layout.order[4].value == 6);
+      Check(!layout.targets[3] && !layout.targets[5] && !layout.targets[6]);
+    } else {
+      Check(layout.order[after_test].value == 2 && layout.targets[3]);
+    }
+    ExecutePlan(graph, plan);
+  };
+  check(Graph({{1, 2}, {4, 3}, {4, {}}, {5, {}}, {}, {6, {}}, {}}), true);
+  // Both candidate corridors have a second predecessor at their common tail.
+  check(Graph({{1, 2}, {4, 3}, {5, {}}, {5, {}}, {5, {}}, {}}), false);
+  // Node 5 already saw the entry edge. Its one outstanding edge from 3
+  // cannot make it a private completion. Node 2 waits behind node 1.
+  check(Graph({{5, 6}, {4, 3}, {4, {}}, {5, {}}, {}, {}, {1, 2}}), false, 3);
+}
+
 void ReadyCorridors() {
   // Two arms become ready together. Interleaving them would put a forward
   // label between independent statements on one uninterrupted path.
@@ -728,6 +752,7 @@ int main() {
   DeferredStoreOrdering();
   CaptureScopeOrdering();
   PrivateCompletionPlacement();
+  PrivateCompletionCorridors();
   ReadyCorridors();
   NestedLoopForward();
   SharedLoopContinuation();
