@@ -13,6 +13,9 @@ namespace abcd::source {
 // Cleanup-only sites remain explicit source provenance.
 class CleanupBody {
  public:
+  static CleanupBody Retain(const abc::MethodBody& body, EnvironmentCleanup proof) {
+    return CleanupBody{body, std::move(proof), {}, {}, {}};
+  }
   CleanupBody(CleanupBody&&) noexcept = default;
   CleanupBody& operator=(CleanupBody&&) noexcept = default;
   static std::variant<CleanupBody, CleanupFailure> Project(abc::MethodBody&,
@@ -21,6 +24,7 @@ class CleanupBody {
   [[nodiscard]] std::variant<std::vector<EnvironmentCleanupSite>, CleanupError> Sites(
       std::optional<abc::CodeOffset> before = {}) const;
   const abc::MethodBody& Original() const { return original_; }
+  EnvironmentCleanup TakeProof() && { return std::move(proof_); }
   const EnvironmentCleanup& Proof() const { return proof_; }
   std::optional<CleanupInstructionKind> Kind(analysis::InstructionId id) const {
     return id.value < kinds_.size() ? kinds_[id.value] : std::nullopt;

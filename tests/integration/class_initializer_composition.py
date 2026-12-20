@@ -29,10 +29,12 @@ sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('grouping', Path(__file__).parents[1]/'tools/grouping_bytecode.py')
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
-published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
+private_handlers = {'private_handler', 'private_receiver_handler', 'private_brand_handler'}
+published = private_handlers | {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
              'instance_derived', 'mixed_owners', 'public_tdz', 'static_block', 'relocated_static'}
 approximate = {'computed', 'computed_pair', 'computed_derived'}
 refusals = {
+    'private_static_handler': [('abcd::source::PhasedMethodError', 0), ('abcd::analysis::SemanticError', 9)],
     'computed_shadow': [],
     'instance_effectful_default': [('abcd::source::InstanceInitializationError', 0)],
 }
@@ -116,7 +118,7 @@ for source in sources:
     original.write_text(source.read_text())
     row={'fixture':name,'compilations':[]}
     levels = [('default', None), ('O0', 0), ('O1', 1)]
-    if name in approximate:
+    if name in approximate or name in private_handlers or name == 'private_static_handler':
         levels.append(('O2', 2))
     for mode, level in levels:
         abc=out/(mode+'.abc')
@@ -153,6 +155,10 @@ for source in sources:
         else:
             assert result['published'],(name,record)
             emitted=exported/record['source']
+        if emitted.suffix == '.ets' and name in private_handlers:
+            module = out/(mode+'-node.mjs')
+            module.write_bytes(emitted.read_bytes())
+            emitted = module
         subprocess.run(['node','--check',str(emitted)],check=True,capture_output=True)
         scenarios = ('plain','setter','seed-throw','event-throw','map-throw','seed-get-throw','event-get-throw','replace-map')
         if name in approximate:

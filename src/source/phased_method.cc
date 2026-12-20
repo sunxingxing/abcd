@@ -1092,7 +1092,7 @@ std::variant<PhasedBody, PhasedMethodError, PhasedInputFailure, PhasedFlowFailur
         : BuildExceptionFlow(body, context.Identity().profile,
         frame.registers, awaits, &frame, yields, patterns,
         PrivateNameUse::kRejectUnproved, nullptr,
-        remapped_fields ? std::span<const PrivateFieldSite>{projected_fields} : private_fields, {},
+        remapped_fields ? std::span<const PrivateFieldSite>{projected_fields} : private_fields, signature.installations,
         lexical_allocations);
     std::vector<PrivateFieldSite>{}.swap(projected_fields);
     if (!std::holds_alternative<ExceptionFlow>(flow_result)) {

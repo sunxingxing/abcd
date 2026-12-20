@@ -127,8 +127,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIni
   auto* context = std::get_if<FunctionContext>(&resolved);
   if (!context || !private_class)
     return ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode);
-  if (!parent.Normal()) return ClassInitializerReadFailure{ClassInitializerError::kInput};
-  auto bound = ReadClassPrivateFieldSites(*parent.Normal(), *context, *private_class);
+  auto bound = ReadClassPrivateFieldSites(parent, *context, *private_class);
   if (const auto* error = std::get_if<ClassInitializerError>(&bound)) return ClassInitializerReadFailure{*error};
   const auto& fields = std::get<ClassPrivateFieldSites>(bound);
   if (!fields.sites.empty())
@@ -155,7 +154,7 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInstanceI
   if (private_class) {
     if (!private_class->Matches(graph) || private_class->Creation() != instance.creation ||
         private_class->Store() != instance.store || !private_class->FieldWindow() ||
-        !parent.Normal() || !parent.Normal()->cleanup)
+        !parent.PrivateProof())
       return ClassInitializerReadFailure{Error::kInput};
     const auto& origin = graph.origins[graph.ops[instance.creation.value].origin.value];
     occurrence.private_class = origin.original.value_or(origin.pc);
@@ -174,7 +173,7 @@ std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassIns
   const auto* context = std::get_if<FunctionContext>(&resolved);
   if (!private_class || !context)
     return ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode);
-  auto bound = ReadClassPrivateFieldSites(*parent.Normal(), *context, *private_class);
+  auto bound = ReadClassPrivateFieldSites(parent, *context, *private_class);
   if (const auto* error = std::get_if<ClassInitializerError>(&bound)) return ClassInitializerReadFailure{*error};
   const auto& fields = std::get<ClassPrivateFieldSites>(bound);
   auto loaded = ReadInitializer(file, header, index, parent, std::move(resolved), modules, mode, fields.sites, private_class);
@@ -215,18 +214,19 @@ std::variant<ClassPrivateFieldSites, ClassInitializerError> BindClassPrivateFiel
 }  // namespace
 
 std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
-    const FileFunction& parent, const FunctionContext& context, const ClassPrivateInstallation& installation) {
+    ClassCreator parent, const FunctionContext& context, const ClassPrivateInstallation& installation) {
   using namespace analysis;
   using Error = ClassInitializerError;
   try {
-    const auto& graph = parent.values.graph;
-    if (!parent.cleanup || !installation.FieldWindow() || !installation.Matches(graph) ||
-        parent.input.Identity() != context.Identity()) return Error::kInput;
+    if (!parent.PrivateProof()) return Error::kInput;
+    const auto& graph = parent.Graph();
+    if (!installation.FieldWindow() || !installation.Matches(graph) ||
+        parent.Identity() != context.Identity()) return Error::kInput;
     const auto& install = graph.origins[graph.ops[installation.Installation().value].origin.value];
-    const auto& proof = parent.cleanup->Proof();
+    const auto& proof = *parent.PrivateProof();
     const auto* site = proof.PrivateNamesAt(install.original.value_or(install.pc));
     if (!site) return Error::kInput;
-    const auto creator = parent.input.Method();
+    const auto creator = parent.Method();
     const auto& initializer = context.InitializerSite();
     abc::CodeOffset creation = site->class_site;
     CapturedDepth depth{};

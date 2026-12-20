@@ -894,7 +894,7 @@ class FamilyTrees {
             cell_coverage, receiver_uses,
             &phase->Phases().ExceptionLayout(), phase->Phases().SendableEnvironments(), class_storage,
             phased_derived ? phased_derived->Native() : nullptr, lexical_receiver_checks, entries,
-            EvaluationClassInput{creator.InitializerFacts()});
+            EvaluationClassInput{creator.InitializerFacts(), phase->private_installations});
       };
       const auto build_evaluation = [&] {
         if (phase) return evaluation_result(build_phased_evaluation());

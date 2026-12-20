@@ -147,11 +147,11 @@ ClassTreeContext::ResolveDefinedMember(
       if (found->prototype->value >= graph.ops.size()) return fail(Error::kSite);
       const auto* prototype = std::get_if<analysis::ValueNamedRead>(&graph.ops[found->prototype->value].operation);
       if (!prototype || prototype->lookup != analysis::PropertyLookup::kObject || read(prototype->name) != u"prototype") return fail(Error::kName);
-      if (const auto* normal = creator.Normal(); normal && normal->cleanup) {
+      if (const auto* proof = creator.PrivateProof()) {
         const auto& event = graph.ops[definition.value];
         if (event.origin.value >= graph.origins.size()) return fail(Error::kSite);
         const auto& installed = graph.origins[event.origin.value];
-        const auto matches = normal->cleanup->Proof().PrivateMemberInstallationAt(live.class_site,
+        const auto matches = proof->PrivateMemberInstallationAt(live.class_site,
             prototype->name, context.Site().pc, installed.original.value_or(installed.pc), kind);
         // Identical placements with competing capture depths are not one
         // recoverable class scope. The original phase proof owns this depth.

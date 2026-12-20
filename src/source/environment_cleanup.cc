@@ -769,7 +769,7 @@ std::vector<PrivateNamePreparation> PreparePrivateNames(const ExceptionFlow& flo
 }  // namespace
 
 std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
-    const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame, const CleanupCaptureContext* captures) {
+    const abc::MethodBody& body, abc::ProfileId profile, const abc::FrameLayout& frame, const CleanupCaptureContext* captures, HandlerUse handlers) {
   try {
     Require(body.tries.empty() == body.handlers.empty(),Error::kNoRegions);
     constexpr auto kMaxId = std::numeric_limits<std::uint32_t>::max();
@@ -812,6 +812,22 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
             std::holds_alternative<PushEnvironment>(flow.instructions[node.instruction.value].operation),Error::kOwnership);
         allocations[allocation.environment.value] = node.instruction;
       }
+    }
+    const auto prepare_private = [&] {
+      if (!frames) return;
+      if (captures) {
+        const CleanupCaptureContext context{captures->constants, captures->methods,
+            private_creations ? captures->initializers : nullptr};
+        result.PrepareCapturedAccesses(body, flow, *frames, context);
+      }
+      result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,
+          result.direct_class_uses_,result.direct_effects_,result.private_members_,result.captured_reads_,
+          result.capture_initializations_);
+    };
+    // Phased callers keep the complete handler graph, including user catch bodies.
+    if (handlers == HandlerUse::kRetain) {
+      prepare_private();
+      return result;
     }
     const auto allocation_for_pop = [&](ExceptionNodeId phase) -> InstructionId {
       if (frames) {
@@ -912,16 +928,7 @@ std::variant<EnvironmentCleanup, CleanupFailure> EnvironmentCleanup::Build(
         Require(owners[node.instruction.value] == owner && arc.kind != ExceptionArcKind::kException,Error::kEntry);
       }
     }
-    if (frames) {
-      if (captures) {
-        const CleanupCaptureContext context{captures->constants, captures->methods,
-            private_creations ? captures->initializers : nullptr};
-        result.PrepareCapturedAccesses(body, flow, *frames, context);
-      }
-      result.private_names_ = PreparePrivateNames(flow,*frames,before,private_creations,
-          result.direct_class_uses_,result.direct_effects_,result.private_members_,result.captured_reads_,
-          result.capture_initializations_);
-    }
+    prepare_private();
     return result;
   } catch (const CleanupFailure& failure) { return failure;
   } catch (Error error) { return CleanupFailure{error};

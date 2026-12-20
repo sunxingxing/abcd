@@ -28,7 +28,7 @@ struct ClassPrivateFieldSites {
 // Bind the exact class occurrence to the already indexed template accesses.
 // Ordinary and phased body readers still check their own original instructions.
 [[nodiscard]] std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadClassPrivateFieldSites(
-    const FileFunction&, const FunctionContext&, const ClassPrivateInstallation&);
+    ClassCreator, const FunctionContext&, const ClassPrivateInstallation&);
 // Scope is rebased along this actual family creation's ordinary capture
 // chain. Same template bodies at different creation sites stay distinct.
 [[nodiscard]] std::variant<ClassPrivateFieldSites, ClassInitializerError> ReadCapturedPrivateFieldSites(

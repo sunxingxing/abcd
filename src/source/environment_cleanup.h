@@ -115,12 +115,14 @@ struct PrivateMemberCreation {
 // only acc/register moves and lexical-environment pops followed by THROW.
 // It chooses the module-entry route; it never replaces Build's proof.
 [[nodiscard]] bool OnlyEnvironmentCleanupHandlers(const abc::MethodBody& body);
+enum class HandlerUse { kProveCleanup, kRetain };
 class EnvironmentCleanup {
  public:
   EnvironmentCleanup(EnvironmentCleanup&&) noexcept = default;
   EnvironmentCleanup& operator=(EnvironmentCleanup&&) noexcept = default;
   static std::variant<EnvironmentCleanup, CleanupFailure> Build(
-      const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&, const CleanupCaptureContext* = nullptr);
+      const abc::MethodBody&, abc::ProfileId, const abc::FrameLayout&, const CleanupCaptureContext* = nullptr,
+      HandlerUse = HandlerUse::kProveCleanup);
   std::span<const CleanupHandler> Handlers() const { return handlers_; }
   const analysis::ExceptionDispatch& Dispatch() const { return dispatch_; }
   bool Matches(abc::ProfileId profile, const abc::FrameLayout& frame) const {

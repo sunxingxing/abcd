@@ -25,6 +25,7 @@ class PhasedParameterPrelude;
 struct PhasedSignatureInput {
   std::optional<abc::CodeOffset> generator_creation;
   bool retained_captures = false;
+  std::span<const analysis::PrivateInstallationSite> installations{};
 };
 enum class PhasedMethodError : std::uint8_t {
   kInput, kSsa, kEnvironment, kValues, kImport, kRegion, kControl, kEvaluation,

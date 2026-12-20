@@ -243,7 +243,7 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     analysis::EnvironmentCarryMode carry, IteratorSurface iterator_surface, LexicalBindingMode lexical_bindings,
     const SendableModuleSlots* sendable_slots, analysis::EntryFrameCount entry_frames,
     std::uint32_t instruction_count_hint, std::span<const analysis::PrivateFieldSite> private_fields,
-    const ClassPrivateInstallation* private_class, const abc::MethodLookup* lookup) {
+    const ClassPrivateInstallation* private_class, const abc::MethodLookup* lookup, bool private_creator) {
   try {
 
     constexpr auto release = []<class T>(std::vector<T>& items) { std::vector<T>{}.swap(items); };
@@ -462,6 +462,11 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
     // File families retain the same Language-write premise in Locals below;
     // VerifyFamilyWrites must discharge every descendant store. The lower-level
     // standalone builder keeps Unknown, and no cell read becomes a snapshot.
+    std::optional<RetainedPrivateNames> retained;
+    if (private_creator && lookup && source_pcs.empty()) {
+      retained = PrepareRetainedPrivateNames(file, header, index, *lookup, method, body, frame);
+      if (retained) signature.installations = retained->sites;
+    }
     auto lexical_allocations = analysis::LexicalAllocationFailures::kObservable;
     const auto build_once = [&](bool allow_caller_cleanup, bool prepare_parameter_prelude,
                                 ConstructorReturnRetry* returns) {
@@ -799,7 +804,15 @@ std::variant<FilePhasedFunction, PhasedFileFailure> FilePhasedFunction::Read(
       }
     }
     if (capture_gap) storage->capture_gap = std::make_unique<const Storage::CaptureGap>(std::move(*capture_gap));
-    return FilePhasedFunction(std::move(storage));
+    FilePhasedFunction result(std::move(storage));
+    if (retained) {
+      auto bound = BindPrivateNames(file, header, index, *lookup, ClassCreator{result}, frame, retained->original, {});
+      auto* sites = std::get_if<std::shared_ptr<const ClassPrivateInstallations>>(&bound);
+      Require(sites && *sites, Error::kIdentity);
+      result.private_installations = std::move(*sites);
+      result.private_proof = std::make_shared<const EnvironmentCleanup>(std::move(retained->original).TakeProof());
+    }
+    return result;
   } catch (GuardedStoreError error) { return PhasedFileFailure{error};
   } catch (TreeStructureError error) {
     return PhasedFileFailure{error == TreeStructureError::kWorkLimit ? Error::kWorkLimit : Error::kResourceLimit};
