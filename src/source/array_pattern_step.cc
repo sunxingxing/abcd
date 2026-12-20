@@ -189,7 +189,10 @@ class StepReplay {
     if (proof_.selection) {
       // The original arm remains in the value graph. Computed means
       // "defined by that arm", never a constant shared between outcomes.
-      Require(guard_ && undefined_partition_ && (!bindings.empty() || accumulator_value));
+      // An unused element can still run a throwing default. Keep the
+      // original guard and arm, without publishing a fictitious result.
+      Require(guard_ && undefined_partition_ &&
+              (!bindings.empty() || accumulator_value || (!throwing_binding && !parameter)));
       for (const auto& [reg, sites] : bindings) proof.selection->outputs.push_back(reg);
       for (const auto& saved : proof.saved_literals) {
         const auto found = prefix_.find(saved.slot);
