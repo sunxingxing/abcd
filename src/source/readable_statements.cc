@@ -105,7 +105,11 @@ struct Completion {
   ReadableBranch suffix_completion = ReadableBranch::kKeep;
   bool copied_read = false;  // this return's exact local read was reproduced
   bool projected_declaration = false;  // an assignment now introduces a binding
-  bool closed = false;    // no normal path at this statement's end
+  bool closed : 1 = false;    // no normal path at this statement's end
+  bool tail_known : 1 = false;
+  bool tail_pending : 1 = false;
+  bool tail_scanned : 1 = false;
+  bool at_tail : 1 = false;
 };
 struct Continuations {
   using Style = ReadableBranch;
@@ -1043,54 +1047,106 @@ struct Continuations {
       }
     }
   }
-  // A detached list has two distinct ends: child zero stays inside
-  // its label, but the suffix completes at the original transfer site.
-  // Reconstruct only normal tail edges after all moves have settled.
-  // Never follow a synthetic join, which still has an explicit transfer.
-  void MovedTails(std::pmr::vector<std::uint32_t>& removed, std::pmr::vector<StmtId>& site) {
-    if (out.continuation.empty()) return;
-    // The successor map is dead. Only detached lists are queried, so
-    // initialize those slots lazily when the first relocation is seen.
-    bool initialized = false;
+  // Equivalence of normal successors is a property of the selected
+  // layout. A detached suffix completes at its insertion site. A guard
+  // with an inverted terminal tail continues after the original list.
+  // Retain a unique boundary at each effect, competing owner or cleanup.
+  StmtId TailParent(StmtId item, std::span<const StmtId> sites) {
+    if (item == tree.body) return item;
+    const auto parent = facts[item.value].parent;
+    if (!Clear(parent)) return item;
+    const auto style = Row(parent).branch;
+    if (const auto* block = Get<BlockStmt>(parent)) {
+      if (style == Style::kDetached) {
+        if (item == At(*block,0)) return parent;
+        if (!block->label || item != At(*block,block->child_count-1)) return item;
+        const auto site = sites[block->label->value];
+        return site == tree.body ? item : site;
+      }
+      if (!Simple(parent) && style != Style::kFlat) return item;
+      if (Row(item).branch == Style::kGuardTail && out.continuation[item.value] == parent)
+        return parent;
+      // Classify the projected tail once per queried list. Its last
+      // visible child and the omitted entries after it share an end.
+      if (!facts[parent.value].tail_scanned) {
+        facts[parent.value].tail_scanned = true;
+        for (auto i = block->child_count; i; --i) {
+          const auto sibling = At(*block,i-1);
+          facts[sibling.value].at_tail = true;
+          if (Row(sibling).branch == Style::kMoved ||
+              (Row(sibling).omit_break && Simple(sibling)) ||
+              (Hidden(sibling) && BoundaryOnlyExpression(tree,bindings,nullish,loops,sibling))) continue;
+          break;
+        }
+      }
+      if (facts[item.value].at_tail) return parent;
+    } else if (const auto* test = Get<IfStmt>(parent)) {
+      if (Simple(parent) || (style == Style::kEndThen && test->alternate == item) ||
+          (style == Style::kEndElse && test->consequent == item) ||
+          (style == Style::kDropElse && test->consequent == item) ||
+          (style == Style::kInvert && test->alternate == item) ||
+          (style == Style::kGuardTail && test->consequent == item)) return parent;
+    } else if (const auto* protect = Get<TryStmt>(parent);
+               protect && !protect->finalizer && Simple(parent) && protected_transfers) {
+      return parent;
+    }
+    return item;
+  }
+
+  // Reuse the now dead successor and label columns. Resolve the affected
+  // owner paths on demand and compress shared suffixes. No second CFG or
+  // full statement walk. Refuse a malformed cycle instead of equating it
+  // to any normal completion.
+  void ProjectedTails(std::pmr::vector<std::uint32_t>& removed,
+                      std::pmr::vector<StmtId>& ends, std::pmr::vector<StmtId>& sites,
+                      std::pmr::vector<StmtId>& path) {
+    if (transfers.empty()) return;
+    // NestedGuards temporarily uses the label column as a worklist.
+    sites.assign(removed.size(),tree.body);
     for (auto edge : transfers) {
       if (Row(edge).branch != Style::kRelocate) continue;
-      if (!initialized) {
-        for (const auto target : tree.labels)
-          if (Row(target).branch == Style::kDetached) site[target.value] = tree.body;
-        initialized = true;
-      }
-      site[out.continuation[edge.value].value] = edge;
+      const auto target = out.continuation[edge.value];
+      const auto* block = Get<BlockStmt>(target);
+      if (block && block->label) sites[block->label->value] = edge;
     }
-    if (!initialized) return;
+    const auto resolve = [&](StmtId at) -> std::optional<StmtId> {
+      path.clear();
+      while (!facts[at.value].tail_known) {
+        const auto next = TailParent(at,sites);
+        if (next == at) break;
+        if (facts[at.value].tail_pending) {
+          for (auto item : path) facts[item.value].tail_pending = false;
+          return {};
+        }
+        facts[at.value].tail_pending = true;
+        path.push_back(at);
+        at = next;
+      }
+      const auto end = facts[at.value].tail_known ? ends[at.value] : at;
+      for (auto item : path) {
+        ends[item.value] = end;
+        facts[item.value].tail_known = true;
+        facts[item.value].tail_pending = false;
+      }
+      return end;
+    };
     for (auto edge : transfers) {
       const auto* jump = Get<BreakStmt>(edge);
-      if (!jump || !jump->label || !Simple(edge) || Row(edge).omit_break ||
-          Row(edge).plain_break || !Get<BlockStmt>(jump->target)) continue;
-      auto item = edge;
-      bool moved = false;
-      while (item != jump->target && item != tree.body) {
-        const auto parent = facts[item.value].parent;
-        const auto style = Row(parent).branch;
-        if (!Clear(parent)) break;
-        if (const auto* block = Get<BlockStmt>(parent)) {
-          if (style == Style::kDetached) {
-            if (item != At(*block,0)) {
-              if (item != At(*block,block->child_count-1) || site[parent.value] == tree.body) break;
-              item = site[parent.value];
-              moved = true;
-              continue;
-            }
-          } else if ((style != Style::kFlat && !Simple(parent)) ||
-                     item != At(*block,block->child_count-1)) break;
-        } else if (const auto* test = Get<IfStmt>(parent)) {
-          if (!(Simple(parent) || (style == Style::kEndThen && test->alternate == item) ||
-                (style == Style::kEndElse && test->consequent == item) ||
-                (style == Style::kDropElse && test->consequent == item) ||
-                (style == Style::kInvert && test->alternate == item))) break;
-        } else break;
-        item = parent;
+      if (!jump || !jump->label || Row(edge).omit_break || Row(edge).plain_break) continue;
+      const bool synthetic = Row(edge).branch == Style::kRelocateJoin;
+      if (!synthetic && !Simple(edge)) continue;
+      const auto target = synthetic ? out.continuation[edge.value] : jump->target;
+      const auto* label = Get<BlockStmt>(target);
+      if (!label || !label->label || (synthetic &&
+          facts[target.value].suffix_completion != Style::kDetached)) continue;
+      const auto end = resolve(edge);
+      if (!end || *end == edge || resolve(target) != end) continue;
+      if (synthetic) {
+        Row(edge).branch = Style::kRelocate;
+        facts[target.value].suffix_completion = Style::kKeep;
+        ++removed[label->label->value];
+        continue;
       }
-      if (!moved || item != jump->target) continue;
       const auto arm = facts[edge.value].parent;
       const auto* body = Get<BlockStmt>(arm);
       if (!body) continue;
@@ -4889,7 +4945,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       control.Alternatives(label_uses,removed_uses,alternatives,true);
       control.NestedGuards(label_uses,removed_uses,label_sites,run);
       if (has_loop) control.SearchLoops(label_uses,removed_uses,label_sites,incoming);
-      control.MovedTails(removed_uses,tails);
+      control.ProjectedTails(removed_uses,tails,label_sites,run);
     }
     if (!ark_retained_cleanup) {
       control.CompletionGuards(run);

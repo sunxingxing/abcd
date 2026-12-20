@@ -3238,6 +3238,38 @@ void CheckLiftedAlternative() {
   for (unsigned n : {3U,4U,9U,11U}) ++std::get<BlockStmt>(t.statements[n].statement).first_child;
   Check(!Plan(t).statements[6].omit_break);
 }
+void CheckProjectedTerminalTail() {
+  auto t = Branch(0);
+  for (unsigned parent : {1U,2U,3U,3U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.labels = {{1}};
+  t.children = {{1},{10}, {2},{9}, {4}, {7}, {8}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
+                   {TreeLiteral{BooleanLiteral{false}},{0}},
+                   {TreeLiteral{IntegerLiteral{11}},{0}},
+                   {TreeLiteral{IntegerLiteral{22}},{0}}};
+  t.statements = {{BlockStmt{{1},0,2},{0}}, {BlockStmt{{2},2,2,LabelId{0}},{0}},
+      {IfStmt{{0},{3},{}},{0}}, {BlockStmt{{3},4,1},{0}},
+      {IfStmt{{1},{5},StmtId{6}},{0}}, {BlockStmt{{4},5,1},{0}},
+      {BlockStmt{{5},6,1},{0}}, {ReturnStmt{ExprId{2}},{0}},
+      {BreakStmt{{1},LabelId{0}},{0}}, {ReturnStmt{ExprId{3}},{0}}, {DebuggerStmt{},{0}}};
+  // The outer false path returns 22. The inner false path used to
+  // jump over that return. After lifting the terminal guard, that path
+  // already completes at the following debugger statement.
+  const auto text = Print(t);
+  Check(text.find("exit") == std::string::npos);
+  Check(text.find("return 11;") != std::string::npos &&
+        text.find("return 22;") != std::string::npos &&
+        text.find("debugger;") != std::string::npos);
+  // Removing the opposite completion invalidates the same-tail proof.
+  // The debugger in the suffix must still be skipped on the jump edge.
+  t.statements[9].statement = DebuggerStmt{};
+  t.expressions.pop_back();
+  const auto retained = Plan(t);
+  Check(!retained.statements[1].omit_label || !retained.statements[8].omit_break ||
+        retained.statements[2].branch != ReadableBranch::kKeep ||
+        retained.statements[4].branch != ReadableBranch::kDropElse);
+}
 void CheckMovedAlternative() {
   auto t = Branch(0);
   for (unsigned parent : {1U,2U,3U}) t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
@@ -3948,6 +3980,7 @@ int main(int argc,char**){
  CheckExitLadder();
  CheckGuardAlternatives();
  CheckLiftedAlternative();
+ CheckProjectedTerminalTail();
  CheckMovedAlternative();
  CheckSharedArmContinuation();
  CheckGuardPropagation();
