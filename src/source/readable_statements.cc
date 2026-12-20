@@ -289,12 +289,9 @@ struct Continuations {
       const auto c = At(block,i);
       const auto* test = Get<IfStmt>(c);
       if (!test || test->alternate || !Simple(c)) continue;
-      const auto* body = Get<BlockStmt>(test->consequent);
-      if (!body || body->label || body->child_count != 1 ||
-          !facts[test->consequent.value].plain_scope) continue;
-      const auto jump = At(*body,0);
-      const auto* target = Get<BreakStmt>(jump);
-      if (target && target->target == id && Simple(jump)) tests.push_back(c);
+      // An assignment already folded into the predicate may leave an
+      // omitted expression before the transfer. Keep every visible effect.
+      if (OnlyExit(test->consequent,id)) tests.push_back(c);
     }
     if (tests.size() < 2 || tests.size() != uses[block.label->value] ||
         tests.back() != At(block,block.child_count-2)) return;
