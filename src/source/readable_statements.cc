@@ -324,8 +324,20 @@ struct Continuations {
   // iterator-close boundary. Never shorten across a second break target.
   bool LocalLoop(StmtId jump, StmtId loop) const {
     if (!Loop(loop) || !Simple(loop) || !Simple(jump) || Row(jump).omit_break) return false;
-    for (auto p = facts[jump.value].parent; p != loop; p = facts[p.value].parent) {
-      if (p == tree.body || (!Get<BlockStmt>(p) && !Get<IfStmt>(p)) || !Simple(p)) return false;
+    for (auto item = jump; facts[item.value].parent != loop;) {
+      const auto p = facts[item.value].parent;
+      if (p == tree.body) return false;
+      const auto* branch = Get<IfStmt>(p);
+      if (!branch && !Get<BlockStmt>(p)) return false;
+      if (!Simple(p)) {
+        // Dropping an empty arm preserves the break target of the retained
+        // arm. A dispatch or any other rewritten owner is still a barrier.
+        const auto& row = Row(p);
+        if (!branch || !Clear(p) || row.join_next || row.join_previous ||
+            !((row.branch == Style::kInvert && branch->alternate == item) ||
+              (row.branch == Style::kDropElse && branch->consequent == item))) return false;
+      }
+      item = p;
     }
     return true;
   }
@@ -459,9 +471,9 @@ struct Continuations {
     }
   }
   void Exits(std::pmr::vector<std::uint32_t>& uses,
-             std::pmr::vector<std::uint32_t>& removed, std::pmr::vector<StmtId>& tests) {
+             std::pmr::vector<std::uint32_t>& removed, std::pmr::vector<StmtId>& tests,
+             std::pmr::vector<StmtId>& source) {
     if (uses.empty()) return;
-    std::pmr::vector<StmtId> source(uses.size(),tree.body,order.get_allocator());
     for (auto id : transfers)
       if (const auto* jump = Get<BreakStmt>(id); jump && jump->label)
         source.at(jump->label->value) = id;
@@ -1039,11 +1051,14 @@ struct Continuations {
   }
   void NormalExits(const std::pmr::vector<std::uint32_t>& uses,
                    std::pmr::vector<std::uint32_t>& removed,
-                   AlternativeList& tests) {
+                   AlternativeList& tests, std::pmr::vector<StmtId>& tail_loop) {
     std::pmr::vector<StmtId> next(tree.statements.size(),tree.body,order.get_allocator());
     for (auto id:order) {
       const auto style=Row(id).branch;
       if (const auto* block=Get<BlockStmt>(id)) {
+        // The relocation pass no longer needs its source index. Reuse
+        // each label's slot for its last reachable loop, if any.
+        if (block->label) tail_loop[block->label->value] = tree.body;
         auto after=style==Style::kDetached ? id : next[id.value];
         if (!Clear(id) || style==Style::kMatchScope || style==Style::kExitTail ||
             style==Style::kMatchBody || style==Style::kMatchLoop) after=id;
@@ -1051,7 +1066,15 @@ struct Continuations {
           const auto child=At(*block,i-1);
           if (style==Style::kDetached && i==1) after=next[id.value];
           next[child.value]=after;
-          if (!Hidden(child)) after=child;
+          if (Hidden(child)) continue;
+          // A direct jump to a block with the very same successor will
+          // disappear below. Do not let it mask the preceding tail edge.
+          const auto* jump = Get<BreakStmt>(child);
+          if (jump && jump->label && Simple(child) && !Row(child).plain_break &&
+              Get<BlockStmt>(jump->target) && next[jump->target.value] == after) continue;
+          if (block->label && after == next[id.value] && Loop(child) && Simple(id))
+            tail_loop[block->label->value] = child;
+          after=child;
         }
       } else if (const auto* b=Get<IfStmt>(id)) {
         const bool regular=Clear(id) && (style==Style::kKeep || style==Style::kFlipChain ||
@@ -1070,6 +1093,16 @@ struct Continuations {
         }
         if (!Simple(id) || Row(id).omit_break || !Get<BlockStmt>(br->target)) continue;
         const auto after=next[br->target.value];
+        const auto tail = tail_loop[br->label->value];
+        const auto loop = tail == tree.body ? next[id.value] : tail;
+        if (Loop(loop) && next[loop.value] == after && Simple(br->target) &&
+            LocalLoop(id,loop)) {
+          // A final iteration transfer can cross several transparent
+          // labels. LocalLoop excludes intervening loops and switches.
+          Row(id).branch = Style::kLoopExit;
+          ++removed[br->label->value];
+          continue;
+        }
         const auto p=facts[id.value].parent;
         const auto owner=facts[p.value].parent;
         if (Get<IfStmt>(owner) && !Simple(owner)) {
@@ -2147,7 +2180,8 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
         --removed_uses[label];
       }
     }
-    control.Exits(label_uses,removed_uses,run);
+    std::pmr::vector<StmtId> label_sites(label_uses.size(),tree.body,&scratch);
+    control.Exits(label_uses,removed_uses,run,label_sites);
     if (!label_uses.empty()) control.ReturnExits(removed_uses);
     if (!label_uses.empty()) control.TerminalGuards(label_uses);
     if (!label_uses.empty()) {
@@ -2164,7 +2198,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     }
     if (!label_uses.empty()) {
       Continuations::AlternativeList alternatives(run.get_allocator());
-      control.NormalExits(label_uses,removed_uses,alternatives);
+      control.NormalExits(label_uses,removed_uses,alternatives,label_sites);
       // Visit the relocated source before its enclosing continuation.
       for (auto it = control.order.rbegin(); it != control.order.rend(); ++it) {
         const auto id = *it;
