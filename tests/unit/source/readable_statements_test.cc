@@ -884,6 +884,26 @@ void CheckJoinedExits() {
       {TryStmt{{3},{},StmtId{5}},{0}},{BlockStmt{{3},2,1},{0}},
       {BreakStmt{{1},LabelId{0}},{0}},{BlockStmt{{4},3,0},{0}}};
   Check(!Plan(protected_tree).statements[4].omit_break);
+  auto local = Branch(0);
+  local.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  local.labels = {{1}};
+  local.children = {{1},{2},{3}};
+  local.statements = {{BlockStmt{{1},0,1},{0}}, {BlockStmt{{2},1,2,LabelId{0}},{0}},
+                      {DebuggerStmt{},{0}}, {BreakStmt{{1},LabelId{0}},{0}}};
+  Inputs frame(local);
+  frame.b.frame_markers.push_back({2});
+  auto projected = [&] { return BuildReadableStatements(local,frame.b,frame.n,frame.l,nullptr); };
+  Check(projected().statements[1].omit_label && projected().statements[3].omit_break);
+  frame.b.frame_transfers_before.push_back({3});
+  Check(!projected().statements[1].omit_label && !projected().statements[3].omit_break);
+  local.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  local.children = {{1},{4},{5},{2},{3}};
+  local.statements.push_back({BlockStmt{{3},3,2},{0}});
+  local.statements.push_back({DebuggerStmt{},{0}});
+  local.statements[2].statement = ReturnStmt{};
+  Check(Plan(local).statements[3].omit_break);
+  local.statements[2].statement = DebuggerStmt{};
+  Check(!Plan(local).statements[3].omit_break);
 }
 void CheckContinuations() {
   auto t = Branch(0);
@@ -900,6 +920,14 @@ void CheckContinuations() {
   const auto loop = Plan(t);
   Check(loop.match_binding && loop.statements[6].branch == ReadableBranch::kMatchBreak);
   Check(loop.statements[1].omit_label && loop.statements[2].omit_label);
+  auto hit_only = t;
+  hit_only.children = {{1},{2},{9},{3},{8},{7},{5},{6}};
+  hit_only.statements[4].statement = BlockStmt{{4},5,2};
+  hit_only.statements[2].statement = BlockStmt{{3},3,2,LabelId{1}};
+  const auto hit = Plan(hit_only);
+  Check(hit.statements[1].omit_label && hit.statements[2].omit_label);
+  Check(hit.statements[6].branch == ReadableBranch::kMatchBreak);
+  Check(hit.statements[3].branch == ReadableBranch::kKeep);
   auto nested = t;
   nested.scopes.push_back({ScopeKind::kBlock,ScopeId{4}});
   nested.children[6] = {11};
