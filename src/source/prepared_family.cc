@@ -183,6 +183,8 @@ std::variant<FamilyPreparation, FamilyPrepareFailure> FamilyPreparation::Read(
         Require(record_modules.owner == module_owner &&
             record_modules.context->ForOwner(file, record) == module, Error::kModules);
     }
+    if (!private_class && root.Callable() == CallableKind::kDerivedConstructor)
+      root.ProjectLocalSuper(file, header, index, lookup, sites);
     auto read = ReadFunctionFamily(file, header, index, lookup, roles, sites, root.Position(), root.Identity(), modules, &root, module_owner, class_mode, root_modules, destination.first_owner,
         creator, class_sites, creator_storage, root_binding,
         read_input.destination, read_input.iterator_surface, read_input.lexical_bindings,

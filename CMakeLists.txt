@@ -290,7 +290,7 @@ target_sources(abcd_source PRIVATE src/source/capture_aliases.cc)
 target_sources(abcd_source PRIVATE src/source/function_family.cc src/source/lexical_super.cc)
 target_sources(abcd_source PRIVATE src/source/family_enclosure.cc src/source/class_names.cc src/source/constructor_spelling.cc src/source/enum_declaration.cc)
 target_sources(abcd_source PRIVATE src/source/family_writes.cc src/source/lexical_stores.cc)
-target_sources(abcd_source PRIVATE src/source/function_file.cc src/source/instance_initialization.cc src/source/array_pattern_normalize.cc src/source/protocol_rebase.cc)
+target_sources(abcd_source PRIVATE src/source/function_file.cc src/source/local_super.cc src/source/instance_initialization.cc src/source/array_pattern_normalize.cc src/source/protocol_rebase.cc)
 target_sources(abcd_source PRIVATE src/source/array_pattern_step.cc src/source/array_pattern_close.cc)
 target_sources(abcd_source PRIVATE src/source/phased_parameter_defaults.cc src/source/phased_parameter_signature.cc src/source/phased_function_file.cc src/source/guarded_stores.cc)
 target_sources(abcd_source PRIVATE src/source/family_file.cc)
@@ -5152,6 +5152,10 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure>
           "${ABCD_SDK_COMPILER}"
           ${CMAKE_CURRENT_BINARY_DIR})
+        add_test(NAME local_super_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/local_super.mjs
+          $<TARGET_FILE:abc_structure>
+          "${ABCD_SDK_COMPILER}")
         add_test(NAME derived_super_property_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/derived_super_property.mjs
           $<TARGET_FILE:abc_structure>
