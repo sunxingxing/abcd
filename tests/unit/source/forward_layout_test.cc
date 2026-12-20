@@ -724,20 +724,71 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
 // The first diamond owns a nested test, the second starts at its join.
 // An inner live value has priority over a statement-only parent.
 void StatementRegions() {
-  // Join 3 can be bypassed from its immediate dominator 0. Without
-  // an owner for that value keep the terminal diamond in its original
-  // forward layout too. Removing that live demand makes it independent.
+  // Join 3 can be bypassed from its immediate dominator 0. Its
+  // unowned value must not disable the independent diamond at 4.
   auto crossing = Graph({{1,2}, {3,4}, {3,{}}, {4,{}}, {5,6}, {7,{}}, {7,{}}, {}});
   crossing.values.push_back({analysis::PhiDefinition{{3}}, {}, {}});
-  const auto mixed = BuildForwardControl(crossing);
-  VerifyForwardControl(crossing, mixed);
-  ExecutePlan(crossing, mixed);
-  Check(LocalForwardValueRegions(*mixed.forward_regions).empty());
+  for (unsigned edge : {2U, 4U})
+    crossing.uses.emplace_back(analysis::ValueId{0}, analysis::OperandRole::kPhiInput,
+        analysis::ReadPurpose::kOperand, analysis::IntegerLiteral{1},
+        analysis::IncomingKey{analysis::EdgeId{edge}});
+  const auto check_diamond = [&](bool independent) {
+    const auto plan = BuildForwardControl(crossing);
+    VerifyForwardControl(crossing, plan);
+    ExecutePlan(crossing, plan);
+    const auto regions = LocalForwardValueRegions(*plan.forward_regions);
+    Check(regions.size() == (independent ? 1U : 0U));
+    if (independent) {
+      Check(regions.front().blocks.front().value == 4);
+      Check(regions.front().blocks.back().value == 7);
+    }
+  };
+  check_diamond(true);
+  crossing.values.push_back({analysis::OpResult{{4}, {}}, {}, analysis::UseId{2}});
+  crossing.uses.emplace_back(analysis::OpId{5}, analysis::OperandRole::kInput,
+      analysis::ReadPurpose::kOperand, analysis::ValueId{1});
+  check_diamond(true);
+  // The exclusive continuation is outside the declaration's region.
+  crossing.uses.back().owner = analysis::OpId{7};
+  check_diamond(false);
+  crossing.uses.back().owner = analysis::OpId{5};
+  auto& result = std::get<analysis::OpResult>(crossing.values.back().origin);
+  result.commit = analysis::WorkBlockId{7};
+  check_diamond(false);
+  result.commit.reset();
+  result.op = analysis::OpId{0};
+  check_diamond(false);
+  crossing.uses.back().life = analysis::ValueLife::kRemoved;
+  check_diamond(true);
+  const ControlNodeId root{0};
+  const auto other = crossing;
+  Refuses([&] {
+    (void)BuildScopedForwardControl(ControlGraphView(crossing), {&root, 1}, {},
+        {.normal_program = &other});
+  }, ControlError::kInvalidGraph);
+  crossing.uses.clear();
   crossing.values.clear();
   const auto statements = BuildForwardControl(crossing);
   VerifyForwardControl(crossing, statements);
   ExecutePlan(crossing, statements);
   Check(!LocalForwardValueRegions(*statements.forward_regions).empty());
+
+  // A declaration crossing a nonterminal follow invalidates just the
+  // preceding diamond. The later live selection is still independent.
+  auto adjacent = Graph({{1,2}, {3,{}}, {3,{}}, {4,5}, {6,{}}, {6,{}}, {}});
+  adjacent.values.push_back({analysis::PhiDefinition{{6}}, {}, {}});
+  adjacent.values.push_back({analysis::OpResult{{0}, {}}, {}, analysis::UseId{0}});
+  adjacent.uses.emplace_back(analysis::OpId{1}, analysis::OperandRole::kInput,
+      analysis::ReadPurpose::kOperand, analysis::ValueId{1});
+  for (unsigned use : {1U, 3U, 6U}) {
+    adjacent.uses.front().owner = analysis::OpId{use};
+    const auto layout = BuildForwardControl(adjacent);
+    VerifyForwardControl(adjacent, layout);
+    ExecutePlan(adjacent, layout);
+    const auto regions = LocalForwardValueRegions(*layout.forward_regions);
+    Check(regions.size() == (use == 1 ? 2U : 1U));
+    if (use != 1) Check(regions.front().blocks.front().value == 3);
+  }
 
   for (unsigned mask = 0; mask < 8; ++mask) {
     auto graph = Graph({{1, 5}, {2, 3}, {4, {}}, {4, {}}, {6, {}},
@@ -852,8 +903,15 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
   if (kind != NestedBranch::kBarrier) {
     for (unsigned i = 0; i < count; ++i)
       graph.values.push_back({analysis::PhiDefinition{{id(1 + width * i + 3)}}, {}, {}});
-    const auto values = std::span<const analysis::ValueDefinition>(graph.values);
-    const auto ordinary = BuildScopedForwardControl(view, roots, {}, {.normal_values = values});
+    for (bool cfg : {false, true}) {
+      auto projection = ControlProjection{graph.revision, graph.cfg_revision, vertices, links};
+      if (cfg) ++projection.cfg_revision.value;
+      else ++projection.revision.value;
+      Refuses([&] {
+        (void)BuildScopedForwardControl(ControlGraphView(projection), roots, {}, {.normal_program = &graph});
+      }, ControlError::kInvalidGraph);
+    }
+    const auto ordinary = BuildScopedForwardControl(view, roots, {}, {.normal_program = &graph});
     VerifyScopedForwardControl(view, roots, {}, ordinary);
     const auto selected = LocalForwardValueRegions(*ordinary.forward_regions);
     Check(selected.size() == regions.size());
@@ -871,7 +929,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
         changed_vertices[id(site)].completion = ControlCompletion::kAfterClose;
         const ControlGraphView changed_view(ControlProjection{graph.revision, graph.cfg_revision,
             changed_vertices, links});
-        const auto protected_plan = BuildScopedForwardControl(changed_view, roots, {}, {.normal_values = values});
+        const auto protected_plan = BuildScopedForwardControl(changed_view, roots, {}, {.normal_program = &graph});
         VerifyScopedForwardControl(changed_view, roots, {}, protected_plan);
         const auto parts = LocalForwardValueRegions(*protected_plan.forward_regions);
         Check(parts.size() == (site == suffix ? count : 1U));

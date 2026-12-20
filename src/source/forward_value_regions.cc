@@ -462,6 +462,104 @@ void MapRegions(ControlGraphView graph, const ForwardValueRegions& certificate,
     assign(forward.components[i], component);
   }
 }
+// A decision owns its dominator subtree minus the subtree of its immediate
+// follow. The follow is a direct child, so its enclosing owner is available
+// in one preorder pass. No path enumeration or per-candidate use lists.
+void IndexDeclarationCuts(const analysis::ValueProgram& graph,
+    std::span<const analysis::DominatorNode> dom, std::span<const ControlNodeId> order,
+    std::span<const std::optional<ControlNodeId>> end,
+    std::span<const std::uint8_t> open_join, std::pmr::vector<std::uint8_t>& cut) {
+  const auto root = static_cast<std::uint32_t>(end.size());
+  const auto memory = cut.get_allocator().resource();
+  struct Row { std::uint32_t owner, outer; };
+  std::pmr::vector<Row> rows(root + 1, Row{root, root}, memory);
+  cut.resize(root);
+  for (const auto node : order) {
+    const auto id = node.value;
+    Require(dom[id].parent.has_value());
+    const auto parent = dom[id].parent->value;
+    Require(parent <= root);
+    const auto outer = parent != root && end[parent] == node
+        ? rows[parent].outer : rows[parent].owner;
+    rows[id] = {end[id] ? id : outer, outer};
+  }
+  // Once a boundary has been crossed it stays disqualified. Compress
+  // paths through those rejected owners only, never past an uncut parent.
+  const auto next = [&](std::uint32_t id) {
+    while (id != root && cut[id]) {
+      auto& parent = rows[id].outer;
+      if (parent != root && cut[parent]) parent = rows[parent].outer;
+      id = parent;
+    }
+    return id;
+  };
+  const auto mark = [&](std::uint32_t from, std::uint32_t to) {
+    auto h = next(rows[from].owner);
+    while (h != root) {
+      const auto& stop = dom[end[h]->value];
+      const auto pos = dom[to].begin;
+      if (dom[h].begin <= pos && pos < dom[h].end &&
+          (pos < stop.begin || pos >= stop.end)) break;
+      cut[h] = 1;
+      h = next(rows[h].outer);
+    }
+  };
+  const auto link = [&](std::uint32_t a, std::uint32_t b) {
+    Require(a <= root && b <= root);
+    if (rows[a].owner == rows[b].owner) return;
+    mark(a, b);
+    mark(b, a);
+  };
+  const auto operation = [&](analysis::OpId op) {
+    Require(op.value < graph.ops.size());
+    const auto id = graph.ops[op.value].block.value;
+    Require(id < graph.blocks.size());
+    return id;
+  };
+  for (std::uint32_t i = 0; i < open_join.size(); ++i)
+    if (open_join[i]) link(i, root);
+  for (const auto& use : graph.uses) {
+    if (use.life != analysis::ValueLife::kLive) continue;
+    std::uint32_t site;
+    if (const auto* op = std::get_if<analysis::OpId>(&use.owner)) {
+      site = operation(*op);
+    } else {
+      // Phi reads occur on the incoming edge. The write belongs to the
+      // destination, even for a literal input with no definition row.
+      const auto owner = std::get<analysis::ValueId>(use.owner);
+      Require(owner.value < graph.values.size() && use.incoming.has_value());
+      const auto* phi = std::get_if<analysis::PhiDefinition>(&graph.values[owner.value].origin);
+      Require(phi && phi->block.value < graph.blocks.size());
+      const auto* edge = std::get_if<EdgeId>(&*use.incoming);
+      if (!edge) {
+        link(root, phi->block.value);
+        continue;
+      }
+      Require(edge->value < graph.edges.size());
+      const auto& incoming = graph.edges[edge->value];
+      Require(incoming.target == phi->block && incoming.source.value < graph.blocks.size());
+      site = incoming.source.value;
+      link(site, phi->block.value);
+    }
+    const auto* id = std::get_if<analysis::ValueId>(&use.operand);
+    if (!id) continue;
+    Require(id->value < graph.values.size());
+    const auto& origin = graph.values[id->value].origin;
+    if (const auto* result = std::get_if<analysis::OpResult>(&origin)) {
+      const auto block = operation(result->op);
+      if (result->commit) {
+        Require(result->commit->value < graph.blocks.size());
+        link(block, result->commit->value);
+      }
+      link(block, site);
+    } else if (const auto* phi = std::get_if<analysis::PhiDefinition>(&origin)) {
+      link(phi->block.value, site);
+    } else if (const auto* caught = std::get_if<analysis::CatchDefinition>(&origin)) {
+      link(caught->block.value, site);
+    }
+    // An entry binding is already visible throughout the method.
+  }
+}
 }  // namespace
 
 static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
@@ -470,7 +568,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   const auto size = view.NodeCount();
   const auto groups = input.groups;
   const auto& scope = input.capture;
-  const bool normal = input.normal_values.has_value();
+  const bool normal = input.normal_program != nullptr;
   if (!joins.empty()) Require(joins.size() == size);
   const auto boundaries = IndexBoundaries(view, entries, transfers);
   const auto& dom = boundaries.entry.nodes;
@@ -481,26 +579,25 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   // A nested transfer or activation group can own a declaration in the
   // original forward layout. Keep the established live-join boundaries
   // until their lexical placement is proven in the enclosing projection.
-  bool normal_envelopes = normal && !scope && transfers.empty() && groups.offsets.empty() &&
+  const bool normal_envelopes = normal && !scope && transfers.empty() && groups.offsets.empty() &&
       entries.size() == 1;
-  // Every live merge must have a unique owning decision. Otherwise a
-  // loop-carried or cross-region value can have a declaration outside the
-  // candidate's closed control interval. Preserve the existing value-only
-  // layout in that domain. The projected join is still in original IDs.
+  if (normal && !normal_envelopes && joins.empty()) return {};
+  PhaseArena scratch;
+  // Pay for edge-qualified declaration checks only in the mixed
+  // domains that previously lost every enclosing candidate.
+  std::pmr::vector<std::uint8_t> open_join{&scratch}, cuts{&scratch};
   if (normal_envelopes) {
     for (std::uint32_t j = 0; j < joins.size(); ++j) {
       if (!joins[j]) continue;
       const auto owner = dom[j].parent;
       if (!owner || owner->value >= size || post[owner->value].parent != BlockId{j} ||
           view.Node({owner->value}).arc_count != analysis::kMaxNormalSuccessors) {
-        normal_envelopes = false;
-        break;
+        if (open_join.empty()) open_join.resize(size);
+        open_join[j] = 1;
       }
     }
   }
-  if (normal && !normal_envelopes && joins.empty()) return {};
   const bool enclosing = normal_envelopes || (!normal && !joins.empty());
-  PhaseArena scratch;
   std::pmr::vector<ControlNodeId> order{&scratch};
   std::pmr::vector<std::optional<ControlNodeId>> end{&scratch};
   std::pmr::vector<std::uint32_t> prefix{&scratch}, barriers{&scratch}, values{&scratch};
@@ -574,10 +671,6 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     const bool value = !values.empty() && joins[j.value];
     const auto live = values.empty() ? 0U : interior(values);
     if (!value && live) return;
-    // A mixed layout already has value-producing regions. A statement
-    // interval preceding another decision could split its declaration
-    // corridor. Only a terminal follow is independent of later decisions.
-    if (normal_envelopes && !joins.empty() && !value && view.Node(j).arc_count) return;
     const auto nested = value ? live : interior(prefix);
     if ((!input.scopes.empty() || !value || nested > 1) &&
         !protected_prefix.empty() && interior(protected_prefix)) return;
@@ -590,6 +683,14 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     const bool envelope = allow_enclosing && (normal_envelopes || joins[j.value]);
     if ((nested != 1 && !envelope) || blocks < 2 || (projected &&
         (outside != entry_landings || blocked[j.value] != Boundary::kNone))) return;
+    // The prior innermost value layout remains eligible. Build the
+    // method-local index only on the first otherwise viable new proposal.
+    const bool interior_statement = normal_envelopes && !joins.empty() && !value && view.Node(j).arc_count;
+    if (interior_statement || (!open_join.empty() && (!value || nested > 1))) {
+      if (cuts.empty())
+        IndexDeclarationCuts(*input.normal_program, dom, std::span(order).subspan(2), end, open_join, cuts);
+      if (cuts[h]) return;
+    }
     auto& region = proof->regions.emplace_back();
     region.blocks.resize(blocks + 1);
     auto output = std::copy(order.begin() + first.begin, order.begin() + stop.begin, region.blocks.begin());
@@ -702,14 +803,21 @@ static std::vector<std::uint8_t> IndexForwardValueJoins(ControlGraphView view,
 }
 ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers, const ForwardRegionInput& input) {
-  Require(!input.normal_values || input.phased_values.empty());
+  const auto* program = input.normal_program;
+  if (program) {
+    Require((view.Kind() == ControlViewKind::kProjection || view.NormalSource() == program) &&
+            input.phased_values.empty() && program->phases.empty() &&
+            program->revision == view.Revision() && program->cfg_revision == view.CfgRevision() &&
+            program->blocks.size() <= view.NodeCount());
+  }
   // A normal index may be empty: decisions without Phi values still own
   // ordered statement effects. Do not mix phase IDs with normal block IDs.
-  const auto values = input.normal_values.value_or(input.phased_values);
-  const bool verify_projection = !input.normal_values || !transfers.empty();
+  const auto values = program ? std::span<const analysis::ValueDefinition>{program->values}
+                              : input.phased_values;
+  const bool verify_projection = !program || !transfers.empty();
   try {
     const auto joins = IndexForwardValueJoins(view, values);
-    if (!input.normal_values || !joins.empty() || !input.capture) {
+    if (!program || !joins.empty() || !input.capture) {
       if (auto structured = BuildRegions(view, entries, transfers, input, joins)) {
         if (verify_projection) VerifyScopedForwardControl(view, entries, transfers, *structured);
         return std::move(*structured);

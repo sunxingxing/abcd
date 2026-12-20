@@ -131,6 +131,10 @@ class ControlGraphView {
     return std::holds_alternative<const analysis::ValueProgram*>(source_)
         ? ControlViewKind::kNormal : ControlViewKind::kProjection;
   }
+  const analysis::ValueProgram* NormalSource() const {
+    if (const auto* source = std::get_if<const analysis::ValueProgram*>(&source_)) return *source;
+    return nullptr;
+  }
   analysis::IrRevision Revision() const {
     if (const auto* graph = std::get_if<const analysis::ValueProgram*>(&source_)) return (*graph)->revision;
     return std::get<ControlProjection>(source_).revision;
