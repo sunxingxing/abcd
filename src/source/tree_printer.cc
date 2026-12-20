@@ -4675,7 +4675,12 @@ class TreePrinter {
     const auto& node = Tree().statements[at.id.value].statement;
     if (const auto* block = std::get_if<BlockStmt>(&node))
       for (std::uint32_t i = 0; i <= block->child_count; ++i) { Boundary({at.id, i}); }
-    StatementChildren(Tree(), at.id, [&](StmtId child) { Push(ElideStatement{child}); });
+    // A discarded pattern default can move a call out of a conditional
+    // statement. Its original expression is owned by the nested arm.
+    const auto nested = std::holds_alternative<IfStmt>(node) || std::holds_alternative<BlockStmt>(node);
+    StatementChildren(Tree(), at.id, [&](StmtId child) {
+      Push(ElideStatement{child, nested ? at.retained : std::nullopt});
+    });
   }
   void Run(LoopHeader at) {
     if (at.retained == at.id) { Append("true"); return; }

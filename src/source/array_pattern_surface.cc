@@ -201,7 +201,16 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     const auto* statement = std::get_if<ExpressionStmt>(&tree.statements[s].statement);
     if (!statement) return {};
     const auto expression = statement->expression;
-    if (At(bindings.replacements, expression.value) || At(bindings.transports, expression.value)) return {};
+    if (At(bindings.transports, expression.value)) return {};
+    if (const auto replacement = At(bindings.replacements, expression.value)) {
+      // A dead store can leave a live default expression. Only the exact
+      // retained conditional may become a discarded pattern element.
+      const auto* save = std::get_if<AssignmentExpr>(&tree.expressions[expression.value].expression);
+      if (!save || !std::holds_alternative<SymbolTarget>(save->target) || save->value != *replacement ||
+          transferred || object_field || At(bindings.statements, s) ||
+          !std::holds_alternative<ConditionalExpr>(tree.expressions[replacement->value].expression)) return {};
+      return StatementForm{*replacement, {}, {}};
+    }
     const auto initializer = At(bindings.statements, s);
     if (initializer && initializer->assignment != expression) return {};
     if (const auto* assignment = std::get_if<AssignmentExpr>(&tree.expressions[expression.value].expression)) {
@@ -230,6 +239,26 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
     }
     if (initializer || transferred) return {};
     return StatementForm{expression, {}, {}};
+  };
+  // With no live selected value, the missing arm can be a statement.
+  // Require the exact moved Step, strict undefined and a scope-free call.
+  const auto discarded_default = [&](StmtId id, ExprId step) -> std::optional<ExprId> {
+    const auto* branch = std::get_if<IfStmt>(&tree.statements[id.value].statement);
+    if (!branch || branch->alternate || frame_marker(id) || !retained_value(branch->condition, {})) return {};
+    const auto* test = std::get_if<BinaryExpr>(&tree.expressions[branch->condition.value].expression);
+    if (!test || test->operation != analysis::BinaryOperator::kStrictEqual) return {};
+    const bool left = bool(retained_value(test->left, step));
+    if (!left && !retained_value(test->right, step)) return {};
+    const auto other = left ? test->right : test->left;
+    const auto* literal = std::get_if<TreeLiteral>(&tree.expressions[other.value].expression);
+    if (!literal || !std::holds_alternative<UndefinedLiteral>(*literal) || !retained_value(other, {})) return {};
+    const auto* arm = std::get_if<BlockStmt>(&tree.statements[branch->consequent.value].statement);
+    if (!arm || arm->label || arm->child_count != 1 || frame_marker(branch->consequent)) return {};
+    const auto body = tree.children[arm->first_child];
+    const auto effect = form(body);
+    if (!effect || effect->target || effect->member_assignment || effect->carried || frame_marker(body) ||
+        !std::holds_alternative<CallExpr>(tree.expressions[effect->value.value].expression)) return {};
+    return effect->value;
   };
   for (const auto& node : tree.statements) {
     const auto* block = std::get_if<BlockStmt>(&node.statement);
@@ -352,11 +381,11 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             if (following < block->child_count) {
               const auto dest = tree.children[block->first_child + following];
               auto next = form(dest);
-              if (next && next->target && use.last == dest && !frame_marker(dest) &&
-                  bindings.Storage(*next->target) != storage) {
+              if (next && use.last == dest && !frame_marker(dest) && !next->member_assignment && !next->carried &&
+                  (!next->target || bindings.Storage(*next->target) != storage)) {
                 // The selected iterable can be consumed directly by the
                 // child acquire. Its default belongs after the nested target.
-                const auto* child = Pattern(tree, next->value, PatternAction::kAcquire);
+                const auto* child = next->target ? Pattern(tree, next->value, PatternAction::kAcquire) : nullptr;
                 const auto selected = child ? child->operand : next->value;
                 if (retained_value(selected, {}) && (initializer = default_arm(selected, storage))) {
                   step_statement = member;
@@ -382,7 +411,14 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
             const auto following = next_step_consumer(j + 1);
             if (following < block->child_count) {
               const auto destination = tree.children[block->first_child + following];
-              current = form(destination, assignment->value);
+              if (!prepared && !step->fallback && !frame_marker(member)) {
+                initializer = discarded_default(destination, assignment->value);
+                if (initializer) {
+                  step_statement = member;
+                  current = StatementForm{assignment->value, {}, {}};
+                }
+              }
+              if (!current) current = form(destination, assignment->value);
               if (!current && !prepared && !step->fallback && !frame_marker(member)) {
                 if (auto field = object_field(destination, {}, assignment->value, {})) {
                   const auto first_field = out.targets.size();
