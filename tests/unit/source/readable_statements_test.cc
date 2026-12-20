@@ -286,6 +286,44 @@ void CheckNestedChoice() {
   Check(match.statements[3].branch == ReadableBranch::kMatchBody);
   Check(match.statements[5].branch == ReadableBranch::kMatchTest);
   Check(match.statements[10].branch == ReadableBranch::kMatchThen);
+
+  auto adjacent = lookup;
+  std::swap(adjacent.children[4],adjacent.children[5]);
+  Inputs joined(adjacent);
+  joined.b.omitted[13] = joined.b.omitted[14] = true;
+  const auto chain = BuildReadableStatements(adjacent,joined.b,joined.n,joined.l,nullptr);
+  Check(chain.statements[5].join_next && chain.statements[10].join_previous);
+  Check(chain.statements[10].branch == ReadableBranch::kMatchThen);
+
+  // A projected const may move under the retry guard only if its whole
+  // reference interval stays there. Statement 2 follows 10 in source order.
+  lookup.names = {u"item"};
+  lookup.symbols = {{{1},{0},BindingKind::kCompilerTemporary,DeclarationKind::kLet,
+                     NameEvidence::kSynthesized,{}}};
+  lookup.expressions.push_back({AssignmentExpr{SymbolTarget{{0}},{2}},{0}});
+  lookup.statements[6].statement = ExpressionStmt{{4}};
+  lookup.expressions[1].expression = SymbolExpr{{0}};
+  Inputs retry(lookup);
+  retry.b.omitted[13] = retry.b.omitted[14] = true;
+  retry.b.statements[6] = BindingInitializer{{0},{4},DeclarationKind::kConst};
+  retry.b.scope_uses.resize(1);
+  auto& use = retry.b.scope_uses[0];
+  use.first = StmtId{6};
+  use.last = StmtId{10};
+  use.private_temporary = use.closed_storage = true;
+  const auto can_split = [&] {
+    return BuildReadableStatements(lookup,retry.b,retry.n,retry.l,nullptr)
+        .statements[3].branch == ReadableBranch::kMatchBody;
+  };
+  Check(can_split());
+  use.last = StmtId{2};
+  Check(!can_split());
+  use.last = StmtId{10};
+  use.closed_storage = false;
+  Check(!can_split());
+  use.closed_storage = true;
+  use.read_at_first = true;
+  Check(!can_split());
   const auto nested = Print(shared_exit);
   Check(nested.find("exit") == std::string::npos);
   const auto early = nested.find("if (!false)");

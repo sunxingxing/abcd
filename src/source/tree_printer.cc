@@ -4462,9 +4462,13 @@ class TreePrinter {
     }
     if (rewrite == ReadableBranch::kMatchTest || rewrite == ReadableBranch::kMatchNext ||
         rewrite == ReadableBranch::kMatchThen) {
-      MatchName(); Append(" = !!(");
+      if (row.join_previous) Append(" || (");
+      else {
+        MatchName();
+        Append(row.join_next ? " = !!((" : " = !!(");
+      }
       Push(ElideStatement{node.consequent});
-      Push(std::string_view(");"));
+      Push(std::string_view(row.join_next ? ")" : row.join_previous ? "));" : ");"));
       predicate(false);
       return;
     }
@@ -5224,12 +5228,13 @@ class TreePrinter {
         at.form != BlockForm::kSuffix ? 1U : tail.value_or(block.child_count);
     if (at.index) {
       const auto previous = Tree().children[block.first_child + at.index - 1];
-      const auto style = Variables().readable.statements[previous.value].branch;
-      if (style == ReadableBranch::kMatchNext) {
+      const auto& prior = Variables().readable.statements[previous.value];
+      const auto style = prior.branch;
+      if (style == ReadableBranch::kMatchNext && !prior.join_next) {
         Run(Indent{at.depth}); Append("}\n");
       }
       if (style == ReadableBranch::kMatchBody || style == ReadableBranch::kMatchTest ||
-          style == ReadableBranch::kMatchNext || style == ReadableBranch::kMatchLoop) {
+          (style == ReadableBranch::kMatchNext && !prior.join_next) || style == ReadableBranch::kMatchLoop) {
         Run(Indent{at.depth});
         Append(style == ReadableBranch::kMatchBody ? "if (" : "if (!");
         MatchName(); Append(") {\n");
@@ -5400,7 +5405,9 @@ class TreePrinter {
   }
   void PushListItem(StmtId child, std::size_t depth, bool predicate_cases = false) {
     const auto& row = Variables().readable.statements[child.value];
-    if (row.branch == ReadableBranch::kGuardSuffix && (row.join_previous || row.join_next)) {
+    if ((row.branch == ReadableBranch::kGuardSuffix || row.branch == ReadableBranch::kMatchNext ||
+         row.branch == ReadableBranch::kMatchTest || row.branch == ReadableBranch::kMatchThen) &&
+        (row.join_previous || row.join_next)) {
       if (!row.join_next) Push(std::string_view("\n"));
       Push(Statement{child, depth});
       if (!row.join_previous) Push(Indent{depth});

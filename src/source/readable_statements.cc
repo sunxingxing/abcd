@@ -274,8 +274,9 @@ struct Continuations {
   // statements prevent a short-circuit expression. Leaving the lexical
   // block before the shared body preserves distinct bindings on each side.
   void Match(StmtId parent, const BlockStmt& b, StmtId id, const BlockStmt& block,
-             std::pmr::vector<std::uint32_t>& uses,
-             std::pmr::vector<std::uint32_t>& removed, std::pmr::vector<StmtId>& tests) {
+             const std::pmr::vector<std::uint32_t>& uses,
+             std::pmr::vector<std::uint32_t>& removed, std::pmr::vector<StmtId>& tests,
+             bool allow_initializer = false) {
     if (!b.label || b.child_count < 2 || block.child_count < 2 ||
         uses[b.label->value] != 1 || removed[b.label->value] || removed[block.label->value] ||
         !Simple(parent) || !Simple(id) || facts[parent.value].writes_outer_match ||
@@ -295,21 +296,44 @@ struct Continuations {
     }
     if (tests.size() < 2 || tests.size() != uses[block.label->value] ||
         tests.back() != At(block,block.child_count-2)) return;
-    // Splitting off a suffix must not shorten a directly owned binding's
-    // scope. Declarations in child blocks keep their original braces.
-    bool gated = false;
+    // Each retry gets a separate lexical block ending at its predicate.
+    // Scope uses are in statement preorder, not statement ID order. A
+    // private projected initializer starts its range here. Its last use
+    // must be in this retry, never in a sibling retry or the shared body.
+    std::size_t segment = 0;
     for (std::uint32_t i=0; i+1<block.child_count; ++i) {
       const auto c = At(block,i);
-      if (gated && (Get<DeclarationStmt>(c) || bindings.statements[c.value])) return;
-      gated |= c == tests.front();
+      if (segment && (Get<DeclarationStmt>(c) || bindings.statements[c.value])) {
+        const auto& init = bindings.statements[c.value];
+        if (!allow_initializer || !init || !LocalDeclaration(c)) return;
+        const auto& use = bindings.scope_uses[init->symbol.value];
+        if (!use.closed_storage || !use.last || use.retired) return;
+        // In the final retry only the outer transfer follows the predicate.
+        if (*use.last != tests[segment] && *use.last != c &&
+            (segment+1 != tests.size() || facts[use.last->value].parent != id ||
+             *use.last == last)) return;
+      }
+      if (c == tests[segment] && ++segment == tests.size()) break;
     }
     out.match_binding = true;
     Row(parent).branch = Style::kMatchScope;
     Row(id).branch = Style::kMatchBody;
     Row(parent).omit_label = Row(id).omit_label = true;
-    for (auto test : tests) Row(test).branch = Style::kMatchNext;
-    Row(tests.front()).branch = Style::kMatchTest;
-    Row(tests.back()).branch = Style::kMatchThen;
+    // Adjacent tests reach the same body. Finish the assignment and
+    // open a retry scope only at the end of a short-circuit group.
+    bool first_group = true;
+    std::size_t next = 0;
+    for (std::uint32_t i=0; next<tests.size(); ++i) {
+      const auto c = At(block,i);
+      if (c != tests[next]) continue;
+      auto& row = Row(c);
+      ++next;
+      row.join_next = next < tests.size() && At(block,i+1) == tests[next];
+      if (row.join_next) Row(tests[next]).join_previous = true;
+      row.branch = next == tests.size() ? Style::kMatchThen :
+          first_group && !row.join_next ? Style::kMatchTest : Style::kMatchNext;
+      if (!row.join_next) first_group = false;
+    }
     Row(last).omit_break = true;
     removed[block.label->value] = uses[block.label->value];
     ++removed[b.label->value];
@@ -992,7 +1016,8 @@ struct Continuations {
   // completes at the sole jump past the outer suffix. Record that outcome
   // once, outside the original scope, without duplicating the suffix.
   void SharedJoins(const std::pmr::vector<std::uint32_t>& uses,
-                   std::pmr::vector<std::uint32_t>& removed) {
+                   std::pmr::vector<std::uint32_t>& removed,
+                   std::pmr::vector<StmtId>& tests) {
     if (!tree.native_capture_slots.empty()) return;
     for (auto parent : tree.labels) {
       const auto* b=Get<BlockStmt>(parent);
@@ -1012,6 +1037,11 @@ struct Continuations {
         if (!LocalDeclaration(c) || Row(c).branch==Style::kGuardSuffix) safe=false;
       }
       if (!safe) continue;
+      // Prefer a natural guard over splitting an initializer into a retry.
+      if (!removed[inner->label->value] && uses[inner->label->value] > 1) {
+        Match(parent,*b,id,*inner,uses,removed,tests,true);
+        if (removed[b->label->value]) continue;
+      }
       Row(parent).branch=Style::kMatchScope;
       Row(id).branch=Style::kMatchLoop;
       Row(last).branch=Style::kSkipJoin;
@@ -2201,7 +2231,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     if (!label_uses.empty()) control.TerminalGuards(label_uses);
     if (!label_uses.empty()) {
       control.JoinGuards(label_uses,removed_uses,run);
-      control.SharedJoins(label_uses,removed_uses);
+      control.SharedJoins(label_uses,removed_uses,run);
     }
     if (!ark_retained_cleanup) control.TailResults();
     control.Guards();
