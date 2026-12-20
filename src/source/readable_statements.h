@@ -43,6 +43,7 @@ struct ReadableStatement {
   bool flat_case : 1 = false;
   bool grouped_case : 1 = false;
   bool default_test : 1 = false;
+  bool case_in_alternate : 1 = false;
   bool dispatch_rejected : 1 = false;
   bool operator==(const ReadableStatement&) const = default;
 };

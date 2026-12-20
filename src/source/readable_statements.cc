@@ -1690,12 +1690,35 @@ struct StructuredBranches {
         plan[run.back().value].grouped_case = true;
     }
   }
+  // Orient both arms together. A negated comparison with no alternate
+  // can only be handled by the separate terminal default rule.
+  bool ReversedCase(const IfStmt& branch) const {
+    if (!branch.alternate) return false;
+    const auto& test = tree.expressions[branch.condition.value].expression;
+    if (const auto* cmp = std::get_if<BinaryExpr>(&test))
+      return cmp->operation == analysis::BinaryOperator::kStrictNotEqual;
+    const auto* negation = std::get_if<UnaryExpr>(&test);
+    if (!negation || negation->operation != TreeUnary::kNot || !Native(branch.condition)) return false;
+    const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[negation->operand.value].expression);
+    return cmp && cmp->operation == analysis::BinaryOperator::kStrictEqual;
+  }
+  std::optional<SymbolId> CaseKey(const IfStmt& branch, bool head) const {
+    if (!ReversedCase(branch)) return Selector(branch,head);
+    const auto& test = tree.expressions[branch.condition.value].expression;
+    if (const auto* negation = std::get_if<UnaryExpr>(&test))
+      return Comparison(negation->operand,head,false);
+    return Comparison(branch.condition,head,true);
+  }
+  IfStmt CaseArms(const IfStmt& branch) const {
+    if (ReversedCase(branch)) return {branch.condition,*branch.alternate,branch.consequent};
+    return branch;
+  }
   void Dispatch(const BlockStmt& block, std::uint32_t first, StmtId head,
                 std::pmr::vector<StmtId>& run) const {
     const auto* branch = Branch(head);
     if (!branch || plan[head.value].dispatch_rejected ||
         (!branch->alternate && block.child_count - first < 3)) return;
-    const auto key = Selector(*branch, true);
+    const auto key = CaseKey(*branch,true);
     if (!key) return;
     run.clear();
     auto id = head;
@@ -1707,14 +1730,15 @@ struct StructuredBranches {
       // statement after a nested if/else belongs only to that wrapper,
       // never to earlier cases. Keep the whole suffix in the default.
       if (nested && branch->alternate && first + 1 != list->child_count) break;
-      const auto arm = Classify(branch->consequent);
+      const auto arms = CaseArms(*branch);
+      const auto arm = Classify(arms.consequent);
       if (arm == Arm::kUnsafe || (!branch->alternate && arm != Arm::kTerminal &&
           !(nested && first + 1 == list->child_count))) break;
       run.push_back(id);
-      if (branch->alternate) {
-        const auto* wrapper = control.Get<BlockStmt>(*branch->alternate);
+      if (arms.alternate) {
+        const auto* wrapper = control.Get<BlockStmt>(*arms.alternate);
         if (!wrapper || wrapper->label || control.facts.empty() ||
-            !control.facts[branch->alternate->value].plain_scope) break;
+            !control.facts[arms.alternate->value].plain_scope) break;
         boundary = run.size();
         list = wrapper;
         nested = true;
@@ -1727,7 +1751,7 @@ struct StructuredBranches {
       id = control.At(*list,first);
       branch = Branch(id);
       if (!branch) break;
-      if (Selector(*branch) != key) {
+      if (CaseKey(*branch,false) != key) {
         // The final inequality is the default path. Its matching value
         // must skip that body just like all preceding empty arms.
         if (nested && first + 1 == list->child_count && !branch->alternate && Selector(*branch, false, true) == key &&
@@ -1746,7 +1770,7 @@ struct StructuredBranches {
       run.resize(boundary);
     }
     if (run.size() < 3) return;
-    const auto& last = std::get<IfStmt>(tree.statements[run.back().value].statement);
+    const auto last = CaseArms(*Branch(run.back()));
     if (last.alternate && Classify(*last.alternate) == Arm::kUnsafe) {
       // Leave the last predicate outside a sibling run. A nested else
       // cannot be cut off without also retaining its continuation.
@@ -1762,11 +1786,13 @@ struct StructuredBranches {
       auto& row = plan[item.value];
       row.branch = item == head ? ReadableBranch::kDispatch : ReadableBranch::kCase;
       row.next_case = item != run.back();
-      const auto& branch_node = std::get<IfStmt>(tree.statements[item.value].statement);
+      const auto& source = *Branch(item);
+      row.case_in_alternate = ReversedCase(source);
+      const auto branch_node = CaseArms(source);
       if (row.next_case && branch_node.alternate)
         plan[branch_node.alternate->value].branch = ReadableBranch::kCaseList;
       row.default_test = negative && !row.next_case;
-      const auto body = std::get<IfStmt>(tree.statements[item.value].statement).consequent;
+      const auto body = branch_node.consequent;
       const auto vacant = [&](StmtId block_id) {
         const auto& arm = std::get<BlockStmt>(tree.statements[block_id.value].statement);
         return !arm.child_count && !bound[arm.scope.value] &&
@@ -1774,7 +1800,7 @@ struct StructuredBranches {
       };
       row.grouped_case = row.next_case && vacant(body) &&
           ((negative && i + 2 == run.size()) ||
-           vacant(std::get<IfStmt>(tree.statements[run[i+1].value].statement).consequent));
+           vacant(CaseArms(*Branch(run[i+1])).consequent));
       row.stop_case = !row.default_test && !row.grouped_case && Classify(body) == Arm::kFallsThrough;
       const auto& arm = *control.Get<BlockStmt>(body);
       if (row.stop_case && arm.child_count == 1 && !control.facts.empty() &&
@@ -2110,10 +2136,13 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
       out.statements[child.value].guard=ReadableGuard::kRemove;
     }
   }
-  const bool structured = !tree.script_scope && !tree.generator_invocation_end &&
+  const bool plain_frame = !tree.script_scope &&
       bindings.frame_markers.empty() && bindings.frame_resets_before.empty() &&
       bindings.frame_transfers_before.empty() && bindings.frame_resets_after.empty() &&
       bindings.frame_predicate_resets.empty();
+  const bool structured = plain_frame && !tree.generator_invocation_end;
+  const bool generator_dispatch = plain_frame && tree.generator_invocation_end &&
+      IsGeneratorCallable(tree.callable) && decisions >= 3;
   Continuations control{tree, bindings, nullish, loops, bound, out,
       std::pmr::vector<Completion>{&scratch}, std::pmr::vector<StmtId>{&scratch},
       std::pmr::vector<StmtId>{&scratch}};
@@ -2144,6 +2173,16 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
     const auto* list = std::get_if<BlockStmt>(&node);
     if (regions) control.order.push_back(at.id);
     else if (structured && list) branches.Fold(at.id, *list, run, removed_uses);
+    else if (generator_dispatch && list && branches.Clear(at.id)) {
+      // Native generators print a single body. Only consume adjacent
+      // terminating tests, without relocating statements across suspension
+      // points or touching the raw invocation/continuation split.
+      for (std::uint32_t i=0; i+2<list->child_count; ++i) {
+        const auto child = control.At(*list,i);
+        if (control.Simple(child) && control.Get<IfStmt>(child))
+          branches.Dispatch(*list,i,child,run);
+      }
+    }
     const auto tail_iteration = ark_retained_cleanup && tails[size] != no_iteration
         ? std::optional{tails[size]} : std::nullopt;
     if(const auto* b=std::get_if<IfStmt>(&node);!regions&&b&&b->alternate&&out.statements[at.id.value].branch==ReadableBranch::kKeep&&!Projected(at.id,bindings,nullish,loops)){

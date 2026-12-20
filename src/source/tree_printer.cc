@@ -4202,7 +4202,8 @@ class TreePrinter {
     PrintNullishStatementResult(id, writes ? ExpressionObservation::kValue : ExpressionObservation::kDiscarded,
         statement_start && !writes);
   }
-  void DispatchCase(const IfStmt& node, Statement at, const ReadableStatement& row) {
+  void DispatchCase(IfStmt node, Statement at, const ReadableStatement& row) {
+    if (row.case_in_alternate) std::swap(node.consequent, *node.alternate);
     const bool first = row.branch == ReadableBranch::kDispatch;
     if (!row.next_case) {
       Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
