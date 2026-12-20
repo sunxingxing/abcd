@@ -4,7 +4,8 @@
 #include "../../../src/source/static_elements.h"
 #include <source_location>
 #include <cstdio>
-#include "../../../src/source/tree_structure.h"
+#include "../../../src/source/tree_scope_rows.h"
+#include <algorithm>
 #include "../../../src/source/tree_labels.h"
 #include "../../../src/source/family_print.h"
 #include "../../../src/source/named_tdz.h"
@@ -64,6 +65,10 @@ FunctionTree Minimal() {
 void Expect(const FunctionTree& tree, TreeStructureError expected,
             std::source_location where = std::source_location::current()) {
   const auto checked = VerifyTreeStructure(tree);
+  PhaseArena scratch;
+  const auto local = VerifyTreeScopes(tree, scratch);
+  Check(std::holds_alternative<TreeStructureError>(local) &&
+        std::get<TreeStructureError>(local) == expected, where);
   Check(std::holds_alternative<TreeStructureError>(checked) &&
         std::get<TreeStructureError>(checked) == expected, where);
 }
@@ -416,6 +421,17 @@ void DeepTrees() {
     Check(std::holds_alternative<TreeStructure>(checked));
     const auto report = std::get<TreeStructure>(checked);
     Check(report.maximum_depth == size + 2);
+    PhaseArena scratch;
+    const auto local = std::get<TreeScopeRows>(VerifyTreeScopes(tree, scratch));
+    Check(local.expression_scopes.get_allocator().resource() == &scratch);
+    {
+      PhaseArena child;
+      const auto nested = std::get<TreeScopeRows>(VerifyTreeScopes(Minimal(), child));
+      Check(nested.expression_scopes.size() == 1);
+    }
+    Check(local.maximum_depth == report.maximum_depth &&
+          local.requires_ark_generator == report.requires_ark_generator &&
+          std::ranges::equal(local.expression_scopes, report.expression_scopes));
     Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(tree)));
   }
 }

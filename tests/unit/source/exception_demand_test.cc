@@ -56,11 +56,11 @@ void IterationReadDemand(unsigned count) {
     }
     IndexOriginalEvaluationDemand(flow);
     const auto statements = std::get<FlowStatements>(AnalyzeFlowStatements(flow));
-    Check(statements.observations[0].Inert() == (protocol == Read::kOrdinary));
+    Check(statements.rows[0].full.Inert() == (protocol == Read::kOrdinary));
     for (unsigned i = 0; i < count; ++i) {
       const bool required = protocol != Read::kOrdinary && i % 2 == 0;
-      Check(statements.observations[i + 1].demanded == required);
-      Check(statements.residuals[i + 1].Inert());
+      Check(statements.rows[i + 1].full.demanded == required);
+      Check(statements.rows[i + 1].residual.Inert());
     }
   }
 }
@@ -115,11 +115,11 @@ int main() {
       for(auto value:demand.retained)Check(bool(value)==(kind!=5));
       for(auto value:demand.definitions)Check(bool(value)==(kind!=5));
       const auto statements=std::get<FlowStatements>(AnalyzeFlowStatements(f));
-      Check(statements.observations[0].Inert()==(kind==5));
-      Check(statements.residuals[0].Inert()==(kind==5));
+      Check(statements.rows[0].full.Inert()==(kind==5));
+      Check(statements.rows[0].residual.Inert()==(kind==5));
       for(unsigned i=0;i<count;++i) {
-        Check(statements.observations[i+1].Inert()==(kind==5));
-        Check(statements.residuals[i+1].Inert()==(kind==5||i%2==0));
+        Check(statements.rows[i+1].full.Inert()==(kind==5));
+        Check(statements.rows[i+1].residual.Inert()==(kind==5||i%2==0));
       }
       const auto elisions=std::get<DefinitionElisions>(PlanDefinitionElisions(f,demand));
       Check(elisions.statements.size()==(kind==5?count:0));

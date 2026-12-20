@@ -117,7 +117,8 @@ FlowUnitTransfer UnitTransfer(FlowUnitPresence prior,FlowUnitPresence next) {
 }
 }
 FlowUnitPresence FlowScopes::LoopPresence(StmtId unit,FlowPoint point,FlowScopePhase phase) const {
-  if(point.value>=loop_events.size()||unit.value>=loop_regions.size()||!(loop_regions[unit.value].first<loop_regions[unit.value].last))return FlowUnitPresence::kUnmodeled;
+  const auto* outer = LoopRegion(unit);
+  if (!outer || point.value >= loop_events.size()) return FlowUnitPresence::kUnmodeled;
   const auto& context=phase==FlowScopePhase::kBefore?loop_events[point.value].before:loop_events[point.value].after;
   return std::visit([&](const auto& scope) {
     using T=std::decay_t<decltype(scope)>;
@@ -126,8 +127,10 @@ FlowUnitPresence FlowScopes::LoopPresence(StmtId unit,FlowPoint point,FlowScopeP
     else {
       static_assert(std::is_same_v<T,StmtId>||std::is_same_v<T,ExitedLoopScope>);
       const auto id=[&]{if constexpr(std::is_same_v<T,StmtId>)return scope;else return scope.loop;}();
-      if(id.value>=loop_regions.size()||!(loop_regions[id.value].first<loop_regions[id.value].last))return FlowUnitPresence::kUnmodeled;
-      const auto& region=loop_regions[unit.value];const auto& nested=loop_regions[id.value];
+      const auto* active = id == unit ? outer : LoopRegion(id);
+      if (!active) return FlowUnitPresence::kUnmodeled;
+      const auto& region = *outer;
+      const auto& nested = *active;
       if constexpr(std::is_same_v<T,ExitedLoopScope>) {
         if(nested.first<=region.first&&region.first<nested.last)return FlowUnitPresence::kInactive;
       }
@@ -137,7 +140,11 @@ FlowUnitPresence FlowScopes::LoopPresence(StmtId unit,FlowPoint point,FlowScopeP
   },context);
 }
 FlowUnitTransfer FlowScopes::LoopTransfer(StmtId unit,FlowPoint from,FlowPoint to) const {
-  return UnitTransfer(LoopPresence(unit,from,FlowScopePhase::kAfter),LoopPresence(unit,to,FlowScopePhase::kBefore));
+  const auto prior = LoopPresence(unit, from, FlowScopePhase::kAfter);
+  if (from.value < loop_events.size() && to.value < loop_events.size() &&
+      loop_events[from.value].after == loop_events[to.value].before)
+    return UnitTransfer(prior, prior);
+  return UnitTransfer(prior, LoopPresence(unit, to, FlowScopePhase::kBefore));
 }
 std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree& tree) {
   auto index=std::make_shared<LexicalFlowIndex>();
@@ -145,15 +152,42 @@ std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree
       [](std::size_t){return true;},index->regions,index->paths);
   return index;
 }
-std::shared_ptr<FlowScopes> MakeFlowScopes(std::shared_ptr<const LexicalFlowIndex> lexical) {
-  auto scopes=std::make_shared<FlowScopes>();
-  scopes->lexical=std::move(lexical);
-  return scopes;
-}
-std::shared_ptr<FlowScopes> MakeFlowScopes(const FunctionTree& tree) {
-  return MakeFlowScopes(BuildLexicalFlowIndex(tree));
-}
-void IndexFlowLoopScopes(FlowScopes& result,std::span<const std::optional<FlowLoopScope>> scopes) {
-  IndexRegions<StmtId>(scopes.size(),[&](std::size_t i){return scopes[i]?scopes[i]->parent:std::nullopt;},[&](std::size_t i){return scopes[i].has_value();},result.loop_regions,result.loop_paths);
+SharedLoopIndex BuildLoopFlowIndex(std::span<const FlowLoopMember> members, SharedLoopIndex* cache) {
+  if (members.empty()) return {};
+  if (cache && *cache && (*cache)->Matches(members)) return *cache;
+  RequireTree(members.size() <= std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
+  auto index = std::make_shared<LoopFlowIndex>();
+  if (members.size() == 1) {
+    RequireTree(!members.front().parent, TreeStructureError::kScope);
+    index->data = members.front().loop;
+    if (cache && !*cache) *cache = index;
+    return index;
+  }
+  auto& forest = index->data.emplace<LoopFlowIndex::Forest>();
+  forest.members.assign(members.begin(), members.end());
+  auto& ids = forest.ids;
+  ids.reserve(members.size());
+  for (const auto& member : members) ids.push_back(member.loop);
+  // Preserve the dense builder's statement order, including heavy-child ties.
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  PhaseArena memory;
+  std::pmr::vector<std::optional<StmtId>> parents(&memory);
+  parents.resize(ids.size());
+  const auto slot = [&](StmtId id) {
+    const auto it = std::lower_bound(ids.begin(), ids.end(), id);
+    RequireTree(it != ids.end() && *it == id, TreeStructureError::kScope);
+    return static_cast<std::uint32_t>(it - ids.begin());
+  };
+  // Like the statement-indexed builder, resolve the final parent of each
+  // emitted statement before checking the forest and translating IDs.
+  for (const auto& member : members) parents[slot(member.loop)] = member.parent;
+  for (auto& parent : parents) if (parent) parent = StmtId{slot(*parent)};
+  IndexRegions<StmtId>(ids.size(), [&](std::size_t i) { return parents[i]; },
+      [](std::size_t) { return true; }, forest.regions, forest.paths);
+  // Publish only a validated forest. A different trial cannot replace the
+  // method's immutable base or carry any of its activation facts forward.
+  if (cache && !*cache) *cache = index;
+  return index;
 }
 }

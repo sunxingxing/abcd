@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "parameter_origins.h"
+#include "../phase_arena.h"
 namespace abcd::source {
 ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
                                              const abc::MethodBody& body,
@@ -17,13 +18,11 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
   try {
     if (body.instructions.empty() || frame.parameters == 0)
       return Error::kUnproven;
-    const auto reserve = [&]<class T>(std::vector<T>& values, std::size_t n) {
-      values.reserve(n);
-    };
-    std::vector<ParameterObservation> observations;
-    std::vector<std::size_t> locals;
-    reserve(observations, scopes.locals.size());
-    reserve(locals, scopes.locals.size());
+    PhaseArena scratch;
+    std::pmr::vector<ParameterObservation> observations{&scratch};
+    std::pmr::vector<std::size_t> locals{&scratch};
+    observations.reserve(scopes.locals.size());
+    locals.reserve(scopes.locals.size());
     for (std::size_t i = 0; i < scopes.locals.size(); ++i) {
       const auto& local = scopes.locals[i];
       if (local.reg < 0 ||
@@ -46,21 +45,16 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
     if (types) types->assign(frame.parameters, {});
     if (observations.empty()) {
       if (domain == ParameterNameDomain::kLegacyWriter) return Error::kUnproven;
-      ParameterOffsets absent;
-      reserve(absent, frame.parameters);
-      absent.resize(frame.parameters);
-      return absent;
+      return ParameterOffsets(frame.parameters);
     }
     const auto observed =
         ObserveParameters(frame, body, profile, observations);
     if (const auto* error = std::get_if<Error>(&observed)) return *error;
     const auto& origins = std::get<ObservedParameters>(observed);
-    std::vector<std::optional<abc::EntityOffset>> names;
-    reserve(names, frame.parameters);
-    names.resize(frame.parameters);
+    ParameterOffsets names(frame.parameters);
     // An entry range on the ABI slot names the formal itself. A subsequent
     // copy may have a distinct local spelling. Require SSA agreement either way.
-    std::vector<bool> direct(frame.parameters);
+    std::pmr::vector<std::uint8_t> direct(frame.parameters, &scratch);
     const auto is_entry = [&](std::size_t i) {
       const auto& local = scopes.locals[locals[i]];
       return local.start == 0 && static_cast<std::uint32_t>(local.reg) ==
@@ -72,9 +66,7 @@ ParameterOffsetResult MapParameterDebugNames(const abc::FrameLayout& frame,
     // Ambiguity belongs to one ordinal. Once conflicting, it cannot be
     // resurrected by a later range; unrelated proven formals remain usable.
     enum class Hint { kAbsent, kUnique, kConflicting };
-    std::vector<Hint> hints;
-    reserve(hints, frame.parameters);
-    hints.resize(frame.parameters);
+    std::pmr::vector<Hint> hints(frame.parameters, &scratch);
     for (std::size_t i = 0; i < origins.size(); ++i) {
       if (!origins[i]) continue;
       auto& name = names[*origins[i]];

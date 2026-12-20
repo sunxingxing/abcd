@@ -8,6 +8,8 @@
 #include "evaluation_plan.h"
 #include "tree_checks.h"
 
+#include <memory_resource>
+
 namespace abcd::source {
 struct SelectionRegion;
 struct EvaluationUses;
@@ -98,7 +100,8 @@ struct StagedArgumentDemand {
   analysis::UseId input;
 };
 struct InitialPhaseSelections {
-  std::vector<std::uint32_t> member_arguments;
+  // Match the owning ReferenceArguments allocator for zero-copy transfer.
+  std::pmr::vector<std::uint32_t> member_arguments{std::pmr::new_delete_resource()};
   std::vector<StagedArgumentDemand> staged_arguments;
 };
 // Reuse the value roots already found by reference discovery while proving staged literals. A demand

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "flow_copies.h"
+#include "../phase_arena.h"
 #include "point_binding_index.h"
 #include "tree_checks.h"
 #include <algorithm>
@@ -39,8 +40,9 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
       return binding.exposure!=FlowBindingExposure::kPrivate&&
           flow.BindingUnit(id)==FlowUnitCapability::kCurrent;
     };
-    std::vector<std::optional<SymbolId>> writes;writes.resize(flow.events.size());
-    std::vector<std::uint8_t> has_copy;has_copy.resize(flow.bindings.size());
+    PhaseArena memory;
+    std::pmr::vector<std::optional<SymbolId>> writes{&memory};writes.resize(flow.events.size());
+    std::pmr::vector<std::uint8_t> has_copy{&memory};has_copy.resize(flow.bindings.size());
     bool seed=false;
     for(std::size_t i=0;i<flow.definitions.size();++i) {
       const auto& definition=flow.definitions[i];
@@ -76,12 +78,12 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
       RequireTree(read->binding==reference.binding,TreeStructureError::kOwnership);
       return has_copy[reference.binding.value] ? std::optional{*expression} : std::nullopt;
     };
-    std::vector<std::uint8_t> selected;selected.resize(flow.bindings.size());
+    std::pmr::vector<std::uint8_t> selected{&memory};selected.resize(flow.bindings.size());
     for(const auto& reference:flow.references){if(read_site(reference))selected[reference.binding.value]=1;}
     for(const auto& definition:flow.definitions){if(definition.copy&&has_copy[definition.copy->value]&&
         flow.bindings[definition.copy->value].exposure==FlowBindingExposure::kPrivate)selected[definition.copy->value]=1;}
     struct FactId {std::uint32_t value;};
-    std::vector<std::uint32_t> facts;std::size_t count=0;std::optional<LiveBinding> previous;
+    std::pmr::vector<std::uint32_t> facts{&memory};std::size_t count=0;std::optional<LiveBinding> previous;
     RequireTree(live.live_in.size()<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
     for(const auto& fact:live.live_in) {
       RequireTree(fact.binding.value<selected.size()&&fact.point.value<flow.events.size()&&(!previous||*previous<fact),TreeStructureError::kOwnership);previous=fact;
@@ -165,8 +167,8 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
         else constant(unknown);
       }
     };
-    std::vector<Value> values;std::vector<std::uint8_t> queued;
-    std::vector<FactId> pending;
+    std::pmr::vector<Value> values{&memory};std::pmr::vector<std::uint8_t> queued{&memory};
+    std::pmr::vector<FactId> pending{&memory};
     values.resize(count);queued.resize(count);pending.resize(count);
     std::size_t ready=0;
     const auto join=[&](Value left,Value right) {
@@ -211,7 +213,7 @@ std::variant<FlowCopies,TreeStructureError> AnalyzeFlowCopies(
     solve();
     for(std::size_t i=0;i<count;++i){if(values[i].source==Value::Unresolved())update({static_cast<std::uint32_t>(i)},unknown);}
     solve();
-    std::vector<Value> reads;reads.resize(completed.size());
+    std::pmr::vector<Value> reads{&memory};reads.resize(completed.size());
     for(const auto& reference:flow.references){if(const auto expression=read_site(reference)){
       const auto fact=find({reference.point,reference.binding});
       reads[expression->value]=join(reads[expression->value],fact?values[fact->value]:unknown);

@@ -40,7 +40,7 @@ void VerifyNumericUpdateRecovery(const FunctionTree& tree, const RecoveryFlow& f
     // The update's own GetValue consumes its pre-conversion input. Only later
     // SymbolExpr occurrences transport the increment/decrement's new result.
     if (!read || !writes[read->symbol.value]) continue;
-    if (!order.tree.nodes[reference.point.value].begin) continue;
+    if (!order.Tree().nodes[reference.point.value].begin) continue;
     RequireTree(order.Dominates(*writes[read->symbol.value], reference.point), Error::kOwnership);
   }
 }

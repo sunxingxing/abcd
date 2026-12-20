@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "normal_value_import.h"
+#include "value_columns.h"
+#include "../phase_arena.h"
 
 #include <limits>
 #include <new>
@@ -24,10 +26,6 @@ bool SameSlot(const ScalarSlot& a, const ScalarSlot& b) {
   if (a.index() != b.index()) return false;
   const auto* reg = std::get_if<abc::RegisterId>(&a);
   return !reg || *reg == std::get<abc::RegisterId>(b);
-}
-template <typename T> void Reserve(std::vector<T>& values, std::size_t count) {
-  Require(count <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
-  values.reserve(count);
 }
 EntryDefinition Entry(const ScalarSlot& slot, const abc::FrameLayout& frame,
     FrameLocalInitialization frame_locals) {
@@ -209,20 +207,6 @@ ValueOperation Operation(const SemanticOperation& operation, std::optional<abc::
     }
   }, operation);
 }
-OperandView Operands(const SemanticInstruction& instruction) {
-  auto result = OperandView::Build(instruction);
-  if (auto* view = std::get_if<OperandView>(&result)) {
-    return std::move(*view);
-  }
-  Error error = Error::kOperandMismatch;
-  switch (std::get<OperandViewError>(result)) {
-    case OperandViewError::kUnsupported: error = Error::kUnsupportedOperation; break;
-    case OperandViewError::kMismatch: break;
-    case OperandViewError::kResourceLimit: error = Error::kResourceLimit; break;
-    case OperandViewError::kWorkLimit: error = Error::kWorkLimit; break;
-  }
-  throw ValueImportFailure{error, instruction.pc};
-}
 void LinkUse(ValueProgram& graph, OperandUse use) {
   Require(graph.uses.size() < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
   const UseId id{static_cast<std::uint32_t>(graph.uses.size())};
@@ -266,38 +250,39 @@ detail::NormalValueImport::NormalValueImport(
     const auto& argument_inputs = std::get<ArgumentInputCheck>(checked);
     Require(argument_inputs.fact == proof.arguments, Error::kInputMismatch);
     auto& graph = graph_;
+    auto& rows = WorkerContext::Current().ValueRows();
+    const auto reserve = [](auto& spare, auto& out, std::size_t size) {
+      Require(size <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+      spare.Reserve(out, size);
+    };
     graph.arguments = argument_inputs.fact;
-    Reserve(graph.ops, count);
-    Reserve(graph.origins, count);
-    Reserve(graph.exceptional_exits, count);
-    Reserve(graph.input.sites, count);
-    graph.input.sites.resize(count);
-    Reserve(graph.values, values.size());
-    Reserve(graph.input.values, values.size());
-    Reserve(graph.blocks, method.flow.blocks.size());
+    reserve(rows.ops, graph.ops, count);
+    reserve(rows.origins, graph.origins, count);
+    reserve(rows.sites, graph.input.sites, count);
+    reserve(rows.values, graph.values, values.size());
+    reserve(rows.inputs, graph.input.values, values.size());
+    reserve(rows.blocks, graph.blocks, method.flow.blocks.size());
     std::size_t edge_count = 0;
     for (const auto& block : method.flow.blocks) {
       Require(block.successor_count <= block.successors.size(), Error::kInvalidGraph);
       edge_count += block.successor_count;
     }
-    Reserve(graph.edges, edge_count);
-    // SSA already counts every register/range read and phi input. Only
-    // immediate operands need extra slots. One per instruction is a reserve
-    // hint, never a limit: LinkUse checks the actual ID before appending.
+    reserve(rows.edges, graph.edges, edge_count);
+    // SSA counts all register/range reads and phi inputs.
     const auto reads = method.ssa.AllReads();
     const auto inputs = method.ssa.AllInputs();
     constexpr auto max_uses = std::numeric_limits<std::uint32_t>::max();
     Require(reads.size() <= max_uses && inputs.size() <= max_uses - reads.size(),
             Error::kResourceLimit);
     const auto required = reads.size() + inputs.size();
-    Reserve(graph.uses, count <= max_uses - required ? required + count : required);
+    std::size_t literal_hint = 0;
+    std::size_t exceptional = 0;
     // Preserve physical instruction/OpId identity, including dead arena slots.
     // Only executable blocks/edges enter the work CFG. Dead storage following
     // a live block belongs to that block as removed slots, never as effects or
     // fabricated SSA results; all origin PCs and source occurrence IDs survive.
-    std::vector<WorkBlockId> block_map;
-    Reserve(block_map, method.flow.blocks.size());
-    block_map.resize(method.flow.blocks.size());
+    PhaseArena scratch;
+    std::pmr::vector<WorkBlockId> block_map(method.flow.blocks.size(), &scratch);
     Require(proof.environments.before.size() == count, Error::kInputMismatch);
     std::size_t next_instruction = 0;
     for (std::size_t b = 0; b < method.flow.blocks.size(); ++b) {
@@ -355,9 +340,10 @@ detail::NormalValueImport::NormalValueImport(
                 Error::kInputMismatch, instruction.pc);
         Require(!instruction.origin, Error::kResumeFlow, instruction.pc);
         // Live operands are validated once below, after installing result IDs.
-        if (!proof.environments.before[index]) static_cast<void>(Operands(instruction));
+        if (!proof.environments.before[index]) static_cast<void>(OperandView::ForImport(instruction));
         graph.origins.push_back({{index}, instruction.pc, {}});
-        graph.input.sites[index] = OpId{index};
+        // Blocks cover physical slots in order, including removed ones.
+        graph.input.sites.emplace_back(OpId{index});
         const bool reachable = proof.environments.before[index].has_value();
         // Dead input storage carries provenance, not executable effects. Keep
         // the original operation in the immutable semantic input; a work NOP
@@ -369,8 +355,14 @@ detail::NormalValueImport::NormalValueImport(
             reachable ? instruction.effects.exceptional : ExceptionalCompletion::kImpossible, {index},
             reachable ? ValueLife::kLive : ValueLife::kRemoved,
             reachable ? instruction.effects.exception_cause : ExceptionCause::kUnclassified});
+        exceptional += graph.ops.back().exceptional != ExceptionalCompletion::kImpossible;
+        // Literal loads and immediate returns usually have no register inputs.
+        // A hint only: Operands and LinkUse check every actual occurrence.
+        literal_hint += instruction.effects.normal_registers.read_count == 0;
       }
     }
+    reserve(rows.exits, graph.exceptional_exits, exceptional);
+    reserve(rows.uses, graph.uses, literal_hint <= max_uses - required ? required + literal_hint : required);
     for (std::size_t v = 0; v < values.size(); ++v) {
       if (const auto* result = std::get_if<OpResult>(&graph.values[v].origin)) {
         auto& op = graph.ops[result->op.value];
@@ -396,11 +388,10 @@ detail::NormalValueImport::NormalValueImport(
       }
       if (op.exceptional != ExceptionalCompletion::kImpossible)
         graph.exceptional_exits.push_back({site, op.origin, op.before_throw});
-      const auto plan = Operands(instruction);
+      const auto plan = OperandView::ForImport(instruction);
       Require(plan.Write().has_value() == op.result.has_value(), Error::kInputMismatch, instruction.pc);
       if (op.result)
         Require(SameSlot(*plan.Write(), values[op.result->value].slot), Error::kInputMismatch, instruction.pc);
-      op.first_use = UseId{static_cast<std::uint32_t>(graph.uses.size())};
       for (std::uint32_t ordinal = 0; ordinal < plan.Count(); ++ordinal) {
         const auto described = plan.At(ordinal);
         Require(described.has_value(), Error::kOperandMismatch, instruction.pc);

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "method_performance.h"
 #include "effect_order.h"
 #include "cell_evaluation.h"
@@ -37,11 +38,12 @@ std::variant<EffectOrderFacts, analysis::ValueAvailabilityError> BuildOrder(
   MethodPerformanceScope performance(MethodPhase::kEffectOrder, true);
   try {
     const auto require = [](bool ok) { if (!ok) throw Error::kInvalidGraph; };
-    const auto size = [&]<class T>(std::vector<T>& v, std::size_t n) {
+    PhaseArena scratch;
+    const auto size = [&](auto& v, std::size_t n) {
       v.resize(n);
     };
-    const auto retire = [&]<class... T>(std::vector<T>&... columns) {
-      (std::vector<T>{}.swap(columns), ...);
+    const auto retire = [&]<class... T>(T&... columns) {
+      (T{columns.get_allocator()}.swap(columns), ...);
     };
     require(execution_owners.empty() || execution_owners.size() == graph.ops.size());
     require(anchors.empty() || anchors.size() == graph.ops.size());
@@ -51,7 +53,7 @@ std::variant<EffectOrderFacts, analysis::ValueAvailabilityError> BuildOrder(
     for (const auto owner : execution_owners) {
       require(owner.value < graph.ops.size() && execution_owners[owner.value] == owner);
     }
-    std::vector<std::uint8_t> discharged;
+    std::pmr::vector<std::uint8_t> discharged{&scratch};
     if (!receiver_guards.empty()) {
       size(discharged, graph.ops.size());
       for (std::size_t i = 0; i < receiver_guards.size(); ++i) {
@@ -115,12 +117,12 @@ std::variant<EffectOrderFacts, analysis::ValueAvailabilityError> BuildOrder(
     }
     const auto count = graph.blocks.size();
     require(count <= UINT32_MAX && graph.ops.size() <= UINT32_MAX && graph.edges.size() <= UINT32_MAX);
-    std::vector<std::optional<OpId>> tails;
-    std::vector<std::uint32_t> incoming_heads, incoming_links, stack;
+    std::pmr::vector<std::optional<OpId>> tails{&scratch};
+    std::pmr::vector<std::uint32_t> incoming_heads{&scratch}, incoming_links{&scratch}, stack{&scratch};
     if (language_effects) size(tails, count);
     size(incoming_heads, count); size(incoming_links, graph.edges.size()); size(stack, count);
     size(result.after, graph.ops.size());
-    std::vector<std::uint8_t> pending;
+    std::pmr::vector<std::uint8_t> pending{&scratch};
     size(pending, count);
     // The value graph owns the edges. Index their normal incoming occurrences
     // once for both equations, in physical order, without copying endpoints.
@@ -135,7 +137,7 @@ std::variant<EffectOrderFacts, analysis::ValueAvailabilityError> BuildOrder(
     // The projection is fixed for this query. Classify each occurrence once
     // for the forward and backward equations.
     enum class Event : std::uint8_t { kInert, kOrdered, kReturn };
-    std::vector<Event> events;
+    std::pmr::vector<Event> events{&scratch};
     size(events, graph.ops.size());
     for (std::size_t b = 0; b < count; ++b) {
       const auto& block = graph.blocks[b];
@@ -154,8 +156,8 @@ std::variant<EffectOrderFacts, analysis::ValueAvailabilityError> BuildOrder(
     // Selected anchors only ask which event must follow. The validated
     // graph's normal components enter through the method or catch roots.
     if (language_effects) {
-      std::vector<std::uint32_t> finish, components;
-      std::vector<std::uint8_t> next;
+      std::pmr::vector<std::uint32_t> finish{&scratch}, components{&scratch};
+      std::pmr::vector<std::uint8_t> next{&scratch};
       size(finish, count); size(next, count); size(components, count);
       size(result.before, graph.ops.size()); size(result.position, graph.ops.size());
       size(result.normal_return, graph.ops.size());
@@ -206,14 +208,14 @@ std::variant<EffectOrderFacts, analysis::ValueAvailabilityError> BuildOrder(
       // backward from each end offset so members still appear in block order.
       retire(next);
       auto& members = finish;
-      std::vector<std::uint32_t> member_offsets;
+      std::pmr::vector<std::uint32_t> member_offsets{&scratch};
       size(member_offsets, static_cast<std::size_t>(component_count) + 1);
       for (const auto id : components) { ++member_offsets[id - 1]; }
       for (std::size_t c = 0; c < component_count; ++c) { member_offsets[c + 1] += member_offsets[c]; }
       for (auto b = count; b != 0; --b) {
         members[--member_offsets[components[b - 1] - 1]] = static_cast<std::uint32_t>(b - 1);
       }
-      std::vector<EffectPredecessor> entries; size(entries, component_count);
+      std::pmr::vector<EffectPredecessor> entries{&scratch}; size(entries, component_count);
       for (std::uint32_t c = 0; c < component_count; ++c) {
         std::optional<EffectPredecessor> unique; bool differs = false;
         const auto merge = [&](EffectPredecessor input) { if (!unique) unique = input; else if (*unique != input) differs = true; };
@@ -253,8 +255,8 @@ std::variant<EffectOrderFacts, analysis::ValueAvailabilityError> BuildOrder(
     // This complements before[] (past identity), rather than comparing counts.
     struct NormalReturn { bool operator==(const NormalReturn&) const = default; };
     using Endpoint = std::variant<std::monostate, OpId, NormalReturn>;
-    std::vector<Endpoint> endpoints;
-    std::vector<std::uint8_t> failed, queued;
+    std::pmr::vector<Endpoint> endpoints{&scratch};
+    std::pmr::vector<std::uint8_t> failed{&scratch}, queued{&scratch};
     size(endpoints, count);
     size(failed, count); size(queued, count);
     std::size_t queue_size = 0;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "live_binding_boundaries.h"
+#include "../phase_arena.h"
 #include "flow_definition_index.h"
 #include <algorithm>
 #include <vector>
@@ -35,7 +36,8 @@ std::variant<FlowReadCoverage,TreeStructureError> AnalyzeFlowReadCoverage(
     FlowReadCoverage result;
     // No observed definition, exactly one, or multiple. The live bit
     // identifies the unique definition without storing its index again.
-    std::vector<std::uint8_t> observed(flow.bindings.size());
+    PhaseArena memory;
+    std::pmr::vector<std::uint8_t> observed(flow.bindings.size(), &memory);
     result.definitions.resize(flow.definitions.size());
     for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
       if (!live.live_definitions[i]) continue;
@@ -64,9 +66,10 @@ std::vector<LiveBinding> CheckedQueries(const RecoveryFlow& flow, const FlowLive
   return result;
 }
 
+template<class Alloc, class PendingAlloc>
 void PropagateDefinition(const RecoveryFlow& flow, const LiveBindingView& facts,
     std::span<const LiveBinding> observed, const FlowDefinitionIndex* batches, FlowDefinitionId id,
-    std::vector<FlowOptionalId<FlowDefinitionId>>& visited, std::vector<FlowPoint>& pending,
+    std::vector<FlowOptionalId<FlowDefinitionId>, Alloc>& visited, std::vector<FlowPoint, PendingAlloc>& pending,
     std::vector<ReachingDefinition>& reads) {
   const auto query_less = [](LiveBinding a, LiveBinding b) { return a < b; };
   if (visited.empty()) visited.resize(flow.events.size());
@@ -144,8 +147,9 @@ static std::variant<FlowDefinitions,TreeStructureError> SolveDefinitions(
     // Each definition propagates independently until another write kills
     // its binding. Drain one worklist at a time so a single point-indexed
     // stamp replaces the set of all (point, definition) pairs.
-    std::vector<FlowOptionalId<FlowDefinitionId>> visited;
-    std::vector<FlowPoint> pending;
+    PhaseArena memory;
+    std::pmr::vector<FlowOptionalId<FlowDefinitionId>> visited{&memory};
+    std::pmr::vector<FlowPoint> pending{&memory};
     for (std::size_t i = 0; i < flow.definitions.size(); ++i) {
       if (!live.live_definitions[i]) continue;
       PropagateDefinition(flow, facts, observed, batches, {static_cast<std::uint32_t>(i)},

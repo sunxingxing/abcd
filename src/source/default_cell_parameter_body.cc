@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../analysis/method_analysis_context.h"
 #include "default_body.h"
 #include "evaluation_plan.h"
 #include "recovery_scratch.h"
@@ -218,6 +219,7 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
     // Rebuild both storage interpretations; no original CellId is reused as a
     // residual CellId. The commit consumes the initialized FORMAL, never the
     // incoming default cell or the internal result of the guarded read.
+    const analysis::EnsureMethodAnalysis original_analysis(*original_);
     auto env=BuildValueEnvironments(*original_);const auto* e=std::get_if<ValueEnvironments>(&env);
     if(!e){auto err=std::get<ValueEnvironmentError>(env);fail(err==ValueEnvironmentError::kResourceLimit?E::kResourceLimit:err==ValueEnvironmentError::kWorkLimit?E::kWorkLimit:E::kCorrespondence);}
     auto cells=BuildCellPlan(*original_,*e);const auto* c=std::get_if<CellPlan>(&cells);
@@ -234,6 +236,7 @@ std::variant<CellParameterDefaultCost,CellParameterDefaultFailure> DefaultBody::
       require(creation_allocations_.size()==creation_environments_->flow.environments.Size(),E::kCorrespondence);
       for(const auto& allocation:creation_environments_->flow.allocations){require(creation_allocations_[allocation.environment.value]==OpId{allocation.instruction},E::kCorrespondence);}
     } else require(creation_allocations_.empty(),E::kCorrespondence);
+    const analysis::EnsureMethodAnalysis residual_analysis(graph_);
     auto residual_env=BuildValueEnvironments(graph_);const auto* re=std::get_if<ValueEnvironments>(&residual_env);
     if(!re){const auto err=std::get<ValueEnvironmentError>(residual_env);fail(err==ValueEnvironmentError::kResourceLimit?E::kResourceLimit:err==ValueEnvironmentError::kWorkLimit?E::kWorkLimit:E::kBodyState);}
     auto residual_cells=BuildCellPlan(graph_,*re);const auto* rc=std::get_if<CellPlan>(&residual_cells);

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "phase_composition.h"
 #include "logical_evaluation.h"
@@ -79,8 +80,8 @@ class ProjectedChildren {
   ProjectedChildren(const ValueProgram& graph, const EvaluationPlan& plan,
       std::span<const SelectionRegion> regions, std::span<const SelectionRegion> completed) {
     if (regions.empty() && completed.empty()) return;
-    std::vector<const SelectionRegion*> by_branch;
-    std::vector<OpId> pending;
+    std::pmr::vector<const SelectionRegion*> by_branch{&memory_};
+    std::pmr::vector<OpId> pending{&memory_};
     by_branch.resize(graph.ops.size());
     attached_.resize(graph.ops.size());
     ranges_.resize(graph.ops.size());
@@ -166,9 +167,10 @@ class ProjectedChildren {
   }
  private:
   struct Range { std::size_t first = 0, count = 0; };
-  std::vector<std::uint8_t> attached_;
-  std::vector<Range> ranges_;
-  std::vector<OpId> children_;
+  PhaseArena memory_;
+  std::pmr::vector<std::uint8_t> attached_{&memory_};
+  std::pmr::vector<Range> ranges_{&memory_};
+  std::pmr::vector<OpId> children_{&memory_};
 };
 // Enumerate original eager occurrences in the actual inline expression forest.
 // Instruction order alone is insufficient: a later call argument can contain
@@ -199,7 +201,8 @@ std::vector<UseId> OrderedUses(const ValueProgram& graph, const EvaluationPlan& 
   };
   struct Frame { OpId operation; std::uint32_t prefix = 0; std::size_t next = 0; };
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-  std::vector<Frame> stack; std::vector<Visit> visits; std::vector<UseId> ordered;
+  PhaseArena scratch;
+  std::pmr::vector<Frame> stack{&scratch}; std::pmr::vector<Visit> visits{&scratch}; std::vector<UseId> ordered;
   stack.reserve(graph.ops.size()); visits.resize(graph.ops.size());
   ordered.reserve(graph.uses.size());
   const ProjectedChildren children(graph, plan, regions, completed);
@@ -392,9 +395,10 @@ class SnapshotReads {
     heaps_[left.value] = Meld(heaps_[left.value], heaps_[right.value]); heaps_[right.value].reset();
   }
   const ValueProgram& graph_;
-  std::vector<OpId> parents_; std::vector<std::size_t> sizes_;
-  std::vector<std::optional<UseId>> heaps_, first_, next_;
-  std::vector<Node> nodes_;
+  PhaseArena memory_;
+  std::pmr::vector<OpId> parents_{&memory_}; std::pmr::vector<std::size_t> sizes_{&memory_};
+  std::pmr::vector<std::optional<UseId>> heaps_{&memory_}, first_{&memory_}, next_{&memory_};
+  std::pmr::vector<Node> nodes_{&memory_};
 };
 struct Candidate {
   std::optional<UseId> consumer;

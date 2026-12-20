@@ -4484,7 +4484,8 @@ std::vector<OpId> ProposeRepeatedArgumentImmediates(const ValueProgram& graph, c
       if (property && !PhasedMemberReferencePlaced(graph, plan, *owner, *property))
         observations[proposal.producer.value] = Observation::kCheckedScope;
     }
-    const ReferenceArguments references(graph, plan, {},
+    PhaseArena reference_rows;
+    const ReferenceArguments references(reference_rows, graph, plan, {},
         ReferenceArgumentCalls::kUnplaced, {}, plan.phase_selections);
     // Require an original observation in this member's argument before trying
     // to spell the immediate at its reads. A predicate that selects the argument

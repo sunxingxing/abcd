@@ -8,6 +8,7 @@
 #include <new>
 #include <stdexcept>
 
+#include "../phase_arena.h"
 #include "semantic_locals.h"
 #include "argument_inputs.h"
 #include "frame_entry.h"
@@ -109,16 +110,20 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
       ? std::count_if(bound->bindings.begin(), bound->bindings.end(), captured_load) : 0;
   // The two returned ledgers scale with the verified read sites. Reusing the
   // instruction and lexical censuses avoids carrying unused entries per method.
-  std::vector<std::uint8_t> language_loads;
+  // Only the module and captured-read evidence escapes in SemanticProof.
+  // The dense marks stay alive through mixed-input diagnostics.
+  PhaseArena scratch;
+  std::pmr::vector<std::uint8_t> language_loads(&scratch);
   std::vector<ModuleReadFact> modules;
-  std::vector<LanguageLoadFact> loads;
+  std::pmr::vector<LanguageLoadFact> loads(&scratch);
   std::vector<CapturedReadFact> captured_reads;
   const auto count = method.instructions.size();
   const auto language_count = std::min(count, locals->accesses.size() + captured_count + module_loads);
   modules.reserve(reachable_module_loads);
   loads.reserve(language_count);
   captured_reads.reserve(captured_count);
-  language_loads.resize(count);
+  // A valid initialized-module premise necessarily names a counted load.
+  if (language_count) language_loads.resize(count);
   for (const auto& access : locals->accesses)
     if (access.kind == LocalAccessKind::kLoad)
       language_loads[access.instruction.value] = 1;
@@ -152,7 +157,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
     std::size_t count = 0;
     for (std::size_t i = 0; i < entry.instruction_count; ++i)
       count += std::holds_alternative<ModuleStore>(method.instructions[i].operation);
-    std::vector<EntryStore> stores;
+    std::pmr::vector<EntryStore> stores(&scratch);
     stores.reserve(count);
     for (std::size_t i = 0; i < entry.instruction_count; ++i)
       if (const auto* store = std::get_if<ModuleStore>(&method.instructions[i].operation))
@@ -239,7 +244,7 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
   for (std::size_t i = 0; i < language_loads.size(); ++i)
     if (language_loads[i])
       loads.push_back({InstructionId{static_cast<std::uint32_t>(i)}});
-    std::vector<EntryValueFact> entries;
+    std::pmr::vector<EntryValueFact> entries(&scratch);
     const auto value_count = method.ssa.ValueCount();
     // Renaming publishes the contiguous method-entry prefix before any phi
     // or instruction definitions. Write slots cannot require entry facts.
@@ -308,7 +313,9 @@ SemanticProofResult VerifySemanticSource(const abc::MethodBody& body,
           if (reason == InternalValueReason::kMixed) {
             evidence.input = detail::DiagnoseMixedRegisterInput(method.ssa, method.instructions, read.value,
                 [](InstructionId site) { return std::optional{site}; }, copy_input,
-                [&](InstructionId site, SsaValueId) { return language_loads[site.value] != 0; });
+                [&](InstructionId site, SsaValueId) {
+                  return !language_loads.empty() && language_loads[site.value] != 0;
+                });
           }
           return SemanticProofFailure{SemanticProofError::kInternalValue, body.instructions[i].offset,
               {}, {},

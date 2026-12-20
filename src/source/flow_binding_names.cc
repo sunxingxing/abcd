@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "recovery_flow.h"
 #include "tree_checks.h"
 #include "source_names.h"
@@ -9,9 +10,10 @@
 
 namespace abcd::source {
 std::variant<FlowBindingNames,TreeStructureError> AnalyzeFlowBindingNames(
-    const RecoveryFlow& flow,std::span<const SourceBindingShadow> canonical) {
+    const RecoveryFlow& flow,std::span<const SourceBindingShadow> canonical, FlowBindingNames result) {
   try {
-    FlowBindingNames result;
+    result.shadows.clear();
+    result.allocated_bytes = result.work = 0;
     result.presence.resize(flow.bindings.size());
     for(std::size_t i=0;i<flow.bindings.size();++i) {
       const auto& binding=flow.bindings[i];
@@ -56,17 +58,21 @@ std::variant<FlowBindingNames,TreeStructureError> AnalyzeFlowBindingNames(
       }
     }
     if(!flow.SourceSpellings().empty()||!flow.SourceNameSpellings().empty()) {
-      auto analyzed=AnalyzeSourceNames(flow,result.presence,canonical);
+      auto analyzed = AnalyzeSourceNames(flow, result.presence, canonical,
+          result.index ? std::move(*result.index) : SourceNameIndex{});
       if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
       auto names=std::get<SourceNameFacts>(std::move(analyzed));
       result.shadows=std::move(names.shadows);result.index=std::move(names.index);
     } else if(!identified) {
+      result.index.reset();
       result.shadows.resize(canonical.size());
       std::copy(canonical.begin(),canonical.end(),result.shadows.begin());
     } else {
+      result.index.reset();
       result.shadows.resize(canonical.size());
-      std::vector<std::optional<SymbolId>> parents,heads,next,nearest;
-      std::vector<SymbolId> ready;
+      PhaseArena scratch;
+      std::pmr::vector<std::optional<SymbolId>> parents{&scratch}, heads{&scratch}, next{&scratch}, nearest{&scratch};
+      std::pmr::vector<SymbolId> ready{&scratch};
       parents.resize(flow.bindings.size());heads.resize(flow.bindings.size());
       next.resize(flow.bindings.size());nearest.resize(flow.bindings.size());
       ready.resize(flow.bindings.size());

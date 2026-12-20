@@ -343,7 +343,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
       if (literal_allocations.empty()) literal_allocations.resize(graph.ops.size());
       literal_allocations[i] = 1;
     };
-    std::vector<EvaluationUses> visible;
+    std::pmr::vector<EvaluationUses> visible{&scratch};
     const auto& syntax = *facts.syntax;
     // MemberProperty requires a live explicit receiver and Candidate needs
     // a named or computed write. Placement and aliases remain attempt-local.
@@ -840,7 +840,7 @@ std::variant<EvaluationPlan, EvaluationFailure> BuildEvaluationAttempt(
     }
     // The postfix proof uses these readers and effect order only to place
     // ownership on existing plan rows. Its temporary columns have expired.
-    visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
+    visible = IndexEvaluationUses(scratch, graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards);
     decltype(literal_allocations)(&scratch).swap(literal_allocations);
     const auto register_normal_inline = [&](analysis::OpId producer, analysis::UseId use) {

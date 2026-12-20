@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/analysis/phased_value_import.h"
+#include "../../../src/analysis/method_analysis_context.h"
 #include "../../../src/source/cell_plan.h"
 #include "../../../src/source/cell_lifetime.h"
 #include "../../../src/source/cell_initialization.h"
@@ -374,6 +375,7 @@ std::uint64_t FieldReceiverSnapshots(std::uint32_t count, bool split, bool overw
     test::Check(IsReceiverField(graph, op, plan.aliases) == (!overwrite && !expose));
   }
   test::Check(fields == count);
+  const EnsureMethodAnalysis analysis_scope(graph);
   test::Check(std::holds_alternative<std::uint64_t>(VerifyEvaluationAliases(graph, plan)));
   const auto verified = std::get<VerifiedCellEvaluation>(VerifiedCellEvaluation::Check(graph, *plan.cells, {}));
   test::Check(verified.Identities(graph, *plan.cells) == &plan.cells->identities);

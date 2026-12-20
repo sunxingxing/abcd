@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "lexical_super.h"
 #include "call_plan.h"
@@ -108,7 +109,7 @@ class OperandCheck {
       const FunctionTree& tree, const TreeFlow& flow,
       ExpressionConstants constants, OriginalFlow& original,
       OriginalInputBuilder& inputs)
-      : graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
+      : operand_scratch_(inputs.Scratch()), graph_(graph), evaluation_(evaluation), tree_(tree), flow_(flow),
         constants_(constants), original_(original), inputs_(inputs) {}
   void Run() {
     if (!evaluation_.class_projection.key_evaluations.empty()) class_keys_.emplace(graph_, evaluation_);
@@ -256,7 +257,7 @@ class OperandCheck {
       original_.action_regions.resize(evaluation_.modules.size() + evaluation_.guarded_reads.size());
       original_.action_region_members.resize(graph_.ops.size());
     }
-    std::vector<std::optional<std::size_t>> module_aliases;
+    std::pmr::vector<std::optional<std::size_t>> module_aliases{&operand_scratch_};
     if (!tree_.modules.empty()) {
       module_aliases.resize(tree_.symbols.size());
       for (std::size_t i = 0; i < tree_.modules.size(); ++i) {
@@ -1455,7 +1456,8 @@ class OperandCheck {
             // occurrence of its key. Otherwise a following buffer value would
             // overwrite it. Check actual keys, not NameId equality or a builder
             // supplied lookup; distinct pool entries can spell the same name.
-            std::vector<std::uint32_t> order;
+            PhaseArena property_scratch;
+            std::pmr::vector<std::uint32_t> order{&property_scratch};
             order.resize(expected->count);
             for (std::uint32_t p = 0; p < expected->count; ++p) order[p] = p;
             const auto key = [&](auto p) -> std::u16string_view {
@@ -1638,7 +1640,8 @@ class OperandCheck {
       }
     }
   }
-  std::vector<std::uint8_t> functions_seen_;
+  PhaseArena& operand_scratch_;
+  std::pmr::vector<std::uint8_t> functions_seen_{&operand_scratch_};
   void ConsumeFunction(analysis::OpId creation, std::uint32_t property, ExprId expression) {
     const auto key = std::pair(creation, property);
     const auto found = std::lower_bound(evaluation_.functions.begin(), evaluation_.functions.end(), key,
@@ -1655,7 +1658,7 @@ class OperandCheck {
           tree_.closure_captures[created.captures.first + c] == *flow_.cells[cell.value], Error::kOperand);
     }
   }
-  std::vector<std::pair<FunctionOwnerId, std::size_t>> function_children_;
+  std::pmr::vector<std::pair<FunctionOwnerId, std::size_t>> function_children_{&operand_scratch_};
   void ConsumeBufferedFunction(analysis::OpId allocation, ExprId expression) {
     const auto& created = Node<FunctionExpr>(expression);
     const auto found = std::lower_bound(function_children_.begin(), function_children_.end(), created.child,

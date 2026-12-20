@@ -3,6 +3,7 @@
 
 #include "phase_corridor.h"
 #include "../analysis/value_edits.h"
+#include "../analysis/value_operation.h"
 #include "phase_snapshot_reads.h"
 #include "exception_snapshot_index.h"
 #include "exception_result_stages.h"
@@ -75,40 +76,40 @@ const analysis::ExceptionRegions* ScopedExceptionLayout::Find(const analysis::Va
 bool PhaseCorridors::Expression(const ValueOperation& operation) {
   // Guarded modules are paired by the caller's independently checked module
   // index; their two original effects form one subtree, never a pure name read.
-  return Aggregate(operation) || std::holds_alternative<ValueBranch>(operation) ||
-      std::holds_alternative<ValueCopy>(operation) ||
-      std::holds_alternative<ValueString>(operation) ||
-      std::holds_alternative<ValueUnary>(operation) ||
-      std::holds_alternative<ValueBinary>(operation) ||
+  return Aggregate(operation) || analysis::IsValueOperation<ValueBranch>(operation) ||
+      analysis::IsValueOperation<ValueCopy>(operation) ||
+      analysis::IsValueOperation<ValueString>(operation) ||
+      analysis::IsValueOperation<ValueUnary>(operation) ||
+      analysis::IsValueOperation<ValueBinary>(operation) ||
       // Cell evaluation proves initialization; the read remains ordered so
       // callbacks, cell writes and catch snapshots still prevent relocation.
-      std::holds_alternative<ValueLexicalLoad>(operation) ||
+      analysis::IsValueOperation<ValueLexicalLoad>(operation) ||
       // The tree independently binds the physical SFunctionEnv read to the
       // actual class name. Scheduling still preserves its ordered read.
-      std::holds_alternative<SendableClassLoad>(operation) ||
+      analysis::IsValueOperation<SendableClassLoad>(operation) ||
       // Checked by the native module-slot owner. Treat it as an ordered read
       // when composing a Reference's arguments with its property lookup.
-      std::holds_alternative<SendableLoad>(operation) ||
-      std::holds_alternative<ValueModuleRead>(operation) ||
-      std::holds_alternative<ValueGlobalRead>(operation) ||
-      std::holds_alternative<ValueNamedRead>(operation) ||
-      std::holds_alternative<ValuePropertyRead>(operation) ||
-      std::holds_alternative<ValuePropertyDelete>(operation) ||
-      std::holds_alternative<ValueIterResult>(operation) ||
+      analysis::IsValueOperation<SendableLoad>(operation) ||
+      analysis::IsValueOperation<ValueModuleRead>(operation) ||
+      analysis::IsValueOperation<ValueGlobalRead>(operation) ||
+      analysis::IsValueOperation<ValueNamedRead>(operation) ||
+      analysis::IsValueOperation<ValuePropertyRead>(operation) ||
+      analysis::IsValueOperation<ValuePropertyDelete>(operation) ||
+      analysis::IsValueOperation<ValueIterResult>(operation) ||
       // Creation remains an ordered event. Fuse only a single-use callback
       // inside the same no-copy corridor, effect suffix and catch snapshot;
       // environment barriers and the final-root epoch check remain binding.
-      std::holds_alternative<ValueFunctionCreation>(operation) ||
+      analysis::IsValueOperation<ValueFunctionCreation>(operation) ||
       // The import action queues one job and produces its promise at Commit.
       // The job can reject later; only a separate await suspends this frame.
-      std::holds_alternative<ValueDynamicImport>(operation) ||
-      std::holds_alternative<ValueInvoke>(operation) ||
-      std::holds_alternative<ValueConstruct>(operation) ||
-      std::holds_alternative<ValueConstructApply>(operation);
+      analysis::IsValueOperation<ValueDynamicImport>(operation) ||
+      analysis::IsValueOperation<ValueInvoke>(operation) ||
+      analysis::IsValueOperation<ValueConstruct>(operation) ||
+      analysis::IsValueOperation<ValueConstructApply>(operation);
 }
 bool PhaseCorridors::ArgumentExpression(const ValueOperation& operation, const EvaluationShape* known) {
   if (Expression(operation)) return true;
-  if (!std::holds_alternative<ValuePrivateField>(operation)) return false;
+  if (!analysis::IsValueOperation<ValuePrivateField>(operation)) return false;
   if (known) return known->expression && !known->assignment_result;
   const auto shape = DescribeEvaluation(operation);
   return shape && shape->expression && !shape->assignment_result;
@@ -127,8 +128,8 @@ bool PhaseCorridors::ClosedLanguageValue(OpId id) const {
   return shape && shape->Count() == 0 && PureLanguageExpression(id, *shape);
 }
 bool PhaseCorridors::Aggregate(const ValueOperation& operation) {
-  return std::holds_alternative<ValueObjectAllocation>(operation) ||
-      std::holds_alternative<ValueArrayAllocation>(operation);
+  return analysis::IsValueOperation<ValueObjectAllocation>(operation) ||
+      analysis::IsValueOperation<ValueArrayAllocation>(operation);
 }
 bool PhaseCorridors::ConsumesOperands(const ValueOperation& operation) {
   const auto shape = DescribeEvaluation(operation);
@@ -310,7 +311,7 @@ PhaseCorridors::PhaseCorridors(const ValueProgram& graph, const EvaluationPlan& 
       // Ignore the intrinsic arithmetic read of the old value. The exact
       // write remains indexed so replay can prove its single canonical use.
       if (kind == EvaluationKind::kCellUpdate &&
-          !std::holds_alternative<ValueLexicalStore>(graph.ops[owner->value].operation)) continue;
+          !analysis::IsValueOperation<ValueLexicalStore>(graph.ops[owner->value].operation)) continue;
       // Only the independently paired guard dependency is absorbed. Catch
       // snapshots and every other canonical use still prevent duplication.
       if (kind == EvaluationKind::kModuleGuard && !module_peers_.empty() &&
@@ -349,8 +350,8 @@ static bool MemberReceiverMatches(const ValueProgram& graph, const EvaluationPla
   const auto* result = id ? std::get_if<OpResult>(&graph.values[id->value].origin) : nullptr;
   if (!result) return false;
   const auto& property = graph.ops[result->op.value];
-  if (!std::holds_alternative<ValueNamedRead>(property.operation) &&
-      !std::holds_alternative<ValuePropertyRead>(property.operation)) return false;
+  if (!analysis::IsValueOperation<ValueNamedRead>(property.operation) &&
+      !analysis::IsValueOperation<ValuePropertyRead>(property.operation)) return false;
   const auto base = ResolveEvaluationOperand(plan, graph.uses[property.first_use.value].operand);
   const auto receiver = ResolveEvaluationOperand(plan, use.operand);
   if (SameOperand(base, receiver)) return true;
@@ -401,7 +402,7 @@ std::optional<PhaseEffectInterval> PhaseCorridors::CheckedPrefixInterval(OpId re
 std::size_t PhaseCorridors::EffectCount(OpId op) const {
   const bool event = IsEvent(op);
   if (!event) return 0;
-  if (std::holds_alternative<ValueModuleRead>(graph_.ops[op.value].operation)) {
+  if (analysis::IsValueOperation<ValueModuleRead>(graph_.ops[op.value].operation)) {
     // IndexModuleEvaluations proved adjacency through the read's empty Commit
     // phase; VerifyModuleCatchCopies also preserves both exception snapshots.
     // IndexModuleEvaluations covers every read. Initialized local reads keep
@@ -561,7 +562,7 @@ bool PhaseCorridors::EmbeddableSuspension(OpId operation) const {
   }
   // A uniform save can cover an await and its consumer. The emission proof
   // checks the successful resume boundary and the original catch state.
-  return std::holds_alternative<ValueAwait>(op) && !NeedsLocalStage(operation);
+  return analysis::IsValueOperation<ValueAwait>(op) && !NeedsLocalStage(operation);
 }
 std::optional<bool> PhaseCorridors::FuseSemantics(OpId producer, OpId consumer, UseId use) const {
   return FusionSemantics(producer, consumer, use, false);
@@ -636,7 +637,7 @@ std::optional<bool> PhaseCorridors::FusionSemantics(OpId producer, OpId consumer
   // checked by the caller/verifier. Do not restore an unconditional SSA-copy
   // ban. Catch-parameter relocation still lacks handler-scope evidence here;
   // keep that materializer until common scope ownership supplies it.
-  if (std::holds_alternative<ValueCopy>(child.operation)) {
+  if (analysis::IsValueOperation<ValueCopy>(child.operation)) {
     const auto input = ResolveEvaluationOperand(plan_, graph_.uses[child.first_use.value].operand);
     if (const auto* value = std::get_if<ValueId>(&input)) {
       const auto lifetime = RetainedEvaluationLifetime(graph_, plan_, *value);

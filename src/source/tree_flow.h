@@ -8,6 +8,7 @@
 #include "control_plan.h"
 #include "evaluation_plan.h"
 #include "original_flow.h"
+#include "packed_columns.h"
 #include "exception_result_stages.h"
 #include "for_in_emission.h"
 #include "for_of_emission.h"
@@ -130,9 +131,9 @@ struct TreeFlow {
   std::vector<std::optional<ExprId>> branch_predicates;
   // Derived from actual statement arms; expression verification checks the
   // corresponding original or complemented predicate without repeating reads.
-  std::vector<BranchPolarity> branch_polarity;
+  PackedColumn<BranchPolarity> branch_polarity;
   std::vector<std::optional<analysis::OpId>> edge_controls;
-  std::vector<std::optional<StmtId>> statements;
+  PackedColumn<std::optional<StmtId>> statements;
   // Published on the first actual own-property definition, indexed by OpId.
   std::vector<std::optional<PropertyId>> initializers;
   [[nodiscard]] std::optional<PropertyId> Initializer(analysis::OpId operation) const {
@@ -141,15 +142,15 @@ struct TreeFlow {
   void SetInitializer(analysis::OpId, PropertyId);
   // Actual original buffer prefix length per allocation. Constants verify the
   // count/keys; definitions may overwrite prefix positions in RHS order.
-  std::vector<std::uint32_t> buffered_properties;
-  std::vector<std::uint8_t> defined_properties; // PropertyId indexed, unique own write.
-  std::vector<std::optional<SymbolId>> snapshots;
+  PackedColumn<std::uint32_t> buffered_properties;
+  PackedColumn<std::uint8_t> defined_properties; // PropertyId indexed, unique own write.
+  PackedColumn<std::optional<SymbolId>> snapshots;
   // Written by the proof owning the actual snapshot/edge/catch assignment.
   // Recovery must not reconstruct raw definition identity from AST shape.
   OriginalDefinitions<ExprId> definitions;
   // OpId indexed, reconstructed from actual native roots. These values reuse
   // immutable invocation storage, not a source symbol or a derived VM entry.
-  std::vector<ReceiverValue> receivers;
+  PackedColumn<ReceiverValue> receivers;
   // Indexed by CellId; recovered from actual allocation-site declarations.
   // These mutable storage identities are not SSA read snapshots.
   std::vector<std::optional<SymbolId>> cells;
@@ -186,14 +187,14 @@ struct TreeFlow {
   std::vector<std::optional<StmtId>> tries; // Original TryId indexed.
   // Origins of independently checked synthetic loop/transfer statements.
   // Indexed by the synthetic ControlNode suffix, not inferred from text.
-  std::vector<TreeOriginId> controls;
+  PackedColumn<TreeOriginId> controls;
   std::vector<std::optional<ControlForward>> forwarded_controls;
   // Checked provenance-only controls, including iterator-owned transfers.
   std::vector<std::uint8_t> inactive_controls;
   std::vector<std::uint8_t> switch_controls; // Freshly proved ports with no source statement.
   std::vector<std::optional<EnumerationControl>> enumeration_controls;
   ControlId first_control;
-  std::vector<StmtId> control_statements; // Same synthetic suffix as controls.
+  PackedColumn<StmtId> control_statements; // Same synthetic suffix as controls.
   // Private boolean routing expressions checked by the completion projection.
   std::vector<ExprId> completion_expressions;
   std::vector<OriginalYieldThrowRelay> yield_throw_relays;

@@ -10,6 +10,7 @@
 #include "construction_dependencies.h"
 #include "selection_construction.h"
 #include "selection_dependencies.h"
+#include "../phase_arena.h"
 #include "evaluation_failure.h"
 #include "evaluation_aliases.h"
 #include "evaluation_liveness.h"
@@ -29,6 +30,7 @@
 #include "reference_schedule.h"
 #include <bit>
 #include <limits>
+#include <memory_resource>
 #include <tuple>
 #include "../analysis/value_flow.h"
 
@@ -257,35 +259,58 @@ std::optional<OpId> ScopedJoinPrefix(const ValueProgram& graph, WorkBlockId join
 struct ObjectRange {
   std::size_t first_object = 0, object_count = 0, first_field = 0, field_count = 0;
 };
+// Most region sets have no staged fields or continuations. A missing column
+// means no proposal for any operation. Only writes can materialize a column.
+template<class T>
+class SelectionColumn {
+ public:
+  SelectionColumn(PhaseArena& arena, std::size_t size) : entries_(&arena), size_(size) {}
+  std::optional<T> operator[](std::size_t op) const {
+    return entries_.empty() ? std::nullopt : entries_[op];
+  }
+  bool empty() const { return entries_.empty(); }
+  void Set(std::size_t op, T value) {
+    if (entries_.empty()) entries_.resize(size_);
+    entries_[op] = value;
+  }
+ private:
+  std::pmr::vector<std::optional<T>> entries_;
+  std::size_t size_;
+};
+
 struct SelectionIndex {
-  std::vector<std::optional<std::size_t>> headers, objects;
-  std::vector<SelectionConsumer> consumers;
-  std::vector<std::optional<OpId>> fields, expressions, discarded_prefix_parents;
-  std::vector<std::optional<std::size_t>> continuations;
-  std::vector<std::uint8_t> scoped_continuations;
-  std::vector<std::uint8_t> construction_consumers;
-  std::vector<std::optional<OpId>> selection_fields;
-  std::vector<std::optional<OpId>> first_selections;
-  std::vector<std::optional<UseId>> object_consumers;
-  std::vector<std::optional<OpId>> object_roots;
-  std::vector<std::optional<OpId>> logical_object_consumers;
-  std::vector<ObjectRange> groups;
-  std::vector<OpId> group_objects, group_fields;
-  std::vector<std::uint8_t> array_allocations;
-  std::vector<std::optional<UseId>> array_inputs;
-  std::vector<const SelectionRegion*> array_selections;
+  SelectionIndex(const ValueProgram&, const EvaluationPlan&, std::span<const SelectionRegion>,
+      const SelectionCorridors&, std::span<const JointSelectionUse> = {},
+      ConstructionArmDiscovery = ConstructionArmDiscovery::kCandidates);
+
+  // The index is never moved or published. All borrowers finish before this
+  // scope rewinds, including independent discovery during reference replay.
+  PhaseArena arena;
+  std::pmr::vector<std::optional<std::size_t>> headers{&arena};
+  std::pmr::vector<SelectionConsumer> consumers{&arena};
+  SelectionColumn<std::size_t> objects, continuations;
+  SelectionColumn<OpId> fields, expressions, selection_fields, first_selections;
+  std::pmr::vector<std::optional<OpId>> discarded_prefix_parents{&arena};
+  std::pmr::vector<std::uint8_t> scoped_continuations{&arena}, construction_consumers{&arena};
+  std::pmr::vector<std::optional<UseId>> object_consumers{&arena};
+  std::pmr::vector<std::optional<OpId>> object_roots{&arena}, logical_object_consumers{&arena};
+  std::pmr::vector<ObjectRange> groups{&arena};
+  std::pmr::vector<OpId> group_objects{&arena}, group_fields{&arena};
+  std::pmr::vector<std::uint8_t> array_allocations{&arena};
+  std::pmr::vector<std::optional<UseId>> array_inputs{&arena};
+  std::pmr::vector<const SelectionRegion*> array_selections{&arena};
   struct ArrayRegion {
     const ArrayInitialization* starts = nullptr;
     std::size_t members = 0;
   };
-  std::vector<ArrayRegion> array_regions;
+  std::pmr::vector<ArrayRegion> array_regions{&arena};
   struct ArrayPrefix {
     const SelectionRegion* predecessor = nullptr;
     bool ambiguous = false;
   };
   // Reverse only checked logical continuations. Allocate on the first match,
   // using selection ordinals rather than allocating again per operation.
-  std::vector<ArrayPrefix> array_prefixes;
+  std::pmr::vector<ArrayPrefix> array_prefixes{&arena};
   const ArrayPrefix* ArrayPredecessor(const SelectionRegion& region,
       std::span<const SelectionRegion> regions, const SelectionCorridors& corridors,
       WorkBlockId allocation) const {
@@ -631,29 +656,22 @@ bool KeepsSelection(const ValueProgram& graph, const SelectionConsumer& consumer
   const auto* owner = std::get_if<ValueId>(&graph.uses[consumer.keep->value].owner);
   return owner && *owner == merged;
 }
-SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& plan,
+void IndexSelections(SelectionIndex& index, const ValueProgram& graph, const EvaluationPlan& plan,
     std::span<const SelectionRegion> regions, const SelectionCorridors& corridors,
-    std::span<const JointSelectionUse> joints = {}, ConstructionArmDiscovery constructions = ConstructionArmDiscovery::kCandidates) {
-  SelectionIndex index;
-  index.headers.resize(graph.blocks.size()); index.objects.resize(graph.ops.size());
-  index.consumers.resize(graph.ops.size()); index.fields.resize(graph.ops.size());
-  index.expressions.resize(graph.ops.size());
-  index.first_selections.resize(graph.ops.size());
-  index.continuations.resize(graph.ops.size());
-  index.selection_fields.resize(graph.ops.size());
+    std::span<const JointSelectionUse> joints, ConstructionArmDiscovery constructions) {
+  index.headers.resize(graph.blocks.size());
+  index.consumers.resize(graph.ops.size());
   for (std::size_t i = 0; i < regions.size(); ++i) {
     const auto& region = regions[i];
     if (region.parent || !region.complete_phi) continue;
     Require(!index.headers[region.header.value]); index.headers[region.header.value] = i;
   }
-  bool staged_objects = false;
   if (plan.literals) for (std::size_t i = 0; i < plan.literals->objects.size(); ++i) {
     const auto& object = plan.literals->objects[i];
     if (object.form != LiteralForm::kStatements || ArrayOwnsStagedObject(*plan.literals, object)) continue;
-    staged_objects = true;
-    index.objects[object.allocation.value] = i;
+    index.objects.Set(object.allocation.value, i);
     for (std::uint32_t j = 0; j < object.count; ++j) {
-      index.fields[plan.literals->definitions[object.first + j].value] = object.allocation;
+      index.fields.Set(plan.literals->definitions[object.first + j].value, object.allocation);
     }
   }
   std::vector<WorkBlockId> terminals;
@@ -698,7 +716,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     if (const auto* logical = logical_continuation(region); logical && logical->logical)
       index.consumers[region.branch.value] = FindSelectionConsumer(graph, region, logical, &corridors, &plan);
   }
-  const ReferenceArguments references(graph, plan, {}, ReferenceArgumentCalls::kUnplaced,
+  const ReferenceArguments references(index.arena, graph, plan, {}, ReferenceArgumentCalls::kUnplaced,
       regions, {}, index.consumers);
   std::vector<std::uint8_t> array_calls;
   if (const auto* arrays = ArrayInitializations(plan); arrays && !regions.empty()) {
@@ -811,10 +829,11 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   // Reverse value order propagates field ownership through existing local
   // inline trees and pinned key/value roots. The field reads a projected
   // assignment's result from the write, just as the interval replay does.
-  for (std::size_t i = graph.ops.size(); i-- > 0;) {
+  for (std::size_t i = index.fields.empty() ? 0 : graph.ops.size(); i-- > 0;) {
     const auto& op = graph.ops[i];
-    if (index.fields[i]) index.expressions[i] = OpId{static_cast<std::uint32_t>(i)};
-    if (!index.expressions[i]) continue;
+    if (index.fields[i]) index.expressions.Set(i, OpId{static_cast<std::uint32_t>(i)});
+    const auto field_owner = index.expressions[i];
+    if (!field_owner) continue;
     for (std::uint32_t j = 0; j < op.use_count; ++j) {
       const UseId use{op.first_use.value + j};
       if (index.fields[i] && graph.uses[use.value].role != OperandRole::kStoredValue &&
@@ -831,7 +850,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
           evidence.expected_consumer = use; evidence.expected_owner = OperationLocation(graph, {static_cast<std::uint32_t>(i)});
           throw EvaluationFailure{EvaluationError::kOwnership, evidence};
         }
-        index.expressions[producer->value] = index.expressions[i];
+        index.expressions.Set(producer->value, *field_owner);
       }
     }
   }
@@ -922,7 +941,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   }
   }
   IndexObjectGroups(graph, plan, regions, corridors, index, constructions);
-  std::vector<OpId> expression_roots; expression_roots.resize(graph.ops.size());
+  std::pmr::vector<OpId> expression_roots(graph.ops.size(), &index.arena);
   for (std::size_t i = graph.ops.size(); i-- > 0;) {
     expression_roots[i] = OpId{static_cast<std::uint32_t>(i)};
     const auto placement = BeforeLogicalFusion(graph, plan, i);
@@ -938,7 +957,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     const auto owner = std::get<OpId>(graph.uses[use->value].owner);
     const auto& following = regions[*next];
     if (expression_roots[owner.value] != following.branch || following.branch <= region.branch) continue;
-    index.continuations[region.branch.value] = next;
+    index.continuations.Set(region.branch.value, *next);
     const auto& exit = index.consumers[region.branch.value];
     // A saved value can supply the next selection at its checked first
     // observation, or have a proved keep edge into that selection. The array
@@ -1033,7 +1052,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
         if (scoped_roots[owner.value] != scoped_roots[later_owner.value]) continue;
       }
       if (index.scoped_continuations.empty()) index.scoped_continuations.resize(graph.ops.size());
-      index.continuations[region.branch.value] = successor;
+      index.continuations.Set(region.branch.value, *successor);
       index.scoped_continuations[region.branch.value] = 1;
       auto& consumer = index.consumers[region.branch.value];
       if (!consumer.InlineUse()) {
@@ -1060,7 +1079,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     const auto owner = std::get<OpId>(graph.uses[use->value].owner);
     const auto field = index.expressions[owner.value];
     if (!field || !index.fields[field->value]) continue;
-    index.selection_fields[region.branch.value] = field;
+    index.selection_fields.Set(region.branch.value, *field);
     // An early indexed definition has no standalone source statement if the
     // array is emitted at its final write. Fuse the selection only when the
     // whole construction owns that direct operand. Otherwise the original
@@ -1075,12 +1094,16 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
   // A selected value can feed the next selector's predicate before the field
   // receives the final value. Propagate the field owner backwards once.
   std::vector<std::optional<OpId>> candidate_roots;
-  for (std::size_t i = graph.ops.size(); i-- > 0;) {
+  // Propagation only copies existing field owners. No seed means no
+  // continuation or saved predicate can acquire a field through this pass.
+  for (std::size_t i = index.selection_fields.empty() ? 0 : graph.ops.size(); i-- > 0;) {
     const auto header = index.headers[graph.ops[i].block.value];
     if (constructions == ConstructionArmDiscovery::kPublished &&
         (!header || regions[*header].branch.value != i || !owns_field(regions[*header]))) continue;
-    if (!index.selection_fields[i] && index.continuations[i])
-      index.selection_fields[i] = index.selection_fields[regions[*index.continuations[i]].branch.value];
+    if (const auto next = index.continuations[i]; next && !index.selection_fields[i]) {
+      if (const auto field = index.selection_fields[regions[*next].branch.value])
+        index.selection_fields.Set(i, *field);
+    }
     if (!index.selection_fields[i] && index.consumers[i].InlineUse() && plan.literals) {
       if (header && regions[*header].branch.value == i) {
         const auto following = index.headers[regions[*header].join.value];
@@ -1093,7 +1116,7 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
             if (candidate_roots.empty()) candidate_roots = IndexSelectionRoots(graph, plan, PredicateCopies::kRetained, SelectionRoots::kCandidateExpression);
             const auto input = *index.consumers[i].InlineUse();
             const auto owner = std::get<OpId>(graph.uses[input.value].owner);
-            if (candidate_roots[owner.value] == branch) index.selection_fields[i] = field;
+            if (candidate_roots[owner.value] == branch) index.selection_fields.Set(i, *field);
           }
         }
       }
@@ -1102,10 +1125,10 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
     if (!field) continue;
     const auto allocation = *index.fields[field->value];
     const OpId branch{static_cast<std::uint32_t>(i)};
-    index.first_selections[allocation.value] = branch;
-    index.first_selections[index.object_roots[allocation.value]->value] = branch;
+    index.first_selections.Set(allocation.value, branch);
+    index.first_selections.Set(index.object_roots[allocation.value]->value, branch);
   }
-  if (staged_objects && !regions.empty() && std::ranges::any_of(references.calls, [&](bool call) {
+  if (!index.objects.empty() && !regions.empty() && std::ranges::any_of(references.calls, [&](bool call) {
         return call;
       })) {
     const auto discarded = [&](OpId id) {
@@ -1141,64 +1164,35 @@ SelectionIndex IndexSelections(const ValueProgram& graph, const EvaluationPlan& 
       }
     }
   }
-  return index;
 }
-std::vector<std::size_t> SelectionOrder(const ValueProgram& graph, std::span<const SelectionRegion> regions) {
-  std::vector<std::optional<std::size_t>> branches;
-  std::vector<std::size_t> order, roots, depths;
-  branches.resize(graph.ops.size()); order.resize(regions.size());
-  roots.resize(regions.size()); depths.resize(regions.size());
-  for (std::size_t i = 0; i < regions.size(); ++i) { branches[regions[i].branch.value] = i; order[i] = i; }
-  // Resolve the containment forest once, then preserve
-  // operation order between independent roots while preparing prefix values
-  // before their containing decision. No whole-graph fixed-point rescans.
-  enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-  std::vector<Visit> state;
-  std::vector<std::size_t> path;
-  state.resize(regions.size()); path.resize(regions.size());
-  const auto parent = [&](std::size_t i) -> std::optional<std::size_t> {
-    const auto branch = regions[i].prefix_parent ? regions[i].prefix_parent : regions[i].parent;
-    if (!branch) return {};
-    Require(branches[branch->value].has_value()); return branches[branch->value];
-  };
-  for (std::size_t i = 0; i < regions.size(); ++i) {
-    if (state[i] == Visit::kDone) continue;
-    auto current = i; std::size_t count = 0;
-    while (state[current] != Visit::kDone) {
-      Require(state[current] == Visit::kUnseen); state[current] = Visit::kActive; path[count++] = current;
-      const auto next = parent(current);
-      if (!next) { roots[current] = regions[current].branch.value; state[current] = Visit::kDone; --count; break; }
-      current = *next;
-    }
-    while (count) {
-      const auto child = path[--count], p = *parent(child);
-      roots[child] = roots[p]; depths[child] = depths[p] + 1; state[child] = Visit::kDone;
-    }
-  }
-  std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-    if (roots[a] != roots[b]) return roots[a] < roots[b];
-    if (depths[a] != depths[b]) return depths[a] > depths[b];
-    return regions[a].branch < regions[b].branch;
-  });
-  return order;
+
+SelectionIndex::SelectionIndex(const ValueProgram& graph, const EvaluationPlan& plan,
+    std::span<const SelectionRegion> regions, const SelectionCorridors& corridors,
+    std::span<const JointSelectionUse> joints, ConstructionArmDiscovery constructions)
+    : objects(arena, graph.ops.size()), continuations(arena, graph.ops.size()),
+      fields(arena, graph.ops.size()), expressions(arena, graph.ops.size()),
+      selection_fields(arena, graph.ops.size()), first_selections(arena, graph.ops.size()) {
+  IndexSelections(*this, graph, plan, regions, corridors, joints, constructions);
 }
 // A literal route may start before a later field's contained dependencies.
 // Schedule those prefixes before the entry, preserving independent field proof
 // order. Only continuation chains are grouped. This is ordering, not admission:
 // every attempted domain still checks readiness and the full effect interval.
-std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
-    std::span<const SelectionRegion> regions, const SelectionIndex& index, std::span<const std::optional<OpId>> published = {}) {
-  auto order = SelectionOrder(graph, regions);
+std::vector<std::size_t> EvaluationOrder(SelectionForest::View forest,
+    const SelectionIndex& index, std::span<const std::optional<OpId>> published = {}) {
+  const auto regions = forest.regions;
+  const auto branches = forest.branches;
+  const auto order = forest.order;
+  const auto count = regions.size();
+  if (count <= 1) return {order.begin(), order.end()};
+  std::vector<std::size_t> result;
   {
-    const auto count = regions.size();
-    std::vector<std::optional<std::size_t>> branches;
-    std::vector<std::size_t> groups, ranks, starts, cursor, members, incoming, outgoing, targets, queue, result;
-    std::vector<std::uint8_t> emitted;
-    branches.resize(graph.ops.size()); groups.resize(count); ranks.resize(count);
-    starts.resize(count + 1); cursor.resize(count); members.resize(count);
-    incoming.resize(count); outgoing.resize(count + 1);
-    queue.resize(count); queue.clear(); result.resize(count); emitted.resize(count);
-    for (std::size_t i = 0; i < count; ++i) { branches[regions[i].branch.value] = i; groups[i] = i; ranks[i] = 1; }
+    PhaseArena scratch;
+    std::pmr::vector<std::size_t> groups(count, &scratch), ranks(count, 1, &scratch);
+    std::pmr::vector<std::size_t> starts(count + 1, &scratch), cursor(count, &scratch), members(count, &scratch);
+    std::pmr::vector<std::size_t> incoming(count, &scratch), outgoing(count + 1, &scratch);
+    for (std::size_t i = 0; i < count; ++i) groups[i] = i;
+    bool ordered = true;
     const auto root_of = [&](std::size_t i) {
       while (groups[i] != i) { groups[i] = groups[groups[i]]; i = groups[i]; }
       return i;
@@ -1206,6 +1200,7 @@ std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
     const auto join = [&](std::size_t a, std::size_t b) {
       a = root_of(a); b = root_of(b); if (a == b) return;
       if (ranks[a] < ranks[b]) std::swap(a, b);
+      ordered = false;
       groups[b] = a; ranks[a] += ranks[b];
     };
     for (std::size_t i = 0; i < count; ++i) {
@@ -1219,8 +1214,7 @@ std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
       const auto i = order[rank], group = groups[i];
       members[cursor[group]++] = i; ranks[group] = std::min(ranks[group], rank);
     }
-    std::vector<std::optional<std::size_t>> prior;
-    prior.resize(graph.ops.size());
+    std::pmr::vector<std::optional<std::size_t>> prior(&scratch);
     const auto literal_root = [&](std::size_t i) -> std::optional<OpId> {
       const auto field = index.selection_fields[regions[i].branch.value];
       const auto allocation = field ? index.fields[field->value] : std::nullopt;
@@ -1256,25 +1250,35 @@ std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
       // interval before the later field can be attempted.
       for (const auto i : order) {
         const auto root = literal_root(i); if (!root) continue;
+        if (prior.empty()) prior.resize(branches.size());
         auto& previous = prior[root->value];
         if (previous && *previous != groups[i]) add(*previous, groups[i]);
         previous = groups[i];
       }
     };
-    edges([&](std::size_t from, std::size_t to) { ++outgoing[from + 1]; ++incoming[to]; });
+    edges([&](std::size_t from, std::size_t to) {
+      ++outgoing[from + 1];
+      ++incoming[to];
+      ordered &= ranks[from] < ranks[to];
+    });
+    // With singleton groups and only forward constraints, the next original
+    // rank is always ready and wins the heap. Preserve that order directly.
+    if (ordered) return {order.begin(), order.end()};
     for (std::size_t i = 0; i < count; ++i) { outgoing[i + 1] += outgoing[i]; cursor[i] = outgoing[i]; }
-    targets.resize(outgoing.back());
+    std::pmr::vector<std::size_t> targets(outgoing.back(), &scratch), queue(&scratch);
+    std::pmr::vector<std::uint8_t> emitted(count, &scratch);
+    queue.reserve(count);
+    result.reserve(count);
     edges([&](std::size_t from, std::size_t to) { targets[cursor[from]++] = to; });
     const auto later = [&](std::size_t a, std::size_t b) { return ranks[a] > ranks[b]; };
     for (std::size_t i = 0; i < count; ++i) {
       if (starts[i] == starts[i + 1] || incoming[i]) continue;
       queue.push_back(i); std::push_heap(queue.begin(), queue.end(), later);
     }
-    std::size_t placed = 0;
     while (!queue.empty()) {
       std::pop_heap(queue.begin(), queue.end(), later); const auto group = queue.back(); queue.pop_back();
       emitted[group] = 1;
-      for (auto i = starts[group]; i < starts[group + 1]; ++i) { result[placed++] = members[i]; }
+      for (auto i = starts[group]; i < starts[group + 1]; ++i) { result.push_back(members[i]); }
       for (auto i = outgoing[group]; i < outgoing[group + 1]; ++i) {
         const auto target = targets[i]; Require(incoming[target] != 0);
         if (!--incoming[target]) { queue.push_back(target); std::push_heap(queue.begin(), queue.end(), later); }
@@ -1282,10 +1286,10 @@ std::vector<std::size_t> EvaluationOrder(const ValueProgram& graph,
     }
     // A conservative grouping cycle proves no movement. Keep the established
     // order for those candidates; independent readiness/domain checks decide.
-    for (const auto i : order) { if (!emitted[groups[i]]) result[placed++] = i; }
-    Require(placed == count); std::copy(result.begin(), result.end(), order.begin());
+    for (const auto i : order) { if (!emitted[groups[i]]) result.push_back(i); }
+    Require(result.size() == count);
   }
-  return order;
+  return result;
 }
 // A construction may finish at an ordinary operand or at its original phi
 // edge. The edge remains an edge: no synthetic operation/consumer is invented.
@@ -2658,6 +2662,32 @@ std::optional<ConstructionArmRoute> FindConstructionArmRoute(const ValueProgram&
   return {};
 }
 
+// All route variants built together see the same immutable plan. Only
+// their parent choices differ. Never carry this census across publication
+// or into independent verification. No route means no module/use scan.
+struct ReferenceCensus {
+  const ValueProgram& graph;
+  const EvaluationPlan& plan;
+  ReferenceCensus(const ValueProgram& g, const EvaluationPlan& p) : graph(g), plan(p) {}
+  std::span<const EvaluationUses> Uses() {
+    if (!uses_) {
+      std::pmr::vector<std::uint8_t> allocations(graph.ops.size(), &rows_);
+      if (plan.literals) for (const auto& object : plan.literals->objects)
+        allocations[object.allocation.value] = 1;
+      const auto indexed = IndexModuleEvaluations(graph, plan.modules);
+      const auto* modules = std::get_if<ModuleEvaluationIndex>(&indexed);
+      if (!modules) throw std::get<EvaluationFailure>(indexed);
+      uses_.emplace(IndexEvaluationUses(rows_, graph, plan, *modules, allocations,
+          EvaluationMemberOwners(plan), plan.cells ? &*plan.cells : nullptr, plan.receiver_guards));
+    }
+    return *uses_;
+  }
+
+ private:
+  PhaseArena rows_;
+  std::optional<std::pmr::vector<EvaluationUses>> uses_;
+};
+
 // The one-consumer forest is a proposal, not movement permission. The
 // Domain's reverse construction and independent forward verification must both
 // cover its original event interval. Every value/operand is indexed once.
@@ -2673,24 +2703,20 @@ struct ReferenceRouteIndex {
   std::vector<std::size_t> owner_starts, region_starts;
   std::vector<OpId> owners;
   std::vector<std::size_t> members;
-  ReferenceRouteIndex(const ValueProgram& graph, const EvaluationPlan& plan,
-      std::span<const SelectionRegion> regions, const SelectionIndex& index, ReferenceSelections selections, bool literals = false, bool linear = false,
+  ReferenceRouteIndex(ReferenceCensus& census,
+      SelectionForest::View forest, const SelectionIndex& index, ReferenceSelections selections, bool literals = false, bool linear = false,
       CompletedReferences completed = CompletedReferences::kIndependent) {
+    const auto& graph = census.graph;
+    const auto& plan = census.plan;
+    const auto regions = forest.regions;
     roots.resize(graph.ops.size());
     owner_starts.resize(graph.ops.size()+1); region_starts.resize(graph.ops.size()+1);
-    std::vector<std::uint8_t> allocations; allocations.resize(graph.ops.size());
-    if (plan.literals) for (const auto& object: plan.literals->objects) {
-      allocations[object.allocation.value] = 1;
-    }
-    const auto module_result = IndexModuleEvaluations(graph, plan.modules);
-    const auto* modules = std::get_if<ModuleEvaluationIndex>(&module_result);
-    if (!modules) throw std::get<EvaluationFailure>(module_result);
-    const auto uses = IndexEvaluationUses(graph, plan, *modules, allocations, EvaluationMemberOwners(plan),
-        plan.cells ? &*plan.cells : nullptr, plan.receiver_guards);
-    std::vector<std::optional<OpId>> parents;
+    const auto uses = census.Uses();
+    PhaseArena route;
+    std::pmr::vector<std::optional<OpId>> parents{&route};
     enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-    std::vector<Visit> state;
-    std::vector<OpId> path;
+    std::pmr::vector<Visit> state{&route};
+    std::pmr::vector<OpId> path{&route};
     parents.resize(graph.ops.size()); state.resize(graph.ops.size());
     path.resize(graph.ops.size());
     const bool proposed = selections == ReferenceSelections::kCandidates;
@@ -2887,7 +2913,7 @@ struct ReferenceRouteIndex {
       }
     }
     for (const auto root : roots) { if (root) ++owner_starts[root->value+1]; }
-    const auto order = SelectionOrder(graph, regions);
+    const auto order = forest.order;
     // A selection finished before the callee read is an earlier value of the
     // argument tree, already saved; it is no part of this Reference's interval.
     const auto member = [&](const SelectionRegion& region, OpId owner) {
@@ -3039,8 +3065,9 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
     const std::optional<SelectionCorridors> contracted = effects.empty()
         ? std::nullopt : std::optional<SelectionCorridors>{std::in_place, graph, effects};
     const auto& corridors = contracted ? *contracted : domain;
-    const auto index = IndexSelections(graph, plan, {}, domain);
-    const ReferenceRouteIndex references(graph, plan, {}, index, ReferenceSelections::kPublished, true, true);
+    const SelectionIndex index(graph, plan, {}, domain);
+    ReferenceCensus census(graph, plan);
+    const ReferenceRouteIndex references(census, {}, index, ReferenceSelections::kPublished, true, true);
     std::vector<LinearReference> candidates;
     candidates.resize(graph.ops.size()); candidates.clear();
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
@@ -3118,16 +3145,15 @@ void BuildLinearLiteralReferences(const ValueProgram& graph, EvaluationPlan& pla
 // across the callee read. The ancestry forest alone also links such values.
 struct ReferencePrefixIndex {
   std::vector<std::size_t> starts, members;
-  std::vector<std::optional<std::size_t>> branches;
+  std::span<const std::optional<std::size_t>> branches;
   // The nearest Reference interval, including its contained prefixes.
   std::vector<std::optional<OpId>> routed;
   std::vector<ReferencePrerequisite> dependencies;
-  ReferencePrefixIndex(const ValueProgram& graph, std::span<const SelectionRegion> regions,
+  ReferencePrefixIndex(const ValueProgram& graph, SelectionForest::View forest,
       const ReferenceRouteIndex& references) {
-    bool needed=false;
-    for(const auto& region:regions) {if(region.prefix_parent) needed=true;}
-    if(!needed)return;
-    branches.resize(graph.ops.size());
+    if (!forest.has_prefix) return;
+    const auto regions = forest.regions;
+    branches = forest.branches;
     routed.resize(regions.size());
     starts.resize(graph.ops.size()+1);
     for (std::uint32_t i = 0; i < graph.ops.size(); ++i) {
@@ -3136,8 +3162,7 @@ struct ReferencePrefixIndex {
         routed[region] = call;
       }
     }
-    for(std::size_t i=0;i<regions.size();++i) {branches[regions[i].branch.value]=i;}
-    const auto order=SelectionOrder(graph,regions);
+    const auto order = forest.order;
     for(auto it=order.rbegin();it!=order.rend();++it) {
       const auto i=*it; const auto& region=regions[i];
       const auto parent=region.prefix_parent?region.prefix_parent:region.parent;
@@ -3632,7 +3657,7 @@ void PublishReferenceArgumentPrefixes(EvaluationPlan& plan, const ValueProgram& 
 
 std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, EvaluationPlan& plan, const ControlPlan& control, std::span<const std::uint8_t> local_domains,
     std::span<const SelectionConsumer> local_consumers, std::vector<ValueId>& local_joints,
-    std::span<const std::optional<OpId>> module_peers, std::span<const SelectionRegion> discovered,
+    std::span<const std::optional<OpId>> module_peers, SelectionForest::View discovered,
     const ReferenceRouteIndex& initial, const ReferenceRouteIndex& candidates,
     std::span<const DiscardedSelection> discovered_effects, const ClosedPureOperands& closed_operands, std::vector<ReferenceArgumentPrefix>& argument_prefixes,
     std::vector<ReferenceFieldPrefix>& field_prefixes) {
@@ -3646,7 +3671,7 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
     }
   }
   if(!unmet)return {};
-  const auto proposals = FindJointSelectionUses(graph, plan, control, discovered);
+  const auto proposals = FindJointSelectionUses(graph, plan, control, discovered.regions);
   // A selected argument may require its own saved lookup before any
   // selection can publish locally. Complete that interval in dependency
   // order, after the initial routes have had first claim on nested calls.
@@ -3660,14 +3685,19 @@ std::vector<SelectionRegion> CompleteReferenceRoutes(const ValueProgram& graph, 
       plan.joint_selection_uses.empty() && plan.construction_selections.empty();
   if (!reuse) refreshed = FindSelectionExpressions(graph, control, plan, nullptr,
       proposals, true, ConstructionArmDiscovery::kPendingReferences, &effects);
-  const auto regions = reuse ? discovered : std::span<const SelectionRegion>{refreshed};
+  const auto regions = reuse ? discovered.regions : std::span<const SelectionRegion>{refreshed};
   const auto arm_effects = reuse ? discovered_effects : std::span<const DiscardedSelection>{effects};
   DomainIndex domain_index(graph);
-  const auto index=IndexSelections(graph, plan, regions, domain_index, proposals, ConstructionArmDiscovery::kPendingReferences);
-  const ReferenceRouteIndex plain_references(graph, plan, regions, index, ReferenceSelections::kCandidates, false, false, CompletedReferences::kEnclosingOperand);
-  const ReferenceRouteIndex literal_references(graph, plan, regions, index, ReferenceSelections::kCandidates, true, false, CompletedReferences::kEnclosingOperand);
-  const ReferencePrefixIndex plain_prefixes(graph,regions,plain_references);
-  const ReferencePrefixIndex literal_prefixes(graph,regions,literal_references);
+  const SelectionIndex index(graph, plan, regions, domain_index, proposals, ConstructionArmDiscovery::kPendingReferences);
+  PhaseArena storage;
+  std::optional<SelectionForest> refreshed_forest;
+  if (!reuse) refreshed_forest.emplace(graph, regions, storage);
+  const auto forest = reuse ? discovered : refreshed_forest->Traversal();
+  ReferenceCensus census(graph, plan);
+  const ReferenceRouteIndex plain_references(census, forest, index, ReferenceSelections::kCandidates, false, false, CompletedReferences::kEnclosingOperand);
+  const ReferenceRouteIndex literal_references(census, forest, index, ReferenceSelections::kCandidates, true, false, CompletedReferences::kEnclosingOperand);
+  const ReferencePrefixIndex plain_prefixes(graph, forest, plain_references);
+  const ReferencePrefixIndex literal_prefixes(graph, forest, literal_references);
   std::optional<ConstructionDependencies> dependencies;
   auto reference_owned = ReferenceBranchOwners(plan);
   if (reference_owned.empty()) reference_owned.resize(graph.ops.size());
@@ -4005,7 +4035,10 @@ bool CrossLogicalInline(const ValueProgram& graph, const EvaluationPlan& plan, O
       ArrayReferenceOperand(graph, plan, *placement.consumer));
 }
 OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan& plan, std::size_t operation) {
-  const auto placement = BeforeResultComposition(plan, operation);
+  // Saved composition can change both the kind and consumer. Keep its
+  // checked replay separate from the common, unmodified operation table.
+  const auto placement = plan.result_saved ? BeforeResultComposition(plan, operation) : plan.operations[operation];
+  const OpId id{static_cast<std::uint32_t>(operation)};
   if (placement.kind == EvaluationKind::kPredicateSnapshot) return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
   if (operation < plan.snapshot_operands.size() && plan.snapshot_operands[operation])
     return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
@@ -4016,17 +4049,18 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
     return {EvaluationKind::kRoot, {}, TemporaryReason::kMultipleUses};
   }
   if (placement.kind == EvaluationKind::kInitializer &&
-      IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, OpId{static_cast<std::uint32_t>(operation)}) &&
-      !ArrayOwnsStagedField(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
+      IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, id) &&
+      !ArrayOwnsStagedField(graph, plan, id))
     return {EvaluationKind::kRoot, {}, {}};
-  if (FieldValue(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
+  if (plan.literals && FieldValue(graph, plan, id))
     return {EvaluationKind::kRoot, {}, TemporaryReason::kEffectSnapshot};
   if (placement.kind == EvaluationKind::kLogicalValue) return {EvaluationKind::kRoot, {}, {}};
-  if (const auto* original = PhaseTransportOrigin(graph, plan, OpId{static_cast<std::uint32_t>(operation)}))
-    return *original;
-  if (CrossLogicalInline(graph, plan, OpId{static_cast<std::uint32_t>(operation)})) {
+  if (!plan.phase_transports.empty()) {
+    if (const auto* original = PhaseTransportOrigin(graph, plan, id)) return *original;
+  }
+  if (placement.kind != EvaluationKind::kInline && !plan.result_saved) return placement;
+  if (CrossLogicalInline(graph, plan, id)) {
     auto temporary = TemporaryReason::kCrossRegionValue;
-    const OpId id{static_cast<std::uint32_t>(operation)};
     if (plan.flow == EvaluationFlow::kPhased && plan.literals &&
         operation < plan.phase_references.size() && plan.phase_references[operation] &&
         PhaseCorridors::Aggregate(graph.ops[operation].operation)) {
@@ -4038,7 +4072,10 @@ OpEvaluation BeforeLogicalFusion(const ValueProgram& graph, const EvaluationPlan
       if (literal != objects.end() && literal->allocation == id && literal->form == LiteralForm::kExpression)
         temporary = TemporaryReason::kMultipleUses;
     }
-    if ((operation < plan.linear_reference_operands.size() && plan.linear_reference_operands[operation]) ||
+    // In normal flow CrossLogicalInline accepts a same-block use only
+    // for a linear or array reference. Its proof already checked that use.
+    const bool normal_inline = !plan.result_saved && plan.flow == EvaluationFlow::kNormal;
+    if (normal_inline || (operation < plan.linear_reference_operands.size() && plan.linear_reference_operands[operation]) ||
         ArrayReferenceOperand(graph, plan, *placement.consumer)) {
       const auto* consumer = std::get_if<OpId>(&graph.uses[placement.consumer->value].owner);
       if (consumer && consumer->value < graph.ops.size() && graph.ops[consumer->value].block == graph.ops[operation].block)
@@ -4116,7 +4153,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
     for (const auto& [producer, use] : selected) { (void)use; construction_dependencies->Refresh(producer); }
   };
   DomainIndex domain_index(graph);
-  const auto index = IndexSelections(graph, plan, regions, domain_index, joint_proposals);
+  const SelectionIndex index(graph, plan, regions, domain_index, joint_proposals);
   const auto needs_original_copy = [&](const SelectionRegion& region) {
     // Keep the original phi copies when a standalone selection feeds a field
     // whose definition may move to the literal's final commit.
@@ -4163,7 +4200,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
   selected.reserve(graph.ops.size());
   route.reserve(regions.size());
   std::vector<ReferenceFieldPrefix> object_prefixes;
-  for (const auto r : EvaluationOrder(graph, regions, index)) {
+  for (const auto r : EvaluationOrder(prefixes.Traversal(), index)) {
     const auto& region = regions[r];
     if (!index.consumers[region.branch.value].InlineUse() ||
         (index.consumers[region.branch.value].reference_only && !index.IsScopedContinuation(region.branch))) continue;
@@ -4397,14 +4434,16 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
     }
     return covered == pending_joint_calls[call.value] && joint_closure(route);
   };
-  const ReferenceRouteIndex plain_references(graph, plan, regions, index, ReferenceSelections::kKeepPrefixes);
+  const auto forest = prefixes.Traversal();
+  ReferenceCensus census(graph, plan);
+  const ReferenceRouteIndex plain_references(census, forest, index, ReferenceSelections::kKeepPrefixes);
   // An argument field can contain a selection whose consumer is another
   // member call. Its local interval may depend on the enclosing construction,
   // so propose it here before local publication. Domain proves the entire
   // reference interval and each literal definition before committing it.
-  const ReferenceRouteIndex literal_references(graph, plan, regions, index, ReferenceSelections::kCandidates, true);
-  const ReferencePrefixIndex plain_prefixes(graph, regions, plain_references);
-  const ReferencePrefixIndex literal_prefixes(graph, regions, literal_references);
+  const ReferenceRouteIndex literal_references(census, forest, index, ReferenceSelections::kCandidates, true);
+  const ReferencePrefixIndex plain_prefixes(graph, forest, plain_references);
+  const ReferencePrefixIndex literal_prefixes(graph, forest, literal_references);
   std::vector<SelectionBlock> empty_used; empty_used.resize(graph.blocks.size());
   const auto enclosing = IndexEnclosingReferences(regions, plain_references, literal_references);
   std::vector<std::uint8_t> reference_owned;
@@ -4483,7 +4522,7 @@ std::vector<DiscardedSelection> BuildLogicalValues(const ValueProgram& graph, Ev
   retain_initial_joints(reference_owned);
   construction_dependencies.reset();
   const auto completed = CompleteReferenceRoutes(graph, plan, *control, local_domains,
-      index.consumers, local_joint_values, module_peers, regions, plain_references, literal_references,
+      index.consumers, local_joint_values, module_peers, forest, plain_references, literal_references,
       effects, closed_operands, argument_prefixes, field_prefixes);
   finish_forwarding();
   std::vector<ReferenceArgumentPrefix>{}.swap(argument_prefixes);
@@ -4769,7 +4808,7 @@ void BuildLinearLiteralDefinitions(const ValueProgram& graph, EvaluationPlan& pl
         return StagedNativeObject(graph, object) && pending(object);
       })) return;
   DomainIndex domain(graph);
-  const auto index = IndexSelections(graph, plan, {}, domain);
+  const SelectionIndex index(graph, plan, {}, domain);
   std::vector<Interval> intervals(graph.ops.size());
   const std::vector<SelectionBlock> used;
   std::vector<std::pair<OpId, UseId>> selected;
@@ -4952,9 +4991,10 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     Require(plan.operations[region.branch.value].copies_selection_arms == region.copy_arms);
   }
   DomainIndex domain_index(graph);
-  const auto index = IndexSelections(graph, plan, regions, domain_index, plan.joint_selection_uses,
+  const SelectionIndex index(graph, plan, regions, domain_index, plan.joint_selection_uses,
       ConstructionArmDiscovery::kPublished);
   SelectionDependencies prefix_domains(graph, regions);
+  const auto forest = prefix_domains.Traversal();
   std::vector<Interval> intervals; std::vector<SelectionBlock> used;
   std::vector<std::uint8_t> consumed, values, objects, local_domains, independent_required;
   std::vector<const SelectionRegion*> route;
@@ -4990,20 +5030,21 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     const auto published_owners = ReferenceBranchOwners(plan);
     const auto replay = plan.joint_selection_uses.empty() ?
         ReferenceSelections::kPublished : ReferenceSelections::kCandidates;
+    ReferenceCensus census(graph, plan);
     std::optional<ReferenceRouteIndex> plain_references, literal_references, linear_references;
     std::optional<ReferencePrefixIndex> plain_prefixes, literal_prefixes;
     if (std::any_of(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(),
           [&](const auto& proof) { return !proof.branches.empty() && !proof.literal; })) {
-      plain_references.emplace(graph, plan, regions, index, replay);
-      plain_prefixes.emplace(graph, regions, *plain_references);
+      plain_references.emplace(census, forest, index, replay);
+      plain_prefixes.emplace(graph, forest, *plain_references);
     }
     if (std::any_of(plan.logical_reference_routes.begin(), plan.logical_reference_routes.end(),
           [&](const auto& proof) { return !proof.branches.empty() && proof.literal; })) {
-      literal_references.emplace(graph, plan, regions, index, replay, true);
-      literal_prefixes.emplace(graph, regions, *literal_references);
+      literal_references.emplace(census, forest, index, replay, true);
+      literal_prefixes.emplace(graph, forest, *literal_references);
     }
     if (!plan.linear_reference_operands.empty())
-      linear_references.emplace(graph, plan, std::span<const SelectionRegion>{}, index, ReferenceSelections::kPublished, true, true);
+      linear_references.emplace(census, SelectionForest::View{}, index, ReferenceSelections::kPublished, true, true);
     const std::optional<SelectionCorridors> contracted = !linear_references || effects.empty()
         ? std::nullopt : std::optional<SelectionCorridors>{std::in_place, graph, effects};
     const auto& linear_corridors = contracted ? *contracted : domain_index;
@@ -5215,7 +5256,7 @@ void VerifyLogicalValues(const ValueProgram& graph, const EvaluationPlan& plan, 
     }
     arm.checked = true;
   };
-  for (const auto r : EvaluationOrder(graph, regions, index, plan.logical_values)) {
+  for (const auto r : EvaluationOrder(forest, index, plan.logical_values)) {
     const auto& region = regions[r];
     if (!arm_owners.empty() && arm_owners[region.branch.value]) {
       // Replay the complete original arm at its dependency-ordered entry.

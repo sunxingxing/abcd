@@ -28,6 +28,7 @@
 #include "expression_children.h"
 #include "expression_observation.h"
 #include "flow_dominance.h"
+#include "flow_kind_scratch.h"
 #include "flow_units.h"
 #include "guarded_catch_verification.h"
 #include "loop_syntax.h"
@@ -184,8 +185,11 @@ using MethodRecovery = analysis::MethodAnalysisContext::Recovery;
 class FlowBuilder {
  public:
   FlowBuilder(const FunctionTree& tree,LegacyFlowProjection projection,RecoveryFlow& storage,
-              const MethodRecovery::OriginalGraph* base = nullptr)
-      : base_(base), tree_(tree), projection_(projection), close_routes_(NativeCloseRouteLess{}, &rows_), result_(storage) {
+              MethodRecovery* method = nullptr, FlowTraversal::Replay* replay = nullptr)
+      : activation_(storage.scopes ? *storage.scopes : storage.scopes.emplace()),
+        base_(method ? &method->original_graph : nullptr),
+        intrinsics_(method ? &method->intrinsics : nullptr), method_(method),
+        replay_(replay), tree_(tree), projection_(projection), close_routes_(NativeCloseRouteLess{}, &rows_), result_(storage) {
     events_=std::move(result_.events);edges_=std::move(result_.edges);
     definitions_=std::move(result_.definitions);definitions_.clear();references_=std::move(result_.references);references_.clear();
     names_=std::move(result_.names);names_.clear();
@@ -208,7 +212,7 @@ class FlowBuilder {
     result_.unit_captures.clear();
     decltype(result_.carried_opaque_values){}.swap(result_.carried_opaque_values);
   }
-  void Run(FlowDominanceCache& topology) {
+  void Run(FlowDominanceCache& topology, FlowKindStorage::GraphStorage* graph_buffers) {
     RequireTree(!projection_.canonical_order || projection_.canonical_order->MatchesTree(tree_), Error::kOwnership);
     if (projection_.checked_inputs)
       RequireTree(projection_.checked_inputs->Matches(tree_, projection_.original), Error::kOwnership);
@@ -223,7 +227,11 @@ class FlowBuilder {
       projection_.aliases = owned_bindings->Aliases();
       projection_.storage = owned_bindings->Storage();
     }
-    result_.scopes.reset();
+    // A prior physical layout may supply capacity, never scope evidence.
+    activation_.lexical.reset();
+    activation_.loops.reset();
+    activation_.events.clear();
+    activation_.loop_events.clear();
     result_.original=projection_.original;
     // Final truth facts belong to the old proposal. Only the common joint
     // solve may populate them; capacity reuse is not fact reuse.
@@ -237,14 +245,16 @@ class FlowBuilder {
       CheckCarriedProjection();
     }
     RequireTree(projection_.normal_kinds.empty()||projection_.normal_kinds.size()==tree_.expressions.size(),Error::kOwnership);
-    // A standalone caller may pass the previous graph's own domain span.
-    // Only a private candidate is guaranteed to have independent inputs.
-    if (base_) {
-      result_.normal_kinds.assign(projection_.normal_kinds.begin(), projection_.normal_kinds.end());
+    // The projection bootstrap fills the graph column directly. Standalone
+    // callers can either reuse that same storage or supply an external span.
+    const auto domains = projection_.normal_kinds;
+    if (domains.size() > result_.normal_kinds.size()) {
+      result_.normal_kinds.assign(domains.begin(), domains.end());
     } else {
-      Resize(result_.normal_kinds, projection_.normal_kinds.size());
-      if (projection_.normal_kinds.data() != result_.normal_kinds.data())
-        std::copy(projection_.normal_kinds.begin(), projection_.normal_kinds.end(), result_.normal_kinds.begin());
+      // A caller reusing a subrange must copy before shrinking the owner.
+      if (!domains.empty() && domains.data() != result_.normal_kinds.data())
+        std::copy(domains.begin(), domains.end(), result_.normal_kinds.begin());
+      result_.normal_kinds.resize(domains.size());
     }
     ClearAndResize(result_.normal_exits,projection_.original?tree_.expressions.size():0);
     // Native events/properties already own source-only completion semantics.
@@ -336,27 +346,39 @@ class FlowBuilder {
     // Grammar owns the retained entry of each native environment. Index once;
     // no optimizer infers first allocation from AST/CFG adjacency or ScopeId.
     RequireTree(projection_.source_scopes.loop_allocations.empty() || projection_.source_scopes.loop_allocations.size()==tree_.symbols.size(),Error::kOwnership);
-    for(std::size_t i=0;i<projection_.source_scopes.loop_allocations.size();++i) {
-      if(const auto& native=projection_.source_scopes.loop_allocations[i]) {
-        if (native_bindings_.empty()) {
-          loop_entries_.resize(tree_.statements.size());
-          native_bindings_.resize(tree_.symbols.size());
-          loop_members_.resize(tree_.statements.size());
-          member_next_.resize(tree_.symbols.size());
+    if (!projection_.source_scopes.loop_allocations.empty()) {
+      const auto* cached = method_ && method_->native_plan ? &*method_->native_plan : nullptr;
+      std::pmr::vector<NativeLoopPlan::Input> rows(&rows_);
+      std::size_t matched = 0;
+      for (std::size_t i = 0; i < projection_.source_scopes.loop_allocations.size(); ++i) {
+        const auto& native = projection_.source_scopes.loop_allocations[i];
+        if (!native) continue;
+        RequireTree(native->entry.value < tree_.statements.size() && native->loop.value < tree_.statements.size(),
+                    Error::kOwnership);
+        RequireTree(!projection_.omitted[native->entry.value] &&
+                    std::holds_alternative<LoopStmt>(tree_.statements[native->loop.value].statement), Error::kOwnership);
+        const auto binding = Resolve(SymbolId{static_cast<std::uint32_t>(i)});
+        RequireTree(binding.value < tree_.symbols.size(), Error::kOwnership);
+        const NativeLoopPlan::Input input{binding, native->loop, native->entry};
+        if (cached && rows.empty()) {
+          if (matched < cached->inputs.size() && cached->inputs[matched] == input) {
+            ++matched;
+            continue;
+          }
+          rows.assign(cached->inputs.begin(), cached->inputs.begin() + matched);
         }
-        RequireTree(native->entry.value<loop_entries_.size() && native->loop.value<loop_entries_.size(),Error::kOwnership);
-        RequireTree(!projection_.omitted[native->entry.value] && std::holds_alternative<LoopStmt>(tree_.statements[native->loop.value].statement),Error::kOwnership);
-        auto& owner=loop_entries_[native->entry.value];RequireTree(!owner||owner==native->loop,Error::kOwnership);owner=native->loop;
-        const auto binding=Resolve(SymbolId{static_cast<std::uint32_t>(i)});
-        RequireTree(binding.value<native_bindings_.size(),Error::kOwnership);
-        auto& member=native_bindings_[binding.value];
-        RequireTree(!member||(member->loop==native->loop&&member->entry==native->entry),Error::kOwnership);
-        if(!member){member_next_[binding.value]=loop_members_[native->loop.value];loop_members_[native->loop.value]=binding;}
-        member=*native;
+        rows.push_back(input);
+      }
+      if (!rows.empty()) {
+        if (method_ && !cached) native_ = &method_->native_plan.emplace(rows, method_->Resource());
+        else native_ = &local_plan_.emplace(rows, &rows_);
+      } else if (matched) {
+        // A shorter occurrence stream can drop the last member of a loop.
+        native_ = matched == cached->inputs.size() ? cached :
+            &local_plan_.emplace(std::span<const NativeLoopPlan::Input>(cached->inputs).first(matched), &rows_);
       }
     }
-    native_scopes_=projection_.loops&&!native_bindings_.empty();
-    if(native_scopes_){Resize(loop_scopes_,tree_.statements.size());}
+    native_scopes_ = projection_.loops && native_;
     if (projection_.checked_inputs) {
       parameter_guards_ = projection_.checked_inputs->ParameterGuards();
     } else {
@@ -368,6 +390,7 @@ class FlowBuilder {
     static_assert(FlowValueUse{} == FlowValueUse::kUnmodeled);
     ClearAndResize(result_.value_uses,tree_.expressions.size());
     ClearAndResize(result_.expression_transports,projection_.transported_reads.empty()?0:tree_.expressions.size());
+    if (graph_buffers) graph_buffers->SupplyScopes(activation_, native_scopes_);
     InitializeSourceEntries();
     Link(dispatch_,terminal_,FlowCompletion::kConservativeCleanup);
     entry_=New();auto previous=entry_;
@@ -450,11 +473,10 @@ class FlowBuilder {
     result.entry=entry_;result.terminal=terminal_;
     // The original scope parent forest is unchanged by a source proposal.
     // Each graph still owns its activation points and native loop scopes.
-    auto flow_scopes=projection_.checked_inputs ?
-        MakeFlowScopes(projection_.checked_inputs->LexicalIndex()) : MakeFlowScopes(tree_);
-    flow_scopes->events=std::move(scope_events_);
-    if(native_scopes_){IndexFlowLoopScopes(*flow_scopes,loop_scopes_);flow_scopes->loop_events=std::move(loop_scope_events_);}
-    result.scopes=std::move(flow_scopes);
+    activation_.lexical = projection_.checked_inputs ?
+        projection_.checked_inputs->LexicalIndex() : BuildLexicalFlowIndex(tree_);
+    if (native_scopes_)
+      activation_.loops = BuildLoopFlowIndex(loop_scopes_, method_ ? &method_->loop_index : nullptr);
     // An omitted subtree can shorten the physical edge stream.
     events_.resize(event_cursor_);
     edges_.resize(edge_cursor_);
@@ -533,14 +555,19 @@ class FlowBuilder {
           }
         }
       }
-      if(!native_bindings_.empty() && native_bindings_[i]) {
-        const auto& native = native_bindings_[i];
-        const auto point=result.statements[native->entry.value];
-        RequireTree(result.events[point.value].kind==FlowEventKind::kEnterLoopEnvironment && result.events[point.value].loop_environment==native->loop,Error::kOwnership);
-        result.bindings[i].allocation=point;
-        if(native_scopes_&&!result.loops.empty()&&result.loops[native->loop.value]&&result.loops[native->loop.value]->entry_allocation)
-          result.bindings[i].lifetime=LoopBindingLifetime{native->loop};
-        else result.bindings[i].lifetime=CompletionOnlyLifetime{};
+    }
+    if (native_) {
+      for (const auto row : native_->members) {
+        const auto& member = native_->inputs[row];
+        const auto point = result.statements[member.entry.value];
+        RequireTree(result.events[point.value].kind == FlowEventKind::kEnterLoopEnvironment &&
+                    result.events[point.value].loop_environment == member.loop, Error::kOwnership);
+        auto& binding = result.bindings[member.binding.value];
+        binding.allocation = point;
+        if (native_scopes_ && !result.loops.empty() && result.loops[member.loop.value] &&
+            result.loops[member.loop.value]->entry_allocation)
+          binding.lifetime = LoopBindingLifetime{member.loop};
+        else binding.lifetime = CompletionOnlyLifetime{};
       }
     }
     // Storage composes identities; immutable read aliases do not manufacture
@@ -576,21 +603,27 @@ class FlowBuilder {
         if(native&&scopes.bindings.empty())binding.scope=UnmodeledBindingScope{};
       }
     }
-    auto analyzed_names=AnalyzeFlowBindingNames(result,scopes.shadows);
+    FlowBindingNames storage;
+    storage.presence = std::move(result.binding_presence);
+    storage.shadows = std::move(result.source_shadows);
+    storage.index = std::move(result.source_names);
+    auto analyzed_names = AnalyzeFlowBindingNames(result, scopes.shadows, std::move(storage));
     if(const auto* error=std::get_if<TreeStructureError>(&analyzed_names))throw *error;
     auto names=std::get<FlowBindingNames>(std::move(analyzed_names));
     result.source_shadows=std::move(names.shadows);result.binding_presence=std::move(names.presence);
     result.source_names=std::move(names.index);
     ResolveObjectInstallationActions(tree_, result);
     ProjectOriginal(topology);
-    decltype(yield_throw_entries_){}.swap(yield_throw_entries_);
+    yield_throw_entries_.clear();
 
     // An enumeration can enter a surrounding iterator's close directly or
     // through a transparent handler. Verify those destinations before their
     // enumeration consumer. The original actions already include its ports.
     std::vector<FlowCloseFailureArrival> close_arrivals;
     {
-      std::vector<std::optional<FlowPoint>> relay_targets, enumeration_continuations, forwarding_targets;
+      PhaseArena routing;
+      std::pmr::vector<std::optional<FlowPoint>> relay_targets{&routing},
+          enumeration_continuations{&routing}, forwarding_targets{&routing};
       if (result.original && result.original->iterations) {
         if (const auto& ports = result.original->iterations->view.completion_ports) {
           relay_targets.resize(ports->relay_gates.size());
@@ -781,7 +814,7 @@ class FlowBuilder {
     ClearAndResize(result.original_cell_references,cells.references.size());
     if (index->accesses.empty()) return;
     struct ProjectedSite { FlowOptionalId<FlowReferenceId> read, write; };
-    std::vector<ProjectedSite> projected_sites(index->sites.size());
+    std::pmr::vector<ProjectedSite> projected_sites(index->sites.size(), &rows_);
     for (std::size_t i = 0; i < result.references.size(); ++i) {
       const auto& reference = result.references[i];
       const auto* site = std::get_if<ExprId>(&reference.site);
@@ -962,9 +995,9 @@ class FlowBuilder {
       RequireTree(!result.original_actions[port.notification.value],Error::kOwnership);
       result.original_actions[port.notification.value]=statement_notifications_[port.statement.value];
     }
-    std::vector<std::uint8_t> numeric_operations;
+    std::pmr::vector<std::uint8_t> numeric_operations{&rows_};
     if (result.original && !result.original->numeric_updates.empty()) {
-      std::vector<std::optional<std::size_t>> native;
+      std::pmr::vector<std::optional<std::size_t>> native{&rows_};
       native.resize(tree_.expressions.size());
       numeric_operations.resize(result.original->operations.size());
       for (std::size_t i=0;i<result.numeric_updates.size();++i) {
@@ -996,7 +1029,7 @@ class FlowBuilder {
       }
     }
     if(result.original && !result.original->member_updates.empty()) {
-      std::vector<std::optional<std::size_t>> native;
+      std::pmr::vector<std::optional<std::size_t>> native{&rows_};
       native.resize(tree_.expressions.size());
       for(std::size_t i=0;i<result.member_updates.size();++i) {
         RequireTree(!native[result.member_updates[i].expression.value],Error::kOwnership);
@@ -1025,12 +1058,12 @@ class FlowBuilder {
     }
     // Publish each native action once. Phase and exception consumers use this
     // same index; they must not independently guess an action from an anchor.
-    std::vector<std::optional<FlowDerivedConstruction>> derived;
+    std::pmr::vector<const FlowDerivedConstruction*> derived{&rows_};
     if (tree_.derived_protocol && result.original) {
-      Resize(derived, tree_.expressions.size());
+      derived.resize(tree_.expressions.size());
       for (const auto& native : result.derived_constructions) {
         RequireTree(!derived[native.expression.value], Error::kOwnership);
-        derived[native.expression.value] = native;
+        derived[native.expression.value] = &native;
       }
       for (std::size_t i = 0; i < result.original->operations.size(); ++i) {
         const auto& raw = result.original->operations[i];
@@ -1053,7 +1086,7 @@ class FlowBuilder {
                std::span(result.original->derived_bindings)
                    .subspan(range.first, range.count)) {
             RequireTree(expression.value < derived.size(), Error::kOwnership);
-            complete &= derived[expression.value].has_value();
+            complete &= derived[expression.value] != nullptr;
           }
           if (!complete) continue;
           for (const auto expression :
@@ -1125,10 +1158,11 @@ class FlowBuilder {
     ClearAndResize(result.original_invocations,result.original&&!result.invocation_values.empty()?result.original->operations.size():0);
     // Signature creation survives a removed body read. Record its relationship
     // independently; never lend the read's physical completion to allocation.
-    std::vector<std::optional<FlowDefinitionId>> invocation_definitions;
+    // The relation consumes membership only, never the definition ID.
+    std::pmr::vector<std::uint8_t> invocation_parameters{&rows_};
     if(result.original&&!result.invocation_values.empty()) {
-      invocation_definitions.resize(tree_.parameters.size());
-      for(const auto& value:result.invocation_values){invocation_definitions[value.parameter.value]=value.definition;}
+      invocation_parameters.resize(tree_.parameters.size());
+      for(const auto& value:result.invocation_values){invocation_parameters[value.parameter.value]=1;}
     }
     const auto invocation_count = base_ && !result.original_invocations.empty()
         ? base_->invocations.size() : result.original_invocations.size();
@@ -1139,7 +1173,7 @@ class FlowBuilder {
       if (!base_ && (operation.life != analysis::ValueLife::kLive ||
           operation.completion != OriginalCompletionBoundary::kInvocationBinding)) continue;
       const auto parameter=operation.evidence.Read().invocation_parameter;
-      if(parameter&&parameter->value<invocation_definitions.size()&&invocation_definitions[parameter->value])relation=parameter;
+      if(parameter&&parameter->value<invocation_parameters.size()&&invocation_parameters[parameter->value])relation=parameter;
     }
     if(result.original)for(const auto& original:result.original->enumerations) {
       RequireTree(original.statement.value<result.enumerations.size() && result.enumerations[original.statement.value],Error::kOwnership);
@@ -1153,7 +1187,7 @@ class FlowBuilder {
       result.original_actions[original.original.key.decision.value]=FlowOriginalAction{port.done,port.done,{port.thrown,port.finalizer}};
     }
     if (result.original && !result.original->class_initializations.empty()) {
-      std::pmr::vector<const FlowClassInitialization*> classes;
+      std::pmr::vector<const FlowClassInitialization*> classes{&rows_};
       classes.resize(tree_.expressions.size());
       for (const auto& port : result.class_initializations) {
         RequireTree(port.expression.value < classes.size() &&
@@ -1448,7 +1482,7 @@ class FlowBuilder {
       effects=effects?IntersectSourceEffects(*effects,proof):proof;
     }
   }
-  template<class T> void Resize(std::vector<T>& values,std::size_t count) {
+  template<class T, class Alloc> void Resize(std::vector<T, Alloc>& values,std::size_t count) {
     if(count>values.capacity()) values.reserve(count);
     values.resize(count);
   }
@@ -1482,7 +1516,7 @@ class FlowBuilder {
     auto& action=result_.original_actions[operation->value];RequireTree(!action,Error::kOwnership);
     action=FlowOriginalAction{native.before,native.normal,native.exceptions};
   }
-  template<class T> void Append(std::vector<T>& values,T value) {
+  template<class T, class Alloc> void Append(std::vector<T, Alloc>& values,T value) {
     // Grow geometrically for generated actions beyond the initial estimate.
     if(values.size()==values.capacity()) {
       constexpr std::size_t growth=2;
@@ -1507,14 +1541,27 @@ class FlowBuilder {
     }
     ++event_cursor_;
   }
+  // All physical reads and their index entries are emitted together, in
+  // increasing point order. Source entries are controls and never reads.
   Point New(FlowEvent event={}) {
+    RequireTree(!event.read, Error::kOwnership);
+    return Emit(event);
+  }
+  Point NewRead(FlowEvent event, FlowReferenceSite site, std::optional<FlowExceptionContext> exceptions,
+                std::optional<StmtId> owner) {
+    RequireTree(event.read && event.read->value < tree_.symbols.size(), Error::kOwnership);
+    const auto point = Emit(event);
+    Reference(point, *event.read, FlowReferenceKind::kRead, site, exceptions, owner);
+    return point;
+  }
+  Point Emit(FlowEvent& event) {
     RequireTree(event_cursor_<std::numeric_limits<std::uint32_t>::max(),Error::kResourceLimit);
     event.provenance=FlowProvenance::kPreserved;
-    event.owner=current_owner_;event.entry_evaluation=current_entry_evaluation_;Point result{static_cast<std::uint32_t>(event_cursor_)};PlaceEvent(event);Append(scope_events_,{current_scope_,current_scope_});
-    if(native_scopes_)Append(loop_scope_events_,{current_loop_,current_loop_});return result;
+    event.owner=current_owner_;event.entry_evaluation=current_entry_evaluation_;Point result{static_cast<std::uint32_t>(event_cursor_)};PlaceEvent(event);Append(activation_.events,{current_scope_,current_scope_});
+    if(native_scopes_)Append(activation_.loop_events,{current_loop_,current_loop_});return result;
   }
   void InitializeSourceEntries() {
-    RequireTree(event_cursor_ == 0 && scope_events_.empty() && loop_scope_events_.empty(), Error::kOwnership);
+    RequireTree(event_cursor_ == 0 && activation_.events.empty() && activation_.loop_events.empty(), Error::kOwnership);
     terminal_ = {0};
     dispatch_ = {1};
     const auto first = static_cast<std::size_t>(dispatch_.value) + 1;
@@ -1535,9 +1582,13 @@ class FlowBuilder {
       if (estimate <= rounded_limit) return std::bit_ceil(estimate);
       return size <= rounded_limit ? std::bit_ceil(size) : size;
     };
-    if (no_omissions && edges_.capacity() == 0 && size <= edges_.max_size()) {
-      edges_.reserve(initial(edges_.max_size()));
+    if (edges_.capacity() == 0 && size <= edges_.max_size()) {
+      // Even a projection with omissions emits the dispatch and entry
+      // spine. Avoid replaying every geometric growth step from one edge.
+      edges_.reserve(no_omissions ? initial(edges_.max_size()) : statements + first);
     }
+    if (result_.statement_order.capacity() < statements)
+      result_.statement_order.reserve(statements);
     const auto sized = [&](auto& rows, auto entry) {
       RequireTree(size <= rows.max_size(), Error::kResourceLimit);
       if (rows.capacity() < size) rows.reserve(initial(rows.max_size()));
@@ -1557,13 +1608,13 @@ class FlowBuilder {
         PlaceEvent(entry);
       }
     }
-    sized(scope_events_, FlowScopeEvent{current_scope_, current_scope_});
-    if (native_scopes_) sized(loop_scope_events_, FlowLoopScopeEvent{current_loop_, current_loop_});
+    sized(activation_.events, FlowScopeEvent{current_scope_, current_scope_});
+    if (native_scopes_) sized(activation_.loop_events, FlowLoopScopeEvent{current_loop_, current_loop_});
     // Cleanup can lose nested-unit facts while the invocation's body
     // activation stays live. Its loop unit is intentionally unmodeled.
     const auto enclosing = EnclosingScope{tree_.body_scope};
-    scope_events_[dispatch_.value] = {enclosing, enclosing};
-    if (native_scopes_) loop_scope_events_[dispatch_.value] = {};
+    activation_.events[dispatch_.value] = {enclosing, enclosing};
+    if (native_scopes_) activation_.loop_events[dispatch_.value] = {};
     Resize(result_.statements, statements);
     Resize(result_.expressions, expressions);
     auto point = static_cast<std::uint32_t>(first);
@@ -1584,6 +1635,7 @@ class FlowBuilder {
     event.effects=SourceEffects{analysis::LanguageEffect::kLexicalWrite};
     event.discarded=discarded;
     const auto point=New(event);
+    if (definitions_.capacity() == 0) definitions_.reserve(tree_.symbols.size());
     Append(definitions_,{point,Resolve(binding),kind,copy,value,declaration,write,effect});
     if(result_.original) {
       const OriginalSourceDefinition* original=nullptr;
@@ -1608,29 +1660,38 @@ class FlowBuilder {
     return point;
   }
   struct IterationProgram {Point start,allocation;};
-  std::optional<IterationProgram> IterationCopies(StmtId loop,Point next) {
-    if(loop_members_.empty()||!loop_members_[loop.value])return {};
+  std::optional<IterationProgram> IterationCopies(StmtId loop, Point next,
+                                                  std::span<const std::uint32_t> members) {
+    if (members.empty()) return {};
     // ECMA-262 2025 14.7.4.3/.4: first and normal/continue unit replacement.
     // Capture old scalar values before changing CURRENT units. The spec builds
     // an unexposed environment earlier; these plain lexical reads/initializes
     // run no user code before publication. This models scalar epochs, not heap
     // allocation order or captured-cell equality. Never read from the new unit.
-    std::pmr::vector<FlowCapturedValue> inputs;
+    const auto first_read = references_.size();
     const auto start=New();auto previous=start;
-    for(auto binding=loop_members_[loop.value];binding;binding=member_next_[binding->value]) {
-      const auto read=New({FlowEventKind::kCopyInput,*binding});
-      Reference(read,*binding,FlowReferenceKind::kRead,loop,{},loop);
-      Link(previous,read);previous=read;inputs.push_back({read,*binding});
+    for (const auto row : members) {
+      const auto binding = native_->inputs[row].binding;
+      const auto read = NewRead({FlowEventKind::kCopyInput, binding}, loop, {}, loop);
+      Link(previous,read);previous=read;
     }
     FlowEvent event{FlowEventKind::kEnterIterationEnvironment};event.loop_environment=loop;
     const auto allocation=New(event);Link(previous,allocation);previous=allocation;
-    for(const auto input:inputs) {
+    // The reference table already contains this exact ordered read range.
+    // Keep offsets only, so definition emission cannot invalidate a borrow.
+    const auto past_read = references_.size();
+    for (auto i = first_read; i < past_read; ++i) {
+      const FlowCapturedValue input{references_[i].point, references_[i].binding};
       const auto commit=Define(input.binding,FlowDefinitionKind::kIterationCopy,{},{},{},{},FlowWriteEffect::kInert);
       definitions_.back().input=input;Link(previous,commit);previous=commit;
     }
     Link(previous,next);return IterationProgram{start,allocation};
   }
   void Reference(FlowPoint point,SymbolId binding,FlowReferenceKind kind,FlowReferenceSite site,std::optional<FlowExceptionContext> exceptions={},std::optional<StmtId> owner={}) {
+    // No storage for a method without references. Use the binding count
+    // as a first estimate, then grow only for repeated occurrences.
+    if (references_.capacity() == 0)
+      references_.reserve(std::min(tree_.symbols.size(), tree_.expressions.size()));
     Append(references_,{point,binding,kind,site,exceptions,owner});
   }
   void Link(Point from,Point to,FlowCompletion completion=FlowCompletion::kNormal) {
@@ -1648,6 +1709,7 @@ class FlowBuilder {
           !prior.active || !prior.present || prior.incoming != incoming || prior.outgoing != outgoing)
         prior = FlowEdge{from, to, completion, incoming, outgoing};
     }
+    if (replay_) replay_->Link(from, to, completion, next, outgoing);
     ++edge_cursor_;
     incoming = outgoing = next;
   }
@@ -1682,7 +1744,9 @@ class FlowBuilder {
     const auto declared = body_initialized_[target->symbol.value];
     return declared && declared < context.body_position;
   }
-  std::vector<std::uint32_t> body_initialized_;
+  // The returned graph never borrows the builder's traversal state.
+  PhaseArena rows_;
+  std::pmr::vector<std::uint32_t> body_initialized_{&rows_};
   SymbolId Resolve(SymbolId symbol) const {
     return BindingProjection{projection_.aliases,projection_.storage,projection_.read_bindings}.Storage(symbol);
   }
@@ -1881,7 +1945,7 @@ class FlowBuilder {
       }
       const auto pending=transfer.value_or(analysis::PendingCompletionKind::kReturn);
       const auto close_completion = yield_close ? FlowCompletion::kReturn : completion;
-      std::pmr::vector<NativeCloseRouteKey> path;
+      std::pmr::vector<NativeCloseRouteKey> path{&rows_};
       auto handler=context.thrown;
       auto loop=context.iteration;auto continuation=target;
       while(loop && loop!=stop) {
@@ -1955,14 +2019,18 @@ class FlowBuilder {
     const auto* target = assignment ? std::get_if<SymbolTarget>(&assignment->target) : nullptr;
     return target && IsRetainedSelector(target->symbol);
   }
+  SourceEffects Intrinsic(ExprId id, ResourceFailureScope resources) const {
+    return intrinsics_ ? intrinsics_->Resolve(tree_, id, result_.normal_kinds, resources)
+                       : NormalValueEffects(tree_.expressions[id.value].expression, result_.normal_kinds, resources);
+  }
   void Build(const Expression& at) {
     RequireTree(!seen_[at.id.value],Error::kOwnership);seen_[at.id.value]=1;
     const auto start=result_.expressions[at.id.value];const auto& context=at.context;
     current_owner_=context.owner;current_entry_evaluation_=context.entry_evaluation;
     current_scope_=context.owner?statement_scopes_[context.owner->value]:FlowScopeContext{UnmodeledScope{}};
     current_loop_=context.loop_scope;
-    scope_events_[start.value]={current_scope_,current_scope_};
-    if(native_scopes_)loop_scope_events_[start.value]={current_loop_,current_loop_};
+    activation_.events[start.value]={current_scope_,current_scope_};
+    if(native_scopes_)activation_.loop_events[start.value]={current_loop_,current_loop_};
     events_[start.value].owner=context.owner;events_[start.value].entry_evaluation=context.entry_evaluation;
     // Publish edits where their current execution boundary is built. Value
     // solvers must not rediscover projection facets from a mutable plan.
@@ -2061,7 +2129,7 @@ class FlowBuilder {
       // conservative caller exit of the original allocation instruction.
       const auto resource_scope = context.parameter_initializer
           ? ResourceFailureScope::kObservable : kSourceResourceFailures;
-      const auto effects=NormalValueEffects(node,result_.normal_kinds,resource_scope);
+      const auto effects=Intrinsic(at.id, resource_scope);
       FlowEvent array_event{FlowEventKind::kEvaluation, {}, {}, at.id};
       array_event.effects = effects;
       array_event.effect = effects.Evaluation();
@@ -2071,9 +2139,9 @@ class FlowBuilder {
       if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{allocation,next,context.Exceptions()};
       Link(start,allocation);return;
     }
-    if(std::holds_alternative<PatternFailureExpr>(node) || std::holds_alternative<NamedTdzExpr>(node)) {
+    if (std::get_if<PatternFailureExpr>(&node) || std::get_if<NamedTdzExpr>(&node)) {
       const auto failed=New({FlowEventKind::kEvaluation,{},{},at.id});
-      events_[failed.value].effects=NormalValueEffects(node,result_.normal_kinds,kSourceResourceFailures);
+      events_[failed.value].effects=Intrinsic(at.id, kSourceResourceFailures);
       if (carry == CarryKind::kTdz) CarriedEffect(failed, CarriedRecoveryEffects(carry));
       events_[failed.value].effect=ExpressionEvaluation::kRequired;Link(failed,context.thrown,FlowCompletion::kThrow);
       if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{failed,context.next, context.Exceptions()};
@@ -2082,7 +2150,7 @@ class FlowBuilder {
     if(const auto* aggregate=std::get_if<ObjectExpr>(&node)) {
       const auto resource_scope = context.parameter_initializer
           ? ResourceFailureScope::kObservable : kSourceResourceFailures;
-      const auto effects=NormalValueEffects(node,result_.normal_kinds,resource_scope);
+      const auto effects=Intrinsic(at.id, resource_scope);
       const bool private_wrapper = carry == CarryKind::kWrapper;
       const bool required = !private_wrapper && (context.parameter_initializer ||
           projection_.evaluations[at.id.value] != ExpressionEvaluation::kInert);
@@ -2239,9 +2307,9 @@ class FlowBuilder {
     // if the detached row came from a successfully refined projection.
     FlowEvent event{FlowEventKind::kEvaluation, {}, {}, at.id};
     event.discarded = context.discarded;
-    const auto resource_scope = context.parameter_initializer && std::holds_alternative<ArrayElement>(node)
+    const auto resource_scope = context.parameter_initializer && std::get_if<ArrayElement>(&node)
         ? ResourceFailureScope::kObservable : kSourceResourceFailures;
-    const auto intrinsic = NormalValueEffects(node, result_.normal_kinds, resource_scope);
+    const auto intrinsic = Intrinsic(at.id, resource_scope);
     const auto evaluation = intrinsic.Evaluation();
     bool required = evaluation == ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value] != ExpressionEvaluation::kInert;
@@ -2249,9 +2317,11 @@ class FlowBuilder {
       event.read = ResolveRead(at.id, read->symbol);
       event.kind = FlowEventKind::kRead;
     }
-    const bool suspension = std::holds_alternative<AwaitExpr>(node) || std::holds_alternative<YieldExpr>(node);
+    const bool yields = std::get_if<YieldExpr>(&node) != nullptr;
+    const bool suspension = yields || std::get_if<AwaitExpr>(&node);
     if (suspension) event.kind = FlowEventKind::kSuspend;
-    if (std::holds_alternative<UpdateExpr>(node)) {
+    const auto* update = std::get_if<UpdateExpr>(&node);
+    if (update) {
       RequireTree(result_.captured_inputs.size() < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
       event.input = FlowInputId{static_cast<std::uint32_t>(result_.captured_inputs.size())};
     }
@@ -2273,13 +2343,12 @@ class FlowBuilder {
       event.effects = carried_write ? SourceEffects{} : CarriedRecoveryEffects(carry);
       event.effect = event.effects->Evaluation();
     }
-    const auto effect = New(event);
+    const auto effect = event.read ? NewRead(event, at.id, context.Exceptions(), context.owner) : New(event);
     auto normal = context.next;
     if(!projection_.cells->captures.empty())for(const auto capture:projection_.cells->Captured(at.id)) {
       Append(result_.unit_captures,FlowUnitCapture{effect,Resolve(capture.binding)});
     }
     if(!result_.actions.empty())result_.actions[at.id.value]=FlowAction{effect,context.next,context.Exceptions()};
-    if (event.read) Reference(effect, *event.read, FlowReferenceKind::kRead, at.id, context.Exceptions(), context.owner);
     if (const auto* name = std::get_if<GlobalNameExpr>(&node))
       Append(names_, {effect, name->name, at.id, context.owner});
     if (target) {
@@ -2296,7 +2365,7 @@ class FlowBuilder {
       WriteAction(definitions_.back(), FlowAction{effect, context.next, context.Exceptions()});
     }
     std::optional<FlowPoint> numeric_calculation;
-    if(const auto* update=std::get_if<UpdateExpr>(&node)) {
+    if (update) {
       normal=Define(update->symbol,FlowDefinitionKind::kUpdate,{},at.id,{},at.id,FlowWriteEffect::kObservable,context.discarded,context.Exceptions(),context.owner);Link(normal,context.next);
       // Source resource failures are excluded. Once ToNumeric succeeds, adding
       // or subtracting one has no callback or language exception. Keep its
@@ -2329,7 +2398,7 @@ class FlowBuilder {
         evaluation==ExpressionEvaluation::kRequired &&
         projection_.evaluations[at.id.value]!=ExpressionEvaluation::kInert &&
         !projection_.normal_stores[at.id.value] && !InitializedBodyStore(node,context))Link(effect,context.thrown,suspension?FlowCompletion::kResumeThrow:FlowCompletion::kThrow);
-    if (std::holds_alternative<YieldExpr>(node)) {
+    if (yields) {
       bool closes = false;
       if (result_.original && result_.original->iterations) {
         const auto& native = *result_.original->iterations;
@@ -2412,7 +2481,7 @@ class FlowBuilder {
       if(const auto* key=std::get_if<ComputedKey>(&member->key))next=Expr(key->expression,context.Operand(next));
       Link(start,Expr(member->base,context.Operand(next)));return;
     }
-    if(const auto* assignment=std::get_if<AssignmentExpr>(&node))if(const auto* member=std::get_if<MemberTarget>(&assignment->target)) {
+    if (const auto* member = assignment ? std::get_if<MemberTarget>(&assignment->target) : nullptr) {
       // Native super acquires its base before the RHS. Make this effect
       // visible to the same snapshot-motion proof used by ordinary operands.
       const bool super = assignment->lookup == analysis::PropertyLookup::kSuper;
@@ -2462,13 +2531,13 @@ class FlowBuilder {
     }
     const auto children = indexed.value_or(std::span<const ExprId>{child_scratch_});
     auto next=effect;
-    if(const auto* update=std::get_if<UpdateExpr>(&node)) {
+    if (update) {
       const auto binding = Resolve(update->symbol);
       FlowEvent load{FlowEventKind::kRead, binding, {}, at.id};
       load.discarded = context.discarded;
       load.effect = ExpressionEvaluation::kRequired;
       load.effects = NormalValueEffects(SymbolExpr{update->symbol}, {}, kSourceResourceFailures);
-      const auto read = New(load);
+      const auto read = NewRead(load, at.id, context.Exceptions(), context.owner);
       Link(read, effect);
       // The update consumes the value captured before conversion. A callback
       // may change the current cell before successful writeback; rereading at
@@ -2478,7 +2547,6 @@ class FlowBuilder {
       const FlowCapturedValue captured{read, binding};
       definitions_[events_[normal.value].definition->value].input=captured;
       Append(result_.captured_inputs,FlowCapturedInput{effect,captured});
-      Reference(read, binding, FlowReferenceKind::kRead, at.id, context.Exceptions(), context.owner);
       Link(read,context.thrown,FlowCompletion::kThrow);next=read;
       RequireTree(numeric_calculation.has_value(),Error::kOwnership);
       Append(result_.numeric_updates,FlowNumericUpdate{at.id,*update,read,
@@ -2501,14 +2569,15 @@ class FlowBuilder {
     current_loop_=context.loop_scope;
     if(native_scopes_&&!projection_.source_scopes.loop_owners.empty())
       if(const auto loop=projection_.source_scopes.loop_owners[at.id.value])current_loop_=*loop;
-    if(native_scopes_)if(const auto loop=loop_entries_[at.id.value])current_loop_=*loop;
+    const auto loop_entry = native_ ? native_->Entry(at.id) : std::nullopt;
+    if (native_scopes_ && loop_entry) current_loop_ = *loop_entry;
     context.loop_scope=current_loop_;
     const FlowScopeContext enclosing=context.header?context.header->scope:at.context.owner?statement_scopes_[at.context.owner->value]:FlowScopeContext{IncomingScope{}};
     current_scope_=enclosing;
     if(!context.header && !projection_.omitted[at.id.value])if(const auto* block=std::get_if<BlockStmt>(&tree_.statements[at.id.value].statement))current_scope_=block->scope;
     statement_scopes_[at.id.value]=current_scope_;
-    scope_events_[start.value]={enclosing,enclosing};
-    if(native_scopes_)loop_scope_events_[start.value]={current_loop_,current_loop_};
+    activation_.events[start.value]={enclosing,enclosing};
+    if(native_scopes_)activation_.loop_events[start.value]={current_loop_,current_loop_};
     current_owner_=at.id;current_entry_evaluation_=false;events_[start.value].owner=at.id;
     exits_[at.id.value]=context.next;
     if (context.finalizer) {
@@ -2526,11 +2595,11 @@ class FlowBuilder {
         !projected(projection_.undefined_stores) && !projected(projection_.declaration_values) &&
         !projected(projection_.declaration_completions), Error::kOwnership);
     if(projection_.omitted[at.id.value]){events_[start.value].provenance=FlowProvenance::kChanged;events_[start.value].owner.reset();Link(start,context.next);return;}
-    if(const auto loop=loop_entries_.empty()?std::nullopt:loop_entries_[at.id.value]) {
+    if (const auto loop = loop_entry) {
       events_[start.value].provenance=FlowProvenance::kChanged;
       events_[start.value].kind=FlowEventKind::kEnterLoopEnvironment;
       events_[start.value].loop_environment=*loop;
-      if(native_scopes_)loop_scope_events_[start.value]={at.context.loop_scope,*loop};
+      if(native_scopes_)activation_.loop_events[start.value]={at.context.loop_scope,*loop};
     }
     RequireTree(!result_.statement_semantics[at.id.value],Error::kOwnership);
     result_.statement_semantics[at.id.value]=FlowStatement{at.context.owner};
@@ -2587,11 +2656,12 @@ class FlowBuilder {
         const auto entered=New({FlowEventKind::kEnterScope,{},{},{},node.scope});
         auto next=New({FlowEventKind::kLeaveScope,{},{},{},node.scope});Link(next,context.next);
         scope_lifetimes_[node.scope.value]=ScopeBindingLifetime{node.scope,entered,next};
-        scope_events_[entered.value]={enclosing,node.scope};scope_events_[next.value]={node.scope,enclosing};
+        activation_.events[entered.value]={enclosing,node.scope};activation_.events[next.value]={node.scope,enclosing};
         if(at.context.owner && std::holds_alternative<SwitchStmt>(tree_.statements[at.context.owner->value].statement)) {
           const auto owner=*at.context.owner;
           exits_[owner.value]=next;
-          std::vector<Point> bodies;bodies.resize(node.child_count);
+          PhaseArena clause_rows;
+          std::pmr::vector<Point> bodies(node.child_count, &clause_rows);
           auto continuation=next;auto fallback=next;
           for(auto c=node.child_count;c-->0;) {
             const auto id=tree_.children[node.first_child+c];
@@ -2787,19 +2857,21 @@ class FlowBuilder {
           // increment execute outside the body activation; the retained arm
           // executes once inside it. Never rediscover an opcode/tree pattern.
           const auto condition=New(),increment=New();
-          if(native_scopes_&&loop_members_[at.id.value]) {
+          const auto members = native_ ? native_->Members(at.id) : std::span<const std::uint32_t>{};
+          if (native_scopes_ && !members.empty()) {
             const auto* parent=std::get_if<StmtId>(&context.loop_scope);
-            loop_scopes_[at.id.value]=FlowLoopScope{parent?std::optional{*parent}:std::nullopt};
+            loop_scopes_.push_back({at.id, parent ? std::optional{*parent} : std::nullopt});
             context.loop_scope=at.id;current_loop_=at.id;
-            loop_scope_events_[start.value]={at.id,at.id};
-            loop_scope_events_[condition.value]={at.id,at.id};loop_scope_events_[increment.value]={at.id,at.id};
+            activation_.loop_events[start.value]={at.id,at.id};
+            activation_.loop_events[condition.value]={at.id,at.id};activation_.loop_events[increment.value]={at.id,at.id};
           }
           auto exit=context.next;
-          if(native_scopes_&&loop_members_[at.id.value]) {
+          if (native_scopes_ && !members.empty()) {
             FlowEvent leave{FlowEventKind::kLeaveLoopEnvironment};leave.loop_environment=at.id;exit=New(leave);
-            loop_scope_events_[exit.value]={at.id,ExitedLoopScope{at.id}};Link(exit,context.next);exits_[at.id.value]=exit;
+            activation_.loop_events[exit.value]={at.id,ExitedLoopScope{at.id}};Link(exit,context.next);exits_[at.id.value]=exit;
           }
-          const auto entry_copy=IterationCopies(at.id,condition),repeat_copy=IterationCopies(at.id,increment);
+          const auto entry_copy = IterationCopies(at.id, condition, members);
+          const auto repeat_copy = IterationCopies(at.id, increment, members);
           const auto repeat=repeat_copy?repeat_copy->start:increment;
           repeats_[at.id.value]=repeat;semantics.repeat_point=condition;
           if (loop_bodies_.empty()) {
@@ -2960,37 +3032,37 @@ class FlowBuilder {
   FlowScopeContext current_scope_=IncomingScope{};
   FlowLoopContext current_loop_=UnmodeledScope{};
   bool native_scopes_=false;
-  std::vector<FlowScopeEvent> scope_events_;
-  std::vector<FlowLoopScopeEvent> loop_scope_events_;
-  std::vector<std::optional<FlowLoopScope>> loop_scopes_;
+  FlowScopes& activation_;
+  std::pmr::vector<FlowLoopMember> loop_scopes_{&rows_};
   std::optional<StmtId> current_owner_;
   bool current_entry_evaluation_=false;
   RecoveryFlowInputs::GuardIndex local_guards_;
   std::span<const FlowOptionalId<analysis::OpId>> parameter_guards_;
   const MethodRecovery::OriginalGraph* base_;
+  IntrinsicEffectsIndex* intrinsics_;
+  MethodRecovery* method_;
+  FlowTraversal::Replay* replay_;
   const FunctionTree& tree_;LegacyFlowProjection projection_;
   std::vector<FlowEvent> events_;std::vector<FlowEdge> edges_;
   std::size_t event_cursor_ = 0, edge_cursor_ = 0;
   struct YieldThrowEntry { FlowPoint incoming; FlowExceptionContext outside; };
-  std::vector<YieldThrowEntry> yield_throw_entries_;
-  std::vector<std::optional<FlowOriginalAction>> statement_notifications_;
-  // The returned graph never borrows the builder's traversal state.
-  PhaseArena rows_;
+  std::pmr::vector<YieldThrowEntry> yield_throw_entries_{&rows_};
+  std::pmr::vector<std::optional<FlowOriginalAction>> statement_notifications_{&rows_};
   std::pmr::vector<std::optional<FlowStatementAction>> statement_actions_{&rows_};
   std::pmr::vector<Point> exits_{&rows_};
   // Header programs are rare and immutable. Context copies borrow stable
   // addresses until the builder drains its stack, including nested loops.
   std::pmr::forward_list<HeaderProgram> headers_{&rows_};
   std::pmr::vector<Task> tasks_{&rows_};
-  std::vector<FlowOptionalId<Point>> statement_finalizers_;
+  std::pmr::vector<FlowOptionalId<Point>> statement_finalizers_{&rows_};
   std::pmr::vector<ExprId> child_scratch_{&rows_};
   struct RetainedSyntax {
     std::optional<std::size_t> returns, guard;
     bool wrapper = false, finalizer = false;
   };
-  std::vector<std::optional<StmtId>> notified_closes_;
-  std::vector<RetainedSyntax> retained_syntax_;
-  std::vector<std::optional<Point>> retained_handlers_;
+  std::pmr::vector<std::optional<StmtId>> notified_closes_{&rows_};
+  std::pmr::vector<RetainedSyntax> retained_syntax_{&rows_};
+  std::pmr::vector<std::optional<Point>> retained_handlers_{&rows_};
   std::pmr::vector<std::uint8_t> seen_{&rows_};std::vector<FlowDefinition> definitions_;
   std::pmr::vector<FlowOptionalId<ExprId>> projected_reads_{&rows_};
   std::pmr::vector<ReadState> projected_read_states_{&rows_};
@@ -2998,9 +3070,9 @@ class FlowBuilder {
   std::pmr::vector<std::optional<SymbolId>> catch_parameters_{&rows_};
   std::pmr::vector<std::optional<ScopeBindingLifetime>> scope_lifetimes_{&rows_};
   std::pmr::vector<FlowScopeContext> statement_scopes_{&rows_};
-  std::pmr::vector<std::optional<StmtId>> loop_entries_{&rows_};
-  std::pmr::vector<std::optional<NativeLoopAllocation>> native_bindings_{&rows_};
-  std::pmr::vector<std::optional<SymbolId>> loop_members_{&rows_},member_next_{&rows_};
+  using NativeLoopPlan = MethodRecovery::NativeLoopPlan;
+  std::optional<NativeLoopPlan> local_plan_;
+  const NativeLoopPlan* native_ = nullptr;
   std::pmr::vector<std::optional<LoopBodyProgram>> loop_bodies_{&rows_};
   std::pmr::vector<Point> repeats_{&rows_};
   std::pmr::vector<std::optional<IterationEnclosure>> iteration_scopes_{&rows_};
@@ -3272,7 +3344,7 @@ std::variant<RecoveryFlow,TreeStructureError> BuildRecoveryFlow(
   const MethodPerformanceScope performance(MethodPhase::kProjectionGraph, true);
   try {
     FlowDominanceCache topology(storage);
-    FlowBuilder(tree,projection,storage).Run(topology);
+    FlowBuilder(tree,projection,storage).Run(topology, nullptr);
     return storage;
   }
   catch(Error error){return error;}catch(const std::bad_alloc&){return Error::kResourceLimit;}
@@ -3328,31 +3400,40 @@ void IndexOriginalEvaluationDemand(RecoveryFlow& flow) {
     if (points[point.value]) expressions[i] = 1;
   }
 }
-FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const FunctionTree& tree,
-    const FlowEvent& event,FlowEffectInput input,FlowEventProof proof) {
-  if (event.initialized_receiver_read) return {ExpressionEvaluation::kInert, SourceEffects{}};
+namespace {
+// Control points and committed writes already own their physical effects.
+// Only retention can change here. A missing result requires recomputing
+// the intrinsic as well, even for an event without an expression.
+std::optional<ExpressionEvaluation> PhysicalRetention(const RecoveryFlow& flow, const FlowEvent& event) {
+  if (event.initialized_receiver_read) return {};
   if (event.carried_intrinsic) {
     RequireTree(event.effects.has_value() &&
         (!event.definition || event.definition->value < flow.definitions.size()), Error::kOwnership);
-    const bool retained = event.definition &&
-        flow.definitions[event.definition->value].effect == FlowWriteEffect::kObservable;
-    return {retained ? ExpressionEvaluation::kRequired : event.effects->Evaluation(), event.effects};
+    if (event.definition && flow.definitions[event.definition->value].effect == FlowWriteEffect::kObservable)
+      return ExpressionEvaluation::kRequired;
+    return event.effects->Evaluation();
   }
-  if(event.definition) {
-    RequireTree(event.definition->value<flow.definitions.size(),Error::kOwnership);
-    // Successful writes own retention separately from computing their value.
-    // Refining conversion/callback effects cannot erase an observable commit;
-    // private-write deletion remains the demand/dead-definition analysis's job.
-    return {flow.definitions[event.definition->value].effect==FlowWriteEffect::kObservable?
-        ExpressionEvaluation::kRequired:ExpressionEvaluation::kInert,event.effects};
+  if (event.definition) {
+    RequireTree(event.definition->value < flow.definitions.size(), Error::kOwnership);
+    // Only private-write analysis may remove an observable commit.
+    return flow.definitions[event.definition->value].effect == FlowWriteEffect::kObservable
+        ? ExpressionEvaluation::kRequired : ExpressionEvaluation::kInert;
   }
+  if (event.kind == FlowEventKind::kObjectSpread || event.kind == FlowEventKind::kObjectPrototype)
+    return {};
+  if (!event.expression || event.kind == FlowEventKind::kTruthBranch || event.kind == FlowEventKind::kNullishBranch)
+    return event.effect;
+  return {};
+}
+
+FlowEventEffects ResolveIntrinsic(const RecoveryFlow& flow, const FunctionTree& tree,
+    const FlowEvent& event, const FlowEffectInput& input, FlowEventProof proof) {
+  if (event.initialized_receiver_read) return {ExpressionEvaluation::kInert, SourceEffects{}};
   // A spread's action belongs to one property, not to the aggregate's inert
   // fresh allocation. Its descriptor/proxy effects cannot be refined away
   // using the ObjectExpr's allocation-only normal-value rule.
   if(event.kind==FlowEventKind::kObjectSpread || event.kind==FlowEventKind::kObjectPrototype)
     return {ExpressionEvaluation::kRequired,CallbackEffects()};
-  if(!event.expression||event.kind==FlowEventKind::kTruthBranch||event.kind==FlowEventKind::kNullishBranch)
-    return {event.effect,event.effects};
   const auto kinds=input.normal_kinds.empty()?std::span<const analysis::ValueKinds>(flow.normal_kinds):input.normal_kinds;
   const auto resources=kSourceResourceFailures;
   if(event.kind==FlowEventKind::kPropertyReference) {
@@ -3369,18 +3450,36 @@ FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const Functio
     return {effects.Evaluation(),effects};
   }
   const auto id=*event.expression;const auto& node=tree.expressions[id.value].expression;
+  // A non-lazy initialized GetValue cannot throw a TDZ exception.
+  // A lazy load still owns its module access, even after initialization.
+  if (event.kind == FlowEventKind::kRead) {
+    const auto* symbol = std::get_if<SymbolExpr>(&node);
+    if (symbol && (input.evaluations[id.value] == ExpressionEvaluation::kInert ||
+        (proof.read_completion == FlowReadCompletion::kInitialized &&
+         symbol->loading != analysis::ModuleLoading::kLazy)))
+      return {ExpressionEvaluation::kInert, SourceEffects{}};
+  }
   auto captured=analysis::ValueKinds::Language();
   if(event.kind==FlowEventKind::kEvaluation&&event.input) {
     RequireTree(event.input->value<flow.captured_inputs.size()&&
-        (input.input_kinds.empty()||input.input_kinds.size()==flow.captured_inputs.size()),Error::kOwnership);
-    captured=input.input_kinds.empty()?flow.captured_inputs[event.input->value].kinds:input.input_kinds[event.input->value];
+        (!input.captures||input.captures->sources.size()==flow.captured_inputs.size()),Error::kOwnership);
+    captured = input.captures ? input.captures->Resolve(event.input->value)
+                              : flow.captured_inputs[event.input->value].kinds;
   }
-  const auto intrinsic=NormalValueEffects(node,kinds,resources,captured);
-  bool required=intrinsic.Evaluation()==ExpressionEvaluation::kRequired&&
-      input.evaluations[id.value]!=ExpressionEvaluation::kInert;
-  if(std::holds_alternative<AssignmentExpr>(node))required=input.assignments[id.value]==ExpressionEvaluation::kRequired;
+  const auto intrinsic = input.intrinsics
+      ? input.intrinsics->Resolve(tree, id, kinds, resources, captured)
+      : NormalValueEffects(node, kinds, resources, captured);
+  bool required, normal_store = false;
+  if (std::holds_alternative<AssignmentExpr>(node)) {
+    const auto store = input.Store(id);
+    required = store.evaluation == ExpressionEvaluation::kRequired;
+    normal_store = store.normal;
+  } else {
+    required = intrinsic.Evaluation() == ExpressionEvaluation::kRequired &&
+        input.evaluations[id.value] != ExpressionEvaluation::kInert;
+  }
   auto effects=required?intrinsic:SourceEffects{};
-  if(std::holds_alternative<AssignmentExpr>(node)&&input.normal_stores[id.value]) {
+  if (normal_store) {
     // Successful lexical PutValue is independent of observable write
     // retention and of the RHS's separately evaluated throwing phases.
     effects.before_throw=analysis::LanguageEffect::kNone;
@@ -3396,6 +3495,13 @@ FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const Functio
   if (event.kind == FlowEventKind::kEvaluation)
     return ApplyRecoveryEffectProof(flow, id, proof, retention, effects);
   return {retention, effects};
+}
+}  // namespace
+
+FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,const FunctionTree& tree,
+    const FlowEvent& event,const FlowEffectInput& input,FlowEventProof proof) {
+  if (const auto retention = PhysicalRetention(flow, event)) return {*retention, event.effects};
+  return ResolveIntrinsic(flow, tree, event, input, proof);
 }
 namespace {
 enum class FlowEdgeEditDomain { kStructural, kProof };
@@ -3550,6 +3656,24 @@ void SelectFlowCompletions(RecoveryFlow& flow, Selected selected) {
   flow.retired_edges = retired;
   ++flow.edge_activity_revision;
 }
+
+// Deleting incoming edges to a sink cannot change paths to other nodes.
+// Its old immediate dominator still dominates it, and a surviving direct
+// edge prevents any stricter dominator. Preserve the exact DFS sibling
+// order too: either the parent still visits the sink first, or the sink
+// was already last and deleting visits can only delay its discovery.
+bool PreservesTerminalOrder(const RecoveryFlow& flow, const analysis::DominatorTree& tree) {
+  const auto& sink = tree.nodes[flow.terminal.value];
+  if (!sink.parent) return false;
+  const auto parent = sink.parent->value;
+  auto edge = flow.events[parent].outgoing;
+  if (!edge) return false;
+  if (flow.edges[*edge].to == flow.terminal) return true;
+  if (sink.end != tree.nodes[parent].end) return false;
+  for (edge = flow.edges[*edge].outgoing; edge; edge = flow.edges[*edge].outgoing)
+    if (flow.edges[*edge].to == flow.terminal) return true;
+  return false;
+}
 }  // namespace
 void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity> edits) {
   EditFlowEdgeActivity(flow,edits,FlowEdgeEditDomain::kStructural);
@@ -3557,14 +3681,19 @@ void ApplyFlowEdgeActivity(RecoveryFlow& flow, std::span<const FlowEdgeActivity>
 std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     RecoveryFlow& flow,const FunctionTree& tree,std::span<const ExpressionEvaluation> evaluations,
     std::span<const std::uint8_t> normal_stores,
-    std::span<const std::uint8_t> executable) {
+    std::span<const std::uint8_t> executable, IntrinsicEffectsIndex* intrinsics,
+    std::span<FlowStoreState> candidate_stores, SolvedEventProofs* proofs,
+    FlowDominance* placement) {
   const MethodPerformanceScope performance(MethodPhase::kFlowRefinement, true);
   try {
     RequireTree(executable.empty()||executable.size()==flow.edges.size(),TreeStructureError::kOwnership);
-    PhaseArena memory;
-    std::pmr::vector<ExpressionEvaluation> assignments(&memory);
-    static_assert(ExpressionEvaluation{} == ExpressionEvaluation::kRequired);
-    assignments.resize(tree.expressions.size());
+    RequireTree(!proofs || proofs->Matches(flow), TreeStructureError::kOwnership);
+    RequireTree(candidate_stores.empty() || candidate_stores.size() == tree.expressions.size(),
+                TreeStructureError::kOwnership);
+    // The candidate's store column already has a fresh final-decision bit
+    // per expression. Independent callers need storage only for inert writes.
+    std::optional<PhaseArena> memory;
+    std::optional<std::pmr::vector<ExpressionEvaluation>> assignments;
     for(auto& definition:flow.definitions) {
       if(!definition.write || (definition.kind!=FlowDefinitionKind::kAssignment &&
           definition.kind!=FlowDefinitionKind::kInitializer))continue;
@@ -3572,17 +3701,38 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
           flow.bindings[definition.binding.value].exposure==FlowBindingExposure::kPrivate &&
           (definition.kind==FlowDefinitionKind::kInitializer || normal_stores[definition.write->value]);
       definition.effect=inert?FlowWriteEffect::kInert:FlowWriteEffect::kObservable;
-      assignments[definition.write->value]=inert?
-          ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired;
+      const auto evaluation = inert ? ExpressionEvaluation::kInert : ExpressionEvaluation::kRequired;
+      if (!candidate_stores.empty()) {
+        candidate_stores[definition.write->value].refined = evaluation;
+      } else if (inert || assignments) {
+        if (!assignments)
+          assignments.emplace(tree.expressions.size(), ExpressionEvaluation::kRequired, &memory.emplace());
+        (*assignments)[definition.write->value] = evaluation;
+      }
     }
     for(auto& discarded:flow.discarded){discarded.effect=ExpressionEvaluation::kInert;}
-    const FlowEffectInput input{evaluations,normal_stores,assignments};
-    for(auto& event:flow.events) {
-      const auto effects=EvaluateFlowEventEffects(flow,tree,event,input);
-      event.effect=effects.retention;event.effects=effects.intrinsic;
+    FlowEffectInput input{evaluations, normal_stores, {}, {}, {}, intrinsics};
+    input.refined_stores = candidate_stores;
+    if (assignments) input.assignments = *assignments;
+    for (std::size_t i = 0; i < flow.events.size(); ++i) {
+      auto& event = flow.events[i];
+      if (proofs) {
+        const auto proof = proofs->Get(i);
+        event.read_completion = proof.read_completion;
+        event.original_effect_valid = proof.original_effect_valid;
+      }
+      if (const auto retention = PhysicalRetention(flow, event)) {
+        event.effect = *retention;
+      } else {
+        const auto effects = ResolveIntrinsic(flow, tree, event, input,
+            {event.read_completion, event.original_effect_valid});
+        event.effect = effects.retention;
+        event.effects = effects.intrinsic;
+      }
       if(event.discarded&&event.effect==ExpressionEvaluation::kRequired)
         flow.discarded[event.discarded->value].effect=ExpressionEvaluation::kRequired;
     }
+    if (proofs) proofs->Clear();
     if (!flow.linked_edges) {
       // Standalone clients can supply only an edge list. Establish the same
       // linked representation once before applying any completion changes.
@@ -3618,6 +3768,11 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
       // An initial solve only retires edges. Successors in slot order already
       // skipped earlier withdrawals, so each edge needs just one visit.
       const auto prior_retired = flow.retired_edges;
+      const auto* order = placement && placement->verified_links && placement->Matches(flow)
+          ? placement->Get() : nullptr;
+      const bool sink = order && flow.terminal.value < flow.events.size() &&
+          !flow.events[flow.terminal.value].outgoing;
+      bool terminal_changed = false;
       for(std::size_t i=0;i<flow.edges.size();++i) {
         auto& edge=flow.edges[i];
         if(!edge.active) continue;
@@ -3626,6 +3781,10 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
         if(edge.outgoing && !flow.edges[*edge.outgoing].active)
           edge.outgoing=flow.edges[*edge.outgoing].outgoing;
         if(selected(i)) continue;
+        if (order && order->nodes[edge.from.value].begin) {
+          if (sink && edge.to == flow.terminal) terminal_changed = true;
+          else order = nullptr;
+        }
         if(flow.retired_edges==prior_retired)
           RequireTree(flow.edge_activity_revision!=UINT64_MAX,TreeStructureError::kResourceLimit);
         edge.active=false;
@@ -3635,7 +3794,11 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
         if(source.outgoing==FlowLink(i)) source.outgoing=edge.outgoing;
         if(target.incoming==FlowLink(i)) target.incoming=edge.incoming;
       }
-      if(flow.retired_edges!=prior_retired) ++flow.edge_activity_revision;
+      if (flow.retired_edges != prior_retired) {
+        ++flow.edge_activity_revision;
+        if (order && (!terminal_changed || PreservesTerminalOrder(flow, *order)))
+          placement->topology = flow.TopologyStamp();
+      }
     }
     ResolveObjectInstallationActions(tree, flow);
     VerifyObjectInstallationActions(tree, flow);
@@ -3646,18 +3809,87 @@ std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
 }
 
 namespace abcd::analysis {
-MethodAnalysisContext::Recovery::OriginalGraph::OriginalGraph(const source::OriginalFlow* raw) {
+MethodAnalysisContext::Recovery::NativeLoopPlan::NativeLoopPlan(
+    std::span<const Input> source_rows, std::pmr::memory_resource* memory)
+    : inputs(source_rows.begin(), source_rows.end(), memory), members(memory), entries(memory) {
+  using Error = source::TreeStructureError;
+  source::RequireTree(inputs.size() <= UINT32_MAX, Error::kResourceLimit);
+  members.reserve(inputs.size());
+  bool one_group = true;
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    members.push_back(static_cast<std::uint32_t>(i));
+    if (i && (inputs[i].binding <= inputs[i - 1].binding || inputs[i].loop != inputs[0].loop ||
+              inputs[i].entry != inputs[0].entry)) one_group = false;
+  }
+  if (one_group) {
+    if (!members.empty()) entries.push_back(0);
+    std::reverse(members.begin(), members.end());
+    return;
+  }
+  // Storage aliases must agree on both coordinates. Keep the first
+  // occurrence of a resolved binding, as in the former prepend chain.
+  std::sort(members.begin(), members.end(), [&](auto a, auto b) {
+    return inputs[a].binding == inputs[b].binding ? a < b : inputs[a].binding < inputs[b].binding;
+  });
+  std::size_t count = 0;
+  for (const auto row : members) {
+    if (count && inputs[members[count - 1]].binding == inputs[row].binding) {
+      source::RequireTree(inputs[members[count - 1]] == inputs[row], Error::kOwnership);
+      continue;
+    }
+    members[count++] = row;
+  }
+  members.resize(count);
+  entries.assign(members.begin(), members.end());
+  std::sort(entries.begin(), entries.end(), [&](auto a, auto b) { return inputs[a].entry < inputs[b].entry; });
+  count = 0;
+  for (const auto row : entries) {
+    if (count && inputs[entries[count - 1]].entry == inputs[row].entry) {
+      source::RequireTree(inputs[entries[count - 1]].loop == inputs[row].loop, Error::kOwnership);
+      continue;
+    }
+    entries[count++] = row;
+  }
+  entries.resize(count);
+  std::sort(members.begin(), members.end(), [&](auto a, auto b) {
+    return inputs[a].loop == inputs[b].loop ? a > b : inputs[a].loop < inputs[b].loop;
+  });
+}
+
+std::optional<source::StmtId> MethodAnalysisContext::Recovery::NativeLoopPlan::Entry(source::StmtId id) const {
+  if (entries.empty() || id < inputs[entries.front()].entry || id > inputs[entries.back()].entry) return {};
+  if (entries.size() == 1) return inputs[entries.front()].loop;
+  const auto it = std::ranges::lower_bound(entries, id, {}, [&](auto row) { return inputs[row].entry; });
+  if (it == entries.end() || inputs[*it].entry != id) return {};
+  return inputs[*it].loop;
+}
+
+std::span<const std::uint32_t> MethodAnalysisContext::Recovery::NativeLoopPlan::Members(source::StmtId id) const {
+  if (members.empty() || id < inputs[members.front()].loop || id > inputs[members.back()].loop) return {};
+  if (inputs[members.front()].loop == inputs[members.back()].loop) return members;
+  const auto group = std::ranges::equal_range(members, id, {}, [&](auto row) { return inputs[row].loop; });
+  return {group.begin(), group.end()};
+}
+
+MethodAnalysisContext::Recovery::OriginalGraph::OriginalGraph(
+    const source::OriginalFlow* raw, std::pmr::memory_resource* memory)
+    : controls(memory), invocations(memory), effects(memory), results(memory), entries(memory) {
   if (!raw) return;
   source::RequireTree(raw->operations.size() <= UINT32_MAX, source::TreeStructureError::kResourceLimit);
-  // Size the two dense indexes without retaining any projection proof.
-  std::size_t result_count = 0, effect_count = 0;
+  // The planner's arena retains superseded buffers until method exit.
+  // Size all operation indexes in the same census.
+  std::size_t result_count = 0, effect_count = 0, control_count = 0, invocation_count = 0;
   for (const auto& op : raw->operations) {
     if (op.life != ValueLife::kLive) continue;
     result_count += op.result && op.result_expression;
     effect_count += op.intrinsic_expression.has_value();
+    control_count += static_cast<bool>(op.control);
+    invocation_count += op.completion == source::OriginalCompletionBoundary::kInvocationBinding;
   }
   results.reserve(result_count);
   effects.reserve(effect_count);
+  controls.reserve(control_count);
+  invocations.reserve(invocation_count);
   for (std::size_t i = 0; i < raw->operations.size(); ++i) {
     const auto& op = raw->operations[i];
     if (op.life != ValueLife::kLive) continue;
@@ -3734,10 +3966,12 @@ source::FlowOriginalDefinitionProof MethodAnalysisContext::Recovery::ProofIndex:
   return {State::kAvailable, *row->domain};
 }
 
-bool MethodAnalysisContext::Recovery::OriginalGraph::CollectDomains(
-    const source::RecoveryFlow& flow, std::span<ValueKinds> domains,
-    const OriginalGraph* index, bool indexed) {
-  bool any = false;
+void MethodAnalysisContext::Recovery::OriginalGraph::CollectDomains(
+    const source::RecoveryFlow& flow, std::size_t expressions, std::pmr::vector<ValueKinds>& domains,
+    const OriginalGraph* index, bool indexed, source::FlowTraversal* ports) {
+  // A rejected trial may have populated only a prefix. Retire it even
+  // when this candidate has no original operations or no matching sites.
+  domains.clear();
   std::size_t next = 0;
   // Merge by exact OpId. An independent graph can contain a row outside
   // the method index, so unmatched rows still use the full raw adapter.
@@ -3746,6 +3980,14 @@ bool MethodAnalysisContext::Recovery::OriginalGraph::CollectDomains(
     const auto i = indexed ? index->results[n].operation.value : n;
     const auto& occurrence = flow.original_results[i];
     if (!occurrence) continue;
+    // A source edit can withdraw an occurrence even if its raw range
+    // cannot be applied. Preserve the subscription before correspondence
+    // checks, exactly as in the independent solver.
+    if (ports) {
+      source::RequireTree(occurrence->expression.value < expressions &&
+          occurrence->entry.value < flow.events.size(), source::TreeStructureError::kOwnership);
+      ports->BindResult(*occurrence);
+    }
     const OpId op{static_cast<std::uint32_t>(i)};
     std::optional<source::OriginalResult> local;
     const source::OriginalResult* raw = nullptr;
@@ -3761,22 +4003,23 @@ bool MethodAnalysisContext::Recovery::OriginalGraph::CollectDomains(
       raw = &*local;
     }
     if (!source::MatchesResultOccurrence(flow, op, *raw)) continue;
-    source::RequireTree(occurrence->expression.value < domains.size() &&
+    source::RequireTree(occurrence->expression.value < expressions &&
         occurrence->entry.value < flow.events.size() && occurrence->normal.value < flow.events.size(),
         source::TreeStructureError::kOwnership);
+    if (raw->kinds.IsEmpty()) continue;
+    if (domains.empty()) domains.resize(expressions);
     auto& kinds = domains[occurrence->expression.value];
     kinds = kinds.Join(raw->kinds);
-    any |= !kinds.IsEmpty();
   }
-  return any;
 }
 
 source::FlowInitializationProgram MethodAnalysisContext::Recovery::BuildCandidate(
     const source::FunctionTree& tree, source::LegacyFlowProjection projection, Recovery* method,
-    source::RecoveryFlow& flow, std::optional<source::FlowInitializationOrder>& placement) {
+    source::RecoveryFlow& flow, std::optional<source::FlowInitializationOrder>& placement,
+    source::FlowKindScratch* workspace, source::FlowTraversal::Replay& replay) {
   // The graph keeps one address from construction through the last consumer
   // of its conservative order. No proof survives into the next trial here.
-  source::FlowDominanceCache topology(flow);
+  source::FlowDominanceCache topology(flow, method && method->topology.Index() ? &method->topology : nullptr);
   {
     const source::MethodPerformanceScope performance(source::MethodPhase::kProjectionGraph, true);
     if (method)
@@ -3786,69 +4029,163 @@ source::FlowInitializationProgram MethodAnalysisContext::Recovery::BuildCandidat
     // reserve from syntax. Omitted or replaced sites need not match it.
     if (method && method->base && method->base->property_sites <= flow.properties.max_size())
       flow.properties.reserve(method->base->property_sites);
-    source::FlowBuilder(tree, projection, flow, method ? &method->original_graph : nullptr).Run(topology);
+    auto* compare = method && replay.HasBase() ? &replay : nullptr;
+    source::FlowBuilder(tree, projection, flow, method, compare).Run(
+        topology, workspace ? &workspace->graph : nullptr);
+    replay.Seal(flow);
   }
   auto prepared = source::BuildFlowInitializationProgram(flow, &placement,
-      method ? method->TopologyFor(flow) : nullptr, &topology);
+      method ? method->TopologyFor(flow) : nullptr, &topology,
+      workspace ? &workspace->binding_buffers.initialization : nullptr,
+      source::FlowObservationLayout::kInitializedPrefix);
   if (const auto* error = std::get_if<source::TreeStructureError>(&prepared)) throw *error;
   auto program = std::get<source::FlowInitializationProgram>(std::move(prepared));
   if (!method || !program.states) return program;
-  if (!method->grounded) method->grounded = std::make_unique<Grounded>();
-  auto& possible = method->grounded->initialization;
-  possible.Begin(program.states);
+  method->EnsureGrounded().initialization.Compact(program, flow.references);
+  return program;
+}
+
+void MethodAnalysisContext::Recovery::Grounded::InitializationPlan::Compact(
+    source::FlowInitializationProgram& program, std::span<const source::FlowReference> references) {
   using Id = source::FlowInitializationId;
   using Literal = source::FlowInitializationValue;
+  using Error = source::TreeStructureError;
+  source::RequireTree(program.Covers(references.size()), Error::kOwnership);
+  references = references.subspan(program.initialized_prefix);
+  // A failed candidate may have replaced the graph but not yet published
+  // its slicing map. Do not trust that map on the next attempt.
+  bool reuse = ready_ && slots_.size() == program.states;
+  ready_ = false;
+  possible_.Begin(program.states);
+  bool guarded = true;
   for (const auto& clause : program.clauses) {
-    if (const auto* id = std::get_if<Id>(&clause.input))
-      possible.Connect(id->value, clause.target.value);
-    else possible.Seed(clause.target.value, Grounded::Initialization{
-        static_cast<std::uint8_t>(std::get<Literal>(clause.input) == Literal::kInitialized ? 2 : 1)});
+    source::RequireTree(clause.target.value < program.states, Error::kOwnership);
+    if (const auto* id = std::get_if<Id>(&clause.input)) {
+      source::RequireTree(id->value < program.states, Error::kOwnership);
+      guarded &= clause.completion.has_value();
+      // Self support adds neither a witness nor a new demand. Keep the
+      // actual clause and its guard in the dynamic initialization program.
+      if (id->value != clause.target.value) possible_.Connect(id->value, clause.target.value);
+    } else {
+      const auto* literal = std::get_if<Literal>(&clause.input);
+      source::RequireTree(literal != nullptr, Error::kOwnership);
+      possible_.Seed(clause.target.value, Initialization{
+          static_cast<std::uint8_t>(*literal == Literal::kInitialized ? 2 : 1)});
+    }
   }
-  possible.Solve();
-  // Generated observations name the entry of the current linear block.
-  // A reached read has a finite path from a seed. If every possible path
-  // supplies the same bit, filtering by executable edges cannot change it.
-  // Never promote a rootless cycle, mixed result or conditional store.
-  const auto fold = [&](source::FlowInitializationInput& input) {
-    const auto* id = std::get_if<Id>(&input);
-    if (!id) return;
-    const auto bits = possible.Value(id->value).bits;
-    if (bits == 1 || bits == 2)
-      input = bits == 2 ? Literal::kInitialized : Literal::kUninitialized;
+  const auto singleton = [](Initialization value) {
+    return value.bits == 1 || value.bits == 2;
   };
-  std::vector<source::FlowLink> slots(program.states);
-  std::uint32_t count = 0;
-  const auto retain = [&](source::FlowInitializationInput& input) {
-    if (auto* id = std::get_if<Id>(&input)) {
-      auto& slot = slots[id->value];
-      if (!slot) slot = source::FlowLink{count++};
-      id->value = *slot;
+  // A change from Initialized to Uninitialized changes the payload,
+  // not the set of producers needed by the dynamic solve.
+  reuse &= guarded == guarded_;
+  std::size_t first_changed = order_.size();
+  if (reuse) {
+    possible_.Solve([&](Initialization before, Initialization after) {
+      return !guarded || singleton(before) == singleton(after);
+    }, [&](std::uint32_t consumer) {
+      const auto slot = slots_[consumer];
+      if (slot && *slot < first_changed) first_changed = *slot;
+    });
+  } else {
+    possible_.Solve();
+  }
+  const auto fold = [&](source::FlowInitializationInput& input, std::uint32_t id) {
+    const auto value = possible_.Value(id);
+    if (!singleton(value)) return false;
+    input = value.bits == 2 ? Literal::kInitialized : Literal::kUninitialized;
+    return true;
+  };
+  const auto trim = [&](std::size_t keep) {
+    while (order_.size() > keep) {
+      slots_[order_.back().id].reset();
+      order_.pop_back();
     }
   };
+  const auto retain = [&](std::uint32_t id) {
+    auto& slot = slots_[id];
+    if (!slot) {
+      slot = source::FlowLink{order_.size()};
+      order_.push_back({id, 0});
+    }
+    return *slot;
+  };
+  // A reached read has an incoming witness. Never turn a rootless cycle,
+  // a mixed domain or a conditional write observation into a literal.
+  std::size_t matched = 0;
+  bool observed = false;
   for (std::size_t i = 0; i < program.observations.size(); ++i) {
     auto& input = program.observations[i];
-    if (flow.references[i].kind == source::FlowReferenceKind::kRead) fold(input);
-    retain(input);
-  }
-  // Every generated transfer reads the incoming block of its predecessor.
-  // Its completion itself witnesses that block's execution. Fold only the
-  // payload, never the guard. Number all remaining inputs before remapping
-  // targets, including forward references and strongly connected regions.
-  if (count) {
-    for (auto& clause : program.clauses) {
-      if (clause.completion) fold(clause.input);
-      retain(clause.input);
+    auto* id = std::get_if<Id>(&input);
+    if (!id) continue;
+    source::RequireTree(id->value < program.states, Error::kOwnership);
+    if (references[i].kind == source::FlowReferenceKind::kRead && fold(input, id->value)) continue;
+    if (!observed && !reuse) {
+      slots_.assign(program.states, source::FlowLink{});
+      order_.clear();
+      order_.reserve(std::min(program.states, program.observations.size()));
     }
+    observed = true;
+    // Remap in first-use order. Previously remapped observations can only
+    // reference this matched prefix, even if a later root changes.
+    if (reuse) {
+      const auto slot = slots_[id->value];
+      if (!slot || *slot >= roots_ || *slot > matched) {
+        trim(matched);
+        reuse = false;
+      } else {
+        if (*slot == matched) ++matched;
+        id->value = *slot;
+        continue;
+      }
+    }
+    id->value = retain(id->value);
+  }
+  if (!observed) {
+    program.clauses.clear();
+    program.states = 0;
+    return;
+  }
+  std::size_t resume = 0;
+  if (!reuse || matched != roots_) {
+    if (reuse) trim(matched);
+    roots_ = order_.size();
+  } else {
+    // The solver reported the earliest changed expansion in the old
+    // order. Matching roots certify that its discovery prefix still holds.
+    resume = first_changed;
+    if (resume < order_.size()) {
+      // Keep pending rows discovered by the certified prefix. Discard all
+      // later discoveries, including unsupported cycles after a deletion.
+      trim(resume ? order_[resume - 1].frontier : roots_);
+    }
+  }
+  // A guarded transfer witnesses its predecessor's entry. A singleton
+  // payload needs no further dynamic subscription. retain can grow order_.
+  for (auto i = resume; i < order_.size(); ++i) {
+    possible_.VisitInputs(order_[i].id, [&](std::uint32_t from) {
+      if (!guarded || !singleton(possible_.Value(from))) retain(from);
+    });
+    order_[i].frontier = static_cast<std::uint32_t>(order_.size());
   }
   std::size_t kept = 0;
   for (auto& clause : program.clauses) {
-    const auto target = slots[clause.target.value];
+    const auto target = slots_[clause.target.value];
     if (!target) continue;
+    if (auto* id = std::get_if<Id>(&clause.input)) {
+      if (!clause.completion || !fold(clause.input, id->value)) {
+        const auto slot = slots_[id->value];
+        source::RequireTree(slot.has_value(), Error::kOwnership);
+        id->value = *slot;
+      }
+    }
     clause.target.value = *target;
-    program.clauses[kept++] = clause;
+    if (&program.clauses[kept] != &clause) program.clauses[kept] = clause;
+    ++kept;
   }
   program.clauses.resize(kept);
-  program.states = count;
-  return program;
+  program.states = order_.size();
+  guarded_ = guarded;
+  ready_ = true;
 }
 }  // namespace abcd::analysis

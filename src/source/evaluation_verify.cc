@@ -10,6 +10,7 @@
 #include <bit>
 #include <new>
 #include <stdexcept>
+#include <utility>
 
 #include "../analysis/value_edits.h"
 #include "../analysis/phased_availability_scope.h"
@@ -254,7 +255,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       if (literal_allocations.empty()) literal_allocations.resize(graph.ops.size());
       literal_allocations[i] = 1;
     };
-    std::vector<EvaluationUses> visible;
+    std::pmr::vector<EvaluationUses> visible{&scratch};
     std::pmr::vector<std::size_t> environment_epochs{&scratch};
     std::size_t environment_epoch = 0;
     if (plan.sendable_environments) {
@@ -501,7 +502,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       Require(VerifyObjectRests(graph, plan, *plan.object_rest), Error::kOwnership);
       PinObjectRests(plan, pinned);
     }
-    visible = IndexEvaluationUses(graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
+    visible = IndexEvaluationUses(scratch, graph,plan,module_index,literal_allocations,EvaluationMemberOwners(plan),
         plan.cells ? &*plan.cells : nullptr,plan.receiver_guards);
 
 
@@ -654,6 +655,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           (flow == EvaluationFlow::kNormal && published.kind == EvaluationKind::kLogicalValue &&
            !plan.logical_values.empty() && plan.phis), Error::kOwnership);
       const auto placement = BeforeLogicalFusion(graph, plan, i);
+      // Pinning is consumed once, in operation order. Reuse each byte for
+      // the reconstructed kind until the order walk of this same const plan.
+      const bool is_pinned = pinned[i] != 0;
+      pinned[i] = static_cast<std::uint8_t>(placement.kind);
       const bool literal_repeated = plan.literals && i < plan.literals->repeated_immediates.size() &&
           plan.literals->repeated_immediates[i];
       if (const auto* arrays = ArrayInitializations(plan);
@@ -818,7 +823,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const auto* class_key = class_keys.Conversion(id);
       if (class_key)
         Require(placement.kind == EvaluationKind::kInline && placement.consumer == class_key->key &&
-            !placement.temporary && !pinned[i] &&
+            !placement.temporary && !is_pinned &&
             (flow == EvaluationFlow::kPhased || sequence.Before(id, class_key->creation)), Error::kOwnership);
       if (!IsReceiverField(graph, op, plan.aliases) && (!IsStagedLiteral(plan.literals ? &*plan.literals : nullptr, {static_cast<std::uint32_t>(i)}) || placement.kind == EvaluationKind::kInitializer) && IsLiteralDefinition(op.operation)) {
         // Fresh LiteralPlan proved these definitions unobservable until complete.
@@ -840,7 +845,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         const bool object=!plan.logical_objects.empty() && plan.logical_objects[i].has_value();
         const bool assignment = placement.consumer && AssignmentProducer(plan, *placement.consumer) == analysis::OpId{static_cast<std::uint32_t>(i)};
         Require((op.result || assignment) && !placement.temporary && placement.consumer &&
-            (object || (!pinned[i] &&
+            (object || (!is_pinned &&
                 ((!phi_inputs.empty() && phi_inputs[i] == placement.consumer) ||
                  (!plan.literal_arm_inputs.empty() && plan.literal_arm_inputs[i] == placement.consumer)) &&
                 visible[i].first == placement.consumer && !visible[i].multiple)),Error::kOwnership);
@@ -849,7 +854,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         // VerifyLogicalValues replays all original observations and the
         // construction interval for a literal left operand.
         const bool construction = !plan.logical_objects.empty() && plan.logical_objects[i];
-        Require(!pinned[i] && op.result && !placement.temporary && placement.consumer &&
+        Require(!is_pinned && op.result && !placement.temporary && placement.consumer &&
             (construction || (!logical_inputs.empty() && logical_inputs[i] == placement.consumer)), Error::kOwnership);
       } else if (placement.kind == EvaluationKind::kInline) {
         if (class_key) {
@@ -857,7 +862,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
           continue; // The class operand traversal below owns it.
         }
         witness.Obligation(EvaluationObligation::kInlineConsumer);
-        Require(!pinned[i] || (cross(i) && PhaseCorridors::Aggregate(op.operation)), Error::kOwnership);
+        Require(!is_pinned || (cross(i) && PhaseCorridors::Aggregate(op.operation)), Error::kOwnership);
         Require((op.result || MemberUpdateAt(plan,{static_cast<std::uint32_t>(i)}) || (i < plan.assignment_consumers.size() && plan.assignment_consumers[i])) && placement.consumer && !placement.temporary, Error::kOwnership);
         Require(placement.consumer->value < graph.uses.size(), Error::kOwnership);
         const auto& use = graph.uses[placement.consumer->value];
@@ -898,6 +903,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         if (const auto error = CheckEvaluationUse(graph, use, *shape, ordinal)) return *error;
       }
     }
+    const auto replay_kind = [&kinds = std::as_const(pinned)](std::size_t i) {
+      return static_cast<EvaluationKind>(kinds[i]);
+    };
     witness.Reset();
     std::size_t next_op = 0;
     std::optional<analysis::OpId> fused_guard;
@@ -907,7 +915,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const auto expected_op = [&] { return sequence.At(expected).value; };
       const auto skip_pure = [&] {
         if (expected < end && fused_guard && fused_guard->value == expected_op()) {
-          Require(BeforeLogicalFusion(graph, plan, expected_op()).kind == EvaluationKind::kModuleGuard, Error::kOrder);
+          Require(replay_kind(expected_op()) == EvaluationKind::kModuleGuard, Error::kOrder);
           ++expected; fused_guard.reset();
         }
         while (expected < end) {
@@ -916,7 +924,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             ++expected;
             continue;
           }
-          const auto kind = BeforeLogicalFusion(graph, plan, i).kind;
+          const auto kind = replay_kind(i);
           if (kind == EvaluationKind::kArrayCursor || PostfixConstituent(kind) ||
               ForInOperation(plan, {i}) || ForOfOperation(plan, {i}) ||
               kind == EvaluationKind::kConcurrentNotification || kind == EvaluationKind::kMemberProjection ||
@@ -927,7 +935,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               kind == EvaluationKind::kModulePrologue ||
               (kind == EvaluationKind::kModuleGuard && !module_index.peers.empty() && module_index.peers[i] &&
                (cross(module_index.peers[i]->value) ||
-                BeforeLogicalFusion(graph, plan, module_index.peers[i]->value).kind == EvaluationKind::kNestedLiteral)) ||
+                replay_kind(module_index.peers[i]->value) == EvaluationKind::kNestedLiteral)) ||
               skip_order(i) || MemberUpdateIntrinsic(plan, {i}) || !sequence.Ordered(graph.ops[i])) {
             ++expected;
             continue;
@@ -942,7 +950,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                 !argument_prefixes.InLogicalReference(*argument_prefixes.owners[i]))) continue;
         // The phi root moves only across inert trailing control, proved above.
         // Expanding it here checks its subtree's original effect order exactly.
-        const auto root_kind = BeforeLogicalFusion(graph, plan, i).kind;
+        const auto root_kind = replay_kind(i);
         if (root_kind != EvaluationKind::kRoot && root_kind != EvaluationKind::kPhiInput) continue;
         witness.At(plan, {static_cast<std::uint32_t>(i)}, EvaluationObligation::kDuplicateVisit);
         Require(visits[i] == EvaluationVisit::kUnseen, Error::kOwnership);
@@ -974,9 +982,9 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
             witness.At(plan, *result, EvaluationObligation::kOperandOwnership);
             witness.ExpectOperand(use_id, frame.op, true);
             const auto& producer = graph.ops[result->value];
-            const auto placement = BeforeLogicalFusion(graph, plan, result->value);
-            if (placement.kind == EvaluationKind::kInline || placement.kind == EvaluationKind::kLogicalLeft) {
-              Require(placement.consumer == use_id && (producer.block == op.block || cross(result->value) ||
+            const auto producer_kind = replay_kind(result->value);
+            if (producer_kind == EvaluationKind::kInline || producer_kind == EvaluationKind::kLogicalLeft) {
+              Require(BeforeLogicalFusion(graph, plan, result->value).consumer == use_id && (producer.block == op.block || cross(result->value) ||
                        (!plan.normal_expressions.empty() && plan.normal_expressions[result->value] == use_id && sequence.Before(*result, frame.op))) &&
                       visits[result->value] == EvaluationVisit::kUnseen, Error::kOwnership);
               Require(stack.size() < graph.ops.size(), Error::kResourceLimit);
@@ -1002,17 +1010,17 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
               // A postfix update's value is its ToNumeric's scratch, written by
               // that inline expression; the expression has already completed.
               // Only the native update's own conversion reads its absorbed load.
-              if (placement.kind == EvaluationKind::kCellUpdate) {
+              if (producer_kind == EvaluationKind::kCellUpdate) {
                 const auto cell = AbsorbedCellPostfix(graph, plan, frame.op);
                 Require(cell && cell->load == *result, Error::kOwnership);
                 continue;
               }
-              if (placement.kind == EvaluationKind::kPostfixUpdate) {
+              if (producer_kind == EvaluationKind::kPostfixUpdate) {
                 const auto source = PostfixSource(graph, plan, *result);
                 Require(source && visits[source->value] == EvaluationVisit::kDone, Error::kUnavailableValue);
                 continue;
               }
-              Require(placement.kind == EvaluationKind::kRoot, Error::kOwnership);
+              Require(producer_kind == EvaluationKind::kRoot, Error::kOwnership);
               const bool owned_prefix = flow == EvaluationFlow::kNormal &&
                   argument_prefixes.Owns(*result) && sequence.Before(*result, frame.op) &&
                   !argument_prefixes.InLogicalReference(*argument_prefixes.owners[result->value]);
@@ -1050,7 +1058,7 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
                   const auto guard = module_index.peers[frame.op.value];
                   Require(guard && sequence.Position(*guard) >= expected && sequence.Position(*guard) < end &&
                       CopyOnlyModuleGuardInterval(graph, frame.op, *guard) &&
-                      BeforeLogicalFusion(graph, plan, guard->value).kind == EvaluationKind::kModuleGuard, Error::kOrder);
+                      replay_kind(guard->value) == EvaluationKind::kModuleGuard, Error::kOrder);
                   expected = sequence.Position(*guard) + 1;
                 }
               }

@@ -6,6 +6,7 @@
 #include "abcd/analysis/detail/register_identities.h"
 #include "abcd/analysis/environment_frames.h"
 #include "phase_environment.h"
+#include "semantic_operation.h"
 
 #include <algorithm>
 #include <bit>
@@ -64,12 +65,6 @@ struct Union {
     if (a != b) parent[std::max(a, b)] = std::min(a, b);
   }
 };
-bool Captures(const SemanticOperation& op) {
-  return std::holds_alternative<FunctionCreation>(op) ||
-         std::holds_alternative<ClassCreation>(op) ||
-         std::holds_alternative<BufferedObjectCreation>(op) ||
-         std::holds_alternative<BufferedArrayCreation>(op);
-}
 struct Builder {
   const ExceptionFlow& f;
   const ExceptionSsa& values;
@@ -107,11 +102,11 @@ struct Builder {
   std::uint32_t AfterDepth(std::uint32_t n) {
     auto d = *depth[n];
     if (Commit(n)) {
-      if (std::holds_alternative<PushEnvironment>(Op(n))) {
+      if (IsSemanticOperation<PushEnvironment>(Op(n))) {
         Need(d != UINT32_MAX, Error::kResourceLimit);
         ++d;
       }
-      if (std::holds_alternative<PopEnvironment>(Op(n))) {
+      if (IsSemanticOperation<PopEnvironment>(Op(n))) {
         Need(d != 0, Error::kParent, Pc(n));
         --d;
       }
@@ -150,7 +145,7 @@ struct Builder {
       const auto& instruction = f.instructions[node.instruction.value];
       const auto transition = detail::EnvironmentTransition(instruction, node.phase);
       const bool lexical = node.phase == ExceptionPhase::kBefore &&
-          (std::holds_alternative<LexicalLoad>(Op(n)) || std::holds_alternative<LexicalStore>(Op(n)));
+          (IsSemanticOperation<LexicalLoad>(Op(n)) || IsSemanticOperation<LexicalStore>(Op(n)));
       const bool pop = transition == detail::FrameTransition::kPop;
       const auto bound = *demand->local_pops[n];
       if (!transition || transition == detail::FrameTransition::kPush ||
@@ -261,7 +256,7 @@ struct Builder {
       auto& effect = sites[n].effect;
       effect.reads[effect.read_count++] = abc::RegisterId{*depth[n]};
       maximum = std::max(maximum, *depth[n]);
-      if (Commit(n) && std::holds_alternative<PushEnvironment>(Op(n))) {
+      if (Commit(n) && IsSemanticOperation<PushEnvironment>(Op(n))) {
         maximum = std::max(maximum, *depth[n] + 1);
         effect.reads[effect.read_count++] = abc::RegisterId{*depth[n] + 1};
         effect.write = abc::RegisterId{*depth[n] + 1};
@@ -340,7 +335,7 @@ struct Builder {
         Need(!parent.empty(), Error::kParent);
         t.parent = EnvironmentTokenId{parent[0].value.value};
         Need(Commit(t.site) &&
-                 std::holds_alternative<PushEnvironment>(Op(t.site)),
+                 IsSemanticOperation<PushEnvironment>(Op(t.site)),
              Error::kActivation);
       } else if (const auto* phi = std::get_if<PhiValue>(&value.origin)) {
         t.kind = EnvironmentTokenKind::kPhi;
@@ -356,7 +351,7 @@ struct Builder {
     pushes.reserve(f.instructions.size());
     for (auto n : order)
       if (depth[n] && Commit(n) &&
-          std::holds_alternative<PushEnvironment>(Op(n)))
+          IsSemanticOperation<PushEnvironment>(Op(n)))
         pushes.push_back(n);
     std::sort(pushes.begin(), pushes.end(), [&](auto a, auto b) {
       return std::pair{*depth[a], dom->nodes[a].begin} <
@@ -396,7 +391,7 @@ struct Builder {
       if (depth[n]) {
         Need(*depth[n] == 0 || token_family[out.current[n]->value].has_value(),
              Error::kActivation, Pc(n));
-        if (Commit(n) && std::holds_alternative<PopEnvironment>(Op(n)))
+        if (Commit(n) && IsSemanticOperation<PopEnvironment>(Op(n)))
           out.coverage[f.nodes[n].instruction.value] =
               EnvironmentRenewalRole::kDeparture;
       }
@@ -411,7 +406,7 @@ struct Builder {
     pop_counts.resize(departures.size());
     for (auto n : order)
       if (depth[n] && Commit(n) &&
-          std::holds_alternative<PopEnvironment>(Op(n)))
+          IsSemanticOperation<PopEnvironment>(Op(n)))
         ++pop_counts[*depth[n]];
     for (std::size_t i = 0; i < departures.size(); ++i)
       departures[i].reserve(pop_counts[i]);
@@ -422,7 +417,7 @@ struct Builder {
     for (auto n : order)
       if (depth[n]) {
         const auto d = *depth[n];
-        if (Commit(n) && std::holds_alternative<PopEnvironment>(Op(n)))
+        if (Commit(n) && IsSemanticOperation<PopEnvironment>(Op(n)))
           departures[d].push_back(n);
         if (!physical[n]) continue;
         const auto read = s.Reads({n});
@@ -526,9 +521,9 @@ struct Builder {
         // environment captures can expose the currently installed generation.
         const bool observation =
             next.phase == ExceptionPhase::kBefore &&
-            (Captures(op) || std::holds_alternative<CurrentEnvironment>(op) ||
-             std::holds_alternative<PushEnvironment>(op) ||
-             std::holds_alternative<PopEnvironment>(op) ||
+            (CapturesEnvironment(op) || IsSemanticOperation<CurrentEnvironment>(op) ||
+             IsSemanticOperation<PushEnvironment>(op) ||
+             IsSemanticOperation<PopEnvironment>(op) ||
              (bindings[target] && (!copy || out.transfers[*copy].event != event)));
         if (edge.kind == ExceptionArcKind::kException ||
             corridor[target] != event || out.current[target] != token ||
@@ -589,7 +584,7 @@ struct Builder {
     out.transfers.reserve(f.instructions.size());
     for (std::uint32_t n = 0; n < f.nodes.size(); ++n)
       if (depth[n] && bindings[n] &&
-          std::holds_alternative<LexicalStore>(Op(n))) {
+          IsSemanticOperation<LexicalStore>(Op(n))) {
         const auto event = by_token[out.current[n]->value];
         if (!event) continue;
         const auto reads = values.Reads({n});
@@ -600,7 +595,7 @@ struct Builder {
             std::get_if<InstructionValue>(&values.Values()[root->value].origin);
         if (!source) continue;
         const auto commit = source->instruction.value;
-        if (!Commit(commit) || !std::holds_alternative<LexicalLoad>(Op(commit)))
+        if (!Commit(commit) || !IsSemanticOperation<LexicalLoad>(Op(commit)))
           continue;
         const auto site = f.nodes[commit].instruction;
         const auto before = befores[site.value].value;
@@ -770,13 +765,13 @@ struct Builder {
           }
           if (bindings[n] && !transfer[f.nodes[n].instruction.value])
             if (const auto cell = cell_id(*bindings[n])) {
-              if (std::holds_alternative<LexicalStore>(Op(n)))
+              if (IsSemanticOperation<LexicalStore>(Op(n)))
                 emit(Event{commits[f.nodes[n].instruction.value].value, *cell,
                            true, false});
               else
                 emit(Event{n, *cell, false, false});
             }
-          if (f.nodes[n].phase == ExceptionPhase::kBefore && Captures(Op(n))) {
+          if (f.nodes[n].phase == ExceptionPhase::kBefore && CapturesEnvironment(Op(n))) {
             auto ref = Ref(n);
             while (const auto* env = std::get_if<EnvironmentId>(&ref)) {
               const auto family = out.families[env->value].value;
@@ -813,7 +808,7 @@ struct Builder {
     initial.resize(cells.size());
     for (auto n : order)
       if (depth[n] && bindings[n] && !transfer[f.nodes[n].instruction.value] &&
-          std::holds_alternative<LexicalStore>(Op(n))) {
+          IsSemanticOperation<LexicalStore>(Op(n))) {
         if (const auto cell = cell_id(*bindings[n]); cell && !initial[*cell])
           initial[*cell] = commits[f.nodes[n].instruction.value].value;
       }

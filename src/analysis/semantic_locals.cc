@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "semantic_locals.h"
+#include "semantic_operation.h"
 #include "cyclic_local_initialization.h"
 #include "abcd/analysis/block_order.h"
 
@@ -16,12 +17,6 @@ namespace abcd::analysis {
 namespace {
 auto Key(LocalCell cell) {
   return std::tuple(cell.environment.value, cell.slot.value);
-}
-bool CapturesEnvironment(const SemanticOperation& operation) {
-  return std::holds_alternative<FunctionCreation>(operation) ||
-         std::holds_alternative<ClassCreation>(operation) ||
-         std::holds_alternative<BufferedObjectCreation>(operation) ||
-         std::holds_alternative<BufferedArrayCreation>(operation);
 }
 }  // namespace
 std::optional<InstructionId> LocalAccessPlan::InitializationBefore(
@@ -133,21 +128,21 @@ std::variant<LocalAccessPlan, SemanticProofFailure> SemanticMethodAnalysis::Loca
       // Only a fresh environment's uninterrupted, unobservable construction
       // prefix permits deferred capture initialization. Never restart after a
       // call, load, external store, branch or other possible observer.
-      if (std::holds_alternative<PushEnvironment>(operation)) {
+      if (IsSemanticOperation<PushEnvironment>(operation)) {
         unexposed.reset(); module_prefix.reset(); published = false;
         if (i + 1 < environments.before.size() && environments.before[i + 1]) {
           if (const auto* next = std::get_if<EnvironmentId>(&*environments.before[i + 1]);
               next && next->value < allocations.size() && allocations[next->value] &&
               allocations[next->value]->value == i) { unexposed = *next; module_prefix = *next; }
         }
-      } else if (!std::holds_alternative<FunctionCreation>(operation) &&
-          !std::holds_alternative<LexicalStore>(operation) &&
-          !(std::holds_alternative<ScalarAssignment>(operation) &&
+      } else if (!IsSemanticOperation<FunctionCreation>(operation) &&
+          !IsSemanticOperation<LexicalStore>(operation) &&
+          !(IsSemanticOperation<ScalarAssignment>(operation) &&
             method.instructions[i].effects.normal == LanguageEffect::kNone)) {
         unexposed.reset();
-        if (std::holds_alternative<ModuleStore>(operation)) published = true;
-        else if (!std::holds_alternative<PushSendableEnvironment>(operation) &&
-                 !std::holds_alternative<SendableStore>(operation)) {
+        if (IsSemanticOperation<ModuleStore>(operation)) published = true;
+        else if (!IsSemanticOperation<PushSendableEnvironment>(operation) &&
+                 !IsSemanticOperation<SendableStore>(operation)) {
           module_prefix.reset(); published = false;
         }
         // A module prefix candidate still needs the source owner's synchronous
@@ -185,7 +180,7 @@ std::variant<LocalAccessPlan, SemanticProofFailure> SemanticMethodAnalysis::Loca
       if (found == plan.cells.end() || Key(*found) != Key(cell)) return resource();
       const auto id = static_cast<std::uint32_t>(found - plan.cells.begin());
       const InstructionId instruction{static_cast<std::uint32_t>(i)};
-      if (std::holds_alternative<LexicalStore>(operation)) {
+      if (IsSemanticOperation<LexicalStore>(operation)) {
         if (unexposed && !plan.unexposed_initializations[id])
           plan.unexposed_initializations[id] = Unexposed{*allocations[owner->value], instruction};
         if (module_prefix && published && !plan.module_prefix_initializations[id])
@@ -216,7 +211,7 @@ std::variant<LocalAccessPlan, SemanticProofFailure> SemanticMethodAnalysis::Loca
             plan.initializations.push_back(LocalInitialization{
                 {id}, instruction, {static_cast<std::uint32_t>(block)}, scope.begin, scope.end});
         }
-      } else if (std::holds_alternative<LexicalLoad>(operation)) {
+      } else if (IsSemanticOperation<LexicalLoad>(operation)) {
         const auto allocated = allocations[owner->value];
         const bool same_block = allocated && allocated->value >= first &&
                                 stores[id] && stores[id]->value >= first;

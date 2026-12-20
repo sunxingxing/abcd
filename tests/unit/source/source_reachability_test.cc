@@ -139,10 +139,16 @@ void Verify(abc::ProfileId profile, bool diamond, unsigned count) {
   auto wrong_tree = tree;
   ++std::get<OriginalSite>(wrong_tree.origins[dead]).pc.value;
   Check(std::get<InstructionSourceError>(BuildInstructionSources(input, graph, wrong_tree)) == InstructionSourceError::kOrigin);
+  wrong_tree = tree;
+  wrong_tree.operations.push_back(tree.operations.front());
+  Check(std::get<InstructionSourceError>(BuildInstructionSources(input, graph, wrong_tree)) == InstructionSourceError::kPlacement);
   wrong_tree = tree; wrong_tree.operations.push_back({{dead}, tree.operations.front().node});
   Check(std::get<InstructionSourceError>(BuildInstructionSources(input, graph, wrong_tree)) == InstructionSourceError::kPlacement);
   auto wrong_graph = graph; wrong_graph.origins[dead].disposition = analysis::OriginDisposition::kElidedPure;
   Check(std::get<InstructionSourceError>(BuildInstructionSources(input, wrong_graph, tree)) == InstructionSourceError::kPlacement);
+  wrong_graph = graph;
+  wrong_graph.ops[1].origin = wrong_graph.ops[0].origin;
+  Check(std::get<InstructionSourceError>(BuildInstructionSources(input, wrong_graph, tree)) == InstructionSourceError::kOrigin);
   wrong_tree = tree; wrong_tree.operations.erase(wrong_tree.operations.begin());
   Check(std::get<InstructionSourceError>(BuildInstructionSources(input, graph, wrong_tree)) == InstructionSourceError::kCoverage);
   auto family = std::get<ConstructedFamily>(BuildFunctionFamily({{tree, {}, {}}}, tree.owner));

@@ -3,7 +3,7 @@
 
 #include "lexical_super.h"
 #include "member_update.h"
-#include "tree_structure.h"
+#include "tree_scope_rows.h"
 #include "bigint_literal.h"
 #include "regexp_literal.h"
 #include "template_literal.h"
@@ -148,15 +148,14 @@ void CheckCallable(const FunctionTree& tree) {
 
 class StructureCheck {
  public:
-  StructureCheck(const FunctionTree& tree, TreeStructure& structure,
+  StructureCheck(const FunctionTree& tree, std::span<ScopeId> expression_scopes, bool& requires_ark_generator,
                  const GlobalScope* destination, bool class_draft, TreeCensusFailure* census, bool module_entry)
       : tree_(tree),
         scopes_(tree),
-        expression_scopes_(structure.expression_scopes),
-        requires_ark_generator_(structure.requires_ark_generator),
+        expression_scopes_(expression_scopes),
+        requires_ark_generator_(requires_ark_generator),
         destination_(destination),
         class_draft_(class_draft), census_(census), module_entry_(module_entry) {
-    expression_scopes_.resize(tree.expressions.size());
     expressions_.resize(tree.expressions.size());
     array_elements_.resize(tree.expressions.size());
     statements_.resize(tree.statements.size());
@@ -1134,7 +1133,8 @@ class StructureCheck {
     // A prepared body's internal enclosure is closed. Check its actual outer
     // lexical destination, including TDZ shadowing.
     const auto outer_references = [&](const FunctionTree& child) {
-      std::vector<std::optional<ModuleSymbol>> modules;
+      PhaseArena scratch;
+      std::pmr::vector<std::optional<ModuleSymbol>> modules{&scratch};
       if (!child.modules.empty()) {
         modules.resize(child.symbols.size());
         for (const auto& alias : child.modules) {
@@ -1193,7 +1193,7 @@ class StructureCheck {
   }
   const FunctionTree& tree_;
   TreeScopeCheck scopes_;
-  std::vector<ScopeId>& expression_scopes_;
+  std::span<ScopeId> expression_scopes_;
   bool& requires_ark_generator_;
   const GlobalScope* destination_;
   bool class_draft_ = false;
@@ -1223,8 +1223,9 @@ class StructureCheck {
 };
 }  // namespace
 
-static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
-    const FunctionTree& tree,
+template<class Result>
+static std::variant<Result, TreeStructureError> VerifyStructure(
+    const FunctionTree& tree, Result result,
     const GlobalScope* destination, bool class_draft, TreeCensusFailure* census = nullptr,
     bool module_entry = false) {
   if (census) *census = {};
@@ -1248,9 +1249,10 @@ static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
     for (std::size_t i = 0; i < tree.receiver_guards.size(); ++i) {
       RequireTree(i == 0 || tree.receiver_guards[i - 1] < tree.receiver_guards[i], Error::kOwnership);
     }
-    TreeStructure result{tree.value_revision, tree.cfg_revision};
+    // Allocate from the caller before the checker opens nested arenas.
+    result.expression_scopes.resize(tree.expressions.size());
     result.maximum_depth =
-        StructureCheck(tree, result, destination,
+        StructureCheck(tree, result.expression_scopes, result.requires_ark_generator, destination,
                        class_draft, census, module_entry)
             .Run();
     CheckTreeOrigins(tree);
@@ -1260,17 +1262,21 @@ static std::variant<TreeStructure, TreeStructureError> VerifyStructure(
   } catch (const std::bad_alloc&) { trace.Propagate();return Error::kResourceLimit;
   } catch (const std::length_error&) { trace.Propagate();return Error::kResourceLimit; }
 }
+std::variant<TreeScopeRows, TreeStructureError> VerifyTreeScopes(
+    const FunctionTree& tree, PhaseArena& arena, const GlobalScope* destination, TreeCensusFailure* census) {
+  return VerifyStructure(tree, TreeScopeRows{arena}, destination, false, census);
+}
 std::variant<TreeStructure, TreeStructureError> VerifyTreeStructure(
     const FunctionTree& tree,
     const GlobalScope* destination, TreeCensusFailure* census) {
-  return VerifyStructure(tree, destination, false, census);
+  return VerifyStructure(tree, TreeStructure{tree.value_revision, tree.cfg_revision}, destination, false, census);
 }
 std::variant<TreeStructure, TreeStructureError> VerifyModuleTreeStructure(
     const FunctionTree& tree, const GlobalScope* destination) {
-  return VerifyStructure(tree, destination, false, nullptr, true);
+  return VerifyStructure(tree, TreeStructure{tree.value_revision, tree.cfg_revision}, destination, false, nullptr, true);
 }
 std::variant<TreeStructure, TreeStructureError> VerifyClassInitializerStructure(
     const FunctionTree& tree) {
-  return VerifyStructure(tree, nullptr, true);
+  return VerifyStructure(tree, TreeStructure{tree.value_revision, tree.cfg_revision}, nullptr, true);
 }
 }  // namespace abcd::source

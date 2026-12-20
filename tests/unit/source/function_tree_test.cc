@@ -41,6 +41,32 @@ using namespace abcd::source;
 void Check(bool condition, const std::source_location& at = std::source_location::current()) {
   if (!condition) { std::cerr << "function tree check " << at.line() << '\n'; std::abort(); }
 }
+void ForestAndFlowStorage() {
+  ExpressionForest forest;
+  forest.operations.resize(64);
+  Check(!forest.Initialization({63}) && !forest.Initializer({63}));
+  Check(!forest.initializers.capacity() && !forest.initializations.capacity());
+  forest.SetInitializer({63}, PropertyId{0});
+  Check(forest.Initializer({63}) == PropertyId{0} && !forest.Initializer({0}));
+  Check(!forest.initializations.capacity());
+  forest.SetInitialization({62}, SymbolId{0});
+  forest.SetInitialization({0}, SymbolId{7});
+  Check(forest.Initialization({0}) == SymbolId{7} &&
+        forest.Initialization({62}) == SymbolId{0} && !forest.Initialization({63}));
+
+  TreeFlow flow;
+  PackColumns(ColumnSize{flow.statements, 3}, ColumnSize{flow.snapshots, 4},
+              ColumnSize{flow.controls, 0});
+  flow.statements[2] = StmtId{0};
+  flow.snapshots[3] = SymbolId{6};
+  auto copy = flow;
+  auto retained = std::move(flow.statements);
+  flow = {};
+  retained[2] = StmtId{2};
+  Check(copy.statements[2] == StmtId{0} && copy.snapshots[3] == SymbolId{6});
+  copy = {};
+  Check(retained[2] == StmtId{2} && !retained[0]);
+}
 class Fixture {
  public:
   Fixture() {
@@ -979,7 +1005,7 @@ void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=f
         if(const auto* value=std::get_if<ValueId>(&operand.resolved))
           finite|=original->values[value->value].domain.IsFiniteNumber();
       }
-      if(finite){observed.push_back(*site);Check(model.expressions.kinds[site->value].IsFiniteNumber());}
+      if(finite){observed.push_back(*site);Check(model.flow.normal_kinds[site->value].IsFiniteNumber());}
     }
   Check(!observed.empty());
   // Value-only flow clients can lack source boundary correspondence. Keep
@@ -1055,13 +1081,13 @@ void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=f
       Check(!OriginalDefinitionKinds(missing_result,*definition).IsFiniteNumber());
   const auto missing_model=std::get<RecoveryProjection>(PrepareRecoveryProjection(tree,projection,{plan,equations,order,&missing_result}));
   for(const auto site:observed) {
-    Check(missing_model.expressions.kinds[site.value].IsNumber());
-    Check(!missing_model.expressions.kinds[site.value].IsFiniteNumber());
+    Check(missing_model.flow.normal_kinds[site.value].IsNumber());
+    Check(!missing_model.flow.normal_kinds[site.value].IsFiniteNumber());
   }
   // The verified result belongs to the expression's normal completion, even
   // before a compiler temporary stores it. Recovery must consume this proof
   // for inline computations through the same current completion graph.
-  Check(model.expressions.kinds[producer.value].IsFiniteNumber());
+  Check(model.flow.normal_kinds[producer.value].IsFiniteNumber());
   const auto& interval=model.flow.original_results[conversion.value];
   Check(interval&&interval->expression==producer&&interval->entry==model.flow.expressions[producer.value]&&
       interval->normal==model.flow.normal_exits[producer.value]);
@@ -1086,7 +1112,7 @@ void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=f
   const auto changed_result=PrepareRecoveryProjection(tree,projection,candidate);
   Check(std::holds_alternative<RecoveryProjection>(changed_result));
   const auto changed=std::get<RecoveryProjection>(changed_result);
-  for(const auto site:observed)Check(changed.expressions.kinds[site.value]==ValueKinds::Boolean());
+  for(const auto site:observed)Check(changed.flow.normal_kinds[site.value]==ValueKinds::Boolean());
   auto transported_gap=changed.flow;transported_gap.expressions.clear();
   const auto transported_live=std::get<FlowLiveness>(AnalyzeFlowLiveness(transported_gap));
   const auto transported_types=AnalyzeFlowNormalKinds(tree,transported_gap,transported_live,candidate);
@@ -1102,8 +1128,8 @@ void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=f
     Check(std::holds_alternative<RecoveryProjection>(widened_result));
     const auto widened=std::get<RecoveryProjection>(widened_result);
     for(const auto site:observed) {
-      Check(widened.expressions.kinds[site.value].IsNumber());
-      Check(!widened.expressions.kinds[site.value].IsFiniteNumber());
+      Check(widened.flow.normal_kinds[site.value].IsNumber());
+      Check(!widened.flow.normal_kinds[site.value].IsFiniteNumber());
     }
     // Completion provenance belongs to the adapted graph. A consumer that
     // retains canonical value equations must not revive a path certificate
@@ -1135,14 +1161,14 @@ void OriginalSuccessfulDomains(unsigned copies=0,bool reverse=false,bool split=f
   Check(std::holds_alternative<RecoveryProjection>(inline_result));
   // Losing a source-store certificate does not erase an independently checked
   // inline result. Losing both leaves only the current language semantics.
-  for(const auto site:observed)Check(std::get<RecoveryProjection>(inline_result).expressions.kinds[site.value].IsFiniteNumber());
+  for(const auto site:observed)Check(std::get<RecoveryProjection>(inline_result).flow.normal_kinds[site.value].IsFiniteNumber());
   for(auto& operation:without_definitions.operations)operation.result.reset();
   const auto conservative_result=PrepareRecoveryProjection(tree,projection,missing);
   Check(std::holds_alternative<RecoveryProjection>(conservative_result));
   const auto conservative=std::get<RecoveryProjection>(conservative_result);
   for(const auto site:observed) {
-    Check(conservative.expressions.kinds[site.value].IsNumber());
-    Check(!conservative.expressions.kinds[site.value].IsFiniteNumber());
+    Check(conservative.flow.normal_kinds[site.value].IsNumber());
+    Check(!conservative.flow.normal_kinds[site.value].IsFiniteNumber());
   }
 }
 
@@ -1275,7 +1301,7 @@ void OriginalCatchValues(bool emit=false,unsigned form=0,unsigned copies=0,bool 
     for(const auto& reference:changed.flow.references)if(reference.kind==FlowReferenceKind::kRead) {
       const auto* expression=std::get_if<ExprId>(&reference.site);
       if(expression&&tree.symbols[reference.binding.value].kind==BindingKind::kCatchParameter) {
-        Check(changed.expressions.kinds[expression->value]==ValueKinds::Boolean());read_seen=true;
+        Check(changed.flow.normal_kinds[expression->value]==ValueKinds::Boolean());read_seen=true;
       }
     }
     Check(read_seen);
@@ -1285,7 +1311,7 @@ void OriginalCatchValues(bool emit=false,unsigned form=0,unsigned copies=0,bool 
     for(const auto& reference:source_only.flow.references)if(reference.kind==FlowReferenceKind::kRead) {
       const auto* expression=std::get_if<ExprId>(&reference.site);
       if(expression&&tree.symbols[reference.binding.value].kind==BindingKind::kCatchParameter)
-        Check(source_only.expressions.kinds[expression->value].IsNumber());
+        Check(source_only.flow.normal_kinds[expression->value].IsNumber());
     }
   }
   bool observed=false;
@@ -2394,6 +2420,36 @@ void PointOrderedBindingFacts() {
   for (unsigned point : {0U, 1U, 3U, 5U, 7U, 9U, 10U})
     Check(!index.Find({{point}, {5}}));
   Check(!index.Find({{6}, {2}}) && !index.Find({{2}, {6}}));
+
+  PointBindingOffsets storage(std::pmr::new_delete_resource());
+  const auto rebind = [&](std::initializer_list<LiveBinding> input) {
+    const std::span<const LiveBinding> rows{input.begin(), input.size()};
+    const PointBindingIndex current(rows, 10, 7, std::identity{}, storage);
+    for (unsigned p = 0; p <= 10; ++p) {
+      for (unsigned b = 0; b <= 7; ++b) {
+        const LiveBinding key{{p}, {b}};
+        const auto found = current.Find(key);
+        const auto expected = std::find(rows.begin(), rows.end(), key);
+        Check(found.has_value() == (expected != rows.end()));
+        if (found) Check(*found == static_cast<std::size_t>(expected - rows.begin()));
+      }
+    }
+  };
+  rebind({{{2}, {1}}, {{2}, {3}}, {{6}, {2}}});
+  rebind({{{2}, {0}}, {{2}, {6}}, {{6}, {4}}});  // New keys, same offsets.
+  rebind({{{2}, {0}}, {{5}, {1}}, {{6}, {4}}});
+  rebind({{{2}, {0}}, {{6}, {4}}});
+  rebind({});
+  rebind({{{0}, {1}}, {{9}, {2}}});
+  bool rejected = false;
+  try {
+    rebind({{{1}, {2}}, {{4}, {3}}, {{4}, {3}}});
+  } catch (TreeStructureError error) {
+    rejected = error == TreeStructureError::kOwnership;
+  }
+  Check(rejected);
+  rebind({{{1}, {2}}, {{4}, {3}}, {{8}, {1}}});
+  rebind({{{1}, {2}}});
   for (const std::uint32_t points : {200U, 201U}) {
     for (const std::uint32_t bindings : {64U, 65U, 400U}) {
       LiveBindings facts(points, bindings);
@@ -2461,6 +2517,7 @@ void RetainedOperandUses() {
 }
 
 int main(int argc,char** argv) {
+  ForestAndFlowStorage();
   RetainedOperandUses();
   if (argc == 1) PointOrderedBindingFacts();
   for(const auto profile:{abc::ProfileId::kDynamic1202,abc::ProfileId::kDynamic1206,abc::ProfileId::kDynamic1301})

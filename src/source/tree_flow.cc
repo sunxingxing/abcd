@@ -1,11 +1,13 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "../analysis/value_edits.h"
 #include "object_member_placements.h"
 #include "assignment_values.h"
 #include "tree_flow.h"
+#include "tree_scope_rows.h"
 #include "forward_control.h"
 #include "forward_prefix.h"
 
@@ -117,13 +119,14 @@ struct TreeRegion {
 };
 class FlowCheck {
   // Verification-only tables die with this traversal.
+  PhaseArena verification_;
   template <class T> void ScratchArray(std::pmr::vector<T>& values, std::size_t count) {
     values.resize(count);
   }
-  std::pmr::vector<std::optional<std::uint32_t>> switch_entries_, switch_tests_;
-  std::pmr::vector<std::optional<StmtId>> switch_statements_;
+  std::pmr::vector<std::optional<std::uint32_t>> switch_entries_{&verification_}, switch_tests_{&verification_};
+  std::pmr::vector<std::optional<StmtId>> switch_statements_{&verification_};
   struct IterationPayloadCheck {ForOfExitPayload expected;ExprId expression;TreeLocation location;};
-  std::pmr::vector<IterationPayloadCheck> iteration_payloads_;
+  std::pmr::vector<IterationPayloadCheck> iteration_payloads_{&verification_};
   mutable TreeLocation location_;
   struct LocationScope {
     const FlowCheck& owner; TreeLocation previous;
@@ -151,13 +154,21 @@ class FlowCheck {
       Require(CheckDerivedNativeProtocol(graph, *tree.derived_protocol),
               Error::kPlacement);
     ScratchArray(placements_, graph.ops.size());
+    // Class captures and original edge controls can escape separately.
+    // Only group fixed columns retained for the same verification lifetime.
     flow_.expressions.resize(graph.ops.size());
-    flow_.statements.resize(graph.ops.size());
-    flow_.buffered_properties.resize(graph.ops.size());
-    flow_.defined_properties.resize(tree.properties.size());
-    flow_.snapshots.resize(graph.ops.size());
+    const auto first_control = exceptions ? exceptions->control.units.size() : graph.blocks.size();
+    Require(first_control <= control.nodes.size(), Error::kControl);
+    const auto synthetic_count = control.nodes.size() - first_control;
+    PackColumns(ColumnSize{flow_.statements, graph.ops.size()},
+                ColumnSize{flow_.buffered_properties, graph.ops.size()},
+                ColumnSize{flow_.defined_properties, tree.properties.size()},
+                ColumnSize{flow_.snapshots, graph.ops.size()},
+                ColumnSize{flow_.receivers, graph.ops.size()},
+                ColumnSize{flow_.branch_polarity, graph.ops.size()},
+                ColumnSize{flow_.controls, synthetic_count},
+                ColumnSize{flow_.control_statements, synthetic_count});
     flow_.definitions = OriginalDefinitions<ExprId>(tree.expressions.size());
-    flow_.receivers.resize(graph.ops.size());
     if (evaluation.cells) {
       flow_.cells.resize(evaluation.cells->cells.cells.size());
       flow_.cell_bindings.resize(evaluation.cells->cells.cells.size());
@@ -196,7 +207,6 @@ class FlowCheck {
         if (r.inactive) flow_.inactive_regions[index++] = *r.inactive;
       }
     }
-    flow_.branch_polarity.resize(graph.ops.size());
     flow_.edge_controls.resize(graph.edges.size());
     for(const auto& node:control.nodes) {
       if(!node.arms||!std::holds_alternative<std::monostate>(node.synthetic))continue;
@@ -213,10 +223,7 @@ class FlowCheck {
       const auto predicate = node.decision->predicate.value_or(node.decision->evaluate);
       decision_branches_[DecisionPredicate(control.nodes[predicate.value]).value] = 1;
     }
-    flow_.controls.resize(control.nodes.size() -
-        (exceptions ? exceptions->control.units.size() : graph.blocks.size()));
-    flow_.first_control = {static_cast<std::uint32_t>(control.nodes.size() - flow_.controls.size())};
-    flow_.control_statements.resize(flow_.controls.size());
+    flow_.first_control = {static_cast<std::uint32_t>(first_control)};
     if (exceptions && !exceptions->control.inactive_controls.empty()) {
       flow_.inactive_controls.resize(flow_.controls.size());
       for (const auto inactive : exceptions->control.inactive_controls) {
@@ -1949,9 +1956,10 @@ class FlowCheck {
     if (!needed) return;
     // Reuse the independently traversed AST scopes and original try mapping.
     // Memoize nearest protected/handler scope once, not a parent walk per field.
-    std::vector<std::optional<analysis::CatchScope>> scopes;
-    std::vector<std::uint8_t> resolved;
-    std::vector<ScopeId> path;
+    PhaseArena local_rows;
+    std::pmr::vector<std::optional<analysis::CatchScope>> scopes{&local_rows};
+    std::pmr::vector<std::uint8_t> resolved{&local_rows};
+    std::pmr::vector<ScopeId> path{&local_rows};
     // Propagate cleanup ownership through lexical arms in the same walk.
     // A nested try or catch stops inheritance at its independent seed.
     auto retained = sequences_.RetainedBoundaries();
@@ -1988,7 +1996,7 @@ class FlowCheck {
         scopes[scope.value] = parent; resolved[scope.value] = 1;
       }
     }
-    std::vector<std::optional<analysis::CatchScope>> retained_parents;
+    std::pmr::vector<std::optional<analysis::CatchScope>> retained_parents{&local_rows};
     const auto removed = [&](analysis::TryId region) {
       return (enumeration_ && enumeration_->forwarded_regions[region.value]) ||
           (iteration_ && exceptions_->control.region_roles[region.value] != ExceptionRegionRole::kOrdinaryTry);
@@ -2191,7 +2199,8 @@ class FlowCheck {
       flow_.defined_properties[store->property.value] = 1;
       ++count;
     }
-    std::vector<std::uint8_t> grouped;
+    PhaseArena local_rows;
+    std::pmr::vector<std::uint8_t> grouped{&local_rows};
     grouped.resize(graph_.ops.size());
     if (evaluation_.literals) for (const auto& object : evaluation_.literals->objects) {
       if (object.form == LiteralForm::kStatements &&
@@ -3112,8 +3121,9 @@ class FlowCheck {
       any |= std::holds_alternative<UpdateExpr>(node.expression);
     }
     if (!any) return;
-    std::vector<std::optional<ExprId>> saves, updates, publications;
-    std::vector<std::uint8_t> published;
+    PhaseArena local_rows;
+    std::pmr::vector<std::optional<ExprId>> saves{&local_rows}, updates{&local_rows}, publications{&local_rows};
+    std::pmr::vector<std::uint8_t> published{&local_rows};
     saves.resize(tree_.symbols.size());
     updates.resize(tree_.symbols.size());
     publications.resize(tree_.symbols.size());
@@ -3148,7 +3158,7 @@ class FlowCheck {
     }
     // `i++` as a value: the inc reads the scratch its ToNumeric's `$u++`
     // incremented. Tree operands place each such read after that update.
-    std::vector<std::uint8_t> postfix;
+    std::pmr::vector<std::uint8_t> postfix{&local_rows};
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       if (evaluation_.operations[i].kind != EvaluationKind::kPostfixUpdate) continue;
       const auto source = PostfixSource(graph_, evaluation_, {static_cast<std::uint32_t>(i)});
@@ -3166,7 +3176,7 @@ class FlowCheck {
     }
     // Native `x++` on a captured binding: exactly the absorbed conversion's
     // expression updates exactly that load/store cell's binding.
-    std::vector<std::optional<SymbolId>> natives;
+    std::pmr::vector<std::optional<SymbolId>> natives{&local_rows};
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       const auto cell = AbsorbedCellPostfix(graph_, evaluation_, {static_cast<std::uint32_t>(i)});
       if (!cell) continue;
@@ -3185,7 +3195,7 @@ class FlowCheck {
     // Shared storage permits only this operation's save/update/publication;
     // its later SSA reads remain subject to the common operand proof.
     if (!flow_.postfix_values.empty()) {
-      std::vector<std::uint8_t> permitted;
+      std::pmr::vector<std::uint8_t> permitted{&local_rows};
       permitted.resize(tree_.expressions.size());
       for (const auto& site : flow_.postfix_values) {
         const auto& binding = tree_.symbols[site.binding.value];
@@ -3244,7 +3254,8 @@ class FlowCheck {
   // owned selection, at the occurrence planning named.
   void SavedSelections() {
     if (evaluation_.saved_selections.empty()) return;
-    std::vector<std::optional<ExprId>> saves;
+    PhaseArena local_rows;
+    std::pmr::vector<std::optional<ExprId>> saves{&local_rows};
     saves.resize(tree_.expressions.size());
     for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
       const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[i].expression);
@@ -3263,7 +3274,8 @@ class FlowCheck {
     bool any = false;
     for (const auto& op : evaluation_.operations) { any |= op.kind == EvaluationKind::kPredicateSnapshot; }
     if (!any) return;
-    std::vector<std::optional<analysis::OpId>> sources;
+    PhaseArena local_rows;
+    std::pmr::vector<std::optional<analysis::OpId>> sources{&local_rows};
     sources.resize(tree_.expressions.size());
     for (std::size_t i = 0; i < graph_.ops.size(); ++i) {
       if (evaluation_.operations[i].kind != EvaluationKind::kPredicateSnapshot) continue;
@@ -3405,20 +3417,20 @@ class FlowCheck {
   const FunctionTree& tree_;
   const ExceptionTreeInput* exceptions_;
   std::optional<ForOfEmissionView> iteration_;
-  std::pmr::vector<std::optional<StmtId>> iteration_statements_;
-  std::pmr::vector<std::optional<ScopeId>> iteration_scopes_;
+  std::pmr::vector<std::optional<StmtId>> iteration_statements_{&verification_};
+  std::pmr::vector<std::optional<ScopeId>> iteration_scopes_{&verification_};
   std::optional<ForInEmissionView> enumeration_;
-  std::pmr::vector<std::optional<StmtId>> enumeration_statements_;
-  std::pmr::vector<std::optional<ScopeId>> enumeration_scopes_;
-  std::pmr::vector<std::optional<ScopeId>> native_activations_;
+  std::pmr::vector<std::optional<StmtId>> enumeration_statements_{&verification_};
+  std::pmr::vector<std::optional<ScopeId>> enumeration_scopes_{&verification_};
+  std::pmr::vector<std::optional<ScopeId>> native_activations_{&verification_};
   // Per deferred cell: original allocation block. Narrowing additionally
   // checks the independently derived private scope on either route.
-  std::pmr::vector<std::optional<StmtId>> deferred_blocks_;
+  std::pmr::vector<std::optional<StmtId>> deferred_blocks_{&verification_};
   std::optional<CellLifetimes> deferred_scopes_;
-  std::pmr::vector<std::optional<StmtId>> deferred_scope_blocks_;
+  std::pmr::vector<std::optional<StmtId>> deferred_scope_blocks_{&verification_};
   std::optional<CarriedLifetimes> carried_;
-  std::pmr::vector<std::optional<SymbolId>> carry_pending_;
-  std::pmr::vector<std::uint8_t> carry_pending_uses_;
+  std::pmr::vector<std::optional<SymbolId>> carry_pending_{&verification_};
+  std::pmr::vector<std::uint8_t> carry_pending_uses_{&verification_};
   std::size_t next_carry_declaration_ = 0;
   std::size_t next_carry_seed_ = 0;
   const CarriedExpressionCells* incoming_carriers_;
@@ -3426,18 +3438,18 @@ class FlowCheck {
   std::span<const ScopeId> expression_scopes_;
   TreeFlow flow_;
   struct SelectionTask { std::size_t region = 0; ExprId expression; std::optional<SymbolId> target; };
-  std::pmr::vector<SelectionTask> selection_tasks_;
+  std::pmr::vector<SelectionTask> selection_tasks_{&verification_};
   std::vector<SelectionRegion> owned_logicals_;
   std::span<const SelectionRegion> logicals_;
-  std::pmr::vector<std::optional<std::size_t>> logical_branches_;
-  std::pmr::vector<std::uint8_t> original_prefixes_;
-  std::pmr::vector<std::uint8_t> decision_branches_;
-  std::pmr::vector<std::optional<std::size_t>> placements_;
-  std::pmr::vector<std::uint8_t> assigned_, declared_;
-  std::pmr::vector<std::uint8_t> written_;
-  std::pmr::vector<TreeRegion> tasks_;
-  std::pmr::vector<std::optional<StmtId>> loops_, regions_;
-  std::pmr::vector<std::optional<std::uint32_t>> forward_prefixes_;
+  std::pmr::vector<std::optional<std::size_t>> logical_branches_{&verification_};
+  std::pmr::vector<std::uint8_t> original_prefixes_{&verification_};
+  std::pmr::vector<std::uint8_t> decision_branches_{&verification_};
+  std::pmr::vector<std::optional<std::size_t>> placements_{&verification_};
+  std::pmr::vector<std::uint8_t> assigned_{&verification_}, declared_{&verification_};
+  std::pmr::vector<std::uint8_t> written_{&verification_};
+  std::pmr::vector<TreeRegion> tasks_{&verification_};
+  std::pmr::vector<std::optional<StmtId>> loops_{&verification_}, regions_{&verification_};
+  std::pmr::vector<std::optional<std::uint32_t>> forward_prefixes_{&verification_};
   std::optional<TreeEdgeFlow> edges_;
 };
 
@@ -3456,7 +3468,8 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
     if (assembly && !assembly->Matches(graph, control, evaluation, exceptions)) return Error::kRevision;
     auto* iteration = assembly ? assembly->TakeIteration() : nullptr;
     auto* enumeration = assembly ? assembly->TakeEnumeration() : nullptr;
-    const auto structure = VerifyTreeStructure(tree, nullptr, census);
+    PhaseArena scope_storage;
+    const auto structure = VerifyTreeScopes(tree, scope_storage, nullptr, census);
     if (const auto* error = std::get_if<TreeStructureError>(&structure)) {
       if (*error == TreeStructureError::kResourceLimit) return Error::kResourceLimit;
       if (*error == TreeStructureError::kWorkLimit) return Error::kWorkLimit;
@@ -3504,7 +3517,7 @@ std::variant<TreeFlow, TreeFlowError> VerifyFlow(
       }
       return Error::kStructure;
     }
-    const auto& syntax = std::get<TreeStructure>(structure);
+    const auto& syntax = std::get<TreeScopeRows>(structure);
     // Verification borrows the syntax tree. No traversal to price its storage.
     std::optional<ScopedExceptionControlCheck> checked_control;
     if (exceptions && control_check == TreeControlCheck::kFresh) {

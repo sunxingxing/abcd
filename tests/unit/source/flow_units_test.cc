@@ -21,8 +21,8 @@ void Link(RecoveryFlow& flow,unsigned from,unsigned to) {
 RecoveryFlow Graph(unsigned points,unsigned bindings=1) {
   RecoveryFlow flow{};flow.events.resize(points);flow.entry={0};flow.terminal={points-1};
   FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}},{ScopeKind::kBlock,ScopeId{0}}};
-  auto scopes=MakeFlowScopes(tree);
-  scopes->events.resize(points,{ScopeId{1},ScopeId{1}});flow.scopes=scopes;
+  auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+  scopes.events.resize(points,{ScopeId{1},ScopeId{1}});
   flow.bindings.resize(bindings);
   for(auto& binding:flow.bindings) {
     binding.kind=BindingKind::kLocal;binding.exposure=FlowBindingExposure::kPrivate;
@@ -32,11 +32,11 @@ RecoveryFlow Graph(unsigned points,unsigned bindings=1) {
 }
 RecoveryFlow Split(RecoveryFlow flow) {
   const auto edges=flow.edges;flow.edges.clear();
-  auto scopes=std::make_shared<FlowScopes>(*flow.scopes);flow.scopes=scopes;
+  auto& scopes = *flow.scopes;
   for(auto& event:flow.events){event.incoming.reset();event.outgoing.reset();}
   for(const auto& edge:edges) {
     const auto middle=static_cast<unsigned>(flow.events.size());flow.events.push_back({});
-    scopes->events.push_back({ScopeId{1},ScopeId{1}});
+    scopes.events.push_back({ScopeId{1},ScopeId{1}});
     Link(flow,edge.from.value,middle);Link(flow,middle,edge.to.value);
   }
   return flow;
@@ -102,8 +102,8 @@ void SuccessfulAllocation() {
   flow.bindings[0].allocation=FlowPoint{2};Link(flow,0,3); // allocation failure cannot lend a unit
   Check(relation()==FlowUnitRelation::kUnmodeled);
   // Unknown cleanup cannot certify a current unit even with a complete census.
-  auto scopes=std::make_shared<FlowScopes>(*flow.scopes);flow.scopes=scopes;
-  scopes->events[3].before=UnmodeledScope{};
+  auto& scopes = *flow.scopes;
+  scopes.events[3].before=UnmodeledScope{};
   Check(relation()==FlowUnitRelation::kUnmodeled);
   // A capture is an observation even in the absence of scalar reads/writes.
   auto captures=Graph(4);for(unsigned i=0;i<3;++i)Link(captures,i,i+1);Link(captures,3,0);

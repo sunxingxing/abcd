@@ -10,6 +10,9 @@
 #include <iterator>
 namespace abcd::source {
 class FlowDefinitionIndex;
+// Only an uninterrupted loan from FlowBuilder has a complete read index.
+// Standalone queries can supply arbitrary physical reads without references.
+enum class FlowReadLayout { kPhysical, kEmittedReferences };
 struct LiveBinding {
   FlowPoint point;
   SymbolId binding;

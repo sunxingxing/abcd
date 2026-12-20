@@ -23,6 +23,21 @@ RecordSourceResult BuildRecordSource(
     const RouteInputIdentity& identity,
     const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes, SlowMethodObserver slow_method,
     const HostOperationBindings* host, RecordSourceMode mode, RecordPositionOutput positions) {
+  const RecordContext bound(file, header, index, lookup, record, context);
+  return RecoverRecord(bound, roles, identity, functions, classes, slow_method, host, mode, positions);
+}
+
+RecordSourceResult RecoverRecord(
+    const RecordContext& bound, const analysis::MethodRoleIndex& roles, const RouteInputIdentity& identity,
+    const analysis::FunctionCreationSites* functions, const analysis::ClassMethodSites* classes,
+    SlowMethodObserver slow_method, const HostOperationBindings* host, RecordSourceMode mode,
+    RecordPositionOutput positions) {
+  const auto& file = bound.file;
+  const auto& header = bound.header;
+  const auto& index = bound.index;
+  const auto& lookup = bound.lookup;
+  const auto& record = bound.record;
+  const auto& context = bound.context;
   using Error = RecordProgramError;
   const auto fail = [](Error kind) { return RecordProgramFailure{kind, {}}; };
   const auto fail_with = [&](Error kind, auto cause) {
@@ -33,9 +48,9 @@ RecordSourceResult BuildRecordSource(
         !SupportsRecordProgramProfile(header.profile)) return fail(Error::kProfile);
     if (file.Size() != header.file_size || file.CheckUnchanged())
       return fail_with(Error::kFileChanged, abc::MetadataError::kFileChanged);
-    const auto* flags = context.Attributes(file, record.offset);
+    const auto* flags = bound.attributes;
     if (!flags) return fail_with(Error::kModule, RecordModuleProofError::kOwner);
-    const auto module = context.ForOwner(file, record.offset);
+    const auto& module = bound.module;
     const bool common_js = flags->common_js.value_or(false);
     if (mode == RecordSourceMode::kBindingDraft && (common_js || !module))
       return fail(Error::kModule);
@@ -53,27 +68,14 @@ RecordSourceResult BuildRecordSource(
     if (flags->top_level_await.value_or(false) && (!module || common_js))
       return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
     if (flags->json_content) return fail_with(Error::kModule, RecordModuleKindError::kJson);
-    if (record.first_method > index.methods.size() ||
-        record.method_count > index.methods.size() - record.first_method)
-      return fail(Error::kEntry);
-    const abc::MethodInfo* entry = nullptr;
-    const auto methods = std::span(index.methods).subspan(record.first_method, record.method_count);
-    for (const auto& method : methods) {
-      if (method.owner_offset != record.offset) return fail(Error::kEntry);
-      if (method.name != abc::kDefaultEntryMethod) continue;
-      if (entry) return fail(Error::kEntry);
-      entry = &method;
-    }
-    if (!entry || !entry->code) return fail(Error::kEntry);
-    const auto position = lookup.Find(entry->offset);
+    const auto position = bound.Entry();
     if (!position) return fail(Error::kEntry);
     MethodTimingSession timing(slow_method);
     if (common_js)
       return BuildCommonJsTree(file, header, index, record, context, *position,
                                identity, lookup, roles, functions, classes, host, mode);
-    if (!module) return BuildScriptTree(file,header,index,record.offset,methods,context,*position,identity,lookup,roles,functions,classes,host);
-    auto result = BuildRecordTree(file, header, index, record, context, *position, identity,
-                           lookup, roles, functions, classes, host, mode, positions);
+    if (!module) return BuildScriptTree(file,header,index,record.offset,bound.methods,context,*position,identity,lookup,roles,functions,classes,host);
+    auto result = BuildRecordTree(bound, *position, identity, roles, functions, classes, host, mode, positions);
     // Enrich a real failed occurrence only. Complete records take no extra
     // planning path, and metadata diagnostics cannot replace the first cause.
     std::visit([&](auto& failed) {

@@ -96,7 +96,7 @@ std::variant<PhiCopies, PhiCopyError> BuildCopies(
     result.bundles.reserve(bundles);
     const auto identities = PhiIdentities(graph, for_of, catch_bindings);
     // A proved live binding needs no additional copy in the source schedule.
-    result.identity_roots = PhiIdentityRoots(graph, identities.canonical, dominators.Get(), for_of,
+    result.identity_roots = PhiIdentityRoots(graph, identities.Canonical(), dominators.Get(), for_of,
         result.has_phi_binding_roots, catch_bindings, identities.joined);
     result.projection.resize(count);
     std::vector<ParallelCopy> effective; effective.reserve(count);

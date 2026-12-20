@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "module_aliases.h"
+#include "../phase_arena.h"
+#include <memory_resource>
 
 #include <algorithm>
 #include <new>
@@ -33,7 +35,8 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
     if (tree.module_scope)
       Require(tree.module_scope->value < tree.scopes.size() &&
           tree.scopes[tree.module_scope->value].kind == ScopeKind::kModule, Error::kTarget);
-    std::vector<ModuleSymbol> writes;
+    PhaseArena scratch;
+    std::pmr::vector<ModuleSymbol> writes{&scratch};
     writes.reserve(bindings.writes.size());
     std::optional<analysis::OpId> previous_write;
     for (const auto& write : bindings.writes) {
@@ -46,15 +49,20 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
     std::sort(writes.begin(), writes.end(), [&](auto a, auto b) { return a < b; });
     writes.erase(std::unique(writes.begin(), writes.end(), [&](auto a, auto b) { return a == b; }), writes.end());
     std::size_t next_write = 0;
-    std::vector<std::size_t> order;
-    order.reserve(tree.modules.size());
-    for (std::size_t i = 0; i < tree.modules.size(); ++i) { order.push_back(i); }
-    std::sort(order.begin(), order.end(), [&](auto a, auto b) {
-      return tree.modules[a].target < tree.modules[b].target;
-    });
-    for (std::size_t i = 0; i < order.size(); ++i) {
-      const auto& actual = tree.modules[order[i]];
-      Require((i == 0 || tree.modules[order[i - 1]].target < actual.target) &&
+    std::pmr::vector<std::size_t> order{&scratch};
+    const auto& aliases = tree.modules;
+    const auto disorder = std::adjacent_find(aliases.begin(), aliases.end(),
+        [](const auto& a, const auto& b) { return !(a.target < b.target); });
+    if (disorder != aliases.end()) {
+      order.reserve(aliases.size());
+      for (std::size_t i = 0; i < aliases.size(); ++i) order.push_back(i);
+      std::sort(order.begin(), order.end(), [&](auto a, auto b) {
+        return aliases[a].target < aliases[b].target;
+      });
+    }
+    for (std::size_t i = 0; i < aliases.size(); ++i) {
+      const auto& actual = aliases[order.empty() ? i : order[i]];
+      Require((order.empty() || i == 0 || aliases[order[i - 1]].target < actual.target) &&
           actual.symbol.value < tree.symbols.size(), Error::kTarget);
       // Private Sendable symbols are appended after the real ESM inventory.
       if (i >= bindings.aliases.size()) {

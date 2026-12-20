@@ -47,10 +47,21 @@ std::shared_ptr<OriginalFlow> RetainOriginalFlow(const analysis::ValueProgram& g
   result->statements=tree.statements.size();result->bindings=tree.symbols.size();
   PhaseArena scratch;
   const auto copy=[&](auto& target,const auto& input) {
-    target.resize(input.size());std::copy(input.begin(),input.end(),target.begin());
+    target.assign(input.begin(), input.end());
   };
+  // The snapshot outlives the editable graph and method scratch. Reserve
+  // its fixed columns together, constructing copied rows directly in place.
+  ReserveColumns(
+      ColumnSize{result->values, graph.values.size()},
+      ColumnSize{result->uses, graph.uses.size()},
+      ColumnSize{result->operations, graph.ops.size()},
+      ColumnSize{result->blocks, graph.blocks.size()},
+      ColumnSize{result->edges, graph.edges.size()},
+      ColumnSize{result->exceptional_exits, graph.exceptional_exits.size()},
+      ColumnSize{result->phases, graph.phases.size()},
+      ColumnSize{result->origins, graph.origins.size()},
+      ColumnSize{result->input_ranges, tree.expressions.size()});
   copy(result->values,graph.values);
-  result->uses.reserve(graph.uses.size());
   for (const auto& use : graph.uses) result->uses.emplace_back(use);
   copy(result->blocks,graph.blocks);copy(result->edges,graph.edges);
   result->edge_controls=std::move(flow.edge_controls);
@@ -152,7 +163,8 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original) {
   if (original.inactive_regions.empty() && original.exception_regions.empty()) return;
   constexpr auto error = TreeStructureError::kOwnership;
   RequireTree(original.phases.size()==original.blocks.size()&&!original.blocks.empty(),error);
-  std::vector<std::uint8_t> marks; std::vector<WorkBlockId> pending;
+  PhaseArena verification;
+  std::pmr::vector<std::uint8_t> marks{&verification}; std::pmr::vector<WorkBlockId> pending{&verification};
   marks.resize(original.blocks.size()); pending.resize(original.blocks.size());
   std::size_t end=1; pending[0]={0}; marks[0]=1;
   for(std::size_t head=0;head<end;++head) {
@@ -167,7 +179,7 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original) {
   for(const auto& phase:original.phases){count=std::max(count,std::size_t(phase.instruction.value)+1);}
   // A phase per instruction bounds allocation even for malformed indices.
   RequireTree(count<=original.phases.size(),error);
-  std::vector<std::uint32_t> live,pure,throwing;
+  std::pmr::vector<std::uint32_t> live{&verification}, pure{&verification}, throwing{&verification};
   live.resize(count+1);pure.resize(count+1);throwing.resize(count+1);
   for(std::size_t b=0;b<original.phases.size();++b) {
     const auto& phase=original.phases[b];
@@ -181,7 +193,7 @@ void VerifyInactiveOriginalRegions(const OriginalFlow& original) {
     if(op.exceptional==ExceptionalCompletion::kImpossible)pure[i+1]=1;else throwing[i+1]=1;
   }
   for(std::size_t i=1;i<=count;++i){live[i]+=live[i-1];pure[i]+=pure[i-1];throwing[i]+=throwing[i-1];}
-  std::vector<std::uint32_t> entered;entered.resize(original.exception_regions.size());
+  std::pmr::vector<std::uint32_t> entered{&verification};entered.resize(original.exception_regions.size());
   for(const auto& exit:original.exceptional_exits) {
     if(!exit.handler)continue;
     const auto r=exit.handler->dispatch.region.value;
@@ -242,19 +254,15 @@ void OriginalInputBuilder::Record(const analysis::ValueOperand& operand,
   if (first_.size() < kFlatInputRows) {
     first_.push_back(std::move(input));
   } else {
-    if (!following_) following_.emplace();
+    if (!following_) following_.emplace(&scratch_);
     following_->push_back(std::move(input));
   }
+  ++flow_.input_ranges[expression.value].count;
 }
 void OriginalInputBuilder::Finish() {
   const auto count = first_.size() + (following_ ? following_->size() : 0);
   if (!count) return;
   RequireTree(flow_.inputs.empty(), TreeStructureError::kOwnership);
-  const auto count_input = [&](const OriginalInput& input) {
-    ++flow_.input_ranges[input.expression.value].count;
-  };
-  for (const auto& input : first_) count_input(input);
-  if (following_) for (const auto& input : *following_) count_input(input);
   std::size_t next = 0;
   for (auto& range : flow_.input_ranges) {
     range.first = next;
@@ -267,7 +275,7 @@ void OriginalInputBuilder::Finish() {
     flow_.inputs[range.first + range.count++] = std::move(input);
   };
   for (auto& input : first_) move_input(input);
-  std::vector<OriginalInput>{}.swap(first_);
+  first_.clear();
   if (following_) {
     for (auto& input : *following_) move_input(input);
     following_.reset();

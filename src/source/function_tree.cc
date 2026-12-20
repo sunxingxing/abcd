@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "../analysis/value_edits.h"
 #include "expression_children.h"
@@ -257,7 +258,7 @@ class TreeBuilder {
 
     }
     OrientBranches();
-    std::vector<ModuleSymbol> modules;
+    std::pmr::vector<ModuleSymbol> modules{&assembly_};
     Grow(modules, syntax_.modules.size());
     for (const auto& alias : syntax_.modules) { modules.push_back(alias.target); }
     const auto build_forest = exceptions_ ? BuildPhasedExpressionForest : BuildExpressionForest;
@@ -410,6 +411,9 @@ class TreeBuilder {
     EmbedExpressionStages();
     RewriteCarriedAccesses();
     Require(control_.entry.value < control_.nodes.size(), Error::kControl);
+    // Start with the known control and declaration inventory. Synthetic
+    // statements still grow through the checked insertion path.
+    Grow(tree_.statements, std::max(control_.nodes.size(), tree_.symbols.size()));
     const auto root_origin = BodyOrigin();
     const auto root = Block(kBodyScope, root_origin);
     tree_.body = drafts_[root].statement;
@@ -525,8 +529,11 @@ class TreeBuilder {
       Require(IterationStatement(l).has_value(),Error::kControl);
       tree_.operations.push_back({{o},*IterationStatement(l)});iteration_recorded_[o]=1;
     }}
+    // Both class and standalone results outlive assembly. Every anchor
+    // already has its final ID, including those on enclosing boundaries.
+    tree_.anchors.assign(anchors_.begin(), anchors_.end());
     Flatten();
-    ReleaseStorage(drafts_, links_, tasks_, decision_path_, decision_roots_);
+    ReleaseStorage(drafts_, links_, tasks_, decision_path_, decision_roots_, anchors_);
     LabelTree();
     if (class_input_) {
       Require(!iteration_ || !iteration_->retained_close_count, Error::kControl);
@@ -615,7 +622,6 @@ class TreeBuilder {
     compact_arena(tree_.expressions, true);
     compact_arena(tree_.statements, true);
     compact_arena(tree_.origins);
-    compact_arena(tree_.anchors);
     compact_arena(tree_.scopes, true);
     compact_arena(tree_.origin_parts);
     compact_arena(tree_.children);
@@ -799,16 +805,16 @@ class TreeBuilder {
     // This candidate never authorizes hoisting. Tree semantics independently
     // checks allocation origins, declaration placement and actual use scopes.
   }
-  template <class T> void Grow(std::vector<T>& values, std::size_t count) {
+  template <class T, class A> void Grow(std::vector<T, A>& values, std::size_t count) {
     if (count <= values.capacity()) return;
     values.reserve(count);
   }
-  template<class T> void PushSyntax(std::vector<T>& items, std::type_identity_t<T> value) {
+  template<class T, class A> void PushSyntax(std::vector<T, A>& items, std::type_identity_t<T> value) {
     Require(GrowSyntax(items, 1), Error::kResourceLimit);
     items.push_back(std::move(value));
   }
-  template<class T, class... Rest> void ReleaseStorage(std::vector<T>& items, Rest&... remaining) {
-    std::vector<T>{}.swap(items);
+  template<class T, class A, class... Rest> void ReleaseStorage(std::vector<T, A>& items, Rest&... remaining) {
+    std::vector<T, A>{items.get_allocator()}.swap(items);
     (ReleaseStorage(remaining), ...);
   }
   void ReleaseAssemblyStorage() {
@@ -852,7 +858,7 @@ class TreeBuilder {
     const auto& input = graph_.uses[placement.consumer->value];
     const auto* consumer = std::get_if<analysis::OpId>(&input.owner);
     if (input.role == analysis::OperandRole::kStoredValue && consumer)
-      if (const auto property = forest_.initializers[consumer->value])
+      if (const auto property = forest_.Initializer(*consumer))
         return PlainFieldValue(*property);
     return true;
   }
@@ -875,7 +881,7 @@ class TreeBuilder {
     const auto synthetic = control_.nodes.size() - original_controls;
     const auto carried_bindings = carried_ ? carried_->loop_cells.size() : 0;
     for (const auto& stage : forest_.throws) {
-      const auto property = forest_.initializers[stage.root.value];
+      const auto property = forest_.Initializer(stage.root);
       if (!property) {
         const bool composed = InlineLiteralStage(stage);
         const bool local = InlineCloseStage(stage);
@@ -912,7 +918,7 @@ class TreeBuilder {
     if (class_input_ && evaluation_.cells)
       Grow(tree_.capture_requirements, evaluation_.cells->cells.cells.size());
     Grow(tree_.modules, syntax_.modules.size());
-    Grow(tree_.anchors, graph_.ops.size());
+    Grow(anchors_, graph_.ops.size());
     Grow(tree_.operations, graph_.ops.size());
     Grow(name_order_, forest_.bindings.SourceParameterCount());
     Grow(reserved_names_, constants_.name_count);
@@ -1108,6 +1114,11 @@ class TreeBuilder {
       tree_.capture_scope = kCaptureScope;
     if (!syntax_.modules.empty())
       tree_.module_scope = ScopeId{static_cast<std::uint32_t>(kFunctionScopes + (tree_.capture_scope ? 1U : 0U))};
+    // These scopes precede every body block and their IDs are fixed now.
+    // Reserve the whole prefix before appending any of its rows.
+    const bool self = forest_.bindings.self || syntax_.signature_uses_self;
+    Grow(tree_.scopes, kFunctionScopes + tree_.capture_scope.has_value() +
+        tree_.module_scope.has_value() + static_cast<bool>(class_input_) + self);
     PushSyntax(tree_.scopes, {ScopeKind::kParameters, tree_.capture_scope ? tree_.capture_scope : tree_.module_scope});
     PushSyntax(tree_.scopes, {ScopeKind::kFunctionBody, kParameterScope});
     if (tree_.capture_scope) PushSyntax(tree_.scopes, {ScopeKind::kCaptures, tree_.module_scope});
@@ -1122,7 +1133,7 @@ class TreeBuilder {
       tree_.scopes[kParameterScope.value].parent = scope;
     }
     std::optional<ScopeId> self_scope;
-    if (forest_.bindings.self || syntax_.signature_uses_self) {
+    if (self) {
       if (syntax_.module_entry) {
         Require(tree_.callable == CallableKind::kFunction && !tree_.inferred_name &&
             syntax_.parameters.empty() && !syntax_.signature_uses_self, Error::kBinding);
@@ -1437,8 +1448,9 @@ class TreeBuilder {
       tree_.operations.push_back({id, *expression});
       return;
     }
-    Require(forest_.initializers[id.value].has_value(), Error::kOwnership);
-    tree_.operations.push_back({id, *forest_.initializers[id.value]});
+    const auto property = forest_.Initializer(id);
+    Require(property.has_value(), Error::kOwnership);
+    tree_.operations.push_back({id, *property});
   }
   std::optional<ExprId> EmitCheckedRead(analysis::OpId id, std::optional<ExprId> expression) {
     const auto peer = GuardedPeer(evaluation_, id);
@@ -1505,8 +1517,8 @@ class TreeBuilder {
           disposition == EvaluationDisposition::kEnvironment) {
         // Pure elisions and effects supplied by enclosing syntax keep their
         // original lexical boundary for position and flow correspondence.
-        const AnchorId anchor{static_cast<std::uint32_t>(tree_.anchors.size())};
-        tree_.anchors.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, origin});
+        const AnchorId anchor{static_cast<std::uint32_t>(anchors_.size())};
+        anchors_.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, origin});
         tree_.operations.push_back({id, anchor});
         if (evaluation.kind == EvaluationKind::kEnvironment) EmitCells(id, draft, origin);
         continue;
@@ -1532,8 +1544,8 @@ class TreeBuilder {
         continue;
       }
       if (analysis::IsValueOperation<analysis::ValueJump>(op.operation)) {
-        const AnchorId anchor{static_cast<std::uint32_t>(tree_.anchors.size())};
-        tree_.anchors.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, origin});
+        const AnchorId anchor{static_cast<std::uint32_t>(anchors_.size())};
+        anchors_.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, origin});
         tree_.operations.push_back({id, anchor});
         continue;
       }
@@ -1545,7 +1557,7 @@ class TreeBuilder {
         continue;
       }
       Require(expression.has_value(), Error::kOwnership);
-      if (forest_.initializations[id.value]) {
+      if (const auto declaration = forest_.Initialization(id)) {
         // A deferred cell is declared by its first store. Any scope narrowing
         // needs the independent private-lifetime proof.
         if (analysis::IsValueOperation<analysis::ValueLexicalStore>(op.operation)) {
@@ -1554,11 +1566,11 @@ class TreeBuilder {
           // Keep the original allocation event. Fresh lifetime verification
           // proves private enclosure and activation count before publication.
           Require(deferred_drafts_[cell->value].has_value(), Error::kBinding);
-          tree_.symbols[forest_.initializations[id.value]->value].scope = drafts_[draft].scope;
+          tree_.symbols[declaration->value].scope = drafts_[draft].scope;
         }
         const auto form = std::holds_alternative<analysis::SendableStore>(op.operation)
             ? DeclarationForm::kSendableFunction : DeclarationForm::kVariable;
-        const auto statement = Statement(DeclarationStmt{*forest_.initializations[id.value], expression, form}, origin);
+        const auto statement = Statement(DeclarationStmt{*declaration, expression, form}, origin);
         Append(draft, statement);
         tree_.operations.push_back({id, statement});
       } else if (analysis::IsValueOperation<analysis::ValueBranch>(op.operation)) {
@@ -1666,8 +1678,8 @@ class TreeBuilder {
       // possibly-throwing read disposition deliberately cannot enter this path.
       if (placement.kind == EvaluationKind::kConcurrentNotification || Disposition(placement.kind) == EvaluationDisposition::kAnchor ||
           analysis::IsValueOperation<analysis::ValueJump>(op.operation)) {
-        const AnchorId anchor{static_cast<std::uint32_t>(tree_.anchors.size())};
-        tree_.anchors.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, TreeOriginId{op.origin.value}});
+        const AnchorId anchor{static_cast<std::uint32_t>(anchors_.size())};
+        anchors_.push_back({BlockBoundary{drafts_[draft].statement, drafts_[draft].count}, TreeOriginId{op.origin.value}});
         tree_.operations.push_back({id, anchor}); continue;
       }
       const auto expression = forest_.operations[id.value];
@@ -1701,7 +1713,7 @@ class TreeBuilder {
         // A lowered root may be sequenced for its effects without offering
         // a value to the operand schedule. Its result is discarded here.
         Require(exceptions_ && placement.kind == EvaluationKind::kRoot &&
-            !forest_.initializations[id.value] && !IsReceiverGuard(tree_, id) &&
+            !forest_.Initialization(id) && !IsReceiverGuard(tree_, id) &&
             !analysis::IsValueOperation<analysis::ValueReturn>(op.operation) &&
             !analysis::IsValueOperation<analysis::ValueThrow>(op.operation), Error::kOwnership);
         PushSyntax(decision_roots_, RootExpression(id, *expression));
@@ -1872,7 +1884,7 @@ class TreeBuilder {
         embedded_stage_entries_[entry.value] = 1;
         continue;
       }
-      const auto field = forest_.initializers[operation.value];
+      const auto field = forest_.Initializer(operation);
       if (field && PlainFieldValue(*field) && LocalCloseStage(range)) continue;
       if (field && entry == operation && PlainFieldValue(*field) && root &&
           !selected.empty() && selected[root->value] == Selection::kStaged) {
@@ -1995,7 +2007,7 @@ class TreeBuilder {
       const auto& range = forest_.throws[i];
       const auto operation = range.root;
       if (range.placement.operation != operation || embedded_stage_entries_[operation.value]) continue;
-      const auto property = forest_.initializers[operation.value];
+      const auto property = forest_.Initializer(operation);
       if (!property || !PlainFieldValue(*property)) continue;
       // A folded field's save belongs after its key and value, at the
       // operation's own throw boundary even if the RHS has no other saves.
@@ -2010,7 +2022,7 @@ class TreeBuilder {
       const auto& range = forest_.throws[index];
       const auto operation = range.root;
       const auto origin = TreeOriginId{graph_.ops[operation.value].origin.value};
-      const auto property = *forest_.initializers[operation.value];
+      const auto property = *forest_.Initializer(operation);
       auto& field = tree_.properties[property.value];
       const SymbolId symbol{static_cast<std::uint32_t>(tree_.symbols.size())};
       tree_.symbols.push_back({kBodyScope, SyntheticName(u"field", symbol.value),
@@ -2888,7 +2900,7 @@ class TreeBuilder {
       } else {
         const auto op = std::get<analysis::OpId>(step);
         Require(!throw_ranges_[op.value] && !OwnedExpressionPrefix(op) &&
-            !forest_.initializations[op.value] && forest_.operations[op.value], Error::kOwnership);
+            !forest_.Initialization(op) && forest_.operations[op.value], Error::kOwnership);
         const auto expression = *forest_.operations[op.value];
         tree_.operations.push_back({op, expression});
         EmitRootStatement(op, expression, target);
@@ -3258,15 +3270,17 @@ class TreeBuilder {
   const analysis::ValueProgram& graph_;
   const ControlPlan& control_;
   struct SelectionPath { std::optional<ControlId> control; analysis::WorkBlockId terminal; bool include_terminal = true; };
-  std::vector<SelectionPath> selection_paths_;
+  PhaseArena assembly_;
+  std::pmr::vector<TreeAnchor> anchors_{&assembly_};
+  std::pmr::vector<SelectionPath> selection_paths_{&assembly_};
   std::vector<SelectionRegion> logicals_;
-  std::vector<BranchPolarity> branch_polarity_;
+  std::pmr::vector<BranchPolarity> branch_polarity_{&assembly_};
   struct DecisionPart { analysis::OpId branch; ExprId condition; };
-  std::vector<DecisionPart> decision_path_;
-  std::vector<ExprId> decision_roots_;
+  std::pmr::vector<DecisionPart> decision_path_{&assembly_};
+  std::pmr::vector<ExprId> decision_roots_{&assembly_};
   std::vector<std::uint8_t> decision_declarations_;
-  std::vector<std::optional<std::size_t>> logical_branches_;
-  std::vector<std::uint8_t> original_prefixes_;
+  std::pmr::vector<std::optional<std::size_t>> logical_branches_{&assembly_};
+  std::pmr::vector<std::uint8_t> original_prefixes_{&assembly_};
   const EvaluationPlan& evaluation_;
   FunctionSyntax syntax_;
   std::size_t initial_names_, initial_texts_, initial_captures_;
@@ -3277,40 +3291,40 @@ class TreeBuilder {
   std::optional<TreeFlow> flow_;
   TreeBuildPurpose purpose_;
   std::optional<ForOfEmissionView> iteration_;
-  std::vector<std::optional<std::size_t>> iteration_drafts_,iteration_parents_,exhaustion_drafts_;
-  std::vector<std::size_t> break_drafts_;
-  std::vector<std::optional<StmtId>> single_pass_statements_;
-  std::vector<std::uint8_t> iteration_recorded_;
+  std::pmr::vector<std::optional<std::size_t>> iteration_drafts_{&assembly_}, iteration_parents_{&assembly_}, exhaustion_drafts_{&assembly_};
+  std::pmr::vector<std::size_t> break_drafts_{&assembly_};
+  std::pmr::vector<std::optional<StmtId>> single_pass_statements_{&assembly_};
+  std::pmr::vector<std::uint8_t> iteration_recorded_{&assembly_};
   std::optional<ForInEmissionView> enumeration_;
-  std::vector<std::optional<std::size_t>> enumeration_drafts_, enumeration_parents_, enumeration_exhaustion_drafts_;
-  std::vector<std::optional<StmtId>> enumeration_statements_;
-  std::vector<std::optional<std::uint32_t>> switch_entries_, switch_tests_;
-  std::vector<std::optional<StmtId>> switch_statements_;
-  std::vector<BlockDraft> drafts_;
+  std::pmr::vector<std::optional<std::size_t>> enumeration_drafts_{&assembly_}, enumeration_parents_{&assembly_}, enumeration_exhaustion_drafts_{&assembly_};
+  std::pmr::vector<std::optional<StmtId>> enumeration_statements_{&assembly_};
+  std::pmr::vector<std::optional<std::uint32_t>> switch_entries_{&assembly_}, switch_tests_{&assembly_};
+  std::pmr::vector<std::optional<StmtId>> switch_statements_{&assembly_};
+  std::pmr::vector<BlockDraft> drafts_{&assembly_};
   // Per deferred cell: the draft of its allocation's own block statement.
-  std::vector<std::optional<std::size_t>> deferred_drafts_;
+  std::pmr::vector<std::optional<std::size_t>> deferred_drafts_{&assembly_};
   std::optional<CarriedLifetimes> carried_;
-  std::vector<std::optional<SymbolId>> carry_pending_;
-  std::vector<ChildLink> links_;
-  std::vector<RegionTask> tasks_;
-  std::vector<NameId> name_order_;
-  std::vector<NameId> reserved_names_;
+  std::pmr::vector<std::optional<SymbolId>> carry_pending_{&assembly_};
+  std::pmr::vector<ChildLink> links_{&assembly_};
+  std::pmr::vector<RegionTask> tasks_{&assembly_};
+  std::pmr::vector<NameId> name_order_{&assembly_};
+  std::pmr::vector<NameId> reserved_names_{&assembly_};
   std::size_t next_binding_name_ = 0;
-  std::vector<std::optional<std::size_t>> edge_ranges_;
-  std::vector<std::optional<StmtId>> loops_, regions_;
-  std::vector<std::optional<std::uint32_t>> forward_prefixes_;
+  std::pmr::vector<std::optional<std::size_t>> edge_ranges_{&assembly_};
+  std::pmr::vector<std::optional<StmtId>> loops_{&assembly_}, regions_{&assembly_};
+  std::pmr::vector<std::optional<std::uint32_t>> forward_prefixes_{&assembly_};
   std::optional<std::size_t> entry_range_;
   const IncomingCaptureTree* incoming_;
   const ExceptionTreeInput* exceptions_;
   std::optional<ExceptionTreeInput> checked_exceptions_;
-  std::vector<std::optional<SymbolId>> catch_symbols_;
-  std::vector<std::uint8_t> embedded_stage_entries_;
+  std::pmr::vector<std::optional<SymbolId>> catch_symbols_{&assembly_};
+  std::pmr::vector<std::uint8_t> embedded_stage_entries_{&assembly_};
   std::size_t field_snapshots_ = 0;
   std::size_t field_prefixes_ = 0;
   bool has_inline_close_operand_ = false;
   bool has_inline_literal_stages_ = false;
   bool has_close_field_tails_ = false;
-  std::vector<std::optional<std::size_t>> catch_ranges_, throw_ranges_;
+  std::pmr::vector<std::optional<std::size_t>> catch_ranges_{&assembly_}, throw_ranges_{&assembly_};
   RecoveryMode recovery_;
   const ClassInitializerTreeInput* class_input_ = nullptr;
   bool class_outer_ = false;

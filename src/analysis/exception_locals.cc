@@ -3,6 +3,7 @@
 
 #include "abcd/analysis/exception_locals.h"
 #include "capture_writes.h"
+#include "semantic_operation.h"
 
 #include <algorithm>
 #include <new>
@@ -12,14 +13,6 @@
 #include "abcd/analysis/environment_renewal.h"
 
 namespace abcd::analysis {
-namespace {
-bool Captures(const SemanticOperation& operation) {
-  return std::holds_alternative<FunctionCreation>(operation) ||
-         std::holds_alternative<ClassCreation>(operation) ||
-         std::holds_alternative<BufferedObjectCreation>(operation) ||
-         std::holds_alternative<BufferedArrayCreation>(operation);
-}
-}
 std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
     const ExceptionFlow& flow, const EnvironmentFlow& environments,
     std::span<const CapturePreservation> preserved, ClosureWrites writes, SendableStoreScopes sendable) {
@@ -55,7 +48,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       for (std::size_t i = 0; i < flow.instructions.size(); ++i) {
         const auto& instruction = flow.instructions[i];
         if (p == preserved.size() || preserved[p].pc > instruction.pc) continue;
-        if (preserved[p].pc != instruction.pc || !Captures(instruction.operation))
+        if (preserved[p].pc != instruction.pc || !CapturesEnvironment(instruction.operation))
           return fail(Error::kInvalidEnvironment, preserved[p].pc);
         effects[i] = &preserved[p];
         ++p;
@@ -110,7 +103,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       // current environment. Without a pure-data literal proof, treat the
       // buffered-object/array operations as capture-capable too.
       if (node.phase == ExceptionPhase::kBefore && environments.before[i] &&
-          Captures(instruction.operation)) {
+          CapturesEnvironment(instruction.operation)) {
         const auto* effect = effects.empty() ? nullptr : effects[node.instruction.value];
         if (effect && !effect->writes.empty()) {
           if (capture_writes.empty()) {
@@ -178,8 +171,8 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       const auto cell = cell_id(binding);
       const auto owner = plan.cells[cell.value].environment.value;
       if (owner >= allocations.size()) return fail(Error::kInvalidEnvironment, instruction.pc);
-      const bool store = std::holds_alternative<LexicalStore>(instruction.operation);
-      if (!store && !std::holds_alternative<LexicalLoad>(instruction.operation))
+      const bool store = IsSemanticOperation<LexicalStore>(instruction.operation);
+      if (!store && !IsSemanticOperation<LexicalLoad>(instruction.operation))
         return fail(Error::kInvalidEnvironment, instruction.pc);
       plan.accesses.push_back({node.instruction, cell, store ? LocalAccessKind::kStore : LocalAccessKind::kLoad});
       if (!store) continue;
@@ -210,7 +203,7 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       if (!std::holds_alternative<EnvironmentId>(binding.binding.environment)) continue;
       const auto& node = flow.nodes[binding.instruction];
       const auto& instruction = flow.instructions[node.instruction.value];
-      if (!std::holds_alternative<LexicalLoad>(instruction.operation)) continue;
+      if (!IsSemanticOperation<LexicalLoad>(instruction.operation)) continue;
       const auto cell = cell_id(binding);
       if (writes == ClosureWrites::kUnknown && may_write(cell))
         return fail(Error::kCapturedEnvironment, instruction.pc);
@@ -305,11 +298,11 @@ std::variant<ExceptionLocals, ExceptionLocalFailure> ProveExceptionLocals(
       if (sendable == SendableStoreScopes::kRetain) {
         std::size_t count = 0;
         for (const auto& instruction : flow.instructions) {
-          count += std::holds_alternative<SendableStore>(instruction.operation);
+          count += IsSemanticOperation<SendableStore>(instruction.operation);
         }
         result.sendable_stores.reserve(count);
         for (std::size_t i = 0; i < commits.size(); ++i) {
-          if (!commits[i] || !std::holds_alternative<SendableStore>(flow.instructions[i].operation))
+          if (!commits[i] || !IsSemanticOperation<SendableStore>(flow.instructions[i].operation))
             continue;
           const auto& scope = dominance->nodes[commits[i]->value];
           if (scope.begin)

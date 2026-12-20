@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_METHOD_PERFORMANCE_H_
 
 #include "abcd/abc/method_body.h"
+#include "../worker_context.h"
 
 #include <chrono>
 #include <ctime>
@@ -47,15 +48,15 @@ class MethodPerformanceSession {
  public:
   using Observer = void (*)(void*, const MethodPerformanceSample&) noexcept;
   MethodPerformanceSession(std::optional<abc::EntityOffset> target, Observer observer, void* state)
-      : prior_(active_), target_(target), observer_(observer), state_(state) { active_ = this; }
-  ~MethodPerformanceSession() { active_ = prior_; }
+      : prior_(Active()), target_(target), observer_(observer), state_(state) { Active() = this; }
+  ~MethodPerformanceSession() { Active() = prior_; }
   MethodPerformanceSession(const MethodPerformanceSession&) = delete;
   MethodPerformanceSession& operator=(const MethodPerformanceSession&) = delete;
 
  private:
   friend class MethodPerformanceFrame;
   friend class MethodPerformanceScope;
-  inline static thread_local MethodPerformanceSession* active_ = nullptr;
+  static MethodPerformanceSession*& Active() noexcept { return WorkerContext::Current().metrics; }
   MethodPerformanceSession* prior_;
   std::optional<abc::EntityOffset> target_;
   Observer observer_;
@@ -67,7 +68,7 @@ class MethodPerformanceSession {
 class MethodPerformanceScope {
  public:
   explicit MethodPerformanceScope(MethodPhase phase, bool outside_method = false)
-      : session_(MethodPerformanceSession::active_) {
+      : session_(MethodPerformanceSession::Active()) {
     if (!session_ || (!session_->selected_ && (!outside_method || session_->target_))) { session_ = nullptr; return; }
     // A production export has no active session. Keep its hot-path scopes
     // from building diagnostic samples that no observer can consume.
@@ -141,7 +142,7 @@ class MethodPerformanceScope {
 
 class MethodPerformanceFrame {
  public:
-  explicit MethodPerformanceFrame(abc::EntityOffset method) : session_(MethodPerformanceSession::active_) {
+  explicit MethodPerformanceFrame(abc::EntityOffset method) : session_(MethodPerformanceSession::Active()) {
     if (!session_) return;
     prior_ = session_->top_;
     selected_ = session_->selected_;

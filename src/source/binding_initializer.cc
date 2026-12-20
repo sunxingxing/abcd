@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "binding_normalization.h"
 #include "binding_storage.h"
 #include "recovery_changes.h"
@@ -42,6 +43,17 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+namespace abcd {
+source::FlowKindStorage& WorkerContext::RecoveryRows() {
+  if (!recovery_) {
+    // Keep the common arena path constant-initialized. Only a thread
+    // actually planning bindings needs the block pool and its destructor.
+    static thread_local source::FlowKindStorage rows;
+    recovery_ = &rows;
+  }
+  return *recovery_;
+}
+}
 namespace abcd::source {
 namespace {
 struct BindingUses {
@@ -82,24 +94,28 @@ class Initializers {
       : tree_(tree), loops_(loops), nullish_(nullish), original_(original), invocation_(invocation) {
     if(original_)CheckOriginalFlow(tree_,*original_);
     cells_=AnalyzeSourceCells(tree_);
-    plan_.statements.resize(tree.statements.size()); plan_.omitted.resize(tree.statements.size());
-    plan_.statement_values.resize(tree.statements.size());
-    plan_.loop_declarations.resize(tree.statements.size());
-    plan_.forwarded_values.resize(tree.statements.size());
-    plan_.literals.resize(tree.symbols.size());
-    plan_.read_literals.resize(tree.expressions.size());
-    plan_.read_bindings.resize(tree.symbols.size());
-    plan_.read_sources.resize(tree.expressions.size());
-    plan_.aliases.resize(tree.symbols.size());
-    plan_.storage.resize(tree.symbols.size());
-    plan_.undefined_stores.resize(tree.statements.size());
-    plan_.declaration_values.resize(tree.statements.size());
-    plan_.declaration_completions.resize(tree.statements.size());
-    plan_.replacements.resize(tree.expressions.size());
-    plan_.transports.resize(tree.expressions.size());
+    // These columns have one fixed shape and leave the planner together.
+    // Keep movable solver output and variable-length rows independently owned.
+    PackColumns(
+        ColumnSize{plan_.statements, tree.statements.size()},
+        ColumnSize{plan_.omitted, tree.statements.size()},
+        ColumnSize{plan_.statement_values, tree.statements.size()},
+        ColumnSize{plan_.loop_declarations, tree.statements.size()},
+        ColumnSize{plan_.forwarded_values, tree.statements.size()},
+        ColumnSize{plan_.literals, tree.symbols.size()},
+        ColumnSize{plan_.read_literals, tree.expressions.size()},
+        ColumnSize{plan_.read_bindings, tree.symbols.size()},
+        ColumnSize{plan_.read_sources, tree.expressions.size()},
+        ColumnSize{plan_.aliases, tree.symbols.size()},
+        ColumnSize{plan_.storage, tree.symbols.size()},
+        ColumnSize{plan_.undefined_stores, tree.statements.size()},
+        ColumnSize{plan_.declaration_values, tree.statements.size()},
+        ColumnSize{plan_.declaration_completions, tree.statements.size()},
+        ColumnSize{plan_.replacements, tree.expressions.size()},
+        ColumnSize{plan_.transports, tree.expressions.size()},
+        ColumnSize{plan_.entry_counts, loops.initializer_roots.size() + 1},
+        ColumnSize{plan_.child_counts, tree.children.size() + 1});
     completions_.resize(tree.expressions.size());
-    plan_.entry_counts.resize(loops.initializer_roots.size() + 1);
-    plan_.child_counts.resize(tree.children.size() + 1);
     container_parents_.resize(tree.statements.size());
     container_order_.resize(tree.statements.size());
     uses_.resize(tree.symbols.size()); projected_.resize(tree.statements.size());
@@ -190,7 +206,6 @@ class Initializers {
       return Finish();
     }
     IndexLiteralTexts();
-    IndexPrimitiveValues();
     IndexValueEquations();
     for(std::size_t i=0;i<uses_.size();++i){uses_[i].escaped=cells_.access[i]!=CellVisibility::kClosed;}
     for (const auto& alias : tree_.modules) {
@@ -318,13 +333,25 @@ class Initializers {
     unique_spellings_=std::move(spelling.unique);
     source_layout->spellings=std::move(spelling.bindings);
     source_layout->names=std::move(spelling.names);
-    source_layout_=std::move(source_layout);
-    const auto& shadowed=spelling.shadowed;
-    source_shadows_.resize(shadowed.size());std::size_t shadow_count=0;
-    for(std::size_t i=0;i<shadowed.size();++i) {
-      if(shadowed[i])source_shadows_[shadow_count++]={*shadowed[i],source_scope_regions_[tree_.symbols[i].scope.value],SymbolId{static_cast<std::uint32_t>(i)}};
+    // TreeScopeCheck numbers spelling groups in name order. With a single
+    // owner per group this also orders every future subset of retained names.
+    if (std::ranges::all_of(unique_spellings_, [](auto unique) { return unique != 0; })) {
+      auto& owners = source_layout->spelling_owners;
+      owners.resize(source_layout->spellings.size());
+      for (std::size_t i = 0; i < owners.size(); ++i) {
+        const auto spelling_id = source_layout->spellings[i].value;
+        RequireTree(spelling_id < owners.size(), TreeStructureError::kOwnership);
+        owners[spelling_id] = SymbolId{static_cast<std::uint32_t>(i)};
+      }
+    } else {
+      const auto& shadowed = spelling.shadowed;
+      source_shadows_.reserve(shadowed.size());
+      for (std::size_t i = 0; i < shadowed.size(); ++i) {
+        if (shadowed[i]) source_shadows_.push_back({*shadowed[i], source_scope_regions_[tree_.symbols[i].scope.value],
+                                                  SymbolId{static_cast<std::uint32_t>(i)}});
+      }
     }
-    source_shadows_.resize(shadow_count);
+    source_layout_ = std::move(source_layout);
     // Source entry identity is adapted once after capture/signature census.
     // Mapped arguments and unmodeled signature observations cannot ground a
     // stable value. Retained body writes are checked by the common value solver.
@@ -334,8 +361,10 @@ class Initializers {
       stable_entries_[i]=!uses_[i].escaped&&!uses_[i].outside_body&&
           ((kind==BindingKind::kParameter&&!mapped_arguments_)||kind==BindingKind::kFunctionSelf);}
     PrepareBindingScopes();
+    kind_scratch_.Acquire(WorkerContext::Current().RecoveryRows());
     method_.emplace(tree_, original_, std::span<const ExprId>(completions_).first(completion_count_),
-                    value_equations_, plan_.primitives);
+                    value_equations_, plan_.primitives, &kind_scratch_.arena);
+    method_->candidate.traversal = std::move(kind_scratch_.traversal);
     if(original_&&!original_->object_rests.empty()) {
       VerifyObjectRestSurface(tree_,*original_);
       auto retained=BuildProjectedFlow(plan_,declaration_sites_);
@@ -344,10 +373,11 @@ class Initializers {
       plan_.repeated_pattern_saves=std::move(retained.flow.repeated_pattern_saves);
       plan_.normal_stores=std::move(retained.expressions.normal_stores);
       plan_.evaluations=std::move(retained.expressions.evaluations);
+      kind_scratch_.Retire(retained);
       for(std::size_t i=0;i<loops_.initializer_roots.size();++i){plan_.entry_counts[i+1]=plan_.entry_counts[i]+!plan_.omitted[loops_.initializer_roots[i].statement.value];}
       return Finish();
     }
-    progress_.emplace(tree_.expressions.size(),tree_.statements.size(),tree_.symbols.size());
+    progress_.emplace(tree_.expressions.size(), tree_.statements.size(), tree_.symbols.size(), &kind_scratch_.arena);
     do {
       RunStage();
       Reach(RecoveryBarrier::kStorage);
@@ -411,7 +441,13 @@ class Initializers {
  private:
   using Pass=RecoveryPass;
   enum class DeclarationPlacement {kStatement,kLoop};
-  using ExpressionFacts=RecoveryExpressions;
+  using ExpressionFacts=RecoveryExpressionFacts;
+  struct BindingExtent {
+    std::optional<std::size_t> first;
+    std::size_t last = 0;
+    std::size_t writes = 0;
+    bool outside = false;
+  };
   // All event-indexed and expression facts belong to one immutable projection.
   // A semantic commit destroys this aggregate, so adding an analysis cannot
   // accidentally omit its invalidation. Proved spelling-only edits may transfer
@@ -421,6 +457,25 @@ class Initializers {
     ProjectionRevision revision;
     std::optional<RecoveryProjection> projection;
     std::optional<ProjectionAnalyses> analyses;
+    // Only the immutable reference stream and lexical owner census enter
+    // this index. An accepted trial starts with its own empty index.
+    std::optional<std::vector<BindingExtent>> extents;
+    // Placement and storage consume the same immutable projection. The
+    // first consumer takes its order once. An unsuccessful storage trial
+    // must not force declaration selection to rebuild the dominator tree.
+    std::optional<FlowInitializationOrder> placement;
+    const FlowDominance* ExistingDominance() {
+      return placement ? &Placement().order : projection->PlacementDominance();
+    }
+    FlowInitializationOrder& Placement() {
+      if (!placement) {
+        auto result = projection->TakePlacementOrder();
+        if (const auto* error = std::get_if<TreeStructureError>(&result)) throw *error;
+        placement.emplace(std::get<FlowInitializationOrder>(std::move(result)));
+      }
+      RequireTree(placement->order.Matches(projection->flow), TreeStructureError::kOwnership);
+      return *placement;
+    }
   };
   ProjectionFacts& CurrentFacts() const {
     RequireAnalysis();
@@ -530,7 +585,7 @@ class Initializers {
     }
     if (facts_ && facts_->projection) {
       facts_->analyses.reset();
-      kind_scratch_.graph.Retire(facts_->projection->flow);
+      kind_scratch_.Retire(*facts_->projection);
     }
     facts_.reset();
   }
@@ -540,18 +595,16 @@ class Initializers {
     ExprId assignment;
     FlowPoint completion;
   };
-  std::vector<std::optional<DeclarationCandidate>> DeclarationCandidates() const {
-    std::vector<std::optional<DeclarationCandidate>> candidates;
-    candidates.resize(uses_.size());
+  std::pmr::vector<std::optional<DeclarationCandidate>> DeclarationCandidates(PhaseArena& scratch) const {
+    std::pmr::vector<std::optional<DeclarationCandidate>> candidates{&scratch};
     bool candidate=false;
     for(const auto& use:uses_) {
-      candidate |= use.declaration && !use.escaped && !use.generation_storage;
+      if (use.declaration && !use.escaped && !use.generation_storage) { candidate=true; break; }
     }
     if(!candidate)return candidates;
     const auto& flow=CurrentFlow();
     const auto& expressions=AnalyzeExpressions();
     {
-      std::optional<FlowDominance> local;
       const FlowDominance* order = nullptr;
       std::optional<SymbolId> single;
       for(const auto& definition:flow.definitions) {
@@ -569,20 +622,16 @@ class Initializers {
         const auto* effect=std::get_if<ExpressionStmt>(&tree_.statements[statement.value].statement);
         if(!owner || !effect || expressions.roots[effect->expression.value]!=*definition.write)continue;
         const DeclarationCandidate choice{{statement,*owner},*definition.write,definition.point};
+        if (candidates.empty()) candidates.resize(uses_.size());
         auto& selected=candidates[definition.binding.value];
         if (!single) {
           single = definition.binding;
           selected = choice;
           continue;
         }
-        if (!order) order = CurrentFacts().projection->PlacementDominance();
-        if (!order) {
-          auto analyzed=AnalyzeFlowDominance(flow);
-          if(const auto* error=std::get_if<TreeStructureError>(&analyzed))throw *error;
-          order = &local.emplace(std::get<FlowDominance>(std::move(analyzed)));
-        }
-        const auto position=order->tree.nodes[definition.point.value].begin;
-        const auto previous=selected?order->tree.nodes[selected->completion.value].begin:0;
+        if (!order) order = &CurrentFacts().Placement().order;
+        const auto position=order->Tree().nodes[definition.point.value].begin;
+        const auto previous=selected?order->Tree().nodes[selected->completion.value].begin:0;
         // An ancestor precedes its descendants in dominator preorder. A valid
         // initializer must dominate every write, including other candidates;
         // therefore only the earliest candidate can satisfy all references.
@@ -592,7 +641,7 @@ class Initializers {
       }
       // A single completion needs no new tree. Use the existing proof
       // when available, otherwise search for a bypass.
-      if (single && !order) order = CurrentFacts().projection->PlacementDominance();
+      if (single && !order) order = CurrentFacts().ExistingDominance();
       // Several completions share one dominator tree and its preorder.
       if (!order) {
         if (single) {
@@ -603,7 +652,7 @@ class Initializers {
       }
       for(const auto& reference:flow.references) {
         auto& selected=candidates[reference.binding.value];
-        if(selected && order->tree.nodes[reference.point.value].begin &&
+        if(selected && order->Tree().nodes[reference.point.value].begin &&
             !order->Dominates(selected->completion,reference.point))selected.reset();
       }
     }
@@ -612,11 +661,11 @@ class Initializers {
   }
   void Declarations(DeclarationPlacement placement) {
     RequireAnalysis();
-    const auto candidates=DeclarationCandidates();
-    std::optional<std::vector<BindingExtent>> extents;
+    PhaseArena scratch;
+    const auto candidates=DeclarationCandidates(scratch);
+    std::span<const BindingExtent> extents;
     const RecoveryFlow* flow = nullptr;
-    std::vector<DeclarationEdit> proposed;
-    std::size_t count=0;
+    std::pmr::vector<DeclarationEdit> proposed{&scratch};
     for (std::size_t i = 0; i < uses_.size(); ++i) {
       const auto& use = uses_[i];
       if(!use.declaration || use.generation_storage)continue;
@@ -633,7 +682,8 @@ class Initializers {
         const auto* owner=std::get_if<BlockStmt>(&tree_.statements[container->value].statement);
         if(!owner || owner->scope!=tree_.symbols[i].scope)continue;
         site=DeclarationSite{statement,*container};assignment=effect.expression;
-      } else if(const auto& selected=candidates[i]) {
+      } else if(!candidates.empty() && candidates[i]) {
+        const auto& selected = candidates[i];
         site=selected->site;assignment=selected->assignment;
       }
       if(!site || loops_.initializer_owners[site->statement.value].has_value()!=(placement==DeclarationPlacement::kLoop))
@@ -646,33 +696,37 @@ class Initializers {
       if (use.escaped) {
         if (!LegacyConfined(use,site->container)) continue;
       } else {
-        if (!extents) extents.emplace(RetainedExtents());
-        if (!Confined((*extents)[i],site->container)) continue;
+        if (extents.empty()) extents = RetainedExtents();
+        if (!Confined(extents[i],site->container)) continue;
       }
-      if (proposed.empty()) proposed.resize(uses_.size());
       // Final declaration spelling consumes later writes.
-      proposed[count++] = {*site,
-          {SymbolId{static_cast<std::uint32_t>(i)}, *assignment, DeclarationKind::kLet},*binding.declaration};
+      proposed.push_back({*site,
+          {SymbolId{static_cast<std::uint32_t>(i)}, *assignment, DeclarationKind::kLet},*binding.declaration});
     }
     // A native for initializer declares a single suffix. Choose it when
     // semantic root edits have settled, so retiring original declarations
     // cannot leave a live prefix assignment without its cell.
-    std::vector<std::uint8_t> prefix;
-    if(count && placement==DeclarationPlacement::kLoop) {
+    if (proposed.empty()) return;
+    const auto count = proposed.size();
+    std::pmr::vector<std::uint8_t> prefix{&scratch};
+    if(placement==DeclarationPlacement::kLoop) {
+      prefix.resize(plan_.statements.size());
       [&] {
-        std::vector<std::optional<BindingInitializer>> trial;
-        trial.resize(plan_.statements.size());
-        std::copy(plan_.statements.begin(),plan_.statements.end(),trial.begin());
+        PhaseArena trial_memory;
+        std::pmr::vector<std::optional<BindingInitializer>> trial(
+            plan_.statements.begin(), plan_.statements.end(), &trial_memory);
         for(std::size_t i=0;i<count;++i){trial[proposed[i].previous.value].reset();trial[proposed[i].site.statement.value]=proposed[i].initializer;}
         auto candidate=BindingPlanView{plan_};candidate.statements=trial;
         const auto entries=LoopDeclarationsFor(candidate);
-        prefix.resize(plan_.statements.size());
         for(const auto& entry:entries.entries){if(!entry.loop)prefix[entry.statement.value]=1;}
       }();
     }
-    std::size_t accepted=0;
-    for(std::size_t i=0;i<count;++i) {
-      if(prefix.empty() || !prefix[proposed[i].site.statement.value])proposed[accepted++]=proposed[i];
+    std::size_t accepted=count;
+    if (!prefix.empty()) {
+      accepted=0;
+      for(std::size_t i=0;i<count;++i) {
+        if(!prefix[proposed[i].site.statement.value])proposed[accepted++]=proposed[i];
+      }
     }
     if(!accepted)return;
     // All placements are one source proposal. Rebuild grammar, allocations,
@@ -779,7 +833,8 @@ class Initializers {
     for(std::size_t i=0;i<plan_.statements.size();++i){candidate |= eligible(i);}
     if(!candidate)return;
     const auto& flow=CurrentFlow();const auto& expressions=AnalyzeExpressions();
-    std::vector<std::size_t> writes;std::vector<std::optional<ExprId>> initializers;
+    PhaseArena pass_rows;
+    std::pmr::vector<std::size_t> writes{&pass_rows};std::pmr::vector<std::optional<ExprId>> initializers{&pass_rows};
     writes.resize(uses_.size());initializers.resize(uses_.size());
     for(const auto& reference:flow.references) {
       if(reference.kind==FlowReferenceKind::kWrite)++writes[reference.binding.value];
@@ -788,7 +843,7 @@ class Initializers {
       if(definition.kind==FlowDefinitionKind::kInitializer)
         initializers[definition.binding.value]=definition.write;
     }
-    std::vector<StmtId> proposed;proposed.resize(plan_.statements.size());std::size_t count=0;
+    std::pmr::vector<StmtId> proposed{&pass_rows};proposed.resize(plan_.statements.size());std::size_t count=0;
     for(std::size_t i=0;i<plan_.statements.size();++i) {
       if(!eligible(i))continue;
       const auto& declaration=*plan_.statements[i];const auto root=plan_.Storage(declaration.symbol);
@@ -833,22 +888,23 @@ class Initializers {
     // guess from a literal/sequence shape. Keep all left evaluation and value.
     // Replacement preserves GetValue and suppresses NamedEvaluation. Printer
     // consumes this decision and only projects the removed origin ranges.
-    std::size_t capacity=0;
-    for(std::size_t i=0;i<tree_.expressions.size();++i) {
-      if(!plan_.replacements[i] &&
-          (std::holds_alternative<SequenceExpr>(tree_.expressions[i].expression)||
-           std::holds_alternative<FlowLogicalValue>(value_equations_[i])))++capacity;
-    }
-    if(!capacity)return;
+    // Overrides cannot introduce a sequence or a logical equation. Keep
+    // method order and recheck the current plan before consuming any facts.
+    const auto first = std::ranges::find_if(operand_sites_, [&](ExprId id) {
+      return !plan_.replacements[id.value];
+    });
+    if (first == operand_sites_.end()) return;
     const auto& facts=AnalyzeExpressions();
     const auto& flow=CurrentFlow();
     struct OperandElision { ExprId expression,value; };
-    std::vector<OperandElision> proposed;proposed.resize(capacity);std::size_t count=0;
+    PhaseArena operand_rows;
+    std::pmr::vector<OperandElision> proposed{&operand_rows};
+    proposed.reserve(static_cast<std::size_t>(operand_sites_.end() - first));
     const RecoveryExpressionInput input{plan_, value_equations_,
         std::span<const ExprId>(completions_).first(completion_count_), original_, {},
         method_ ? method_->Order() : nullptr};
     {
-      std::vector<std::uint8_t> retained;
+      std::pmr::vector<std::uint8_t> retained{&operand_rows};
       const bool has_retained = !flow.original_evaluation_demand.empty() ||
           !flow.stage_boundaries.empty() || !flow.result_stage_boundaries.empty();
       const auto propose = [&](ExprId site, ExprId kept, ExprId discarded) {
@@ -856,14 +912,15 @@ class Initializers {
           // A constant branch result can make one arm unreachable. Its
           // original stage/evaluation correspondence is still needed by the
           // next projection unless an independent proof retires that port.
-          if (retained.empty()) retained = IndexRetainedRecoverySubtrees(tree_, input, flow);
+          if (retained.empty()) IndexRetainedRecoverySubtrees(tree_, input, flow, retained);
           if (retained[discarded.value]) return;
         }
-        proposed[count++] = {site, kept};
+        proposed.push_back({site, kept});
       };
-      for (std::size_t i = 0; i < tree_.expressions.size(); ++i) {
+      for (auto it = first; it != operand_sites_.end(); ++it) {
+        const auto id = *it;
+        const auto i = id.value;
         if (plan_.replacements[i]) continue;
-        const ExprId id{static_cast<std::uint32_t>(i)};
         const auto equation = ProjectedRecoveryEquation(input, id);
         if (const auto* logical = std::get_if<FlowLogicalValue>(&equation)) {
           RequireTree(logical->left.value < flow.normal_truths.size(), TreeStructureError::kOwnership);
@@ -881,29 +938,34 @@ class Initializers {
           propose(id, sequence->left, sequence->right);
       }
     }
-    for(std::size_t i=0;i<count;++i) {
-      const auto& edit=proposed[i];
+    for(const auto& edit : proposed) {
       Edit<RecoveryField::kReplacements>(edit.expression,edit.value);
     }
   }
   void ProjectStatementValues() {
     const auto& facts=CurrentStatements();const auto& flow=CurrentFlow();
     struct Proposal {StmtId statement;ExprId value;};
-    std::vector<Proposal> proposed;proposed.resize(flow.statement_order.size());std::size_t count=0;
+    PhaseArena scratch;
+    std::pmr::vector<Proposal> proposed{&scratch};
     for(const auto id:flow.statement_order) {
       const auto& statement=*flow.statement_semantics[id.value];
-      if(statement.entry_value&&!plan_.statement_values[id.value]&&facts.residuals[id.value].Inert())
-        proposed[count++]={id,*statement.entry_value};
+      if(statement.entry_value&&!plan_.statement_values[id.value]&&facts.rows[id.value].residual.Inert())
+        proposed.push_back({id,*statement.entry_value});
     }
-    for(std::size_t i=0;i<count;++i){const auto& edit=proposed[i];Edit<RecoveryField::kStatementValues>(edit.statement,edit.value);}
+    for(const auto& edit:proposed) Edit<RecoveryField::kStatementValues>(edit.statement,edit.value);
   }
   void OmitInertStatements() {
-    const auto omitted = PlanInertStatements(CurrentStatements());
-    // The pass publishes a complete proposal before changing the projection.
-    // No subsequent statement observes a partly applied omission batch.
-    for (const auto statement : omitted) {
-      Edit<RecoveryField::kOmissions>(statement,1);
+    const auto& facts = CurrentStatements();
+    const auto& flow = CurrentFlow();
+    PhaseArena scratch;
+    std::pmr::vector<StmtId> omitted{&scratch};
+    for (const auto id : flow.statement_order) {
+      // Grammar retention is independent of observable computation.
+      if (flow.statement_semantics[id.value]->retention == FlowStatementRetention::kOptional &&
+          facts.rows[id.value].full.Inert()) omitted.push_back(id);
     }
+    // Edits invalidate the borrowed projection. Publish only after traversal.
+    for (const auto statement : omitted) Edit<RecoveryField::kOmissions>(statement, 1);
   }
   std::size_t ProjectionCapacity() {
     RequireTree(cells_.captures.size()<=std::numeric_limits<std::size_t>::max()-tree_.expressions.size(),TreeStructureError::kResourceLimit);
@@ -915,10 +977,11 @@ class Initializers {
     StmtId source_owner, destination;
   };
   std::size_t CollectSnapshotOperandMoves(const RecoveryFlow& flow,
-      std::vector<SnapshotOperandMove>& candidates, std::span<SnapshotMove> moves,
-      std::span<StmtId> source_owners, std::vector<SourceRetentionDemand>& dependencies) {
+      std::pmr::vector<SnapshotOperandMove>& candidates, std::span<SnapshotMove> moves,
+      std::span<StmtId> source_owners, std::pmr::vector<SourceRetentionDemand>& dependencies) {
     if (candidates.empty()) return 0;
-    std::vector<std::size_t> order;
+    PhaseArena snapshot_rows;
+    std::pmr::vector<std::size_t> order{&snapshot_rows};
     order.resize(tree_.statements.size());
     for (std::size_t i = 0; i < flow.statement_order.size(); ++i) {
       order[flow.statement_order[i].value] = i;
@@ -927,11 +990,11 @@ class Initializers {
       return std::pair{a.destination, order[a.operand.initializer.value]} <
           std::pair{b.destination, order[b.operand.initializer.value]};
     });
-    std::vector<FlowSnapshotOperand> sequence;
-    std::vector<std::uint8_t> visits;
+    std::pmr::vector<FlowSnapshotOperand> sequence{&snapshot_rows};
+    std::pmr::vector<std::uint8_t> visits{&snapshot_rows};
     sequence.resize(candidates.size());
     visits.resize(flow.events.size());
-    std::vector<std::optional<FlowPoint>> writes(flow.bindings.size());
+    std::pmr::vector<std::optional<FlowPoint>> writes(flow.bindings.size(), &snapshot_rows);
     RequireTree(candidates.size() <= std::numeric_limits<std::size_t>::max() / 2,
                 TreeStructureError::kResourceLimit);
     dependencies.resize(candidates.size() * 2);
@@ -978,7 +1041,8 @@ class Initializers {
     if(!candidate)return;
     const auto& flow=CurrentFlow();
     const auto& coverage = CurrentAnalyses(RecoveryFact::kLiveness).Coverage();
-    std::vector<const FlowDefinition*> definitions;
+    PhaseArena pass_rows;
+    std::pmr::vector<const FlowDefinition*> definitions{&pass_rows};
     definitions.resize(uses_.size());
     for(std::size_t i=0;i<flow.definitions.size();++i) {
       const auto& definition=flow.definitions[i];
@@ -986,10 +1050,10 @@ class Initializers {
           (definition.kind==FlowDefinitionKind::kAssignment||definition.kind==FlowDefinitionKind::kInitializer))
         definitions[definition.binding.value]=&definition;
     }
-    std::vector<const FlowReference*> reads,stores;
-    std::vector<std::size_t> counts, write_counts;
-    std::vector<std::uint8_t> bound;
-    std::vector<std::optional<StmtId>> scope_containers, environments;
+    std::pmr::vector<const FlowReference*> reads{&pass_rows}, stores{&pass_rows};
+    std::pmr::vector<std::size_t> counts{&pass_rows}, write_counts{&pass_rows};
+    std::pmr::vector<std::uint8_t> bound{&pass_rows};
+    std::pmr::vector<std::optional<StmtId>> scope_containers{&pass_rows}, environments{&pass_rows};
     reads.resize(uses_.size()); counts.resize(uses_.size());
     stores.resize(uses_.size());write_counts.resize(uses_.size());
     for(const auto& reference:flow.references) {
@@ -1017,10 +1081,10 @@ class Initializers {
       }
       return *motion;
     };
-    std::vector<SnapshotMove> proposed;
-    std::vector<SnapshotOperandMove> operands;
+    std::pmr::vector<SnapshotMove> proposed{&pass_rows};
+    std::pmr::vector<SnapshotOperandMove> operands{&pass_rows};
     std::size_t operand_count = 0;
-    std::vector<StmtId> source_owners;source_owners.resize(uses_.size());
+    std::pmr::vector<StmtId> source_owners{&pass_rows};source_owners.resize(uses_.size());
     proposed.resize(uses_.size());std::size_t count=0;
     for (std::size_t i = 0; i < uses_.size(); ++i) {
       // Count retained writes in the same projection as read coverage and
@@ -1096,7 +1160,7 @@ class Initializers {
       source_owners[count]=*old_owner;
       proposed[count++]=move;
     }
-    std::vector<SourceRetentionDemand> operand_dependencies;
+    std::pmr::vector<SourceRetentionDemand> operand_dependencies{&pass_rows};
     if (count == 0 && operand_count) {
       operands.resize(operand_count);
       count = CollectSnapshotOperandMoves(flow, operands, proposed, source_owners, operand_dependencies);
@@ -1131,7 +1195,7 @@ class Initializers {
       environments[id.value] = bound[id.value] || !parent ? id : environments[parent->value];
     }
     proposed.resize(count);
-    std::vector<SnapshotSelection> selections;selections.resize(count);
+    std::pmr::vector<SnapshotSelection> selections{&pass_rows};selections.resize(count);
     std::fill(selections.begin(),selections.end(),SnapshotSelection::kForward);
     const auto prepare=[&]() {
       auto planned=PlanSnapshotProjection(plan_,proposed,selections,undefined_value_);
@@ -1140,7 +1204,7 @@ class Initializers {
       return delta;
     };
     const auto verify = [&](const RecoveryProjection& trial) {
-      std::vector<SourceNameQuery> queries;
+      std::pmr::vector<SourceNameQuery> queries{&pass_rows};
       RequireTree(trial.flow.references.size()<=std::numeric_limits<std::size_t>::max()-trial.flow.names.size(),TreeStructureError::kResourceLimit);
       queries.resize(trial.flow.references.size()+trial.flow.names.size());std::size_t size=0;
       for(const auto& reference:trial.flow.references) {
@@ -1159,7 +1223,7 @@ class Initializers {
       const auto& projected=trial.flow;
       RequireTree(count <= std::numeric_limits<std::size_t>::max() - operand_dependencies.size(),
                   TreeStructureError::kResourceLimit);
-      std::vector<SourceRetentionDemand> demands;
+      std::pmr::vector<SourceRetentionDemand> demands{&pass_rows};
       demands.resize(count + operand_dependencies.size());
       std::copy(operand_dependencies.begin(), operand_dependencies.end(), demands.begin());
       std::size_t demand_count = operand_dependencies.size();
@@ -1206,7 +1270,7 @@ class Initializers {
       if (forwards == selections.size())
         accepted.emplace(check(std::move(delta), std::move(trial)));
       else
-        kind_scratch_.graph.Retire(trial.flow);
+        kind_scratch_.Retire(trial);
     }
     if (forwards == 0) return;
     if (!accepted) {
@@ -1228,7 +1292,7 @@ class Initializers {
     private_bindings_.resize(uses_.size());
     for (std::size_t i = 0; i < uses_.size(); ++i) {
       private_bindings_[i] = PrivateDefinitionStorage(i);
-      has_private_bindings_ |= private_bindings_[i];
+      has_private_bindings_ |= private_bindings_[i] != 0;
       const auto scope = tree_.symbols[i].scope;
       const auto region = source_scope_regions_[scope.value];
       auto& binding = original_binding_scopes_[i];
@@ -1269,7 +1333,10 @@ class Initializers {
       const DeclarationExpressionSource* declaration = nullptr) const {
     RequireAnalysis();
     RequireTree(sites.size() == uses_.size() && method_.has_value(), TreeStructureError::kOwnership);
-    std::vector<SourceBindingScope> overlay;
+    // BuildCandidate consumes this overlay synchronously. Rebuild from
+    // the original scopes even after a rejected proposal.
+    auto& overlay = projected_scopes_;
+    overlay.clear();
     for (std::size_t i = 0; i < sites.size(); ++i) {
       const auto& site = sites[i];
       if (!site || !candidate.statements[site->statement.value]) continue;
@@ -1325,7 +1392,7 @@ class Initializers {
       result = std::move(completed);
     }
     loop_entries.reset();loop_declarations.reset();
-    std::vector<SourceBindingScope>{}.swap(overlay);
+    overlay.clear();
     return result;
   }
   const RecoveryProjection& CurrentProjection() const {
@@ -1357,7 +1424,8 @@ class Initializers {
     if (!facts.analyses) {
       (void)CurrentProjection();
       facts.analyses.emplace(detail::ProjectionInputs{
-          *facts.projection, plan_, tree_, value_equations_, undefined_value_, cost_});
+          *facts.projection, plan_, tree_, value_equations_, undefined_value_, cost_,
+          FlowReadLayout::kEmittedReferences, &kind_scratch_.binding_buffers.paths, &kind_scratch_});
     }
     return *facts.analyses;
   }
@@ -1485,7 +1553,8 @@ class Initializers {
     if (!candidate) return;
     const auto& flow=CurrentFlow();
     const auto& liveness=CurrentLiveness();
-    std::vector<BindingPreference> preferences;
+    PhaseArena pass_rows;
+    std::pmr::vector<BindingPreference> preferences{&pass_rows};
     preferences.resize(original_preferences_->pairs.size());
     for(std::size_t i=0;i<preferences.size();++i) {
       const auto pair=original_preferences_->pairs[i];
@@ -1495,10 +1564,8 @@ class Initializers {
     if (const auto* error = std::get_if<TreeStructureError>(&analyzed)) throw *error;
     auto facts = std::get<BindingInterference>(std::move(analyzed));
     schedule_.RequireFact(RecoveryFact::kInitializations);
-    auto order = CurrentFacts().projection->TakePlacementOrder();
-    if (const auto* error = std::get_if<TreeStructureError>(&order)) throw *error;
-    auto initialization_order = std::get<FlowInitializationOrder>(std::move(order));
-    std::vector<StorageBinding> bindings;bindings.resize(uses_.size());
+    auto& initialization_order = CurrentFacts().Placement();
+    std::pmr::vector<StorageBinding> bindings{&pass_rows};bindings.resize(uses_.size());
     for(std::size_t i=0;i<bindings.size();++i) {
       const SymbolId symbol{static_cast<std::uint32_t>(i)};
       const auto& site=declaration_sites_[i];
@@ -1511,7 +1578,7 @@ class Initializers {
       if(const auto region=flow.BindingRegion(symbol))
         bindings[i].binding_region=flow.SourceRegions()[region->value];
       if(const auto point=initialization_order.declarations[i]) {
-        const auto node=initialization_order.order.tree.nodes[point->value];
+        const auto node=initialization_order.order.Tree().nodes[point->value];
         if(node.begin) {
           bindings[i].initialization_order=node.begin;
           bindings[i].initialized_region=CompletionRegion{node.begin,node.end};
@@ -1521,16 +1588,16 @@ class Initializers {
     // Representative choice consumes the same actual locations and completion
     // dominance as the later lifetime/initialization proofs. Aggregate each
     // coordinate domain once; do not walk a graph per slot or mix the domains.
-    std::vector<StorageReference> name_references;name_references.resize(flow.source_shadows.empty()?0:flow.references.size());
+    std::pmr::vector<StorageReference> name_references{&pass_rows};name_references.resize(flow.source_shadows.empty()?0:flow.references.size());
     std::size_t located=0;
-    std::vector<StorageShadow> shadows;shadows.resize(flow.source_shadows.size());
+    std::pmr::vector<StorageShadow> shadows{&pass_rows};shadows.resize(flow.source_shadows.size());
     for(std::size_t i=0;i<shadows.size();++i) {
       const auto& shadow=flow.source_shadows[i];
       shadows[i]={shadow.binding,shadow.region?std::optional{flow.SourceRegions()[shadow.region->value]}:std::nullopt};
     }
     for(const auto& reference:flow.references) {
       auto& binding=bindings[reference.binding.value];
-      const auto completion=initialization_order.order.tree.nodes[reference.point.value].begin;
+      const auto completion=initialization_order.order.Tree().nodes[reference.point.value].begin;
       if(completion) {
         const CompletionRegion observed{completion,completion+1};
         if(binding.reachable_references)binding.reachable_references=CompletionRegion{
@@ -1554,7 +1621,7 @@ class Initializers {
     if(!sharing)return;
     // Candidate storage asks additional states of the SAME immutable flow.
     // Query demand is distinct from a plan mutation or manual stale refresh.
-    std::vector<LiveBinding> initialization_queries;
+    std::pmr::vector<LiveBinding> initialization_queries{&pass_rows};
     RequireTree(flow.references.size()<=std::numeric_limits<std::size_t>::max()-flow.definitions.size(),TreeStructureError::kResourceLimit);
     const auto occurrences=flow.references.size()+flow.definitions.size();
     RequireTree(occurrences<=std::numeric_limits<std::size_t>::max()-flow.references.size(),TreeStructureError::kResourceLimit);
@@ -1574,16 +1641,16 @@ class Initializers {
     auto candidate_initialized=AnalyzeFlowInitializationQueries(flow,std::span<const LiveBinding>{initialization_queries}.first(queried),
         std::move(initialization_order));
     if(const auto* error=std::get_if<TreeStructureError>(&candidate_initialized))throw *error;
-    const auto& candidate_initialization=std::get<FlowInitializations>(candidate_initialized);
+    auto& candidate_initialization=std::get<FlowInitializations>(candidate_initialized);
     // Initialization preservation is member-local with fixed representatives.
     // Its owned actions remain valid if name/lifetime closure retains a subset;
     // there is no graph or plan mutation between these independent analyses.
     auto initialized=PlanStorageInitializations(flow,liveness,candidate_initialization,proposed);
     if(const auto* error=std::get_if<TreeStructureError>(&initialized))throw *error;
     const auto& initialization=std::get<StorageInitializations>(initialized);
-    std::vector<SourceRetirement> candidates_mask;
-    std::vector<SourceRetirementQuery> references;
-    std::vector<SourceRetentionDemand> demands;
+    std::pmr::vector<SourceRetirement> candidates_mask{&pass_rows};
+    std::pmr::vector<SourceRetirementQuery> references{&pass_rows};
+    std::pmr::vector<SourceRetentionDemand> demands{&pass_rows};
     RequireTree(occurrences<=std::numeric_limits<std::size_t>::max()-proposed.size(),TreeStructureError::kResourceLimit);
     candidates_mask.resize(proposed.size());references.resize(occurrences);demands.resize(occurrences+proposed.size());
     std::size_t count=0,demand_count=0;
@@ -1604,6 +1671,9 @@ class Initializers {
           !candidate_initialization.Completed(reference.binding,reference.point)||
           !flow.BindingInScope(*root,reference.owner))demands[demand_count++]={reference.binding,{}};
     }
+    // Completed() has consumed the query-specific states. Return only the
+    // topology and declaration anchors, never completion evidence.
+    initialization_order = std::move(static_cast<FlowInitializationOrder&>(candidate_initialization));
     // A live undefined initialization becomes a write to the retained slot.
     // Check its actual declaration occurrence in the same final namespace;
     // keeping its old binding removes that proposed write without changing any
@@ -1622,8 +1692,8 @@ class Initializers {
     // placeholders. Own every remap before commit; shared initialization/liveness
     // decides whether its undefined value needs a successful slot write.
     struct StorageCompletion {StmtId statement;std::optional<SymbolId> write;};
-    std::vector<StorageCompletion> completions;
-    std::vector<std::optional<ExprId>> retained_values;
+    std::pmr::vector<StorageCompletion> completions{&pass_rows};
+    std::pmr::vector<std::optional<ExprId>> retained_values{&pass_rows};
     retained_values.resize(tree_.statements.size());
     // Storage renames definitions which still exist in the current model.
     // A retired initializer may retain only its RHS evaluation; consulting
@@ -1692,18 +1762,18 @@ class Initializers {
       local = AnalyzeRecoveryValueIdentities(tree_, input);
       bindings = local->bindings;
     }
-    const auto replacements = PlanStoredResultElisions(bindings);
-    std::vector<StmtId> declaration_values;
-    declaration_values.resize(plan_.declaration_values.size());std::size_t count=0;
+    PhaseArena declaration_rows;
+    const auto replacements = PlanStoredResultElisions(bindings, declaration_rows);
+    std::pmr::vector<StmtId> declaration_values{&declaration_rows};
     for(std::size_t i=0;i<plan_.declaration_values.size();++i) {
       const auto& value=plan_.declaration_values[i];
       if(value && value->target && bindings[value->value.value]==plan_.Storage(*value->target))
-        declaration_values[count++]={static_cast<std::uint32_t>(i)};
+        declaration_values.push_back(StmtId{static_cast<std::uint32_t>(i)});
     }
     ApplyStoredResultElisions(replacements);
-    for(std::size_t i=0;i<count;++i) {
-      auto value=*plan_.declaration_values[declaration_values[i].value];value.target.reset();
-      Edit<RecoveryField::kDeclarationValues>(declaration_values[i],value);
+    for(const auto id : declaration_values) {
+      auto value=*plan_.declaration_values[id.value];value.target.reset();
+      Edit<RecoveryField::kDeclarationValues>(id,value);
     }
   }
   const ExpressionFacts& AnalyzeExpressions() const {
@@ -1714,7 +1784,8 @@ class Initializers {
     // Intern equal UTF-16 values once, independent of projection revisions. Avoid rescanning long text
     // at each join.
     literal_texts_.resize(tree_.texts.size());
-    std::vector<TextId> order;order.resize(tree_.texts.size());
+    PhaseArena pass_rows;
+    std::pmr::vector<TextId> order{&pass_rows};order.resize(tree_.texts.size());
     for(std::size_t i=0;i<order.size();++i){order[i]={static_cast<std::uint32_t>(i)};}
     const auto compare=[&](TextId left,TextId right) {
       const auto& a=tree_.texts[left.value];const auto& b=tree_.texts[right.value];
@@ -1730,61 +1801,72 @@ class Initializers {
       previous=id;
     }
   }
-  void IndexPrimitiveValues() {
-    expression_primitives_.resize(tree_.expressions.size());
-    std::size_t count=1;  // ECMA-262 empty lexical declaration initializes undefined.
-    for(const auto& expression:tree_.expressions){count+=std::holds_alternative<TreeLiteral>(expression.expression);}
-    RequireTree(count<=std::numeric_limits<std::uint32_t>::max(),TreeStructureError::kResourceLimit);
-    plan_.primitives.resize(count);
-    std::uint32_t next=0;undefined_value_={next++};plan_.primitives[undefined_value_.value]=UndefinedLiteral{};
-    for(std::size_t i=0;i<tree_.expressions.size();++i) {
-      if(const auto* literal=std::get_if<TreeLiteral>(&tree_.expressions[i].expression)) {
-        const PrimitiveId id{next++};expression_primitives_[i]=id;auto value=*literal;
-        if(auto* text=std::get_if<TextId>(&value))*text=literal_texts_[text->value];
-        plan_.primitives[id.value]=value;
-      }
-    }
-  }
   void IndexValueEquations() {
-    // Immutable source instruction meaning, adapted once. Projection below
-    // transports committed replacements/storage/value identities; it never
-    // re-infers language meaning from a rewritten syntax shape.
-    value_equations_.resize(tree_.expressions.size());
+    // Count once for exact storage. Literal IDs and operand sites follow
+    // the same expression order as the immutable instruction equations.
+    std::size_t primitives = 1;  // Empty lexical declaration initializes undefined.
+    std::size_t sites = 0;
+    for (const auto& entry : tree_.expressions) {
+      primitives += std::holds_alternative<TreeLiteral>(entry.expression);
+      sites += std::holds_alternative<SequenceExpr>(entry.expression) ||
+               std::holds_alternative<LogicalExpr>(entry.expression);
+    }
+    RequireTree(primitives <= std::numeric_limits<std::uint32_t>::max(), TreeStructureError::kResourceLimit);
+    plan_.primitives.reserve(primitives);
+    undefined_value_ = PrimitiveId{0};
+    plan_.primitives.emplace_back(UndefinedLiteral{});
+    operand_sites_.reserve(sites);
+    value_equations_.reserve(tree_.expressions.size());
     for(std::size_t i=0;i<tree_.expressions.size();++i) {
-      const auto& node=tree_.expressions[i].expression;auto& equation=value_equations_[i];
+      const auto& node=tree_.expressions[i].expression;
       if (const auto* pattern = std::get_if<ArrayPatternExpr>(&node)) {
         has_array_steps_ |= pattern->action == analysis::PatternAction::kStep;
         if (pattern->action == analysis::PatternAction::kCollectRest) {
           rest_record_reads_.push_back(pattern->operand);
         }
       }
-      if(std::holds_alternative<TreeLiteral>(node))equation=FlowPrimitiveReference{*expression_primitives_[i]};
-      else if(const auto* read=std::get_if<SymbolExpr>(&node))equation=FlowBindingValue{read->symbol};
-      else if(const auto* assignment=std::get_if<AssignmentExpr>(&node))equation=FlowExpressionValue{assignment->value};
-      else if(const auto* sequence=std::get_if<SequenceExpr>(&node))equation=FlowExpressionValue{sequence->right};
-      else if(const auto* choice=std::get_if<ConditionalExpr>(&node))equation=FlowChoiceValue{choice->condition,choice->consequent,choice->alternate};
-      else if(const auto* logical=std::get_if<LogicalExpr>(&node))equation=FlowLogicalValue{logical->operation,logical->left,logical->right};
+      if (const auto* literal = std::get_if<TreeLiteral>(&node)) {
+        const PrimitiveId id{static_cast<std::uint32_t>(plan_.primitives.size())};
+        auto& value = plan_.primitives.emplace_back(*literal);
+        if (auto* text = std::get_if<TextId>(&value)) *text = literal_texts_[text->value];
+        value_equations_.emplace_back(FlowPrimitiveReference{id});
+      } else if (const auto* read = std::get_if<SymbolExpr>(&node)) {
+        value_equations_.emplace_back(FlowBindingValue{read->symbol});
+      } else if (const auto* assignment = std::get_if<AssignmentExpr>(&node)) {
+        value_equations_.emplace_back(FlowExpressionValue{assignment->value});
+      } else if (const auto* sequence = std::get_if<SequenceExpr>(&node)) {
+        value_equations_.emplace_back(FlowExpressionValue{sequence->right});
+        operand_sites_.push_back(ExprId{static_cast<std::uint32_t>(i)});
+      } else if (const auto* choice = std::get_if<ConditionalExpr>(&node)) {
+        value_equations_.emplace_back(FlowChoiceValue{choice->condition,choice->consequent,choice->alternate});
+      } else if (const auto* logical = std::get_if<LogicalExpr>(&node)) {
+        value_equations_.emplace_back(FlowLogicalValue{logical->operation,logical->left,logical->right});
+        operand_sites_.push_back(ExprId{static_cast<std::uint32_t>(i)});
+      } else {
+        value_equations_.emplace_back(UnknownFlowValue{});
+      }
     }
     std::ranges::sort(rest_record_reads_, [&](ExprId a, ExprId b) { return a < b; });
   }
   const TreeLiteral& LiteralValue(PrimitiveId literal) const {return plan_.primitives[literal.value];}
   bool SameLiteral(PrimitiveId left,PrimitiveId right) const {return SamePrimitiveValue(LiteralValue(left),LiteralValue(right));}
-  std::vector<std::optional<ExprId>> PlanStoredResultElisions(
-      std::span<const std::optional<SymbolId>> bindings) const {
-    std::vector<std::optional<ExprId>> replacements;
-    replacements.resize(tree_.expressions.size());
+  std::pmr::vector<std::optional<ExprId>> PlanStoredResultElisions(
+      std::span<const std::optional<SymbolId>> bindings, PhaseArena& scratch) const {
+    std::pmr::vector<std::optional<ExprId>> replacements{&scratch};
     for (std::size_t at = 0; at < completion_count_; ++at) {
       const auto id = completions_[at];
       if (plan_.replacements[id.value]||plan_.transports[id.value]) continue;
       const auto* assignment = std::get_if<AssignmentExpr>(&tree_.expressions[id.value].expression);
       // The result-binding fact is produced only for writable declarative
       // assignment targets. Missing identity is not evidence of equality.
-      if (assignment && bindings[id.value] && bindings[id.value] == bindings[assignment->value.value])
+      if (assignment && bindings[id.value] && bindings[id.value] == bindings[assignment->value.value]) {
+        if (replacements.empty()) replacements.resize(tree_.expressions.size());
         replacements[id.value] = assignment->value;
+      }
     }
     return replacements;
   }
-  void ApplyStoredResultElisions(const std::vector<std::optional<ExprId>>& replacements) {
+  void ApplyStoredResultElisions(std::span<const std::optional<ExprId>> replacements) {
     // A proposed outer elision uses the RHS normal-result identity, which is
     // preserved by every inner elision. Thus the batch does not depend on
     // proposal application order; no newly rewritten syntax is re-matched.
@@ -1794,16 +1876,6 @@ class Initializers {
       }
     }
   }
-  std::vector<StmtId> PlanInertStatements(const FlowStatements& facts) const {
-    std::vector<StmtId> omitted;omitted.resize(tree_.statements.size());std::size_t count=0;
-    const auto& flow=CurrentFlow();
-    for(const auto id:flow.statement_order) {
-      // Grammar retention is distinct from observable computation. All source
-      // positions consume the shared role; no AST/root-name exception here.
-      if(flow.statement_semantics[id.value]->retention==FlowStatementRetention::kOptional&&facts.observations[id.value].Inert())omitted[count++]=id;
-    }
-    omitted.resize(count);return omitted;
-  }
   bool LegacyConfined(const BindingUses& use, std::optional<StmtId> owner) const {
     if (use.outside_body || !owner || !use.first_container) return false;
     const auto range = containers_[owner->value];
@@ -1812,13 +1884,11 @@ class Initializers {
   std::optional<StmtId> ReferenceOwner(const FlowReference& reference) const {
     return reference.owner?statement_owners_[reference.owner->value]:std::nullopt;
   }
-  struct BindingExtent {
-    std::optional<std::size_t> first,last;
-    bool outside=false;
-  };
-  std::vector<BindingExtent> RetainedExtents() const {
-    RequireAnalysis();
-    std::vector<BindingExtent> extents;extents.resize(uses_.size());
+  std::span<const BindingExtent> RetainedExtents() const {
+    const auto& flow = CurrentFlow();
+    auto& index = CurrentFacts().extents;
+    if (index) return *index;
+    std::vector<BindingExtent> extents(uses_.size());
     // Signature observations are not modeled by body flow. Keep that explicit
     // gap; absence from the graph is never proof that a signature use vanished.
     for(std::size_t i=0;i<uses_.size();++i) {
@@ -1828,20 +1898,23 @@ class Initializers {
     // motion. Source grammar maps those statement owners to lexical destinations.
     // Inspect all retained references, including unreachable printed syntax:
     // control reachability does not excuse a dangling lexical name.
-    for(const auto& reference:CurrentFlow().references) {
+    for(const auto& reference:flow.references) {
       auto& extent=extents[reference.binding.value];
+      // Count writes even if no lexical owner is known. A projected
+      // undefined store is still a write for copy propagation.
+      if (reference.kind == FlowReferenceKind::kWrite) ++extent.writes;
       const auto owner=ReferenceOwner(reference);
       if(!owner){extent.outside=true;continue;}
       const auto position=containers_[owner->value].begin;
       extent.first=extent.first?std::min(*extent.first,position):position;
-      extent.last=extent.last?std::max(*extent.last,position):position;
+      extent.last = std::max(extent.last, position);
     }
-    return extents;
+    return index.emplace(std::move(extents));
   }
   bool Confined(const BindingExtent& extent,std::optional<StmtId> owner) const {
     if(extent.outside || !owner || !extent.first)return false;
     const auto range=containers_[owner->value];
-    return *extent.first>=range.begin && *extent.last<range.end;
+    return *extent.first>=range.begin && extent.last<range.end;
   }
   struct CoveredWrite {
     std::optional<ExprId> expression;
@@ -1868,18 +1941,14 @@ class Initializers {
         plan_.declaration_completions[selected.initialization->value])DiscardDeclaration(*selected.initialization);
   }
   struct BindingReadCoverage {
-    std::vector<std::optional<StmtId>> declarations;
-    std::vector<std::optional<CoveredWrite>> covered_writes;
-    // Retained semantic writes, including projected undefined stores. The
-    // original census still locates declaration candidates, not stability.
-    std::vector<std::size_t> writes;
-    std::span<const FlowReference> references;
+    explicit BindingReadCoverage(PhaseArena& memory)
+        : declarations(&memory), covered_writes(&memory) {}
+    std::pmr::vector<std::optional<StmtId>> declarations;
+    std::pmr::vector<std::optional<CoveredWrite>> covered_writes;
   };
-  BindingReadCoverage AnalyzeBindingReadCoverage() const {
-    const auto& flow=CurrentFlow();
-    const auto& expressions=AnalyzeExpressions();
-    const auto& coverage = CurrentAnalyses(RecoveryFact::kLiveness).Coverage();
-    BindingReadCoverage result;
+  BindingReadCoverage AnalyzeBindingReadCoverage(const RecoveryFlow& flow,
+      const ExpressionFacts& expressions, const FlowReadCoverage& coverage, PhaseArena& memory) const {
+    BindingReadCoverage result(memory);
     result.declarations.resize(uses_.size());
     result.covered_writes.resize(uses_.size());
     for(std::size_t i=0;i<flow.definitions.size();++i) {
@@ -1907,11 +1976,6 @@ class Initializers {
           (definition.kind==FlowDefinitionKind::kInitializer || definition.kind==FlowDefinitionKind::kUndefined))
         result.declarations[definition.binding.value]=definition.declaration;
     }
-    result.writes.resize(uses_.size());
-    for(const auto& reference:flow.references) {
-      if(reference.kind==FlowReferenceKind::kWrite)++result.writes[reference.binding.value];
-    }
-    result.references=flow.references;
     return result;
   }
   const FlowConstants& CurrentConstants() const {
@@ -1928,12 +1992,13 @@ class Initializers {
     for(const auto& use:uses_){candidate|=use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped;}
     if(!candidate||!HasPrivateReads())return;
     const auto& values=CurrentConstants();
-    std::vector<std::optional<PrimitiveId>> proposed;proposed.resize(uses_.size());
+    PhaseArena pass_rows;
+    std::pmr::vector<std::optional<PrimitiveId>> proposed{&pass_rows};proposed.resize(uses_.size());
     for(std::size_t i=0;i<uses_.size();++i) {
       const auto& use=uses_[i];
       if(use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&values.values[i])proposed[i]=values.values[i]->literal;
     }
-    std::vector<FlowReadConstant> read_proposals;read_proposals.resize(values.reads.size());std::size_t read_count=0;
+    std::pmr::vector<FlowReadConstant> read_proposals{&pass_rows};read_proposals.resize(values.reads.size());std::size_t read_count=0;
     for(const auto& read:values.reads) {
       const auto* source=std::get_if<FlowBindingValue>(&value_equations_[read.expression.value]);
       RequireTree(source!=nullptr,TreeStructureError::kOwnership);const auto& use=uses_[source->binding.value];
@@ -1956,8 +2021,8 @@ class Initializers {
     const auto& values=CurrentConstants();
     const auto& copies=CurrentCopies();
     RequireTree(copies.reads.size()<=std::numeric_limits<std::size_t>::max()-values.binding_reads.size(),TreeStructureError::kResourceLimit);
-    std::vector<FlowReadBinding> reads;reads.resize(values.binding_reads.size()+copies.reads.size());
-    std::size_t read_count=0;
+    PhaseArena pass_rows;
+    std::pmr::vector<FlowReadBinding> reads{&pass_rows};reads.reserve(values.binding_reads.size()+copies.reads.size());
     // Both common results are sorted by occurrence. Prefer a proved immutable
     // value when available; current-copy equality never becomes an invariant.
     std::size_t value_at=0,copy_at=0;
@@ -1977,16 +2042,15 @@ class Initializers {
       if(kind==BindingKind::kModule||kind==BindingKind::kCapture)continue;
       if(use.private_storage&&!use.RetainsStorage()&&use.declaration&&!use.escaped&&!use.outside_body&&
           !uses_[read.binding.value].generation_storage&&
-          plan_.ReadBinding(read.expression,source->binding)!=read.binding)reads[read_count++]=read;
+          plan_.ReadBinding(read.expression,source->binding)!=read.binding)reads.push_back(read);
     }
-    reads.resize(read_count);
     if(reads.empty())return;
     const auto& flow=CurrentFlow();
-    std::vector<std::optional<std::size_t>> occurrence;occurrence.resize(reads.empty()?0:tree_.expressions.size());
+    std::pmr::vector<std::optional<std::size_t>> occurrence{&pass_rows};occurrence.resize(tree_.expressions.size());
     for(std::size_t i=0;i<reads.size();++i){occurrence[reads[i].expression.value]=i;}
-    std::vector<SourceNameQuery> queries;std::vector<std::size_t> read_owners;
-    std::vector<std::uint8_t> read_blocked;
-    queries.resize(flow.references.size());read_owners.resize(flow.references.size());
+    std::pmr::vector<SourceNameQuery> queries{&pass_rows};std::pmr::vector<std::size_t> read_owners{&pass_rows};
+    std::pmr::vector<std::uint8_t> read_blocked{&pass_rows};
+    queries.reserve(reads.size());read_owners.reserve(reads.size());
     read_blocked.resize(reads.size());
     std::size_t query_count=0;
     for(const auto& reference:flow.references){
@@ -1996,9 +2060,8 @@ class Initializers {
       if(!at)continue;
       const auto target=reads[*at].binding;
       if(!reference.owner||!flow.BindingInScope(target,reference.owner)){read_blocked[*at]=1;continue;}
-      queries[query_count]={target,reference.owner};read_owners[query_count++]=*at;
+      queries.push_back({target,reference.owner});read_owners.push_back(*at);++query_count;
     }
-    queries.resize(query_count);read_owners.resize(query_count);
     const auto resolved=ResolveNames(flow,queries);
     for(std::size_t i=0;i<query_count;++i){if(resolved[i]!=SourceNameResolution::kResolved)read_blocked[read_owners[i]]=1;}
     // Commit equality at its actual occurrence. A future storage merge may
@@ -2024,10 +2087,11 @@ class Initializers {
     const auto& expressions=AnalyzeExpressions();
     // Every earlier commit invalidates these facts. No-op passes can share
     // immutable flow/liveness; coverage and producer identity use one projection.
-    const auto coverage=AnalyzeBindingReadCoverage();
-    const auto extents=RetainedExtents();
-    const auto& flow=CurrentFlow();
+    const auto& flow = CurrentFlow();
+    const auto& reads = CurrentAnalyses(RecoveryFact::kLiveness).Coverage();
+    const auto extents = RetainedExtents();
     PhaseArena memory;
+    const auto coverage = AnalyzeBindingReadCoverage(flow, expressions, reads, memory);
     std::pmr::vector<std::optional<SymbolId>> roots(uses_.size(), &memory);
     std::pmr::vector<std::uint8_t> discard_rhs(uses_.size(), &memory);
     std::pmr::vector<std::optional<SymbolId>> heads(uses_.size(), &memory);
@@ -2055,18 +2119,18 @@ class Initializers {
     for(std::size_t i=0;i<uses_.size();++i) {
       const auto& use=uses_[i];
       const auto symbol=SymbolId{static_cast<std::uint32_t>(i)};
-      if(!coverage.writes[i]&&!use.escaped&&implicit(tree_.symbols[i].kind)) {
+      if(!extents[i].writes&&!use.escaped&&implicit(tree_.symbols[i].kind)) {
         roots[i]=symbol;queue[ready++]=symbol;continue;
       }
       // Declaration completion is another initialization event, not an opcode
       // or producer shape. Retain its original value/effects/NamedEvaluation;
       // only later private copies disappear. The same observation lifetime
       // prevents stale copies across activation/TDZ/catch/loop boundaries.
-      if(!coverage.writes[i]&&!use.escaped&&coverage.declarations[i]&&
+      if(!extents[i].writes&&!use.escaped&&coverage.declarations[i]&&
           Confined(extents[i],lexical_[coverage.declarations[i]->value])) {
         roots[i]=symbol;queue[ready++]=symbol;continue;
       }
-      if(coverage.writes[i]!=1||use.escaped||!coverage.covered_writes[i]||plan_.literals[i])continue;
+      if(extents[i].writes!=1||use.escaped||!coverage.covered_writes[i]||plan_.literals[i])continue;
       const auto& selected=*coverage.covered_writes[i];
       if(!use.private_storage || use.RetainsStorage() || !use.declaration ||
           (selected.kind==FlowDefinitionKind::kAssignment && selected.effect!=FlowWriteEffect::kInert)) {
@@ -2093,12 +2157,12 @@ class Initializers {
       }
     }
     if(!candidates)return;
-    std::vector<std::optional<SymbolId>> copy_targets;
-    std::vector<SourceRetirement> candidates_mask;
-    std::vector<SourceRetirementQuery> references;
-    std::vector<SourceRetentionDemand> scope_demands;
+    std::pmr::vector<std::optional<SymbolId>> copy_targets{&memory};
+    std::pmr::vector<SourceRetirement> candidates_mask{&memory};
+    std::pmr::vector<SourceRetirementQuery> references{&memory};
+    std::pmr::vector<SourceRetentionDemand> scope_demands{&memory};
     copy_targets.resize(tree_.statements.size());candidates_mask.resize(uses_.size());
-    references.resize(coverage.references.size());scope_demands.resize(coverage.references.size());
+    references.resize(flow.references.size());scope_demands.resize(flow.references.size());
     for(std::size_t i=0;i<roots.size();++i) {
       if(!roots[i]||roots[i]->value==i)continue;
       candidates_mask[i]=SourceRetirement::kProposed;
@@ -2108,7 +2172,7 @@ class Initializers {
       if(statement&&discard_rhs[i])copy_targets[statement->value]=SymbolId{static_cast<std::uint32_t>(i)};
     }
     std::size_t count=0,demand_count=0;
-    for(const auto& read:coverage.references) {
+    for(const auto& read:flow.references) {
       if(read.kind!=FlowReferenceKind::kRead)continue;
       if(!roots[read.binding.value]||roots[read.binding.value]==read.binding)continue;
       RequireTree(read.owner.has_value(),TreeStructureError::kOwnership);
@@ -2172,7 +2236,9 @@ class Initializers {
     }
     // Container intervals intentionally omit ordinary statements; use a full
     // semantic statement order for destination partitioning, never arena IDs.
-    std::vector<std::size_t> order;std::vector<StmtId> pending;
+    PhaseArena scope_rows;
+    std::pmr::vector<std::size_t> order{&scope_rows};
+    std::pmr::vector<StmtId> pending{&scope_rows};
     order.resize(tree_.statements.size());pending.resize(tree_.statements.size());
     std::size_t count=1,ordinal=0;pending[0]=tree_.body;
     while(count) {
@@ -2252,7 +2318,8 @@ class Initializers {
       StmtId field, declaration;
       bool retained = false;
     };
-    std::vector<std::optional<Save>> saves;
+    PhaseArena save_rows;
+    std::pmr::vector<std::optional<Save>> saves{&save_rows};
     for (std::size_t i = 0; i < nullish_.projections.size(); ++i) {
       if (!nullish_.projections[i]) continue;
       const ExprId guard{static_cast<std::uint32_t>(i)};
@@ -2336,6 +2403,14 @@ class Initializers {
       plan_.child_counts[i + 1] = plan_.child_counts[i] + !plan_.omitted[tree_.children[i].value];
     }
     cost_.witnesses=progress_?progress_->Witnesses():0;plan_.cost=cost_;
+    if (method_) {
+      if (facts_ && facts_->projection) {
+        facts_->analyses.reset();
+        kind_scratch_.Retire(*facts_->projection);
+      }
+      kind_scratch_.traversal = std::move(method_->candidate.traversal);
+      kind_scratch_.Release(WorkerContext::Current().RecoveryRows());
+    }
     return std::move(plan_);
   }
   void ObserveContainer(BindingUses& use, std::optional<StmtId> container) {
@@ -2463,7 +2538,7 @@ class Initializers {
   // Published plan vectors retain independent storage.
   std::pmr::vector<BindingUses> uses_{&kind_scratch_.arena};
   std::pmr::vector<std::optional<StmtId>> original_declarations_{&kind_scratch_.arena};
-  std::vector<std::optional<DeclarationSite>> declaration_sites_;
+  std::pmr::vector<std::optional<DeclarationSite>> declaration_sites_{&kind_scratch_.arena};
   std::pmr::vector<std::optional<StmtId>> declaration_containers_{&kind_scratch_.arena};
   std::pmr::vector<std::uint8_t> projected_{&kind_scratch_.arena};
   std::pmr::vector<ContainerRange> containers_{&kind_scratch_.arena};
@@ -2485,14 +2560,15 @@ class Initializers {
   std::pmr::vector<SourceAllocation> source_allocations_{&kind_scratch_.arena};
   std::pmr::vector<LoopEntryOccurrence> loop_entry_occurrences_{&kind_scratch_.arena};
   std::pmr::vector<ScopeId> canonical_scopes_{&kind_scratch_.arena};
-  std::vector<TextId> literal_texts_;
-  std::pmr::vector<std::optional<PrimitiveId>> expression_primitives_{&kind_scratch_.arena};
+  std::pmr::vector<TextId> literal_texts_{&kind_scratch_.arena};
   PrimitiveId undefined_value_;
-  std::vector<FlowValueEquation> value_equations_;
-  std::vector<ExprId> rest_record_reads_;
+  std::pmr::vector<FlowValueEquation> value_equations_{&kind_scratch_.arena};
+  std::pmr::vector<ExprId> operand_sites_{&kind_scratch_.arena};
+  std::pmr::vector<ExprId> rest_record_reads_{&kind_scratch_.arena};
   SourceCells cells_;
   mutable std::optional<analysis::MethodAnalysisContext::Recovery> method_;
-  std::vector<SourceBindingScope> original_binding_scopes_;
+  std::pmr::vector<SourceBindingScope> original_binding_scopes_{&kind_scratch_.arena};
+  mutable std::pmr::vector<SourceBindingScope> projected_scopes_{&kind_scratch_.arena};
   std::pmr::vector<std::uint8_t> private_bindings_{&kind_scratch_.arena};
   bool has_private_bindings_ = false;
   bool has_field_definitions_ = false;

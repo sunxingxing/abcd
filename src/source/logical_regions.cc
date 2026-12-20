@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "../analysis/value_operation.h"
 #include "assignment_values.h"
 #include "constructor_event_view.h"
@@ -54,8 +55,10 @@ struct Arm {
 };
 std::vector<ControlId> ArmTails(const ControlPlan& control) {
   enum class Visit : std::uint8_t { kUnseen, kActive, kDone };
-  std::vector<ControlId> tails, path;
-  std::vector<Visit> state;
+  PhaseArena scratch;
+  std::vector<ControlId> tails;
+  std::pmr::vector<ControlId> path{&scratch};
+  std::pmr::vector<Visit> state{&scratch};
   tails.resize(control.nodes.size()); path.resize(control.nodes.size());
   state.resize(control.nodes.size());
   for (std::size_t i = 0; i < control.nodes.size(); ++i) {
@@ -149,9 +152,10 @@ std::vector<SelectionRegion> FindLogicalRegions(const ValueProgram& graph, const
   if (!graph.phases.empty() || control.view != ControlViewKind::kNormal ||
       graph.revision != control.revision || graph.cfg_revision != control.cfg_revision) return result;
   const auto tails = ArmTails(control); if (tails.empty()) return result;
-  std::vector<BlockSummary> blocks;
-  std::vector<PhiInputs> phis;
-  std::vector<unsigned> use_counts;
+  PhaseArena scratch;
+  std::pmr::vector<BlockSummary> blocks{&scratch};
+  std::pmr::vector<PhiInputs> phis{&scratch};
+  std::pmr::vector<unsigned> use_counts{&scratch};
   blocks.resize(graph.blocks.size()); phis.resize(graph.values.size());
   use_counts.resize(graph.values.size());
   for (std::size_t i = 0; i < graph.ops.size(); ++i) {
@@ -259,7 +263,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const EvaluationPlan& evaluation, const ModuleEvaluationIndex& modules, std::span<const JointSelectionUse> joints, ConstructionArmDiscovery construction_mode,
     std::optional<MethodOrder>& availability, std::vector<DiscardedSelection>* discarded_selections) {
   std::vector<SelectionRegion> result;
-  std::vector<const ConstructionSelection*> published;
+  PhaseArena scratch;
+  std::pmr::vector<const ConstructionSelection*> published{&scratch};
   if (construction_mode == ConstructionArmDiscovery::kPublished && !evaluation.construction_selections.empty()) {
     RequireTree(evaluation.logical_values.size() == graph.values.size() &&
         (evaluation.logical_objects.empty() || evaluation.logical_objects.size() == graph.ops.size()), TreeStructureError::kOwnership);
@@ -273,7 +278,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       published[selection.branch.value] = &selection;
     }
   }
-  const ReferenceArguments references(graph, evaluation);
+  const ReferenceArguments references(scratch, graph, evaluation);
   std::optional<LiteralArmIndex> literal_arms;
   std::optional<SelectionArmCoverage> expression_arms;
   const auto expression_coverage = [&]() -> SelectionArmCoverage& {
@@ -285,10 +290,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
 
   const auto literal_ends = evaluation.literals ? IndexPhiLiteralEnds(graph, *evaluation.literals) :
       std::vector<std::optional<OpId>>{};
-  std::vector<std::optional<ValueId>> phis;
-  std::vector<std::uint8_t> multiple;
-  std::vector<std::size_t> inputs, incoming;
-  std::vector<std::optional<UseId>> edge_inputs;
+  std::pmr::vector<std::optional<ValueId>> phis{&scratch};
+  std::pmr::vector<std::uint8_t> multiple{&scratch};
+  std::pmr::vector<std::size_t> inputs{&scratch}, incoming{&scratch};
+  std::pmr::vector<std::optional<UseId>> edge_inputs{&scratch};
   enum class ArgumentScope : std::uint8_t { kUnknown, kVisiting, kArgument, kOutside };
   struct UniqueUse {
     std::optional<UseId> use;
@@ -296,7 +301,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     bool joint_result = false;
     ArgumentScope argument = ArgumentScope::kUnknown;
   };
-  std::vector<UniqueUse> value_uses;
+  std::pmr::vector<UniqueUse> value_uses{&scratch};
   phis.resize(graph.blocks.size()); multiple.resize(graph.blocks.size());
   incoming.resize(graph.blocks.size());
   inputs.resize(graph.values.size()); edge_inputs.resize(graph.edges.size());
@@ -329,7 +334,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
       if (phi && edge && !multiple[phi->block.value]) edge_inputs[edge->value] = UseId{static_cast<std::uint32_t>(i)};
     }
   }
-  std::vector<std::optional<std::size_t>> joint_values; if(!joints.empty())joint_values.resize(graph.values.size());
+  std::pmr::vector<std::optional<std::size_t>> joint_values{&scratch}; if(!joints.empty())joint_values.resize(graph.values.size());
   for (std::size_t i=0;i<joints.size();++i) {
     const auto& joint=joints[i];
     auto& observation = value_uses[joint.value.value];
@@ -367,8 +372,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
         ? root : std::nullopt;
   };
   struct CalleeOwners { std::optional<OpId> call; bool multiple = false; };
-  std::vector<CalleeOwners> callee_owners;
-  std::vector<OpId> pending_references;
+  std::pmr::vector<CalleeOwners> callee_owners{&scratch};
+  std::pmr::vector<OpId> pending_references{&scratch};
   if (construction_mode == ConstructionArmDiscovery::kPendingReferences) {
     callee_owners.resize(graph.ops.size());
     pending_references.resize(graph.ops.size());
@@ -484,8 +489,8 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   // The query proposes ownership; Domain still checks original effect order.
   enum class SuffixVisit : std::uint8_t { kUnseen, kActive, kDone };
   struct SuffixRoot { SuffixVisit visit{}; std::optional<OpId> root; };
-  std::vector<SuffixRoot> suffix_roots;
-  auto& suffix_scratch = *std::pmr::new_delete_resource();
+  std::pmr::vector<SuffixRoot> suffix_roots{&scratch};
+  auto& suffix_scratch = scratch;
   std::pmr::vector<OpId> suffix_path(&suffix_scratch);
   const auto eager_suffix_root = [&](OpId at) -> std::optional<OpId> {
     if (const auto root = expression_root(at)) return root;
@@ -617,17 +622,17 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   // Children precede parents independent of block storage order. Traverse the
   // checked control forest iteratively; no per-branch whole-graph search.
   struct Frame { ControlId id; unsigned child = 0; };
-  std::vector<Frame> stack;
-  std::vector<ControlId> order;
-  std::vector<std::uint8_t> visited;
-  std::vector<std::optional<std::size_t>> selected;
-  std::vector<std::size_t> leaf_counts;
+  std::pmr::vector<Frame> stack{&scratch};
+  std::pmr::vector<ControlId> order{&scratch};
+  std::pmr::vector<std::uint8_t> visited{&scratch};
+  std::pmr::vector<std::optional<std::size_t>> selected{&scratch};
+  std::pmr::vector<std::size_t> leaf_counts{&scratch};
   stack.resize(control.nodes.size()); order.resize(control.nodes.size());
   visited.resize(control.nodes.size()); selected.resize(control.nodes.size());
   const auto decision_joins = IndexSharedDecisionJoins(control);
-  std::vector<SelectionCondition> conditions;
-  std::vector<ControlId> condition_blocks;
-  std::vector<ControlId> prefix_regions;
+  std::pmr::vector<SelectionCondition> conditions{&scratch};
+  std::pmr::vector<ControlId> condition_blocks{&scratch};
+  std::pmr::vector<ControlId> prefix_regions{&scratch};
   std::size_t ordered = 0, branches = 0;
   for (std::size_t root = 0; root < control.nodes.size(); ++root) {
     if (visited[root]) continue;
@@ -652,7 +657,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
   // Empty single-entry continuations retain execution count and all original
   // phi identities. Memoize their terminal in control postorder so splitting
   // an edge does not add a new selection layout or a per-parent path walk.
-  std::vector<ControlId> terminals; terminals.resize(control.nodes.size());
+  std::pmr::vector<ControlId> terminals{&scratch}; terminals.resize(control.nodes.size());
   for(const auto id:order) {
     terminals[id.value]=id; const auto& node=control.nodes[id.value];
     const auto& block=graph.blocks[node.block.value];
@@ -669,7 +674,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     }
     if(empty)terminals[id.value]=terminals[node.next->value];
   }
-  std::vector<std::optional<OpId>> condition_owners; if(!joints.empty()) condition_owners.resize(graph.ops.size());
+  std::pmr::vector<std::optional<OpId>> condition_owners{&scratch}; if(!joints.empty()) condition_owners.resize(graph.ops.size());
   const auto condition_owner=[&](OpId input)->std::optional<OpId> {
     if(condition_owners.empty() || !condition_owners[input.value])return {};
     auto root=input;
@@ -679,10 +684,10 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     while(at!=root) {const auto next=*condition_owners[at.value];condition_owners[at.value]=root;at=next;}
     return root;
   };
-  std::vector<std::optional<std::size_t>> predicate_prefixes;
-  std::vector<std::size_t> chained_prefixes;
+  std::pmr::vector<std::optional<std::size_t>> predicate_prefixes{&scratch};
+  std::pmr::vector<std::size_t> chained_prefixes{&scratch};
   std::vector<ControlId> construction_tails;
-  std::vector<std::uint8_t> construction_control, construction_literals;
+  std::pmr::vector<std::uint8_t> construction_control{&scratch}, construction_literals{&scratch};
   const auto construction = [&](std::optional<ControlId> at, EdgeId entry,
                                 std::span<const SelectionCondition> shared)
       -> std::optional<SelectionConstructionArm> {
@@ -737,7 +742,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     std::optional<UseId> keep;
     bool indexed = false;
   };
-  std::vector<PredicateKeep> predicate_keeps;
+  std::pmr::vector<PredicateKeep> predicate_keeps{&scratch};
   const auto predicate_keep = [&](ValueId value) {
     if (predicate_keeps.empty()) predicate_keeps.resize(graph.values.size());
     auto& cached = predicate_keeps[value.value];
@@ -774,7 +779,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     std::optional<ValueId> value;
     bool ambiguous = false;
   };
-  std::vector<ParallelSelection> parallel;
+  std::pmr::vector<ParallelSelection> parallel{&scratch};
   const bool replaying = construction_mode == ConstructionArmDiscovery::kPublished;
   if (evaluation.phis && (construction_mode == ConstructionArmDiscovery::kPendingReferences ||
       (replaying && !evaluation.logical_reference_routes.empty()))) {
@@ -1308,7 +1313,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     forwards |= local_save;
     return true;
   };
-  std::pmr::vector<OpId> copy_sources(std::pmr::new_delete_resource());
+  std::pmr::vector<OpId> copy_sources(&scratch);
   const auto copy_arm = [&](const Path& arm, ValueId merged, std::span<const SelectionCondition> shared,
                             std::pmr::vector<OpId>& roots) {
     if (!arm.incoming || (arm.child && !arm.suffix)) return false;
@@ -1381,7 +1386,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     roots.erase(keep, roots.end());
     return true;
   };
-  std::vector<OpId> effect_roots;
+  std::pmr::vector<OpId> effect_roots{&scratch};
   const auto append_effect = [&](OpId id) {
     if (effect_roots.size() == effect_roots.capacity()) {
       const auto old = effect_roots.capacity();
@@ -1470,7 +1475,7 @@ std::vector<SelectionRegion> FindConditionalExpressions(const ValueProgram& grap
     const bool array_operand = enclosing_value && !value_uses[enclosing_value->value].multiple &&
         value_uses[enclosing_value->value].use &&
         SelectedArrayInput(evaluation, *value_uses[enclosing_value->value].use) == enclosing_value;
-    auto& sequence_scratch = *std::pmr::new_delete_resource();
+    PhaseArena sequence_scratch;
     std::pmr::vector<ConditionPrefix> condition_prefixes(&sequence_scratch);
     std::size_t condition_count = 0, condition_block_count = 0, prefix_count = 0;
     pending_references.clear();
@@ -1946,8 +1951,9 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
   // proof. All of its path, argument and coverage indexes have expired.
   if (!verify_constructions) availability.reset();
   auto regions = FindLogicalRegions(graph, control);
-  std::vector<std::optional<std::size_t>> selected;
-  std::vector<OpId> prefix_branches;
+  PhaseArena scratch;
+  std::pmr::vector<std::optional<std::size_t>> selected{&scratch};
+  std::pmr::vector<OpId> prefix_branches{&scratch};
   if (!regions.empty()) {
     selected.resize(graph.ops.size());
     for (std::size_t i = 0; i < conditional.size(); ++i) {
@@ -2012,7 +2018,7 @@ std::vector<SelectionRegion> FindNormalSelectionExpressions(const ValueProgram& 
       }
     }
     if (closed) {
-      region.arm_prefixes = prefix_branches;
+      region.arm_prefixes.assign(prefix_branches.begin(), prefix_branches.end());
       for (const auto branch : region.arm_prefixes) {
         conditional[*selected[branch.value]].prefix_parent = region.branch;
       }

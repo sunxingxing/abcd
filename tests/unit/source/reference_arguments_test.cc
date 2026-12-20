@@ -168,6 +168,11 @@ void EffectSnapshot() {
   member_calls[f.call.value] = 1;
   const ReferenceArguments seeded(f.graph, f.plan, member_calls);
   Check(seeded.arguments[f.leaf.value] == f.call.value + 1);
+  abcd::PhaseArena rows;
+  const ReferenceArguments scoped(rows, f.graph, f.plan, member_calls);
+  Check(scoped.calls.get_allocator().resource() == &rows);
+  Check(scoped.calls == seeded.calls && scoped.arguments == seeded.arguments &&
+        scoped.value_roots == seeded.value_roots);
 }
 void ComposedLiteralArgument() {
   Fixture f(0, false);

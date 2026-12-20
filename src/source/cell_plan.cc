@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "cell_plan.h"
+#include "../phase_arena.h"
+#include <memory_resource>
 #include "../analysis/method_analysis_context.h"
 #include "abcd/analysis/environment_renewal.h"
 #include "function_object.h"
@@ -184,10 +186,11 @@ void CheckPlan(const CheckedEnvironment& input, const CellPlan& plan) {
   for (const auto& site : environments.flow.allocations)
     Require(site.environment.value < allocations.size() &&
             allocations[site.environment.value].value == site.instruction, Error::kStorage);
-  std::vector<std::uint8_t> seen;
+  PhaseArena scratch;
+  std::pmr::vector<std::uint8_t> seen{&scratch}, demanded{&scratch};
   if (!plan.accesses.empty()) seen.resize(graph.ops.size());
-  std::vector<std::uint8_t> demanded;
-  demanded.resize(plan.cells.size());
+  if (!plan.demands.empty() || !plan.entry_demands.empty() || !plan.binding_demands.empty())
+    demanded.resize(plan.cells.size());
   // Validate sort order before binary searching caller-supplied cells.
   for (std::size_t c = 1; c < plan.cells.size(); ++c) {
     Require(Key(plan.cells[c - 1].storage) < Key(plan.cells[c].storage), Error::kStorage);
@@ -211,10 +214,11 @@ void CheckPlan(const CheckedEnvironment& input, const CellPlan& plan) {
   std::size_t next = 0;
   for (std::size_t c = 0; c < plan.cells.size(); ++c) {
     const auto& cell = plan.cells[c];
-    Require(c <= std::numeric_limits<std::uint32_t>::max() && cell.first == next && (cell.count != 0 || demanded[c]) &&
+    const bool required = !demanded.empty() && demanded[c];
+    Require(c <= std::numeric_limits<std::uint32_t>::max() && cell.first == next && (cell.count != 0 || required) &&
         cell.count <= plan.accesses.size() - next, Error::kCoverage);
     std::optional<analysis::OpId> previous;
-    bool observed = demanded[c] != 0;
+    bool observed = required;
     for (std::uint32_t i = 0; i < cell.count; ++i) {
       const auto& access = plan.accesses[next++];
       Require(access.operation.value < graph.ops.size() && !seen[access.operation.value] &&
@@ -269,25 +273,26 @@ std::variant<CellPlan, CellError> BuildPlan(
     const CheckedEnvironment input(graph, environments, flow);
     Require(environments.flow.bindings.size() <= std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
     auto allocations = Allocations(environments);
-    std::vector<Candidate> candidates;
+    PhaseArena scratch;
+    std::pmr::vector<Candidate> candidates{&scratch};
     Require(demands.size() <= std::numeric_limits<std::uint32_t>::max() - environments.flow.bindings.size(), Error::kResourceLimit);
     const auto body_count = environments.flow.bindings.size() + demands.size();
     Require(entry_demands.size() <= std::numeric_limits<std::uint32_t>::max() - body_count, Error::kResourceLimit);
     const auto entry_count=body_count+entry_demands.size();
     Require(binding_demands.size()<=std::numeric_limits<std::uint32_t>::max()-entry_count,Error::kResourceLimit);
     Require(flow==CellFlow::kNormal||binding_demands.empty(),Error::kAccess);
-    candidates.resize(entry_count+binding_demands.size());
+    candidates.reserve(entry_count + binding_demands.size());
     for (std::size_t i = 0; i < environments.flow.bindings.size(); ++i) {
       const auto& binding = environments.flow.bindings[i];
-      candidates[i] = {Storage(binding.binding, allocations), CellAccess{{binding.instruction}, Kind(graph.ops[binding.instruction])}};
+      candidates.push_back({Storage(binding.binding, allocations),
+                            CellAccess{{binding.instruction}, Kind(graph.ops[binding.instruction])}});
     }
-    for (std::size_t i = 0; i < demands.size(); ++i)
-      candidates[environments.flow.bindings.size() + i] = {DemandStorage(graph, environments, allocations, demands[i]), {}};
-    for (std::size_t i = 0; i < entry_demands.size(); ++i) {
-      candidates[body_count + i] = {entry_demands[i], {}};
-    }
-    for(std::size_t i=0;i<binding_demands.size();++i) {
-      BindingStorage(graph,environments,binding_demands[i]);candidates[entry_count+i]={binding_demands[i],{}};
+    for (const auto& demand : demands)
+      candidates.push_back({DemandStorage(graph, environments, allocations, demand), {}});
+    for (const auto& entry : entry_demands) candidates.push_back({entry, {}});
+    for (const auto& binding : binding_demands) {
+      BindingStorage(graph, environments, binding);
+      candidates.push_back({binding, {}});
     }
     std::sort(candidates.begin(), candidates.end(), [&](const auto& a, const auto& b) {
       return std::tuple(Key(a.storage), a.access ? std::optional{a.access->operation} : std::nullopt) <

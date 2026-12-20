@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "family_cells.h"
+#include "../phase_arena.h"
+#include <memory_resource>
 #include "default_body.h"
 #include "function_object.h"
 #include "capture_requirement.h"
@@ -34,7 +36,7 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
   const auto require = [](bool condition, Error error) { if (!condition) throw error; };
   // The backwards pass keeps external and descendant demands only while they
   // are needed. Use one resource for the nested lists and local scratch.
-  auto& scratch = *std::pmr::new_delete_resource();
+  PhaseArena scratch;
   std::pmr::vector<std::pmr::vector<CellDemand>> demands(family.members.size(), &scratch);
   std::pmr::vector<std::pmr::vector<BindingRequirement>> bindings(family.members.size(), &scratch);
   // Count once by occurrence, then allocate before copying. No per-creator
@@ -66,6 +68,11 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
 
     }
   }
+  // Only pending obligations cross a member boundary. Reuse the local
+  // columns without retaining any previous member's capture evidence.
+  std::pmr::vector<IncomingCell> entry_storage(&scratch);
+  std::pmr::vector<CellStorage> binding_storage(&scratch);
+  std::pmr::vector<Requirement> requirements(&scratch);
   for (std::size_t i = family.members.size(); i-- > 0;) {
     auto& member = family.members[i]; auto& function = member.function;
     // Later iterations visit only earlier creators. Their propagation cannot
@@ -75,7 +82,7 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
     const auto* capture = function.Defaults() ? function.Defaults()->Capture() : nullptr;
     const auto* defaults = function.Defaults() ? &*function.Defaults() : nullptr;
     const auto signature = defaults ? defaults->SignatureCaptures() : std::span<const SignatureCapture>{};
-    std::pmr::vector<IncomingCell> entry_storage(&scratch);
+    entry_storage.clear();
     std::span<const IncomingCell> entries=capture?std::span<const IncomingCell>(&capture->storage,1):std::span<const IncomingCell>{};
     if(!signature.empty()) {
       require(!capture,Error::kBinding);entry_storage.reserve(signature.size());
@@ -92,7 +99,7 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
       }
       entries = entry_storage;
     }
-    std::pmr::vector<CellStorage> binding_storage(&scratch);
+    binding_storage.clear();
     binding_storage.reserve(member_bindings.size());
     for(const auto& binding:member_bindings){binding_storage.push_back(binding.storage);}
     if (!member_demands.empty() || !entries.empty() || !binding_storage.empty()) {
@@ -112,7 +119,7 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
       // Both routes resolve descendants against their verified WORKING
       // environment, indexed by OpId. An exception-node or input-site index
       // cannot stand in for it. Aggregate obligations, never access proofs.
-      std::pmr::vector<Requirement> requirements(cells.cells.size(), &scratch);
+      requirements.assign(cells.cells.size(), Requirement{});
       for (const auto& demand : member_demands) {
         const auto cell = FindDemandCell(function.Graph(), *base.Environments(), cells, demand);
         require(cell.has_value(), Error::kCell);
@@ -195,7 +202,7 @@ void PlanFamilyStorage(FileFamily& family, std::span<const FamilyCellDemand> ext
       // The storage ledger joins original uses with forwarded demands. Use
       // it for the parent edge, retaining a deferred TDZ requirement when
       // all consumers of this incoming cell proved their guards.
-      std::pmr::vector<Requirement> requirements(cells->cells.size(), &scratch);
+      requirements.assign(cells->cells.size(), Requirement{});
       for (const auto& use : function.Capture().Input().Captures()) {
         const auto cell = FindCell(*cells, IncomingCell{use.cell.depth, use.cell.slot});
         require(cell.has_value(), Error::kCoverage);

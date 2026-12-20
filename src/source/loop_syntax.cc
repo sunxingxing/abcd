@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include <limits>
 #include "loop_syntax.h"
 #include "expression_grammar.h"
@@ -32,114 +33,126 @@ std::variant<LoopSyntax, TreeStructureError> PlanLoopSyntax(
     const FunctionTree& tree, const NullishSyntax* nullish) {
   try {
     LoopSyntax result;
-    result.meanings.resize(tree.statements.size());
-    result.conditions.resize(tree.statements.size());
-    result.transitions.resize(tree.statements.size());
-    result.tail_starts.resize(tree.statements.size());
-    result.initializers.resize(tree.statements.size());
-    result.initializer_owners.resize(tree.statements.size());
-    std::vector<std::uint8_t> bound, seen;
-    bound.resize(tree.scopes.size()); seen.resize(tree.statements.size());
+    // Both planning passes borrow the same completed table. No published
+    // loop decision points into this memory.
+    PhaseArena scratch;
+    std::pmr::vector<LoopCompletionMeaning> meanings(tree.statements.size(), &scratch);
+    const auto count = tree.statements.size();
+    PackColumns(ColumnSize{result.conditions, count}, ColumnSize{result.transitions, count},
+                ColumnSize{result.tail_starts, count}, ColumnSize{result.initializers, count},
+                ColumnSize{result.initializer_owners, count});
+    std::pmr::vector<std::uint8_t> bound(tree.scopes.size(), &scratch);
     for (const auto& symbol : tree.symbols) {
       RequireTree(symbol.scope.value < bound.size(), TreeStructureError::kScope);
       bound[symbol.scope.value] = 1;
     }
-    std::vector<Visit> pending;
-    // At most one enter and one leave per uniquely owned statement.
-    constexpr std::size_t kVisitsPerStatement = 2;
-    RequireTree(tree.statements.size() <= std::numeric_limits<std::size_t>::max() / sizeof(Visit) / kVisitsPerStatement,
-        TreeStructureError::kResourceLimit);
-    pending.resize(tree.statements.size() * kVisitsPerStatement);
-    std::size_t count = 0;
     bool has_condition = false;
-    if (!tree.statements.empty()) pending[count++] = {tree.body, false};
-    while (count) {
-      const auto visit = pending[--count]; const auto id = visit.statement;
-      RequireTree(id.value < tree.statements.size(), TreeStructureError::kRange);
-      if (!visit.finish) {
-        RequireTree(!seen[id.value], TreeStructureError::kOwnership); seen[id.value] = 1;
-        RequireTree(count < pending.size(), TreeStructureError::kOwnership);
-        pending[count++] = {id, true};
-        StatementChildren(tree, id, [&](StmtId child) {
-          RequireTree(count < pending.size(), TreeStructureError::kOwnership);
-          pending[count++] = {child, false};
-        });
-        continue;
-      }
-      // An already sealed statement program owns its complete continuation.
-      // Do not independently relocate pieces of it into a for-update/header.
-      if(nullish && !nullish->statement_forms.empty()) {
-        const auto owner=nullish->statement_omitted_by[id.value].value_or(id);
-        if(nullish->statement_forms[owner.value]==NullishStatementForm::kProgram)continue;
-      }
-      const auto& node = tree.statements[id.value].statement;
-      auto& meaning = result.meanings[id.value];
-      std::visit([&](const auto& syntax) {
-        using T = std::decay_t<decltype(syntax)>;
-        if constexpr (std::is_same_v<T, ExpressionStmt>) {
-          if (StatementGrammarCategory(tree, syntax.expression) == ExpressionGrammarCategory::kExpression)
-            meaning = {true, true, {}, {}};
+    {
+      PhaseArena walk;
+      std::pmr::vector<std::uint8_t> seen(tree.statements.size(), &walk);
+      std::pmr::vector<Visit> pending{&walk};
+      // At most one enter and one leave per uniquely owned statement.
+      constexpr std::size_t kVisitsPerStatement = 2;
+      RequireTree(tree.statements.size() <= std::numeric_limits<std::size_t>::max() / sizeof(Visit) / kVisitsPerStatement,
+          TreeStructureError::kResourceLimit);
+      const auto max_visits = tree.statements.size() * kVisitsPerStatement;
+      pending.reserve(tree.statements.size());
+      if (!tree.statements.empty()) pending.push_back({tree.body, false});
+      while (!pending.empty()) {
+        const auto visit = pending.back();
+        pending.pop_back();
+        const auto id = visit.statement;
+        RequireTree(id.value < tree.statements.size(), TreeStructureError::kRange);
+        if (!visit.finish) {
+          RequireTree(!seen[id.value], TreeStructureError::kOwnership); seen[id.value] = 1;
+          RequireTree(pending.size() < max_visits, TreeStructureError::kOwnership);
+          pending.push_back({id, true});
+          StatementChildren(tree, id, [&](StmtId child) {
+            RequireTree(pending.size() < max_visits, TreeStructureError::kOwnership);
+            pending.push_back({child, false});
+          });
+          continue;
         }
-        else if constexpr (std::is_same_v<T, BreakStmt> || std::is_same_v<T, ContinueStmt>) {
-          const auto* transfer = &syntax;
-          RequireTree(transfer->target.value < tree.statements.size(), TreeStructureError::kTarget);
-          meaning = {true, false, transfer->target, false,
-              std::is_same_v<T, ContinueStmt> ? LoopCompletionTransfer::kContinue : LoopCompletionTransfer::kBreak};
-        } else if constexpr (std::is_same_v<T, BlockStmt>) {
-          const auto* block = &syntax;
-          RequireTree(block->scope.value < bound.size(), TreeStructureError::kScope);
-          if (block->label || bound[block->scope.value]) return;
-          meaning = Normal();
-          for (std::uint32_t i = 0; i < block->child_count; ++i) {
-            meaning = Follow(meaning, result.meanings[tree.children[block->first_child + i].value]);
+        // An already sealed statement program owns its complete continuation.
+        // Do not independently relocate pieces of it into a for-update/header.
+        if(nullish && !nullish->statement_forms.empty()) {
+          const auto owner=nullish->statement_omitted_by[id.value].value_or(id);
+          if(nullish->statement_forms[owner.value]==NullishStatementForm::kProgram)continue;
+        }
+        const auto& node = tree.statements[id.value].statement;
+        auto& meaning = meanings[id.value];
+        std::visit([&](const auto& syntax) {
+          using T = std::decay_t<decltype(syntax)>;
+          if constexpr (std::is_same_v<T, ExpressionStmt>) {
+            if (StatementGrammarCategory(tree, syntax.expression) == ExpressionGrammarCategory::kExpression)
+              meaning = {true, true, {}, {}};
           }
-        } else if constexpr (std::is_same_v<T, IfStmt>) {
-          const auto* branch = &syntax;
-          const auto& yes = result.meanings[branch->consequent.value];
-          const auto no = branch->alternate ? result.meanings[branch->alternate->value] : Normal();
-          if (!yes.expressible || !no.expressible || (yes.exit && no.exit &&
-              (yes.exit != no.exit || yes.transfer != no.transfer))) return;
-          meaning = {true, yes.normal || no.normal, yes.exit ? yes.exit : no.exit, {},
-              yes.exit ? yes.transfer : no.transfer};
-        } else if constexpr (std::is_same_v<T, LoopStmt>) {
-          const auto* loop = &syntax;
-          const auto& body = std::get<BlockStmt>(tree.statements[loop->body.value].statement);
-          if (body.label || bound[body.scope.value]) return;
-          for (std::uint32_t i = 0; i < body.child_count; ++i) {
-            const auto child = tree.children[body.first_child + i];
-            const auto& header = result.meanings[child.value];
-            if (header.expressible) {
-              if (!header.exit) continue;
-              if (header.exit == id && header.transfer == LoopCompletionTransfer::kBreak) result.conditions[id.value] = LoopConditionSyntax{i + 1, {}};
+          else if constexpr (std::is_same_v<T, BreakStmt> || std::is_same_v<T, ContinueStmt>) {
+            const auto* transfer = &syntax;
+            RequireTree(transfer->target.value < tree.statements.size(), TreeStructureError::kTarget);
+            meaning = {true, false, transfer->target, false,
+                std::is_same_v<T, ContinueStmt> ? LoopCompletionTransfer::kContinue : LoopCompletionTransfer::kBreak};
+          } else if constexpr (std::is_same_v<T, BlockStmt>) {
+            const auto* block = &syntax;
+            RequireTree(block->scope.value < bound.size(), TreeStructureError::kScope);
+            if (block->label || bound[block->scope.value]) return;
+            meaning = Normal();
+            for (std::uint32_t i = 0; i < block->child_count; ++i) {
+              meaning = Follow(meaning, meanings[tree.children[block->first_child + i].value]);
+            }
+          } else if constexpr (std::is_same_v<T, IfStmt>) {
+            const auto* branch = &syntax;
+            const auto& yes = meanings[branch->consequent.value];
+            const auto no = branch->alternate ? meanings[branch->alternate->value] : Normal();
+            if (!yes.expressible || !no.expressible || (yes.exit && no.exit &&
+                (yes.exit != no.exit || yes.transfer != no.transfer))) return;
+            meaning = {true, yes.normal || no.normal, yes.exit ? yes.exit : no.exit, {},
+                yes.exit ? yes.transfer : no.transfer};
+          } else if constexpr (std::is_same_v<T, LoopStmt>) {
+            const auto* loop = &syntax;
+            const auto& body = std::get<BlockStmt>(tree.statements[loop->body.value].statement);
+            if (body.label || bound[body.scope.value]) return;
+            for (std::uint32_t i = 0; i < body.child_count; ++i) {
+              const auto child = tree.children[body.first_child + i];
+              const auto& header = meanings[child.value];
+              if (header.expressible) {
+                if (!header.exit) continue;
+                if (header.exit == id && header.transfer == LoopCompletionTransfer::kBreak) result.conditions[id.value] = LoopConditionSyntax{i + 1, {}};
+                break;
+              }
+              if (const auto* branch = std::get_if<IfStmt>(&tree.statements[child.value].statement); branch &&
+                  !(nullish && !nullish->statement_forms.empty() && nullish->statement_forms[child.value]==NullishStatementForm::kProgram)) {
+                const auto& yes = meanings[branch->consequent.value];
+                const auto no = branch->alternate ? meanings[branch->alternate->value] : Normal();
+                const auto exits = [&](const LoopCompletionMeaning& arm) {
+                  return arm.expressible && !arm.normal && arm.exit == id && arm.transfer == LoopCompletionTransfer::kBreak;
+                };
+                if (exits(yes)) result.conditions[id.value] = LoopConditionSyntax{i + 1, branch->alternate};
+                else if (exits(no)) result.conditions[id.value] = LoopConditionSyntax{i + 1, branch->consequent};
+              }
               break;
             }
-            if (const auto* branch = std::get_if<IfStmt>(&tree.statements[child.value].statement); branch &&
-                !(nullish && !nullish->statement_forms.empty() && nullish->statement_forms[child.value]==NullishStatementForm::kProgram)) {
-              const auto& yes = result.meanings[branch->consequent.value];
-              const auto no = branch->alternate ? result.meanings[branch->alternate->value] : Normal();
-              const auto exits = [&](const LoopCompletionMeaning& arm) {
-                return arm.expressible && !arm.normal && arm.exit == id && arm.transfer == LoopCompletionTransfer::kBreak;
-              };
-              if (exits(yes)) result.conditions[id.value] = LoopConditionSyntax{i + 1, branch->alternate};
-              else if (exits(no)) result.conditions[id.value] = LoopConditionSyntax{i + 1, branch->consequent};
-            }
-            break;
+            has_condition |= result.conditions[id.value].has_value();
+          } else if constexpr (std::is_same_v<T, ForOfStmt>) {
+            result.syntax_only_iteration = true;
+          } else {
+            static_assert(std::is_same_v<T, SwitchStmt> || std::is_same_v<T, SwitchCaseStmt> || std::is_same_v<T, ForInStmt> || std::is_same_v<T, DeclarationStmt> || std::is_same_v<T, ReturnStmt> ||
+                std::is_same_v<T, ThrowStmt> ||
+                std::is_same_v<T, TryStmt> || std::is_same_v<T, DebuggerStmt> || std::is_same_v<T, UnrecoveredStmt>);
           }
-          has_condition |= result.conditions[id.value].has_value();
-        } else if constexpr (std::is_same_v<T, ForOfStmt>) {
-          result.syntax_only_iteration = true;
-        } else {
-          static_assert(std::is_same_v<T, SwitchStmt> || std::is_same_v<T, SwitchCaseStmt> || std::is_same_v<T, ForInStmt> || std::is_same_v<T, DeclarationStmt> || std::is_same_v<T, ReturnStmt> ||
-              std::is_same_v<T, ThrowStmt> ||
-              std::is_same_v<T, TryStmt> || std::is_same_v<T, DebuggerStmt> || std::is_same_v<T, UnrecoveredStmt>);
+        }, node);
+        if (meaning.exit || meaning.literal.has_value()) {
+          if (result.headers.empty()) result.headers.resize(tree.statements.size());
+          result.headers[id.value] = {meaning.exit.has_value(), meaning.literal.has_value(),
+                                      meaning.literal.value_or(false)};
         }
-      }, node);
+      }
     }
     // Transition and initializer programs are consumed only by recovered
     // loop conditions. Without one, there are no entry or update owners.
     if (has_condition) {
-      PlanLoopTransitions(tree, result, bound);
-      PlanLoopInitializers(tree, result, bound);
+      PlanLoopTransitions(tree, result, bound, meanings);
+      PlanLoopInitializers(tree, result, bound, meanings);
     }
     return result;
   } catch (TreeStructureError error) { return error;

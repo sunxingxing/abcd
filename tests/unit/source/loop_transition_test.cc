@@ -272,15 +272,21 @@ std::uint64_t PhaseScopes(unsigned form,unsigned count,bool reverse,bool native=
     test::Check(stages.entry_copy&&stages.repeat_copy&&stages.entry_allocation&&stages.repeat_allocation);
     const auto check_copy=[&](FlowPoint first,FlowPoint last) {
       unsigned reads=0,writes=0;auto point=first;
-      std::vector<std::uint8_t> seen(tree.symbols.size());
+      std::vector<FlowPoint> captured;
       while(point!=last) {
         const auto& event=flow.events[point.value];
         if(event.kind==FlowEventKind::kCopyInput) {
-          test::Check(writes==0&&event.read.has_value());++reads;seen[event.read->value]=1;
+          test::Check(writes == 0 && reads < members && event.read.has_value());
+          test::Check(*event.read == copied[members - 1 - reads]);
+          captured.push_back(point);
+          ++reads;
         } else if(event.definition) {
           const auto& definition=flow.definitions[event.definition->value];
-          test::Check(reads==members&&seen[definition.binding.value]);++writes;
-          test::Check(definition.kind==FlowDefinitionKind::kIterationCopy&&definition.input.has_value());
+          test::Check(reads == members && writes < members);
+          test::Check(definition.binding == copied[members - 1 - writes]);
+          test::Check(definition.kind == FlowDefinitionKind::kIterationCopy && definition.input.has_value());
+          test::Check(definition.input->point == captured[writes] && definition.input->binding == definition.binding);
+          ++writes;
         } else if(event.kind==FlowEventKind::kEnterIterationEnvironment) {
           test::Check(reads==members&&writes==0);
           for(const auto binding:copied)test::Check(flow.ResetsBinding(binding,point));
@@ -301,13 +307,13 @@ std::uint64_t PhaseScopes(unsigned form,unsigned count,bool reverse,bool native=
     for(const auto binding:copied) {
       test::Check(initialized.Completed(binding,stages.condition));test::Check(initialized.Completed(binding,stages.increment));
       for(const auto point:{*stages.entry_allocation,*stages.repeat_allocation})
-        test::Check(initialized.Completed(binding,point)==!initialized.order.tree.nodes[point.value].begin);
+        test::Check(initialized.Completed(binding,point)==!initialized.order.Tree().nodes[point.value].begin);
     }
     auto missing=flow;
     for(auto& definition:missing.definitions)if(definition.kind==FlowDefinitionKind::kIterationCopy)definition.kind=FlowDefinitionKind::kAssignment;
     const auto broken=std::get<FlowInitializations>(AnalyzeFlowInitializations(missing,queries));
     for(const auto binding:copied)for(const auto point:{stages.condition,stages.increment})
-      test::Check(broken.Completed(binding,point)==!broken.order.tree.nodes[point.value].begin);
+      test::Check(broken.Completed(binding,point)==!broken.order.Tree().nodes[point.value].begin);
   } else test::Check(!stages.entry_copy&&!stages.repeat_copy);
   test::Check(flow.statement_semantics[tree.body.value]->retention==FlowStatementRetention::kRequired);
   test::Check(flow.statement_semantics[body_id.value]->retention==FlowStatementRetention::kRequired);
@@ -348,7 +354,7 @@ std::uint64_t PhaseScopes(unsigned form,unsigned count,bool reverse,bool native=
     test::Check(flow.statement_semantics[condition->body->value]->parent==body_id);
     test::Check(std::count(flow.statement_order.begin(),flow.statement_order.end(),*condition->body)==1);
   }
-  return flow.events.size()+flow.edges.size()+order.tree.nodes.size()+completed;
+  return flow.events.size()+flow.edges.size()+order.Tree().nodes.size()+completed;
 }
 
 }

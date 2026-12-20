@@ -210,21 +210,22 @@ class DominatorBuilder {
       tree_.nodes[node].begin = reachable_;
     };
     discover(entry_);
-    std::size_t depth = 1;
+    std::size_t depth = 0;
     const auto first = [&](std::uint32_t node) -> std::uint32_t {
       if constexpr (kLinkedSuccessors) return graph_.FirstOutgoing(node);
       return 0;
     };
-    stack_[0] = {entry_, first(entry_)};
-    while (depth != 0) {
-      auto& frame = stack_[depth - 1];
+    // Keep the active cursor local. Only suspended parents need a stack slot.
+    DfsFrame frame{entry_, first(entry_)};
+    for (;;) {
       const auto end = [&] {
         if constexpr (kLinkedSuccessors) return frame.next == kAbsent;
         else return frame.next == graph_.Count(frame.node);
       };
       if (end()) {
         tree_.nodes[frame.node].end = reachable_ + kFirstTreeStamp;
-        --depth;
+        if (!depth) break;
+        frame = stack_[--depth];
         continue;
       }
       const auto next = [&] {
@@ -247,7 +248,8 @@ class DominatorBuilder {
       }
       successor.parent = BlockId{frame.node};
       discover(target);
-      stack_[depth++] = {target, first(target)};
+      stack_[depth++] = frame;
+      frame = {target, first(target)};
     }
     return parents_dominate;
   }

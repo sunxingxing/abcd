@@ -48,7 +48,7 @@ void RegisterSsa::Builder::RenameLinear() {
   };
   // For a read-only argument window the entry index is already the SSA
   // value ID. Only a register write needs a mutable version table.
-  std::vector<SsaValueId> current;
+  std::pmr::vector<SsaValueId> current{&memory};
   if (layout.writes_register) current.reserve(bindings);
   for (const auto& range : ranges) {
     for (auto key = range.first; key < range.end; ++key) {

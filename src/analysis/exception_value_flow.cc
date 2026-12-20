@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include <memory_resource>
+#include "../phase_arena.h"
 #include "abcd/analysis/exception_value_flow.h"
 
 #include <algorithm>
@@ -31,7 +31,7 @@ std::variant<ExceptionValueFlow, ValueFlowFailure> ExceptionValueFlow::Build(
     const auto count = ssa.Values().size();
     if (count > UINT32_MAX || flow.nodes.empty() || flow.nodes.size() > UINT32_MAX)
       return invalid();
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     std::pmr::vector<detail::ValueNode> nodes(count, {}, &memory);
     ExceptionValueFlow result;
     if (count) result.facts_ = std::make_unique<ValueKinds[]>(count);

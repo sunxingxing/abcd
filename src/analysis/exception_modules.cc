@@ -1,7 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
-#include <memory_resource>
+#include "../phase_arena.h"
 #include "abcd/analysis/exception_modules.h"
 
 #include <algorithm>
@@ -37,7 +37,7 @@ std::variant<ExceptionModules, ExceptionModuleError> ProveExceptionModules(
       if (prior_slot && slot.value <= prior_slot->value) return Error::kInvalidPremise;
       prior_slot = slot;
     }
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    PhaseArena memory;
     std::pmr::vector<Sites> sites(flow.instructions.size(), {}, &memory);
     std::pmr::vector<Entries> incoming(flow.nodes.size(), Entries::kNone, &memory);
     std::pmr::vector<std::uint8_t> catch_acc(flow.nodes.size(), 0, &memory);

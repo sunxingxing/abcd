@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../../../src/source/phi_copies.h"
+#include "../../../src/source/phi_copy_checks.h"
 #include "../../../src/source/binding_plan.h"
 #include "../../../src/source/completion_tree.h"
 #include "../../../src/source/expression_forest.h"
@@ -118,6 +119,21 @@ void Mutations() {
   Check(std::holds_alternative<PhiCopies>(BuildPhiCopies(graph)));
 
 
+}
+void ComponentOwnership() {
+  for (bool loop : {false, true}) {
+    const auto graph = Graph(2, loop);
+    const auto cold = PhiIdentities(graph, {}, CatchPhiBindings::kPreserve);
+    Check(!cold.Canonical().empty());
+    MethodAnalysisContext context(graph);
+    const auto first = PhiIdentities(graph, {}, CatchPhiBindings::kPreserve);
+    const auto second = PhiIdentities(graph, {}, CatchPhiBindings::kReuse);
+    Check(first.Canonical().data() == second.Canonical().data());
+    Check(std::ranges::equal(first.Canonical(), cold.Canonical()));
+    const auto equivalent = PhiIdentities(graph, {}, CatchPhiBindings::kEquivalent);
+    Check(equivalent.Canonical().data() != first.Canonical().data());
+    Check(std::ranges::equal(first.Canonical(), cold.Canonical()));
+  }
 }
 void EntryAndScaling() {
   for (const std::uint32_t count : {1U, 2U, 200U, 201U, 4096U}) {
@@ -752,4 +768,4 @@ void DiamondSyntax() {
       changed, {constants, 2})) == TreeSemanticError::kFlow);
 }
 }  // namespace
-int main() { Mutations(); EntryAndScaling(); IdentityReadLiveness(); PhiInputSnapshot(); SavedSelectionParallelCopy(); EdgeSyntax(); EmptyCopyPlacement(); DiamondSyntax(); }
+int main() { Mutations(); ComponentOwnership(); EntryAndScaling(); IdentityReadLiveness(); PhiInputSnapshot(); SavedSelectionParallelCopy(); EdgeSyntax(); EmptyCopyPlacement(); DiamondSyntax(); }

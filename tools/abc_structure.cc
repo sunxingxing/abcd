@@ -51,6 +51,7 @@
 #include "record_failure_json.h"
 #include "source_header.h"
 #include "../src/source/method_performance.h"
+#include "../src/source/record_context.h"
 #include "../src/abc/metadata_cursor.h"
 
 namespace {
@@ -204,6 +205,32 @@ struct MethodPerformanceReport {
         {"workers", workers}, {"method_wall_ns", method_wall_ns}, {"dropped", dropped}, {"samples", rows}});
   }
 };
+// One per export, created before workers start. AbcFile already owns the
+// mapped snapshot, constant pool and decoded bodies. Never clone those caches
+// into a record or a worker. The lookup uses the same immutable method table.
+struct ABCContext {
+  const std::unique_ptr<corpus::AbcFile> input;
+  const abc::Header header;
+  abc::AnnotationIndex annotations;
+  const abc::MetadataResult metadata;
+  using Lookup = std::variant<abc::MethodLookup, abc::MethodLookupError>;
+  const std::optional<Lookup> methods;
+  std::optional<analysis::MethodRoleIndex> roles;
+  std::optional<analysis::FunctionCreationSites> functions;
+  std::optional<analysis::ClassMethodSites> classes;
+
+  ABCContext(std::unique_ptr<corpus::AbcFile> owner, const abc::Header& parsed, bool debug)
+      : input(std::move(owner)), header(parsed),
+        metadata(abc::BuildMetadataIndex(*input, header, debug ? &annotations : nullptr)),
+        methods(std::holds_alternative<abc::MetadataIndex>(metadata)
+            ? std::optional{abc::MethodLookup::Build(std::get<abc::MetadataIndex>(metadata).methods)}
+            : std::nullopt) {}
+  source::RecordContext Bind(std::size_t ordinal, const source::RecordModuleContext& symbols) const {
+    const auto& index = std::get<abc::MetadataIndex>(metadata);
+    return {*input, header, index, std::get<abc::MethodLookup>(*methods), index.records[ordinal], symbols};
+  }
+};
+
 struct PhaseTotals {
   struct Totals {
     std::uint64_t calls = 0, validation = 0, wall_ns = 0, cpu_ns = 0;
@@ -336,7 +363,7 @@ int Export(const std::filesystem::path& input,
     return Fail(ExportError::kDestination);
   }
   auto opened = corpus::AbcFile::Open(input);
-  const auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
+  auto* owned = std::get_if<std::unique_ptr<corpus::AbcFile>>(&opened);
   if (!owned) {
     if (format == ResultFormat::kText)
       WritePath(std::cerr << "abcd: cannot open input ", input) << '\n';
@@ -365,9 +392,10 @@ int Export(const std::filesystem::path& input,
   // recovery result; the batch layer does not fabricate route refusals.
   auto identity = source::MakeRouteInputIdentity(*hash, *header);
   identity.contract = contract;
-  abc::AnnotationIndex annotations;
-  const auto indexed = abc::BuildMetadataIndex(file, *header, debug_artifacts ? &annotations : nullptr);
-  const auto* index = std::get_if<abc::MetadataIndex>(&indexed);
+  ABCContext abc_input(std::move(*owned), *header, debug_artifacts);
+  header = &abc_input.header;
+  const auto& annotations = abc_input.annotations;
+  const auto* index = std::get_if<abc::MetadataIndex>(&abc_input.metadata);
   if (!index) return Fail(ExportError::kIndex);
   std::vector<std::size_t> selected;
   // The union of shards shares one fingerprint, metadata table, method
@@ -379,8 +407,7 @@ int Export(const std::filesystem::path& input,
       selected.push_back(i);
   }
   const bool default_descriptor = std::holds_alternative<std::monostate>(bundle_descriptor);
-  const auto looked_up = abc::MethodLookup::Build(index->methods);
-  const auto* lookup = std::get_if<abc::MethodLookup>(&looked_up);
+  const auto* lookup = std::get_if<abc::MethodLookup>(&*abc_input.methods);
   if (!lookup) return Fail(ExportError::kIndex);
   std::optional<abc::EntityOffset> performance_record;
   if (performance_method) {
@@ -431,9 +458,9 @@ int Export(const std::filesystem::path& input,
     file_failure = failure;
     return std::nullopt;
   };
-  std::optional<analysis::MethodRoleIndex> roles;
-  std::optional<analysis::FunctionCreationSites> functions;
-  std::optional<analysis::ClassMethodSites> classes;
+  auto& roles = abc_input.roles;
+  auto& functions = abc_input.functions;
+  auto& classes = abc_input.classes;
   const auto cache_start = performance_summary ? ExportClock::now() : ExportClock::time_point{};
   const auto source_cache = emit_source && !file_failure && !selected.empty() && !conditional_module &&
       format != ResultFormat::kLegacyJson && !debug_artifacts && !performance_method && !host && default_descriptor
@@ -625,17 +652,13 @@ int Export(const std::filesystem::path& input,
     const auto& context = bundle_context ? *bundle_context : *local;
     if (const auto* failure = std::get_if<source::RecordModuleFailure>(&context)) return *failure;
     const auto& ready = std::get<source::RecordModuleContext>(context);
-    const auto module = ready.ForOwner(file, record.offset);
-    const auto* attributes = ready.Attributes(file, record.offset);
+    const auto bound = abc_input.Bind(i, ready);
+    const auto& module = bound.module;
+    const auto* attributes = bound.attributes;
     const bool common_js = attributes && attributes->common_js.value_or(false);
     SourceLanguage language = common_js ? SourceLanguage::kCommonJs : SourceLanguage::kModule;
     if (!module && !common_js) {
-      const bool script = source::GlobalScripts(identity.contract) &&
-          record.first_method <= index->methods.size() &&
-          record.method_count <= index->methods.size() - record.first_method &&
-          std::any_of(index->methods.begin() + record.first_method,
-                      index->methods.begin() + record.first_method + record.method_count,
-                      [](const auto& method) { return method.name == abc::kDefaultEntryMethod; });
+      const bool script = source::GlobalScripts(identity.contract) && bound.HasEntry();
       if (!script) return std::monostate{};
       language = SourceLanguage::kScript;
     }
@@ -655,7 +678,7 @@ int Export(const std::filesystem::path& input,
                                            : source::RecordPositionOutput::kOmit;
     const auto recovering = performance_summary ? ExportClock::now() : ExportClock::time_point{};
     tools::TakeThreadAllocationFailure();
-    auto result = source::BuildRecordSource(file, *header, *index, *lookup, record, ready, *roles, identity,
+    auto result = source::RecoverRecord(bound, *roles, identity,
         functions ? &*functions : nullptr, classes ? &*classes : nullptr, tools::ReportSlowMethod,
         host, source::RecordSourceMode::kVerified, positions);
     const bool allocation_failed = tools::TakeThreadAllocationFailure();

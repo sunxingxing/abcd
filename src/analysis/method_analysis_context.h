@@ -6,6 +6,7 @@
 
 #include <memory>
 #include "phased_availability_scope.h"
+#include "value_phi.h"
 
 namespace abcd::analysis {
 namespace detail { class NormalValueImport; }
@@ -52,7 +53,13 @@ class MethodAnalysisContext final {
     phased_.reset();
     commits_.reset();
     normal_.reset();
+    components_.reset();
   }
+  // Only the base copy/Phi SCC map of this immutable graph. A borrow ends
+  // at ReleaseFlow or scope exit. Outside a matching scope the caller owns
+  // the result. Candidate identities and refined equations never seed it.
+  [[nodiscard]] static std::variant<const ValueIdentities*, ValueSimplifyError>
+  Components(const ValueProgram&, ValueIdentities& standalone);
   using CommitIndex = std::vector<std::optional<WorkBlockId>>;
   [[nodiscard]] static const CommitIndex* Commits(const ValueProgram&);
   // Promote only when a consumer needs a stable tree across other queries.
@@ -86,6 +93,7 @@ class MethodAnalysisContext final {
   mutable std::optional<CommitIndex> commits_;
   mutable std::optional<ValueUseTopology> checked_;
   mutable std::optional<NormalFlowAnalysis> normal_;
+  std::optional<ValueIdentities> components_;
 };
 // Keep the active context if this call is inside an existing method.
 // For independent, public entry points, release the local state on return.

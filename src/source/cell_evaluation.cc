@@ -245,8 +245,10 @@ std::variant<std::monostate, CellEvaluationError> VerifyEvaluation(
       }
     }
     Identities(graph, plan.cells, plan.incoming, failure);
-    const auto identities=Take(analysis::AnalyzeValueIdentities(graph),Error::kInternalIdentity);
-    if(plan.identities.canonical!=identities.canonical)throw Error::kInternalIdentity;
+    analysis::ValueIdentities standalone;
+    const auto* reference = Take(analysis::MethodAnalysisContext::Components(graph, standalone),
+                                 Error::kInternalIdentity);
+    if (plan.identities.canonical != reference->canonical) throw Error::kInternalIdentity;
     return std::monostate{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -267,7 +269,12 @@ std::variant<CellEvaluation, CellEvaluationError> BuildEvaluation(
     if (const auto* error = std::get_if<CellInitializationError>(&built)) Fail(*error, Error::kInitialization);
     auto& [cells, initialization] = std::get<InitializedCellPlan>(built);
     Identities(graph, cells, incoming, failure);
-    auto identities=Take(analysis::AnalyzeValueIdentities(graph),Error::kInternalIdentity);
+    // The returned plan outlives the method and may be edited by callers.
+    // Keep its map separate from the graph proof used by the verifier.
+    analysis::ValueIdentities standalone;
+    const auto* reference = Take(analysis::MethodAnalysisContext::Components(graph, standalone),
+                                 Error::kInternalIdentity);
+    auto identities = *reference;
     auto topology = std::make_shared<analysis::ValueEnvironments>(std::move(environments));
     CellEvaluation result{std::move(cells),
                           std::move(initialization),

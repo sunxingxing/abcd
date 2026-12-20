@@ -560,10 +560,10 @@ abcd::source::OriginalFlow TransportInput(
 ValueProgram WorkingTransportInput(const abcd::source::OriginalFlow& retained) {
   ValueProgram graph;
   graph.environment_renewal = retained.environment_renewal;
-  graph.values = retained.values;
+  graph.values.assign(retained.values.begin(), retained.values.end());
   for (const auto& use : retained.uses) graph.uses.push_back(use.Expand());
-  graph.phases = retained.phases;
-  graph.origins = retained.origins;
+  graph.phases.assign(retained.phases.begin(), retained.phases.end());
+  graph.origins.assign(retained.origins.begin(), retained.origins.end());
   const auto& raw = *graph.environment_renewal->flow;
   for (std::uint32_t i = 0; i < retained.operations.size(); ++i) {
     const auto& original = retained.operations[i];

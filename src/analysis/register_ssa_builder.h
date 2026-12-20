@@ -4,6 +4,7 @@
 #ifndef ABCD_ANALYSIS_REGISTER_SSA_BUILDER_H_
 #define ABCD_ANALYSIS_REGISTER_SSA_BUILDER_H_
 
+#include "../phase_arena.h"
 #include <memory_resource>
 #include <mutex>
 #include <atomic>
@@ -73,7 +74,7 @@ struct RegisterSsa::Builder {
   std::uint64_t frame_size;
   SsaPlacement placement;
   std::uint64_t instructions = 0;
-  std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+  PhaseArena memory;
   std::pmr::vector<PhiSite> phis{&memory};
   detail::SsaLayout layout;
   RegisterSsa output;

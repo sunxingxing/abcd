@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "loop_syntax.h"
 #include "statement_children.h"
 #include "statement_expressions.h"
@@ -24,14 +25,16 @@ struct Cursor {
   std::uint64_t write_begin = 0;
 };
 }
-void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, std::span<const std::uint8_t> bound) {
+void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, std::span<const std::uint8_t> bound,
+    std::span<const LoopCompletionMeaning> meanings) {
   if (tree.statements.empty()) return;
-  std::vector<Definition> definitions;
-  std::vector<std::uint32_t> observed;
-  std::vector<std::uint64_t> last_write;
-  std::vector<StmtId> statements;
-  std::vector<ExprId> expressions;
-  std::vector<Cursor> visits;
+  PhaseArena scratch;
+  std::pmr::vector<Definition> definitions{&scratch};
+  std::pmr::vector<std::uint32_t> observed{&scratch};
+  std::pmr::vector<std::uint64_t> last_write{&scratch};
+  std::pmr::vector<StmtId> statements{&scratch};
+  std::pmr::vector<ExprId> expressions{&scratch};
+  std::pmr::vector<Cursor> visits{&scratch};
   plan.initializer_roots.resize(tree.statements.size());
   definitions.resize(tree.symbols.size()); observed.resize(tree.symbols.size());
   last_write.resize(tree.symbols.size());
@@ -115,7 +118,7 @@ void PlanLoopInitializers(const FunctionTree& tree, LoopSyntax& plan, std::span<
     const auto& node = tree.statements[cursor.statement.value].statement;
     const auto* block = std::get_if<BlockStmt>(&node);
     if (!cursor.entered) {
-      const auto& meaning = plan.meanings[cursor.statement.value];
+      const auto& meaning = meanings[cursor.statement.value];
       if (meaning.expressible && meaning.normal && !meaning.exit) {
         if (cursor.boundary) plan.initializer_roots[end++] = {cursor.statement, *cursor.boundary};
         walk(cursor.statement, {}, written);

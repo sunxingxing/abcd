@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "evaluation_aliases.h"
+#include "../analysis/method_analysis_context.h"
 #include "for_of_evaluation.h"
 #include "flow_cycles.h"
 #include "evaluation_liveness.h"
@@ -124,13 +125,12 @@ bool PayloadTransport(const ValueProgram& graph,const EvaluationPlan& plan,OpId 
       std::holds_alternative<ValueCopy>(op.operation) && CanErasePureOp(op) &&
       graph.values[op.result->value].domain.IsLanguage();
 }
-ValueIdentities IdentityFacts(const ValueProgram& graph) {
-  auto indexed = AnalyzeValueIdentities(graph);
+const ValueIdentities& IdentityFacts(const ValueProgram& graph, ValueIdentities& standalone) {
+  auto indexed = MethodAnalysisContext::Components(graph, standalone);
   if (const auto* error = std::get_if<ValueSimplifyError>(&indexed))
     throw *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit :
         *error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit : Error::kOwnership;
-  auto result = std::get<ValueIdentities>(std::move(indexed));
-  return result;
+  return *std::get<const ValueIdentities*>(indexed);
 }
 std::span<const ValueId> CatchIdentityFacts(const ValueProgram& graph,
     const EvaluationPlan& plan, ValueIdentities& computed) {
@@ -141,8 +141,7 @@ std::span<const ValueId> CatchIdentityFacts(const ValueProgram& graph,
         Error::kRevision);
     return iteration.canonical;
   }
-  computed = IdentityFacts(graph);
-  return computed.canonical;
+  return IdentityFacts(graph, computed).canonical;
 }
 std::vector<std::optional<ValueId>> ReceiverSnapshots(
     const ValueProgram& graph, const EvaluationPlan& evaluation, const CellEvaluation* cells,
@@ -469,7 +468,34 @@ std::vector<std::optional<ValueId>> DominatingSnapshots(const ValueProgram& grap
   }
   return retained;
 }
-enum class AliasVisit : std::uint8_t { kUnseen, kActive, kResolved };
+// Each crossed non-root link is compressed once. A later walk through
+// the same suffix needs only its direct link to the fixed point. Detect
+// cycles before changing a path, without graph-sized marks or a stack.
+void CompressAliases(std::span<ValueId> aliases) {
+  const auto next = [&](ValueId id) {
+    Require(id.value < aliases.size(), Error::kOwnership);
+    return aliases[id.value];
+  };
+  for (std::size_t i = 0; i < aliases.size(); ++i) {
+    auto fast = aliases[i];
+    if (fast.value == i) continue;
+    auto slow = ValueId{static_cast<std::uint32_t>(i)};
+    for (;;) {
+      const auto step = next(fast);
+      if (step == fast) break;
+      fast = next(step);
+      if (fast == step) break;
+      slow = next(slow);
+      Require(slow != fast, Error::kOwnership);
+    }
+    auto cursor = ValueId{static_cast<std::uint32_t>(i)};
+    while (aliases[cursor.value] != fast) {
+      const auto successor = aliases[cursor.value];
+      aliases[cursor.value] = fast;
+      cursor = successor;
+    }
+  }
+}
 }  // namespace
 
 std::optional<analysis::ValueId> CatchSnapshotInputAt(const ValueProgram& graph,
@@ -793,13 +819,9 @@ std::variant<EvaluationAliasesBuilt, EvaluationFailure> BuildEvaluationAliases(
     Require(plan.operations.size() == graph.ops.size() &&
         plan.aliases.empty(), Error::kOwnership);
     const auto iterator_transports = IteratorStepTransports(graph, plan, dominators);
-    plan.aliases.resize(graph.values.size());
-    std::vector<AliasVisit> visits;
-    std::vector<ValueId> pending;
-    visits.resize(graph.values.size()); pending.resize(graph.values.size());
-    for (std::size_t i = 0; i < graph.values.size(); ++i) {
-      plan.aliases[i] = {static_cast<std::uint32_t>(i)};
-    }
+    plan.aliases.reserve(graph.values.size());
+    for (std::size_t i = 0; i < graph.values.size(); ++i)
+      plan.aliases.push_back(ValueId{static_cast<std::uint32_t>(i)});
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       if (plan.operations[i].kind == EvaluationKind::kElidedPure || (ForOfOperation(plan,{static_cast<std::uint32_t>(i)}) && !PayloadTransport(graph,plan,{static_cast<std::uint32_t>(i)}))) continue;
       const auto& op = graph.ops[i];
@@ -814,8 +836,7 @@ std::variant<EvaluationAliasesBuilt, EvaluationFailure> BuildEvaluationAliases(
     }
     ValueIdentities computed;
     const auto* cells = plan.cells ? &*plan.cells : literal_cells;
-    if (!cells) computed = IdentityFacts(graph);
-    const auto& identities = cells ? cells->identities : computed;
+    const auto& identities = cells ? cells->identities : IdentityFacts(graph, computed);
     Require(identities.canonical.size()==graph.values.size(),Error::kOwnership);
     const auto snapshots = ReceiverSnapshots(graph, plan, cells, identities);
     for (std::size_t i=0;i<graph.values.size();++i) {
@@ -862,24 +883,7 @@ std::variant<EvaluationAliasesBuilt, EvaluationFailure> BuildEvaluationAliases(
       plan.aliases[i] = *snapshot_aliases[i];
       plan.operations[origin.op.value].kind = EvaluationKind::kAlias;
     }
-    // Functional-graph compression, as in value_simplify.cc. Each unresolved
-    // vertex is visited once; no per-use/per-call walk down a copy chain.
-    for (std::size_t i = 0; i < graph.values.size(); ++i) {
-      if (visits[i] == AliasVisit::kResolved) continue;
-      std::size_t count = 0;
-      ValueId cursor{static_cast<std::uint32_t>(i)};
-      while (visits[cursor.value] == AliasVisit::kUnseen && plan.aliases[cursor.value] != cursor) {
-        visits[cursor.value] = AliasVisit::kActive;
-        pending[count++] = cursor; cursor = plan.aliases[cursor.value];
-      }
-      Require(visits[cursor.value] != AliasVisit::kActive, Error::kOwnership);
-      const auto root = plan.aliases[cursor.value];
-      visits[cursor.value] = AliasVisit::kResolved;
-      for (std::size_t j = 0; j < count; ++j) {
-        plan.aliases[pending[j].value] = root;
-        visits[pending[j].value] = AliasVisit::kResolved;
-      }
-    }
+    CompressAliases(plan.aliases);
     return EvaluationAliasesBuilt{};
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
@@ -942,8 +946,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
     Require(plan.aliases.size() == graph.values.size(), Error::kOwnership);
     const auto* borrowed = verified_cells && plan.cells ? verified_cells->Identities(graph, *plan.cells) : nullptr;
     Require(!verified_cells || borrowed, Error::kOwnership);
-    std::optional<ValueIdentities> independent;
-    const auto& identities = borrowed ? *borrowed : independent.emplace(IdentityFacts(graph));
+    ValueIdentities standalone;
+    const auto& identities = borrowed ? *borrowed : IdentityFacts(graph, standalone);
     const auto snapshots = ReceiverSnapshots(graph, plan, plan.cells ? &*plan.cells : nullptr, identities);
     const auto uses = plan.for_of ? std::span<const ForOfUseDisposition>(plan.for_of->uses) :
         std::span<const ForOfUseDisposition>{};
@@ -1031,7 +1035,10 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationAliases(
       Require(retained && !retained->empty() && (*retained)[i] && plan.aliases[(*retained)[i]->value] == root,
               Error::kOwnership);
     }
-    if (retained_identities && independent) *retained_identities = std::move(independent->canonical);
+    if (retained_identities && !borrowed) {
+      if (&identities == &standalone) *retained_identities = std::move(standalone.canonical);
+      else *retained_identities = identities.canonical;
+    }
     return std::uint64_t{};
   } catch (Error error) { return error; }
     catch (PhiCopyError error) {

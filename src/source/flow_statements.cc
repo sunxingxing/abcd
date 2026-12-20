@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "flow_statements.h"
 #include "flow_liveness.h"
 #include "tree_checks.h"
@@ -10,6 +11,7 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
     const RecoveryFlow& flow, const FlowCycles& cycles,
     const FlowDemand* demand) {
   try {
+    PhaseArena scratch;
     FlowStatements result;
     const auto size=flow.statement_semantics.size();
     RequireTree(size==flow.statements.size(),TreeStructureError::kOwnership);
@@ -17,8 +19,8 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
     const auto& original_demand = flow.original_evaluation_demand;
     RequireTree(original_demand.empty() || original_demand.size() == flow.expressions.size(),
         TreeStructureError::kOwnership);
-    result.observations.resize(size);result.residuals.resize(size);
-    std::vector<std::uint8_t> seen;seen.resize(size);
+    result.rows.resize(size);
+    std::pmr::vector<std::uint8_t> seen{&scratch};seen.resize(size);
     // Validate and seed in semantic traversal order; numeric IDs/arena order
     // are irrelevant. Parent publication must precede its owned children.
     for(const auto id:flow.statement_order) {
@@ -26,7 +28,7 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       const auto& statement=*flow.statement_semantics[id.value];
       if(statement.parent)RequireTree(statement.parent->value<size&&seen[statement.parent->value],TreeStructureError::kOwnership);
       if(statement.entry_value)RequireTree(statement.entry_value->value<flow.expressions.size(),TreeStructureError::kOwnership);
-      seen[id.value]=1;auto& observation=result.observations[id.value];
+      seen[id.value]=1;auto& observation=result.rows[id.value].full;
       switch(statement.completion) {
         case FlowStatementCompletion::kNormal:case FlowStatementCompletion::kJump:break;
         case FlowStatementCompletion::kAbrupt:observation.abrupt=true;break;
@@ -41,9 +43,9 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
           }else observation.repetition=true;
           break;
       }
+      result.rows[id.value].residual = observation;
     }
     for(std::size_t i=0;i<size;++i) {RequireTree(bool(flow.statement_semantics[i])==bool(seen[i]),TreeStructureError::kOwnership);}
-    result.residuals=result.observations;
     // Statement retention consumes the same observable roots as cleanup.
     // A caller can lend the demand product for this immutable flow. Standalone
     // callers compute it only when an expression region can consume it.
@@ -65,7 +67,7 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       if(!event.owner)continue;
       RequireTree(event.owner->value<size&&seen[event.owner->value],TreeStructureError::kOwnership);
       RequireTree(!event.entry_evaluation||flow.statement_semantics[event.owner->value]->entry_value.has_value(),TreeStructureError::kOwnership);
-      auto& observation=result.observations[event.owner->value];
+      auto& observation=result.rows[event.owner->value].full;
       if(event.effect==ExpressionEvaluation::kRequired)observation.evaluation=ExpressionEvaluation::kRequired;
       // A condition can own a required correspondence even when its value
       // is consumed by a branch instead of a discarded-expression region.
@@ -80,14 +82,17 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       observation.suspension|=event.kind==FlowEventKind::kSuspend;
       if(!event.entry_evaluation) {
         StatementObservations local;local.evaluation=event.effect;local.definitions=event.definition.has_value();
-        local.demanded=demanded;local.suspension=event.kind==FlowEventKind::kSuspend;merge(result.residuals[event.owner->value],local);
+        local.demanded=demanded;local.suspension=event.kind==FlowEventKind::kSuspend;merge(result.rows[event.owner->value].residual,local);
       }
     }
     // Resolve all local jump consumers through indexed semantic boundaries.
     // A forest activation stack gives the nearest owning normal exit in O(1)
     // per query; difference accumulation marks intervening regions, not the
     // consumer or its ancestors. No target set union or ancestor walk per jump.
-    std::size_t count=0;
+    struct Jump {FlowPoint target;std::optional<std::size_t> next;};
+    std::pmr::vector<Jump> jumps{&scratch};
+    std::pmr::vector<std::optional<std::size_t>> queries{&scratch};
+    std::pmr::vector<std::int64_t> delta{&scratch};
     for(const auto& edge:flow.edges) {
       if(!edge.active)continue;
       RequireTree(edge.from.value<flow.events.size()&&edge.to.value<flow.events.size(),TreeStructureError::kTarget);
@@ -96,14 +101,18 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       StatementObservations local;auto& observation=local;
       switch(edge.completion) {
         case FlowCompletion::kNormal:case FlowCompletion::kTaken:case FlowCompletion::kNotTaken:break;
-        case FlowCompletion::kJump:++count;break;
+        case FlowCompletion::kJump:
+          if (queries.empty()) queries.resize(size);
+          jumps.push_back({edge.to, queries[owner->value]});
+          queries[owner->value] = jumps.size() - 1;
+          break;
         case FlowCompletion::kThrow:case FlowCompletion::kReturn:observation.abrupt=true;break;
         case FlowCompletion::kResumeNext:observation.suspension=true;break;
         case FlowCompletion::kResumeThrow:case FlowCompletion::kResumeReturn:
           observation.suspension=true;observation.abrupt=true;break;
         case FlowCompletion::kConservativeCleanup:observation.cleanup=true;break;
       }
-      merge(result.observations[owner->value],local);
+      merge(result.rows[owner->value].full,local);
       // A retained entry expression preserves its throw/suspend completions.
       // Cleanup and jumps remain conservative independent obligations.
       if(flow.events[edge.from.value].entry_evaluation) {
@@ -114,28 +123,19 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
           case FlowCompletion::kJump:case FlowCompletion::kReturn:case FlowCompletion::kConservativeCleanup:break;
         }
       }
-      merge(result.residuals[owner->value],local);
+      merge(result.rows[owner->value].residual,local);
     }
-    struct Jump {FlowPoint target;std::optional<std::size_t> next;};
-    std::vector<Jump> jumps;jumps.resize(count);
-    std::vector<std::optional<std::size_t>> queries;queries.resize(size);
-    std::vector<std::int64_t> delta;delta.resize(size);
-    if(count) {
-      std::vector<std::optional<StmtId>> children,siblings,exits,previous;
+    if (!jumps.empty()) {
+      delta.resize(size);
+      std::pmr::vector<std::optional<StmtId>> children{&scratch}, siblings{&scratch}, exits{&scratch}, previous{&scratch};
       children.resize(size);siblings.resize(size);previous.resize(size);exits.resize(flow.events.size());
       for(const auto id:flow.statement_order) {
         const auto& statement=*flow.statement_semantics[id.value];
         if(statement.normal_exit)RequireTree(statement.normal_exit->value<exits.size(),TreeStructureError::kTarget);
         if(statement.parent){siblings[id.value]=children[statement.parent->value];children[statement.parent->value]=id;}
       }
-      std::size_t index=0;
-      for(const auto& edge:flow.edges) {
-        if(!edge.active||edge.completion!=FlowCompletion::kJump)continue;
-        const auto owner=flow.events[edge.from.value].owner;if(!owner)continue;
-        jumps[index]={edge.to,queries[owner->value]};queries[owner->value]=index++;
-      }
       struct Frame {StmtId id;std::optional<StmtId> child;bool entered=false;};
-      std::vector<Frame> stack;stack.resize(size);
+      std::pmr::vector<Frame> stack{&scratch};stack.resize(size);
       for(const auto root:flow.statement_order) {
         if(flow.statement_semantics[root.value]->parent)continue;
         std::size_t depth=1;stack[0]={root,children[root.value]};
@@ -154,16 +154,16 @@ std::variant<FlowStatements,TreeStructureError> AnalyzeFlowStatements(
       }
     }
     for(const auto id:flow.statement_order) {
-      if(flow.statement_semantics[id.value]->completion==FlowStatementCompletion::kJump&&!queries[id.value])
-        result.observations[id.value].abrupt=result.residuals[id.value].abrupt=true; // Missing modeled route is not normal completion.
+      if(flow.statement_semantics[id.value]->completion==FlowStatementCompletion::kJump&&(queries.empty()||!queries[id.value]))
+        result.rows[id.value].full.abrupt=result.rows[id.value].residual.abrupt=true; // Missing modeled route is not normal completion.
     }
     for(auto at=flow.statement_order.rbegin();at!=flow.statement_order.rend();++at) {
       const auto& statement=*flow.statement_semantics[at->value];if(!statement.parent)continue;
-      const auto& child=result.observations[at->value];auto& parent=result.observations[statement.parent->value];
-      merge(parent,child);merge(result.residuals[statement.parent->value],child);
-      delta[statement.parent->value]+=delta[at->value];
+      const auto& child=result.rows[at->value].full;auto& parent=result.rows[statement.parent->value].full;
+      merge(parent,child);merge(result.rows[statement.parent->value].residual,child);
+      if (!delta.empty()) delta[statement.parent->value]+=delta[at->value];
     }
-    for(const auto id:flow.statement_order){RequireTree(delta[id.value]>=0,TreeStructureError::kOwnership);result.observations[id.value].abrupt|=delta[id.value]>0;result.residuals[id.value].abrupt|=delta[id.value]>0;}
+    if (!delta.empty()) for(const auto id:flow.statement_order){RequireTree(delta[id.value]>=0,TreeStructureError::kOwnership);result.rows[id.value].full.abrupt|=delta[id.value]>0;result.rows[id.value].residual.abrupt|=delta[id.value]>0;}
     return result;
   } catch(TreeStructureError error) {return error;
   } catch(const std::bad_alloc&) {return TreeStructureError::kResourceLimit;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "operand_view.h"
+#include "abcd/analysis/value_import.h"
 
 #include "analysis/ssa_fixture.h"
 
@@ -22,6 +23,12 @@ int main() {
     test::Check(std::holds_alternative<OperandView>(described));
     const auto& view = std::get<OperandView>(described);
     test::Check(view.Count() == count);
+    const auto imported = OperandView::ForImport(instruction);
+    test::Check(imported.Count() == count && !imported.At(count));
+    const auto returned = OperandView::ForImport(method.instructions[1]);
+    test::Check(returned.Count() == 1 && !returned.Write() && !returned.At(1));
+    test::Check(returned.At(0)->role == OperandRole::kReturnValue &&
+        returned.At(0)->read_ordinal == 0);
     test::Check(view.Write() && std::holds_alternative<Accumulator>(*view.Write()));
     const auto reads = method.ssa.Reads({0});
     test::Check(reads.size() == view.Count());
@@ -40,6 +47,12 @@ int main() {
     const auto rejected = [&] {
       test::Check(std::get<OperandViewError>(OperandView::Build(instruction)) ==
           OperandViewError::kMismatch);
+      try {
+        static_cast<void>(OperandView::ForImport(instruction));
+        test::Check(false);
+      } catch (const ValueImportFailure& failure) {
+        test::Check(failure.kind == ValueImportError::kOperandMismatch && failure.pc == instruction.pc);
+      }
       instruction = valid;
     };
     ++instruction.effects.normal_registers.range->first.value;

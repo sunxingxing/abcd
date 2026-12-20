@@ -68,7 +68,7 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
     analysis::detail::DominatorBuilder builder(FlowAdjacency{{flow}}, {flow.entry.value});
     auto linked = builder.Build();
     if (auto* tree = std::get_if<analysis::DominatorTree>(&linked)) {
-      return FlowDominance{std::move(*tree), &flow, flow.TopologyStamp()};
+      return FlowDominance{std::move(*tree), &flow, flow.TopologyStamp(), flow.entry, true};
     }
     const auto link_error = std::get<analysis::DominatorError>(linked);
     if (link_error != analysis::DominatorError::kInvalidEdge) {
@@ -88,7 +88,7 @@ std::variant<FlowDominance,TreeStructureError> AnalyzeFlowDominance(
       }
     }
     auto tree=std::get<analysis::DominatorTree>(std::move(analyzed));
-    return FlowDominance{std::move(tree),&flow,flow.TopologyStamp()};
+    return FlowDominance{std::move(tree), &flow, flow.TopologyStamp(), flow.entry, false};
   } catch(analysis::DominatorError error) {
     return error == analysis::DominatorError::kWorkLimit ? TreeStructureError::kWorkLimit :
         TreeStructureError::kResourceLimit;
@@ -105,18 +105,35 @@ void FlowDominanceCache::Reset() {
 
 std::optional<FlowDominance> FlowDominanceCache::Take(const RecoveryFlow& flow) {
   RequireTree(&flow == &flow_, TreeStructureError::kOwnership);
-  if (!order_ || !order_->Matches(flow) || entry_ != flow.entry) return std::nullopt;
+  if (!order_ || !order_->Matches(flow)) return std::nullopt;
   return std::exchange(order_, std::nullopt);
+}
+
+std::optional<bool> FlowDominanceCache::PriorMatch(
+    const RecoveryFlow& flow, const RecoveryTopology& topology) const {
+  if (method_ != &topology || !order_ || !order_->Matches(flow)) return std::nullopt;
+  // For installs an owned tree only after the method topology missed.
+  // Both decisions expire when Take consumes this candidate's order.
+  const auto* shared = std::get_if<FlowDominance::SharedTree>(&order_->storage);
+  if (!shared) return false;
+  if (!topology.Index() || shared->get() != &topology.Index()->tree) return std::nullopt;
+  return true;
 }
 
 const FlowDominance& FlowDominanceCache::For(const RecoveryFlow& flow) {
   RequireTree(&flow == &flow_, TreeStructureError::kOwnership);
-  if (order_ && order_->Matches(flow) && entry_ == flow.entry) return *order_;
+  if (order_ && order_->Matches(flow)) return *order_;
   Reset();
+  // Original-cell, iterator, exception and class verifiers may request
+  // dominance before the initialization program is prepared. Rebind the
+  // checked method tree to this candidate without borrowing dynamic facts.
+  if (method_ && method_->Matches(flow)) {
+    return order_.emplace(FlowDominance{method_->ShareTree(), &flow, flow.TopologyStamp(),
+                                       flow.entry, method_->VerifiedLinks()});
+  }
   auto built = AnalyzeFlowDominance(flow);
   if (const auto* error = std::get_if<TreeStructureError>(&built)) throw *error;
   auto order = std::get<FlowDominance>(std::move(built));
-  entry_ = flow.entry;
   return order_.emplace(std::move(order));
 }
 
@@ -156,22 +173,57 @@ bool HasReferenceBypassing(const RecoveryFlow& flow, SymbolId binding,
   return false;
 }
 
-void RecoveryTopology::Capture(const RecoveryFlow& flow, const FlowDominance& order,
-                               const FlowReachability& reachability) {
-  if (!heads_.empty() || !order.Matches(flow) || reachability.owner_ != &flow) return;
+void RecoveryTopology::Capture(const RecoveryFlow& flow, FlowDominance& order,
+                               FlowReachability& reachability, FlowInitializationBuffers* buffers) {
+  if (!heads_.empty() || !order.Matches(flow) || reachability.owner_ != &flow ||
+      reachability.entry_ != flow.entry || reachability.topology_ != flow.TopologyStamp()) return;
+  auto* tree = std::get_if<analysis::DominatorTree>(&order.storage);
+  auto& column = reachability.adjacency_.incoming;
+  auto* parents = std::get_if<FlowReachability::Parents>(&column);
+  const auto* direct = std::get_if<FlowReachability::PhysicalHeads>(&column);
+  if (!tree || reachability.adjacency_.owned_points.size() != flow.events.size()) return;
+  if (direct) {
+    if (!direct->Matches(flow) || !order.AllIncomingReachable(flow)) return;
+  } else if (!parents || parents->size() != flow.events.size()) return;
   RecoveryTopology base;
   base.entry_ = flow.entry;
+  base.verified_links_ = order.verified_links;
   base.heads_.reserve(flow.events.size());
-  for (const auto& event : flow.events) base.heads_.push_back({event.incoming, event.outgoing});
   base.edges_ = flow.edges;
-  base.order_ = order.tree;
-  base.incoming_ = reachability.adjacency_.incoming;
+  // Finish allocating before taking any column. Placement and reachability
+  // can independently outlive the cache and the candidate that populated it.
+  auto index = std::make_shared<FlowTopologyIndex>();
+  if (direct) {
+    if (buffers && buffers->incoming.capacity() >= flow.events.size()) {
+      index->incoming.swap(buffers->incoming);
+      index->incoming.clear();
+    } else index->incoming.reserve(flow.events.size());
+    // Every predecessor is reachable and both physical chains were
+    // verified. Two edges suffice to prove multiplicity, even for parallel
+    // completions of the same predecessor. No graph pointer is published.
+    for (const auto& event : flow.events) {
+      const auto head = event.incoming;
+      base.heads_.push_back({head, event.outgoing});
+      auto& parent = index->incoming.emplace_back();
+      if (!head) continue;
+      parent.Add(*head);
+      if (const auto previous = flow.edges[*head].incoming) parent.Add(*previous);
+    }
+  } else {
+    for (const auto& event : flow.events) base.heads_.push_back({event.incoming, event.outgoing});
+    index->incoming = std::move(*parents);
+  }
+  index->tree = std::move(*tree);
+  index->reachable = std::move(reachability.adjacency_.owned_points);
+  base.index_ = std::move(index);
+  order.storage = base.ShareTree();
+  column = base.index_;
   *this = std::move(base);
 }
 
 bool RecoveryTopology::Matches(const RecoveryFlow& flow) const {
   if (heads_.empty() || entry_ != flow.entry || heads_.size() != flow.events.size() ||
-      edges_.size() != flow.edges.size() || incoming_.size() != heads_.size()) return false;
+      edges_.size() != flow.edges.size() || !index_ || index_->incoming.size() != heads_.size()) return false;
   for (std::size_t i = 0; i < edges_.size(); ++i) {
     const auto& a = edges_[i];
     const auto& b = flow.edges[i];
@@ -186,24 +238,38 @@ bool RecoveryTopology::Matches(const RecoveryFlow& flow) const {
 }
 
 FlowReachability FlowReachability::FromDominance(const RecoveryFlow& flow,
-    const FlowDominance& dominance, std::vector<SoleFlowEdge>&& incoming) {
-  RequireTree(dominance.Matches(flow) && dominance.tree.nodes.size() == flow.events.size() &&
-      incoming.size() == flow.events.size(),
-              TreeStructureError::kOwnership);
+    const FlowDominance& dominance, IncomingColumn incoming,
+    std::vector<std::uint8_t>* spare_points) {
   FlowReachability result;
+  result.adjacency_.incoming = std::move(incoming);
+  const auto* direct = std::get_if<PhysicalHeads>(&result.adjacency_.incoming);
+  if (direct) {
+    RequireTree(direct->Matches(flow) && dominance.AllIncomingReachable(flow), TreeStructureError::kOwnership);
+  } else {
+    RequireTree(dominance.Matches(flow) && result.adjacency_.Incoming().size() == flow.events.size(),
+                TreeStructureError::kOwnership);
+  }
   result.owner_ = &flow;
   result.topology_ = flow.TopologyStamp();
   result.entry_ = flow.entry;
-  auto& points = result.adjacency_.points;
-  points.resize(flow.events.size());
-  for (std::size_t i = 0; i < points.size(); ++i)
-    points[i] = dominance.tree.nodes[i].begin != 0;
-  result.adjacency_.incoming = std::move(incoming);
+  if (std::holds_alternative<SharedFlowTopologyIndex>(result.adjacency_.incoming)) {
+    RequireTree(result.adjacency_.Points().size() == flow.events.size(), TreeStructureError::kOwnership);
+    return result;
+  }
+  auto& points = result.adjacency_.owned_points;
+  if (spare_points) points.swap(*spare_points);
+  if (direct) {
+    points.assign(flow.events.size(), 1);
+  } else {
+    points.clear();
+    points.reserve(flow.events.size());
+    for (const auto& node : dominance.Tree().nodes) points.push_back(node.begin != 0);
+  }
   return result;
 }
 FlowReachability::Adjacency FlowReachability::Take(const RecoveryFlow& flow) {
   RequireTree(owner_ == &flow && topology_ == flow.TopologyStamp() && entry_ == flow.entry &&
-      adjacency_.points.size() == flow.events.size(), TreeStructureError::kOwnership);
+      adjacency_.Points().size() == flow.events.size(), TreeStructureError::kOwnership);
   owner_ = nullptr;
   return std::move(adjacency_);
 }

@@ -3,6 +3,10 @@
 
 #include "instruction_sources.h"
 #include "phased_body.h"
+#include "../phase_arena.h"
+
+#include <algorithm>
+#include <memory_resource>
 
 #include <new>
 #include <stdexcept>
@@ -41,15 +45,26 @@ class SourceIndex {
     InstructionSources result;
     result.input_sites = instructions.size();
     result.occurrences.resize(graph.ops.size());
-    std::vector<std::uint8_t> seen, origins;
-    std::vector<std::optional<InstructionTarget>> targets;
-    seen.resize(instructions.size()); origins.resize(graph.origins.size()); targets.resize(graph.ops.size());
+    // Operations, origins and input sites have independent ordinals. Keep
+    // presence separate from the final target, including default ExprId{0}.
+    struct Mark {
+      bool placed : 1 = false;
+      bool origin : 1 = false;
+      bool covered : 1 = false;
+    };
+    PhaseArena scratch;
+    std::pmr::vector<Mark> marks(std::max(graph.ops.size(), instructions.size()), &scratch);
+    const auto place = [&](std::size_t i, InstructionTarget target) {
+      Require(!marks[i].placed, Error::kPlacement);
+      result.occurrences[i].target = target;
+      marks[i].placed = true;
+    };
     for (const auto& placement : tree.operations) {
       Require(placement.operation.value < graph.ops.size(), Error::kPlacement);
       Require(graph.ops[placement.operation.value].life == analysis::ValueLife::kLive, Error::kPlacement);
       std::visit([&](auto node) {
         Check(node, tree);
-        Set(targets[placement.operation.value], node);
+        place(placement.operation.value, node);
       }, placement.node);
     }
     for (const auto& placement : tree.signature) {
@@ -57,18 +72,19 @@ class SourceIndex {
       const auto& op = graph.ops[placement.operation.value];
       Require(op.life == analysis::ValueLife::kRemoved && placement.origin.value == op.origin.value, Error::kPlacement);
       Check(placement.parameter, tree);
-      Set(targets[placement.operation.value], placement.parameter);
+      place(placement.operation.value, placement.parameter);
     }
     for (std::size_t i = 0; i < graph.ops.size(); ++i) {
       const auto& op = graph.ops[i];
-      Require(op.origin.value < graph.origins.size() && !origins[op.origin.value], Error::kOrigin);
-      origins[op.origin.value] = 1;
+      Require(op.origin.value < graph.origins.size() && !marks[op.origin.value].origin, Error::kOrigin);
+      marks[op.origin.value].origin = true;
       const auto& origin = graph.origins[op.origin.value];
       Require(origin.site.value < instructions.size(), Error::kCoverage);
-      seen[origin.site.value] = 1;
+      marks[origin.site.value].covered = true;
       const auto& instruction = instructions[origin.site.value];
       Require(origin.pc == instruction.pc && origin.original == instruction.origin, Error::kOrigin);
-      auto& target = targets[i];
+      auto& occurrence = result.occurrences[i];
+      auto& target = occurrence.target;
       const auto& tree_origin = tree.origins[op.origin.value];
       const bool dead_phase = !graph.phases.empty() &&
           graph.phases[op.block.value].reachability == analysis::PhaseReachability::kUnreachable;
@@ -76,14 +92,14 @@ class SourceIndex {
         // Normal input reachability, not optimizer purity or a recovery gap.
         // Its original PC remains evidence without any generated syntax range.
         Require(origin.disposition == analysis::OriginDisposition::kRetained &&
-            op.life == analysis::ValueLife::kRemoved && !target, Error::kPlacement);
+            op.life == analysis::ValueLife::kRemoved && !marks[i].placed, Error::kPlacement);
         const auto* source = std::get_if<OriginalSite>(&tree_origin);
         Require(source && Same(*source, origin), Error::kOrigin);
         const auto kind = cleanup ? cleanup->Kind({origin.site.value}) : std::nullopt;
         if (kind) target = CleanupInstruction{*kind};
         else target = UnreachableInstruction{};
       } else if (analysis::IsElidedOrigin(origin.disposition)) {
-        Require(op.life == analysis::ValueLife::kRemoved && !target, Error::kPlacement);
+        Require(op.life == analysis::ValueLife::kRemoved && !marks[i].placed, Error::kPlacement);
         const auto* source = std::get_if<ElidedOrigin>(&tree_origin);
         Require(source && Same(*source, origin), Error::kOrigin);
         target = ElidedInstruction{};
@@ -91,21 +107,19 @@ class SourceIndex {
         Require(origin.disposition == analysis::OriginDisposition::kRetained, Error::kOrigin);
         const auto* source = std::get_if<OriginalSite>(&tree_origin);
         Require(source && Same(*source, origin), Error::kOrigin);
-        Require(target.has_value(), Error::kCoverage);
+        Require(marks[i].placed, Error::kCoverage);
         Require((op.life == analysis::ValueLife::kRemoved) ==
-            std::holds_alternative<ParameterId>(*target), Error::kPlacement);
+            std::holds_alternative<ParameterId>(target), Error::kPlacement);
       }
-      result.occurrences[i] = {origin.site, {op.origin.value}, *target};
+      occurrence.site = origin.site;
+      occurrence.origin = {op.origin.value};
     }
-    for (const auto present : seen) { Require(present != 0, Error::kCoverage); }
+    for (std::size_t i = 0; i < instructions.size(); ++i) Require(marks[i].covered, Error::kCoverage);
     return result;
   }
  private:
   template<class T> static bool Same(const T& source, const analysis::ValueOrigin& origin) {
     return source.site == origin.site && source.pc == origin.pc && source.original == origin.original;
-  }
-  static void Set(std::optional<InstructionTarget>& target, InstructionTarget value) {
-    Require(!target, Error::kPlacement); target = value;
   }
   static void Check(ExprId node, const FunctionTree& tree) { Require(node.value < tree.expressions.size(), Error::kPlacement); }
   static void Check(StmtId node, const FunctionTree& tree) { Require(node.value < tree.statements.size(), Error::kPlacement); }

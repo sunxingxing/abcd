@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_LOOP_SYNTAX_H_
 #define ABCD_SOURCE_LOOP_SYNTAX_H_
+#include "packed_columns.h"
 #include "tree_structure.h"
 namespace abcd::source {
 struct NullishSyntax;
@@ -27,15 +28,30 @@ struct LoopConditionSyntax {
 struct LoopTransitionSyntax { StmtId block; std::uint32_t first; std::uint32_t end; };
 struct LoopInitializerRoot { StmtId statement; BlockBoundary boundary; };
 struct LoopInitializerSyntax { std::uint32_t first; std::uint32_t end; };
+// Printing uses only the truth of a literal and the presence of a transfer.
+// Nullish effect sequences can use these facts even in a loop-free method.
+struct LoopHeaderFacts {
+  bool exits : 1 = false;
+  bool known : 1 = false;
+  bool value : 1 = false;
+
+  std::optional<bool> Literal() const {
+    if (!known) return std::nullopt;
+    return static_cast<bool>(value);
+  }
+};
 struct LoopSyntax {
   bool syntax_only_iteration = false;
-  std::vector<LoopCompletionMeaning> meanings;
-  std::vector<std::optional<LoopConditionSyntax>> conditions;
-  std::vector<std::optional<LoopTransitionSyntax>> transitions;
-  std::vector<std::optional<std::uint32_t>> tail_starts;
+  std::vector<LoopHeaderFacts> headers;
+  LoopHeaderFacts Header(StmtId id) const {
+    return headers.empty() ? LoopHeaderFacts{} : headers[id.value];
+  }
+  PackedColumn<std::optional<LoopConditionSyntax>> conditions;
+  PackedColumn<std::optional<LoopTransitionSyntax>> transitions;
+  PackedColumn<std::optional<std::uint32_t>> tail_starts;
   std::vector<LoopInitializerRoot> initializer_roots;
-  std::vector<std::optional<LoopInitializerSyntax>> initializers;
-  std::vector<std::optional<StmtId>> initializer_owners;
+  PackedColumn<std::optional<LoopInitializerSyntax>> initializers;
+  PackedColumn<std::optional<StmtId>> initializer_owners;
   std::size_t allocated_bytes = 0;
   std::uint64_t work = 0;
 };
@@ -57,9 +73,11 @@ struct LoopSyntax {
 PlanLoopSyntax(const FunctionTree& tree, const NullishSyntax* nullish = nullptr);
 // Internal continuation ownership and carried-binding dependency projection.
 // Moves an ordered program, never an opcode or a numeric-update pattern.
-void PlanLoopTransitions(const FunctionTree&, LoopSyntax&, std::span<const std::uint8_t> bound);
+void PlanLoopTransitions(const FunctionTree&, LoopSyntax&, std::span<const std::uint8_t> bound,
+    std::span<const LoopCompletionMeaning> meanings);
 // Entry expressions retain their ordered occurrences and scope/handler owner.
 // Transparent blocks can separate roots from the loop; no same-block premise.
-void PlanLoopInitializers(const FunctionTree&, LoopSyntax&, std::span<const std::uint8_t> bound);
+void PlanLoopInitializers(const FunctionTree&, LoopSyntax&, std::span<const std::uint8_t> bound,
+    std::span<const LoopCompletionMeaning> meanings);
 }
 #endif

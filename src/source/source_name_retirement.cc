@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "source_name_retirement.h"
 #include "tree_checks.h"
 #include <algorithm>
@@ -37,24 +38,25 @@ std::variant<SourceNameRetirement,TreeStructureError> AnalyzeSourceNameRetiremen
     auto baseline_result=AnalyzeSourceNames(flow,result.presence,flow.source_shadows);
     if(const auto* error=std::get_if<TreeStructureError>(&baseline_result))throw *error;
     auto baseline=std::get<SourceNameFacts>(std::move(baseline_result));
-    std::vector<SourceNameQuery> lookups;lookups.resize(queries.size());
+    PhaseArena scratch;
+    std::pmr::vector<SourceNameQuery> lookups{&scratch};lookups.resize(queries.size());
     for(std::size_t i=0;i<queries.size();++i){lookups[i]=queries[i].lookup;}
     auto resolution_result=ResolveSourceNames(flow,baseline.index,lookups);
     if(const auto* error=std::get_if<TreeStructureError>(&resolution_result))throw *error;
     auto resolutions=std::get<SourceNameResults>(std::move(resolution_result));
     struct QueryPosition {SourceSpellingId spelling;std::optional<SymbolId> root;SourcePosition position;std::size_t query;};
     struct Dependency {SymbolId binding;std::optional<std::size_t> next;};
-    std::vector<QueryPosition> positions;
-    std::vector<Dependency> dependencies;
-    std::vector<std::optional<std::size_t>> heads;
-    std::vector<SymbolId> queue;
-    std::vector<std::uint8_t> failed,global_failure;
-    std::vector<std::size_t> successor,peer_count,group_first,group_last;
+    std::pmr::vector<QueryPosition> positions{&scratch};
+    std::pmr::vector<Dependency> dependencies{&scratch};
+    std::pmr::vector<std::optional<std::size_t>> heads{&scratch};
+    std::pmr::vector<SymbolId> queue{&scratch};
+    std::pmr::vector<std::uint8_t> failed{&scratch}, global_failure{&scratch};
+    std::pmr::vector<std::size_t> successor{&scratch}, peer_count{&scratch}, group_first{&scratch}, group_last{&scratch};
     positions.resize(queries.size());heads.resize(count);queue.resize(count);
     RequireTree(demands.size()<=std::numeric_limits<std::size_t>::max()-queries.size(),TreeStructureError::kResourceLimit);
     dependencies.resize(demands.size()+queries.size());failed.resize(queries.size());global_failure.resize(count);
     RequireTree(queries.size()<std::numeric_limits<std::size_t>::max(),TreeStructureError::kResourceLimit);
-    successor.resize(queries.size()+1);peer_count.resize(count);group_first.resize(count);group_last.resize(count);
+    successor.resize(queries.size()+1);peer_count.resize(baseline.index.scope_peer.size());group_first.resize(count);group_last.resize(count);
     std::size_t queued=0,edges=0,position_count=0;
     const auto retain=[&](SymbolId binding) {
       if(result.presence[binding.value]==SourceBindingPresence::kRetained)return;
@@ -100,7 +102,7 @@ std::variant<SourceNameRetirement,TreeStructureError> AnalyzeSourceNameRetiremen
       if(global_failure[spelling.value])return;global_failure[spelling.value]=1;
       const auto first=group_first[spelling.value];if(first<position_count)invalidate(first,group_last[spelling.value]);
     };
-    for(std::size_t i=0;i<count;++i) {
+    for(std::size_t i=0;i<peer_count.size();++i) {
       if(result.presence[i]==SourceBindingPresence::kRetained&&candidates[i]==SourceRetirement::kFixed)
         if(const auto peer=baseline.index.scope_peer[i])++peer_count[peer->value];
     }
@@ -108,7 +110,10 @@ std::variant<SourceNameRetirement,TreeStructureError> AnalyzeSourceNameRetiremen
     for(std::size_t at=0;at<queued;++at) {
       const auto binding=queue[at];const auto spelling=flow.SourceSpellings()[binding.value];
       for(auto edge=heads[binding.value];edge;edge=dependencies[*edge].next){retain(dependencies[*edge].binding);}
-      if(const auto peer=baseline.index.scope_peer[binding.value])if(++peer_count[peer->value]>1){invalidate_spelling(spelling);continue;}
+      if (!peer_count.empty()) {
+        const auto peer = baseline.index.scope_peer[binding.value];
+        if (peer && ++peer_count[peer->value] > 1) { invalidate_spelling(spelling); continue; }
+      }
       SourceRegion range{};
       if(const auto region=flow.BindingRegion(binding))range=flow.SourceRegions()[region->value];
       else if(std::holds_alternative<EnclosingBindingScope>(flow.bindings[binding.value].scope)) {
@@ -118,7 +123,7 @@ std::variant<SourceNameRetirement,TreeStructureError> AnalyzeSourceNameRetiremen
         if(flow.source_names->precision[spelling.value]!=SourceNameResolution::kResolved){invalidate_spelling(spelling);continue;}
         range={{0},{std::numeric_limits<std::size_t>::max()}};
       }else {invalidate_spelling(spelling);continue;}
-      const auto root=baseline.index.enclosing[binding.value];
+      const auto root = baseline.index.enclosing.empty() ? std::nullopt : baseline.index.enclosing[binding.value];
       const auto first=std::lower_bound(positions.begin(),positions.end(),std::tuple{spelling,root,range.first},[&](const auto& query,const auto& value){return key(query)<value;});
       const auto last=std::lower_bound(first,positions.end(),std::tuple{spelling,root,range.last},[&](const auto& query,const auto& value){return key(query)<value;});
       invalidate(first-positions.begin(),last-positions.begin());

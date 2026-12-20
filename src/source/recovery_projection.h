@@ -9,6 +9,7 @@
 #include "flow_constants.h"
 #include "flow_dominance.h"
 #include "binding_paths.h"
+#include <memory_resource>
 #include <utility>
 namespace abcd::source {
 struct RecoveryValueIdentities {
@@ -21,9 +22,12 @@ struct RecoveryExpressionStructure : RecoveryValueIdentities {
   std::vector<ExprId> roots;
   std::vector<LexicalDependency> lexical;
 };
-struct RecoveryExpressions : RecoveryExpressionStructure {
+struct RecoveryExpressionFacts : RecoveryExpressionStructure {
   std::vector<std::uint8_t> normal_stores;
   std::vector<ExpressionEvaluation> evaluations;
+};
+// Standalone queries have no graph to own the normal domains.
+struct RecoveryExpressions : RecoveryExpressionFacts {
   std::vector<analysis::ValueKinds> kinds;
 };
 struct RecoveryExpressionInput;
@@ -39,16 +43,25 @@ class CanonicalRecoveryOrder {
   [[nodiscard]] std::vector<ExprId> Update(
       const FunctionTree&, const RecoveryExpressionInput&) const;
   [[nodiscard]] bool MatchesTree(const FunctionTree&) const;
-  [[nodiscard]] std::optional<std::span<const ExprId>> Children(ExprId id) const {
+  [[nodiscard]] std::optional<std::uint32_t> Rank(ExprId id) const {
     if (id.value >= ranks_.size() || ranks_[id.value] == kAbsent) return {};
-    const auto rank = ranks_[id.value];
-    return std::span<const ExprId>(children_).subspan(child_offsets_[rank], child_offsets_[rank+1]-child_offsets_[rank]);
+    return ranks_[id.value];
+  }
+  [[nodiscard]] std::optional<std::span<const ExprId>> Children(ExprId id) const {
+    const auto rank = Rank(id);
+    if (!rank) return {};
+    return std::span<const ExprId>(children_).subspan(child_offsets_[*rank], child_offsets_[*rank+1]-child_offsets_[*rank]);
   }
   [[nodiscard]] std::size_t RetainedBytes() const {
     return (ranks_.capacity()+child_offsets_.capacity()) * sizeof(ranks_[0]) + children_.capacity() * sizeof(ExprId);
   }
  private:
+  friend class ProjectionEquations;
   [[nodiscard]] bool Matches(const FunctionTree&, const RecoveryExpressionInput&) const;
+  [[nodiscard]] bool AllowsReplacement(ExprId target, ExprId source) const {
+    const auto rank = ranks_[target.value];
+    return rank == kAbsent || (source.value < ranks_.size() && ranks_[source.value] < rank);
+  }
   static constexpr auto kAbsent = std::numeric_limits<std::uint32_t>::max();
   CanonicalRecoveryOrder(const FunctionTree& tree, std::span<const ExprId> order,
       std::vector<std::uint32_t> ranks, std::vector<std::uint32_t> child_offsets, std::vector<ExprId> children)
@@ -91,8 +104,8 @@ struct RecoveryExpressionInput {
 [[nodiscard]] FlowValueEquation ProjectedRecoveryEquation(const RecoveryExpressionInput&,ExprId);
 // Mark current expression subtrees that still own a checked source action or
 // exception-stage boundary. Use only with the flow for this same projection.
-[[nodiscard]] std::vector<std::uint8_t> IndexRetainedRecoverySubtrees(
-    const FunctionTree&, const RecoveryExpressionInput&, const RecoveryFlow&);
+void IndexRetainedRecoverySubtrees(const FunctionTree&, const RecoveryExpressionInput&,
+    const RecoveryFlow&, std::pmr::vector<std::uint8_t>& retained);
 [[nodiscard]] bool WritableRecoveryBinding(const FunctionTree&,SymbolId);
 // Successful result identities depend on the proposal's expression operands
 // and canonical bindings. They carry no initialization or execution proof.
@@ -115,13 +128,15 @@ struct DeclarationExpressionSource {
 struct FlowKindScratch;
 struct UnpairedExceptionStages;
 struct RecoveryProjection {
-  RecoveryExpressions expressions;
+  RecoveryExpressionFacts expressions;
+  // Both bootstrap and refinement write this graph's normal_kinds in place.
+  // No borrowed view has to survive moving a candidate or extracting its CFG.
   RecoveryFlow flow;
   std::optional<BindingActions> binding_actions;
   std::vector<std::uint8_t> initialized_reads;
 
   // A projection can move before publication. Rebind only its own completed
-  // order, and only if refinement preserved every edge and the entry.
+  // order, certified for this exact entry and post-refinement revision.
   const FlowDominance* PlacementDominance() & {
     if (!placement_ || entry_ != flow.entry || placement_->order.topology != flow.TopologyStamp())
       return nullptr;
@@ -151,6 +166,7 @@ struct RecoveryProjection {
   }
 
  private:
+  friend struct FlowKindScratch;
   friend std::variant<RecoveryProjection, UnpairedExceptionStages, TreeStructureError>
       TryPrepareRecoveryProjection(const FunctionTree&, LegacyFlowProjection, const RecoveryExpressionInput&,
                                    FlowKindScratch*, const DeclarationExpressionSource*);

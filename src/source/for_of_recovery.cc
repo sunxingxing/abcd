@@ -1317,7 +1317,7 @@ void VerifyForOfRecovery(const FunctionTree& tree,RecoveryFlow& f,FlowDominanceC
       const auto& action = f.actions[input.expression.value];
       Need(action && f.events[action->before.value].kind == FlowEventKind::kRead &&
           f.events[action->before.value].read == syntax.target);
-      if (initialized.order.tree.nodes[action->before.value].begin)
+      if (initialized.order.Tree().nodes[action->before.value].begin)
         Need(initialized.order.Dominates(ports.commit, action->before));
     }
   }

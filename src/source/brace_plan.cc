@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "brace_plan.h"
+#include "../phase_arena.h"
 namespace abcd::source {
 namespace {
 enum class Position : std::uint8_t {kRequired,kList,kAlternate};
@@ -18,10 +19,10 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
   BracePlan result;
   result.statements.resize(tree.statements.size());
   {
-    std::vector<std::uint8_t> bound,target;
-    std::vector<Position> positions;
-    bound.resize(tree.scopes.size());target.resize(tree.statements.size());
-    positions.resize(tree.statements.size());
+    PhaseArena scratch;
+    std::pmr::vector<std::uint8_t> bound(tree.scopes.size(), &scratch);
+    std::pmr::vector<std::uint8_t> target(tree.statements.size(), &scratch);
+    std::pmr::vector<Position> positions(tree.statements.size(), &scratch);
     for(const auto& symbol:tree.symbols){bound.at(symbol.scope.value)=1;}
     if(tree.capture_scope)bound.at(tree.capture_scope->value)=1;
     for(std::size_t i=0;i<tree.statements.size();++i) {
@@ -77,7 +78,7 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
       else if(block->child_count==1&&std::holds_alternative<IfStmt>(tree.statements[first.value].statement))
         reason=BraceReason::kElseIf; // inner arms stay braced: no dangling-else reassociation
     }
-  } // Scratch is actually destroyed before the ledger gives credit.
+  }
   return result;
 }
 bool VerifyBracePlan(const FunctionTree& tree,const BindingInitializers& bindings,

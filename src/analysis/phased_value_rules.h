@@ -5,10 +5,11 @@
 #define ABCD_ANALYSIS_PHASED_VALUE_RULES_H_
 
 #include <limits>
+#include "../phase_arena.h"
 #include "phased_value_import.h"
 #include "operand_view.h"
 
-namespace abcd::analysis { struct EnvironmentRenewal; }
+namespace abcd::analysis { struct EnvironmentRenewal; class MethodAnalysisContext; }
 namespace abcd::analysis::detail {
 using PhaseError = ValueImportError;
 inline void RequirePhase(bool condition, PhaseError error,
@@ -25,7 +26,6 @@ inline bool SameSlot(const ScalarSlot& a, const ScalarSlot& b) {
   return !reg || *reg == std::get<abc::RegisterId>(b);
 }
 FlowEdgeKind PhaseEdgeKind(ExceptionArcKind kind);
-OperandView PhaseOperands(const SemanticInstruction& instruction);
 struct PhaseImportInput {
   explicit PhaseImportInput(const PhasedValueInput& bound)
       : flow(bound.flow), ssa(bound.ssa), values(bound.values), frame(bound.frame), bound(&bound) {}
@@ -42,12 +42,27 @@ struct PhaseImportInput {
     return bound ? bound->frame_locals : FrameLocalInitialization::kUnproved;
   }
 };
-// Traverses every kind of successor from entry; environment absence is checked
-// against this topology, never used as a reachability oracle.
-std::vector<PhaseReachability> CheckPhaseInput(const PhaseImportInput& input);
-const EnvironmentRenewal* ResetProjection(const PhasedValueInput& input);
-[[nodiscard]] std::variant<PhasedImportProof, ValueImportFailure> VerifyPhaseGraph(
-    const ValueProgram&, const PhaseImportInput&);
+// One synchronous call owns the immutable input proof. Only Populate can
+// carry it into graph verification. A standalone Verify always proves its
+// own input, even at the same address and revision.
+class PhaseImportScope final {
+ public:
+  [[nodiscard]] static std::optional<ValueImportFailure> Populate(
+      const PhaseImportInput&, ValueProgram&, std::optional<MethodAnalysisContext>*);
+  [[nodiscard]] static std::variant<PhasedImportProof, ValueImportFailure> Verify(
+      const ValueProgram&, const PhaseImportInput&);
+ private:
+  explicit PhaseImportScope(const PhaseImportInput&);
+  void Assemble(ValueProgram&) const;
+  void CheckGraph(const ValueProgram&) const;
+  const PhaseImportInput& input_;
+  PhaseArena scratch_;
+  std::pmr::vector<PhaseReachability> reachable_{&scratch_};
+  const EnvironmentRenewal* reset_ = nullptr;
+  std::size_t edges_ = 0;
+  std::size_t exceptional_ = 0;
+  std::size_t literal_hint_ = 0;
+};
 ValueOperand PhaseLiteral(const ScalarValue& value);
 }  // namespace abcd::analysis::detail
 #endif

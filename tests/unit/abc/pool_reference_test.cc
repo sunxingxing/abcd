@@ -69,6 +69,30 @@ void CheckCache() {
       });
   Check(std::get<const DecodedString*>(retained) == results.front());
 
+  // Hold a borrowed value while other readers publish and rehash. Every
+  // thread visits the same keys in a different order, including slots
+  // colliding in the recent cache. Only one decoder can publish each row.
+  constexpr std::uint32_t kKeys = 4096;
+  std::atomic<unsigned> published{0};
+  const auto* borrowed = results.front();
+  for (std::size_t i = 0; i < threads.size(); ++i) {
+    threads[i] = std::jthread([&, i] {
+      start.arrive_and_wait();
+      for (std::uint32_t n = 0; n < kKeys; ++n) {
+        const auto key = static_cast<std::uint32_t>((n + i * 257) % kKeys);
+        const auto hit = file->String(kProfile, EntityOffset{65536 + key * 512 + 1},
+            [&, key]() -> std::variant<DecodedString, MetadataError> {
+              ++published;
+              return DecodedString{std::u16string(1, static_cast<char16_t>(key))};
+            });
+        const auto& text = std::get<const DecodedString*>(hit)->text;
+        Check(text.size() == 1 && text.front() == key);
+        Check(borrowed->text == u"same entity");
+      }
+    });
+  }
+  for (auto& thread : threads) thread.join();
+  Check(published == kKeys);
   const auto read = [&]() -> std::variant<PoolSlotPage, MetadataError> {
     PoolSlotPage page{};
     page.entries[0] = 456U + decodes++;

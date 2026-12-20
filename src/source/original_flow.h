@@ -4,6 +4,7 @@
 #ifndef ABCD_SOURCE_ORIGINAL_FLOW_H_
 #define ABCD_SOURCE_ORIGINAL_FLOW_H_
 #include "tree_checks.h"
+#include "packed_columns.h"
 #include "object_installation_ports.h"
 #include "object_rest_surface.h"
 #include "abcd/analysis/value_ir.h"
@@ -582,28 +583,28 @@ struct OriginalFlow {
   }
   std::vector<OriginalEnumerationInput> enumeration_inputs;
   std::vector<OriginalEnumerationExit> enumeration_exits;
-  std::vector<analysis::ValueDefinition> values;
-  std::vector<OriginalUse> uses;
-  std::vector<OriginalOperation> operations;
+  PackedColumn<analysis::ValueDefinition> values;
+  PackedColumn<OriginalUse> uses;
+  PackedColumn<OriginalOperation> operations;
   std::vector<OriginalActionRegion> action_regions;
   ObjectInstallationPorts object_installations;
   // Allocated only when compositions exist. Missing membership withdraws the
   // certificate; it cannot fall back to an individual member's effect bound.
   std::vector<std::optional<OriginalActionRegionId>> action_region_members;
-  std::vector<analysis::WorkBlock> blocks;
-  std::vector<analysis::WorkEdge> edges;
+  PackedColumn<analysis::WorkBlock> blocks;
+  PackedColumn<analysis::WorkEdge> edges;
   // Produced by control verification at the actual decision boundary. Phased
   // branch successors belong to Commit, not to the operation's Before block.
   std::vector<std::optional<analysis::OpId>> edge_controls; // EdgeId indexed.
-  std::vector<analysis::ValueExceptionalExit> exceptional_exits;
+  PackedColumn<analysis::ValueExceptionalExit> exceptional_exits;
   // Indexed by exceptional exit, absent when all causes are unclassified.
   // This is imported semantic evidence, never inferred from printed source
   // or from an allocation-effect bit which may also accompany user callbacks.
   std::vector<analysis::ExceptionCause> exception_causes;
-  std::vector<analysis::ValuePhaseSite> phases;
-  std::vector<analysis::ValueOrigin> origins;
+  PackedColumn<analysis::ValuePhaseSite> phases;
+  PackedColumn<analysis::ValueOrigin> origins;
   std::vector<OriginalInput> inputs;
-  std::vector<OriginalInputRange> input_ranges;
+  PackedColumn<OriginalInputRange> input_ranges;
   OriginalDefinitions<ExprId> definitions;
   std::vector<OriginalStageCoverage> exception_stages;
   std::vector<OriginalYieldThrowRelay> yield_throw_relays;

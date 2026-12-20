@@ -58,18 +58,18 @@ void CheckNativeLoopTail() {
   OriginalFlow original;
   original.iterations.Emplace();
   const auto tail = NativeLoopTail();
-  Check(!Plan(tail, &original).plain_breaks[5]);
+  Check(!Plan(tail, &original).statements[5].plain_break);
   original.iterations->retained_returns.push_back({});
   const auto narrowed = Plan(tail, &original);
-  Check(narrowed.plain_breaks[5] && narrowed.omit_labels[1]);
-  Check(!Plan(tail).plain_breaks[5]);
+  Check(narrowed.statements[5].plain_break && narrowed.statements[1].omit_label);
+  Check(!Plan(tail).statements[5].plain_break);
   {
     auto shared_label = tail;
     shared_label.statements.push_back({BreakStmt{{1}, LabelId{0}}, {0}});
     std::get<BlockStmt>(shared_label.statements[4].statement).child_count = 2;
     shared_label.children.push_back(StmtId{6});
     const auto surviving = Plan(shared_label, &original);
-    Check(surviving.plain_breaks[5] && !surviving.omit_labels[1]);
+    Check(surviving.statements[5].plain_break && !surviving.statements[1].omit_label);
   }
   {
     auto following = tail;
@@ -78,7 +78,7 @@ void CheckNativeLoopTail() {
     block.child_count = 2;
     following.children.insert(following.children.end(), {{3}, {6}});
     following.statements.push_back({DebuggerStmt{}, {0}});
-    Check(!Plan(following, &original).plain_breaks[5]);
+    Check(!Plan(following, &original).statements[5].plain_break);
   }
   const StmtId nested_body{7};
   for (const TreeStatement& intervening : {TreeStatement{LoopStmt{nested_body, {}}},
@@ -89,7 +89,7 @@ void CheckNativeLoopTail() {
     nested.scopes.push_back({ScopeKind::kBlock, ScopeId{3}});
     nested.statements.push_back({intervening, {0}});
     nested.statements.push_back({BlockStmt{{4}, 3, 1}, {0}});
-    Check(!Plan(nested, &original).plain_breaks[5]);
+    Check(!Plan(nested, &original).statements[5].plain_break);
   }
   {
     auto caught = tail;
@@ -100,26 +100,26 @@ void CheckNativeLoopTail() {
     caught.statements.push_back({TryStmt{{7}, CatchClause{{0}, {8}}, {}}, {0}});
     caught.statements.push_back({BlockStmt{{4}, 3, 1}, {0}});
     caught.statements.push_back({BlockStmt{{5}, 4, 0}, {0}});
-    Check(Plan(caught, &original).plain_breaks[5]);
+    Check(Plan(caught, &original).statements[5].plain_break);
     caught.statements[6].statement = TryStmt{{7}, {}, StmtId{8}};
-    Check(!Plan(caught, &original).plain_breaks[5]);
+    Check(!Plan(caught, &original).statements[5].plain_break);
   }
 }
 int main(int argc,char**){
  CheckNativeLoopTail();
- auto branch=Branch();Check(Plan(branch).branches[1]==ReadableBranch::kDropElse);
+ auto branch=Branch();Check(Plan(branch).statements[1].branch==ReadableBranch::kDropElse);
  if(argc>1){std::cout<<Print(branch);return 0;}
  Check(Print(branch).find("else")==std::string::npos);
- {auto t=branch;t.expressions.push_back({TreeLiteral{IntegerLiteral{7}},{0}});t.statements.push_back({ReturnStmt{ExprId{1}},{0}});t.children.push_back({4});std::get<BlockStmt>(t.statements[3].statement).child_count=1;Check(Plan(t).branches[1]==ReadableBranch::kInvert);Check(Print(t).find("if (!false)")!=std::string::npos);}
- {auto t=branch;t.names={u"lex"};t.symbols={{{3},{0},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}}};Check(Plan(t).branches[1]==ReadableBranch::kInvert);t.symbols[0].scope={2};Check(Plan(t).branches[1]==ReadableBranch::kDropElse);t.symbols.push_back({{3},{0},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}});Check(Plan(t).branches[1]==ReadableBranch::kKeep);}
- {auto t=branch;t.capture_scope=ScopeId{3};Check(Plan(t).branches[1]==ReadableBranch::kInvert);std::get<BlockStmt>(t.statements[2].statement).label=LabelId{0};Check(Plan(t).branches[1]==ReadableBranch::kKeep);}
- {auto sw=Switch();Check(Plan(sw).plain_breaks[6]);Check(Plan(sw).omit_labels[2]);
-  Check(Plan(sw).switch_values[2]==ExprId{3});Check(Plan(sw).omit_snapshots[1]);
-  {auto escaped=sw;escaped.closure_captures={{0}};Check(!Plan(escaped).switch_values[2]);}
-  {auto observed=sw;observed.expressions.push_back({SymbolExpr{{0}},{0}});Check(!Plan(observed).switch_values[2]);}
+ {auto t=branch;t.expressions.push_back({TreeLiteral{IntegerLiteral{7}},{0}});t.statements.push_back({ReturnStmt{ExprId{1}},{0}});t.children.push_back({4});std::get<BlockStmt>(t.statements[3].statement).child_count=1;Check(Plan(t).statements[1].branch==ReadableBranch::kInvert);Check(Print(t).find("if (!false)")!=std::string::npos);}
+ {auto t=branch;t.names={u"lex"};t.symbols={{{3},{0},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}}};Check(Plan(t).statements[1].branch==ReadableBranch::kInvert);t.symbols[0].scope={2};Check(Plan(t).statements[1].branch==ReadableBranch::kDropElse);t.symbols.push_back({{3},{0},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}});Check(Plan(t).statements[1].branch==ReadableBranch::kKeep);}
+ {auto t=branch;t.capture_scope=ScopeId{3};Check(Plan(t).statements[1].branch==ReadableBranch::kInvert);std::get<BlockStmt>(t.statements[2].statement).label=LabelId{0};Check(Plan(t).statements[1].branch==ReadableBranch::kKeep);}
+ {auto sw=Switch();Check(Plan(sw).statements[6].plain_break);Check(Plan(sw).statements[2].omit_label);
+  Check(Plan(sw).SwitchValue(StmtId{2})==ExprId{3});Check(Plan(sw).statements[1].omit_snapshot);
+  {auto escaped=sw;escaped.closure_captures={{0}};Check(!Plan(escaped).SwitchValue(StmtId{2}));}
+  {auto observed=sw;observed.expressions.push_back({SymbolExpr{{0}},{0}});Check(!Plan(observed).SwitchValue(StmtId{2}));}
   sw.statements[5].statement=LoopStmt{{7},{}};sw.statements.push_back({BlockStmt{{4},3,1},{0}});
-  Check(!Plan(sw).plain_breaks[6]);Check(!Plan(sw).omit_labels[2]);}
- auto t=Guard();auto o=Certificate();Check(Plan(t,&o).guards[1]==ReadableGuard::kRemove);Check(Plan(t).guards[1]==ReadableGuard::kNoCertificate);
+  Check(!Plan(sw).statements[6].plain_break);Check(!Plan(sw).statements[2].omit_label);}
+ auto t=Guard();auto o=Certificate();Check(Plan(t,&o).statements[1].guard==ReadableGuard::kRemove);Check(Plan(t).statements[1].guard==ReadableGuard::kNoCertificate);
  // Only the original read has a certificate, regardless of which pair is visited first.
  for(bool reverse:{false,true}){
   auto x=t;
@@ -132,20 +132,20 @@ int main(int argc,char**){
   if(reverse)x.children={{3},{4},{1},{2}};
   std::get<BlockStmt>(x.statements[0].statement).child_count=4;
   auto plan=Plan(x,&o);
-  Check(plan.guards[3]==ReadableGuard::kNoCertificate);
-  Check(plan.guards[1]==ReadableGuard::kRemove);
+  Check(plan.statements[3].guard==ReadableGuard::kNoCertificate);
+  Check(plan.statements[1].guard==ReadableGuard::kRemove);
  }
- {auto x=t;std::get<SymbolExpr>(x.expressions[0].expression).loading=analysis::ModuleLoading::kLazy;Check(Plan(x,&o).guards[1]==ReadableGuard::kNoCertificate);}
- {auto x=t;x.expressions[2].expression=UpdateExpr{{0},UpdateDirection::kIncrement,UpdateResult::kPostfix};Check(Plan(x,&o).guards[1]==ReadableGuard::kRemove);}
- {auto wrong=o;wrong.action_regions[0].reference={9};Check(Plan(t,&wrong).guards[1]==ReadableGuard::kNoCertificate);}
- {auto wrong=o;wrong.action_region_members[1].reset();Check(Plan(t,&wrong).guards[1]==ReadableGuard::kNoCertificate);}
- {auto x=t;std::get<SymbolTarget>(std::get<AssignmentExpr>(x.expressions[2].expression).target).symbol={1};x.symbols.push_back(x.symbols[0]);Check(Plan(x,&o).guards[1]==ReadableGuard::kBinding);}
- {Inputs in(t);in.b.evaluations[1]=ExpressionEvaluation::kRequired;Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).guards[1]==ReadableGuard::kRhsEffect);}
- {Inputs in(t);in.b.literals.resize(1);in.b.literals[0]=PrimitiveId{0};Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).guards[1]==ReadableGuard::kProjection);}
- {Inputs in(t);in.b.statements[2]=BindingInitializer{{0},{2},DeclarationKind::kLet};Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).guards[1]==ReadableGuard::kProjection);}
+ {auto x=t;std::get<SymbolExpr>(x.expressions[0].expression).loading=analysis::ModuleLoading::kLazy;Check(Plan(x,&o).statements[1].guard==ReadableGuard::kNoCertificate);}
+ {auto x=t;x.expressions[2].expression=UpdateExpr{{0},UpdateDirection::kIncrement,UpdateResult::kPostfix};Check(Plan(x,&o).statements[1].guard==ReadableGuard::kRemove);}
+ {auto wrong=o;wrong.action_regions[0].reference={9};Check(Plan(t,&wrong).statements[1].guard==ReadableGuard::kNoCertificate);}
+ {auto wrong=o;wrong.action_region_members[1].reset();Check(Plan(t,&wrong).statements[1].guard==ReadableGuard::kNoCertificate);}
+ {auto x=t;std::get<SymbolTarget>(std::get<AssignmentExpr>(x.expressions[2].expression).target).symbol={1};x.symbols.push_back(x.symbols[0]);Check(Plan(x,&o).statements[1].guard==ReadableGuard::kBinding);}
+ {Inputs in(t);in.b.evaluations[1]=ExpressionEvaluation::kRequired;Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).statements[1].guard==ReadableGuard::kRhsEffect);}
+ {Inputs in(t);in.b.literals.resize(1);in.b.literals[0]=PrimitiveId{0};Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).statements[1].guard==ReadableGuard::kProjection);}
+ {Inputs in(t);in.b.statements[2]=BindingInitializer{{0},{2},DeclarationKind::kLet};Check(BuildReadableStatements(t,in.b,in.n,in.l,&o).statements[1].guard==ReadableGuard::kProjection);}
  for(unsigned n:{200U,201U,400U,800U}){
   auto tree=Branch(n);Inputs in(tree);auto p=BuildReadableStatements(tree,in.b,in.n,in.l,nullptr);
   Check(BuildReadableStatements(tree,in.b,in.n,in.l,nullptr)==p);
-  Check(VerifyReadableStatements(tree,in.b,in.n,in.l,nullptr,p));p.branches[1]=ReadableBranch::kKeep;Check(!VerifyReadableStatements(tree,in.b,in.n,in.l,nullptr,p));
+  Check(VerifyReadableStatements(tree,in.b,in.n,in.l,nullptr,p));p.statements[1].branch=ReadableBranch::kKeep;Check(!VerifyReadableStatements(tree,in.b,in.n,in.l,nullptr,p));
  }
 }

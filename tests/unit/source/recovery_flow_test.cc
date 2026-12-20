@@ -21,6 +21,7 @@
 #include "../../../src/source/source_name_retirement.h"
 #include <bit>
 #include <limits>
+#include <memory>
 #include "../../../src/source/definition_elision.h"
 #include "../../../src/source/flow_dominance.h"
 #include "../../../src/source/flow_initialization_cuts.h"
@@ -174,6 +175,15 @@ void ProgressWitnesses() {
     const std::array resurrected{RecoveryChange{Field::kOmissions,statement(0),std::uint8_t{1},std::uint8_t{0}}};
     rejects([&]{progress.Accept(resurrected,false);});
   }
+  // No accepted edit needs a column yet. Invalid IDs must still fail as
+  // ownership errors before attempting to allocate, including self joins.
+  RecoveryProgress idle(2, 2, 2, std::pmr::null_memory_resource());
+  idle.Accept({}, false);
+  const std::array invalid{RecoveryChange{Field::kStorage,SymbolId{2},std::monostate{},SymbolId{2}}};
+  rejects([&]{idle.Accept(invalid, false);});
+  const std::array missing{RecoveryChange{Field::kReadSources,ExprId{2},std::monostate{},SymbolId{1}}};
+  rejects([&]{idle.Accept(missing, false);});
+  Check(idle.Witnesses() == 0);
   RecoveryProgress progress(2,2,2);
   const std::array value{RecoveryChange{Field::kReadSources,ExprId{0},std::monostate{},SymbolId{1}}};
   progress.Accept(value,false);
@@ -530,7 +540,152 @@ void OrderedSnapshotOperands() {
     }
   }
 }
+void InitializationBlockReuse() {
+  for (bool reverse : {false, true}) for (bool split_base : {false, true}) {
+    RecoveryFlow flow{};
+    flow.events.resize(7);
+    const auto point = [&](unsigned i) { return FlowPoint{reverse ? 6 - i : i}; };
+    flow.entry = point(0);
+    flow.terminal = point(5);
+    const auto link = [&](unsigned from, unsigned to) { Link(flow, point(from).value, point(to).value); };
+    link(0, 1);
+    link(0, 2);
+    link(1, 3);
+    link(2, 3);
+    link(3, 4);
+    link(4, 5);
+    flow.bindings = {{BindingKind::kCompilerTemporary, FlowBindingExposure::kPrivate, StmtId{0}}};
+    flow.definitions.push_back({point(1), {0}, FlowDefinitionKind::kUndefined, {}, {}, StmtId{0}});
+    flow.events[point(1).value].definition = FlowDefinitionId{0};
+    flow.references.push_back({point(1), {0}, FlowReferenceKind::kRead, ExprId{0}});
+    auto& scopes = flow.scopes.emplace();
+    scopes.events.resize(flow.events.size());
+    scopes.loop_events.resize(flow.events.size());
+    RecoveryTopology topology;
+    const auto compare = [&] {
+      const auto cold = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+      const auto warm = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow, nullptr, &topology));
+      Check(warm.states == cold.states && warm.observations == cold.observations);
+      Check(warm.clauses.size() == cold.clauses.size());
+      for (std::size_t i = 0; i < cold.clauses.size(); ++i) {
+        const auto& a = cold.clauses[i];
+        const auto& b = warm.clauses[i];
+        Check(a.input == b.input && a.target == b.target && a.completion == b.completion);
+      }
+      return warm.states;
+    };
+    // A cut at the definition needs no block map. The same topology
+    // acquires one lazily when a read moves beyond a bypass.
+    Check(compare() == 0 && topology.Index() && topology.Blocks().empty());
+    flow.references.front().point = point(5);
+    auto& lexical = scopes.events[point(4).value];
+    auto& loop = scopes.loop_events[point(4).value];
+    if (split_base) lexical.after = IncomingScope{};
+    const auto base = compare();
+    Check(base > 0 && topology.Blocks().size() == flow.events.size());
+    const auto* rows = topology.Blocks().data();
+    Check(!rows[point(6).value].block);
+    Check(rows[point(5).value].offset == (split_base ? 0U : 2U));
+    Check(compare() == base);
+    lexical.after = CompletionOnlyScope{};
+    const auto joined = compare();
+    loop.after = IncomingScope{};
+    const auto split = compare();
+    Check(split > joined && base == (split_base ? split : joined));
+    loop.after = UnmodeledScope{};
+    if (split_base) lexical.after = IncomingScope{};
+    Check(compare() == base && topology.Blocks().data() == rows);
+    if (!split_base) {
+      // Changing the reset payload alone leaves every block boundary
+      // intact. A cached reset list would miss the new local kill.
+      FunctionTree tree{};
+      tree.scopes = {{ScopeKind::kBlock, {}}};
+      auto& current = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+      current.events.resize(flow.events.size(), {ScopeId{0}, ScopeId{0}});
+      flow.bindings[0].lifetime = ScopeBindingLifetime{{0}, point(0), point(5)};
+      Check(compare() > 0);
+      auto& reset = flow.events[point(4).value];
+      const auto prior = reset.kind;
+      reset.kind = FlowEventKind::kEnterScope;
+      reset.scope = ScopeId{0};
+      Check(compare() == 0);
+      reset.kind = prior;
+      reset.scope.reset();
+      Check(compare() > 0 && topology.Blocks().data() == rows);
+    }
+  }
+}
 void InitializationOracle() {
+  InitializationBlockReuse();
+  // A loop and a self edge cannot supply a missing external initializer.
+  // Standalone proofs intersect both parallel inputs, whereas the joint
+  // program must retain each independently guarded completion.
+  for (bool both : {false, true}) for (bool reverse : {false, true}) {
+    RecoveryFlow flow{};
+    flow.events.resize(6);
+    flow.terminal = {5};
+    Link(flow, 0, 1);
+    Link(flow, 0, 2);
+    Link(flow, 1, 3);
+    Link(flow, 2, 3);
+    Link(flow, 3, 4);
+    const auto normal = flow.edges.size() - 1;
+    Link(flow, 4, 4);
+    Link(flow, 3, 4);
+    const auto exceptional = flow.edges.size() - 1;
+    flow.edges.back().completion = FlowCompletion::kThrow;
+    Link(flow, 4, 3);
+    Link(flow, 4, 5);
+    flow.bindings = {{BindingKind::kCompilerTemporary, FlowBindingExposure::kPrivate, StmtId{0}}};
+    for (unsigned i = 1; i <= (both ? 2U : 1U); ++i) {
+      flow.events[i].definition = FlowDefinitionId{i - 1};
+      flow.definitions.push_back({{i}, {0}, FlowDefinitionKind::kUndefined, {}, {}, StmtId{0}});
+    }
+    for (unsigned i : {3U, 4U, 5U})
+      flow.references.push_back({{i}, {0}, FlowReferenceKind::kRead, ExprId{i}});
+    if (reverse) std::reverse(flow.references.begin(), flow.references.end());
+    const auto program = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+    for (auto id : {normal, exceptional})
+      Check(std::count_if(program.clauses.begin(), program.clauses.end(), [&](const auto& clause) {
+        return clause.completion && *clause.completion == id;
+      }) == 1);
+    const auto solved = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow));
+    const std::array<LiveBinding, 1> query{{{{5}, {0}}}};
+    auto order = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+    const auto requested = std::get<FlowInitializations>(
+        AnalyzeFlowInitializationQueries(flow, query, std::move(order)));
+    for (unsigned i : {3U, 4U, 5U}) Check(solved.Completed({0}, {i}) == both);
+    Check(requested.Completed({0}, {5}) == both);
+  }
+  // The direct generator can precede a reset or follow the query. Another
+  // generator in the same block still establishes the current unit.
+  for (bool reverse : {false, true}) for (bool late_first : {false, true}) {
+    RecoveryFlow flow{};
+    flow.events.resize(8);
+    const auto point = [&](unsigned i) { return FlowPoint{reverse ? 7 - i : i}; };
+    flow.entry = point(0);
+    flow.terminal = point(6);
+    flow.bindings = {{BindingKind::kLocal, FlowBindingExposure::kPrivate, StmtId{0}}};
+    flow.bindings[0].lifetime = ScopeBindingLifetime{{0}, point(0), point(6)};
+    FunctionTree tree{};
+    tree.scopes = {{ScopeKind::kBlock, {}}};
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(8, {ScopeId{0}, ScopeId{0}});
+    for (unsigned i = 0; i < 6; ++i) Link(flow, point(i).value, point(i + 1).value);
+    auto& reset = flow.events[point(3).value];
+    reset.kind = FlowEventKind::kEnterScope;
+    reset.scope = ScopeId{0};
+    // The first physical definition is unreachable in both numberings.
+    for (unsigned i : {7U, late_first ? 5U : 1U, late_first ? 1U : 5U}) {
+      flow.events[point(i).value].definition = FlowDefinitionId{static_cast<unsigned>(flow.definitions.size())};
+      flow.definitions.push_back({point(i), {0}, FlowDefinitionKind::kUndefined, {}, {}, StmtId{0}});
+    }
+    std::vector<LiveBinding> queries;
+    for (unsigned i = 0; i < 7; ++i) queries.push_back({point(i), {0}});
+    const auto solved = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow, queries));
+    for (unsigned i = 0; i < 7; ++i)
+      Check(solved.Completed({0}, point(i)) == (i == 1 || i == 2 || i >= 5));
+  }
   // Many bindings meet at one block entry. Duplicate references must
   // resolve to the same state even across several index expansions.
   {
@@ -559,6 +714,30 @@ void InitializationOracle() {
     }
     const auto solved = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow));
     for (unsigned i = 0; i < count; ++i) Check(!solved.Completed({i}, {3}));
+
+    // An unreachable read has a constant initialization certificate.
+    // Keep a second such read after the dynamic roots in the explicit tail.
+    flow.events.resize(5);
+    const FlowReference fixed{{4}, {0}, FlowReferenceKind::kRead, ExprId{count}};
+    flow.references.insert(flow.references.begin(), fixed);
+    flow.references.push_back(fixed);
+    const auto compact = [&] {
+      return std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(
+          flow, nullptr, nullptr, nullptr, nullptr, FlowObservationLayout::kInitializedPrefix));
+    };
+    const auto mixed = compact();
+    Check(mixed.initialized_prefix == 1 && mixed.Covers(flow.references.size()));
+    Check(mixed.states == program.states);
+    for (std::size_t i = 0; i < program.observations.size(); ++i)
+      Check(mixed.observations[i] == program.observations[i]);
+    Check(std::get<FlowInitializationValue>(mixed.observations.back()) == FlowInitializationValue::kInitialized);
+    flow.references.assign(count, fixed);
+    const auto uniform = compact();
+    Check(uniform.initialized_prefix == count && uniform.Covers(count));
+    Check(uniform.observations.empty() && uniform.observations.capacity() == 0);
+    Check(!uniform.Covers(count - 1) && !uniform.Covers(count + 1));
+    const auto dense = std::get<FlowInitializationProgram>(BuildFlowInitializationProgram(flow));
+    Check(dense.initialized_prefix == 0 && dense.observations.size() == count);
   }
   std::size_t cases=0;
   for(unsigned actions=0;actions<64;++actions)for(unsigned mask=0;mask<512;++mask) {
@@ -567,7 +746,8 @@ void InitializationOracle() {
     // This oracle assumes a known active unit; supply its actual common
     // index. Missing forest metadata has no preservation certificate.
     FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(3,{ScopeId{0},ScopeId{0}});
     std::array<unsigned,3> action{};auto encoded=actions;
     for(unsigned i=0;i<3;++i) {
       action[i]=encoded%4;encoded/=4;
@@ -602,10 +782,12 @@ void ScopedInitializationOracle() {
   for(bool native:{false,true})for(unsigned contexts=0;contexts<27;++contexts)
     for(unsigned actions=0;actions<64;++actions)for(unsigned mask=0;mask<8;++mask) {
     FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3);scopes->loop_events.resize(3);
-    const std::array<std::optional<FlowLoopScope>,1> units{FlowLoopScope{}};
-    IndexFlowLoopScopes(*scopes,units);
-    RecoveryFlow flow{};flow.events.resize(3);flow.scopes=scopes;
+    RecoveryFlow flow{};
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(3);scopes.loop_events.resize(3);
+    const std::array<FlowLoopMember, 1> units{{{StmtId{0}, {}}}};
+    scopes.loops = BuildLoopFlowIndex(units);
+    flow.events.resize(3);
     flow.bindings={{BindingKind::kLocal,FlowBindingExposure::kPrivate,StmtId{0}}};
     flow.bindings[0].lifetime=native?FlowBindingLifetime{LoopBindingLifetime{{0}}}:FlowBindingLifetime{ScopeBindingLifetime{{0},{0},{2}}};
     std::array<unsigned,3> context{},action{};auto cs=contexts,as=actions;
@@ -613,7 +795,7 @@ void ScopedInitializationOracle() {
       context[i]=cs%3;cs/=3;action[i]=as%4;as/=4;
       const FlowScopeContext physical=context[i]==0?FlowScopeContext{ScopeId{0}}:context[i]==1?FlowScopeContext{IncomingScope{}}:FlowScopeContext{UnmodeledScope{}};
       const FlowLoopContext iteration=context[i]==0?FlowLoopContext{StmtId{0}}:context[i]==1?FlowLoopContext{IncomingScope{}}:FlowLoopContext{UnmodeledScope{}};
-      scopes->events[i]={physical,physical};scopes->loop_events[i]={iteration,iteration};
+      scopes.events[i]={physical,physical};scopes.loop_events[i]={iteration,iteration};
       if(action[i]==1||action[i]==3) {
         flow.events[i].definition=FlowDefinitionId{static_cast<unsigned>(flow.definitions.size())};
         flow.definitions.push_back({{i},{0},action[i]==1?FlowDefinitionKind::kUndefined:FlowDefinitionKind::kAssignment,{},{},StmtId{0}});
@@ -650,12 +832,12 @@ void CheckScopeTransfers() {
   FunctionTree tree{};
   tree.scopes = {{ScopeKind::kFunctionBody, {}}, {ScopeKind::kCatch, ScopeId{0}},
                  {ScopeKind::kBlock, ScopeId{0}}};
-  auto scopes = MakeFlowScopes(tree);
+  FlowScopes scopes(BuildLexicalFlowIndex(tree));
   const std::array<FlowScopeContext, 9> contexts{CompletionOnlyScope{}, IncomingScope{},
       UnmodeledScope{}, ScopeId{0}, ScopeId{1}, ScopeId{2}, ScopeId{3},
       EnclosingScope{{0}}, EnclosingScope{{1}}};
   for (const auto& context : contexts)
-    scopes->events.push_back({context, contexts[contexts.size() - scopes->events.size() - 1]});
+    scopes.events.push_back({context, contexts[contexts.size() - scopes.events.size() - 1]});
   // Include the first out-of-range point and scope as well as sibling
   // scopes and cleanup. Derive the reference from both endpoint queries.
   using P = FlowUnitPresence;
@@ -663,37 +845,41 @@ void CheckScopeTransfers() {
   for (unsigned unit = 0; unit <= tree.scopes.size(); ++unit)
     for (unsigned from = 0; from <= contexts.size(); ++from)
       for (unsigned to = 0; to <= contexts.size(); ++to) {
-        const auto prior = scopes->Presence({unit}, {from}, FlowScopePhase::kAfter);
-        const auto next = scopes->Presence({unit}, {to}, FlowScopePhase::kBefore);
+        const auto prior = scopes.Presence({unit}, {from}, FlowScopePhase::kAfter);
+        const auto next = scopes.Presence({unit}, {to}, FlowScopePhase::kBefore);
         auto expected = T::kUnmodeled;
         if (prior == P::kInactive || next == P::kInactive) expected = T::kEnded;
         else if (prior == next && (prior == P::kActive || prior == P::kCompletionOnly))
           expected = T::kPreserved;
-        Check(scopes->Transfer({unit}, {from}, {to}) == expected);
+        Check(scopes.Transfer({unit}, {from}, {to}) == expected);
       }
 }
 void EnclosingCleanup() {
   CheckScopeTransfers();
   for(bool reentered:{false,true}) {
     FunctionTree tree{};tree.scopes={{ScopeKind::kFunctionBody,{}},{ScopeKind::kCatch,ScopeId{0}}};
-    auto scopes=MakeFlowScopes(tree);scopes->events={
+    RecoveryFlow flow{};
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events={
         {ScopeId{0},ScopeId{0}},{ScopeId{1},ScopeId{1}},
         {EnclosingScope{{0}},EnclosingScope{{0}}},{ScopeId{1},ScopeId{1}}};
-    RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(4);flow.bindings.resize(2);
+    flow.events.resize(4);flow.bindings.resize(2);
     for(unsigned i=0;i<2;++i){flow.bindings[i]={BindingKind::kLocal,FlowBindingExposure::kPrivate,StmtId{i}};flow.bindings[i].lifetime=ScopeBindingLifetime{{i},{0},{3}};flow.events[i].definition=FlowDefinitionId{i};flow.definitions.push_back({{i},{i},FlowDefinitionKind::kUndefined,{},{},StmtId{i}});}
     if(reentered){flow.events[2].kind=FlowEventKind::kEnterScope;flow.events[2].scope=ScopeId{0};}
     Link(flow,0,1);Link(flow,1,2);Link(flow,2,3);
-    Check(scopes->Presence({0},{2},FlowScopePhase::kAfter)==FlowUnitPresence::kActive);
-    Check(scopes->Presence({1},{2},FlowScopePhase::kAfter)==FlowUnitPresence::kUnmodeled);
+    Check(scopes.Presence({0},{2},FlowScopePhase::kAfter)==FlowUnitPresence::kActive);
+    Check(scopes.Presence({1},{2},FlowScopePhase::kAfter)==FlowUnitPresence::kUnmodeled);
     const std::array<LiveBinding,2> queries{{{{3},{0}},{{3},{1}}}};
     const auto initialized=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
     Check(initialized.Completed({0},{3})==!reentered);Check(!initialized.Completed({1},{3}));
   }
   // Leaving an indexed unit cannot be hidden by the dominance certificate,
   // even if a graph reconnects to an active context without a new init.
-  FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};auto scopes=MakeFlowScopes(tree);
-  scopes->events={{ScopeId{0},ScopeId{0}},{ScopeId{0},IncomingScope{}},{ScopeId{0},ScopeId{0}}};
-  RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(3);flow.bindings={{BindingKind::kLocal,FlowBindingExposure::kPrivate,StmtId{0}}};
+  RecoveryFlow flow{};
+  FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
+  auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+  scopes.events={{ScopeId{0},ScopeId{0}},{ScopeId{0},IncomingScope{}},{ScopeId{0},ScopeId{0}}};
+  flow.events.resize(3);flow.bindings={{BindingKind::kLocal,FlowBindingExposure::kPrivate,StmtId{0}}};
   flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{0},{1}};flow.events[0].definition=FlowDefinitionId{0};
   flow.definitions={{{0},{0},FlowDefinitionKind::kUndefined,{},{},StmtId{0}}};flow.events[1].kind=FlowEventKind::kLeaveScope;flow.events[1].scope=ScopeId{0};
   Link(flow,0,1);Link(flow,1,2);const std::array<LiveBinding,1> query{{{{2},{0}}}};
@@ -710,8 +896,15 @@ void CompletionDominance() {
     Link(flow, 0, 1);
     Link(flow, 2, 2);
     const auto order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
-    Check(order.Dominates({0}, {1}) && !order.tree.entry_reaches_cycle);
-    Check(!order.tree.nodes[2].begin && !order.tree.nodes[2].end);
+    Check(order.Dominates({0}, {1}) && !order.Tree().entry_reaches_cycle);
+    Check(order.verified_links && order.Matches(flow));
+    Check(!order.Tree().nodes[2].begin && !order.Tree().nodes[2].end);
+    auto placement = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+    flow.entry = {1};
+    Check(!order.Matches(flow));
+    Check(std::get<TreeStructureError>(AnalyzeFlowInitializations(flow, {}, std::move(placement))) ==
+          TreeStructureError::kOwnership);
+    flow.entry = {0};
     // A cycle in the link chain of a disconnected component is invalid
     // even though DFS from the entry cannot encounter it.
     flow.edges.back().outgoing = flow.edges.size() - 1;
@@ -734,20 +927,19 @@ void CompletionDominance() {
       return seen;
     };
     const auto all=reachable({});const auto result=std::get<FlowDominance>(AnalyzeFlowDominance(flow));
-    Check(result.tree.nodes.size()==flow.events.size());
+    Check(result.Tree().nodes.size()==flow.events.size());
     if (mask != 0) {
       // Legacy consumers may supply outgoing adjacency only. Compare every
       // immediate parent and interval with the same graph using both links.
       auto outgoing = flow;
       for (auto& event : outgoing.events) event.incoming.reset();
       const auto standalone = std::get<FlowDominance>(AnalyzeFlowDominance(outgoing));
-      for (std::size_t i = 0; i < result.tree.nodes.size(); ++i) {
-        const auto& linked = result.tree.nodes[i];
-        const auto& indexed = standalone.tree.nodes[i];
+      Check(result.verified_links && !standalone.verified_links);
+      for (std::size_t i = 0; i < result.Tree().nodes.size(); ++i) {
+        const auto& linked = result.Tree().nodes[i];
+        const auto& indexed = standalone.Tree().nodes[i];
         Check(linked.parent == indexed.parent && linked.begin == indexed.begin && linked.end == indexed.end);
       }
-      if (std::ranges::count(all, true) > 1)
-        {}
     }
     flow.statements.resize(3);
     for(unsigned a=0;a<3;++a) {
@@ -756,6 +948,13 @@ void CompletionDominance() {
     }
     std::vector<LiveBinding> queries;for(unsigned a=0;a<3;++a)for(unsigned b=0;b<3;++b)queries.push_back({{b},{a}});
     const auto initialized=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
+    // Force the independent physical edge census on the very same graph,
+    // including incoming edges whose predecessors are unreachable.
+    auto fallback = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+    fallback.order.verified_links = false;
+    const auto indexed = std::get<FlowInitializations>(
+        AnalyzeFlowInitializations(flow, queries, std::move(fallback)));
+    Check(initialized.completed == indexed.completed);
     for(unsigned a=0;a<3;++a) {
       const auto without=reachable(a);
       for(unsigned b=0;b<3;++b) {
@@ -802,9 +1001,9 @@ void RefinedInitializations() {
     flow.entry = {read};
     Check(!topology.Take(flow));
     flow.entry = entry;
-    const auto* nodes = topology.For(flow).tree.nodes.data();
+    const auto* nodes = topology.For(flow).Tree().nodes.data();
     auto transferred = topology.Take(flow);
-    Check(transferred && transferred->tree.nodes.data() == nodes && !topology.Take(flow));
+    Check(transferred && transferred->Tree().nodes.data() == nodes && !topology.Take(flow));
     Check(!topology.For(flow).Dominates({initialized}, {read}));
     Check(!bootstrap.Completed({0},{read}));
     const std::array evaluations{inert?ExpressionEvaluation::kInert:ExpressionEvaluation::kRequired,ExpressionEvaluation::kInert};
@@ -868,6 +1067,63 @@ void RefinedInitializations() {
     }
   }
 }
+void RefinedPlacementOrder() {
+  const FunctionTree tree{};
+  const auto refine = [&](RecoveryFlow& flow, FlowDominance& order,
+                          std::span<const std::uint8_t> selected) {
+    Check(std::holds_alternative<FlowRefinement>(RefineRecoveryFlowEffects(
+        flow, tree, {}, {}, selected, nullptr, {}, nullptr, &order)));
+    if (!order.Matches(flow)) return false;
+    const auto cold = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+    Check(order.verified_links && cold.verified_links &&
+          order.Tree().entry_reaches_cycle == cold.Tree().entry_reaches_cycle);
+    for (std::size_t i = 0; i < flow.events.size(); ++i) {
+      const auto& a = order.Tree().nodes[i];
+      const auto& b = cold.Tree().nodes[i];
+      Check(a.parent == b.parent && a.begin == b.begin && a.end == b.end);
+    }
+    return true;
+  };
+  // Every directed edge on three nodes is absent, retained or withdrawn.
+  // Include sink self-loops, unreachable sources and lost loop inputs.
+  for (unsigned code = 0; code < 19683; ++code) {
+    RecoveryFlow flow{};
+    flow.events.resize(3);
+    flow.terminal = {2};
+    std::vector<std::uint8_t> selected;
+    for (unsigned i = 0, digits = code; digits; ++i, digits /= 3) {
+      if (!(digits % 3)) continue;
+      Link(flow, i / 3, i % 3);
+      selected.push_back(digits % 3 == 1);
+    }
+    auto order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+    refine(flow, order, selected);
+  }
+  for (const bool first : {false, true}) {
+    RecoveryFlow flow{};
+    flow.events.resize(5);
+    flow.terminal = {3};
+    if (!first) Link(flow, 0, 3);
+    Link(flow, 0, 2);
+    Link(flow, 0, 1);
+    if (first) Link(flow, 0, 3);
+    Link(flow, 1, 3);
+    flow.edges.back().completion = FlowCompletion::kThrow;
+    Link(flow, 4, 1);
+    std::array<std::uint8_t, 5> selected{1, 1, 1, 1, 0};
+    auto dead = flow;
+    auto order = std::get<FlowDominance>(AnalyzeFlowDominance(dead));
+    Check(refine(dead, order, selected));  // unreachable removal only
+    // The terminal keeps the same parent in both cases. When first reached
+    // through node 1 it must move past node 2 after removing the throw.
+    selected[3] = 0;
+    order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+    Check(refine(flow, order, selected) == first);
+    order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+    selected[3] = 1;
+    Check(!refine(flow, order, selected));  // reactivation
+  }
+}
 void CompletionActivityOracle() {
   const FunctionTree tree{};
   for(const unsigned size:{1U,2U,200U,201U,400U,800U}) {
@@ -925,6 +1181,36 @@ void CompletionActivityOracle() {
   }
 }
 void PreservedInitializations() {
+  // A fresh census can share declaration sites. An imported placement
+  // order must reconstruct generators, even on an identical graph.
+  enum class Sites { kSingle, kDisconnected, kCopy, kRepeated, kLateAllocation, kDisconnectedLast };
+  for (auto form : {Sites::kSingle, Sites::kDisconnected, Sites::kCopy, Sites::kRepeated,
+                    Sites::kLateAllocation, Sites::kDisconnectedLast}) {
+    RecoveryFlow flow{};
+    flow.events.resize(5);
+    flow.terminal = {3};
+    flow.bindings = {{BindingKind::kCompilerTemporary, FlowBindingExposure::kPrivate, StmtId{0}}};
+    Link(flow, 0, 1);
+    Link(flow, 1, 2);
+    Link(flow, 2, 3);
+    const auto define = [&](unsigned point, FlowDefinitionKind kind) {
+      flow.events[point].definition = FlowDefinitionId{static_cast<unsigned>(flow.definitions.size())};
+      flow.definitions.push_back({{point}, {0}, kind, {}, {}, StmtId{0}});
+    };
+    define(form == Sites::kDisconnected ? 4U : 1U,
+           form == Sites::kCopy ? FlowDefinitionKind::kIterationCopy : FlowDefinitionKind::kUndefined);
+    if (form == Sites::kRepeated) define(2, FlowDefinitionKind::kUndefined);
+    if (form == Sites::kLateAllocation) flow.bindings[0].allocation = FlowPoint{2};
+    if (form == Sites::kDisconnectedLast) define(4, FlowDefinitionKind::kUndefined);
+    const std::array<LiveBinding, 4> queries{{{{0}, {0}}, {{1}, {0}}, {{2}, {0}}, {{3}, {0}}}};
+    const auto fresh = std::get<FlowInitializations>(AnalyzeFlowInitializations(flow, queries));
+    auto order = std::get<FlowInitializationOrder>(AnalyzeFlowInitializationOrder(flow));
+    const auto independent = std::get<FlowInitializations>(
+        AnalyzeFlowInitializations(flow, queries, std::move(order)));
+    Check(fresh.completed == independent.completed && fresh.declarations == independent.declarations);
+    if (form != Sites::kLateAllocation)
+      Check(fresh.Completed({0}, {3}) == (form != Sites::kDisconnected));
+  }
   for(bool bypass:{false,true}) {
     RecoveryFlow flow{};flow.entry={0};flow.events.resize(4);flow.statements.resize(2);
     flow.bindings={{BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate,StmtId{0}},
@@ -1393,6 +1679,7 @@ void SpellingOracle() {
           NameEvidence::kSynthesized,TemporaryReason::kMultipleUses};pattern/=3;
     }
     const auto facts=AnalyzeTreeSpellings(tree);
+    Check(facts.names[0] == facts.names[2]);
     const auto bad_presence=[&](std::vector<SourceBindingPresence> presence) {
       bool rejected=false;try{TreeScopeCheck checker(tree,presence);}
       catch(TreeStructureError error){rejected=error==TreeStructureError::kOwnership;}Check(rejected);
@@ -1688,7 +1975,7 @@ void Scaling() {
     Check(definitions.reads==expected);
     Check(std::count(live.live_definitions.begin(),live.live_definitions.end(),1)==size/2);
     const auto dominance=std::get<FlowDominance>(AnalyzeFlowDominance(graph));
-    Check(dominance.tree.nodes.size()==size);
+    Check(dominance.Tree().nodes.size()==size);
     if(!reverse){const auto work=graph.events.size()+graph.edges.size();
       if(size>=800)Check(work<previous*3);previous=work;
       std::cout<<"flow facts size "<<size<<" work "<<work<<'\n';}
@@ -1735,6 +2022,24 @@ void SparseProjection() {
   std::fill(omitted.begin() + 1, omitted.end(), 1);
   auto reset = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(full)));
   Check(reset.references.empty() && reset.edges.size() == sparse_edges);
+
+  // A standalone rebuild may take the current graph's domain column or
+  // a subrange of it. Transferring ownership must preserve the input.
+  using K = analysis::ValueKinds;
+  auto borrowed = projection;
+  reset.normal_kinds.assign(count + 1, K::Number());
+  reset.normal_kinds.front() = K::Language();
+  reset.normal_kinds.back() = K::Boolean();
+  const auto* storage = reset.normal_kinds.data();
+  borrowed.normal_kinds = std::span<const K>(reset.normal_kinds).subspan(1);
+  auto shifted = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, borrowed, std::move(reset)));
+  Check(shifted.normal_kinds.size() == count && shifted.normal_kinds.data() == storage);
+  Check(shifted.normal_kinds.front() == K::Number() && shifted.normal_kinds.back() == K::Boolean());
+  borrowed.normal_kinds = shifted.normal_kinds;
+  auto same = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, borrowed, std::move(shifted)));
+  Check(same.normal_kinds.data() == storage && same.normal_kinds.back() == K::Boolean());
+  auto empty = std::get<RecoveryFlow>(BuildRecoveryFlow(tree, projection, std::move(same)));
+  Check(empty.normal_kinds.empty());
 }
 void SourceEvents() {
   SparseProjection();
@@ -2590,6 +2895,30 @@ void ReadConstants() {
     Check(result.values[0] && result.values[0]->literal == PrimitiveId{0});
     Check(result.reads.size() == 1 && result.reads[0].expression == ExprId{2} &&
           result.reads[0].primitive == PrimitiveId{0});
+
+    // An unavailable redirected read does not cancel validation of the
+    // invariant substituted into the ordinary read. A redirected source
+    // itself takes precedence over that invariant.
+    auto invalid = definitions;
+    std::get<FlowPrimitiveValue>(invalid[0]).literal = PrimitiveId{2};
+    auto disconnected = live;
+    disconnected.reachable[2] = 0;
+    const FlowValueEquations projection{equations, {}, {}, completed, {}, {}, {}, sources};
+    Check(std::get<TreeStructureError>(AnalyzeFlowConstants(
+        flow, disconnected, invalid, projection, primitives, {})) == TreeStructureError::kOwnership);
+    sources[0] = sources[1] = SymbolId{0};
+    const auto redirected = std::get<FlowConstants>(AnalyzeFlowConstants(
+        flow, live, definitions, projection, primitives, {}));
+    Check(redirected.reads.size() == 2 && redirected.reads[0].expression == ExprId{1} &&
+          redirected.reads[1].expression == ExprId{2});
+
+    // An unknown source has no occurrence value. Still reject a mismatched
+    // binding before deciding that the invariant solution can be retained.
+    flow.bindings.push_back(flow.bindings[0]);
+    flow.references[1].binding = SymbolId{1};
+    const std::array<FlowDefinitionValue, 1> unknown{UnknownFlowValue{}};
+    Check(std::get<TreeStructureError>(AnalyzeFlowConstants(
+        flow, live, unknown, projection, primitives, {})) == TreeStructureError::kOwnership);
   }
   // The same known reads must survive a dense bitmap and a sparse selection
   // from the liveness relation. Proof-only roots never supply a value.
@@ -2760,9 +3089,11 @@ void ScopedCopyRoots() {
       const auto point=[&](unsigned i){return FlowPoint{reverse?2-i:i};};
       const auto symbol=[&](unsigned i){return SymbolId{reverse?1-i:i};};
       FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-      auto scopes=MakeFlowScopes(tree);scopes->events.resize(3);
-      for(auto& event:scopes->events)event={ScopeId{0},ScopeId{0}};
-      RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(3);flow.bindings.resize(2);flow.entry=point(0);
+      RecoveryFlow flow{};
+      auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+      scopes.events.resize(3);
+      for(auto& event:scopes.events)event={ScopeId{0},ScopeId{0}};
+      flow.events.resize(3);flow.bindings.resize(2);flow.entry=point(0);
       flow.bindings[symbol(0).value]={BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate};
       auto& root=flow.bindings[symbol(1).value];root.kind=kind;
       root.lifetime=ScopeBindingLifetime{{0},point(0),point(2)};
@@ -2772,7 +3103,7 @@ void ScopedCopyRoots() {
       if(form==1)flow.references.push_back({point(1),symbol(1),FlowReferenceKind::kWrite,StmtId{0}});
       if(form==2){middle.kind=FlowEventKind::kEnterScope;middle.scope=ScopeId{0};}
       if(form==3){middle.kind=FlowEventKind::kLeaveScope;middle.scope=ScopeId{0};}
-      if(form==4)scopes->events[point(1).value]={UnmodeledScope{},UnmodeledScope{}};
+      if(form==4)scopes.events[point(1).value]={UnmodeledScope{},UnmodeledScope{}};
       if(form==5||form==7)middle.effects=CallbackEffects();
       if(form==6)middle.effects=SourceEffects{analysis::LanguageEffect::kGuard,analysis::LanguageEffect::kGuard,
           analysis::ExceptionalCompletion::kMayThrow};
@@ -2803,9 +3134,11 @@ void ScopedCopyOracle() {
     const auto point=[&](unsigned i){return FlowPoint{reverse?2-i:i};};
     const auto symbol=[&](unsigned i){return SymbolId{reverse?1-i:i};};
     FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3);
-    for(auto& event:scopes->events)event={ScopeId{0},ScopeId{0}};
-    RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(3);flow.bindings.resize(2);flow.entry=point(0);
+    RecoveryFlow flow{};
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(3);
+    for(auto& event:scopes.events)event={ScopeId{0},ScopeId{0}};
+    flow.events.resize(3);flow.bindings.resize(2);flow.entry=point(0);
     flow.bindings[symbol(0).value]={BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate};
     flow.bindings[symbol(1).value].kind=BindingKind::kLocal;
     flow.bindings[symbol(1).value].lifetime=ScopeBindingLifetime{{0},point(0),point(2)};
@@ -3044,7 +3377,15 @@ void CompletionCycles() {
       Check(from <= to);
     }
 
-    for(unsigned i=0;i<3;++i)Check(bool(result.cyclic[reverse?flow.events.size()-1-i:i])==reach[i][i]);++cases;
+    const auto vertex = [&](unsigned i) { return reverse ? flow.events.size() - 1 - i : i; };
+    for (unsigned i = 0; i < 3; ++i) {
+      Check(bool(result.cyclic[vertex(i)]) == reach[i][i]);
+      for (unsigned j = 0; j < i; ++j) {
+        const bool same = result.components[vertex(i)] == result.components[vertex(j)];
+        Check(same == (reach[i][j] && reach[j][i]));
+      }
+    }
+    ++cases;
   }
   for(bool cycle:{false,true}) {
     std::uint64_t previous=0;
@@ -3076,7 +3417,7 @@ void LocalCompletionOracle() {
         while(exits[current]!=target) {expected[current]=true;if(!current)break;current=parent[current];}
       }
       const auto result=std::get<FlowStatements>(AnalyzeFlowStatements(flow));
-      for(unsigned i=0;i<4;++i)Check(result.observations[id(i).value].abrupt==expected[i]);++cases;
+      for(unsigned i=0;i<4;++i)Check(result.rows[id(i).value].full.abrupt==expected[i]);++cases;
     }
   for(bool consumed:{false,true}) {
     std::uint64_t previous=0;
@@ -3086,10 +3427,10 @@ void LocalCompletionOracle() {
         flow.statement_order.push_back({i});flow.statement_semantics[i]=FlowStatement{i?std::optional{StmtId{i-1}}:std::nullopt,FlowStatementCompletion::kJump,FlowStatementProgress::kFinite,FlowPoint{count}};
         flow.events[i].owner=StmtId{i};Link(flow,i,consumed?count:count+1);flow.edges.back().completion=FlowCompletion::kJump;
       }
-      const auto result=std::get<FlowStatements>(AnalyzeFlowStatements(flow));for(const auto& observation:result.observations)Check(observation.Inert()==consumed);
+      const auto result=std::get<FlowStatements>(AnalyzeFlowStatements(flow));for(const auto& row:result.rows)Check(row.full.Inert()==consumed);
 
       flow.edges[0].completion=FlowCompletion::kConservativeCleanup;
-      Check(std::get<FlowStatements>(AnalyzeFlowStatements(flow)).observations[0].cleanup);
+      Check(std::get<FlowStatements>(AnalyzeFlowStatements(flow)).rows[0].full.cleanup);
     }
   }
   for(const auto completion:{FlowCompletion::kThrow,FlowCompletion::kReturn,FlowCompletion::kResumeThrow,FlowCompletion::kResumeReturn,FlowCompletion::kResumeNext}) {
@@ -3097,8 +3438,8 @@ void LocalCompletionOracle() {
     flow.statement_order={{0}};flow.statement_semantics={FlowStatement{{},FlowStatementCompletion::kNormal,FlowStatementProgress::kFinite,FlowPoint{1}}};
     Link(flow,0,1);flow.edges.back().completion=completion;
     const auto result=std::get<FlowStatements>(AnalyzeFlowStatements(flow));
-    Check(result.observations[0].abrupt==(completion!=FlowCompletion::kResumeNext));
-    Check(result.observations[0].suspension==(completion==FlowCompletion::kResumeNext||completion==FlowCompletion::kResumeThrow||completion==FlowCompletion::kResumeReturn));
+    Check(result.rows[0].full.abrupt==(completion!=FlowCompletion::kResumeNext));
+    Check(result.rows[0].full.suspension==(completion==FlowCompletion::kResumeNext||completion==FlowCompletion::kResumeThrow||completion==FlowCompletion::kResumeReturn));
   }
   std::cout<<"independent local completion forests "<<cases<<'\n';
 }
@@ -3136,7 +3477,7 @@ void StatementObservationOracle() {
           auto parent=parents[j];while(parent>i)parent=parents[parent];
           if(parent==i)expected|=direct[j];
         }
-        const auto& actual=result.observations[id(i).value];
+        const auto& actual=result.rows[id(i).value].full;
         const unsigned mask=(actual.evaluation==ExpressionEvaluation::kRequired?1U:0U)|
             (actual.definitions?2U:0U)|(actual.abrupt?4U:0U)|(actual.cleanup?8U:0U)|
             (actual.repetition?16U:0U)|(actual.suspension?32U:0U);
@@ -3153,7 +3494,7 @@ void StatementObservationOracle() {
         FlowEvent event;event.owner=StmtId{i};if(i==count-1)event.effect=ExpressionEvaluation::kRequired;flow.events.push_back(event);
       }
       const auto result=std::get<FlowStatements>(AnalyzeFlowStatements(flow));
-      for(unsigned i=0;i<count;++i)Check(result.observations[i].Inert()==!(chain||i==0||i==count-1));
+      for(unsigned i=0;i<count;++i)Check(result.rows[i].full.Inert()==!(chain||i==0||i==count-1));
 
       auto invalid=flow;invalid.statement_order.push_back({0});Check(std::get<TreeStructureError>(AnalyzeFlowStatements(invalid))==TreeStructureError::kOwnership);
       invalid=flow;invalid.statement_semantics[0]->parent=StmtId{count-1};Check(std::get<TreeStructureError>(AnalyzeFlowStatements(invalid))==TreeStructureError::kOwnership);
@@ -3203,7 +3544,7 @@ void StatementEntryOracle() {
       for(unsigned i=0;i<3;++i) {
         auto expected=full[i],residual=local[i];
         for(unsigned j=i+1;j<3;++j){auto parent=parents[j];while(parent>i)parent=parents[parent];if(parent==i){expected|=full[j];residual|=full[j];}}
-        Check(mask(result.observations[id(i).value])==expected);Check(mask(result.residuals[id(i).value])==residual);
+        Check(mask(result.rows[id(i).value].full)==expected);Check(mask(result.rows[id(i).value].residual)==residual);
       }
       ++cases;
     }
@@ -3212,7 +3553,7 @@ void StatementEntryOracle() {
     flow.statements.resize(1);flow.expressions.resize(1);flow.statement_order={{0}};flow.statement_semantics={FlowStatement{}};flow.statement_semantics[0]->entry_value=ExprId{0};
     Link(flow,0,1);flow.edges.back().completion=completion;
     const auto result=std::get<FlowStatements>(AnalyzeFlowStatements(flow));
-    Check(result.residuals[0].Inert()==(completion!=FlowCompletion::kReturn&&completion!=FlowCompletion::kConservativeCleanup));
+    Check(result.rows[0].residual.Inert()==(completion!=FlowCompletion::kReturn&&completion!=FlowCompletion::kConservativeCleanup));
     flow.statement_semantics[0]->entry_value.reset();Check(std::get<TreeStructureError>(AnalyzeFlowStatements(flow))==TreeStructureError::kOwnership);
   }
   const auto rejects=[](const auto& action){try{action();return false;}catch(TreeStructureError error){return error==TreeStructureError::kOwnership;}};
@@ -3496,7 +3837,45 @@ void PassContracts() {
   Check(!unfinished.DemandCleanupNeeded());
   std::cout<<"pass ownership, dependency and cleanup counterexamples passed\n";
 }
+void SparseLoopIndexReuse() {
+  const StmtId outer{90001}, inner{7}, absent{22};
+  const std::array<FlowLoopMember, 2> members{{{inner, outer}, {outer, {}}}};
+  SharedLoopIndex cache;
+  FlowScopes base, candidate;
+  base.loops = BuildLoopFlowIndex(members, &cache);
+  candidate.loops = BuildLoopFlowIndex(members, &cache);
+  Check(base.loops == candidate.loops && base.loops->Paths().size() == 2);
+  Check(!base.LoopRegion(absent));
+  base.loop_events = {{inner, inner}, {inner, inner}};
+  candidate.loop_events = {{inner, ExitedLoopScope{inner}}, {ExitedLoopScope{inner}, outer}};
+  Check(base.LoopTransfer(inner, {0}, {1}) == FlowUnitTransfer::kPreserved);
+  Check(candidate.LoopTransfer(inner, {0}, {1}) == FlowUnitTransfer::kEnded);
+  Check(candidate.LoopTransfer(outer, {0}, {1}) == FlowUnitTransfer::kPreserved);
+  Check(candidate.LoopTransfer(absent, {0}, {1}) == FlowUnitTransfer::kUnmodeled);
+  auto changed = members;
+  changed[0].parent.reset();
+  candidate.loops = BuildLoopFlowIndex(changed, &cache);
+  Check(candidate.loops != base.loops && base.loops == cache);
+  Check(candidate.LoopPresence(outer, {0}, FlowScopePhase::kBefore) == FlowUnitPresence::kUnmodeled);
+  for (auto parent : {absent, inner}) {
+    changed[0].parent = parent;
+    bool rejected = false;
+    try { (void)BuildLoopFlowIndex(changed, &cache); }
+    catch (TreeStructureError error) { rejected = error == TreeStructureError::kScope; }
+    Check(rejected && cache == base.loops);
+  }
+  Check(BuildLoopFlowIndex(members, &cache) == base.loops);
+  SharedLoopIndex single;
+  const auto root = std::span<const FlowLoopMember>(members).last(1);
+  const auto one = BuildLoopFlowIndex(root, &single);
+  Check(one == BuildLoopFlowIndex(root, &single) && one->Paths().size() == 1);
+  Check(one->Region(outer) && !one->Region(inner));
+  Check(!BuildLoopFlowIndex({}, &single) && single == one);
+  cache.reset();
+  Check(base.LoopTransfer(outer, {0}, {1}) == FlowUnitTransfer::kPreserved);
+}
 void ScopeIndexOracle() {
+  SparseLoopIndexReuse();
   unsigned cases=0;
   constexpr unsigned count=4,choices=count+1;
   for(unsigned encoded=0;encoded<choices*choices*choices*choices;++encoded) {
@@ -3509,26 +3888,26 @@ void ScopeIndexOracle() {
       while(node){if(seen[*node]){cycle=true;break;}seen[*node]=true;node=parents[*node];}
     }
     if(cycle) {
-      bool rejected=false;try{(void)MakeFlowScopes(tree);}catch(TreeStructureError error){rejected=error==TreeStructureError::kScope;}
+      bool rejected=false;try{(void)BuildLexicalFlowIndex(tree);}catch(TreeStructureError error){rejected=error==TreeStructureError::kScope;}
       Check(rejected);
-      std::array<std::optional<FlowLoopScope>,count> native;
-      for(unsigned i=0;i<count;++i)native[i]=FlowLoopScope{parents[i]?std::optional{StmtId{*parents[i]}}:std::nullopt};
-      rejected=false;FlowScopes index;
-      try{IndexFlowLoopScopes(index,native);}catch(TreeStructureError error){rejected=error==TreeStructureError::kScope;}
+      std::array<FlowLoopMember,count> native;
+      for(unsigned i=0;i<count;++i)native[i]=FlowLoopMember{StmtId{i},parents[i]?std::optional{StmtId{*parents[i]}}:std::nullopt};
+      rejected=false;
+      try{(void)BuildLoopFlowIndex(native);}catch(TreeStructureError error){rejected=error==TreeStructureError::kScope;}
       Check(rejected);continue;
     }
-    const auto index=MakeFlowScopes(tree);index->events.resize(1);
+    FlowScopes index(BuildLexicalFlowIndex(tree));index.events.resize(1);
     for(unsigned unit=0;unit<count;++unit)for(unsigned active=0;active<count;++active) {
       bool contains=false;std::optional<unsigned> node=active;
       while(node){contains|=*node==unit;node=parents[*node];}
-      index->events[0]={ScopeId{active},ScopeId{active}};
-      Check(index->Presence({unit},{0},FlowScopePhase::kBefore)==(contains?FlowUnitPresence::kActive:FlowUnitPresence::kInactive));
-      Check(index->Transfer({unit},{0},{0})==(contains?FlowUnitTransfer::kPreserved:FlowUnitTransfer::kEnded));
+      index.events[0]={ScopeId{active},ScopeId{active}};
+      Check(index.Presence({unit},{0},FlowScopePhase::kBefore)==(contains?FlowUnitPresence::kActive:FlowUnitPresence::kInactive));
+      Check(index.Transfer({unit},{0},{0})==(contains?FlowUnitTransfer::kPreserved:FlowUnitTransfer::kEnded));
     }
-    std::array<std::optional<FlowLoopScope>,count> native;
-    for(unsigned i=0;i<count;++i)native[i]=FlowLoopScope{parents[i]?std::optional{StmtId{*parents[i]}}:std::nullopt};
+    std::array<FlowLoopMember,count> native;
+    for(unsigned i=0;i<count;++i)native[i]=FlowLoopMember{StmtId{i},parents[i]?std::optional{StmtId{*parents[i]}}:std::nullopt};
     FlowScopes native_index;
-    IndexFlowLoopScopes(native_index,native);native_index.loop_events.resize(2);
+    native_index.loops = BuildLoopFlowIndex(native);native_index.loop_events.resize(2);
     for(unsigned unit=0;unit<count;++unit)for(unsigned active=0;active<count;++active) {
       bool contains=false;std::optional<unsigned> node=active;
       while(node){contains|=*node==unit;node=parents[*node];}
@@ -3547,18 +3926,20 @@ void ScopeIndexOracle() {
   for(unsigned size:{200U,201U,400U,800U})for(bool reverse:{false,true}) {
     FunctionTree tree{};tree.scopes.resize(size);const auto id=[&](unsigned i){return reverse?size-1-i:i;};
     for(unsigned i=1;i<size;++i)tree.scopes[id(i)].parent=ScopeId{id(i-1)};
-    const auto index=MakeFlowScopes(tree);index->events={{{ScopeId{id(size-1)}},{ScopeId{id(size-1)}}}};
-    for(unsigned i=0;i<size;++i)Check(index->Presence({id(i)},{0},FlowScopePhase::kBefore)==FlowUnitPresence::kActive);
-    Check(MakeFlowScopes(tree)->Regions().size()==size);
+    FlowScopes index(BuildLexicalFlowIndex(tree));index.events={{{ScopeId{id(size-1)}},{ScopeId{id(size-1)}}}};
+    for(unsigned i=0;i<size;++i)Check(index.Presence({id(i)},{0},FlowScopePhase::kBefore)==FlowUnitPresence::kActive);
+    Check(BuildLexicalFlowIndex(tree)->regions.size()==size);
   }
 }
 void UnknownScopeTransfer() {
   for(bool unknown:{false,true}) {
     FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3);
-    scopes->events[0]={ScopeId{0},ScopeId{0}};scopes->events[2]={ScopeId{0},ScopeId{0}};
-    scopes->events[1]=unknown?FlowScopeEvent{UnmodeledScope{},UnmodeledScope{}}:FlowScopeEvent{IncomingScope{},IncomingScope{}};
-    RecoveryFlow flow{};flow.scopes=scopes;flow.events.resize(3);
+    RecoveryFlow flow{};
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(3);
+    scopes.events[0]={ScopeId{0},ScopeId{0}};scopes.events[2]={ScopeId{0},ScopeId{0}};
+    scopes.events[1]=unknown?FlowScopeEvent{UnmodeledScope{},UnmodeledScope{}}:FlowScopeEvent{IncomingScope{},IncomingScope{}};
+    flow.events.resize(3);
     flow.bindings={{BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate},{BindingKind::kParameter}};
     flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{0},{2}};flow.bindings[1].stable_entry=true;
     flow.events[0].definition=FlowDefinitionId{0};flow.definitions={{{0},{0},FlowDefinitionKind::kAssignment,SymbolId{1}}};
@@ -3580,8 +3961,10 @@ void UnknownScopeTransfer() {
   FlowInitializations retained;
   {
     FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-    auto scopes=MakeFlowScopes(tree);scopes->events={{IncomingScope{},ScopeId{0}},{ScopeId{0},ScopeId{0}},{ScopeId{0},ScopeId{0}}};
-    RecoveryFlow flow{};flow.scopes=std::move(scopes);flow.events.resize(3);flow.bindings={{BindingKind::kLocal}};
+    RecoveryFlow flow{};
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events={{IncomingScope{},ScopeId{0}},{ScopeId{0},ScopeId{0}},{ScopeId{0},ScopeId{0}}};
+    flow.events.resize(3);flow.bindings={{BindingKind::kLocal}};
     flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{0},{2}};flow.bindings[0].declaration=StmtId{0};
     flow.events[0].kind=FlowEventKind::kEnterScope;flow.events[0].scope=ScopeId{0};flow.events[1].definition=FlowDefinitionId{0};
     flow.definitions={{{1},{0},FlowDefinitionKind::kUndefined,{},{},StmtId{0}}};Link(flow,0,1);Link(flow,1,2);
@@ -3589,6 +3972,162 @@ void UnknownScopeTransfer() {
     retained=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
   }
   Check(retained.Completed({0},{2}));
+}
+// Compare the batched subtree sweep with direct strict-dominance checks.
+// The fourth binding reuses a unit with a different declaration interval.
+void InitializationCommonEnd() {
+  FunctionTree tree{};
+  tree.scopes = {{ScopeKind::kBlock, {}}, {ScopeKind::kBlock, ScopeId{0}}};
+  for (bool reverse : {false, true}) {
+    const auto point = [reverse](unsigned i) { return FlowPoint{reverse ? 7U - i : i}; };
+    RecoveryFlow flow;
+    flow.events.resize(8);
+    flow.entry = point(0);
+    for (unsigned i = 0; i < 7; ++i) Link(flow, point(i).value, point(i + 1).value);
+    Link(flow, point(4).value, point(5).value);
+    flow.edges.back().completion = FlowCompletion::kThrow;
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(8, {ScopeId{1}, ScopeId{1}});
+    const auto reset = [&](unsigned at, unsigned unit) {
+      auto& event = flow.events[point(at).value];
+      event.kind = FlowEventKind::kEnterScope;
+      event.scope = ScopeId{unit};
+    };
+    reset(2, 0);
+    reset(5, 0);
+    reset(3, 1);
+    const auto order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+    std::vector<std::optional<FlowPoint>> anchors;
+    for (unsigned unit : {0U, 1U}) {
+      for (unsigned at : {1U, 3U, 4U, 5U, 6U}) {
+        auto& binding = flow.bindings.emplace_back();
+        binding.kind = BindingKind::kLocal;
+        binding.lifetime = ScopeBindingLifetime{ScopeId{unit}, point(0), point(7)};
+        anchors.push_back(point(at));
+        Check(order.Tree().nodes[point(at).value].end == order.Tree().nodes[flow.entry.value].end);
+      }
+      const auto proof = std::get<FlowInitializationCertificates>(
+          FindFlowInitializationCertificates(flow, order, anchors, InitializationCensus::kReachableIncoming));
+      Check(proof.incoming.size() == flow.events.size() && !proof.incoming[point(5).value].Only());
+      for (std::size_t i = 0; i < anchors.size(); ++i) {
+        // A reset at the declaration precedes that declaration's gen.
+        const auto last = point(i < 5 ? 5 : 3);
+        const auto revoked = *anchors[i] != last && order.Dominates(*anchors[i], last);
+        Check(static_cast<bool>(proof.clear[i]) == !revoked);
+      }
+    }
+  }
+}
+void SparseInitializationUnits() {
+  constexpr unsigned last = 256;
+  FunctionTree tree{};
+  tree.scopes.resize(last + 1);
+  for (unsigned i = 1; i <= last; ++i) tree.scopes[i].parent = ScopeId{i - 1};
+  const auto lexical = BuildLexicalFlowIndex(tree);
+  for (bool reverse : {false, true}) for (bool fork : {false, true}) {
+    const auto point = [reverse](unsigned i) { return FlowPoint{reverse ? 5U - i : i}; };
+    RecoveryFlow flow{};
+    flow.entry = point(0);
+    flow.events.resize(6);
+    const auto link = [&](unsigned a, unsigned b) { Link(flow, point(a).value, point(b).value); };
+    link(0, 1);
+    link(1, 2);
+    link(2, 3);
+    link(fork ? 1 : 3, 4);
+    link(4, 5);
+    link(4, 5);
+    flow.edges.back().completion = FlowCompletion::kThrow;
+    auto& scopes = flow.scopes.emplace(lexical);
+    const auto order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+    // Non-monotone unit order, repeated units and distinct subtree ends.
+    constexpr std::array<unsigned, 7> units{last, 128, 0, 128, last, 0, 127};
+    constexpr std::array<unsigned, 7> sites{1, 3, 1, 2, 4, 5, 1};
+    std::vector<std::optional<FlowPoint>> anchors;
+    for (std::size_t i = 0; i < units.size(); ++i) {
+      auto& binding = flow.bindings.emplace_back();
+      binding.kind = BindingKind::kLocal;
+      binding.lifetime = ScopeBindingLifetime{ScopeId{units[i]}, point(0), point(5)};
+      anchors.push_back(point(sites[i]));
+    }
+    for (unsigned mode = 0; mode < 5; ++mode) {
+      scopes.events.assign(6, {ScopeId{last}, ScopeId{last}});
+      // Project to zero, one or many relevant intervals. Mode 3 resets
+      // all units. Mode 4 resets 128 and 256 at one event, adjacent only
+      // after projection. The incoming edges leave 256 before re-entry.
+      const std::array<unsigned, 4> resets{
+          mode >= 2 ? 0U : 1U, mode ? 128U : 2U, mode >= 2 ? 127U : 3U,
+          mode == 4 ? 128U : (mode >= 2 ? last : 4U)};
+      for (unsigned i = 0; i < resets.size(); ++i) {
+        auto& event = flow.events[point(i + 2).value];
+        event.kind = FlowEventKind::kEnterScope;
+        event.scope = ScopeId{resets[i]};
+      }
+      if (mode == 3) scopes.events[point(5).value].after = CompletionOnlyScope{};
+      if (mode == 4) scopes.events[point(5).value].before = ScopeId{last - 1};
+      const auto proof = std::get<FlowInitializationCertificates>(
+          FindFlowInitializationCertificates(flow, order, anchors, InitializationCensus::kReachableIncoming));
+      Check(proof.incoming.size() == 6 && !proof.incoming[point(5).value].Only());
+      for (std::size_t i = 0; i < units.size(); ++i) {
+        bool clear = true;
+        for (unsigned j = 0; j < resets.size(); ++j) {
+          const bool context_reset = j == 3 && (mode == 3 || (mode == 4 && units[i] == last));
+          if (resets[j] != units[i] && !context_reset) continue;
+          const auto at = point(j + 2);
+          if (at != *anchors[i] && order.Dominates(*anchors[i], at)) clear = false;
+        }
+        Check(static_cast<bool>(proof.clear[i]) == clear);
+      }
+    }
+  }
+}
+void InitializationResetIntervals() {
+  FunctionTree tree{};
+  tree.scopes = {{ScopeKind::kBlock, {}}, {ScopeKind::kBlock, ScopeId{0}},
+                 {ScopeKind::kBlock, ScopeId{1}}};
+  for (bool reverse : {false, true}) {
+    const auto point = [reverse](unsigned i) { return FlowPoint{reverse ? 6U - i : i}; };
+    for (unsigned reset = 0; reset < 7; ++reset) {
+      for (bool all : {false, true}) {
+        RecoveryFlow flow{};
+        flow.entry = point(0);
+        flow.events.resize(7);
+        const auto link = [&](unsigned from, unsigned to) { Link(flow, point(from).value, point(to).value); };
+        link(0, 1);
+        link(1, 2);
+        link(2, 3);
+        link(1, 4);
+        flow.edges.back().completion = FlowCompletion::kThrow;
+        link(4, 5);
+        auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+        scopes.events.resize(7, {ScopeId{2}, ScopeId{2}});
+        // A completion-only transition at a leaf resets all three units.
+        if (all) scopes.events[point(3).value].after = CompletionOnlyScope{};
+        const auto unit = reset % 3;
+        auto& event = flow.events[point(reset).value];
+        event.kind = FlowEventKind::kEnterScope;
+        event.scope = ScopeId{unit};
+        const auto order = std::get<FlowDominance>(AnalyzeFlowDominance(flow));
+        std::vector<std::optional<FlowPoint>> anchors;
+        const std::array<unsigned, 4> declarations{1, 2, 4, 3};
+        for (unsigned i = 0; i < declarations.size(); ++i) {
+          flow.bindings.resize(i + 1);
+          auto& binding = flow.bindings.back();
+          binding.kind = BindingKind::kLocal;
+          binding.lifetime = ScopeBindingLifetime{ScopeId{i % 3}, point(0), point(5)};
+          anchors.push_back(point(declarations[i]));
+          const auto cuts = std::get<FlowInitializationCertificates>(
+              FindFlowInitializationCertificates(flow, order, anchors));
+          for (unsigned j = 0; j <= i; ++j) {
+            const auto inside = [&](unsigned at) {
+              return at != 6 && at != declarations[j] && order.Dominates(*anchors[j], point(at));
+            };
+            const bool killed = (j % 3 == unit && inside(reset)) || (all && inside(3));
+            Check(static_cast<bool>(cuts.clear[j]) == !killed);
+          }
+        }
+      }
+    }
+  }
 }
 void InitializationUnitCapability() {
   // Completion must not depend on whether the declaration and read happen
@@ -3600,12 +4139,11 @@ void InitializationUnitCapability() {
     RecoveryFlow flow{};flow.events.resize(5);flow.bindings.resize(1);
     const auto point=[&](unsigned i){return FlowPoint{reverse?4-i:i};};flow.entry=point(0);
     FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-    auto scopes=MakeFlowScopes(tree);
-    scopes->events.resize(5,{ScopeId{0},ScopeId{0}});
-    const std::array<std::optional<FlowLoopScope>,1> loops{FlowLoopScope{}};
-    IndexFlowLoopScopes(*scopes,loops);
-    scopes->loop_events.resize(5,{StmtId{0},StmtId{0}});
-    flow.scopes=scopes;
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(5,{ScopeId{0},ScopeId{0}});
+    const std::array<FlowLoopMember, 1> loops{{{StmtId{0}, {}}}};
+    scopes.loops = BuildLoopFlowIndex(loops);
+    scopes.loop_events.resize(5,{StmtId{0},StmtId{0}});
     auto& binding=flow.bindings[0];binding.kind=caught?BindingKind::kCatchParameter:BindingKind::kLocal;
     binding.declaration=StmtId{0};
     if(loop)binding.lifetime=LoopBindingLifetime{StmtId{0}};
@@ -3621,17 +4159,17 @@ void InitializationUnitCapability() {
       flow.edges.back().completion=FlowCompletion::kThrow;
     }
     if(form==1)flow.scopes.reset();
-    if(form==2){if(loop)scopes->loop_events.clear();else scopes->events.clear();}
+    if(form==2){if(loop)scopes.loop_events.clear();else scopes.events.clear();}
     if(form==3) {
-      if(loop)scopes->loop_regions.clear();
+      if(loop)scopes.loops.reset();
       else {
         auto missing=std::make_shared<LexicalFlowIndex>();
-        missing->paths=scopes->lexical->paths;
-        scopes->lexical=std::move(missing);
+        missing->paths=scopes.lexical->paths;
+        scopes.lexical=std::move(missing);
       }
     }
-    if(form==4){if(loop)scopes->loop_events[point(4).value]={UnmodeledScope{},UnmodeledScope{}};
-      else scopes->events[point(4).value]={UnmodeledScope{},UnmodeledScope{}};}
+    if(form==4){if(loop)scopes.loop_events[point(4).value]={UnmodeledScope{},UnmodeledScope{}};
+      else scopes.events[point(4).value]={UnmodeledScope{},UnmodeledScope{}};}
     const std::array<LiveBinding,1> queries{{{point(4),{0}}}};
     const auto initialized=std::get<FlowInitializations>(AnalyzeFlowInitializations(flow,queries));
     Check(initialized.Completed({0},point(4))==(form==0&&!bypass));
@@ -3656,7 +4194,7 @@ void InitializationUnitCapability() {
         std::vector<std::uint32_t> expected;
         for (std::uint32_t i = 0; i < flow.edges.size(); ++i) {
           const auto& edge = flow.edges[i];
-          if (edge.active && edge.to.value == node && order.tree.nodes[edge.from.value].begin)
+          if (edge.active && edge.to.value == node && order.Tree().nodes[edge.from.value].begin)
             expected.push_back(i);
         }
         const auto only = shared.incoming[node].Only();
@@ -3796,7 +4334,8 @@ void BindingActivationOracle() {
       flow.bindings={{BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate},
           {BindingKind::kParameter}};
       FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-      auto scopes=MakeFlowScopes(tree);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
+      auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+      scopes.events.resize(3,{ScopeId{0},ScopeId{0}});
       flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{at(0)},{at(0)}};
       flow.bindings[1].stable_entry=true;
       flow.events[at(0)].kind=boundary;flow.events[at(0)].scope=ScopeId{0};
@@ -3848,7 +4387,8 @@ void BindingActivationOracle() {
   for(auto boundary:{FlowEventKind::kEnterScope,FlowEventKind::kLeaveScope}) {
     RecoveryFlow flow{};flow.events.resize(3);flow.bindings={{BindingKind::kCompilerTemporary,FlowBindingExposure::kPrivate}};
     FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-    auto scopes=MakeFlowScopes(tree);scopes->events.resize(3,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(3,{ScopeId{0},ScopeId{0}});
     flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{1},{1}};
     flow.events[0].definition=FlowDefinitionId{0};flow.definitions={{{0},{0},FlowDefinitionKind::kAssignment}};
     flow.events[1].kind=boundary;flow.events[1].scope=ScopeId{0};flow.events[2].read=SymbolId{0};
@@ -3869,7 +4409,8 @@ void BindingActivationOracle() {
     RecoveryFlow flow{};flow.events.resize(4);flow.bindings={{BindingKind::kLocal}};
     flow.bindings[0].declaration=StmtId{0};
     FunctionTree tree{};tree.scopes={{ScopeKind::kBlock,{}}};
-    auto scopes=MakeFlowScopes(tree);scopes->events.resize(4,{ScopeId{0},ScopeId{0}});flow.scopes=scopes;
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(4,{ScopeId{0},ScopeId{0}});
     flow.bindings[0].lifetime=ScopeBindingLifetime{{0},{before?2U:1U},{3}};
     flow.events[before?2:1].kind=FlowEventKind::kEnterScope;flow.events[before?2:1].scope=ScopeId{0};
     flow.events[before?1:2].definition=FlowDefinitionId{0};
@@ -3888,14 +4429,15 @@ void BindingActivationScaling() {
     const auto point=[&](unsigned i){return reverse?count*4-1-i:i;};
     flow.entry={point(0)};std::vector<ReachingDefinition> expected;
     FunctionTree tree{};tree.scopes.resize(count,{ScopeKind::kBlock,{}});
-    auto scopes=MakeFlowScopes(tree);scopes->events.resize(flow.events.size());flow.scopes=scopes;
+    auto& scopes = flow.scopes.emplace(BuildLexicalFlowIndex(tree));
+    scopes.events.resize(flow.events.size());
     for(unsigned i=0;i<count;++i) {
       const ScopeId scope{i};const FlowPoint enter{point(i*4)},leave{point(i*4+3)};
       flow.bindings[i].kind=BindingKind::kLocal;flow.bindings[i].declaration=StmtId{i};
       flow.bindings[i].lifetime=ScopeBindingLifetime{scope,enter,leave};
-      scopes->events[enter.value]={IncomingScope{},scope};
-      scopes->events[point(i*4+1)]={scope,scope};scopes->events[point(i*4+2)]={scope,scope};
-      scopes->events[leave.value]={scope,IncomingScope{}};
+      scopes.events[enter.value]={IncomingScope{},scope};
+      scopes.events[point(i*4+1)]={scope,scope};scopes.events[point(i*4+2)]={scope,scope};
+      scopes.events[leave.value]={scope,IncomingScope{}};
       flow.events[enter.value].kind=FlowEventKind::kEnterScope;flow.events[enter.value].scope=scope;
       flow.events[leave.value].kind=FlowEventKind::kLeaveScope;flow.events[leave.value].scope=scope;
       flow.events[point(i*4+1)].definition=FlowDefinitionId{i};
@@ -4264,6 +4806,9 @@ int main(int argc,char** argv){
   CatchBeforeCleanup();
   LoopJumpsThroughCleanup();
   if(argc==2&&std::string_view(argv[1])=="--prerequisites"){PassPrerequisites();StablePassAttempts();return 0;}
+  InitializationCommonEnd();
+  SparseInitializationUnits();
+  InitializationResetIntervals();
   InitializationUnitCapability();
   if(argc==2&&std::string_view(argv[1])=="--initialization"){InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();BindingActivationScaling();return 0;}
   if(argc==2&&std::string_view(argv[1])=="--captured-values"){CapturedValues();return 0;}
@@ -4279,4 +4824,4 @@ int main(int argc,char** argv){
   if(argc==2&&std::string_view(argv[1])=="--activation") {
     CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();return 0;
   }
-  ScopedCopyRoots();ScopedCopyOracle();InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();InitializedRepresentatives();GroupRepresentatives();ReadConstants();StorageScopePreference();AvailableCopyOracle();TransitiveCopyOracle();CompletionCycles();LocalCompletionOracle();StatementObservationOracle();StatementEntryOracle();InitializationInvalidation();PassContracts();PassPrerequisites();StablePassAttempts();SnapshotCheckpoints();StableValues();ExpressionConstants();ConstantEquations();SourceScopeOracle();BindingNameOracle();SourceNameOracle();RetirementOracle();SpellingOracle();StorageNameOracle();StoragePrerequisitePreference();StorageInitializationSubsets();StorageNameHoles();InitialValueObligations();ProjectedBindingRetirement();DefinitionSites();DeclarationValues();GroupOracle();RefinedInitializations();ActualRecoveryChanges();DomainStableAttempts();ProgressWitnesses();DependencyWorklist();SemanticBackEdges();BindingMapNormalization();AllocationOrdering();UniversalObservations();CompletionDominance();CompletionActivityOracle();PreservedInitializations();SourceEvents();BindingPreferenceInputs();SmallGraphs();DemandGraphs();Scaling();}
+  ScopedCopyRoots();ScopedCopyOracle();InitializationOracle();ScopedInitializationOracle();EnclosingCleanup();CapturedValues();BindingActivationScaling();BindingActivationOracle();CatchActivationOrder();InitializedRepresentatives();GroupRepresentatives();ReadConstants();StorageScopePreference();AvailableCopyOracle();TransitiveCopyOracle();CompletionCycles();LocalCompletionOracle();StatementObservationOracle();StatementEntryOracle();InitializationInvalidation();PassContracts();PassPrerequisites();StablePassAttempts();SnapshotCheckpoints();StableValues();ExpressionConstants();ConstantEquations();SourceScopeOracle();BindingNameOracle();SourceNameOracle();RetirementOracle();SpellingOracle();StorageNameOracle();StoragePrerequisitePreference();StorageInitializationSubsets();StorageNameHoles();InitialValueObligations();ProjectedBindingRetirement();DefinitionSites();DeclarationValues();GroupOracle();RefinedInitializations();ActualRecoveryChanges();DomainStableAttempts();ProgressWitnesses();DependencyWorklist();SemanticBackEdges();BindingMapNormalization();AllocationOrdering();UniversalObservations();CompletionDominance();RefinedPlacementOrder();CompletionActivityOracle();PreservedInitializations();SourceEvents();BindingPreferenceInputs();SmallGraphs();DemandGraphs();Scaling();}

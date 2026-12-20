@@ -638,18 +638,17 @@ MemberUpdatePlan DiscoverUpdates(const ValueProgram& g, const EvaluationPlan& p,
     const auto indexed = IndexModuleEvaluations(g, p.modules);
     if (const auto* error = std::get_if<EvaluationFailure>(&indexed)) throw *error;
     const auto& modules = std::get<ModuleEvaluationIndex>(indexed);
-    std::vector<std::uint8_t> allocations;
-    allocations.resize(g.ops.size());
+    PhaseArena census;
+    std::pmr::vector<std::uint8_t> allocations(g.ops.size(), &census);
     if (p.literals) for (const auto& object : p.literals->objects) {
       allocations[object.allocation.value] = 1;
     }
-    const auto visible = IndexEvaluationUses(g, p, modules, allocations,
+    const auto visible = IndexEvaluationUses(census, g, p, modules, allocations,
         EvaluationMemberOwners(p), p.cells ? &*p.cells : nullptr,
         p.receiver_guards);
     if (!references) references.emplace(g, p, member_calls);
     enum class ReferenceMotion : std::uint8_t { kNone, kConstruction, kActive };
-    std::vector<ReferenceMotion> motion;
-    motion.resize(g.ops.size());
+    std::pmr::vector<ReferenceMotion> motion(g.ops.size(), &census);
     out.reference_moves.resize(g.ops.size());
     // The mutation owns Get, conversion and Set. An argument with staged
     // definitions still needs the literal Reference proof to own the

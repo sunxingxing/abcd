@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <bit>
 #include <deque>
+#include <memory_resource>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -333,6 +334,15 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
   using Trace = std::conditional_t<Outcomes, std::conditional_t<ReplayReturn, CapturedReturnTrace, OutcomeTrace>,
       std::conditional_t<Terminal, TerminalTrace, NoOutcome>>;
   using State = RelationState<Trace>;
+  // Visited states have stable addresses and are retired together after
+  // draining one entry. Batch the tree nodes so a large traversal needs
+  // only block allocations once the worker's phase storage is occupied.
+  struct Visited {
+    Visited(PhaseArena& scratch, RawEventArena& arena)
+        : blocks(&scratch), states(detail::CompletionLess<State>{&arena}, &blocks) {}
+    std::pmr::monotonic_buffer_resource blocks;
+    std::pmr::set<State, detail::CompletionLess<State>> states;
+  };
   using Leaving = std::conditional_t<Outcomes,CloseOutcomeLeaving,CompletionLeaving>;
   using Result = std::conditional_t<Outcomes,CloseOutcomeRelation,CompletionRelation>;
  public:
@@ -344,7 +354,6 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       : flow_(flow),ssa_(ssa),entries_(entries),raw_(body,arena_),
         values_(std::in_place,arena_,scratch_,ssa.Values().size()),
         exits_(detail::CompletionLess<CompletionExit>{&arena_},arena_.Resource()),
-        seen_(detail::CompletionLess<State>{&arena_},&scratch_),
         queue_(&scratch_),leaving_(detail::CompletionLess<Leaving>{&arena_},arena_.Resource()),
         comparisons_(detail::CompletionLess<NonThrowingComparison>{&arena_},arena_.Resource()),
         owned_payloads_(arena_.Resource()),
@@ -484,15 +493,14 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
         terminal_payload_ = Exception(initial).payload;
       }
       if constexpr(Outcomes) ObserveGuardBypass(initial,CompletionExit{entry.edge});
+      seen_.emplace(scratch_, arena_);
       Arrive(initial,arc.second);
       VisitQueue(reverse);
-      if (ordinal + 1 == entries_.size()) continue;
-      seen_.clear();
-      values_->Clear();
+      seen_.reset();
+      if (ordinal + 1 != entries_.size()) values_->Clear();
     }
     // Results retain original SSA IDs and payloads, never trie or State IDs.
     // Release the last entry's solver scratch before materializing its rows.
-    seen_.clear();
     values_.reset();
     Result result;
     Reserve(result.arrivals,entries_.size());Reserve(result.leaving,leaving_.size());
@@ -1346,10 +1354,11 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
       root=values_->Set(root,*write,payload);
     }
     State next{index_->flow_to_raw_[target.value],state.entry,root,state.trace};
-    const auto position = seen_.lower_bound(next);
-    if (position != seen_.end() && *position == next) return;
+    auto& states = seen_->states;
+    const auto position = states.lower_bound(next);
+    if (position != states.end() && *position == next) return;
     ++state_count_;
-    const auto added = seen_.emplace_hint(position, next);
+    const auto added = states.emplace_hint(position, next);
     queue_.push_back(&*added);
   }
   const ExceptionFlow& flow_;const ExceptionSsa& ssa_;
@@ -1360,7 +1369,7 @@ template<bool Outcomes, bool Terminal = false, bool ReplayReturn = false> class 
   std::optional<CompletionRelationInputs::Index> owned_index_;
   const CompletionRelationInputs::Index* index_ = nullptr;
   std::pmr::set<CompletionExit,detail::CompletionLess<CompletionExit>> exits_;
-  std::pmr::set<State,detail::CompletionLess<State>> seen_;
+  std::optional<Visited> seen_;
   // The frontier borrows stable states from the current entry's visited set.
   std::pmr::deque<const State*> queue_;
   std::pmr::set<Leaving,detail::CompletionLess<Leaving>> leaving_;

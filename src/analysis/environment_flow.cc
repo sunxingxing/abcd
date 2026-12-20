@@ -62,14 +62,16 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
       }
     }
     const bool capture_layout = pop_check == detail::EnvironmentPopCheck::kIgnoreUnobservedFrame;
-    std::vector<std::optional<EnvironmentRef>> entries, before;
-    std::vector<BlockId> pending;
-    std::vector<EnvironmentDefinition> definitions;
+    PhaseArena layout_memory;
+    std::pmr::vector<std::optional<EnvironmentRef>> entries{&layout_memory};
+    std::vector<std::optional<EnvironmentRef>> before;
+    std::pmr::vector<BlockId> pending{&layout_memory};
+    std::pmr::vector<EnvironmentDefinition> definitions{&layout_memory};
     std::vector<BoundLexicalSite> bindings;
     std::vector<EnvironmentAllocation> allocations;
-    std::vector<std::uint64_t> available_depth;
+    std::pmr::vector<std::uint64_t> available_depth{&layout_memory};
     std::vector<std::uint8_t> unobserved;
-    const auto reserve = [&]<class T>(std::vector<T>& storage,
+    const auto reserve = [&](auto& storage,
                                       std::size_t count) {
       if (count > storage.max_size())
         return false;
@@ -102,7 +104,6 @@ std::variant<EnvironmentFlow, EnvironmentFlowFailure> detail::AnalyzeEnvironment
     const auto compare = [&](const Layout& a, const Layout& b) {
       return a < b;
     };
-    PhaseArena layout_memory;
     std::pmr::map<Layout, EnvironmentId, decltype(compare)> layouts(compare, &layout_memory);
     // Flat agreement lattice: unseen -> one environment site -> conflict.
     // A block is scheduled only on the first transition. Matching backedges

@@ -2,16 +2,39 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "operand_view.h"
+#include "semantic_operation.h"
+#include "abcd/analysis/value_import.h"
 
 namespace abcd::analysis {
 std::variant<OperandView, OperandViewError> OperandView::Build(
     const SemanticInstruction& instruction) {
+  std::variant<OperandView, OperandViewError> result{std::in_place_type<OperandView>, BuildKey{}};
+  if (auto error = std::get<OperandView>(result).Populate(instruction))
+    result.emplace<OperandViewError>(*error);
+  return result;
+}
+OperandView OperandView::ForImport(const SemanticInstruction& instruction) {
+  OperandView view{BuildKey{}};
+  if (const auto error = view.Populate(instruction)) {
+    auto failure = ValueImportError::kOperandMismatch;
+    switch (*error) {
+      case OperandViewError::kUnsupported: failure = ValueImportError::kUnsupportedOperation; break;
+      case OperandViewError::kMismatch: break;
+      case OperandViewError::kResourceLimit: failure = ValueImportError::kResourceLimit; break;
+      case OperandViewError::kWorkLimit: failure = ValueImportError::kWorkLimit; break;
+    }
+    throw ValueImportFailure{failure, instruction.pc};
+  }
+  return view;
+}
+std::optional<OperandViewError> OperandView::Populate(const SemanticInstruction& instruction) {
   using Error = OperandViewError;
   if(const auto* rest=std::get_if<ObjectRest>(&instruction.operation)) {
     const auto& r=instruction.effects.normal_registers;
     if(r.read_count!=1 || !std::holds_alternative<abc::RegisterId>(r.reads[0]) ||
         std::get<abc::RegisterId>(r.reads[0])!=rest->object || !r.range || r.range->first!=rest->first || r.range->count!=rest->count || !r.write || !std::holds_alternative<Accumulator>(*r.write))return Error::kMismatch;
-    return OperandView{*rest};
+    operands_.emplace<ObjectRest>(*rest);
+    return {};
   }
   if (const auto* snapshot = std::get_if<ArgumentSnapshot>(&instruction.operation)) {
     const auto& registers = instruction.effects.normal_registers;
@@ -25,14 +48,18 @@ std::variant<OperandView, OperandViewError> OperandView::Build(
         instruction.effects.before_throw != kSnapshotEffects ||
         instruction.effects.exceptional != ExceptionalCompletion::kMayThrow)
       return Error::kMismatch;
-    return OperandView{snapshot->window};
+    operands_.emplace<ArgumentWindow>(snapshot->window);
+    return {};
   }
-  if (std::holds_alternative<OrdinaryCall>(instruction.operation) ||
-      std::holds_alternative<ReceiverCall>(instruction.operation) ||
-      std::holds_alternative<ConstructorCall>(instruction.operation) ||
-      std::holds_alternative<SuperRange>(instruction.operation)) {
+  if (IsSemanticOperation<OrdinaryCall>(instruction.operation) ||
+      IsSemanticOperation<ReceiverCall>(instruction.operation) ||
+      IsSemanticOperation<ConstructorCall>(instruction.operation) ||
+      IsSemanticOperation<SuperRange>(instruction.operation)) {
     auto result = CallOperands::Build(instruction);
-    if (auto* call = std::get_if<CallOperands>(&result)) return OperandView{std::move(*call)};
+    if (auto* call = std::get_if<CallOperands>(&result)) {
+      operands_.emplace<CallOperands>(std::move(*call));
+      return {};
+    }
     switch (std::get<CallOperandError>(result)) {
       case CallOperandError::kUnsupported: return Error::kUnsupported;
       case CallOperandError::kCount:
@@ -42,10 +69,11 @@ std::variant<OperandView, OperandViewError> OperandView::Build(
       case CallOperandError::kWorkLimit: return Error::kWorkLimit;
     }
   }
-  auto result = DescribeValueOperands(instruction);
-  if (auto* scalar = std::get_if<ValueOperands>(&result)) return OperandView{std::move(*scalar)};
-  return std::get<OperandError>(result) == OperandError::kUnsupportedOperation
-      ? Error::kUnsupported : Error::kMismatch;
+  auto& scalar = operands_.emplace<ValueOperands>();
+  if (const auto error = DescribeValueOperands(instruction, scalar)) {
+    return *error == OperandError::kUnsupportedOperation ? Error::kUnsupported : Error::kMismatch;
+  }
+  return {};
 }
 std::uint32_t OperandView::Count() const {
   if(const auto* rest=std::get_if<ObjectRest>(&operands_))return 1+rest->count;

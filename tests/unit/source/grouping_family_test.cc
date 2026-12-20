@@ -46,8 +46,39 @@ ConstructedFamily Make(CallableKind kind,unsigned place) {
   child.parameters={{{0},{},false}}; child.expressions={{SymbolExpr{{0}},{0}}};
   ConstructedFamily family; family.root={0}; family.members={{std::move(root),{},{}},{std::move(child),{},{}}}; return family;
 }
+void CheckNestedPositions() {
+  auto family = Make(CallableKind::kFunction, 0);
+  for (auto& member : family.members) {
+    auto& tree = member.tree;
+    // The exit has no block location. Keep unsorted and repeated boundaries
+    // to distinguish the anchor's original ordinal from its lookup order.
+    tree.anchors = {{FunctionExit{}, {0}}, {BlockBoundary{{0}, 1}, {0}},
+                    {BlockBoundary{{0}, 0}, {0}}, {BlockBoundary{{0}, 0}, {0}}};
+    for (unsigned i = 0; i < tree.anchors.size(); ++i)
+      tree.operations.push_back({{i}, AnchorId{i}});
+  }
+  std::ostringstream first;
+  auto retained = std::get<PrintedFamilyDraft>(PrintFamilyDraft(family, first));
+  Check(retained.members.size() == 2 && retained.functions.size() == 2);
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto& row = retained.members[i];
+    Check(row.anchors.size() == 4 && row.anchors[2] == row.anchors[3]);
+    Check(retained.functions[i].begin <= row.anchors[2] && row.anchors[2] < row.anchors[1]);
+    Check(row.anchors[1] <= row.anchors[0] && row.anchors[0] <= retained.functions[i].end);
+  }
+  const auto parent = retained.members[0].anchors;
+  const auto child = retained.members[1].anchors;
+  Check(parent[2] < child[2] && child[1] < parent[1]);
+  std::ostringstream next;
+  const auto transient = std::get<PrintedFamilyDraft>(
+      PrintFamilyDraft(family, next, nullptr, FamilyPositionRetention::kWhilePrinting));
+  Check(first.str() == next.str() && retained.functions == transient.functions);
+  for (const auto& row : transient.members) Check(row.anchors.empty() && row.expressions.empty());
+  Check(retained.members[0].anchors == parent && retained.members[1].anchors == child);
+}
 }
 int main(int argc,char**) {
+  CheckNestedPositions();
   for(auto kind:{CallableKind::kFunction,CallableKind::kArrow,CallableKind::kAsyncFunction,CallableKind::kAsyncArrow})
     for(unsigned place=0;place<8;++place) {
       const auto family=Make(kind,place); std::ostringstream output;

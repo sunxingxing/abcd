@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "../phase_arena.h"
 #include "static_elements.h"
 #include "record_close_frames.h"
 #include "sendable_class.h"
@@ -38,6 +39,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <memory_resource>
 #include <new>
 #include <ostream>
 #include <sstream>
@@ -302,6 +304,15 @@ using PrintAction = std::variant<TemplateStart, TemplateChunk, std::string_view,
 struct OwnedAction { std::size_t owner; std::size_t depth; PrintAction action; };
 struct LocatedAnchor { BlockBoundary boundary; AnchorId id; };
 struct OwnerTree { FunctionOwnerId owner; std::size_t member; };
+// Indexed by the original family ordinal, independent of sorted owner lookup.
+// Only the emitted ranges and extents escape the printer.
+struct PrintMember {
+  explicit PrintMember(PhaseArena& scratch) : locations(&scratch) {}
+  std::pmr::vector<LocatedAnchor> locations;
+  const SourceVariables* borrowed = nullptr;
+  FunctionNameForm name = FunctionNameForm::kWrapped;
+  bool printed = false;
+};
 
 class TreePrinter {
  public:
@@ -601,10 +612,10 @@ class TreePrinter {
     }
     TreePrintSiteScope positions_site(TreePrintSite::kPositionTable);
     draft_.members.resize(family_->members.size()); draft_.functions.resize(family_->members.size());
-    locations_.resize(family_->members.size()); owners_.resize(family_->members.size());
-    printed_.resize(family_->members.size());
-    native_names_.resize(family_->members.size());
+    members_.reserve(family_->members.size());
+    owners_.reserve(family_->members.size());
     for (std::size_t i = 0; i < family_->members.size(); ++i) {
+      members_.emplace_back(scratch_);
       current_ = i;
       Site(TreePrintSite::kStructureVerification);
       CheckStructure();
@@ -619,7 +630,7 @@ class TreePrinter {
       // method value can retain a name that differs from its destination key.
       if ((Tree().callable == CallableKind::kBaseConstructor || Tree().callable == CallableKind::kDerivedConstructor) && !ClassRoot())
         throw Error::kUnsupportedContext;
-      owners_[i] = {Tree().owner, i};
+      owners_.push_back({Tree().owner, i});
       Result().identity = Tree().identity; Result().method = Tree().method;
       Result().owner = Tree().owner;
       Result().value_revision = Tree().value_revision; Result().cfg_revision = Tree().cfg_revision;
@@ -702,7 +713,7 @@ class TreePrinter {
     if (!fields && !module && ClassRoot()) PlanCapturedReceivers();
     if (ClassRoot() && class_root_->Constructor() && !fields && !module)
       constructor_ = PlanParameterProjection(Tree(), Initializers(), Names(), scope_);
-    if (fields) { printed_[current_] = 1; PushStaticBody(indent); }
+    if (fields) { members_[current_].printed = true; PushStaticBody(indent); }
     else Push(BeginFunction{});
     Drain();
     for (std::size_t i = 0; i < family_->members.size(); ++i) {
@@ -718,7 +729,7 @@ class TreePrinter {
     Append("\n");
     current_ = family_->root.value;
     WriteModuleEntryInput();
-    for (const auto emitted : printed_) { if (!emitted) throw Error::kUnsupportedContext; }
+    for (const auto& member : members_) if (!member.printed) throw Error::kUnsupportedContext;
     draft_.bytes = written_;
     return std::move(draft_);
   }
@@ -827,7 +838,7 @@ class TreePrinter {
     }
     Result().arkts = true;
   }
-  bool NativeName() const { return family_ && native_names_[current_] != FunctionNameForm::kWrapped; }
+  bool NativeName() const { return family_ && members_[current_].name != FunctionNameForm::kWrapped; }
   bool SendableFunction() const { return Tree().sendable && !Tree().sendable->literal; }
   void PrepareNativeNames() {
     const auto set = [&](ExprId id, NameContext context, ObjectPropertyKind kind) {
@@ -841,7 +852,7 @@ class TreePrinter {
       if (computed || std::holds_alternative<PropertyInferredName>(context)) {
         const auto setting = computed ? computed->setting : analysis::PropertyNameSetting::kPropertyKey;
         if (!CanInferPropertyFunctionName(target, setting)) throw Error::kUnsupportedContext;
-        native_names_[child->member] = FunctionNameForm::kInferred;
+        members_[child->member].name = FunctionNameForm::kInferred;
         return;
       }
       const auto expected = ContextName(context);
@@ -851,7 +862,7 @@ class TreePrinter {
           target.invocation == InvocationForm::kDeclared &&
           std::u16string_view(target.names[target.inferred_name->value]).starts_with(prefix) &&
           std::u16string_view(target.names[target.inferred_name->value]).substr(prefix.size()) == expected;
-      auto& form = native_names_[child->member];
+      auto& form = members_[child->member].name;
       if (inferred) form = FunctionNameForm::kInferred;
       else if (!target.sendable && std::holds_alternative<NameId>(context)) {
         // A named initializer keeps the original evaluation point and .name.
@@ -872,7 +883,8 @@ class TreePrinter {
     for (std::size_t i = 0; i < family_->members.size(); ++i) {
       current_ = i;
       struct Destination { ExprId expression; NameContext name; ObjectPropertyKind kind; };
-      std::vector<Destination> pending; pending.resize(Tree().expressions.size());
+      PhaseArena destinations;
+      std::pmr::vector<Destination> pending(Tree().expressions.size(), &destinations);
       std::size_t count = 0;
       const auto push = [&](ExprId expression, NameContext name = {}, ObjectPropertyKind kind = ObjectPropertyKind::kData) {
         if (count >= pending.size()) throw Error::kUnsupportedContext;
@@ -934,7 +946,7 @@ class TreePrinter {
         });
       }
       // Only the resulting per-child names survive this member walk.
-      std::vector<Destination>{}.swap(pending);
+      std::pmr::vector<Destination>{&destinations}.swap(pending);
     }
   }
   bool ProgramBody() const { return module_body_ && (!family_ || current_ == family_->root.value); }
@@ -1095,8 +1107,9 @@ class TreePrinter {
     // Follow the actual syntax ownership, not a possibly stale construction
     // order. A gap affects every enclosing function, never its siblings.
     // Leaf-to-root reduction is iterative and visits each creation once.
-    std::vector<std::optional<std::size_t>> parents;
-    std::vector<std::size_t> children, pending;
+    PhaseArena member_rows;
+    std::pmr::vector<std::optional<std::size_t>> parents{&member_rows};
+    std::pmr::vector<std::size_t> children{&member_rows}, pending{&member_rows};
     parents.resize(family_->members.size());
     children.resize(family_->members.size());
     pending.resize(family_->members.size());
@@ -1240,7 +1253,9 @@ class TreePrinter {
   }
   bool PreserveNativeSlots() const { return !(scope_ && scope_->close_frames) && !Tree().native_capture_slots.empty(); }
   PrintedFunction& Result() { return family_ ? draft_.members[current_] : result_; }
-  std::vector<LocatedAnchor>& Located() { return family_ ? locations_[current_] : located_; }
+  PrintMember& Member() { return family_ ? members_[current_] : direct_; }
+  const PrintMember& Member() const { return family_ ? members_[current_] : direct_; }
+  std::pmr::vector<LocatedAnchor>& Located() { return Member().locations; }
   void Drain(std::size_t pending = 0) {
     while (actions_.size() > pending) {
       const auto action = actions_.back();
@@ -1325,8 +1340,7 @@ class TreePrinter {
   void Push(PrintAction action) {
     TreePrintSiteScope site(TreePrintSite::kActionStack);
     if (actions_.size() == actions_.capacity()) {
-      // Geometric growth; retain replaced allocations in the charge, covering
-      // the reserve peak without a guessed host-stack depth bound.
+      // Grow the iterative stack independently of the host stack depth.
       constexpr std::size_t kInitialActions = 16;
       const auto old = actions_.capacity();
       if (old > std::numeric_limits<std::size_t>::max() / 2) {
@@ -2356,12 +2370,13 @@ class TreePrinter {
           Initializers().frame_transfers_before.empty() && Initializers().frame_transfers_return.empty();
       Result().incomplete |= !selection->returns.empty() && !Initializers().frame_returns_verified;
     }
-    if(start.declaration && family_)native_names_[current_] = FunctionNameForm::kInferred;
+    if(start.declaration && family_)members_[current_].name = FunctionNameForm::kInferred;
     if (family_) {
-      if (printed_[current_]) throw Error::kUnsupportedContext;
-      printed_[current_] = true; draft_.functions[current_].begin = written_;
+      if (members_[current_].printed) throw Error::kUnsupportedContext;
+      members_[current_].printed = true; draft_.functions[current_].begin = written_;
     }
     if (!retain_family_positions_) {
+      if (family_) PositionStorage([](auto& rows, auto& spare) { rows.swap(spare); });
       PreparePositionTables();
       PrepareLocations();
     }
@@ -2503,7 +2518,7 @@ class TreePrinter {
       } else if (!NativeName()) throw Error::kUnsupportedContext;
       Append("(");
     } else if (start.declaration || (Tree().self && Tree().self_form == SelfForm::kNamedFunction) ||
-               (family_ && native_names_[current_] == FunctionNameForm::kExplicit)) {
+               (family_ && members_[current_].name == FunctionNameForm::kExplicit)) {
       if (start.declaration && (!AllowsNamedSelf(Tree().callable) || !Tree().inferred_name ||
           Tree().names[Tree().inferred_name->value] != *start.declaration || Tree().self))
         throw Error::kUnsupportedContext;
@@ -2774,7 +2789,7 @@ class TreePrinter {
       if (child == owners_.end() || child->owner != function->child) throw Error::kUnsupportedContext;
       const auto& method = family_->members[child->member].tree;
       const auto callable = method.callable;
-      const bool retain_name = property.kind == ObjectPropertyKind::kMethod && native_names_[child->member] == FunctionNameForm::kWrapped;
+      const bool retain_name = property.kind == ObjectPropertyKind::kMethod && members_[child->member].name == FunctionNameForm::kWrapped;
       if (retain_name && property.name_setting != analysis::PropertyNameSetting::kNone)
         throw Error::kUnsupportedContext;
       if (property.computed_key && (property.kind != ObjectPropertyKind::kMethod || retain_name ||
@@ -4084,7 +4099,7 @@ class TreePrinter {
       PrintNullishStatementValue(at.id, true);
       return;
     }
-    const auto rewrite=Variables().readable.branches[at.id.value];
+    const auto rewrite=Variables().readable.statements[at.id.value].branch;
     const auto& resets = Initializers().frame_predicate_resets;
     const auto* selection = CloseSelection();
     const bool reset = selection && selection->live && !resets.empty() &&
@@ -4128,7 +4143,7 @@ class TreePrinter {
     Push(std::string_view(");\n")); Push(NullishEffects{at.completion.taken, false});
   }
   void StatementNode(const SwitchStmt& node, Statement at) {
-    if (node.label && !Variables().readable.omit_labels[at.id.value]) {
+    if (node.label && !Variables().readable.statements[at.id.value].omit_label) {
       Label(*node.label);
       Append(": ");
     }
@@ -4151,7 +4166,7 @@ class TreePrinter {
       }
     }
     if (!discriminant) throw Error::kUnsupportedContext;
-    if(const auto value=Variables().readable.switch_values[at.id.value])discriminant=value;
+    if(const auto value=Variables().readable.SwitchValue(at.id))discriminant=value;
     Append("switch (");
     Push(Statement{node.body, at.depth});
     Push(std::string_view(") "));
@@ -4331,7 +4346,7 @@ class TreePrinter {
   void StatementNode(ForOfStmt node, Statement at) {
     if (node.binding != ForOfBinding::kAssignment) throw Error::kUnsupportedContext;
     if (node.lowering == ForOfLowering::kArkInlineClose) Result().arkts = true;
-    if (node.label && !Variables().readable.omit_labels[at.id.value]) { Label(*node.label); Append(": "); }
+    if (node.label && !Variables().readable.statements[at.id.value].omit_label) { Label(*node.label); Append(": "); }
     Append(node.mode == analysis::IteratorMode::kAsync ? "for await (" : "for (");
     // ECMA-262 ForInOfStatement forbids the unparenthesized identifier async
     // as the LHS of synchronous for-of. This is a spelling/grammar boundary.
@@ -4471,7 +4486,7 @@ class TreePrinter {
       const auto& branch = std::get<IfStmt>(node);
       const auto literal = [&](std::optional<StmtId> arm) -> std::optional<bool> {
         if (!arm || arm == at.retained) return true;
-        return Loops().meanings[arm->value].literal;
+        return Loops().Header(*arm).Literal();
       };
       const auto yes = literal(branch.consequent), no = literal(branch.alternate);
       if (yes && no) {
@@ -4508,13 +4523,13 @@ class TreePrinter {
       Push(LoopHeaderCursor{at.block, at.index + 1, at.count, at.retained, at.discarded, at.top, at.multiline});
       Push(ElideStatement{child});return;
     }
-    const auto& meaning = Loops().meanings[child.value];
+    const bool exits = Loops().Header(child).exits;
     const bool follows = counts[block.first_child + at.index + 1] != counts[block.first_child + at.count];
     if (follows) {
-      if (meaning.exit) Push(std::string_view(")"));
+      if (exits) Push(std::string_view(")"));
       Push(LoopHeaderCursor{at.block, at.index + 1, at.count, at.retained, at.discarded, at.top, at.multiline});
-      if (at.multiline && !meaning.exit) Push(Indent{depth_});
-      Push(std::string_view(meaning.exit ? " && (" : at.multiline ? ",\n" : ", "));
+      if (at.multiline && !exits) Push(Indent{depth_});
+      Push(std::string_view(exits ? " && (" : at.multiline ? ",\n" : ", "));
     } else {
       // Walk remaining elided roots as well: they emit no separator, but their
       // source identities still need omission events at the predicate boundary.
@@ -4614,9 +4629,9 @@ class TreePrinter {
     if (label) { Append(" "); Label(*label); }
     Append(";");
   }
-  void StatementNode(BreakStmt node, Statement at) { Transfer("break", Variables().readable.plain_breaks[at.id.value] ? std::nullopt : node.label); }
+  void StatementNode(BreakStmt node, Statement at) { Transfer("break", Variables().readable.statements[at.id.value].plain_break ? std::nullopt : node.label); }
   void StatementNode(ContinueStmt node, Statement at) {
-    if (Variables().readable.plain_breaks[at.id.value]) Transfer("break", std::nullopt);
+    if (Variables().readable.statements[at.id.value].plain_break) Transfer("break", std::nullopt);
     else Transfer("continue", node.label);
   }
   void StatementNode(DebuggerStmt, Statement) { Append("debugger;"); }
@@ -4869,8 +4884,8 @@ class TreePrinter {
     }
     if ((!StaticBody() && !ProgramBody() &&
          std::ranges::binary_search(Variables().readable.receiver_declarations, child)) ||
-        Initializers().omitted[child.value] || Variables().readable.omit_snapshots[child.value] ||
-        Variables().readable.omit_continues[child.value] || Variables().readable.guards[child.value] == ReadableGuard::kRemove) {
+        Initializers().omitted[child.value] || Variables().readable.statements[child.value].omit_snapshot ||
+        Variables().readable.statements[child.value].omit_continue || Variables().readable.statements[child.value].guard == ReadableGuard::kRemove) {
       Push(ElideStatement{child}); return;
     }
     if (StaticBody() && !static_declarations_.empty() && static_declarations_[child.value]) return;
@@ -5182,8 +5197,7 @@ class TreePrinter {
       // destination/global/capture checks still run independently above.
       const auto found=enclosing_names_->Lookup(Tree());
       if(!found.plan||found.plan->original!=Original())throw Error::kUnsupportedContext;
-      if(borrowed_variables_.empty())borrowed_variables_.resize(family_ ? family_->members.size() : 1);
-      borrowed_variables_[current_]=found.plan;
+      Member().borrowed = found.plan;
     }else {
       if (family_ && family_variables_.empty()) family_variables_.resize(family_->members.size());
       Site(TreePrintSite::kVariableProjection);
@@ -5209,26 +5223,40 @@ class TreePrinter {
     Result().statement_extents.resize(Tree().statements.size());
     Result().anchors.resize(Tree().anchors.size());
   }
+  // The standalone result is unused in streaming family mode. One set
+  // of empty buffers may pass between siblings. A nested child may retire
+  // before its parent, so never swap a spare back into a retired result.
+  template<class Transfer>
+  void PositionStorage(Transfer transfer) {
+    auto& current = Result();
+    transfer(current.parameters, result_.parameters);
+    transfer(current.expressions, result_.expressions);
+    transfer(current.properties, result_.properties);
+    transfer(current.statements, result_.statements);
+    transfer(current.expression_extents, result_.expression_extents);
+    transfer(current.property_extents, result_.property_extents);
+    transfer(current.statement_extents, result_.statement_extents);
+    transfer(current.anchors, result_.anchors);
+    transfer(Located(), direct_.locations);
+  }
   void RetirePositions() {
-    const auto release = [&]<class T>(std::vector<T>& owner) {
-      std::vector<T>{}.swap(owner);
-    };
-    auto& result = Result();
-    release(result.parameters); release(result.expressions); release(result.properties);
-    release(result.statements); release(result.expression_extents); release(result.property_extents);
-    release(result.statement_extents); release(result.anchors);
-    release(Located());
+    PositionStorage([]<class T, class A>(std::vector<T, A>& rows, std::vector<T, A>& spare) {
+      rows.clear();
+      if (rows.capacity() > spare.capacity()) spare.swap(rows);
+      std::vector<T, A>{rows.get_allocator()}.swap(rows);
+    });
   }
   void PrepareLocations() {
     Site(TreePrintSite::kPositionTable);
-    (Located()).resize(Tree().anchors.size());
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < Tree().anchors.size(); ++i) {
-      if (const auto* position = std::get_if<BlockBoundary>(&Tree().anchors[i].position))
-        Located()[count++] = {*position, {static_cast<std::uint32_t>(i)}};
+    auto& rows = Located();
+    const auto& anchors = Tree().anchors;
+    for (std::size_t i = 0; i < anchors.size(); ++i) {
+      if (const auto* position = std::get_if<BlockBoundary>(&anchors[i].position)) {
+        if (rows.empty()) rows.reserve(anchors.size() - i);
+        rows.push_back({*position, {static_cast<std::uint32_t>(i)}});
+      }
     }
-    Located().resize(count);
-    std::sort(Located().begin(), Located().end(), [&](const auto& left, const auto& right) {
+    std::sort(rows.begin(), rows.end(), [&](const auto& left, const auto& right) {
       return Less(left.boundary, right.boundary);
     });
   }
@@ -5236,7 +5264,7 @@ class TreePrinter {
     return left.block != right.block ? left.block < right.block : left.index < right.index;
   }
   const SourceVariables& Variables() const {
-    if(enclosing_names_)return *borrowed_variables_[current_];
+    if (enclosing_names_) return *Member().borrowed;
     return family_ ? family_variables_[current_] : variables_;
   }
   const NullishSyntax& Nullish() const { return Variables().nullish; }
@@ -5330,7 +5358,10 @@ class TreePrinter {
   std::size_t generator_method_exit_ = 0;
   std::uint32_t generator_invocation_cut_ = 0;
   std::size_t generator_invocation_end_ = 0;
-  std::vector<OwnedAction> actions_;
+  // Reentrant class key emission can grow the outer stack while a child
+  // arena is active. PhaseArena keeps that allocation out of the child.
+  PhaseArena scratch_;
+  std::pmr::vector<OwnedAction> actions_{&scratch_};
   ScriptPrivateBlocks script_private_;
   std::size_t script_block_ = 0, script_move_ = 0;
   bool script_body_ = false;
@@ -5360,14 +5391,11 @@ class TreePrinter {
   std::vector<std::optional<StmtId>> static_declarations_,static_declaration_heads_,static_declaration_next_;
   bool instance_fields_ = false;
   bool initializer_captures_ = false;
-  std::vector<LocatedAnchor> located_;
-  std::vector<std::vector<LocatedAnchor>> locations_;
-  std::vector<OwnerTree> owners_;
-  std::vector<std::uint8_t> printed_;
-  std::vector<FunctionNameForm> native_names_;
+  PrintMember direct_{scratch_};
+  std::pmr::vector<PrintMember> members_{&scratch_};
+  std::pmr::vector<OwnerTree> owners_{&scratch_};
   ClassNames class_names_;
   const ClassNames* enclosing_names_=nullptr;
-  std::vector<const SourceVariables*> borrowed_variables_;
   SourceVariables variables_;
   std::vector<SourceVariables> family_variables_;
 };

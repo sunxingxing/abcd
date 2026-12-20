@@ -8,6 +8,7 @@
 #include "analysis/ssa_fixture.h"
 
 #include <string>
+#include <utility>
 
 namespace {
 using namespace abcd;
@@ -70,6 +71,11 @@ void Run(std::uint32_t count, bool captured) {
   changed = tree; changed.symbols[changed.modules[0].symbol.value].scope = changed.body_scope; reject(changed);
   changed = tree; changed.modules[0].access = ModuleAccess::kMutable; reject(changed);
   if (count > 1) {
+    changed = tree;
+    std::swap(changed.modules.front(), changed.modules.back());
+    test::Check(std::holds_alternative<TreeStructure>(VerifyTreeStructure(changed)));
+    changed.modules.back().target = changed.modules.front().target;
+    reject(changed);
     changed = tree; changed.modules[1].target = changed.modules[0].target; reject(changed);
     changed = tree; ++changed.modules[1].target.owner.value; reject(changed);
   }

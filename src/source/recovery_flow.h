@@ -12,6 +12,9 @@
 #include "cell_access.h"
 #include "truth_domains.h"
 #include <limits>
+#include <memory_resource>
+#include <span>
+#include <vector>
 #include <type_traits>
 namespace abcd::source {
 struct FlowPoint { std::uint32_t value = 0; auto operator<=>(const FlowPoint&) const = default; };
@@ -203,6 +206,9 @@ struct SourceScopeLayout {
   std::vector<std::optional<SourcePosition>> occurrences;
   std::vector<SourceSpellingId> spellings;
   std::vector<std::optional<SourceSpellingId>> names;
+  // Optional inverse of a bijective spelling table. Only symbol identity
+  // survives a projection. Presence and lexical ranges always come from it.
+  std::vector<SymbolId> spelling_owners;
 };
 struct SourceScopeProjection {
   std::span<const SourceRegion> regions;
@@ -771,8 +777,7 @@ struct RecoveryFlow {
             FlowUnitCapability::kCurrent:FlowUnitCapability::kUnmodeled;
       } else {
         static_assert(std::is_same_v<T,LoopBindingLifetime>);
-        return scopes&&scopes->loop_events.size()==events.size()&&unit.loop.value<scopes->loop_regions.size()&&
-            scopes->loop_regions[unit.loop.value].first<scopes->loop_regions[unit.loop.value].last?
+        return scopes&&scopes->loop_events.size()==events.size()&&scopes->LoopRegion(unit.loop)?
             FlowUnitCapability::kCurrent:FlowUnitCapability::kUnmodeled;
       }
     },bindings[binding.value].lifetime);
@@ -795,8 +800,9 @@ struct RecoveryFlow {
   // Unmodeled transfer preserves possible demand but invalidates known values.
   // Borrow only while the graph is unchanged. The binding's capability is
   // invariant, but each predecessor can reset or leave its unit independently.
-  [[nodiscard]] auto TransferForBinding(SymbolId binding) const & {
-    return [this,binding,capability=BindingUnit(binding)](const FlowEdge& edge) {
+ private:
+  [[nodiscard]] auto MakeTransfer(SymbolId binding, FlowUnitCapability capability) const & {
+    return [this,binding,capability](const FlowEdge& edge) {
       if(capability==FlowUnitCapability::kUnmodeled)return FlowUnitTransfer::kUnmodeled;
       if(ResetsBinding(binding,edge.from))return FlowUnitTransfer::kEnded;
       if(capability==FlowUnitCapability::kCompletionOnly)return FlowUnitTransfer::kPreserved;
@@ -806,6 +812,45 @@ struct RecoveryFlow {
       return FlowUnitTransfer::kPreserved; // Current enclosing invocation unit.
     };
   }
+ public:
+  [[nodiscard]] auto TransferForBinding(SymbolId binding) const & {
+    return MakeTransfer(binding, BindingUnit(binding));
+  }
+  // One uninterrupted projection, from read forwarding through the joint solve.
+  // Neither the graph address nor its topology stamp identifies a lifetime.
+  class BindingTransfers {
+   public:
+    struct Row {
+      FlowUnitCapability capability : 2 = FlowUnitCapability::kUnmodeled;
+      bool resolved : 1 = false;
+      bool original_entry : 1 = false;
+    };
+    BindingTransfers(const RecoveryFlow& flow, std::pmr::vector<Row>& storage) : flow_(flow) {
+      storage.clear();
+      storage.resize(flow.bindings.size());
+      rows_ = storage;
+    }
+    bool Matches(const RecoveryFlow& flow) const {
+      return &flow_ == &flow && rows_.size() == flow.bindings.size();
+    }
+    FlowUnitCapability Capability(SymbolId binding) const {
+      if (binding.value >= rows_.size()) return flow_.BindingUnit(binding);
+      auto& row = rows_[binding.value];
+      if (!row.resolved) {
+        row.capability = flow_.BindingUnit(binding);
+        row.resolved = true;
+      }
+      return row.capability;
+    }
+    auto For(SymbolId binding) const {
+      return flow_.MakeTransfer(binding, Capability(binding));
+    }
+    void MarkOriginalEntry(SymbolId binding) { rows_[binding.value].original_entry = true; }
+    bool OriginalEntry(SymbolId binding) const { return rows_[binding.value].original_entry; }
+   private:
+    const RecoveryFlow& flow_;
+    std::span<Row> rows_;
+  };
   [[nodiscard]] FlowUnitTransfer TransferBinding(SymbolId binding,const FlowEdge& edge) const {
     return TransferForBinding(binding)(edge);
   }
@@ -824,7 +869,9 @@ struct RecoveryFlow {
   // Borrowed from the prepared owner, which outlives all revision-owned facts.
   // The original graph is immutable; source projections never rewrite it.
   const OriginalFlow* original=nullptr;
-  std::shared_ptr<const FlowScopes> scopes;
+  // Activation rows are owned by this graph. Only the immutable scope
+  // forests may outlive it or be shared with a competing candidate.
+  std::optional<FlowScopes> scopes;
   std::vector<analysis::ValueKinds> normal_kinds;
   // Exact-proposal control domains from the joint solve, never borrowed from
   // a committed/candidate predecessor. Graph construction clears old facts.
@@ -1027,7 +1074,7 @@ struct FlowBindingNames {
 // lexical names; canonical same-spelling parents skip already-elided bindings.
 // This never chooses storage or authorizes removing a declaration/TDZ effect.
 [[nodiscard]] std::variant<FlowBindingNames,TreeStructureError> AnalyzeFlowBindingNames(
-    const RecoveryFlow&,std::span<const SourceBindingShadow>);
+    const RecoveryFlow&,std::span<const SourceBindingShadow>, FlowBindingNames storage = {});
 // Source-side migration entry: checked tree plus explicit legacy projection. Parameter definitions
 // denote body entry after the existing signature program. Scope leave events currently describe normal
 // exits only; abrupt unwind and capture-cell events must be added before using this graph to move
@@ -1045,14 +1092,69 @@ void RetainOriginalEvaluation(RecoveryFlow&, ExprId);
 void ApplyFlowEdgeActivity(RecoveryFlow&, std::span<const FlowEdgeActivity>);
 // Read-only facts for one projection. A worklist may query one changed event
 // without mutating graph links, discarded groups, or another analysis product.
+class IntrinsicEffectsIndex;
+// Borrowed only while joint propagation owns the fixed-size value table.
+struct FlowCapturedDomains {
+  std::span<const FlowLink> sources;
+  std::span<const analysis::ValueKinds> values;
+
+  [[nodiscard]] analysis::ValueKinds Resolve(std::size_t i) const {
+    if (i >= sources.size()) throw TreeStructureError::kOwnership;
+    const auto source = sources[i];
+    if (!source) return analysis::ValueKinds::Language();
+    if (*source >= values.size()) throw TreeStructureError::kOwnership;
+    return values[*source];
+  }
+};
+// A live joint solve owns one byte per expression only after the first
+// store. Evaluation and successful PutValue are independent facts.
+struct FlowStoreState {
+  enum class Policy : std::uint8_t { kObservable, kPrivateAssignment, kInitialization };
+  Policy policy : 2 = Policy::kObservable;
+  ExpressionEvaluation evaluation : 1 = ExpressionEvaluation::kRequired;
+  std::uint8_t normal : 1 = false;
+  std::uint8_t published : 1 = false;
+  // Written only after the joint solve has retired. Never use its
+  // provisional evaluation as the final assignment decision.
+  ExpressionEvaluation refined : 1 = ExpressionEvaluation::kRequired;
+
+  void Publish(bool success) {
+    normal = success;
+    published = true;
+    const bool inert = policy == Policy::kInitialization ||
+                       (policy == Policy::kPrivateAssignment && success);
+    evaluation = inert ? ExpressionEvaluation::kInert : ExpressionEvaluation::kRequired;
+  }
+};
+static_assert(sizeof(FlowStoreState) == 1);
+
 struct FlowEffectInput {
   std::span<const ExpressionEvaluation> evaluations;
   std::span<const std::uint8_t> normal_stores;
   std::span<const ExpressionEvaluation> assignments;
   std::span<const analysis::ValueKinds> normal_kinds;
-  // Solver-owned changing input domains. Empty consumes the published facts
-  // of this graph; it must never borrow a previous projection's input product.
-  std::span<const analysis::ValueKinds> input_kinds;
+  // Outside propagation read this graph's published captures.
+  const FlowCapturedDomains* captures = nullptr;
+  IntrinsicEffectsIndex* intrinsics = nullptr;
+  // Borrow the container, not its data. A guarded write may materialize
+  // the column after the first event. Never retain it in published facts.
+  const std::pmr::vector<FlowStoreState>* joint_stores = nullptr;
+  std::span<const FlowStoreState> refined_stores{};
+
+  FlowStoreState Store(ExprId id) const {
+    FlowStoreState state;
+    if (joint_stores) {
+      if (!joint_stores->empty()) state = (*joint_stores)[id.value];
+      // A caller-supplied evaluation seeds the solve until a write
+      // publishes. Its normal-store flag is not a current proof.
+      if (!state.published && !assignments.empty()) state.evaluation = assignments[id.value];
+    } else {
+      if (!refined_stores.empty()) state.evaluation = refined_stores[id.value].refined;
+      else if (!assignments.empty()) state.evaluation = assignments[id.value];
+      state.normal = normal_stores[id.value] != 0;
+    }
+    return state;
+  }
 };
 struct FlowEventEffects {
   ExpressionEvaluation retention=ExpressionEvaluation::kInert;
@@ -1063,11 +1165,13 @@ struct FlowEventProof {
   bool original_effect_valid;
 };
 [[nodiscard]] FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow&,
-    const FunctionTree&,const FlowEvent&,FlowEffectInput,FlowEventProof);
+    const FunctionTree&,const FlowEvent&,const FlowEffectInput&,FlowEventProof);
 [[nodiscard]] inline FlowEventEffects EvaluateFlowEventEffects(const RecoveryFlow& flow,
-    const FunctionTree& tree,const FlowEvent& event,FlowEffectInput input) {
+    const FunctionTree& tree,const FlowEvent& event,const FlowEffectInput& input) {
   return EvaluateFlowEventEffects(flow,tree,event,input,{event.read_completion,event.original_effect_valid});
 }
+struct SolvedEventProofs;
+struct FlowDominance;
 struct FlowRefinement { std::size_t allocated_bytes=0; std::uint64_t work=0; };
 // Refine a conservative graph's binding effects after initialization proof.
 // Event/definition/reference identities are preserved. An exact-projection
@@ -1075,10 +1179,16 @@ struct FlowRefinement { std::size_t allocated_bytes=0; std::uint64_t work=0; };
 // slots suppressed by an earlier proof. Without a mask this only narrows.
 // The supplied summaries must describe this unchanged projection, not a plan
 // mutation. Demand/liveness must be computed after this refinement.
+// Optional scratch must be the current solve's fresh store column. Its
+// final-decision bit is independent of the provisional store proof.
+// A verified placement order advances only when the deletion pass proves
+// its entire tree unchanged. Otherwise its old stamp remains invalid.
 [[nodiscard]] std::variant<FlowRefinement,TreeStructureError> RefineRecoveryFlowEffects(
     RecoveryFlow&,const FunctionTree&,std::span<const ExpressionEvaluation>,
     std::span<const std::uint8_t> normal_stores,
-    std::span<const std::uint8_t> executable = {});
+    std::span<const std::uint8_t> executable = {}, IntrinsicEffectsIndex* intrinsics = nullptr,
+    std::span<FlowStoreState> candidate_stores = {}, SolvedEventProofs* proofs = nullptr,
+    FlowDominance* placement = nullptr);
 void VerifyProtocolForwardingRecovery(const FunctionTree&, RecoveryFlow&,
     std::span<const std::optional<FlowPoint>> relay_targets = {},
     std::span<const std::optional<FlowPoint>> forwarding_targets = {});

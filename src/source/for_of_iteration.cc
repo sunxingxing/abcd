@@ -223,25 +223,13 @@ void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,c
     IterationChecks& q,bool reverse,std::vector<ForOfReference>& references) {
   std::pmr::vector<std::optional<UseId>> phi_first(g.values.size(),{},&q.memory), phi_next(g.uses.size(),{},&q.memory);
   for(std::uint32_t u=0;u<g.uses.size();++u){const auto& use=g.uses[u];if(use.life!=ValueLife::kLive)continue;if(const auto* phi=std::get_if<ValueId>(&use.owner)){phi_next[u]=phi_first[phi->value];phi_first[phi->value]=UseId{u};}}
-  using State=std::tuple<std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t>;
-  // Each (use, root) query drains before the next starts. Keep its first
-  // value directly on each block, replacing the previous query's row.
-  // Phi paths with additional values still need the complete state key.
+  // Each (use, root) query drains before the next starts. The first
+  // value at a block is tagged so it needs no reset across queries.
   PhaseArena memory;
   struct Visit { std::uint32_t seed = UINT32_MAX, root = 0, value = 0; };
   std::pmr::vector<Visit> first(g.blocks.size(), Visit{}, &memory);
   std::pmr::set<Query> started(&memory);
-  std::pmr::set<State> others(&memory);
   std::pmr::deque<Query> worklist(&memory);
-  const auto offer = [&](State state) {
-    const auto [seed, root, value, block] = state;
-    if (block < first.size() && seed != UINT32_MAX) {
-      auto& row = first[block];
-      if (row.seed != seed || row.root != root) row = {seed, root, value};
-      else if (row.value == value || !others.insert(state).second) return;
-    } else if (!others.insert(state).second) return;
-    worklist.emplace_back(value, block);
-  };
   struct CloseMethodWrite {
     IteratorProtocolId protocol;
     bool reaches_advance;
@@ -287,7 +275,26 @@ void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,c
       // start was already visited. Preserve that check across row reuse.
       q.Require(started.emplace(seed->value, root.value).second, ForOfIterationError::kIdentity);
       const auto extra_begin=references.size();
-      offer({seed->value,root.value,value->value,op.block.value});bool grounded=false;
+      // Only a second SSA value at the same block needs a tree node.
+      // The enclosing query owns the seed and root, so the overflow key
+      // is exactly (value, block). Retire the nodes before the next root.
+      std::pmr::monotonic_buffer_resource blocks(&memory);
+      std::optional<std::pmr::set<Query>> others;
+      const auto offer = [&](std::uint32_t id, std::uint32_t block) {
+        if (block < first.size() && seed->value != UINT32_MAX) {
+          auto& row = first[block];
+          if (row.seed != seed->value || row.root != root.value) {
+            row = {seed->value, root.value, id};
+            worklist.emplace_back(id, block);
+            return;
+          }
+          if (row.value == id) return;
+        }
+        if (!others) others.emplace(&blocks);
+        if (others->emplace(id, block).second) worklist.emplace_back(id, block);
+      };
+      offer(value->value, op.block.value);
+      bool grounded=false;
       while(!worklist.empty()) {
         const auto state=reverse?worklist.back():worklist.front();if(reverse)worklist.pop_back();else worklist.pop_front();
         const ValueId current{state.first};const WorkBlockId node{state.second};
@@ -318,7 +325,7 @@ void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,c
         if(const auto* result=std::get_if<OpResult>(&definition);result && result->commit==node) {
           const auto& producer=g.ops[result->op.value];q.Require(std::holds_alternative<ValueCopy>(producer.operation) && producer.use_count==1,ForOfIterationError::kIdentity);
           const auto* source=std::get_if<ValueId>(&g.uses[producer.first_use.value].operand);q.Require(source,ForOfIterationError::kIdentity);
-          offer({seed->value,root.value,source->value,producer.block.value});continue;
+          offer(source->value, producer.block.value);continue;
         }
         if(const auto* phi=std::get_if<PhiDefinition>(&definition);phi && phi->block==node) {
           bool incoming=false;
@@ -326,12 +333,12 @@ void GroundReferences(const ValueProgram& g,const ForOfIdentityIndex& identity,c
             const auto& use=g.uses[u->value];q.Require(use.incoming && std::holds_alternative<EdgeId>(*use.incoming),ForOfIterationError::kIdentity);
             const auto edge=std::get<EdgeId>(*use.incoming);q.Require(edge.value<g.edges.size() && g.edges[edge.value].target==node,ForOfIterationError::kIdentity);
             const auto from=g.edges[edge.value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;
-            const auto* source=std::get_if<ValueId>(&use.operand);q.Require(source,ForOfIterationError::kIdentity);incoming=true;offer({seed->value,root.value,source->value,from.value});
+            const auto* source=std::get_if<ValueId>(&use.operand);q.Require(source,ForOfIterationError::kIdentity);incoming=true;offer(source->value, from.value);
           }
           q.Require(incoming,ForOfIterationError::kIdentity);continue;
         }
         bool incoming=false;
-        for(const auto edge:predecessors.Into(node)){const auto from=g.edges[edge.value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;incoming=true;offer({seed->value,root.value,current.value,from.value});}
+        for(const auto edge:predecessors.Into(node)){const auto from=g.edges[edge.value].source;if(g.phases[from.value].reachability==PhaseReachability::kUnreachable)continue;incoming=true;offer(current.value, from.value);}
         q.Require(incoming,ForOfIterationError::kIdentity);
       }
       q.Require(grounded && (!mixed || references.size()!=extra_begin),ForOfIterationError::kIdentity);

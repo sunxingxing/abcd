@@ -7,6 +7,7 @@
 #include "original_flow.h"
 #include "recovery_scratch.h"
 
+#include "../phase_arena.h"
 #include <deque>
 
 namespace abcd::source {
@@ -23,12 +24,14 @@ class OriginalInputBuilder {
   void Record(const analysis::ValueOperand& operand, const analysis::ValueOperand& resolved,
       ExprId expression, std::optional<analysis::UseId> occurrence);
   void Finish();
+  PhaseArena& Scratch() { return scratch_; }
 
  private:
   OriginalFlow& flow_;
 
-  std::vector<OriginalInput> first_;
-  std::optional<std::deque<OriginalInput>> following_;
+  PhaseArena scratch_;
+  std::pmr::vector<OriginalInput> first_{&scratch_};
+  std::optional<std::pmr::deque<OriginalInput>> following_;
 };
 
 }  // namespace abcd::source

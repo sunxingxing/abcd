@@ -4,7 +4,12 @@
 #ifndef ABCD_SOURCE_FLOW_SCOPES_H_
 #define ABCD_SOURCE_FLOW_SCOPES_H_
 #include "tree_checks.h"
+#include <algorithm>
 #include <memory>
+#include <span>
+#include <utility>
+#include <variant>
+#include <vector>
 namespace abcd::source {
 struct FlowPoint;
 struct CompletionOnlyScope {auto operator<=>(const CompletionOnlyScope&)const=default;};
@@ -26,7 +31,6 @@ struct ExitedLoopScope {StmtId loop;auto operator<=>(const ExitedLoopScope&)cons
 // environments have already ended. Only explicit entry/exit facts prove that.
 using FlowLoopContext=std::variant<IncomingScope,UnmodeledScope,StmtId,ExitedLoopScope>;
 struct FlowLoopScopeEvent {FlowLoopContext before=UnmodeledScope{},after=UnmodeledScope{};};
-struct FlowLoopScope {std::optional<StmtId> parent;};
 struct ScopePosition {std::size_t value=0;auto operator<=>(const ScopePosition&)const=default;};
 struct FlowScopeRegion {ScopePosition first,last;};
 // Heavy paths partition the same forest. Positions are explicit index
@@ -36,6 +40,43 @@ struct LexicalFlowIndex {
   std::vector<FlowScopeRegion> regions;
   std::vector<FlowScopePath> paths;
 };
+// Native loops form a sparse forest in statement ID space. The emission
+// sequence is the exact reuse key. Only actual members need Euler rows.
+struct FlowLoopMember {
+  StmtId loop;
+  std::optional<StmtId> parent;
+  bool operator==(const FlowLoopMember&) const = default;
+};
+struct LoopFlowIndex {
+  struct Forest {
+    std::vector<FlowLoopMember> members;
+    std::vector<StmtId> ids;
+    std::vector<FlowScopeRegion> regions;
+    std::vector<FlowScopePath> paths;
+  };
+  std::variant<StmtId, Forest> data;
+  [[nodiscard]] bool Matches(std::span<const FlowLoopMember> input) const {
+    if (const auto* single = std::get_if<StmtId>(&data))
+      return input.size() == 1 && input.front().loop == *single && !input.front().parent;
+    return std::ranges::equal(std::get<Forest>(data).members, input);
+  }
+  [[nodiscard]] std::span<const FlowScopePath> Paths() const {
+    static constexpr FlowScopePath root{};
+    if (std::holds_alternative<StmtId>(data)) return {&root, 1};
+    return std::get<Forest>(data).paths;
+  }
+  [[nodiscard]] const FlowScopeRegion* Region(StmtId id) const {
+    static constexpr FlowScopeRegion root{{0}, {1}};
+    if (const auto* single = std::get_if<StmtId>(&data)) return id == *single ? &root : nullptr;
+    const auto& forest = std::get<Forest>(data);
+    const auto& ids = forest.ids;
+    const auto it = std::lower_bound(ids.begin(), ids.end(), id);
+    return it != ids.end() && *it == id ? &forest.regions[it - ids.begin()] : nullptr;
+  }
+};
+using SharedLoopIndex = std::shared_ptr<const LoopFlowIndex>;
+[[nodiscard]] SharedLoopIndex BuildLoopFlowIndex(std::span<const FlowLoopMember>,
+                                               SharedLoopIndex* cache = nullptr);
 enum class FlowScopePhase : std::uint8_t {kBefore,kAfter};
 enum class FlowUnitPresence : std::uint8_t {kActive,kInactive,kUnmodeled,kCompletionOnly};
 enum class FlowUnitTransfer : std::uint8_t {kPreserved,kEnded,kUnmodeled};
@@ -46,10 +87,14 @@ enum class FlowUnitCapability : std::uint8_t {kCurrent,kCompletionOnly,kUnmodele
 // containment, never runtime cell equality. Unknown cleanup must retain value
 // demand while invalidating substitutions, rather than pretend a definite exit.
 struct FlowScopes {
+  FlowScopes() = default;
+  explicit FlowScopes(std::shared_ptr<const LexicalFlowIndex> index) : lexical(std::move(index)) {}
   std::shared_ptr<const LexicalFlowIndex> lexical;
   std::vector<FlowScopeEvent> events;
-  std::vector<FlowScopeRegion> loop_regions;
-  std::vector<FlowScopePath> loop_paths;
+  SharedLoopIndex loops;
+  [[nodiscard]] const FlowScopeRegion* LoopRegion(StmtId id) const {
+    return loops ? loops->Region(id) : nullptr;
+  }
   std::vector<FlowLoopScopeEvent> loop_events;
   [[nodiscard]] std::span<const FlowScopeRegion> Regions() const {
     return lexical ? std::span<const FlowScopeRegion>{lexical->regions} : std::span<const FlowScopeRegion>{};
@@ -63,8 +108,5 @@ struct FlowScopes {
   [[nodiscard]] FlowUnitTransfer LoopTransfer(StmtId,FlowPoint,FlowPoint) const;
 };
 [[nodiscard]] std::shared_ptr<const LexicalFlowIndex> BuildLexicalFlowIndex(const FunctionTree&);
-[[nodiscard]] std::shared_ptr<FlowScopes> MakeFlowScopes(std::shared_ptr<const LexicalFlowIndex>);
-[[nodiscard]] std::shared_ptr<FlowScopes> MakeFlowScopes(const FunctionTree&);
-void IndexFlowLoopScopes(FlowScopes&,std::span<const std::optional<FlowLoopScope>>);
 }
 #endif

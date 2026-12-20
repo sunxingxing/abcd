@@ -2,8 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "abcd/abc/debug_scopes.h"
+#include "../../../src/abc/debug_file_changes.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <fstream>
+#else
 #include <unistd.h>
+#endif
 
 #include <cstdlib>
 
@@ -39,12 +45,22 @@ abcd::abc::DebugScopeResult Read(std::vector<std::uint8_t> program,
   bytes.insert(bytes.end(), pool.begin(), pool.end());
   debug.line_program = {static_cast<std::uint32_t>(bytes.size())};
   bytes.insert(bytes.end(), program.begin(), program.end());
+#ifdef _WIN32
+  wchar_t directory[MAX_PATH + 1], path[MAX_PATH + 1];
+  const auto length = GetTempPathW(MAX_PATH + 1, directory);
+  Check(length && length <= MAX_PATH && GetTempFileNameW(directory, L"abc", 0, path));
+  std::ofstream output(std::filesystem::path(path), std::ios::binary);
+  output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  output.close();
+  Check(output.good());
+#else
   char path[] = "/tmp/abcd-debug-scopes-XXXXXX";
   const auto fd = mkstemp(path);
   Check(fd >= 0);
   Check(write(fd, bytes.data(), bytes.size()) ==
         static_cast<ssize_t>(bytes.size()));
   close(fd);
+#endif
   auto opened = corpus::AbcFile::Open(path);
   const auto& file = *std::get<std::unique_ptr<corpus::AbcFile>>(opened);
   abc::Header header;
@@ -53,14 +69,39 @@ abcd::abc::DebugScopeResult Read(std::vector<std::uint8_t> program,
   header.layout = abc::DynamicLayout{};
   header.file_size = bytes.size();
   auto result = abc::ReadDebugScopes(file, header, debug, code_bytes);
+  const auto local = abc::detail::ReadDebugLocals(file, header, debug, code_bytes);
+  Check(local.index() == result.index());
   const auto projected = abc::ReadDebugFileChanges(file, header, debug, code_bytes);
   Check(projected.index() == result.index());
+  // Reusing storage must not suppress the first file or leak a previous row.
+  std::vector<abc::DebugPosition> retired(2);
+  retired.back().file = abc::EntityOffset{1};
+  const auto reused = abc::detail::ReadFileChanges(file, header, debug, code_bytes, std::move(retired));
+  Check(reused.index() == projected.index());
   if (const auto* failure = std::get_if<abc::DebugScopeFailure>(&result)) {
+    const auto& local_error = std::get<abc::DebugScopeFailure>(local);
+    Check(local_error.offset == failure->offset && local_error.error == failure->error);
     const auto& actual = std::get<abc::DebugScopeFailure>(projected);
     Check(actual.offset == failure->offset && actual.error == failure->error);
+    const auto& again = std::get<abc::DebugScopeFailure>(reused);
+    Check(again.offset == actual.offset && again.error == actual.error);
   } else {
     const auto& full = std::get<abc::DebugScopes>(result);
+    const auto& names = std::get<abc::DebugScopes>(local);
+    Check(names.positions.empty() && names.locals.size() == full.locals.size());
+    Check(names.terminal_pc == full.terminal_pc && names.terminal_file == full.terminal_file &&
+          names.terminal_source_code == full.terminal_source_code);
+    for (std::size_t i = 0; i < full.locals.size(); ++i) {
+      const auto& a = names.locals[i];
+      const auto& b = full.locals[i];
+      Check(a.reg == b.reg && a.start == b.start && a.end == b.end &&
+            a.name == b.name && a.type == b.type && a.signature == b.signature);
+    }
     const auto& files = std::get<abc::DebugScopes>(projected);
+    const auto& again = std::get<abc::DebugScopes>(reused);
+    Check(again.positions.size() == files.positions.size() && again.terminal_file == files.terminal_file);
+    for (std::size_t i = 0; i < files.positions.size(); ++i)
+      Check(again.positions[i].file == files.positions[i].file && again.positions[i].pc == files.positions[i].pc);
     Check(files.locals.empty() && files.terminal_file == full.terminal_file &&
           files.terminal_pc == full.terminal_pc && files.terminal_source_code == full.terminal_source_code);
     std::optional<abc::EntityOffset> last;
@@ -73,7 +114,8 @@ abcd::abc::DebugScopeResult Read(std::vector<std::uint8_t> program,
     Check(count == files.positions.size());
   }
   // Unlink changes ctime; retain the input until immutable-file checks finish.
-  unlink(path);
+  std::get<std::unique_ptr<corpus::AbcFile>>(opened).reset();
+  Check(std::filesystem::remove(path));
   return result;
 }
 }  // namespace

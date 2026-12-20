@@ -75,6 +75,19 @@ void Run(std::string_view name, bool element) {
       Check(std::get<NameId>(constants.operations[i]) == NameId{0});
     Check(std::get<TextId>(constants.operations.back()) == TextId{0});
     if (name.starts_with("shared")) {
+      auto members = graph;
+      members.ops.pop_back();
+      const auto only = std::get<TreeConstants>(
+          ResolveTreeConstants(file, header, index, {kMethod}, members));
+      Check(only.texts.empty() && only.names == constants.names);
+      std::reverse(graph.ops.begin(), graph.ops.end());
+      auto reordered = std::get<TreeConstants>(
+          ResolveTreeConstants(file, header, index, {kMethod}, graph));
+      Check(reordered.names == constants.names && reordered.texts == constants.texts);
+      Check(std::get<TextId>(reordered.operations.front()) == TextId{0});
+      reordered.names[0].clear();
+      Check(reordered.texts == constants.texts);
+      std::reverse(graph.ops.begin(), graph.ops.end());
       analysis::ValueOp guard{};
       guard.operation = analysis::ValueGuard{abc::PoolIndex{1}};
       graph.ops.push_back(guard);

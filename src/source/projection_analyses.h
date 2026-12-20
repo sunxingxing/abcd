@@ -5,6 +5,9 @@
 #define ABCD_SOURCE_PROJECTION_ANALYSES_H_
 
 #include <functional>
+#include <memory_resource>
+#include <type_traits>
+#include <utility>
 #include "analysis_manager.h"
 #include "binding_paths.h"
 #include "flow_copies.h"
@@ -14,17 +17,24 @@
 #include "recovery_schedule.h"
 
 namespace abcd::source {
+struct FlowKindStorage;
 namespace detail {
 // All views expire before any semantic edit. No builder receives the planner.
 struct ProjectionInputs {
   // Accept only lvalue owners. The descriptor itself can be copied safely.
+  template<class Rows>
+    requires (std::is_same_v<std::remove_const_t<Rows>, std::vector<FlowValueEquation>> ||
+              std::is_same_v<std::remove_const_t<Rows>, std::pmr::vector<FlowValueEquation>>)
   ProjectionInputs(RecoveryProjection& projected,
                    std::reference_wrapper<const BindingInitializers> bindings,
                    std::reference_wrapper<const FunctionTree> function,
-                   std::reference_wrapper<const std::vector<FlowValueEquation>> base,
-                   PrimitiveId undefined_id, RecoveryCost& counters)
+                   Rows& base,
+                   PrimitiveId undefined_id, RecoveryCost& counters,
+                   FlowReadLayout reads = FlowReadLayout::kPhysical, BindingPathIndex* spare = nullptr,
+                   FlowKindStorage* buffers = nullptr)
       : plan(bindings.get()), tree(function.get()),
-        equations(base.get()), undefined(undefined_id), cost(counters), owner_(projected) {}
+        equations(base), undefined(undefined_id), cost(counters), read_layout(reads),
+        path_spare(spare), storage(buffers), owner_(projected) {}
 
   const RecoveryProjection& Projection() const { return owner_; }
   const BindingInitializers& plan;
@@ -32,6 +42,10 @@ struct ProjectionInputs {
   std::span<const FlowValueEquation> equations;
   PrimitiveId undefined;
   RecoveryCost& cost;
+  const FlowReadLayout read_layout;
+  // Owned by the enclosing method scratch, which outlives every slot.
+  BindingPathIndex* const path_spare;
+  FlowKindStorage* const storage;
   std::optional<BindingPaths> TakeLivenessPaths() const { return owner_.TakeLivenessPaths(); }
   std::vector<std::uint8_t> TakeReachability() const { return owner_.TakeReachability(); }
 
@@ -41,17 +55,46 @@ struct ProjectionInputs {
 
 struct FullBindingPaths {
   using Requires = Analyses<>;
-  using Result = BindingPaths;
+  // Both demand and liveness publish owning results. Return empty capacity
+  // when the last consumer releases the slot, including on early exit.
+  struct Result {
+    Result(BindingPaths&& index, BindingPathIndex* buffer)
+        : paths(std::move(index)), spare(buffer) {}
+    Result(Result&& other) noexcept
+        : paths(std::move(other.paths)), spare(std::exchange(other.spare, nullptr)) {}
+    ~Result() {
+      if (spare) std::move(paths).ReleaseReachable().Retire(*spare);
+    }
+    BindingPaths paths;
+   private:
+    BindingPathIndex* spare;
+  };
   static Result Build(const ProjectionInputs&);
 };
+// Only the slot can return its buffers. Public views expose the ordinary
+// fact type, so a caller copying a result never copies the return address.
+template<class Facts>
+struct LiveResult final : Facts {
+  LiveResult(Facts&& facts, FlowKindStorage* storage)
+      : Facts(std::move(facts)), spare(storage) {}
+  LiveResult(LiveResult&& other) noexcept
+      : Facts(std::move(other)), spare(std::exchange(other.spare, nullptr)) {}
+  ~LiveResult();
+ private:
+  FlowKindStorage* spare;
+};
+
+template<> LiveResult<FlowLiveness>::~LiveResult();
+template<> LiveResult<FlowDemand>::~LiveResult();
+
 struct AllReads {
   using Requires = Analyses<FullBindingPaths>;
-  using Result = FlowLiveness;
+  using Result = LiveResult<FlowLiveness>;
   static Result Build(const ProjectionInputs&, const Request<FullBindingPaths>&);
 };
 struct ObservableDemand {
   using Requires = Analyses<FullBindingPaths>;
-  using Result = FlowDemand;
+  using Result = LiveResult<FlowDemand>;
   static Result Build(const ProjectionInputs&, const Request<FullBindingPaths>&);
 };
 struct PrivateReads {

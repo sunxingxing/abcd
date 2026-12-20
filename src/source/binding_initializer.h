@@ -3,6 +3,7 @@
 
 #ifndef ABCD_SOURCE_BINDING_INITIALIZER_H_
 #define ABCD_SOURCE_BINDING_INITIALIZER_H_
+#include "packed_columns.h"
 #include "tree_structure.h"
 #include "expression_observation.h"
 #include "primitive_value.h"
@@ -81,34 +82,34 @@ struct BindingInitializers {
   std::vector<ExprId> repeated_pattern_saves;
   std::vector<DerivedSuperPrefix> derived_super_prefixes;
   RecoveryCost cost;
-  std::vector<std::optional<BindingInitializer>> statements;
-  std::vector<std::uint8_t> omitted;
+  PackedColumn<std::optional<BindingInitializer>> statements;
+  PackedColumn<std::uint8_t> omitted;
   // Statement indexed: common residual completion proof retains only its
   // mandatory entry evaluation, at the same scope/handler/occurrence.
-  std::vector<std::optional<ExprId>> statement_values;
+  PackedColumn<std::optional<ExprId>> statement_values;
   // Statement indexed: the RHS moved to a real read. Its origin span belongs
   // to that destination; other omitted subtree origins stay at the boundary.
-  std::vector<std::optional<ExprId>> forwarded_values;
+  PackedColumn<std::optional<ExprId>> forwarded_values;
   // LoopStmt indexed: first declarator in its existing ordered entry program.
   // Earlier effects remain before the loop, in their original handler/scope.
-  std::vector<std::optional<std::uint32_t>> loop_declarations;
+  PackedColumn<std::optional<std::uint32_t>> loop_declarations;
   // Immutable typed primitive values. The original AST and evaluation remain
   // untouched; each substituted read retains its own source range and grammar.
   std::vector<TreeLiteral> primitives;
   // SymbolId indexed: proven value identity in this pool, not an ExprId whose
   // original occurrence would be replayed. Includes lexical undefined.
-  std::vector<std::optional<PrimitiveId>> literals;
+  PackedColumn<std::optional<PrimitiveId>> literals;
   // ExprId indexed private read values, independent of all-write invariants.
   // Successful definitions and lexical availability are proved in common flow;
   // this projection never authorizes deleting the producer or its effects.
-  std::vector<std::optional<PrimitiveId>> read_literals;
+  PackedColumn<std::optional<PrimitiveId>> read_literals;
   // Final storage SymbolId indexed all-read substitution. Writes use Storage;
   // independent cleanup owns their evaluation, completion and binding removal.
-  std::vector<std::optional<SymbolId>> read_bindings;
+  PackedColumn<std::optional<SymbolId>> read_bindings;
   // ExprId indexed identities proved for one actual completed read, including
   // a mutable entry cell's current value under shared copy availability. Late
   // ReadValues owns these after storage/motion; writes retain Storage.
-  std::vector<std::optional<SymbolId>> read_sources;
+  PackedColumn<std::optional<SymbolId>> read_sources;
   [[nodiscard]] SymbolId ReadBinding(ExprId expression,SymbolId binding) const {
     return BindingProjection{aliases,storage,read_bindings,read_sources}.Read(expression,binding);
   }
@@ -120,15 +121,15 @@ struct BindingInitializers {
     return literals[binding.value];
   }
   // SymbolId indexed: retained immutable producer storage for an elided copy.
-  std::vector<std::optional<SymbolId>> aliases;
+  PackedColumn<std::optional<SymbolId>> aliases;
   // Mutable storage coalescing is separate from immutable value aliases.
   // Noninterfering groups share a retained binding after interference proof.
-  std::vector<std::optional<SymbolId>> storage;
+  PackedColumn<std::optional<SymbolId>> storage;
   // Statement indexed: a live empty-declaration value retained as a write to
   // shared initialized storage at the original occurrence, not a new binding.
-  std::vector<std::optional<SymbolId>> undefined_stores;
-  std::vector<std::optional<DeclarationValue>> declaration_values;
-  std::vector<std::optional<DeclarationCompletion>> declaration_completions;
+  PackedColumn<std::optional<SymbolId>> undefined_stores;
+  PackedColumn<std::optional<DeclarationValue>> declaration_values;
+  PackedColumn<std::optional<DeclarationCompletion>> declaration_completions;
   [[nodiscard]] SymbolId Storage(SymbolId symbol) const {
     return BindingProjection{aliases,storage,read_bindings}.Storage(symbol);
   }
@@ -136,10 +137,10 @@ struct BindingInitializers {
   // snapshot read can consume the original RHS after ordered lifetime proof.
   // A sequence with an inert discarded left projects to its right value; all
   // downstream analyses and the printer consume that same replacement.
-  std::vector<std::optional<ExprId>> replacements;
+  PackedColumn<std::optional<ExprId>> replacements;
   // ExprId indexed source occurrences removed by ordered snapshot transport.
   // Siblings remain; moved RHS origins belong to the retained read destination.
-  std::vector<std::optional<ExpressionTransport>> transports;
+  PackedColumn<std::optional<ExpressionTransport>> transports;
   // Original ExprId indexed completion summary after proven store/copy
   // projection. Inert means normal, no hook/write/allocation/throw/suspension.
   std::vector<ExpressionEvaluation> evaluations;
@@ -149,9 +150,9 @@ struct BindingInitializers {
   // have no PutValue fact. Recompute rather than accumulating earlier facts.
   std::vector<std::uint8_t> normal_stores;
   // Prefix counts of non-elided initializer roots, for constant-time ranges.
-  std::vector<std::uint32_t> entry_counts;
+  PackedColumn<std::uint32_t> entry_counts;
   // Prefix counts over the canonical block child arena after statement elision.
-  std::vector<std::uint32_t> child_counts;
+  PackedColumn<std::uint32_t> child_counts;
 };
 // Requires a structurally checked tree and its current loop/nullish projections.
 // Native declarations at the original assignment occurrence. Empty let locals

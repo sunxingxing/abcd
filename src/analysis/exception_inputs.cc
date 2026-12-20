@@ -8,6 +8,7 @@
 #include "abcd/analysis/environment_renewal.h"
 #include "argument_inputs.h"
 #include "register_copy.h"
+#include "semantic_operation.h"
 
 namespace abcd::analysis {
 std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
@@ -93,11 +94,9 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       return fail(Error::kMismatchedAnalysis, {}, id);
     const auto& instruction = flow.instructions[node.instruction.value];
     const auto pc = instruction.pc;
-    const bool snapshot = node.phase == ExceptionPhase::kBefore &&
-        environments.Reachable(i) &&
-        std::holds_alternative<ArgumentSnapshot>(instruction.operation);
-    const bool forwarding = node.phase == ExceptionPhase::kBefore &&
-        environments.Reachable(i) && std::holds_alternative<SuperForward>(instruction.operation);
+    const bool reachable = node.phase == ExceptionPhase::kBefore && environments.Reachable(i);
+    const bool snapshot = reachable && IsSemanticOperation<ArgumentSnapshot>(instruction.operation);
+    const bool forwarding = reachable && IsSemanticOperation<SuperForward>(instruction.operation);
     if (snapshot || forwarding) {
       // The count/tail are implicit invocation inputs even when no declared
       // register is read. Never infer ownership from an empty SSA read list.
@@ -136,12 +135,15 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
     }
     if (cursor < reads.size() && reads[cursor].instruction.value < i)
       return fail(Error::kMismatchedAnalysis, pc, id);
+    const auto* pattern = std::get_if<ArrayPatternOperation>(&instruction.operation);
+    const bool consumer = pattern && pattern->action != PatternAction::kAcquire;
+    const bool next_property = IsSemanticOperation<NextPropertyName>(instruction.operation);
     std::uint32_t ordinal = 0;
     while (cursor < reads.size() && reads[cursor].instruction.value == i) {
       const auto& read = reads[cursor++];
       if (node.phase != ExceptionPhase::kBefore)
         return fail(Error::kMismatchedAnalysis, pc, id, read.value);
-      if (!environments.Reachable(i)) {
+      if (!reachable) {
         // Both inputs have the same verified owner. Only the renewal view
         // excluded lexical allocation failures, so the scalar graph needs
         // to be built under the same policy before replay can continue.
@@ -168,8 +170,6 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       const bool enumerator = kinds == ValueKinds::PropertyEnumerator() &&
           AcceptsPropertyEnumerator(instruction.operation);
       const bool record = kinds == ValueKinds::PatternRecord() && AcceptsPatternRecord(instruction.operation);
-      const bool consumer = std::holds_alternative<ArrayPatternOperation>(instruction.operation) &&
-          std::get<ArrayPatternOperation>(instruction.operation).action != PatternAction::kAcquire;
       // Only VM IR may retain these opaque copies. Subsequent Before reads,
       // including actual handler and resumed uses, still face the domain check.
       bool opaque_copy = false;
@@ -183,7 +183,7 @@ std::variant<ExceptionInputProof, ExceptionInputFailure> VerifyExceptionInputs(
       }
       if ((consumer && !record) ||
           (!record && !kinds.IsLanguage() && !hole_transport && !enumerator && !opaque_copy) ||
-          (std::holds_alternative<NextPropertyName>(instruction.operation) && !enumerator)) {
+          (next_property && !enumerator)) {
         std::optional<InternalValueEvidence> evidence;
         if (const auto reason = InternalReason(kinds); reason == InternalValueReason::kMixed) {
           auto input = detail::DiagnoseMixedRegisterInput(ssa, flow.instructions, read.value,

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "projection_analyses.h"
+#include "../phase_arena.h"
 
 namespace abcd::source {
 namespace detail {
@@ -68,7 +69,8 @@ FlowConstants ConstantFacts::Build(const ProjectionInputs& in,
     const Request<BindingEquations>& bindings, const Request<ReadBoundaries>& boundaries) {
   const auto& flow = in.Projection().flow;
   const auto expressions = Equations(in, bindings);
-  std::vector<FlowDefinitionValue> values(flow.definitions.size());
+  PhaseArena scratch;
+  std::pmr::vector<FlowDefinitionValue> values(flow.definitions.size(), &scratch);
   for (std::size_t i = 0; i < values.size(); ++i) {
     const auto& definition = flow.definitions[i];
     switch (definition.kind) {

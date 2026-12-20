@@ -518,6 +518,9 @@ struct ReceiverProjection {
 // attributes. Neither name selection nor a receiver/prefix retry changes
 // the entry ABI. Cache a successful ordinary decision as well as a frame.
 struct RecordEntryRoute {
+  explicit RecordEntryRoute(const RecordContext& bound) : record(bound) {}
+  const RecordContext& record;
+  std::optional<ModuleExportResult> exports;
   bool resolved = false;
   std::optional<FunctionContext> context;
 };
@@ -578,7 +581,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     return failure;
   };
   try {
-    const auto module = context.ForOwner(file, record.offset);
+    const auto& module = route.record.module;
     if (!module) return fail_with(Error::kModule, RecordModuleProofError::kOwner);
     const ModuleOwnerId owner{record.offset.value};
     ModuleBindingNames local_names;
@@ -596,7 +599,11 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
     // Reuse the wire slot grouping and duplicate-export validation. Source names
     // below are metadata-derived (including anonymous binding synthesis),
     // never names obtained from a paired source file.
-    const auto exports = BuildModuleExports(file, header, *module);
+    // Only immutable wire exports survive a naming/receiver retry.
+    // A streaming source must still perform the original reads.
+    if (!route.exports || file.Snapshot().empty())
+      route.exports.emplace(BuildModuleExports(file, header, *module));
+    const auto& exports = *route.exports;
     const auto* slots = std::get_if<ModuleExports>(&exports);
     if (!slots) return fail_from(Error::kExport, exports);
     if (local_names.locals.size() != slots->slot_count() ||
@@ -619,7 +626,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
       // es2panda emits hasTopLevelAwait on the record. Preserve the module
       // ABI and prove suspension, resolution and rejection with the async
       // body normalizer before printing the entry directly at module scope.
-      const auto* attributes = context.Attributes(file, record.offset);
+      const auto* attributes = route.record.attributes;
       const bool async_entry = attributes && attributes->top_level_await.value_or(false);
       if (async_entry && !functions) return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
       bool phased_entry = async_entry || (functions && functions->HasPropertyEnumeration(entry));
@@ -1968,15 +1975,19 @@ static RecordSourceResult BuildRecordTreeAttempt(const corpus::AbcFile& file, co
   return native;
 }
 
-RecordSourceResult BuildRecordTree(const corpus::AbcFile& file, const abc::Header& header,
-    const abc::MetadataIndex& index, const abc::RecordInfo& record,
-    const RecordModuleContext& context, abc::MethodPosition entry,
-    RouteInputIdentity identity, const abc::MethodLookup& lookup,
+RecordSourceResult BuildRecordTree(const RecordContext& bound, abc::MethodPosition entry,
+    RouteInputIdentity identity,
     const analysis::MethodRoleIndex& roles, const analysis::FunctionCreationSites* functions,
     const analysis::ClassMethodSites* classes,
     const HostOperationBindings* host, RecordSourceMode mode, RecordPositionOutput position_output) {
   bool proposed = false;
-  RecordEntryRoute route;
+  const auto& file = bound.file;
+  const auto& header = bound.header;
+  const auto& index = bound.index;
+  const auto& record = bound.record;
+  const auto& context = bound.context;
+  const auto& lookup = bound.lookup;
+  RecordEntryRoute route(bound);
   PrivateEntryAttempt private_entry;
   auto result = BuildRecordTreeAttempt(file, header, index, record, context, entry, identity,
       lookup, roles, functions, classes, true, proposed, host, mode, position_output,

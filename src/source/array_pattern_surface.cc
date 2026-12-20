@@ -28,7 +28,7 @@ const ArrayPatternExpr* Pattern(const FunctionTree& tree, ExprId id, PatternActi
   return pattern && pattern->action == action ? pattern : nullptr;
 }
 // Projection vectors stay empty when their pass found nothing to record.
-template <class T> T At(const std::vector<T>& values, std::uint32_t index) {
+template <class T, class Alloc> T At(const std::vector<T, Alloc>& values, std::uint32_t index) {
   return index < values.size() ? values[index] : T{};
 }
 bool ReadsRecord(const FunctionTree& tree, ExprId operand, SymbolId record) {
@@ -175,8 +175,9 @@ ArrayPatternSurfaces PlanArrayPatternSurfaces(const FunctionTree& tree,
   // RHS or the exact Step replacement certified by the binding plan.
   const auto form = [&](StmtId id, std::optional<ExprId> transferred = {}, bool object_field = false) -> std::optional<StatementForm> {
     const auto s = id.value;
-    if (At(loops.initializer_owners, s) || At(bindings.omitted, s) || At(readable.omit_snapshots, s) ||
-        At(readable.guards, s) == ReadableGuard::kRemove || At(bindings.statement_values, s) ||
+    const auto decision = At(readable.statements, s);
+    if (At(loops.initializer_owners, s) || At(bindings.omitted, s) || decision.omit_snapshot ||
+        decision.guard == ReadableGuard::kRemove || At(bindings.statement_values, s) ||
         At(bindings.forwarded_values, s) || At(bindings.undefined_stores, s) ||
         At(bindings.declaration_values, s) || At(bindings.declaration_completions, s)) return {};
     if (const auto* declaration = std::get_if<DeclarationStmt>(&tree.statements[s].statement)) {

@@ -5,6 +5,7 @@
 #include "value_operation.h"
 #include <memory_resource>
 #include "value_phi.h"
+#include "method_analysis_context.h"
 
 #include <algorithm>
 #include <limits>
@@ -348,7 +349,8 @@ class ValueIdentityIndex {
 std::size_t CoalescePhiEquations(const ValueProgram& graph, std::span<ValueId> representatives, std::span<std::uint8_t> joined = {}) {
   bool shared_block = false;
   {
-    std::vector<std::uint8_t> seen;
+    PhaseArena memory;
+    std::pmr::vector<std::uint8_t> seen{&memory};
     for (std::uint32_t i = 0; i < graph.values.size(); ++i) {
       const auto& value = graph.values[i];
       const auto* phi = std::get_if<PhiDefinition>(&value.origin);
@@ -366,8 +368,8 @@ std::size_t CoalescePhiEquations(const ValueProgram& graph, std::span<ValueId> r
   if (const auto* error = std::get_if<Error>(&indexed)) throw *error;
   const auto& equations = std::get<PhiEquationInputs>(indexed);
   if (equations.inputs.empty()) return 0;
-  std::vector<ValueId> phis;
-  // Admission includes the live index while the sorted row table is owned.
+  PhaseArena memory;
+  std::pmr::vector<ValueId> phis{&memory};
   Reserve(phis, equations.ranges.size());
   for (std::uint32_t i = 0; i < equations.ranges.size(); ++i) {
     if (equations.ranges[i].count && representatives[i] == ValueId{i}) phis.push_back({i});
@@ -391,7 +393,7 @@ std::size_t CoalescePhiEquations(const ValueProgram& graph, std::span<ValueId> r
     const auto order = compare(a, b);
     return order == 0 ? a < b : order < 0;
   });
-  std::vector<std::pair<ValueId, ValueId>> substitutions;
+  std::pmr::vector<std::pair<ValueId, ValueId>> substitutions{&memory};
   Reserve(substitutions, phis.size());
   for (std::size_t i = 0; i < phis.size();) {
     const auto leader = phis[i++];
@@ -466,6 +468,18 @@ std::variant<ValueIdentities, ValueSimplifyError> AnalyzeValueIdentities(
   } catch (Error error) { return error;
   } catch (const std::bad_alloc&) { return Error::kResourceLimit;
   } catch (const std::length_error&) { return Error::kResourceLimit; }
+}
+
+std::variant<const ValueIdentities*, ValueSimplifyError> MethodAnalysisContext::Components(
+    const ValueProgram& graph, ValueIdentities& standalone) {
+  auto* scope = Match(graph);
+  if (scope && scope->components_) return &*scope->components_;
+  auto result = AnalyzeValueIdentities(graph, ValueIdentityMode::kComponents);
+  if (const auto* error = std::get_if<ValueSimplifyError>(&result)) return *error;
+  auto& identities = std::get<ValueIdentities>(result);
+  if (scope) return &scope->components_.emplace(std::move(identities));
+  standalone = std::move(identities);
+  return &standalone;
 }
 
 std::variant<ValueIdentities, ValueSimplifyError> RefineValueIdentities(
