@@ -8,6 +8,7 @@
 #include "tail_completion.h"
 #include "original_flow.h"
 #include "statement_children.h"
+#include "statement_projection.h"
 #include "grouping_plan.h"
 #include "switch_syntax.h"
 #include "predicate_facts.h"
@@ -15,17 +16,6 @@
 
 namespace abcd::source {
 namespace {
-bool ReplacedStatement(StmtId id, const BindingInitializers& b, const NullishSyntax& n,
-               const LoopSyntax& loops) {
-  return b.omitted[id.value] || b.statement_values[id.value] ||
-      b.declaration_values[id.value] || b.declaration_completions[id.value] ||
-      loops.initializer_owners[id.value] || loops.tail_starts[id.value] ||
-      (!n.statement_projections.empty() && n.statement_projections[id.value]) || n.Omission(id).has_value();
-}
-bool Projected(StmtId id, const BindingInitializers& b, const NullishSyntax& n,
-               const LoopSyntax& loops) {
-  return b.statements[id.value] || ReplacedStatement(id, b, n, loops);
-}
 // The base is evaluated before any key or stored value. Follow
 // only eager base edges, never a conditional arm or a deferred body.
 std::optional<ExprId> ReceiverAssignment(const FunctionTree& tree,
@@ -135,7 +125,7 @@ struct Continuations {
   bool Clear(StmtId id) const { return !Projected(id, bindings, nullish, loops); }
   ReadableStatement& Row(StmtId id) const { return out.statements[id.value]; }
   bool Hidden(StmtId id) const {
-    return bindings.omitted[id.value] && Get<ExpressionStmt>(id);
+    return BindingElidesExpression(tree, bindings, id);
   }
   bool Simple(StmtId id) const {
     const auto& row = Row(id);
@@ -3211,10 +3201,11 @@ struct Continuations {
       id = At(*list,list->child_count-1);
     }
   }
-  // Follow only the last arm of the actual body. A miss must reach
-  // precisely the implicit return or the next iteration, without crossing
-  // a protected region, a projected update, or a detached continuation.
-  void TailDecisions(StmtId id, Style transfer, std::uint32_t first = 0,
+  // A normal exit from either arm of the last decision inherits the
+  // enclosing completion. Follow only verified statement-list edges.
+  // Never cross a handler, loop, labelled exit or detached continuation.
+  void TailDecisions(std::pmr::vector<StmtId>& pending, StmtId id, Style transfer,
+                     std::uint32_t first = 0,
                      std::optional<std::uint32_t> update = {}) {
     if (update) {
       if (loops.tail_starts[id.value] != update || Row(id).branch != Style::kKeep ||
@@ -3222,31 +3213,60 @@ struct Continuations {
           (!nullish.statement_projections.empty() && nullish.statement_projections[id.value]) ||
           nullish.Omission(id)) return;
     } else if (!Simple(id)) return;
-    bool root = id == tree.body;
-    while (const auto* list = Get<BlockStmt>(id)) {
-      if (list->label || !list->child_count || facts[id.value].depth < 3) return;
+    pending.clear();
+    pending.push_back(id);
+    while (!pending.empty()) {
+      id = pending.back();
+      pending.pop_back();
+      const auto* list = Get<BlockStmt>(id);
+      if (!list || list->label || !list->child_count || facts[id.value].depth < 3) continue;
       auto end = update.value_or(list->child_count);
-      if (root) {
+      if (id == tree.body) {
         const auto completion = ImplicitTailCompletion(tree);
         if (!completion || !Simple(completion->statement)) return;
         --end;
-        root = false;
       }
       while (end > first && Hidden(At(*list,end-1))) --end;
-      if (end <= first) return;
+      const auto begin = first;
       first = 0;
       update.reset();
+      if (end <= begin) continue;
       const auto test = At(*list,end-1);
       const auto* branch = Get<IfStmt>(test);
-      if (!branch || !Clear(test)) return;
+      if (!branch || !Clear(test)) continue;
       auto& row = Row(test);
+      if (row.join_next || row.join_previous) continue;
+      if (branch->alternate && (row.branch == Style::kKeep ||
+          row.branch == Style::kEndThen || row.branch == Style::kEndElse)) {
+        const auto inherit = [&](StmtId arm, bool else_position) {
+          const auto* block = Get<BlockStmt>(arm);
+          if (!block || block->label || facts[arm.value].depth < 3 ||
+              facts[arm.value].suffix_completion != Style::kKeep || !Clear(arm) ||
+              Row(arm).join_next || Row(arm).join_previous ||
+              (Row(arm).branch != Style::kKeep && Row(arm).branch != Style::kFlat)) return;
+          // A bare else-if is one grammar statement. It cannot contain
+          // the sibling statements introduced by an early completion.
+          if (else_position) {
+            bool preceding = false;
+            for (std::uint32_t i = 0; i < block->child_count; ++i) {
+              if (Hidden(At(*block,i))) continue;
+              if (preceding) { pending.push_back(arm); return; }
+              preceding = true;
+            }
+            return;
+          }
+          pending.push_back(arm);
+        };
+        if (row.branch != Style::kEndThen) inherit(branch->consequent, false);
+        if (row.branch != Style::kEndElse) inherit(*branch->alternate, row.branch == Style::kKeep);
+        continue;
+      }
       const bool inverted = row.branch == Style::kInvert;
-      if (row.join_next || row.join_previous ||
-          (branch->alternate ? !inverted && row.branch != Style::kDropElse
-                             : row.branch != Style::kKeep)) return;
+      if (branch->alternate ? !inverted && row.branch != Style::kDropElse
+                            : row.branch != Style::kKeep) continue;
       const auto arm = inverted ? *branch->alternate : branch->consequent;
       const auto* body = Get<BlockStmt>(arm);
-      if (!body || body->label || !Simple(arm) || facts[arm.value].depth < 2) return;
+      if (!body || body->label || !Simple(arm) || facts[arm.value].depth < 2) continue;
       row.branch = transfer;
       row.exit_in_alternate = inverted;
       if (facts[arm.value].plain_scope &&
@@ -3260,14 +3280,14 @@ struct Continuations {
                     !LocalDeclaration(c) || !bindings.scope_uses[init->symbol.value].closed_storage);
               }))
         Row(arm).branch = Style::kFlat;
-      id = arm;
+      pending.push_back(arm);
     }
   }
-  void CompletionGuards() {
+  void CompletionGuards(std::pmr::vector<StmtId>& pending) {
     if (facts[tree.body.value].depth < 5 || !tree.native_capture_slots.empty()) return;
     if (!IsGeneratorCallable(tree.callable) && tree.callable != CallableKind::kBaseConstructor &&
         tree.callable != CallableKind::kDerivedConstructor)
-      TailDecisions(tree.body,Style::kFallthroughReturn);
+      TailDecisions(pending,tree.body,Style::kFallthroughReturn);
     for (auto id : order) {
       if (facts[id.value].depth < 3 || !Loop(id) || !Simple(id)) continue;
       if (const auto* loop = Get<LoopStmt>(id)) {
@@ -3283,10 +3303,10 @@ struct Continuations {
           if (!syntax || transition.block != body) continue;
           update = transition.first;
         }
-        TailDecisions(body,Style::kNextIteration,first,update);
-      } else if (const auto* loop = Get<ForInStmt>(id)) TailDecisions(loop->body,Style::kNextIteration);
+        TailDecisions(pending,body,Style::kNextIteration,first,update);
+      } else if (const auto* loop = Get<ForInStmt>(id)) TailDecisions(pending,loop->body,Style::kNextIteration);
       else if (const auto* loop = Get<ForOfStmt>(id); loop->lowering == ForOfLowering::kLanguage)
-        TailDecisions(loop->body,Style::kNextIteration);
+        TailDecisions(pending,loop->body,Style::kNextIteration);
     }
   }
   void Guards() {
@@ -3423,7 +3443,7 @@ struct StructuredBranches {
   // Inspect a single verified forwarding edge, retaining the original
   // operand in the printer so its evaluation and source span stay in place.
   // The selector itself must never be forwarded by this rule.
-  template<class T>
+  template<class... Allowed>
   std::optional<ExprId> CaseOperand(ExprId id) const {
     if ((!bindings.transports.empty() && bindings.transports[id.value]) ||
         (!nullish.projections.empty() && nullish.projections[id.value]) ||
@@ -3432,7 +3452,7 @@ struct StructuredBranches {
     if (!replacement) return id;
     if (!std::holds_alternative<SymbolExpr>(tree.expressions[id.value].expression) ||
         !Native(*replacement) ||
-        !std::holds_alternative<T>(tree.expressions[replacement->value].expression)) return {};
+        !(std::holds_alternative<Allowed>(tree.expressions[replacement->value].expression) || ...)) return {};
     return replacement;
   }
   std::optional<SymbolId> Comparison(ExprId id, bool head, bool negative,
@@ -3451,7 +3471,10 @@ struct StructuredBranches {
       cmp = &oriented;
     }
     if (!Native(cmp->left)) return {};
-    const auto operand = CaseOperand<MemberExpr>(cmp->right);
+    // Forwarding is already proved by the binding pass. Inspect the
+    // actual producer while keeping the original operand as the case
+    // evaluation site. Dynamic names still need closed selector storage.
+    const auto operand = CaseOperand<MemberExpr, SymbolExpr, TreeLiteral>(cmp->right);
     if (!operand) return {};
     const auto& left = tree.expressions[cmp->left.value].expression;
     SymbolId binding;
@@ -3476,8 +3499,8 @@ struct StructuredBranches {
     if (std::holds_alternative<TreeLiteral>(right)) return binding;
     const auto* constant = std::get_if<SymbolExpr>(&right);
     if (constant && constant->loading == analysis::ModuleLoading::kOrdinary &&
-        !bindings.literals.empty() && bindings.ReadLiteral(cmp->right,constant->symbol) &&
-        bindings.evaluations[cmp->right.value] == ExpressionEvaluation::kInert) return binding;
+        !bindings.literals.empty() && bindings.ReadLiteral(*operand,constant->symbol) &&
+        bindings.evaluations[operand->value] == ExpressionEvaluation::kInert) return binding;
 
     // A named case may run a getter. Preserve each lookup at its original
     // position, and require the selector to be inaccessible to the getter.
@@ -4053,8 +4076,7 @@ struct StructuredBranches {
     // Omitted expression statements are still visited by BlockCursor for
     // origin mapping. Their retained evaluations live in the predicates.
     const auto omitted = [&](StmtId child) {
-      return bindings.omitted[child.value] &&
-          std::holds_alternative<ExpressionStmt>(tree.statements[child.value].statement);
+      return BindingElidesExpression(tree, bindings, child);
     };
     for (auto j = b.first_child; j < end; ++j) {
       if (omitted(tree.children[j])) continue;
@@ -4562,7 +4584,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
       control.MovedTails(removed_uses,tails);
     }
     if (!ark_retained_cleanup) {
-      control.CompletionGuards();
+      control.CompletionGuards(run);
       control.ForwardExits(label_uses, removed_uses, label_sites, run, incoming, tails);
     }
   }

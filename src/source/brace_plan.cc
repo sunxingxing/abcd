@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "brace_plan.h"
+#include "statement_projection.h"
 #include "../phase_arena.h"
 namespace abcd::source {
 namespace {
@@ -9,9 +10,8 @@ enum class Position : std::uint8_t {kRequired,kList,kAlternate};
 bool Projected(StmtId id,const BindingInitializers& bindings,const NullishSyntax& nullish) {
   // Initializer relocation can create a printed lexical declaration even when
   // the original block scope has no symbols. Its new scope must remain intact.
-  return bindings.statements[id.value] || bindings.omitted[id.value] || bindings.statement_values[id.value] ||
-      bindings.declaration_completions[id.value] || bindings.declaration_values[id.value] ||
-      (!nullish.statement_projections.empty() && nullish.statement_projections[id.value]) || nullish.Omission(id).has_value();
+  return bindings.statements[id.value] || bindings.omitted[id.value] ||
+      HasStatementProjection(id,bindings,nullish);
 }
 }
 BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bindings,
@@ -60,10 +60,29 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
       // the prefix and preserves its boundaries in either block form.
       const auto end = loops.tail_starts[i].value_or(block->child_count);
       if (!end) continue;
+      // A binding can fold a temporary into the test without erasing
+      // its original statement. Count visible children, but keep the
+      // original cursor so every omitted expression retains its span.
+      const bool alternate = positions[i] == Position::kAlternate;
+      const bool transparent = alternate && block->child_count > 1 && end == block->child_count &&
+          !loops.tail_starts[i] && !loops.initializer_owners[i] &&
+          (tree.native_capture_slots.empty() || tree.native_capture_slots[i].empty()) &&
+          bindings.frame_markers.empty() && bindings.frame_resets_before.empty() &&
+          bindings.frame_transfers_before.empty() && bindings.frame_resets_after.empty() &&
+          bindings.frame_predicate_resets.empty();
+      std::uint32_t visible = 0;
+      bool single_if = false;
       bool clear=true;
       for(std::uint32_t j=0;j<end;++j){
         const auto child=tree.children.at(block->first_child+j);
         const auto& statement=tree.statements.at(child.value).statement;
+        if (transparent && BindingElidesExpression(tree,bindings,child) &&
+            !bindings.statements[child.value] && !HasStatementProjection(child,bindings,nullish) &&
+            !loops.initializer_owners[child.value] && !loops.tail_starts[child.value]) continue;
+        if (alternate) {
+          ++visible;
+          single_if = std::holds_alternative<IfStmt>(statement);
+        }
         if(std::holds_alternative<DeclarationStmt>(statement)||std::holds_alternative<UnrecoveredStmt>(statement)||
             Projected(child,bindings,nullish)||loops.initializer_owners[child.value])clear=false;
       }
@@ -75,7 +94,7 @@ BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bin
       // Empty-scope unlabelled BlockEvaluation returns exactly its StatementList
       // completion. Flattening preserves UpdateEmpty, abrupt payloads and order.
       if(positions[i]==Position::kList)reason=BraceReason::kStatementList;
-      else if(block->child_count==1&&std::holds_alternative<IfStmt>(tree.statements[first.value].statement))
+      else if(visible == 1 && single_if && (block->child_count == 1 || transparent))
         reason=BraceReason::kElseIf; // inner arms stay braced: no dangling-else reassociation
     }
   }

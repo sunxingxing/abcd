@@ -53,6 +53,31 @@ int main(int argc,char**){
  Check(Plan(b).statements[2]==BraceReason::kRequired);Check(Plan(b).statements[5]==BraceReason::kRequired);
  Check(Print(b).find("else if")!=std::string::npos);}
 
+ // A forwarded expression still owns a boundary but emits no statement.
+ // Both positions must retain the original cursor and only one visible if.
+ for (bool trailing : {false,true}) {
+  auto b=Branch();
+  auto& arm=std::get<BlockStmt>(b.statements[3].statement);
+  arm.first_child=static_cast<std::uint32_t>(b.children.size());
+  arm.child_count=2;
+  b.children.push_back(StmtId{trailing ? 4U : 10U});
+  b.children.push_back(StmtId{trailing ? 10U : 4U});
+  b.statements.push_back({ExpressionStmt{{0}},{0}});
+  Inputs x(b.statements.size());
+  const auto reason=[&]{return BuildBracePlan(b,x.b,x.n,x.l).statements[3];};
+  Check(reason()==BraceReason::kContent);
+  x.b.omitted[10]=true;
+  Check(reason()==BraceReason::kElseIf);
+  x.l.initializer_owners[10]=StmtId{1};
+  Check(reason()==BraceReason::kContent);
+  x.l.initializer_owners[10].reset();
+  x.b.frame_markers.push_back(StmtId{10});
+  Check(reason()==BraceReason::kContent);
+  x.b.frame_markers.clear();
+  b.statements[10].statement=DeclarationStmt{{0},{}};
+  Check(reason()==BraceReason::kContent);
+ }
+
  auto t=Tree();t.anchors={{{BlockBoundary{{1},0}},{0}},{{BlockBoundary{{1},1}},{0}}};t.operations={{{0},AnchorId{0}},{{1},AnchorId{1}}};Check(Plan(t).statements[1]==BraceReason::kStatementList);Check(Print(t).find("  {\n")==std::string::npos);
  {auto x=t;x.scopes[2].kind=ScopeKind::kCatch;Check(Plan(x).statements[1]==BraceReason::kScope);}
  {auto x=t;x.capture_scope=ScopeId{2};Check(Plan(x).statements[1]==BraceReason::kBinding);}
