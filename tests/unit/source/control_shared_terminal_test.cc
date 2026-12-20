@@ -300,6 +300,24 @@ void NestedPrefix() {
 
 // A shared suffix may itself branch to several distinct abrupt leaves.
 // Its owner is determined by paths, independently of terminal identity.
+// Kahn order deliberately disagrees with the physical predecessor order.
+// The shared target has three incoming arcs, two of them at distinct
+// depths below the same entry. Their meet must not depend on insertion.
+void ReversedSharedTail() {
+  const auto original = Shared(2);
+  const auto n = static_cast<std::uint32_t>(original.blocks.size());
+  const auto reverse = [n](auto i) { return n - 1 - i; };
+  std::vector<Targets> targets(n);
+  for (const auto& edge : original.edges)
+    targets[reverse(edge.source.value)][edge.successor] = reverse(edge.target.value);
+  const auto reversed = Graph(targets);
+  const ControlId entry{reverse(0U)};
+  const auto plan = BuildControlSkeleton(reversed, {&entry, 1});
+  VerifyControlSkeleton(ControlGraphView{reversed}, {&entry, 1}, plan);
+  Require(plan.nodes[entry.value].next == ControlId{reverse(8U)});
+  Require(plan.nodes[reverse(9U)].next == ControlId{reverse(12U)});
+}
+
 void MultiExit() {
   const auto base = Shared(1);
   std::vector<Targets> targets(base.blocks.size() + 2);
@@ -512,6 +530,7 @@ int main() {
   IndependentEntryOrder();
   CompletionKinds();
   MixedPredicateQueries();
+  ReversedSharedTail();
   MultiExit();
   NestedPrefix();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) Check(count);
