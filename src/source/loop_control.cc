@@ -664,7 +664,8 @@ class LoopControlBuilder {
     Require(unit_count_ < synthetic_.size(), Error::kResourceLimit);
     const ControlId id{unit_count_++};
     synthetic_[id.value] = LoopTransfer{loop, kind, source};
-    vertices_[id.value].termination = ControlTermination::kAbrupt;
+    vertices_[id.value].MarkAbrupt(kind == LoopTransferKind::kBreak ?
+        AbruptKind::kBreak : AbruptKind::kContinue);
     return id;
   }
   ControlId ForwardExit(LoopId loop, ControlNodeId target, ControlTransferSource original) {

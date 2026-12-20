@@ -84,16 +84,14 @@ class Projection {
       const auto& original = graph_.blocks[b];
       // A normal try-exit port is not a source return. Preserve terminal kind
       // across projection so early-exit structuring cannot skip wrapper.next.
-      projected.termination = BlockTermination(graph_, original);
+      projected.ObserveBlock(graph_, original);
       ProjectPhasePrefix(graph_, {b}, projected);
       const auto operation = graph_.phases[b].operation;
       if (operation && !return_tests_.empty() && original.edge_count == 2)
         projected.yield_return_test = std::ranges::binary_search(return_tests_, *operation);
       // Return/throw may already be emitted in Before; its empty Commit is
       // still the end of that abrupt corridor, unlike an ordinary exit port.
-      if (operation && (std::holds_alternative<ValueReturn>(graph_.ops[operation->value].operation) ||
-                        std::holds_alternative<ValueThrow>(graph_.ops[operation->value].operation)))
-        projected.termination = ControlTermination::kAbrupt;
+      if (operation) projected.ObserveOperation(graph_.ops[operation->value].operation);
       if (operation && !preserving_.empty() &&
           std::holds_alternative<ValueReturn>(graph_.ops[operation->value].operation)) {
         const auto at = std::ranges::lower_bound(preserving_, *operation, {}, &PreservingReturn::operation);
