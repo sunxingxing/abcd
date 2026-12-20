@@ -3535,6 +3535,20 @@ class TreePrinter {
   }
   void StatementNode(const BlockStmt& node, Statement at) {
     const auto& row = Variables().readable.statements[at.id.value];
+    if (row.branch == ReadableBranch::kChoiceGate || row.branch == ReadableBranch::kChoiceElse) {
+      // The outer cursor owns the suffix and closes the final brace.
+      // Keep every inner source boundary, even for an empty local arm.
+      Boundary({at.id,0});
+      const bool effects = row.branch == ReadableBranch::kChoiceElse;
+      if (effects) {
+        Push(std::string_view("} else {"));
+        Push(Indent{at.depth});
+      }
+      Push(BlockCursor{at.id,1,at.depth+1,BlockForm::kList});
+      if (effects) Push(std::string_view("\n"));
+      Push(Statement{Tree().children[node.first_child],at.depth});
+      return;
+    }
     if (row.branch == ReadableBranch::kInlineTransfer) {
       // JumpOnly proved that the scope is empty apart from a labelled
       // transfer and omitted expressions. Keep their source boundaries.
@@ -4435,6 +4449,13 @@ class TreePrinter {
       return;
     }
     Append("if (");
+    if (rewrite == ReadableBranch::kChoiceTest || rewrite == ReadableBranch::kChoiceInverse) {
+      Push(ElideStatement{node.consequent});
+      if (node.alternate) Push(ElideStatement{*node.alternate});
+      Push(std::string_view(") {"));
+      predicate(rewrite == ReadableBranch::kChoiceInverse);
+      return;
+    }
     if (rewrite == ReadableBranch::kElseSuffix) {
       Push(std::string_view(" else {"));
       Push(Statement{node.consequent,at.depth});
@@ -5193,7 +5214,8 @@ class TreePrinter {
     const bool guard = (item_style == ReadableBranch::kGuardSuffix &&
         !Variables().readable.statements[item.value].join_next) ||
         item_style == ReadableBranch::kMatchTest || item_style == ReadableBranch::kMatchBody ||
-        item_style == ReadableBranch::kMatchLoop || item_style == ReadableBranch::kElseSuffix;
+        item_style == ReadableBranch::kMatchLoop || item_style == ReadableBranch::kElseSuffix ||
+        item_style == ReadableBranch::kChoiceGate || item_style == ReadableBranch::kChoiceElse;
     const bool inline_guard = guard && at.form == BlockForm::kElseIf;
     if (guard && !inline_guard) {
       // The suffix cursor closes the nested guard. Close the original block afterwards.
@@ -5358,7 +5380,8 @@ class TreePrinter {
       }
       return;
     }
-    if (row.branch != ReadableBranch::kGuardCase && (row.branch == ReadableBranch::kFlat || row.branch == ReadableBranch::kExitTail ||
+    if (row.branch != ReadableBranch::kGuardCase && row.branch != ReadableBranch::kChoiceGate &&
+        row.branch != ReadableBranch::kChoiceElse && (row.branch == ReadableBranch::kFlat || row.branch == ReadableBranch::kExitTail ||
         (row.branch == ReadableBranch::kDetached && row.omit_label) ||
         Variables().braces.statements[child.value] == BraceReason::kStatementList)) {
       Push(Statement{child,depth,BlockForm::kList});return;

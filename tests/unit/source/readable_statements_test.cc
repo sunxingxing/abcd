@@ -235,6 +235,51 @@ void CheckLiteralContinuation() {
   Check(BuildReadableStatements(t,projected.b,projected.n,projected.l,nullptr)
         .statements[4].branch != ReadableBranch::kReturnNull);
 }
+void CheckNestedChoice() {
+  auto t = Branch(0);
+  for (unsigned parent : {1U,2U,3U})
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  t.labels = {{1},{3}};
+  t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}}};
+  t.children = {{1},{2},{3},{4},{5},{6},{7},{9}};
+  t.statements = {{BlockStmt{{1},0,1},{0}},
+      {BlockStmt{{2},1,3,LabelId{0}},{0}}, {DebuggerStmt{},{0}},
+      {BlockStmt{{3},4,3,LabelId{1}},{0}}, {DebuggerStmt{},{0}},
+      {IfStmt{{0},{8},{}},{0}}, {DebuggerStmt{},{0}},
+      {BreakStmt{{1},LabelId{0}},{0}}, {BlockStmt{{4},7,1},{0}},
+      {BreakStmt{{3},LabelId{1}},{0}}};
+  Check(Plan(t).statements[3].branch == ReadableBranch::kChoiceElse);
+  const auto text = Print(t);
+  Check(text.find("exit") == std::string::npos);
+  Check(text.find("debugger;") < text.find("if (!true)"));
+  Check(text.find("if (!true)") < text.find("} else {"));
+  Check(text.find("} else {") < text.rfind("debugger;"));
+  auto inverse = t;
+  inverse.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  inverse.statements.push_back({BlockStmt{{5},8,0},{0}});
+  inverse.statements[5].statement = IfStmt{{0},{10},StmtId{8}};
+  const auto flipped = Print(inverse);
+  Check(flipped.find("if (true)") != std::string::npos);
+  Check(flipped.find("} else {") != std::string::npos && flipped.find("exit") == std::string::npos);
+  auto scoped = t;
+  scoped.names = {u"local"};
+  scoped.symbols = {{{3},{0},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}}};
+  Check(Plan(scoped).statements[3].branch != ReadableBranch::kChoiceElse);
+  auto empty = t;
+  empty.children = {{1},{2},{3},{4},{5},{7},{6},{9}};
+  empty.statements[3].statement = BlockStmt{{3},4,2,LabelId{1}};
+  empty.statements[8].statement = BlockStmt{{4},6,2};
+  // An observable action on the taken edge forbids a bare predicate.
+  Check(Plan(empty).statements[3].branch != ReadableBranch::kChoiceGate);
+  empty.children = {{2},{3},{4},{5},{7},{9},{6},{1}};
+  empty.statements[0].statement = BlockStmt{{1},6,2};
+  empty.statements[1].statement = BlockStmt{{2},0,3,LabelId{0}};
+  empty.statements[3].statement = BlockStmt{{3},3,2,LabelId{1}};
+  empty.statements[8].statement = BlockStmt{{4},5,1};
+  Check(Plan(empty).statements[3].branch == ReadableBranch::kChoiceGate);
+  const auto gate = Print(empty);
+  Check(gate.find("if (true)") != std::string::npos && gate.find("exit") == std::string::npos);
+}
 void CheckSearchCompletion() {
   auto t = Branch(0);
   t.names = {u"item"};
@@ -579,6 +624,7 @@ void CheckTailResults() {
 int main(int argc,char**){
  CheckTailResults();
  CheckLiteralContinuation();
+ CheckNestedChoice();
  CheckSearchCompletion();
  CheckGuardedDispatch();
  CheckSharedArmContinuation();
