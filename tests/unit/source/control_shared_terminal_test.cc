@@ -73,8 +73,11 @@ void ConditionalContinuation() {
   for (std::uint32_t i = 0; i < original.NodeCount(); ++i) nodes.push_back(original.Node({i}));
   for (std::uint32_t i = 0; i < original.ArcCount(); ++i) arcs.push_back(original.Arc({i}));
   const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+  std::vector<std::uint8_t> roots(nodes.size());
+  roots[0] = 1;
+  const ControlAnalysisDomain domain(view, roots);
   const auto query = [&] {
-    return ReachingConditions::Analyze(view, {0}, {4}, std::pmr::get_default_resource());
+    return ReachingConditions::Analyze(domain, {0}, {4}, std::pmr::get_default_resource());
   };
   for (const auto kind : {AbruptKind::kReturn, AbruptKind::kThrow,
                            AbruptKind::kBreak, AbruptKind::kContinue}) {
@@ -83,6 +86,24 @@ void ConditionalContinuation() {
     assert(result && result->Follow(0, 6) == 4);
     assert(result->Follow(1, 4) == 4 && result->Follow(3, 4) == 4);
     assert(!result->Follow(3, 5) && !result->Follow(2, 4) && !result->Follow(4, 4));
+  }
+  {
+    const auto proved = query();
+    assert(proved && proved->AppliesTo(domain));
+    auto other_roots = roots;
+    other_roots[3] = 1;
+    const ControlAnalysisDomain handler(view, other_roots);
+    assert(!proved->AppliesTo(handler));
+    assert(!ReachingConditions::Analyze(handler, {0}, {4}, std::pmr::get_default_resource()));
+    auto other_nodes = nodes;
+    const ControlAnalysisDomain projected(
+        ControlGraphView(ControlProjection{graph.revision, graph.cfg_revision, other_nodes, arcs}), roots);
+    assert(!proved->AppliesTo(projected));
+    auto changed = graph;
+    const ControlAnalysisDomain normal(ControlGraphView{changed}, roots);
+    assert(!proved->AppliesTo(normal) && normal.Current());
+    ++changed.cfg_revision.value;
+    assert(!normal.Current());
   }
   nodes[5].MarkAbrupt(AbruptKind::kOpaque);
   assert(!query());
@@ -102,6 +123,12 @@ void ConditionalContinuation() {
   nodes[3].prefix = ControlPrefixPlacement::kLinearDeclaration;
   assert(!query());
   nodes[3] = original.Node({3});
+  // Both arms reach node 3, but a single arc now enters 4. Opening
+  // a guard at the outer header would steal the nearer join.
+  const auto direct = nodes[1].first_arc.value + 1;
+  arcs[direct].target = {5};
+  assert(!query());
+  arcs[direct].target = {4};
   const auto miss = nodes[3].first_arc.value + 1;
   arcs[miss].target = {4}; // Every path now reaches the same ordinary postdominator.
   assert(!query());

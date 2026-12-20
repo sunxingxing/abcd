@@ -6,12 +6,37 @@
 
 #include <memory_resource>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "abcd/analysis/normal_flow.h"
 #include "control_view.h"
 
 namespace abcd::source {
+
+// One immutable normal or projected graph and one set of virtual entries.
+// The scope owns the namespace for all derived vertex ids. Rebuild it for
+// any change to projection storage, phase boundaries, entries or reachability.
+// roots is the planner's existing bitmap, including all handler/body entries.
+class ControlAnalysisDomain final {
+ public:
+  ControlAnalysisDomain(ControlGraphView graph, std::span<const std::uint8_t> roots)
+      : graph_(graph), roots_(roots), revision_(graph.Revision()), cfg_(graph.CfgRevision()) {}
+  ControlAnalysisDomain(const ControlAnalysisDomain&) = delete;
+  ControlAnalysisDomain& operator=(const ControlAnalysisDomain&) = delete;
+  bool Current() const {
+    return graph_.Revision() == revision_ && graph_.CfgRevision() == cfg_ &&
+        graph_.NodeCount() == roots_.size();
+  }
+  bool Entry(ControlNodeId id) const { return roots_[id.value] != 0; }
+  const ControlGraphView& Graph() const { return graph_; }
+
+ private:
+  ControlGraphView graph_;
+  std::span<const std::uint8_t> roots_;
+  analysis::IrRevision revision_;
+  analysis::CfgRevision cfg_;
+};
 
 // A backward query for one disputed continuation in a verified DAG.
 // R(target) = true, R(abrupt bypass) = false, R(test) selects its two
@@ -22,33 +47,35 @@ class ReachingConditions final {
  public:
   // The caller separately proves single entry, closure under dominance,
   // and lexical ownership. Never expose a partially resolved candidate.
-  static std::optional<ReachingConditions> Analyze(ControlGraphView graph,
+  static std::optional<ReachingConditions> Analyze(const ControlAnalysisDomain& domain,
       ControlNodeId header, ControlNodeId target, std::pmr::memory_resource* memory) {
-    if (header == target || header.value >= graph.NodeCount() || target.value >= graph.NodeCount() ||
+    const auto& graph = domain.Graph();
+    if (!domain.Current() || header == target || header.value >= graph.NodeCount() || target.value >= graph.NodeCount() ||
         graph.Node(header).arc_count != analysis::kMaxNormalSuccessors) return {};
-    ReachingConditions result(graph, header, target, memory);
+    ReachingConditions result(domain, header, target, memory);
     if (!result.Resolve()) return {};
     return result;
   }
 
+  bool AppliesTo(const ControlAnalysisDomain& domain) const {
+    return &domain_ == &domain && domain.Current();
+  }
+
   std::optional<std::uint32_t> Follow(std::uint32_t id, std::uint32_t stop) const {
     if (id == header_.value) return target_.value;
-    if (stop != target_.value || outcomes_[id] != (kHit | kBypass)) return {};
-    const auto node = graph_.Node({id});
-    if (node.arc_count != analysis::kMaxNormalSuccessors) return {};
-    // Only open a guard at a direct link to this region's boundary.
-    // Earlier private joins and factored subdecisions keep their owners.
-    if (graph_.Arc(node.first_arc).target == target_ ||
-        graph_.Arc({node.first_arc.value + 1}).target == target_) return target_.value;
+    // Earlier private joins keep their owners. Only direct, conditional
+    // contributors to the boundary disjunction can open a guard here.
+    if (stop == target_.value && (outcomes_[id] & kGuard)) return target_.value;
     return {};
   }
 
  private:
-  ReachingConditions(ControlGraphView graph, ControlNodeId header, ControlNodeId target,
+  ReachingConditions(const ControlAnalysisDomain& domain, ControlNodeId header, ControlNodeId target,
                      std::pmr::memory_resource* memory)
-      : graph_(graph), header_(header), target_(target), outcomes_(memory) {}
+      : domain_(domain), graph_(domain.Graph()), header_(header), target_(target), outcomes_(memory) {}
 
   bool Resolve() {
+    if (domain_.Entry(target_)) return false;
     outcomes_.resize(graph_.NodeCount());
     outcomes_[target_.value] = kHit;
     struct Frame {
@@ -56,12 +83,14 @@ class ReachingConditions final {
       std::uint8_t next = 0;
       std::uint8_t result = 0;
     };
+    std::pmr::vector<ControlNodeId> support{outcomes_.get_allocator().resource()};
     std::pmr::vector<Frame> stack{outcomes_.get_allocator().resource()};
     stack.push_back({header_});
     while (!stack.empty()) {
       auto& frame = stack.back();
       const auto node = graph_.Node(frame.id);
       if (!frame.next) {
+        if (frame.id != header_ && domain_.Entry(frame.id)) return false;
         const ControlCompletions local(node);
         if (local.Protected() || node.prefix != ControlPrefixPlacement::kLinear ||
             node.lexical_store || node.yield_return_test) return false;
@@ -83,19 +112,44 @@ class ReachingConditions final {
       }
       const auto result = frame.result;
       outcomes_[frame.id.value] = result;
+      if (result & kHit) support.push_back(frame.id);
       stack.pop_back();
       if (!stack.empty()) stack.back().result |= result;
     }
-    // A mandatory join already belongs to the real postdominator tree.
-    // A useful alternative needs two paths to the continuation and at
-    // least one earlier completion that does not execute the continuation.
-    const auto first = graph_.Node(header_).first_arc;
-    return outcomes_[header_.value] == (kHit | kBypass) &&
-        (outcomes_[graph_.Arc(first).target.value] & kHit) &&
-        (outcomes_[graph_.Arc({first.value + 1}).target.value] & kHit);
+    if (outcomes_[header_.value] != (kHit | kBypass)) return false;
+    return Propagate(support);
+  }
+
+  // R(header) = true. Each supported arc contributes R(source) AND
+  // the original edge event to the OR at its target. Keep that DAG in
+  // the borrowed adjacency. Project only the facts used by layout:
+  // which entry arms contribute, and where the last guard executes.
+  // A reconverged prefix is processed once, irrespective of path count.
+  bool Propagate(std::span<const ControlNodeId> support) {
+    std::size_t incoming = 0;
+    for (auto it = support.rbegin(); it != support.rend(); ++it) {
+      const auto id = *it;
+      auto& source = outcomes_[id.value];
+      const auto node = graph_.Node(id);
+      for (std::uint8_t edge = 0; edge < node.arc_count; ++edge) {
+        const auto to = graph_.Arc({node.first_arc.value + edge}).target;
+        auto& destination = outcomes_[to.value];
+        if (!(destination & kHit)) continue;
+        destination |= id == header_ ? (kFirstArm << edge) : (source & kBothArms);
+        if (to == target_) {
+          ++incoming;
+          if (source & kBypass) source |= kGuard;
+        }
+      }
+    }
+    // Two paths which have already merged into one incoming edge are
+    // a different region. Do not displace that nearer join.
+    return incoming > 1 && (outcomes_[target_.value] & kBothArms) == kBothArms;
   }
   static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4;
-  ControlGraphView graph_;
+  static constexpr std::uint8_t kFirstArm = 8, kBothArms = 24, kGuard = 32;
+  const ControlAnalysisDomain& domain_;
+  const ControlGraphView& graph_;
   ControlNodeId header_, target_;
   std::pmr::vector<std::uint8_t> outcomes_;
 };

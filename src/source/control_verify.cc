@@ -92,7 +92,7 @@ class ControlCheck {
               const auto selected = selected_taken ? 0U : 1U;
               const auto fallback = selected_taken ? condition.arms->fallthrough : condition.arms->taken;
               Require(condition.decision || fallback || join, Error::kInvalidGraph);
-              const auto evaluate = condition.decision ? condition.decision->evaluate : fallback.value_or(*join);
+              const auto evaluate = condition.decision ? condition.decision->evaluate : (fallback ? *fallback : *join);
               Require(!condition.decision || (!fallback && condition.decision->join == node.decision->join), Error::kInvalidGraph);
               Arc(part, static_cast<std::uint8_t>(selected), shared, task.scope,
                   selected == 0 ? EdgePlacement::kTaken : EdgePlacement::kFallthrough);
