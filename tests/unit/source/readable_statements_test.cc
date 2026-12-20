@@ -283,6 +283,31 @@ void CheckNestedChoice() {
       {BlockStmt{{3},4,1},{0}}, {BreakStmt{{1},LabelId{0}},{0}}};
   Check(Plan(late).statements[1].branch == ReadableBranch::kFlat);
   Check(Print(late).find("exit") == std::string::npos);
+  // An empty opposite arm must not prevent a local suffix guard.
+  late.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  late.statements.push_back({BlockStmt{{4},5,0},{0}});
+  late.statements[3].statement = IfStmt{{0},{7},StmtId{5}};
+  const auto positive = Print(late);
+  Check(positive.find("if (true)") != std::string::npos);
+  Check(positive.find("exit") == std::string::npos);
+  late.statements[3].statement = IfStmt{{0},{5},StmtId{7}};
+  const auto negative = Print(late);
+  Check(negative.find("if (!true)") != std::string::npos);
+  Check(negative.find("exit") == std::string::npos);
+  // Preserve a visible effect before the exit and keep the suffix exclusive.
+  late.statements[3].statement = IfStmt{{0},{7},StmtId{5}};
+  late.children.insert(late.children.begin()+4,StmtId{8});
+  late.statements.push_back({DebuggerStmt{},{0}});
+  late.statements[5].statement = BlockStmt{{3},4,2};
+  late.statements[7].statement = BlockStmt{{4},6,0};
+  const auto exclusive = Print(late);
+  Check(exclusive.find("if (!true)") < exclusive.find("} else {"));
+  Check(exclusive.find("} else {") < exclusive.rfind("debugger;"));
+  Check(exclusive.find("exit") == std::string::npos);
+  late.children.push_back({9});
+  late.statements.push_back({DebuggerStmt{},{0}});
+  late.statements[7].statement = BlockStmt{{4},6,1};
+  Check(Plan(late).statements[3].branch != ReadableBranch::kElseSuffix);
   // A jump to the inner label reaches the suffix instead of skipping it.
   shared_exit.statements[12].statement = BreakStmt{{3},LabelId{1}};
   Check(Plan(shared_exit).statements[3].branch != ReadableBranch::kChoiceElse);
@@ -307,6 +332,14 @@ void CheckNestedChoice() {
   const auto flipped = Print(inverse);
   Check(flipped.find("if (true)") != std::string::npos);
   Check(flipped.find("} else {") != std::string::npos && flipped.find("exit") == std::string::npos);
+  // A child-first label table folds the inner guard before its parent.
+  // The final polarity and the wider choice must be independent of that order.
+  inverse.labels = {{3},{1}};
+  std::get<BlockStmt>(inverse.statements[1].statement).label = LabelId{1};
+  std::get<BlockStmt>(inverse.statements[3].statement).label = LabelId{0};
+  std::get<BreakStmt>(inverse.statements[7].statement).label = LabelId{1};
+  std::get<BreakStmt>(inverse.statements[9].statement).label = LabelId{0};
+  Check(Print(inverse) == flipped);
   auto scoped = t;
   scoped.names = {u"local"};
   scoped.symbols = {{{3},{0},BindingKind::kLocal,DeclarationKind::kLet,NameEvidence::kSynthesized,{}}};
