@@ -313,6 +313,9 @@ target_sources(abcd_source PRIVATE src/source/module_evaluation.cc)
 target_sources(abcd_source PRIVATE src/source/record_tree.cc src/source/record_positions.cc src/source/script_tree.cc src/source/script_scope.cc src/source/commonjs_tree.cc)
 if(BUILD_TESTING AND ABCD_BUILD_TOOLS AND ABCD_NODE_EXECUTABLE AND
     EXISTS "${ABCD_SDK_COMPILER}")
+  add_test(NAME async_module_publication_test COMMAND ${ABCD_NODE_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/async_module_publication.mjs
+    $<TARGET_FILE:abc_structure> "${ABCD_SDK_COMPILER}")
   add_test(NAME commonjs_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/commonjs.mjs $<TARGET_FILE:abc_structure>
     "${ABCD_SDK_COMPILER}"

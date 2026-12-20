@@ -2406,7 +2406,10 @@ class TreePrinter {
     }
     if (Tree().approximate_async_prelude) {
       Result().approximate = true;
-      Append("/* 近似恢复 (APPROXIMATE): an exception before async entry can escape synchronously "
+      Append(ProgramBody() ?
+             "/* 近似恢复 (APPROXIMATE): a binding write before async entry may throw synchronously "
+             "in the ABC. Here it can reject module evaluation. */ " :
+             "/* 近似恢复 (APPROXIMATE): an exception before async entry can escape synchronously "
              "in the ABC. Here it rejects the returned Promise. */ ");
     }
     if (DelegatesDuringReturn()) {

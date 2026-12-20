@@ -255,7 +255,14 @@ AsyncCompletion ProveCompletionLayout(const abc::MethodBody& body,
     // Preserve the entire straight-line prefix, including potential
     // accessor calls. Promise creation now precedes these effects. Never absorb a
     // suspension or transfer a protected region across promise creation.
-    if (approximate_prelude && entry == AsyncEntry::kFunction && allocation_only && instruction &&
+    // A module can publish bindings before its first await. Preserve the
+    // writes in order. Their failure timing is not certified by the body
+    // alone, so only the language route carrying the approximation may proceed.
+    const bool publication = entry == AsyncEntry::kModule && instruction &&
+        instruction->effects.normal == analysis::LanguageEffect::kModuleWrite &&
+        instruction->effects.before_throw == analysis::LanguageEffect::kModuleWrite;
+    if (approximate_prelude && (entry == AsyncEntry::kFunction || publication) &&
+        allocation_only && instruction &&
         control == abc::ControlTransfer::kFallthrough &&
         instruction->effects.exceptional == analysis::ExceptionalCompletion::kMayThrow &&
         (static_cast<unsigned>(instruction->effects.normal | instruction->effects.before_throw) &

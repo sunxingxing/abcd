@@ -1307,7 +1307,23 @@ int main() {
         op(abc::Opcode::kSTA_V8), 2});
     test::Check(std::holds_alternative<abc::MethodBody>(module(binding)));
     test::Check(std::get<AsyncCompletionFailure>(Run(binding)).async.check == AsyncCompletionCheck::kPreludeEffects);
+    bool approximate = false;
+    const auto language_module = [&](const abc::MethodBody& input) {
+      return ProveAsyncCompletion(input, frame, nullptr, nullptr, abc::ProfileId::kDynamic1206,
+          ResourceFailureScope::kExcluded, AsyncEntry::kModule, &approximate);
+    };
+    for (const auto& publication : {
+        WithPrelude({op(abc::Opcode::kLDUNDEFINED), op(abc::Opcode::kSTMODULEVAR_IMM8), 0}),
+        WithPrelude({op(abc::Opcode::kLDUNDEFINED), op(abc::Opcode::kSTA_V8), 2,
+            op(abc::Opcode::kLDA_V8), 2, op(abc::Opcode::kWIDE_STMODULEVAR_PREF_IMM16),
+            static_cast<std::uint8_t>(static_cast<unsigned>(abc::Opcode::kWIDE_STMODULEVAR_PREF_IMM16) >> 8), 0, 1})}) {
+      test::Check(std::get<AsyncCompletionFailure>(module(publication)).async.check ==
+          AsyncCompletionCheck::kPreludeEffects);
+      test::Check(std::holds_alternative<abc::MethodBody>(language_module(publication)) && approximate);
+    }
     const auto external = WithPrelude({op(abc::Opcode::kLDEXTERNALMODULEVAR_IMM8), 0});
+    test::Check(std::get<AsyncCompletionFailure>(language_module(external)).async.check ==
+        AsyncCompletionCheck::kPreludeEffects && !approximate);
     test::Check(std::get<AsyncCompletionFailure>(module(external)).async.check == AsyncCompletionCheck::kPreludeEffects);
     const auto body = WithPrelude({op(abc::Opcode::kLDAI_IMM32), 7, 0, 0, 0,
         op(abc::Opcode::kSTA_V8), 2, op(abc::Opcode::kNEWLEXENV_IMM8), 1,
@@ -1317,7 +1333,7 @@ int main() {
       return ProveAsyncCompletion(candidate, frame, &origins, nullptr,
           abc::ProfileId::kDynamic1206, resources);
     };
-    bool approximate = false;
+    approximate = false;
     const auto recover = [&](const abc::MethodBody& candidate) {
       return ProveAsyncCompletion(candidate, frame, &origins, nullptr,
           abc::ProfileId::kDynamic1206, ResourceFailureScope::kExcluded,
