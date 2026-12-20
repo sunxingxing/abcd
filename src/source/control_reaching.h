@@ -20,20 +20,28 @@ namespace abcd::source {
 // roots is the planner's existing bitmap, including all handler/body entries.
 class ControlAnalysisDomain final {
  public:
-  ControlAnalysisDomain(ControlGraphView graph, std::span<const std::uint8_t> roots)
-      : graph_(graph), roots_(roots), revision_(graph.Revision()), cfg_(graph.CfgRevision()) {}
+  // StructuralRecovery also lends the physical indegrees from the same
+  // checked adjacency. Standalone predicate queries need no region proof.
+  ControlAnalysisDomain(ControlGraphView graph, std::span<const std::uint8_t> roots,
+                        std::span<const std::uint32_t> incoming = {})
+      : graph_(graph), roots_(roots), incoming_(incoming),
+        revision_(graph.Revision()), cfg_(graph.CfgRevision()) {}
   ControlAnalysisDomain(const ControlAnalysisDomain&) = delete;
   ControlAnalysisDomain& operator=(const ControlAnalysisDomain&) = delete;
   bool Current() const {
     return graph_.Revision() == revision_ && graph_.CfgRevision() == cfg_ &&
-        graph_.NodeCount() == roots_.size();
+        graph_.NodeCount() == roots_.size() &&
+        (incoming_.empty() || incoming_.size() == roots_.size());
   }
+  bool Indexed() const { return !incoming_.empty(); }
+  std::uint32_t Incoming(ControlNodeId id) const { return incoming_[id.value]; }
   bool Entry(ControlNodeId id) const { return roots_[id.value] != 0; }
   const ControlGraphView& Graph() const { return graph_; }
 
  private:
   ControlGraphView graph_;
   std::span<const std::uint8_t> roots_;
+  std::span<const std::uint32_t> incoming_;
   analysis::IrRevision revision_;
   analysis::CfgRevision cfg_;
 };
@@ -130,8 +138,22 @@ class ReachingConditions final {
       : domain_(domain), graph_(domain.Graph()), rows_(memory), affected_(memory),
         stack_(memory) {}
 
-  bool Enter(ControlNodeId id, bool header) {
+  bool Enter(ControlNodeId id, bool header, std::int64_t& balance) {
     if (!header && domain_.Entry(id)) return false;
+    auto& row = rows_[id.value];
+    if (domain_.Indexed() && !header) {
+      balance -= domain_.Incoming(id);
+      // An accepted region owns all entries up to and including its
+      // continuation. Its other completions are abrupt. Replace just the
+      // proof walk, not the original edges or their evaluation sites.
+      if (row.role == Role::kHeader) {
+        balance += domain_.Incoming({row.target});
+        row.query = query_;
+        row.outcome = kPending;
+        stack_.push_back({id, {}, 1, kBypass});
+        return true;
+      }
+    }
     const auto node = graph_.Node(id);
     if (header && node.arc_count != analysis::kMaxNormalSuccessors) return false;
     const ControlCompletions local(node);
@@ -142,7 +164,7 @@ class ReachingConditions final {
       if (!local.AllAbrupt() || local.Contains(AbruptKind::kOpaque)) return false;
       frame.result = kBypass;
     }
-    auto& row = rows_[id.value];
+    if (domain_.Indexed()) balance += node.arc_count;
     row.query = query_;
     row.outcome = kPending;
     stack_.push_back(frame);
@@ -154,15 +176,27 @@ class ReachingConditions final {
   // direct edge and a bypass. Both facts are final on DFS return, so
   // no forward replay of the predicate DAG or path expansion is needed.
   bool Resolve(ControlNodeId header, ControlNodeId target) {
-    if (!Enter(header, true)) return false;
+    // Every enumerated arc ends in the interior or at target. Each
+    // destination contributes its full indegree once. Equality proves
+    // there is no unvisited source entering the region, even at a join
+    // reached through several cached predecessors. The target's outgoing
+    // arcs belong to the enclosing layout and are deliberately excluded.
+    std::int64_t balance = 0;
+    if (domain_.Indexed()) balance -= domain_.Incoming(target);
+    if (!Enter(header, true, balance)) return false;
     std::size_t incoming = 0;
     while (!stack_.empty()) {
       auto& frame = stack_.back();
       if (frame.remaining) {
-        const auto child = graph_.Arc(frame.next).target;
+        const auto& owner = rows_[frame.id.value];
+        const bool contracted = domain_.Indexed() && owner.role == Role::kHeader;
+        const auto child = contracted ? ControlNodeId{owner.target} : graph_.Arc(frame.next).target;
         --frame.remaining;
         ++frame.next.value;
         if (child == target) {
+          // The earlier region already owns every contribution here.
+          // A summary is never a new physical guard or a second source.
+          if (contracted) return false;
           frame.direct = true;
           ++incoming;
           frame.Include(kHit);
@@ -170,7 +204,7 @@ class ReachingConditions final {
         }
         const auto& row = rows_[child.value];
         if (row.query != query_) {
-          if (!Enter(child, false)) return false;
+          if (!Enter(child, false, balance)) return false;
         } else {
           if (row.outcome == kPending) return false;
           frame.Include(row.outcome);
@@ -187,7 +221,7 @@ class ReachingConditions final {
       // Two paths merging before a single incoming arc belong to a
       // nearer join. Count actual arcs once, including cached children.
       if (frame.id == header)
-        return frame.all_arms_hit && result == (kHit | kBypass) && incoming > 1;
+        return balance == 0 && frame.all_arms_hit && result == (kHit | kBypass) && incoming > 1;
       stack_.pop_back();
       stack_.back().Include(result);
     }

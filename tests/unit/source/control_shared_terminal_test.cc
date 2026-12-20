@@ -361,11 +361,16 @@ void CheckReachingPaths() {
     }
     const auto graph = Graph(edges);
     const ControlAnalysisDomain domain(ControlGraphView{graph}, roots);
+    std::array<std::uint32_t,n> indegree{};
+    for (const auto& edge : graph.edges) ++indegree[edge.target.value];
+    const ControlAnalysisDomain indexed(ControlGraphView{graph}, roots, indegree);
     bool has_candidate = false;
     for (unsigned target = 1; target < n; ++target) {
-      std::array<bool, n> direct{}, bypass{};
+      std::array<bool, n> direct{}, bypass{}, inside{};
+      inside[0] = true;
       const auto walk = [&](auto&& self, unsigned id) -> bool {
         bool hit = false;
+        inside[id] = true;
         bypass[id] = !edges[id][0];
         for (const auto to : edges[id]) {
           if (!to) continue;
@@ -386,12 +391,23 @@ void CheckReachingPaths() {
       unsigned incoming = 0;
       for (bool seen : direct) incoming += seen;
       const auto plan = ReachingConditions::Analyze(domain, {0}, {target}, std::pmr::get_default_resource());
-      Require(plan.has_value() == (a && b && bypass[0] && incoming > 1));
+      const bool reachable = a && b && bypass[0] && incoming > 1;
+      Require(plan.has_value() == reachable);
+      // Independent boundary oracle: inspect actual predecessor identities,
+      // including vertices unreachable from the proposed header.
+      bool closed = true;
+      for (const auto& edge : graph.edges) {
+        if ((edge.target.value == target || inside[edge.target.value]) && !inside[edge.source.value])
+          closed = false;
+      }
+      const auto region = ReachingConditions::Analyze(indexed, {0}, {target}, std::pmr::get_default_resource());
+      Require(region.has_value() == (reachable && closed));
       if (!plan) continue;
       has_candidate = true;
       for (unsigned id = 0; id < n; ++id) {
         Require((plan->Follow(id, target) == target) == (!id || (direct[id] && bypass[id])));
         Require((plan->Follow(id, n) == target) == !id);
+        if (region) Require(region->Follow(id,target) == plan->Follow(id,target));
       }
     }
     if (!has_candidate) continue;
@@ -470,6 +486,43 @@ void CaptureBoundaries() {
     try { (void)BuildControlSkeleton(view, entries, {&invalid, 1}); }
     catch (ControlError e) { Require(e == ControlError::kInvalidGraph); continue; }
     Require(false);
+  }
+}
+
+// The inner contribution ends at 4, then 4 can bypass the outer
+// continuation at 7. Only the join after 7 is shared by another root.
+void BoundedContinuations() {
+  std::vector<Targets> edges(11);
+  edges[0] = {1,7};
+  edges[1] = {2,3};
+  edges[2] = {4,5};
+  edges[3] = {4,6};
+  edges[4] = {7,8};
+  edges[7] = {9,{}};
+  std::array<std::uint8_t,11> roots{};
+  roots[0] = roots[10] = 1;
+  for (const unsigned outside : {9U, 8U, 7U, 5U, 4U, 2U}) {
+    edges[10] = {outside,{}};
+    const auto graph = Graph(edges);
+    std::array<std::uint32_t,11> counts{};
+    for (const auto& arc : graph.edges) ++counts[arc.target.value];
+    const ControlAnalysisDomain domain(ControlGraphView{graph}, roots, counts);
+    auto* memory = std::pmr::get_default_resource();
+    const auto cold = ReachingConditions::Analyze(domain, {0}, {7}, memory);
+    Require(bool(cold) == (outside == 9));
+    auto nested = ReachingConditions::Analyze(domain, {1}, {4}, memory);
+    Require(bool(nested) == (outside >= 7));
+    if (!nested) continue;
+    Require(!nested->Extend({0}, {4}));
+    Require(nested->Extend({0}, {7}) == bool(cold));
+    Require(nested->Follow(1,11) == 4 && nested->Follow(2,4) == 4 && nested->Follow(3,4) == 4);
+    for (unsigned id = 0; id < edges.size(); ++id) {
+      if (id == 1) continue; // independently committed inner header
+      if (cold) Require(nested->Follow(id,7) == cold->Follow(id,7));
+      else Require(!nested->Follow(id,7));
+    }
+    if (cold) Require(nested->Affected().size() == 2);
+    else Require(nested->Affected().size() == 3);
   }
 }
 
@@ -607,6 +660,7 @@ int main() {
   CheckReachingPaths();
   CaptureBoundaries();
   NestedDecisionSlots();
+  BoundedContinuations();
   MultipleContinuations();
   IndependentEntryOrder();
   CompletionKinds();
