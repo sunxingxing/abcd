@@ -2797,7 +2797,7 @@ class TreePrinter {
       const bool retain_name = property.kind == ObjectPropertyKind::kMethod && members_[child->member].name == FunctionNameForm::kWrapped;
       if (retain_name && property.name_setting != analysis::PropertyNameSetting::kNone)
         throw Error::kUnsupportedContext;
-      if (property.computed_key && (property.kind != ObjectPropertyKind::kMethod || retain_name ||
+      if (property.computed_key && (retain_name ||
           property.name_setting != analysis::PropertyNameSetting::kPropertyKey ||
           property.key_coercion != PropertyKeyCoercion::kBeforeValue)) throw Error::kUnsupportedContext;
       // Native accessors are synchronous non-generator methods. Setter defaults

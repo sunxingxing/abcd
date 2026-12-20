@@ -1231,9 +1231,11 @@ class ForestBuilder {
       std::optional<ExprId> computed_key;
       if (computed) {
         Require(site.key == MemberDefinitionKey{computed->key} &&
-            site.members == decltype(site.members){computed->method}, Error::kOwnership);
-        Require(!definitions.empty() && definitions.front() == site.definition, Error::kOwnership);
-        definitions = definitions.subspan(1);
+            site.members == computed->members, Error::kOwnership);
+        if (std::holds_alternative<MethodDefinition>(site.members)) {
+          Require(!definitions.empty() && definitions.front() == site.definition, Error::kOwnership);
+          definitions = definitions.subspan(1);
+        }
         computed_key = Use(computed->key.use, installed);
       } else {
         const auto expected = std::visit([](const auto& value) -> ObjectDescriptorValue { return value; }, site.members);

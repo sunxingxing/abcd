@@ -107,7 +107,7 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
           flag_value = &input(*flag_op, 0, OperandRole::kInput);
         const auto* flag = std::get_if<SpecialValue>(flag_value);
         if (!flag) continue;
-        if (*flag == SpecialValue::kTrue && receiver == DefinitionReceiver::kClass) {
+        if (*flag == SpecialValue::kTrue) {
           key = ComputedMemberKey{UseId{op.first_use.value + 1}};
         } else if (*flag == SpecialValue::kFalse) {
           const auto key_op = producer(key_operand);
@@ -188,6 +188,10 @@ static std::variant<MemberDefinitionSites, MemberDefinitionError> DiscoverMember
         methods[n] = method_id;
       }
       if (!valid || (!methods[0] && !methods[1])) continue;
+      // A computed accessor must evaluate its key exactly once. A paired
+      // descriptor cannot be expanded into two computed declarations.
+      if (receiver == DefinitionReceiver::kObject && accessor && methods[0] && methods[1] &&
+          std::holds_alternative<ComputedMemberKey>(key)) continue;
       if (!can_project_exit(id)) continue;
       if (needs_local_handler) {
         // The descriptor will execute as part of the allocation expression.

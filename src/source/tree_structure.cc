@@ -924,7 +924,7 @@ class StructureCheck {
                 property.effect == ObjectPropertyEffect::kDefine &&
                 ((property.key && !property.computed_key &&
                   property.name_setting == analysis::PropertyNameSetting::kNone) ||
-                 (property.kind == ObjectPropertyKind::kMethod && property.computed_key && !property.key &&
+                 (property.computed_key && !property.key &&
                   property.name_setting == analysis::PropertyNameSetting::kPropertyKey &&
                   property.key_coercion == PropertyKeyCoercion::kBeforeValue)) &&
                 property.value.value < tree_.expressions.size() &&

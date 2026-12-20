@@ -220,6 +220,29 @@ try {
     const before = recover(`guard-early-O${level}`, early, level);
     if (before.record.source_complete) assert.throws((await load(before.source)).make, ReferenceError);
     else assert.equal(before.record.source_status, 3);
+    const accessors = `export function make(key) {
+      return {get [key]() {return this.n;}, set [key](v) {this.n = v;}, get fixed() {return 7;}};
+    }`;
+    const pair = recover(`accessors-O${level}`, accessors, level);
+    assert.equal(pair.record.source_status, 0, JSON.stringify(pair.record.source_failure));
+    const {make} = await load(pair.source);
+    for (const key of ['entry', Symbol('slot')]) {
+      let conversions = 0;
+      const obj = make({[Symbol.toPrimitive]() { ++conversions; return key; }});
+      assert.equal(conversions, 2);
+      const desc = Object.getOwnPropertyDescriptor(obj, key);
+      const name = typeof key === 'symbol' ? '[slot]' : key;
+      assert.equal(desc.get.name, 'get ' + name);
+      assert.equal(desc.set.name, 'set ' + name);
+      obj[key] = 23;
+      assert.deepEqual([obj.n, obj[key], obj.fixed], [23, 23, 7]);
+    }
+    let attempts = 0;
+    assert.throws(() => make({[Symbol.toPrimitive]() {
+      if (++attempts === 2) throw new RangeError();
+      return 'first';
+    }}), RangeError);
+    assert.equal(attempts, 2);
     const restored = recover(`methods-O${level}`, source, level);
     assert.equal(restored.record.source_status, 0, JSON.stringify(restored.record.source_failure));
     const actual = await load(restored.source);

@@ -140,9 +140,9 @@ class Reader {
     };
     for (const auto& site : result.sites) {
       if (const auto* computed = std::get_if<ComputedMemberKey>(&site.key)) {
-        const auto* method = std::get_if<MethodDefinition>(&site.members);
-        if (!method) Fail(Error::kInput);
-        updates.push_back({site.creation, {}, site.order, ComputedObjectMethod{*computed, *method}});
+        if (const auto* pair = std::get_if<AccessorDefinition>(&site.members);
+            pair && bool(pair->getter) == bool(pair->setter)) Fail(Error::kInput);
+        updates.push_back({site.creation, {}, site.order, ComputedObjectMethod{*computed, site.members}});
         continue;
       }
       const auto value = std::visit(

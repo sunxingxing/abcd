@@ -80,7 +80,7 @@ CreationTreeContext::ResolveObjectMembers(
       const auto key = slot ? std::lower_bound(keys.begin(), keys.end(), *slot,
           [&](const auto& key, auto slot) { return key.slot < slot; }) : keys.end();
       require(slot ? key != keys.end() && key->slot == *slot :
-          ComputedFunctionNames(identity.contract) && std::holds_alternative<MethodDefinition>(site.members));
+          ComputedFunctionNames(identity.contract));
       for (const auto& member : site.Methods()) {
         if (!member.operation) continue;
         const auto id = *member.operation;

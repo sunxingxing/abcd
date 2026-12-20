@@ -24,7 +24,7 @@ struct ObjectMutationDefinition {
 };
 struct ComputedObjectMethod {
   ComputedMemberKey key;
-  MethodDefinition method;
+  decltype(MemberDefinitionSite::members) members;
   bool operator==(const ComputedObjectMethod&) const = default;
 };
 using ObjectDescriptorValue =

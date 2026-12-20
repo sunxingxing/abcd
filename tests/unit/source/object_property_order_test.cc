@@ -99,9 +99,9 @@ void UnkeyedDefinitionOrder() {
   const std::array<ObjectDescriptorUpdate, 7> updates{{
       {{1}, u"x", BufferPropertyIndex{0}, BufferPropertyIndex{0}},
       {{1}, u"", BufferPropertyIndex{1}, BufferPropertyIndex{1}},
-      {{1}, {}, DefinitionOrder{0}, ComputedObjectMethod{{{1}}, {{30}}}},
+      {{1}, {}, DefinitionOrder{0}, ComputedObjectMethod{{{1}}, MethodDefinition{{30}}}},
       {{1}, u"x", DefinitionOrder{1}, Setter(20)},
-      {{1}, {}, DefinitionOrder{2}, ComputedObjectMethod{{{2}}, {{31}}}},
+      {{1}, {}, DefinitionOrder{2}, ComputedObjectMethod{{{2}}, MethodDefinition{{31}}}},
       {{1}, u"", DefinitionOrder{3}, Getter(21)},
       {{2}, u"x", DefinitionOrder{0}, MethodDefinition{{32}}}}};
   const auto state = Fold(updates);

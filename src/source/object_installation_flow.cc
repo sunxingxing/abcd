@@ -15,7 +15,7 @@ bool OrderingBarrier(const FlowEvent& event) {
 bool VerifyComputedMethodKey(const DataProperty& property, const FlowAction& definition,
                              const RecoveryFlow& flow) {
   const auto key = *property.computed_key;
-  if (property.kind != ObjectPropertyKind::kMethod || property.key ||
+  if (property.kind == ObjectPropertyKind::kData || property.key ||
       property.name_setting != analysis::PropertyNameSetting::kPropertyKey ||
       property.key_coercion != PropertyKeyCoercion::kBeforeValue ||
       key.value >= flow.normal_exits.size() || !flow.normal_exits[key.value] ||

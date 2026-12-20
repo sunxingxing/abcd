@@ -109,7 +109,7 @@ std::size_t IndexObjectMemberPlacements(const analysis::ValueProgram& graph,
                       graph.ops[site.definition.value].origin.value &&
                   property.effect == ObjectPropertyEffect::kDefine &&
                   (computed ? !property.key && property.computed_key &&
-                      property.kind == ObjectPropertyKind::kMethod &&
+                      property.kind != ObjectPropertyKind::kData &&
                       property.name_setting == analysis::PropertyNameSetting::kPropertyKey :
                     property.key && !property.computed_key &&
                       property.name_setting == analysis::PropertyNameSetting::kNone),

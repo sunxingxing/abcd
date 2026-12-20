@@ -163,7 +163,14 @@ void VerifyObjectPropertyConstants(const analysis::ValueProgram& graph,
                    std::get_if<MethodDefinition>(&event.value)) {
       method(value->method, ObjectPropertyKind::kMethod);
     } else if (computed) {
-      method(computed->method.method, ObjectPropertyKind::kMethod);
+      if (const auto* ordinary = std::get_if<MethodDefinition>(&computed->members)) {
+        method(ordinary->method, ObjectPropertyKind::kMethod);
+      } else {
+        const auto& accessor = std::get<AccessorDefinition>(computed->members);
+        Require(bool(accessor.getter) != bool(accessor.setter));
+        if (accessor.getter) method(*accessor.getter, ObjectPropertyKind::kGetter);
+        if (accessor.setter) method(*accessor.setter, ObjectPropertyKind::kSetter);
+      }
     } else if (data || mutation) {
       const auto id = data ? data->operation : mutation->operation;
       Require(id.value < graph.ops.size());
