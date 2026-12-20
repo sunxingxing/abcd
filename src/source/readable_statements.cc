@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "predicate_projection.h"
 #include "../phase_arena.h"
 #include "readable_statements.h"
 #include <algorithm>
@@ -2173,11 +2174,18 @@ struct Continuations {
   // The ordinary predecessor falls directly into the same loop latch.
   void FoldLoopSelector(StmtId jump, const std::pmr::vector<std::uint32_t>& uses,
                         const std::pmr::vector<std::uint32_t>& removed) {
-    const auto& edge = *Get<BreakStmt>(jump);
-    const auto region = edge.target;
+    // A relocated suffix has two distinct edges. The original miss
+    // falls through and the success arm owns the synthesized rejoin.
+    const bool relocated = Row(jump).branch == Style::kRelocateJoin;
+    const auto region = relocated ? out.continuation[jump.value] : Get<BreakStmt>(jump)->target;
     const auto* block = Get<BlockStmt>(region);
-    if (!block || !block->label || block->child_count < 2 || !Simple(region) ||
-        uses[block->label->value] != 1 || removed[block->label->value] || !ExitTo(jump,region)) return;
+    if (!block || !block->label || block->child_count < 2) return;
+    const auto key = block->label->value;
+    if (relocated) {
+      if (Row(region).branch != Style::kDetached || !Clear(region) || Row(region).omit_label ||
+          facts[region.value].suffix_completion != Style::kDetached ||
+          uses[key] != 2 || removed[key] != 1 || block->child_count != 2) return;
+    } else if (!Simple(region) || uses[key] != 1 || removed[key] || !ExitTo(jump,region)) return;
     const auto parent = facts[region.value].parent;
     const auto* list = Get<BlockStmt>(parent);
     if (!list || list->child_count < 3 || !LatchContainer(parent,*list)) return;
@@ -2198,24 +2206,42 @@ struct Continuations {
     const auto gate = At(*list,end-1);
     end = BeforeBoundaries(*list,end-1);
     if (!end || At(*list,end-1) != region) return;
-    const auto* test = Get<IfStmt>(gate);
+    // A suffix guard skips the continue on its true edge. Use the
+    // original test polarity, not the negation selected for printing.
+    const auto* wrapper = Get<BlockStmt>(gate);
+    if (wrapper && (!wrapper->label || wrapper->child_count != 2 || !Row(gate).omit_label ||
+        !facts[gate.value].plain_scope || uses[wrapper->label->value] != 1 ||
+        removed[wrapper->label->value] != 1)) return;
+    const auto decision = wrapper ? At(*wrapper,0) : gate;
+    const auto* test = Get<IfStmt>(decision);
     const auto* effect = Get<ExpressionStmt>(action);
     if (!test || test->alternate || !Simple(gate) || !OriginalOperand(test->condition) ||
+        (wrapper && (!Clear(decision) || Row(decision).branch != Style::kGuardSuffix ||
+                     Row(decision).join_previous || Row(decision).join_next)) ||
         !effect || !Simple(action) || !OriginalOperand(effect->expression) ||
         Row(action).omit_snapshot || Row(action).guard != ReadableGuard::kNone ||
         !std::holds_alternative<CallExpr>(tree.expressions[effect->expression.value].expression)) return;
     const auto* body = Get<BlockStmt>(test->consequent);
     if (!body || body->label || !Simple(test->consequent) || body->child_count != 1 ||
         !facts[test->consequent.value].plain_scope) return;
-    const auto advance = At(*body,0);
+    if (wrapper && !ExitTo(At(*body,0),gate)) return;
+    const auto advance = wrapper ? At(*wrapper,1) : At(*body,0);
     const auto* next = Get<ContinueStmt>(advance);
     if (!next || next->label || !Simple(advance) || Row(advance).omit_continue ||
         !Get<LoopStmt>(next->target) || !Simple(next->target) ||
         !FallsIntoLoop(parent,next->target,latch)) return;
-    const auto arm = facts[jump.value].parent;
+    const auto arm = relocated ? At(*block,0) : facts[jump.value].parent;
     const auto* path = Get<BlockStmt>(arm);
-    if (!path || path->child_count < 2 || At(*path,path->child_count-1) != jump ||
-        !OpenPath(jump,region,PathUse::kLoopAction)) return;
+    if (!path || path->child_count < 2) return;
+    const auto transfer = At(*path,path->child_count-1);
+    if (relocated) {
+      const auto* fall = Get<BreakStmt>(transfer);
+      if (!fall || fall->target != region || !Row(transfer).omit_break || !Simple(transfer) ||
+          !path->label || !Row(arm).omit_label || Row(arm).branch != Style::kFlat ||
+          !facts[arm.value].plain_scope || path->child_count != 3 ||
+          Get<BreakStmt>(jump)->target != arm || LoopCompletion(jump,next->target) != Style::kContinue)
+        return;
+    } else if (transfer != jump || !OpenPath(jump,region,PathUse::kLoopAction)) return;
     const auto miss_end = BeforeBoundaries(*path,path->child_count-1);
     const auto hit_end = BeforeBoundaries(*block,block->child_count);
     if (!miss_end || hit_end < 2) return;
@@ -2226,29 +2252,60 @@ struct Continuations {
     if (!SameDestination(a,b)) return;
     const auto slot = std::get<SymbolTarget>(a->target).symbol;
     const auto& use = bindings.scope_uses[slot.value];
-    const auto* inverse = std::get_if<UnaryExpr>(&tree.expressions[test->condition.value].expression);
-    if (inverse && (inverse->operation != TreeUnary::kNot || !OriginalOperand(inverse->operand))) return;
-    const auto read = inverse ? inverse->operand : test->condition;
+    // Boolean conversion and branch inversion can each introduce a not.
+    // Project only truthiness here. Never remove conversions in value use.
+    auto read = test->condition;
+    bool inverted = wrapper != nullptr;
+    for (;;) {
+      const auto& expression = tree.expressions[read.value].expression;
+      if (const auto* unary = std::get_if<UnaryExpr>(&expression)) {
+        if (unary->operation != TreeUnary::kNot) return;
+        inverted = !inverted;
+        read = unary->operand;
+      } else if (const auto* choice = std::get_if<ConditionalExpr>(&expression)) {
+        if (!OriginalOperand(choice->consequent) || !OriginalOperand(choice->alternate)) return;
+        const auto yes = BooleanLiteralValue(tree,choice->consequent);
+        const auto no = BooleanLiteralValue(tree,choice->alternate);
+        if (!yes || !no || *yes == *no) return;
+        inverted ^= !*yes;
+        read = choice->condition;
+      } else break;
+      if (!OriginalOperand(read)) return;
+    }
     if (!ReadsStoredResult(read,slot) || !use.private_temporary || !use.closed_storage ||
         use.unlocated || use.retired || !use.declaration || !use.declaration_before_first ||
-        use.references != 3 || use.first != miss || use.last != gate ||
+        use.references != 3 || use.first != miss || use.last != decision ||
         use.writes != BindingScopeUse::Writes::kMultiple || use.capture_at_or_before_first_use ||
         tree.symbols[slot.value].scope != tree.body_scope) return;
     const auto declaration = *use.declaration;
     const auto* decl = Get<DeclarationStmt>(declaration);
     if (!decl || decl->symbol != slot || decl->initializer || decl->form != DeclarationForm::kVariable ||
         facts[declaration.value].parent != tree.body || !Simple(declaration)) return;
-    const auto* skipped = StoredBoolean(*a);
-    const auto* completed = StoredBoolean(*b);
-    if (!skipped || !completed || skipped->value == completed->value ||
-        skipped->value != (inverse != nullptr)) return;
-    Link(jump,action);
-    Row(jump).branch = Style::kActionContinue;
-    Row(action).branch = Style::kMoved;
+    const auto* first = StoredBoolean(*a);
+    const auto* second = StoredBoolean(*b);
+    if (!first || !second || first->value == second->value) return;
+    // Relocation swaps the predecessor at the printed jump. Derive its
+    // action from the actual edge contribution, never the storage order.
+    const bool calls = (relocated ? second : first)->value == inverted;
+    if (relocated) {
+      if (calls) {
+        if (!OpenPath(jump,region,PathUse::kSharedGuards)) return;
+        Link(region,action);
+        Row(action).branch = Style::kMoved;
+      }
+      const auto completion = calls ? Style::kDetachedActionContinue : Style::kDetachedContinue;
+      Row(region).branch = completion;
+      facts[region.value].suffix_completion = completion;
+    } else {
+      if (!calls) return;
+      Link(jump,action);
+      Row(jump).branch = Style::kActionContinue;
+      Row(action).branch = Style::kMoved;
+    }
     for (const auto consumed : {miss, hit, gate, declaration})
       Row(consumed).branch = Style::kConsumedSelector;
     Row(region).omit_label = true;
-    if (!StructuralScope(tree,region)) Row(region).branch = Style::kFlat;
+    if (!relocated && !StructuralScope(tree,region)) Row(region).branch = Style::kFlat;
   }
 
   bool SameStore(StmtId left, StmtId right) const {
@@ -3294,7 +3351,7 @@ struct Continuations {
     const bool selectors = has_loop && protected_transfers && !bindings.scope_uses.empty();
     for (const auto edge : transfers) {
       const auto style = Row(edge).branch;
-      if (style == Style::kKeep) {
+      if (style == Style::kKeep || style == Style::kRelocateJoin) {
         if (selectors && !Row(edge).omit_break) FoldLoopSelector(edge,uses,removed);
         continue;
       }

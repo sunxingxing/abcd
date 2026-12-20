@@ -514,6 +514,43 @@ void CheckLoopSelector() {
   use.writes = BindingScopeUse::Writes::kMultiple;
   const auto plan = [&] { return BuildReadableStatements(t,input.b,input.n,input.l,nullptr); };
   const auto selected = plan();
+  // A relocated edge reaches the second store. Both the continue and
+  // the call must follow the value of that store, even through Boolean
+  // coercion and an inverted guard around the advance.
+  auto moved = t;
+  moved.symbols[0].temporary = TemporaryReason::kPhiJoin;
+  moved.scopes.resize(2);
+  for (unsigned parent : {1U,2U,2U,3U,4U,5U,7U,7U,9U})
+    moved.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
+  moved.labels = {{4},{5},{8},{14},{17}};
+  moved.children = {{1},{2}, {4},{5},{6},{7}, {8},{9}, {10},{11}, {14},{15},{16},
+                    {13}, {17},{18},{19}, {22},{25},{26}, {21}, {24}};
+  moved.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  moved.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  moved.expressions.push_back({ConditionalExpr{{6},{9},{10}},{0}});
+  moved.expressions.push_back({UnaryExpr{TreeUnary::kNot,{11}},{0}});
+  moved.expressions.push_back({UnaryExpr{TreeUnary::kNot,{12}},{0}});
+  moved.statements = {{BlockStmt{{1},0,2},{0}}, {DeclarationStmt{{0},{}},{0}},
+      {LoopStmt{{3},{}},{0}}, {BlockStmt{{2},2,4},{0}},
+      {BlockStmt{{3},6,2,LabelId{0}},{0}}, {BlockStmt{{4},8,2,LabelId{1}},{0}},
+      {ExpressionStmt{{8}},{0}}, {ContinueStmt{{2},{}},{0}},
+      {BlockStmt{{5},10,3,LabelId{2}},{0}}, {ExpressionStmt{{3}},{0}},
+      {IfStmt{{13},{12},{}},{0}}, {ContinueStmt{{2},{}},{0}}, {BlockStmt{{6},13,1},{0}},
+      {BreakStmt{{5},LabelId{1}},{0}}, {BlockStmt{{7},14,3,LabelId{3}},{0}},
+      {ExpressionStmt{{5}},{0}}, {BreakStmt{{4},LabelId{0}},{0}},
+      {BlockStmt{{9},17,3,LabelId{4}},{0}}, {IfStmt{{1},{20},{}},{0}},
+      {DebuggerStmt{},{0}}, {BlockStmt{{8},20,1},{0}}, {BreakStmt{{8},LabelId{2}},{0}},
+      {IfStmt{{0},{23},{}},{0}}, {BlockStmt{{10},21,1},{0}}, {BreakStmt{{17},LabelId{4}},{0}},
+      {DebuggerStmt{},{0}}, {BreakStmt{{14},LabelId{3}},{0}}};
+  const auto recovered = Print(moved);
+  const auto invoke = recovered.find("miss();");
+  Check(invoke != std::string::npos && recovered.find("miss();",invoke+1)==std::string::npos);
+  Check(recovered.find("continue;",invoke)!=std::string::npos &&
+        recovered.find("break exit")==std::string::npos && recovered.find("let hit")==std::string::npos);
+  std::swap(moved.expressions[2],moved.expressions[4]);
+  const auto flipped = Print(moved);
+  Check(flipped.find("continue;") < flipped.find("miss();") &&
+        flipped.find("miss();") != std::string::npos && flipped.find("let hit")==std::string::npos);
   // The input tree retains an explicit back edge and an elided
   // producer. Neither is present in the rendered statement sequence.
   auto loop = t;
