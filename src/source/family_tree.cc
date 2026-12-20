@@ -812,13 +812,17 @@ class FamilyTrees {
         if (const auto* error = std::get_if<abc::MetadataError>(&resolved)) Fail(SyntaxResolutionFailure{*error});
       }
       std::optional<ClassPrototypeReads> named_prototypes;
-      bool property_naming = false;
+      bool property_naming = false, has_class = false;
       if (!phase) for (const auto& op : graph.ops) {
         const auto* own = std::get_if<analysis::ValueOwnWrite>(&op.operation);
-        property_naming |= op.life == analysis::ValueLife::kLive && own &&
-            own->name_setting == analysis::PropertyNameSetting::kPropertyKey;
+        const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
+        has_class |= op.life == analysis::ValueLife::kLive &&
+            std::holds_alternative<analysis::ValueClassCreation>(op.operation);
+        property_naming |= op.life == analysis::ValueLife::kLive &&
+            ((own && own->name_setting == analysis::PropertyNameSetting::kPropertyKey) ||
+             (computed && computed->name_setting == analysis::PropertyNameSetting::kPropertyKey));
       }
-      if (property_naming) {
+      if (property_naming && has_class) {
         auto found = FindClassPrototypeReads(graph);
         if (const auto* error = std::get_if<ClassPrototypeError>(&found)) {
           if (*error == ClassPrototypeError::kResourceLimit) Fail(FamilyTreeError::kResourceLimit);
