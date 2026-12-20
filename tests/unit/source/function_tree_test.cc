@@ -1486,6 +1486,41 @@ void MixedConditionTree() {
   }
 }
 
+void PreserveReferenceGuards() {
+  using namespace analysis;
+  // The second predicate starts a nullable receiver check. Folding it
+  // into the unrelated outer predicate would hide the optional chain.
+  for (auto constant : {SpecialValue::kNull, SpecialValue::kUndefined}) {
+    Fixture f;
+    const auto read = f.Add(0, 0, 0, ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}}, kRead);
+    const auto test = f.Add(0, 1, 1, ValueBinary{BinaryOperator::kStrictEqual}, true,
+        {{OperandRole::kLeft, *f.graph.ops[read.value].result}, {OperandRole::kRight, SpecialValue::kUndefined}});
+    f.Add(0, 2, 2, ValueBranch{UnaryOperator::kTrueOrNonzeroNumber}, false,
+          {{OperandRole::kCondition, *f.graph.ops[test.value].result}});
+    const auto compare = f.Add(1, 0, 10, ValueBinary{BinaryOperator::kStrictNotEqual}, true,
+        {{OperandRole::kLeft, ValueId{0}}, {OperandRole::kRight, constant}});
+    f.Add(1, 1, 11, ValueBranch{UnaryOperator::kTrueOrNonzeroNumber}, false,
+          {{OperandRole::kCondition, *f.graph.ops[compare.value].result}});
+    f.Add(2, 0, 20, ValueNamedWrite{{0}}, false,
+          {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, analysis::IntegerLiteral{7}}}, kWrite);
+    f.Add(2, 1, 21, ValueJump{}, false, {});
+    f.Add(3, 0, 30, ValueReturn{}, false, {{OperandRole::kReturnValue, SpecialValue::kUndefined}});
+    f.graph.blocks = {{{0}, 3, {0}, 2}, {{3}, 2, {2}, 2}, {{5}, 2, {4}, 1}, {{7}, 1, {5}, 0}};
+    f.graph.edges = {{{0}, {1}, FlowEdgeKind::kTaken, 0}, {{0}, {3}, FlowEdgeKind::kFallthrough, 1},
+        {{1}, {2}, FlowEdgeKind::kTaken, 0}, {{1}, {3}, FlowEdgeKind::kFallthrough, 1},
+        {{2}, {3}, FlowEdgeKind::kFallthrough, 0}};
+    auto built = f.Build();
+    Check(std::holds_alternative<ConstructedFunction>(built));
+    const auto& tree = std::get<ConstructedFunction>(built).tree;
+    Check(std::holds_alternative<TreeSemantics>(f.Verify(tree)));
+    const auto& block = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+    const auto& outer = std::get<IfStmt>(tree.statements[tree.children[block.first_child].value].statement);
+    const auto& body = std::get<BlockStmt>(tree.statements[outer.consequent.value].statement);
+    Check(body.child_count == 1 &&
+          std::holds_alternative<IfStmt>(tree.statements[tree.children[body.first_child].value].statement));
+  }
+}
+
 void SharedConditionTree() {
   using namespace analysis;
   Fixture f;
@@ -2729,6 +2764,7 @@ int main(int argc,char** argv) {
   ThrowTree();
   ComputedStoreTree();
   EmptyTakenBranch();
+  PreserveReferenceGuards();
   SharedConditionTree();
   PredicateEvidence();
   MixedConditionTree();

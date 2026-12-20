@@ -6,6 +6,7 @@
 #include "../analysis/value_edits.h"
 #include "expression_children.h"
 #include "expression_grammar.h"
+#include "predicate_facts.h"
 #include "function_tree.h"
 #include "admitted_tree_environments.h"
 #include "native_arguments.h"
@@ -2378,6 +2379,24 @@ class TreeBuilder {
     return graph_.edges[block.first_edge.value + (end.taken ? 1U : 0U)].target;
   }
 
+  // A strict null/undefined comparison on a reference may start an
+  // optional receiver or fallback. Leave its statement boundary intact
+  // until the nullish pass can prove reference identity and call scope.
+  bool MayGuardReference(ExprId condition) const {
+    const auto test = InspectStrictPredicate(tree_, condition);
+    if (!test) return false;
+    const auto possible = [&](ExprId value, ExprId constant) {
+      const auto* literal = std::get_if<TreeLiteral>(&tree_.expressions[constant.value].expression);
+      if (!literal || (!std::holds_alternative<NullLiteral>(*literal) &&
+                       !std::holds_alternative<UndefinedLiteral>(*literal))) return false;
+      const auto& expr = tree_.expressions[value.value].expression;
+      return std::holds_alternative<SymbolExpr>(expr) || std::holds_alternative<ThisExpr>(expr) ||
+             std::holds_alternative<AssignmentExpr>(expr);
+    };
+    const auto& pair = *test->operands;
+    return possible(pair.left, pair.right) || possible(pair.right, pair.left);
+  }
+
   // Use the checked control ownership before allocating any nested blocks.
   // Only already-inline operands can enter the RHS. No operation is cloned,
   // speculated, or moved across the branch that controls its execution.
@@ -2385,6 +2404,10 @@ class TreeBuilder {
                       ExprId initial, DecisionEnd root_end) {
     if (exceptions_ || forest_.recovery_stop || control_.switches || control_.forward_regions ||
         !control_.loops.empty() || !control_.forwarding.empty() || !GuardBody(root)) return false;
+    // Folding below an outer guard changes the apparent depth used to
+    // select early returns and else-if orientation. Preserve that candidate
+    // for the statement pass until the enclosing layout has been selected.
+    if (&root != &control_.nodes[control_.entry.value] || MayGuardReference(initial)) return false;
     const auto& first = DecisionBlock(root);
     if (first.edge_count != 2 || DecisionCopies(first)) return false;
     const auto& candidate = control_.nodes[GuardBody(root)->value];
@@ -2403,7 +2426,8 @@ class TreeBuilder {
       if (!analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[branch.value].operation) ||
           evaluation_.operations[branch.value].kind != EvaluationKind::kRoot ||
           (!logical_branches_.empty() && logical_branches_[branch.value]) ||
-          FindLiteralFieldSelection(evaluation_, branch) || !forest_.operations[branch.value]) break;
+          FindLiteralFieldSelection(evaluation_, branch) || !forest_.operations[branch.value] ||
+          MayGuardReference(*forest_.operations[branch.value])) break;
       auto i = block.first_op.value;
       while (i < branch.value && (graph_.ops[i].life != analysis::ValueLife::kLive ||
              evaluation_.operations[i].kind == EvaluationKind::kInline)) ++i;
