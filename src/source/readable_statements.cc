@@ -139,7 +139,7 @@ struct Continuations {
     out.continuation[from.value] = to;
   }
   StmtId At(const BlockStmt& b, std::uint32_t i) const { return tree.children[b.first_child+i]; }
-  void Summarize() {
+  void Summarize(std::pmr::vector<std::uint32_t>& removed) {
     for (auto pos = order.rbegin(); pos != order.rend(); ++pos) {
       const auto id = *pos;
       auto& f = facts[id.value];
@@ -152,6 +152,18 @@ struct Continuations {
           const auto& cf = facts[c.value];
           f.captures_break |= cf.captures_break;
           if (Hidden(c)) continue;
+          // A trailing jump after an unconditional return/throw is dead,
+          // including when a nested lexical block owns the terminal.
+          if (i + 1 == block->child_count && i && !Row(c).omit_break &&
+              facts[At(*block, i-1).value].terminal && Clear(id)) {
+            const auto* br = Get<BreakStmt>(c);
+            if (br && br->label && Get<BlockStmt>(br->target) && Simple(c)) {
+              Row(c).omit_break = true;
+              ++removed[br->label->value];
+              facts[c.value].closed = false;
+              continue;
+            }
+          }
           f.terminal = cf.terminal && !block->label;
           f.closed = cf.closed && !block->label;
         }
@@ -366,7 +378,7 @@ struct Continuations {
   bool LoopPair(StmtId parent, const BlockStmt& b, StmtId id, const BlockStmt& block,
                 StmtId jump, std::pmr::vector<std::uint32_t>& uses,
                 std::pmr::vector<std::uint32_t>& removed) {
-    if (!b.label || b.child_count < 2 || block.child_count < 3 || !Simple(id) ||
+    if (!b.label || b.child_count < 2 || block.child_count < 2 || !Simple(id) ||
         uses[b.label->value] != 1 || removed[b.label->value] ||
         !facts[parent.value].plain_scope || !facts[id.value].plain_scope ||
         !tree.native_capture_slots.empty()) return false;
@@ -382,7 +394,8 @@ struct Continuations {
     out.match_binding = true;
     Row(parent).branch = Style::kMatchScope;
     Row(id).branch = Style::kMatchBody;
-    Row(loop).branch = Style::kMatchLoop;
+    // Without a miss body there is no negative guard to open.
+    if (block.child_count > 2) Row(loop).branch = Style::kMatchLoop;
     Row(jump).branch = Style::kMatchBreak;
     Row(last).omit_break = true;
     ++removed[block.label->value];
@@ -2395,12 +2408,23 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
         else if (child == tree.children[list->first_child + list->child_count - 1])
           fallthrough = list->label ? at.id : at.fallthrough;
       }
+      // Even in a resumable body a direct final break to this very block
+      // crosses no suspension or cleanup. Never elide a frame write site.
+      if (!structured && list && list->label && !tree.script_scope &&
+          (!tree.generator_invocation_end || IsGeneratorCallable(tree.callable)) &&
+          child == control.At(*list, list->child_count - 1) && branches.Clear(at.id) &&
+          !std::ranges::binary_search(bindings.frame_markers, child) &&
+          !std::ranges::binary_search(bindings.frame_resets_before, child) &&
+          !std::ranges::binary_search(bindings.frame_transfers_before, child) &&
+          !std::ranges::binary_search(bindings.frame_resets_after, child) &&
+          !std::ranges::binary_search(bindings.frame_resets_after, at.id))
+        fallthrough = at.id;
       if (regions) control.facts[child.value].parent = at.id;
       stack[size++] = {child, owner, fallthrough};
     });
   }
   if (regions) {
-    control.Summarize();
+    control.Summarize(removed_uses);
     for (const auto id : control.order)
       if (const auto* list = control.Get<BlockStmt>(id)) branches.Fold(id, *list, run, removed_uses);
     // A guard that leaves other transfers to its label alive saves no
