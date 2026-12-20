@@ -34,9 +34,11 @@ bool NativeFunctionStore(const ValueProgram& graph, const EvaluationPlan& plan, 
   const auto* store = std::get_if<SendableStore>(&graph.ops[id.value].operation);
   if (!store || !plan.sendable_function_storage) return false;
   const auto& slots = plan.sendable_function_storage->stores;
-  const auto slot = store->address.slot.value;
-  return !store->address.depth.value && slot < slots.size() && slots[slot].slot == store->address.slot &&
-      slots[slot].store == id;
+  // The initialization census is ordered by slot, with gaps for classes.
+  const auto found = std::ranges::lower_bound(slots, store->address.slot.value, {},
+      [](const auto& entry) { return entry.slot.value; });
+  return !store->address.depth.value && found != slots.end() &&
+      found->slot == store->address.slot && found->store == id;
 }
 std::optional<OpId> Producer(const ValueProgram& graph, const EvaluationPlan& plan, UseId use) {
   return EvaluationProducer(graph, plan, use);
