@@ -149,7 +149,13 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     const ClassNames* = nullptr, TreePrinter* = nullptr, ConcurrentReferenceProof* = nullptr, HostOperationSet* = nullptr);
 struct DerivedClassBody { std::shared_ptr<const ClassTree> definition; ExprId expression; ClassPrintForm form; bool grouped; };
 struct EndExpression { ExprId id; };
-struct DispatchLabel { ExprId test; std::size_t depth; bool first; bool list_item; };
+struct DispatchLabel {
+  ExprId test;
+  std::size_t depth;
+  bool first;
+  bool list_item;
+  bool selector_on_right = false;
+};
 struct ProjectedExpression { ExprId id; std::size_t begin, end; GeneratedExtent extent = GeneratedExtent::kSpan; std::optional<ExprId> retained; };
 struct ProjectElidedOperands { ExprId expression, retained; };
 enum class FunctionNameForm : std::uint8_t { kWrapped, kInferred, kExplicit };
@@ -4235,7 +4241,7 @@ class TreePrinter {
         Push(std::string_view(": break;\n"));
       } else Push(std::string_view(": "));
     }
-    Push(DispatchLabel{node.condition, at.depth, first, at.list_item});
+    Push(DispatchLabel{node.condition, at.depth, first, at.list_item, row.selector_on_right});
     if (!first && at.list_item) Append("  ");
     else if (!first) Run(Indent{at.depth + 1});
   }
@@ -4251,7 +4257,8 @@ class TreePrinter {
     }
     const auto* negation = std::get_if<UnaryExpr>(&test);
     if (negation) BeginExpression(negation->operand);
-    const auto& cmp = std::get<BinaryExpr>(negation ? Tree().expressions[negation->operand.value].expression : test);
+    auto cmp = std::get<BinaryExpr>(negation ? Tree().expressions[negation->operand.value].expression : test);
+    if (label.selector_on_right) std::swap(cmp.left,cmp.right);
     Push(ExpressionOperand{cmp.right, {ExpressionGrammar::kExpression}, {}});
     Push(std::string_view("case "));
     if (label.first) {

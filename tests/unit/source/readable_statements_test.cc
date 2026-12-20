@@ -190,6 +190,7 @@ void CheckControlSurface() {
   members.names.push_back(u"option");
   members.expressions.push_back({SymbolExpr{{0}},{0}});
   members.expressions[1].expression = MemberExpr{{12}, NameId{1}};
+  members.expressions.push_back({TreeLiteral{IntegerLiteral{1}},{0}});
   auto evidence = Inputs(members);
   evidence.b.literals.resize(1);
   evidence.b.scope_uses.resize(1);
@@ -201,6 +202,27 @@ void CheckControlSurface() {
   evidence.b.scope_uses[0].closed_storage = true;
   Check(dispatch());
   evidence.b.scope_uses[0].writes = BindingScopeUse::Writes::kOne;
+  Check(!dispatch());
+  evidence.b.scope_uses[0].writes = BindingScopeUse::Writes::kNone;
+  auto& comparison = std::get<BinaryExpr>(members.expressions[2].expression);
+  std::swap(comparison.left,comparison.right);
+  Check(dispatch());
+  Check(BuildReadableStatements(members,evidence.b,evidence.n,evidence.l,nullptr)
+        .statements[1].selector_on_right);
+  evidence.b.scope_uses[0].closed_storage = false;
+  Check(!dispatch());
+  evidence.b.scope_uses[0].closed_storage = true;
+  std::swap(comparison.left,comparison.right);
+  auto& member = std::get<MemberExpr>(members.expressions[1].expression);
+  member.key = ComputedKey{{13}};
+  Check(dispatch());
+  members.expressions[13].expression = SymbolExpr{{0}};
+  Check(!dispatch());
+  member.key = NameId{1};
+  members.expressions[12].expression = CallExpr{{13},{0,0},CallReference::kValue};
+  members.expressions[13].expression = GlobalNameExpr{{1}};
+  Check(dispatch());
+  std::get<CallExpr>(members.expressions[12].expression).arguments.count = 1;
   Check(!dispatch());
   auto grouped = t;
   grouped.expressions.insert(grouped.expressions.end(),{

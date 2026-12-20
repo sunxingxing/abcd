@@ -1397,7 +1397,8 @@ struct StructuredBranches {
       alternatives.pop_back();
     }
   }
-  std::optional<SymbolId> Comparison(ExprId id, bool head, bool negative) const {
+  std::optional<SymbolId> Comparison(ExprId id, bool head, bool negative,
+                                     bool selector_on_right = false) const {
     auto op = negative ? analysis::BinaryOperator::kStrictNotEqual : analysis::BinaryOperator::kStrictEqual;
     if (const auto* negation = std::get_if<UnaryExpr>(&tree.expressions[id.value].expression)) {
       if (negative || !Native(id) || negation->operation != TreeUnary::kNot) return {};
@@ -1407,6 +1408,13 @@ struct StructuredBranches {
     const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[id.value].expression);
     if (!cmp || cmp->operation != op ||
         !Native(id) || !Native(cmp->left) || !Native(cmp->right)) return {};
+    // Only a plain inert read of closed storage can move ahead of
+    // a getter. Never move an assignment or an observable selector.
+    BinaryExpr oriented;
+    if (selector_on_right) {
+      oriented = {cmp->operation,cmp->right,cmp->left};
+      cmp = &oriented;
+    }
     const auto& left = tree.expressions[cmp->left.value].expression;
     SymbolId binding;
     if (const auto* read = std::get_if<SymbolExpr>(&left)) {
@@ -1435,8 +1443,8 @@ struct StructuredBranches {
     // A named case may run a getter. Preserve each lookup at its original
     // position, and require the selector to be inaccessible to the getter.
     // A private temporary may have its initial write in the discriminant.
-    // Restrict case syntax to name/dot chains: neither computed keys nor
-    // calls can hide a local write between two comparisons.
+    // Restrict keys to names and proven constants. Each factory lookup
+    // remains a separate case expression, evaluated only on a miss.
     if (bindings.scope_uses.empty() || bindings.Storage(binding) != binding) return {};
     if (const auto* read = std::get_if<SymbolExpr>(&left); read && read->symbol != binding) return {};
     const auto& use = bindings.scope_uses[binding.value];
@@ -1445,12 +1453,31 @@ struct StructuredBranches {
          !(use.private_temporary && use.writes == BindingScopeUse::Writes::kOne))) return {};
     auto base = cmp->right;
     while (const auto* member = std::get_if<MemberExpr>(&tree.expressions[base.value].expression)) {
-      if (!std::holds_alternative<NameId>(member->key) || !Native(member->base)) return {};
+      if (!Native(member->base)) return {};
+      if (const auto* computed = std::get_if<ComputedKey>(&member->key)) {
+        const auto key = computed->expression;
+        if (!Native(key) || (!bindings.transports.empty() && bindings.transports[key.value])) return {};
+        const auto& value = tree.expressions[key.value].expression;
+        if (!std::holds_alternative<TreeLiteral>(value)) {
+          const auto* read = std::get_if<SymbolExpr>(&value);
+          if (!read || read->loading != analysis::ModuleLoading::kOrdinary ||
+              bindings.literals.empty() || !bindings.ReadLiteral(key,read->symbol) ||
+              bindings.evaluations[key.value] != ExpressionEvaluation::kInert) return {};
+        }
+      }
       base = member->base;
     }
+    if (const auto* call = std::get_if<CallExpr>(&tree.expressions[base.value].expression)) {
+      if (base == cmp->right || call->reference != CallReference::kValue || call->arguments.count ||
+          call->array_arguments || !Native(call->callee)) return {};
+      base = call->callee;
+    }
     const auto& root = tree.expressions[base.value].expression;
-    if (!std::holds_alternative<SymbolExpr>(root) &&
-        !std::holds_alternative<GlobalNameExpr>(root) && !std::holds_alternative<ThisExpr>(root)) return {};
+    if (const auto* name = std::get_if<GlobalNameExpr>(&root)) {
+      if (name->value || name->operation != analysis::GlobalOp::kReadName) return {};
+    } else if (!std::holds_alternative<SymbolExpr>(root) && !std::holds_alternative<ThisExpr>(root)) {
+      return {};
+    }
     return binding;
   }
   // Restrict the grammar so no existing unlabelled transfer can bind to
@@ -1702,12 +1729,22 @@ struct StructuredBranches {
     const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[negation->operand.value].expression);
     return cmp && cmp->operation == analysis::BinaryOperator::kStrictEqual;
   }
+  bool SelectorOnRight(const IfStmt& branch) const {
+    auto id = branch.condition;
+    if (const auto* negation = std::get_if<UnaryExpr>(&tree.expressions[id.value].expression))
+      id = negation->operand;
+    const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[id.value].expression);
+    return cmp && std::holds_alternative<MemberExpr>(tree.expressions[cmp->left.value].expression) &&
+        std::holds_alternative<SymbolExpr>(tree.expressions[cmp->right.value].expression);
+  }
   std::optional<SymbolId> CaseKey(const IfStmt& branch, bool head) const {
-    if (!ReversedCase(branch)) return Selector(branch,head);
+    const bool swapped = SelectorOnRight(branch);
+    if (!ReversedCase(branch))
+      return swapped ? Comparison(branch.condition,head,false,true) : Selector(branch,head);
     const auto& test = tree.expressions[branch.condition.value].expression;
     if (const auto* negation = std::get_if<UnaryExpr>(&test))
-      return Comparison(negation->operand,head,false);
-    return Comparison(branch.condition,head,true);
+      return Comparison(negation->operand,head,false,swapped);
+    return Comparison(branch.condition,head,true,swapped);
   }
   IfStmt CaseArms(const IfStmt& branch) const {
     if (ReversedCase(branch)) return {branch.condition,*branch.alternate,branch.consequent};
@@ -1788,6 +1825,7 @@ struct StructuredBranches {
       row.next_case = item != run.back();
       const auto& source = *Branch(item);
       row.case_in_alternate = ReversedCase(source);
+      row.selector_on_right = SelectorOnRight(source);
       const auto branch_node = CaseArms(source);
       if (row.next_case && branch_node.alternate)
         plan[branch_node.alternate->value].branch = ReadableBranch::kCaseList;
