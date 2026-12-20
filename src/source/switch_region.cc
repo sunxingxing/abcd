@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "switch_region.h"
+#include "predicate_facts.h"
 
 #include <algorithm>
 #include <limits>
@@ -203,14 +204,9 @@ DispatchPredicates FindDispatchPredicates(const ValueProgram& g, std::uint32_t n
         v ? std::get_if<OpResult>(&g.values[v->value].origin) : nullptr;
     if (!def) continue;
     const auto& cmp = g.ops[def->op.value];
-    const auto* binary = std::get_if<ValueBinary>(&cmp.operation);
-    if (!binary || cmp.use_count != 2 ||
-        (binary->op != BinaryOperator::kStrictEqual &&
-         binary->op != BinaryOperator::kStrictNotEqual))
-      continue;
-    const bool match_taken =
-        (binary->op == BinaryOperator::kStrictEqual) ==
-        (br->predicate == UnaryOperator::kTrueOrNonzeroNumber);
+    const auto polarity = TruthOnEquality(cmp);
+    if (!polarity) continue;
+    const bool match_taken = *polarity == (br->predicate == UnaryOperator::kTrueOrNonzeroNumber);
     tests.Add(b, Test{branch,
                     def->op,
                     {canonical(g.uses[cmp.first_use.value].operand),

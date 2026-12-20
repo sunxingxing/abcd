@@ -2,30 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "switch_syntax.h"
+#include "predicate_facts.h"
 
 #include "expression_children.h"
 namespace abcd::source {
 const BinaryExpr& SwitchComparison(const FunctionTree& tree,
                                    const SwitchCaseStmt& clause) {
-  RequireTree(
-      clause.condition && clause.condition->value < tree.expressions.size(),
-      TreeStructureError::kUnsupportedSyntax);
-  const auto* expression =
-      &tree.expressions[clause.condition->value].expression;
-  bool inverted = false;
-  if (const auto* unary = std::get_if<UnaryExpr>(expression)) {
-    RequireTree(unary->operation == TreeUnary::kNot &&
-                    unary->operand.value < tree.expressions.size(),
-                TreeStructureError::kUnsupportedSyntax);
-    expression = &tree.expressions[unary->operand.value].expression;
-    inverted = true;
-  }
-  const auto* cmp = std::get_if<BinaryExpr>(expression);
-  RequireTree(cmp && cmp->operation ==
-                         (inverted ? analysis::BinaryOperator::kStrictNotEqual
-                                   : analysis::BinaryOperator::kStrictEqual),
-              TreeStructureError::kUnsupportedSyntax);
-  return *cmp;
+  RequireTree(clause.condition.has_value(), TreeStructureError::kUnsupportedSyntax);
+  const auto predicate = InspectStrictPredicate(tree, *clause.condition);
+  RequireTree(predicate && predicate->true_on_equal, TreeStructureError::kUnsupportedSyntax);
+  return *predicate->operands;
 }
 SwitchSyntax VerifySwitchSyntax(const FunctionTree& tree,
                                 const SwitchStmt& node) {

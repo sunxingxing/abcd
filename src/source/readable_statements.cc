@@ -10,6 +10,7 @@
 #include "statement_children.h"
 #include "grouping_plan.h"
 #include "switch_syntax.h"
+#include "predicate_facts.h"
 #include "cell_access.h"
 
 namespace abcd::source {
@@ -3418,14 +3419,11 @@ struct StructuredBranches {
     return replacement;
   }
   std::optional<SymbolId> Comparison(ExprId id, bool head, bool negative) const {
-    auto op = negative ? analysis::BinaryOperator::kStrictNotEqual : analysis::BinaryOperator::kStrictEqual;
-    if (const auto* negation = std::get_if<UnaryExpr>(&tree.expressions[id.value].expression)) {
-      if (negative || !Native(id) || negation->operation != TreeUnary::kNot) return {};
-      id = negation->operand;
-      op = analysis::BinaryOperator::kStrictNotEqual;
-    }
-    const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[id.value].expression);
-    if (!cmp || cmp->operation != op || !Native(id)) return {};
+    const auto predicate = InspectStrictPredicate(tree, id);
+    if (!predicate || predicate->true_on_equal == negative || !Native(id)) return {};
+    if (predicate->comparison != id && (negative || !Native(predicate->comparison))) return {};
+    id = predicate->comparison;
+    const auto* cmp = predicate->operands;
     // Only a plain inert read of closed storage can move ahead of
     // a getter. Never move an assignment or an observable selector.
     BinaryExpr oriented;
@@ -3892,13 +3890,9 @@ struct StructuredBranches {
   // can only be handled by the separate terminal default rule.
   bool ReversedCase(const IfStmt& branch) const {
     if (!branch.alternate) return false;
-    const auto& test = tree.expressions[branch.condition.value].expression;
-    if (const auto* cmp = std::get_if<BinaryExpr>(&test))
-      return cmp->operation == analysis::BinaryOperator::kStrictNotEqual;
-    const auto* negation = std::get_if<UnaryExpr>(&test);
-    if (!negation || negation->operation != TreeUnary::kNot || !Native(branch.condition)) return false;
-    const auto* cmp = std::get_if<BinaryExpr>(&tree.expressions[negation->operand.value].expression);
-    return cmp && cmp->operation == analysis::BinaryOperator::kStrictEqual;
+    const auto predicate = InspectStrictPredicate(tree, branch.condition);
+    return predicate && !predicate->true_on_equal &&
+        (predicate->comparison == branch.condition || Native(branch.condition));
   }
   std::optional<SymbolId> CaseKey(const IfStmt& branch, bool head) const {
     if (!ReversedCase(branch)) return Selector(branch,head);

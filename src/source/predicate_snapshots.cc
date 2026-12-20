@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "../phase_arena.h"
+#include "selection_predicate.h"
 #include "../analysis/value_operation.h"
 #include "phase_composition.h"
 #include "logical_evaluation.h"
@@ -443,16 +444,8 @@ bool GuardedCallee(const ValueProgram& graph, const EvaluationPlan& plan, OpId p
       if (invoke->receiver != InvokeReceiver::kExplicit || *at != op.first_use) return false;
       ++callees; continue;
     }
-    const auto* binary = std::get_if<ValueBinary>(&op.operation);
-    if (!binary || !PureOp(op) || op.use_count != 2 ||
-        (binary->op != BinaryOperator::kStrictEqual && binary->op != BinaryOperator::kStrictNotEqual)) return false;
-    const auto other = graph.uses[op.first_use.value + (*at == op.first_use ? 1 : 0)].operand;
-    auto constant = ResolveEvaluationOperand(plan, other);
-    if (const auto* value = std::get_if<ValueId>(&constant))
-      if (const auto* load = std::get_if<OpResult>(&graph.values[value->value].origin); load && IsSelectionConstant(graph, load->op))
-        constant = graph.uses[graph.ops[load->op.value].first_use.value].operand;
-    const auto* special = std::get_if<SpecialValue>(&constant);
-    if (!special || (*special != SpecialValue::kNull && *special != SpecialValue::kUndefined)) return false;
+    if (!PureOp(op) || !InspectNullishTest(graph, plan, op, ConstantEvidence::kAllowSelectionCopy, &use))
+      return false;
     ++tests;
   }
   return callees == 1 && tests;

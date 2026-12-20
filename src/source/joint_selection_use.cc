@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "joint_selection_use.h"
+#include "selection_predicate.h"
 #include "evaluation_plan.h"
 #include "evaluation_aliases.h"
 #include "logical_evaluation.h"
@@ -39,12 +40,7 @@ bool PredicateInput(const ValueProgram& graph,const EvaluationPlan& plan,const O
   if(placement.kind!=EvaluationKind::kInline || !placement.consumer) return false;
   if(const auto* unary=std::get_if<ValueUnary>(&op.operation))
     return unary->op==UnaryOperator::kToBoolean || unary->op==UnaryOperator::kLogicalNot;
-  const auto* binary=std::get_if<ValueBinary>(&op.operation);
-  if(!binary || op.use_count!=2 || (binary->op!=BinaryOperator::kStrictEqual && binary->op!=BinaryOperator::kStrictNotEqual)) return false;
-  const auto other=op.first_use.value+(static_cast<std::size_t>(&use-graph.uses.data())==op.first_use.value?1:0);
-  const auto operand=ResolveEvaluationOperand(plan,graph.uses[other].operand);
-  const auto* constant=std::get_if<SpecialValue>(&operand);
-  return constant && (*constant==SpecialValue::kNull || *constant==SpecialValue::kUndefined);
+  return InspectNullishTest(graph, plan, op, ConstantEvidence::kResolvedOperand, &use).has_value();
 }
 // The base of the member read guarded by this value's tests. The read's result
 // reaches the guard's join as one arm.

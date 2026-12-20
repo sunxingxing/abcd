@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "phase_evaluation.h"
+#include "selection_predicate.h"
 #include "phase_snapshot_reads.h"
 #include "selection_scope.h"
 #include <algorithm>
@@ -402,16 +403,7 @@ class OperandSelections {
     if (!Pure(op)) return false;
     if (const auto* unary = std::get_if<ValueUnary>(&op.operation))
       return unary->op == UnaryOperator::kToBoolean || unary->op == UnaryOperator::kLogicalNot;
-    const auto* binary = std::get_if<ValueBinary>(&op.operation);
-    if (!binary || op.use_count != 2 || (binary->op != BinaryOperator::kStrictEqual && binary->op != BinaryOperator::kStrictNotEqual)) return false;
-    const auto other = op.first_use.value + (&use == &graph_.uses[op.first_use.value] ? 1 : 0);
-    auto operand = ResolveEvaluationOperand(plan_, graph_.uses[other].operand);
-    // Phase graphs keep a constant load as its own copy.
-    if (const auto* value = std::get_if<ValueId>(&operand))
-      if (const auto* load = std::get_if<OpResult>(&graph_.values[value->value].origin); load && IsSelectionConstant(graph_, load->op))
-        operand = graph_.uses[graph_.ops[load->op.value].first_use.value].operand;
-    const auto* constant = std::get_if<SpecialValue>(&operand);
-    return constant && (*constant == SpecialValue::kNull || *constant == SpecialValue::kUndefined);
+    return InspectNullishTest(graph_, plan_, op, ConstantEvidence::kAllowSelectionCopy, &use).has_value();
   }
   bool ReachesPhiInput(UseId input) {
     // Follow only single-consumer SSA transport. A phi on this path still
