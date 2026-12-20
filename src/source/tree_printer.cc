@@ -4679,8 +4679,8 @@ class TreePrinter {
       predicate(rewrite == ReadableBranch::kChoiceInverse);
       return;
     }
-    if (rewrite == ReadableBranch::kElseSuffix) {
-      Push(std::string_view(" else {"));
+    if (rewrite == ReadableBranch::kElseSuffix || rewrite == ReadableBranch::kElseLink) {
+      Push(std::string_view(rewrite == ReadableBranch::kElseLink ? " else " : " else {"));
       if (node.alternate)
         Push(ElideStatement{row.exit_in_alternate ? node.consequent : *node.alternate});
       Push(Statement{row.exit_in_alternate ? *node.alternate : node.consequent,at.depth});
@@ -5661,6 +5661,18 @@ class TreePrinter {
       Push(Statement{child,at.depth});return;
     }
     const auto depth = !root || private_scope ? at.depth + 1 : at.depth;
+    // The structural plan owns adjacency. Linked tests share one line
+    // at the arm boundary and only the final miss opens a suffix block.
+    const bool link = item_style == ReadableBranch::kElseLink;
+    const bool linked = (link || item_style == ReadableBranch::kElseSuffix) && at.index &&
+        Variables().readable.statements[
+        Tree().children[block.first_child + at.index - 1].value].branch == ReadableBranch::kElseLink;
+    if (link || linked) {
+      if (!link) Push(std::string_view("\n"));
+      Push(Statement{child, depth, BlockForm::kBraced, true, at.predicate_cases});
+      if (!linked) Push(Indent{depth});
+      return;
+    }
     PushListItem(child, depth, at.predicate_cases);
   }
   void PushListItem(StmtId child, std::size_t depth, bool predicate_cases = false) {
