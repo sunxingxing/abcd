@@ -1362,7 +1362,10 @@ class FamilyTrees {
       // Unpublish the checked plan before releasing its storage.
       if (const auto* topology = admitted_environments())
         Require(flow.original && flow.original->environments.get() == topology, FamilyTreeError::kContext);
-      auto close_cells = constructed.tree.conditional_binding_join ? evaluation.cells : nullptr;
+      // The phased join is attached to the tree only after capture scopes
+      // are preserved. Keep its cell proof alive across evaluation retirement.
+      const auto close_join = phase ? phase->Phases().ConditionalBindingJoin() : nullptr;
+      auto close_cells = close_join ? evaluation.cells : nullptr;
       phased_check.reset();
       evaluated.emplace<std::monostate>();
       auto sources = Take<InstructionSources, InstructionSourceError>(phase ?
@@ -1388,7 +1391,7 @@ class FamilyTrees {
       }
       if (prepares_classes)
         PreserveCaptureScopes(constructed.tree, flow, phase ? ClassCreator{*phase} : ClassCreator{function.Normal()});
-      if (phase) constructed.tree.conditional_binding_join = phase->Phases().ConditionalBindingJoin();
+      if (phase) constructed.tree.conditional_binding_join = close_join;
       const auto certify_close_frames = [&](ClassCreator creator, const ClassCaptureParent& parent,
                                             analysis::EntryFrameCount frames) {
         if (VerifyTerminalCloseFrame(*constructed.tree.conditional_binding_join, flow, frames)) {
