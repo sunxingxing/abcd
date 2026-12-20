@@ -144,6 +144,48 @@ void CheckControlSurface() {
   suffix.statements.push_back({BlockStmt{{7},7,0},{0}});
   suffix.statements.push_back({DebuggerStmt{},{0}});
   Check(Print(suffix).find("switch") == std::string::npos);
+  // Miss branches can be the consequent. Keep all six arm identities,
+  // including a default that is reached only after the third miss.
+  auto reversed = suffix;
+  std::get<BlockStmt>(reversed.statements[11].statement).child_count = 1;
+  std::get<BlockStmt>(reversed.statements[12].statement) = BlockStmt{{7},3,1};
+  for (unsigned i=0;i<3;++i) {
+    auto& test = std::get<IfStmt>(reversed.statements[1+3*i].statement);
+    std::swap(test.consequent,*test.alternate);
+    if (i==1) {
+      std::get<BinaryExpr>(reversed.expressions[test.condition.value].expression).operation =
+          analysis::BinaryOperator::kStrictNotEqual;
+    } else {
+      reversed.expressions.push_back({UnaryExpr{TreeUnary::kNot,test.condition},{0}});
+      test.condition = ExprId{static_cast<unsigned>(reversed.expressions.size()-1)};
+    }
+  }
+  const auto oriented = Print(reversed);
+  Check(oriented.find("switch (key)") != std::string::npos);
+  Check(oriented.find("case 0:") < oriented.find("return 1;"));
+  Check(oriented.find("return 1;") < oriented.find("case 1:"));
+  Check(oriented.find("case 2:") < oriented.find("return 3;"));
+  Check(oriented.find("return 3;") < oriented.find("default:"));
+  Check(oriented.find("default:") < oriented.find("debugger;"));
+  std::get<BinaryExpr>(reversed.expressions[6].expression).operation =
+      analysis::BinaryOperator::kStrictEqual;
+  Check(Print(reversed).find("switch") == std::string::npos);
+
+  auto generator = t;
+  generator.callable = CallableKind::kGenerator;
+  generator.generator_invocation_end.emplace();
+  Inputs native(generator);
+  native.b.literals.resize(1);
+  const auto generator_switch = [&] {
+    return BuildReadableStatements(generator,native.b,native.n,native.l,nullptr)
+        .statements[1].branch == ReadableBranch::kDispatch;
+  };
+  Check(generator_switch());
+  native.b.frame_markers.push_back({2});
+  Check(!generator_switch());
+  native.b.frame_markers.clear();
+  generator.callable = t.callable;
+  Check(!generator_switch());
   auto members = t;
   members.names.push_back(u"option");
   members.expressions.push_back({SymbolExpr{{0}},{0}});
