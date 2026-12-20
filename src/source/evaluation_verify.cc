@@ -699,7 +699,11 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
         visits[i] = EvaluationVisit::kDone; continue;
       }
       Require(placement.kind != EvaluationKind::kForInEvent, Error::kOwnership);
-      const bool nested = NestedLiteralUse(plan, {static_cast<std::uint32_t>(i)}).has_value();
+      // A private template array can also be nested in the template pair.
+      // Only a use consumed by the verified template may lose literal placement.
+      const auto nested_use = NestedLiteralUse(plan, {static_cast<std::uint32_t>(i)});
+      const bool nested = nested_use && !(TemplateOwned(plan, {static_cast<std::uint32_t>(i)}) &&
+                                          TemplateHidden(plan, *nested_use));
       Require(nested == (placement.kind == EvaluationKind::kNestedLiteral), Error::kOwnership);
       if (op.life != analysis::ValueLife::kLive) {
         Require(placement.kind == EvaluationKind::kRemoved && !placement.consumer && !placement.temporary,
