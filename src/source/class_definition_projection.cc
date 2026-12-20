@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "literal_plan.h"
 #include <algorithm>
 #include <new>
 #include <set>
@@ -337,6 +338,7 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
       }
     };
     const auto data_definition = [](const ValueOp& op) {
+      if (IsComputedDataDefinition(op.operation)) return !op.result && op.use_count == 3;
       const auto* mutation = std::get_if<ValueCopyProperties>(&op.operation);
       return op.use_count == 2 &&
           ((!op.result && std::holds_alternative<ValueOwnWrite>(op.operation)) ||
@@ -654,9 +656,14 @@ ProjectDefinitions(const analysis::ValueProgram& graph,
             const auto& mutation = graph.ops[field->value];
             if (!data_definition(mutation) || result.owners[field->value] ||
                 !order.Before(graph, *field, end.block, end.order)) return;
-            const auto& stored = graph.uses[mutation.first_use.value + 1];
+            const auto& stored = graph.uses[mutation.first_use.value + mutation.use_count - 1];
             require(stored.role == OperandRole::kStoredValue && stored.purpose == ReadPurpose::kOperand);
             pending.clear();
+            if (IsComputedDataDefinition(mutation.operation)) {
+              const auto& key = graph.uses[mutation.first_use.value + 1];
+              require(key.role == OperandRole::kKey && key.purpose == ReadPurpose::kOperand);
+              add(key.operand);
+            }
             add(stored.operand);
             for (std::size_t next = 0; next < pending.size(); ++next) {
               const auto value = pending[next];

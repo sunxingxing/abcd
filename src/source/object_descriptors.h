@@ -14,6 +14,7 @@ struct BufferPropertyIndex {
 };
 struct ObjectDataWrite {
   analysis::OpId operation;
+  std::optional<ComputedMemberKey> computed = {};
   bool operator==(const ObjectDataWrite&) const = default;
 };
 struct ObjectMutationDefinition {
@@ -32,6 +33,7 @@ using ObjectDescriptorValue =
 // Each occurrence requires its own ordered event. A prototype setter does
 // not define an own key, even if the object also defines "__proto__".
 [[nodiscard]] inline bool IsUnkeyedObjectDefinition(const ObjectDescriptorValue& value) {
+  if (const auto* data = std::get_if<ObjectDataWrite>(&value)) return data->computed.has_value();
   return std::holds_alternative<ComputedObjectMethod>(value) ||
       std::holds_alternative<ObjectMutationDefinition>(value);
 }

@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "literal_plan.h"
 #include "object_descriptor_file.h"
 
 #include <algorithm>
@@ -65,7 +66,7 @@ class Reader {
         -> std::optional<abc::PoolIndex> {
       const auto& operation = graph.ops[field.definition.value].operation;
       if (const auto* write = std::get_if<analysis::ValueOwnWrite>(&operation)) return write->name;
-      if (!std::holds_alternative<analysis::ValueCopyProperties>(operation)) Fail(Error::kInput);
+      if (!IsComputedDataDefinition(operation) && !std::holds_alternative<analysis::ValueCopyProperties>(operation)) Fail(Error::kInput);
       return std::nullopt;
     };
     for (const auto& field : result.projection.data_definitions) {
@@ -152,6 +153,11 @@ class Reader {
     for (const auto& field : result.projection.data_definitions) {
       if (const auto slot = field_slot(field)) {
         updates.push_back({field.allocation, key_name(*slot), field.order, ObjectDataWrite{field.definition}});
+      } else if (const auto& op = graph.ops[field.definition.value]; IsComputedDataDefinition(op.operation)) {
+        // A runtime key may alias any existing descriptor. Replay the
+        // occurrence at its proven position instead of merging by name.
+        updates.push_back({field.allocation, {}, field.order, ObjectDataWrite{field.definition,
+            ComputedMemberKey{analysis::UseId{op.first_use.value + 1}}}});
       } else {
         const auto& mutation = std::get<analysis::ValueCopyProperties>(graph.ops[field.definition.value].operation);
         updates.push_back({field.allocation, {}, field.order, ObjectMutationDefinition{field.definition, mutation.kind}});
