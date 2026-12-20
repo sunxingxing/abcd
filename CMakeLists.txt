@@ -5476,6 +5476,9 @@ if(BUILD_TESTING)
         add_test(NAME generator_yield_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_yield_reference.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
+        add_test(NAME retained_module_paths_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/retained_module_paths.mjs
+          $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME patch_module_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/patch_module.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")

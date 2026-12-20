@@ -338,18 +338,23 @@ class TreePrinter {
       : family_(&family), class_root_(member), class_key_(key), output_(output), scope_(scope), private_scope_(private_scope),
         inherited_concurrent_(concurrent), enclosing_names_(prepared) {}
   std::size_t PrintClassKey(ExprId expression, std::size_t offset) {
-    const auto& key = std::get<UnaryExpr>(Tree().expressions[expression.value].expression);
-    if (key.operation != TreeUnary::kClassKey || offset > std::numeric_limits<std::size_t>::max() - written_)
+    const auto& node = Tree().expressions[expression.value].expression;
+    const auto* key = std::get_if<UnaryExpr>(&node);
+    if ((key ? key->operation != TreeUnary::kClassKey : !std::holds_alternative<SymbolExpr>(node)) || offset > std::numeric_limits<std::size_t>::max() - written_)
       throw Error::kUnsupportedContext;
     const auto saved_written = written_;
     const auto saved_owner = current_, saved_depth = depth_;
     const auto start = written_ + offset;
     written_ = start;
     const auto pending = actions_.size();
-    BeginExpression(expression);
+    if (key) BeginExpression(expression);
+    else {
+      Result().approximate = true;
+      Append("/* APPROXIMATE: using the encoded callable as key. Original key expression unknown. */ ");
+    }
     Append("[");
     Push(std::string_view("]"));
-    Push(ExpressionOperand{key.operand, {ExpressionGrammar::kAssignmentValue}});
+    Push(ExpressionOperand{key ? key->operand : expression, {ExpressionGrammar::kAssignmentValue}});
     Drain(pending);
     const auto result = written_ - start;
     written_ = saved_written;

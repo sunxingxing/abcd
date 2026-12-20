@@ -183,7 +183,7 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
   if (writes < stores.size()) return {};
   const auto* storage = flow.environments.Find(allocation.environment);
   const OpId push{allocation.instruction};
-  if (!storage || storage->allocation.slots != writes ||
+  if (!storage || storage->allocation.slots > writes ||
       !std::holds_alternative<CapturedDepth>(storage->parent) ||
       push.value >= graph.ops.size()) return {};
   const auto& operation = graph.ops[push.value];
@@ -206,7 +206,7 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
   // re-enter the allocation or its prologue.
   if (CanReenterModuleHead(graph, operation.block, graph.ops[order->first->value].block)) return {};
   std::vector<std::uint8_t> slots;
-  slots.resize(writes);
+  slots.resize(storage->allocation.slots);
   const SendableClassStore* previous = nullptr;
   for (const auto& store : stores) {
     const auto& creation = graph.ops[store.creation.value];
@@ -243,6 +243,25 @@ std::optional<analysis::OpId> ProveNativeModuleStorage(const analysis::ValueProg
     }
     slots[store.slot.value] = 1;
     previous = &store;
+  }
+  if (writes > slots.size()) {
+    // Extra writes are assignments, never additional declarations. Only a
+    // previously installed class in this same entry head can own them.
+    std::vector<std::optional<OpId>> installed(slots.size());
+    for (const auto& store : stores) installed[store.slot.value] = store.store;
+    std::size_t assignments = 0;
+    for (const auto& site : flow.bindings) {
+      const auto& op = graph.ops[site.instruction];
+      if (!std::holds_alternative<SendableStore>(op.operation)) continue;
+      const auto slot = site.binding.slot.value;
+      if (site.binding.environment != decltype(site.binding.environment){allocation.environment} ||
+          slot >= slots.size()) return {};
+      const auto initial = installed[slot];
+      if (!initial || initial->value == site.instruction) continue;
+      if (!order.Before(graph, *initial, op.block, op.order)) return {};
+      ++assignments;
+    }
+    if (assignments != writes - slots.size()) return {};
   }
   requires_census = !prologue;
   return push;

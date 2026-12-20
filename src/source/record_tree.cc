@@ -1437,7 +1437,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
           const auto local = slot - external;
           const bool class_read = declarations[local] == Declaration::kClass;
           if (alias.local == class_read ||
-              alias.access != (class_read ? ModuleAccess::kReadOnly : ModuleAccess::kMutable) ||
+              (!class_read && alias.access != ModuleAccess::kMutable) ||
               symbol.kind != (class_read ? BindingKind::kModule : BindingKind::kLocal) ||
               symbol.evidence != class_scope.module_local_evidence[local] ||
               (!class_read && declarations[local] != Declaration::kAbsent) ||
@@ -1445,7 +1445,7 @@ static RecordSourceResult BuildRecordTreePlan(const corpus::AbcFile& file, const
               symbol.name.value >= root.names.size() || root.names[symbol.name.value] != class_scope.module_local_names[local])
             return fail_with(Error::kModule, RecordModuleProofError::kSymbolBinding);
           // BindSendableModuleDeclarations already verified the exact class
-          // creation, name and top-level declaration owning this read-only alias.
+          // creation, name and top-level declaration owning this alias.
           declarations[local] = class_read ? Declaration::kDeclared : Declaration::kBinding;
           symbol_slots[alias.symbol.value] = local;
         }

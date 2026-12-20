@@ -320,10 +320,15 @@ std::variant<std::monostate, CreatorClassFailure> CollectCreatorClassDemands(
       const auto* constructor = context.ConstructorSite();
       const auto* member = context.ClassSite();
       const auto* function = context.CreationSite();
-      q.Require(constructor || member || function, Error::kCreation);
+      // A private method closes over the frame at template installation,
+      // not at an ordinary definefunc or a public member creation.
+      const auto* klass = context.ClassContext();
+      const auto* installed = klass ? klass->TemplateSite() : nullptr;
+      q.Require(constructor || member || function || installed, Error::kCreation);
       q.Require((constructor ? constructor->creator
                  : member    ? member->creator
-                             : function->creator) == input.creator.Method(),
+                             : function  ? function->creator
+                             : installed->creator) == input.creator.Method(),
                 Error::kCreation);
       const auto site = input.creator.Site(context);
       q.Require(site.has_value(), Error::kCreation);

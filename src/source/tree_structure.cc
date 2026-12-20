@@ -1006,7 +1006,8 @@ class StructureCheck {
         const auto id = tree_.arguments[slot];
         RequireTree(id.value < tree_.expressions.size(), Error::kRange);
         const auto* key = std::get_if<UnaryExpr>(&tree_.expressions[id.value].expression);
-        RequireTree(key && key->operation == TreeUnary::kClassKey, Error::kUnsupportedSyntax);
+        RequireTree((key && key->operation == TreeUnary::kClassKey) ||
+            std::holds_alternative<SymbolExpr>(tree_.expressions[id.value].expression), Error::kUnsupportedSyntax);
         return id;
       }
       if (const auto* snapshot = std::get_if<ArgumentSnapshotExpr>(&syntax)) {

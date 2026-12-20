@@ -55,13 +55,16 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
     std::optional<ParentModuleInput> input_modules;
     if (parent.Normal())
       input_modules.emplace(ParentModuleInput{parent.Normal()->input, {site.value}});
+    // The initializer may combine a static block with private fields.
+    // Borrow the same installation window as the ordinary field reader.
+    const auto* installation = parent.PrivateClassAt(call.creation);
     auto read = ReadFunctionFamily(
         file, header, index, lookup, roles, functions, initializer->Position(),
         parent.Identity(), modules.context, initializer, modules.owner,
         FamilyClassMode::kRetainDescendants, input_modules ? &*input_modules : nullptr, {},
-        parent.Phase() ? parent : ClassCreator{nullptr}, &classes,
+        (parent.Phase() || installation) ? parent : ClassCreator{nullptr}, &classes,
         nullptr, ClassRootBinding::kRequirements, modules.destination, modules.iterator_surface,
-        modules.lexical_bindings, modules.sendable_slots ? &*modules.sendable_slots : nullptr);
+        modules.lexical_bindings, modules.sendable_slots ? &*modules.sendable_slots : nullptr, installation);
     auto* family = std::get_if<FileFamily>(&read);
     if (const auto* error = std::get_if<FamilyFileFailure>(&read))
       failure.input_failure = ClassSelfInputCause(*error);
@@ -87,7 +90,7 @@ static ClassSelfInitializationDiagnostic PrepareClassSelfInitialization(
         call.creation, parent.Identity(), nullptr, nullptr,
         definitions, {static_cast<std::uint32_t>(family->members.size())},
         RecoveryMode::kCompleteOnly, nullptr, ClassRootBinding::kRequirements,
-        nullptr, modules, FamilyClassMode::kRetainDescendants, nullptr,
+        nullptr, modules, FamilyClassMode::kRetainDescendants, installation,
         ClassFieldInput::kFamily);
     auto* members = std::get_if<ClassPreparation>(&prepared);
     if (const auto* error = std::get_if<ClassTreeFailure>(&prepared))

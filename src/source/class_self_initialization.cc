@@ -88,6 +88,7 @@ enum class RootRole : std::uint8_t {
   kInstanceInitializer,
   kConstructor,
   kLiteralMember,
+  kPrivateTemplate,
   kDefinedMember
 };
 using RootKey =
@@ -314,6 +315,15 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
     expected.emplace_back(RootRole::kLiteralMember, input.call.creation.value,
                           member->target.value, member->property);
   }
+  // Private templates share an installation operation. Each ordinal
+  // contributes its own capture and write obligations to the census.
+  if (const auto& installed = layout->installed_methods) {
+    for (const auto& method : installed->table->methods) {
+      q.Require(method.target.value < input.index.methods.size(), Error::kOccurrence);
+      q.Append(expected, RootKey{RootRole::kPrivateTemplate, installed->operation.value,
+          input.index.methods[method.target.value].offset.value, method.ordinal});
+    }
+  }
   std::vector<std::optional<RootKey>> defined_members;
   q.Reserve(defined_members, graph.ops.size());
   defined_members.resize(graph.ops.size());
@@ -381,6 +391,13 @@ ClassSelfInitialization Derive(const ClassSelfInitializationInput& input,
                 Error::kOccurrence);
       actual.emplace_back(RootRole::kInstanceInitializer, creation.value,
                           root.context.Target().value, 0);
+    } else if (const auto* context = root.context.ClassContext(); context && context->TemplateSite()) {
+      const auto& method = *context->TemplateSite();
+      const auto& installed = layout->installed_methods;
+      q.Require(installed && installed->operation == creation && installed->pc == method.installation &&
+          method.creator == parent.Method() && method.target == root.context.Target() &&
+          method.class_site == layout->creation.original_pc.value_or(layout->creation.pc), Error::kOccurrence);
+      actual.emplace_back(RootRole::kPrivateTemplate, creation.value, method.target.value, method.ordinal);
     } else {
       const auto* c = root.context.ConstructorSite();
       const auto* m = root.context.ClassSite();

@@ -23,6 +23,7 @@
 #include "literal_field_forest.h"
 #include "carried_slot.h"
 #include "class_key_operands.h"
+#include "direct_class_key.h"
 #include "phased_derived_projection.h"
 
 #include <array>
@@ -502,8 +503,14 @@ class ForestBuilder {
           const auto* binding = std::get_if<SendableModuleStoreConstant>(&constants_.operations[i]);
           Require(binding && !store->address.depth.value && store->address.slot == binding->slot &&
               op.use_count == 1, Error::kConstant);
-          forest_.SetInitialization(operation, ModuleReference(binding->target));
-          forest_.operations[i] = Use(op.first_use, origin);
+          const auto symbol = ModuleReference(binding->target);
+          const auto value = Use(op.first_use, origin);
+          if (binding->form == SendableModuleStoreConstant::Form::kClassAssignment)
+            forest_.operations[i] = Add(AssignmentExpr{SymbolTarget{symbol}, value}, origin);
+          else {
+            forest_.SetInitialization(operation, symbol);
+            forest_.operations[i] = value;
+          }
           return;
         }
         if (literal_object) {
@@ -982,6 +989,16 @@ class ForestBuilder {
         const auto expression = forest_.operations[key.conversion.value];
         Require(expression.has_value(), Error::kOwnership);
         arguments_.push_back(*expression);
+      }
+    }
+    if (!keys.count) {
+      keys.first = static_cast<std::uint32_t>(arguments_.size());
+      for (const auto& member : (*definition)->definitions) {
+        if (!DirectClassKey(graph_, member.site)) continue;
+        Require(arguments_.size() < arguments_.capacity(), Error::kResourceLimit);
+        const auto use = std::get<ComputedMemberKey>(member.site.key).use;
+        arguments_.push_back(Use(use, origin));
+        ++keys.count;
       }
     }
     forest_.operations[i] = Add(ClassExpr{*definition, absent ? std::nullopt :

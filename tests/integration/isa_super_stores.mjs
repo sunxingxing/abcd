@@ -6,6 +6,28 @@ import {readFile} from 'node:fs/promises';
 const load=async p=>import('data:text/javascript;base64,'+Buffer.from(await readFile(p)).toString('base64'));
 const sources=await Promise.all(process.argv.slice(2,4).map(p=>readFile(p,'utf8')));
 let cases=0;
+const modules = await Promise.all(process.argv.slice(2,4).map(load));
+if (modules[0].f) {
+  for (const {f} of modules) {
+    for (const fail of [false, true]) {
+      const home = f();
+      const receiver = {};
+      const value = {};
+      const marker = new Error('setter');
+      const calls = [];
+      Object.setPrototypeOf(home, {set value(v) {
+        calls.push(this === receiver && v === value);
+        if (fail) throw marker;
+      }});
+      const call = () => home.setValue.call(receiver, value);
+      if (fail) assert.throws(call, e => e === marker);
+      else assert.equal(call(), undefined);
+      assert.deepEqual(calls, [true]);
+    }
+  }
+  console.log(JSON.stringify({cases:2}));
+  process.exit(0);
+}
 for(const fail of [false,true])for(const value of [undefined,null,0,-0,NaN,1n,'x',{}]) {
  const run=async text=>{const {A}=await import('data:text/javascript;base64,'+Buffer.from(text+'\n//'+cases).toString('base64'));const trace=[];const receiver=new A();
   const proto={};Object.defineProperty(proto,'value',{set(v){trace.push(['set',this===receiver?'instance':this===A?'static':'wrong',v]);if(fail)throw Error('setter');},configurable:true});Object.setPrototypeOf(A.prototype,proto);Object.setPrototypeOf(A,proto);
