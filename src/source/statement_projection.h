@@ -6,6 +6,7 @@
 
 #include "../phase_arena.h"
 #include "binding_initializer.h"
+#include "discarded_read.h"
 #include "loop_syntax.h"
 #include "nullish_syntax.h"
 
@@ -64,6 +65,15 @@ inline bool ReplacedStatement(StmtId id, const BindingInitializers& bindings,
 inline bool Projected(StmtId id, const BindingInitializers& bindings, const NullishSyntax& nullish,
                       const LoopSyntax& loops) {
   return bindings.statements[id.value] || ReplacedStatement(id, bindings, nullish, loops);
+}
+// A boundary-only cursor entry still owns its original source position.
+// Do not let a competing statement or loop projection disappear with it.
+inline bool BoundaryOnlyExpression(const FunctionTree& tree, const BindingInitializers& bindings,
+                                   const NullishSyntax& nullish, const LoopSyntax& loops, StmtId id) {
+  if (!std::holds_alternative<ExpressionStmt>(tree.statements[id.value].statement)) return false;
+  return (bindings.omitted[id.value] || DiscardedInvocationRead(tree,id).has_value()) &&
+      !bindings.statements[id.value] && !HasStatementProjection(id,bindings,nullish) &&
+      !loops.initializer_owners[id.value] && !loops.tail_starts[id.value];
 }
 }  // namespace abcd::source
 #endif

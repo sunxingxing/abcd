@@ -81,9 +81,7 @@ BracePlan BuildBracePlan(const StatementProjection& projection) {
       for(std::uint32_t j=0;j<end;++j){
         const auto child=tree.children.at(block->first_child+j);
         const auto& statement=tree.statements.at(child.value).statement;
-        if (transparent && BindingElidesExpression(tree,bindings,child) &&
-            !bindings.statements[child.value] && !HasStatementProjection(child,bindings,nullish) &&
-            !loops.initializer_owners[child.value] && !loops.tail_starts[child.value]) continue;
+        if (transparent && BoundaryOnlyExpression(tree,bindings,nullish,loops,child)) continue;
         if (alternate) {
           ++visible;
           single_if = std::holds_alternative<IfStmt>(statement);

@@ -202,6 +202,36 @@ void CheckControlSurface() {
   const auto text = Print(t);
   Check(text.find("switch (key)") != std::string::npos);
   Check(text.find("case 2:") != std::string::npos);
+  // A lexical case is evaluated only after the preceding miss. A TDZ
+  // guard must remain live, but cannot reenter and change the selector.
+  {
+    auto names = t;
+    names.names.push_back(u"tag");
+    names.symbols.push_back({{1},{1},BindingKind::kLocal,DeclarationKind::kLet,
+                             NameEvidence::kSynthesized,{}});
+    names.expressions[1].expression = SymbolExpr{{1}};
+    Inputs facts(names);
+    facts.b.literals.resize(2);
+    facts.b.evaluations[1] = ExpressionEvaluation::kRequired;
+    const auto selected = [&] {
+      return BuildReadableStatements(names,facts.b,facts.n,facts.l,nullptr)
+          .statements[1].branch == ReadableBranch::kDispatch;
+    };
+    Check(selected());
+    auto& read = std::get<SymbolExpr>(names.expressions[1].expression);
+    read.loading = analysis::ModuleLoading::kLazy;
+    Check(!selected());
+    read.loading = analysis::ModuleLoading::kOrdinary;
+    read.approximate_import = true;
+    Check(!selected());
+    read.approximate_import = false;
+    names.symbols[1].kind = BindingKind::kModule;
+    Check(!selected());
+    names.symbols[1].kind = BindingKind::kCapture;
+    Check(selected());
+    facts.b.evaluations[0] = ExpressionEvaluation::kRequired;
+    Check(!selected());
+  }
   // A trailing action after the last if/else is reachable only from
   // that alternate. Flattening all three tests would run it on a hit
   // in either of the first two arms.
@@ -221,6 +251,25 @@ void CheckControlSurface() {
   suffix.statements.push_back({BlockStmt{{7},7,0},{0}});
   suffix.statements.push_back({DebuggerStmt{},{0}});
   Check(Print(suffix).find("switch") == std::string::npos);
+  {
+    auto projected = suffix;
+    projected.statements[13].statement = ExpressionStmt{{0}};
+    Inputs evidence(projected);
+    evidence.b.literals.resize(1);
+    const auto selected = [&] {
+      return BuildReadableStatements(projected,evidence.b,evidence.n,evidence.l,nullptr)
+          .statements[1].branch == ReadableBranch::kDispatch;
+    };
+    // An ignored parameter read is a source boundary. A real suffix
+    // or a loop-owned operation cannot be folded into the dispatch.
+    Check(selected());
+    projected.statements[13].statement = ExpressionStmt{{3}};
+    Check(!selected());
+    evidence.b.omitted[13] = true;
+    Check(selected());
+    evidence.l.initializer_owners[13] = StmtId{1};
+    Check(!selected());
+  }
   // Miss branches can be the consequent. Keep all six arm identities,
   // including a default that is reached only after the third miss.
   auto reversed = suffix;
@@ -2818,6 +2867,44 @@ void CheckGuardedDispatch() {
       analysis::BinaryOperator::kStrictEqual;
   Check(Print(t).find("switch (") == std::string::npos);
 }
+void CheckExitLadder() {
+  auto t = Branch(0);
+  constexpr unsigned count = 16;
+  t.labels = {{1}};
+  t.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  t.statements[0].statement = BlockStmt{{1},0,1};
+  t.statements.push_back({BlockStmt{{2},1,count+1,LabelId{0}},{0}});
+  t.children = {{1}};
+  for (unsigned i=0; i<count; ++i) {
+    const auto test = 2+4*i;
+    t.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+    t.expressions.push_back({TreeLiteral{BooleanLiteral{i%2==0}},{0}});
+    t.children.push_back({test});
+    t.statements.push_back({IfStmt{{i},{test+1},{}},{0}});
+    t.statements.push_back({BlockStmt{{3+i},count+2+i*2,2},{0}});
+    t.statements.push_back({DebuggerStmt{},{0}});
+    t.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+  }
+  t.children.push_back({2+4*count});
+  t.statements.push_back({DebuggerStmt{},{0}});
+  for (unsigned i=0; i<count; ++i) {
+    t.children.push_back({4+i*4});
+    t.children.push_back({5+i*4});
+  }
+  const auto plan = Plan(t);
+  Check(plan.statements[1].omit_label);
+  for (unsigned i=0; i<count; ++i) {
+    Check(plan.statements[2+4*i].branch == (i+1<count ? ReadableBranch::kElseLink : ReadableBranch::kElseSuffix));
+    Check(plan.statements[5+4*i].omit_break);
+  }
+  const auto text = Print(t);
+  Check(text.find("exit") == std::string::npos);
+  Check(text.find("} else if (false)") != std::string::npos);
+  Check(text.find("} else {") == text.rfind("} else {") && text.find("} else {") != std::string::npos);
+  // A real action on the miss path must not be absorbed by the next arm.
+  std::swap(t.children[5],t.children[count+1]);
+  Check(Plan(t).statements[2].branch != ReadableBranch::kElseLink);
+}
 void CheckGuardAlternatives() {
   auto t = Branch(0);
   for (unsigned parent : {1U,2U,3U,3U})
@@ -3584,6 +3671,7 @@ int main(int argc,char**){
  CheckSearchCompletion();
  CheckFallthroughCases();
  CheckGuardedDispatch();
+ CheckExitLadder();
  CheckGuardAlternatives();
  CheckLiftedAlternative();
  CheckMovedAlternative();

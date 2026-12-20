@@ -1469,8 +1469,27 @@ struct Continuations {
           }
         }
       }
-      if (!safe || tests.empty() || tests.size() + extra_exits + removed[key] != uses[key] ||
-          tests.size() + facts[id.value].depth > 10) continue;
+      if (!safe || tests.empty() || tests.size() + extra_exits + removed[key] != uses[key]) continue;
+      // Adjacent populated tests leaving this exact owner on a hit
+      // already form a single ordered decision. Each miss enters only
+      // the next test. The last miss owns the default. Prove that adding
+      // the default arm cannot deepen the original region, irrespective
+      // of how many tests there are.
+      const auto ladder = [&] {
+        if (tests.size() < 2 || tests.size() >= block->child_count || extra_exits ||
+            !facts[id.value].plain_scope || !protected_transfers) return false;
+        const auto last = At(*block,block->child_count-1);
+        if (!Simple(last) || facts[last.value].depth >= facts[id.value].depth) return false;
+        auto offset = block->child_count - 1U - static_cast<std::uint32_t>(tests.size());
+        for (const auto& [test, choice] : tests) {
+          const auto* branch = Get<IfStmt>(test);
+          if (!branch || choice.branch != Style::kKeep || At(*block,offset++) != test) return false;
+          const auto arm = Row(test).branch == Style::kInvert ? *branch->alternate : branch->consequent;
+          if (OnlyExit(arm,id)) return false;
+        }
+        return true;
+      }();
+      if (!ladder && tests.size() + facts[id.value].depth > 10) continue;
       if (keep_scope && tests.front().first == At(*block,0)) {
         const auto& [head,choice] = tests.front();
         if (choice.branch == Style::kGuardSuffix) continue;
@@ -1531,7 +1550,7 @@ struct Continuations {
         if (OnlyExit(arm,id)) row.branch = Style::kGuardSuffix;
         else {
           const auto& body = *Get<BlockStmt>(arm);
-          row.branch = Style::kElseSuffix;
+          row.branch = ladder && test != tests.back().first ? Style::kElseLink : Style::kElseSuffix;
           Row(At(body,body.child_count-1)).omit_break = true;
         }
       }
@@ -3249,7 +3268,7 @@ struct Continuations {
           if (else_position) {
             bool preceding = false;
             for (std::uint32_t i = 0; i < block->child_count; ++i) {
-              if (Hidden(At(*block,i))) continue;
+              if (BoundaryOnlyExpression(tree,bindings,nullish,loops,At(*block,i))) continue;
               if (preceding) { pending.push_back(arm); return; }
               preceding = true;
             }
@@ -3473,7 +3492,7 @@ struct StructuredBranches {
     if (!Native(cmp->left)) return {};
     // Forwarding is already proved by the binding pass. Inspect the
     // actual producer while keeping the original operand as the case
-    // evaluation site. Dynamic names still need closed selector storage.
+    // evaluation site. Reentrant keys still need closed selector storage.
     const auto operand = CaseOperand<MemberExpr, SymbolExpr, TreeLiteral>(cmp->right);
     if (!operand) return {};
     const auto& left = tree.expressions[cmp->left.value].expression;
@@ -3497,10 +3516,33 @@ struct StructuredBranches {
         kind != BindingKind::kCompilerTemporary) return {};
     const auto& right = tree.expressions[operand->value].expression;
     if (std::holds_alternative<TreeLiteral>(right)) return binding;
-    const auto* constant = std::get_if<SymbolExpr>(&right);
-    if (constant && constant->loading == analysis::ModuleLoading::kOrdinary &&
-        !bindings.literals.empty() && bindings.ReadLiteral(*operand,constant->symbol) &&
-        bindings.evaluations[operand->value] == ExpressionEvaluation::kInert) return binding;
+    if (const auto* name = std::get_if<SymbolExpr>(&right);
+        name && name->loading == analysis::ModuleLoading::kOrdinary && !bindings.literals.empty()) {
+      if (bindings.ReadLiteral(*operand,name->symbol)) {
+        if (bindings.evaluations[operand->value] == ExpressionEvaluation::kInert) return binding;
+      } else if (name->domain == analysis::ModuleDomain::kOrdinary && !name->approximate_import) {
+        // A declarative read can throw on TDZ, but the case evaluates it
+        // at exactly the original miss. On success neither the read nor
+        // strict comparison can change the selector before the next test.
+        // Only the selector read is elided. Never cache the case value.
+        const auto source = bindings.ReadBinding(*operand,name->symbol);
+        if (source != binding && source == name->symbol) {
+          switch (tree.symbols[source.value].kind) {
+            case BindingKind::kLocal:
+            case BindingKind::kParameter:
+            case BindingKind::kCompilerTemporary:
+            case BindingKind::kCapture:
+            case BindingKind::kCaptureRequirement:
+            case BindingKind::kCatchParameter:
+            case BindingKind::kClassInner:
+            case BindingKind::kFunctionSelf:
+              return binding;
+            case BindingKind::kModule:
+              break;
+          }
+        }
+      }
+    }
 
     // A named case may run a getter. Preserve each lookup at its original
     // position, and require the selector to be inaccessible to the getter.
@@ -3963,17 +4005,18 @@ struct StructuredBranches {
     run.clear();
     auto id = head;
     const auto* list = &block;
+    auto end = block.child_count;
     std::size_t boundary = 0;
     bool nested = false, negative = false;
     for (;;) {
       // Entering the next alternate consumes its entire wrapper. A
       // statement after a nested if/else belongs only to that wrapper,
       // never to earlier cases. Keep the whole suffix in the default.
-      if (nested && branch->alternate && first + 1 != list->child_count) break;
+      if (nested && branch->alternate && first + 1 != end) break;
       const auto arms = CaseArms(*branch, reversed);
       const auto arm = Classify(arms.consequent);
       if (arm == Arm::kUnsafe || (!branch->alternate && arm != Arm::kTerminal &&
-          !(nested && first + 1 == list->child_count))) break;
+          !(nested && first + 1 == end))) break;
       run.push_back({id, reversed, arm == Arm::kFallsThrough});
       if (arms.alternate) {
         const auto* wrapper = control.Get<BlockStmt>(*arms.alternate);
@@ -3981,13 +4024,18 @@ struct StructuredBranches {
             !control.facts[arms.alternate->value].plain_scope) break;
         boundary = run.size();
         list = wrapper;
+        // Only a nested wrapper is consumed wholesale. Preserve its
+        // original cursor range while proving the last visible test.
+        end = list->child_count;
+        while (end && BoundaryOnlyExpression(tree,bindings,nullish,loops,control.At(*list,end-1))) --end;
         nested = true;
         first = 0;
       } else {
         ++first;
       }
-      while (first < list->child_count && control.Hidden(control.At(*list,first))) ++first;
-      if (first == list->child_count) break;
+      while (first < end && BoundaryOnlyExpression(tree,bindings,nullish,loops,control.At(*list,first)))
+        ++first;
+      if (first == end) break;
       id = control.At(*list,first);
       branch = Branch(id);
       if (!branch) break;
@@ -3995,7 +4043,7 @@ struct StructuredBranches {
       if (CaseSequence(branch->condition, false, reversed) != key) {
         // The final inequality is the default path. Its matching value
         // must skip that body just like all preceding empty arms.
-        if (nested && first + 1 == list->child_count && !branch->alternate && CaseSequence(branch->condition, false, true) == key &&
+        if (nested && first + 1 == end && !branch->alternate && CaseSequence(branch->condition, false, true) == key &&
             Classify(branch->consequent) != Arm::kUnsafe) {
           negative = true;
           run.push_back({id, false, false});
@@ -4005,7 +4053,7 @@ struct StructuredBranches {
     }
     // A nested alternate may contain several consecutive guards. Only
     // flatten it if the whole statement list belongs to this dispatch.
-    if (nested && !negative && first < list->child_count && run.size() > boundary &&
+    if (nested && !negative && first < end && run.size() > boundary &&
         !std::get<IfStmt>(tree.statements[run.back().id.value].statement).alternate) {
       // Retain this alternate as the default, including its unmatched suffix.
       run.resize(boundary);
