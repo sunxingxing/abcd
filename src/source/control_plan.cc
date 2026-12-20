@@ -29,9 +29,9 @@ struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false
 struct DecisionTail { ControlId predicate, fallback; bool declaration; };
 // One table per relation. Entry dominance, all-path postdominance and
 // lexical regions have different parents even on the same graph.
-class RegionTree {
+class AncestorIndex {
  public:
-  explicit RegionTree(std::pmr::memory_resource* memory) : depth_(memory), up_(memory) {}
+  explicit AncestorIndex(std::pmr::memory_resource* memory) : depth_(memory), up_(memory) {}
   void Initialize(std::uint32_t root, std::size_t levels) {
     levels_ = levels;
     depth_.resize(root + 1);
@@ -77,11 +77,53 @@ class RegionTree {
 // An edge controls the half-open path [target, ipdom(source)) on the
 // postdominator tree. No materialized quadratic lists of dependent pairs.
 struct ControlDependenceIndex {
-  const RegionTree& post;
+  const AncestorIndex& post;
   bool Controls(ControlLink edge, std::uint32_t node) const {
     return post.Depth(node) > post.Depth(post.Parent(edge.source.value)) &&
            post.Common(node, edge.target.value) == node;
   }
+};
+
+// Conservative, node-bounded SESE regions of the acyclic control view.
+// The real exit is excluded. Mutual immediate dominance/postdominance
+// proves there can be no second entry into the interior: it could reach
+// the exit without crossing the header. A virtual exit proves no such fact.
+class RegionTree {
+ public:
+  RegionTree(const AncestorIndex& dom, const AncestorIndex& post,
+             std::pmr::memory_resource* memory)
+      : dom_(dom), post_(post), enclosing_(memory) {}
+  void Build(ControlGraphView graph, std::span<const std::uint32_t> order) {
+    root_ = graph.NodeCount();
+    enclosing_.resize(root_ + 1, root_);
+    // A dominator precedes every dominated node. At the exclusive
+    // boundary pop the region instead of inheriting its header.
+    for (const auto id : order) {
+      const auto parent = dom_.Parent(id);
+      enclosing_[id] = enclosing_[parent];
+      if (parent == root_ || graph.Node({parent}).arc_count != analysis::kMaxNormalSuccessors)
+        continue;
+      const auto stop = post_.Parent(parent);
+      if (stop != root_ && stop != id && dom_.Parent(stop) == parent)
+        enclosing_[id] = parent;
+    }
+  }
+  // A branch whose two edges target the same vertex has no interior.
+  // Query by the first nonempty arm, including a one-sided conditional.
+  std::optional<std::uint32_t> Join(ControlGraphView graph, std::uint32_t header) const {
+    const auto block = graph.Node({header});
+    if (block.arc_count != analysis::kMaxNormalSuccessors) return {};
+    const auto stop = post_.Parent(header);
+    const auto a = graph.Arc(block.first_arc).target.value;
+    const auto inside = a == stop ? graph.Arc({block.first_arc.value + 1}).target.value : a;
+    if (enclosing_[inside] != header) return {};
+    return stop;
+  }
+ private:
+  const AncestorIndex& dom_;
+  const AncestorIndex& post_;
+  std::pmr::vector<std::uint32_t> enclosing_;
+  std::uint32_t root_ = 0;
 };
 
 // The entry of a predicate prefix has exactly one incoming arc. Store its
@@ -93,6 +135,7 @@ struct PredicateGraph {
   std::pmr::vector<std::optional<ControlArcId>> query;
   std::pmr::vector<std::uint32_t> decisions;
   bool regional = false;
+  bool crosses_region = false;
 };
 }  // namespace
 }  // namespace abcd::source
@@ -135,6 +178,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     Order();
     NormalPostdominators();
     TerminalRegions();
+    boundaries_.Build(graph_, order_);
     IndexPredicates();
     Postdominators();
     CompleteFollows();
@@ -351,6 +395,20 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto id = order_[i - 1];
       const auto& block = graph_.Node({id});
       std::uint32_t join = exit_;
+      // Inside a strict region every normal path reaches the same real
+      // boundary. No interior arm can be a straight private terminal.
+      // Refined abrupt layouts are separate proposals; keep their census.
+      const auto boundary = refined_ ? std::nullopt : boundaries_.Join(graph_, id);
+      if (boundary) {
+        parent_[id] = *boundary;
+        regions_.Attach(id, *boundary);
+        // The only ancestry dependency of a closed region is its exit.
+        if (owned_[*boundary]) {
+          owned_[id] = 1;
+          affected_.push_back(id);
+        }
+        continue;
+      }
       std::uint8_t continuing = 0;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
@@ -449,10 +507,20 @@ class MethodAnalysisContext::StructuralRecovery final {
         predicates_.query[target] = arc;
         // An adjacent matching test is its own nearest predicate under
         // every lexical layout. Do not traverse the follow tree for it.
-        if (child.arc_count != analysis::kMaxNormalSuccessors ||
-            (graph_.Arc(child.first_arc).target.value != shared &&
-             graph_.Arc({child.first_arc.value + 1}).target.value != shared))
+        const auto matches = [&](const ControlVertex& test) {
+          return test.arc_count == analysis::kMaxNormalSuccessors &&
+              (graph_.Arc(test.first_arc).target.value == shared ||
+               graph_.Arc({test.first_arc.value + 1}).target.value == shared);
+        };
+        if (matches(child)) continue;
+        // A closed conditional prefix can be consumed as one evaluation
+        // region. Its interior cannot transfer to the sibling directly.
+        const auto stop = boundaries_.Join(graph_, target);
+        if (stop && child.prefix != ControlPrefixPlacement::kExcluded && matches(graph_.Node({*stop}))) {
+          predicates_.crosses_region = true;
+        } else {
           predicates_.regional = true;
+        }
       }
     }
   }
@@ -563,7 +631,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     // linear evaluation without a suffix walk per branch. Independent roots
     // and shared predecessors stop ownership, even in a projected view.
     if (predicates_.decisions.empty()) return;
-    const auto regional = predicates_.regional ? RegionalPredicates()
+    const bool walk = predicates_.regional || (refined_ && predicates_.crosses_region);
+    const auto regional = walk ? RegionalPredicates()
         : std::pmr::vector<RegionalPredicate>{&scratch_};
     // Downstream reductions precede their users. An accepted decision
     // contributes its tail in O(1), without re-walking the nested chain.
@@ -573,8 +642,14 @@ class MethodAnalysisContext::StructuralRecovery final {
         const auto evaluate = graph_.Arc({node.first_arc.value + e}).target.value;
         const auto shared = graph_.Arc({node.first_arc.value + (1 - e)}).target.value;
         if (!predicates_.query[evaluate]) continue;
-        const auto candidate = predicates_.regional ? regional[evaluate]
-            : RegionalPredicate{ControlId{evaluate}, false};
+        auto candidate = walk ? regional[evaluate] : RegionalPredicate{ControlId{evaluate}, false};
+        if (!walk && predicates_.crosses_region) {
+          const auto prefix = graph_.Node({evaluate});
+          if (graph_.Arc(prefix.first_arc).target.value != shared &&
+              graph_.Arc({prefix.first_arc.value + 1}).target.value != shared)
+            candidate = {ControlId{post_.Parent(evaluate)},
+                         prefix.prefix == ControlPrefixPlacement::kLinearDeclaration};
+        }
         if (!candidate.id) continue;
         const auto predicate = *candidate.id;
         // A refined lexical follow may skip an abrupt arm. It does not prove
@@ -889,8 +964,9 @@ class MethodAnalysisContext::StructuralRecovery final {
   std::pmr::vector<std::optional<std::uint32_t>> capture_depth_{&scratch_};
   ControlPlan plan_;
   std::pmr::vector<std::uint32_t> indegree_{&scratch_}, order_{&scratch_}, parent_{&scratch_};
-  RegionTree dominance_{&scratch_}, post_{&scratch_}, regions_{&scratch_}, completion_{&scratch_};
+  AncestorIndex dominance_{&scratch_}, post_{&scratch_}, regions_{&scratch_}, completion_{&scratch_};
   ControlDependenceIndex control_{post_};
+  RegionTree boundaries_{dominance_, post_, &scratch_};
   PredicateGraph predicates_{&scratch_};
   bool completion_ready_ = false;
   std::pmr::vector<std::uint8_t> owned_{&scratch_}, shared_terminal_{&scratch_}, closed_suffix_{&scratch_}, private_terminal_{&scratch_}, straight_terminal_{&scratch_}, all_abrupt_{&scratch_};
