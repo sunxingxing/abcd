@@ -2555,11 +2555,35 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
       // Release SSA before checking catch inputs and reuse its original graph.
       const auto implicit_exit = asynchronous
           ? std::optional{code[explicit_exit.value_or(handler - kAsyncExitSize)].offset} : std::nullopt;
+      bool indexed_async_writes = false;
+      const auto cover_async_writes = [&] {
+        if (!asynchronous || indexed_async_writes) return;
+        indexed_async_writes = true;
+        // A direct yield with no RETURN cleanup has no source observer
+        // inside its protocol. Its role-specific NEXT and handler probes
+        // independently cover native paths bypassing each private write.
+        for (const auto& site : result.yields) {
+          const auto& region = site.origin;
+          if (region.return_route || !region.private_registers) continue;
+          const auto* roles = std::get_if<analysis::AsyncYieldRegisters>(&*region.private_registers);
+          if (!roles) continue;
+          if (covered.empty()) covered.resize(code.size());
+          auto at = std::ranges::lower_bound(code, region.create, {}, &abc::BodyInstruction::offset);
+          for (; at != code.end() && at->offset < region.continuation; ++at) {
+            const auto i = static_cast<std::size_t>(at - code.begin());
+            if (protocol[i] != ProtocolPart::kResume) continue;
+            const auto& write = original_flow->instructions[i].effects.normal_registers.write;
+            const auto* slot = write ? std::get_if<abc::RegisterId>(&*write) : nullptr;
+            if (slot && std::ranges::find(*roles, *slot) != roles->end()) covered[i] = 1;
+          }
+        }
+      };
       if (implicit_exit && !await_regions.empty()) {
         const auto with_original_awaits = [&] {
           (void)original();
+          cover_async_writes();
           return analysis::ProveAwaitCatchInputsWithOriginalGraph(body, await_regions, profile, frame.registers,
-              code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits}, *implicit_exit);
+              code[handler].offset, {*original_flow, original_dispatch, retained, interior, bare_exits, covered}, *implicit_exit);
         };
         const bool use_original = !bare_exits.empty() || !delegates.empty();
         auto proof = use_original ? with_original_awaits() :
@@ -2572,12 +2596,13 @@ static std::variant<GeneratorBody, GeneratorCompletionFailure, abc::MetadataErro
         if (std::holds_alternative<analysis::AwaitCatchFailure>(proof)) return proof;
       }
       const auto with_original = [&] {
+        cover_async_writes();
         // A sealed branch target need not be an omitted write. The retained
         // done initializer always runs before suspension. On successful resume
         // the retained result/mode stores also replace older values. Injected
         // THROW bypasses them, but its handler starts independent probes for
         // both slots at every yield, including a re-entry into the same loop.
-        if (!yields.empty() || !delegates.empty()) {
+        if (!result.yields.empty()) {
           covered.resize(code.size());
           // Interior seals control entry, not ordinary writes within RETURN
           // cleanup. Their retained Commit kills the old value on that path
