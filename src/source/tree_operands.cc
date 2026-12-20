@@ -22,6 +22,7 @@
 #include "class_initializer_file.h"
 #include "capture_cells.h"
 #include "class_key_operands.h"
+#include "direct_class_key.h"
 #include "class_inner_scope.h"
 #include "derived_projection.h"
 #include "derived_native_protocol.h"
@@ -925,7 +926,8 @@ class OperandCheck {
           RequireMeaning(reference.loading == analysis::ModuleLoading::kOrdinary && reference.domain == binding->domain &&
               symbol.value < module_aliases.size() && module_aliases[symbol.value], Error::kOperand);
           const auto& alias = tree_.modules[*module_aliases[symbol.value]];
-          RequireMeaning(alias.target == binding->target && !alias.local && alias.access == ModuleAccess::kReadOnly,
+          RequireMeaning(alias.target == binding->target && !alias.local &&
+              (alias.access == ModuleAccess::kReadOnly || evaluation_.class_projection.sendable_allocation),
               Error::kOperand);
           if (binding->form == SendableModuleReadConstant::Form::kInitialized) {
             const auto* phase = constants_.class_creator.Phase();
@@ -952,6 +954,21 @@ class OperandCheck {
           original_.action_region_members[i] = original_.action_region_members[exit.value] = region;
         } else if constexpr (std::is_same_v<T, analysis::SendableStore>) {
           const auto* binding = std::get_if<SendableModuleStoreConstant>(&constants_.operations[i]);
+          if (binding && binding->form == SendableModuleStoreConstant::Form::kClassAssignment) {
+            const auto& classes = evaluation_.class_projection;
+            RequireMeaning(classes.sendable_allocation && !operation.address.depth.value &&
+                binding->slot == operation.address.slot, Error::kOperand);
+            const auto& assignment = Node<AssignmentExpr>(expression);
+            const auto* target = std::get_if<SymbolTarget>(&assignment.target);
+            RequireMeaning(target && target->symbol.value < module_aliases.size() &&
+                module_aliases[target->symbol.value], Error::kOperand);
+            const auto& alias = tree_.modules[*module_aliases[target->symbol.value]];
+            RequireMeaning(alias.target == binding->target && !alias.local && alias.access == ModuleAccess::kMutable,
+                Error::kOperand);
+            InputAt(0, assignment.value);
+            Store(expression, target->symbol, assignment.value, input(0));
+            return;
+          }
           const auto& storage = evaluation_.sendable_function_storage;
           RequireMeaning(binding && storage && storage == constants_.sendable_function_storage &&
               !operation.address.depth.value && binding->slot == operation.address.slot &&
@@ -1547,7 +1564,14 @@ class OperandCheck {
           if (created.heritage) InputAt(0, *created.heritage);
           const auto keys = class_keys_ ? class_keys_->ForClass(current_) : std::span<const ClassKeyEvaluation>{};
           const auto timing = class_keys_ ? class_keys_->Timing(current_) : ClassKeyTiming::kPortable;
-          RequireMeaning(created.keys.count == keys.size() && created.key_timing == timing &&
+          std::size_t expected = keys.size();
+          for (const auto& member : definition.definitions) {
+            if (!DirectClassKey(graph_, member.site)) continue;
+            RequireMeaning(keys.empty() && expected < created.keys.count, Error::kOperand);
+            const auto use = std::get<ComputedMemberKey>(member.site.key).use;
+            Input(graph_.uses[use.value].operand, tree_.arguments[created.keys.first + expected++], use);
+          }
+          RequireMeaning(created.keys.count == expected && created.key_timing == timing &&
               CanEmitClassKeyTiming(timing, constants_.destination), Error::kOperand);
           for (std::size_t index = 0; index < keys.size(); ++index) {
             const auto expression = tree_.arguments[created.keys.first + index];

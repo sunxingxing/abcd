@@ -1192,9 +1192,13 @@ class OperandSelections {
     for (const auto& object : literal.objects) {
       if (object.form != LiteralForm::kStatements || !object.indexed_first) continue;
       const auto steps = std::span(literal.indexed_commits).subspan(*object.indexed_first, object.count);
-      if (plan_.retain_indexed_selections == object.allocation) {
-        // The retained literal has no source statement at an earlier write.
-        // Keep its original conditional values available through their phis.
+      // The reported allocation is the first failed commit. Other pending
+      // arrays (including nested operands) can depend on the same selection
+      // pass. Retain their early phis together, without disturbing arrays
+      // that already own a complete logical construction.
+      if (plan_.retain_indexed_selections &&
+          (plan_.retain_indexed_selections == object.allocation || plan_.logical_objects.empty() ||
+           !plan_.logical_objects[object.allocation.value])) {
         for (const auto& step : steps.first(steps.size() - 1)) {
           if (const auto group = group_for(step)) closed[*group] = 0;
         }

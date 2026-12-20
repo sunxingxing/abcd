@@ -30,6 +30,7 @@
 #include "evaluation_sequence.h"
 #include "evaluation_plan.h"
 #include "class_key_operands.h"
+#include "direct_class_key.h"
 #include "for_in_evaluation.h"
 #include "for_of_evaluation.h"
 #include "function_object.h"
@@ -322,7 +323,8 @@ std::variant<std::uint64_t, EvaluationFailure> VerifyEvaluationForFlow(
       const bool projected = projected_op(i);
       const bool computed_method = projected && ComputedFunctionNames(plan.call_spread_contract) &&
           IsProjectedComputedObjectMethod(graph, EvaluationMemberOwners(plan), i);
-      if (projected && !computed_method && !class_keys.Definition({static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
+      if (projected && !computed_method && !class_keys.Definition({static_cast<std::uint32_t>(i)}) &&
+          !DirectClassDefinition(graph, plan, {static_cast<std::uint32_t>(i)})) if (const auto failure = NameSettingRefusal(graph,
           {static_cast<std::uint32_t>(i)}, true)) return *failure;
       has_definitions |= (!projected || computed_method) && op.life == analysis::ValueLife::kLive &&
           IsLiteralDefinition(op.operation);

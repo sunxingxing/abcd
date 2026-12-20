@@ -540,7 +540,35 @@ class CompletionBuilder {
       }
     }
     bool complete = Path(entry, path, true, {}, false, true);
-    if (complete && !path.transfer && !path.operations.empty() && path.operations.back() == rethrow) {
+    // When the normal path cannot reach a shared finalizer, the caught
+    // value can reach its Hole comparison directly. The whole handler then
+    // includes dispatch and rethrow. Pair only the guarded cleanup arm.
+    const auto guarded_rethrow = [&] {
+      if (!path.handler_boundary || !evaluation_.holes) return false;
+      // The other arm may contain the implicit return. Only value copies
+      // may precede that return, never a second cleanup or an effect.
+      auto count = path.operations.size();
+      if (count >= 2 && std::holds_alternative<ValueReturn>(graph_.ops[path.operations[count - 2].value].operation)) {
+        --count;
+        while (count >= 2 && std::holds_alternative<ValueCopy>(graph_.ops[path.operations[count - 2].value].operation))
+          --count;
+      }
+      if (count < 3) return false;
+      const auto branch = path.operations[count - 2];
+      if (!std::holds_alternative<ValueBranch>(graph_.ops[branch.value].operation)) return false;
+      const auto predicate = Operand(branch, 0);
+      const auto* value = std::get_if<ValueId>(&predicate);
+      const auto* producer = value ? std::get_if<OpResult>(&graph_.values[value->value].origin) : nullptr;
+      if (!producer || producer->op != path.operations[count - 3]) return false;
+      const auto& comparisons = evaluation_.holes->comparisons;
+      const auto found = std::ranges::lower_bound(comparisons, producer->op, {}, &HoleComparison::operation);
+      const auto payload = Operand(rethrow, 0);
+      const auto* caught = std::get_if<ValueId>(&payload);
+      return found != comparisons.end() && found->operation == producer->op && caught &&
+          RetainedIdentity(found->payload) == RetainedIdentity(*caught);
+    };
+    if (complete && !path.transfer && !path.operations.empty() && path.operations.back() == rethrow &&
+        !guarded_rethrow()) {
       path.operations.pop_back();
       return CompletionPlan::RetainedHandler{region, rethrow, {}, CleanupPlacement::kBodyTail,
           std::move(path.nodes), std::move(path.operations)};

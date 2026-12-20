@@ -89,6 +89,9 @@ struct LiteralPlan {
   std::optional<ArrayInitializationPlan> arrays;
   std::vector<ObjectInit> objects;  // Sorted by allocation identity.
   std::vector<analysis::OpId> definitions;
+  // Same order as definitions. A later verification must not silently
+  // exchange a naming store for an otherwise valid data definition.
+  std::vector<bool> names_value;
   std::vector<ArrayInitializationStep> indexed_commits;
   std::vector<std::uint8_t> staged;
   // Buffered array literal constant-prefix lengths (OpId-indexed; empty when

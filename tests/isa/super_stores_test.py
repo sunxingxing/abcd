@@ -18,7 +18,7 @@ def generate():
  for source in sorted(FIX.glob('*.js')):
   for mode,opts in [('default',[]),('o0',['--opt-level=0']),('o1',['--opt-level=1'])]:
    abc=source.with_name(source.stem+'-'+mode+'.abc');cmd=compile_source(source,abc,opts)
-   entries.append(dict(path=abc.name,sha256=sha(abc),source=source.name,source_sha256=sha(source),command=cmd,complete=source.stem in ['stores','wide','effectful','key'],opcodes=sorted({r['encoding']['opcode'] for r in probe(abc)})))
+   entries.append(dict(path=abc.name,sha256=sha(abc),source=source.name,source_sha256=sha(source),command=cmd,complete=source.stem in ['stores','wide','effectful','key','object'],opcodes=sorted({r['encoding']['opcode'] for r in probe(abc)})))
  (FIX/'manifest.json').write_text(json.dumps(dict(compiler_sha256=sha(COMPILER),disassembler_sha256=sha(DISASM),fixtures=entries),indent=2)+'\n')
  p=ROOT/'tests/isa/coverage_manifest.json';d=json.loads(p.read_text());prefix='tests/fixtures/isa/super_stores/';d['fixtures']=[e for e in d['fixtures'] if not e['path'].startswith(prefix)]
  for e in entries:d['fixtures'].append(dict(path=prefix+e['path'],sha256=e['sha256'],opcodes=e['opcodes'],classification='Unmeasured',oracles={},note='Super receiver/home and primitive-key/inert-RHS proofs. No new premise.'))
@@ -36,13 +36,7 @@ class SuperStores(unittest.TestCase):
      cmd=sdk_tools.compile_command(sdk_tools.PINNED_COMPILER, e['command'], root / 'check.abc');subprocess.run(cmd,check=True,cwd=ROOT,capture_output=True);self.assertEqual(sha(root/'check.abc'),e['sha256'])
      subprocess.run([sdk_tools.PINNED_DISASM,abc,root/'decoded.pa'],check=True,capture_output=True)
      rows=probe(abc);self.assertTrue(all(r['lift']['status']=='ok' for r in rows));out=root/str(i);r=recover(abc,out)
-     if not e['complete']:
-      self.assertNotEqual(r['source_status'],0,r)
-      self.assertEqual(source.stem,'object')
-      failure=r['source_failure']
-      self.assertIn(('abcd::source::FamilyCreationCheck',21),
-                    [(c['domain'],c['value']) for c in failure['causes']])
-      continue
+     self.assertTrue(e['complete'])
      if source.stem=='key':
       self.assertEqual(r['source_status'],0,r)
       emitted=out/r['source'];self.assertEqual(emitted.suffix,'.ets')

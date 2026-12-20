@@ -1101,6 +1101,7 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
     std::vector<std::optional<analysis::OpId>> owners;
     std::vector<std::uint8_t> allocations;
     owners.resize(graph.ops.size()); allocations.resize(graph.ops.size());
+    Require(plan.names_value.size() == plan.definitions.size(), Error::kCoverage);
     std::size_t next = 0, indexed_next = 0;
     bool check_key_order = false;
     std::vector<std::uint8_t> late_computed_keys;
@@ -1151,6 +1152,8 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
       std::optional<std::uint32_t> previous_index;
       for (std::uint32_t i = 0; i < object.count; ++i) {
         const auto id = plan.definitions[next++];
+        Require(id.value < graph.ops.size() && NamesValue(graph.ops[id.value]) == plan.names_value[next - 1],
+            Error::kNameSettingProof);
         Require(Allocation(graph, id, path, object.form == LiteralForm::kExpression, failure) == object.allocation && !owners[id.value], Error::kCoverage);
         Require(IsStagedLiteral(&plan, id) == (object.form == LiteralForm::kStatements), Error::kCoverage);
         const auto& op = graph.ops[id.value];
@@ -1336,13 +1339,14 @@ std::variant<LiteralPlan, LiteralError> BuildLiterals(
     for (std::size_t i = 0; i < count; ++i) {
       objects += i == 0 || fields[i].allocation != fields[i - 1].allocation;
     }
-    plan.objects.resize(objects); plan.definitions.resize(count);
+    plan.objects.resize(objects); plan.definitions.resize(count); plan.names_value.resize(count);
     next = 0;
     for (std::size_t i = 0; i < count; ++i) {
       if (i == 0 || fields[i].allocation != fields[i - 1].allocation)
         plan.objects[next++] = {fields[i].allocation, static_cast<std::uint32_t>(i), 0};
       ++plan.objects[next - 1].count;
       plan.definitions[i] = fields[i].definition;
+      plan.names_value[i] = NamesValue(graph.ops[fields[i].definition.value]);
     }
     const auto descriptors = DescriptorObjects(graph, projected);
     for (auto& object : plan.objects) {

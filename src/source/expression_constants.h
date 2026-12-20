@@ -68,6 +68,8 @@ struct SendableModuleStoreConstant {
   analysis::LexicalSlot slot;
   ModuleSymbol target;
   analysis::OpId creation;
+  enum class Form : std::uint8_t { kFunction, kClassAssignment };
+  Form form = Form::kFunction;
 };
 struct NamedTdzConstant {
   abc::PoolIndex original;

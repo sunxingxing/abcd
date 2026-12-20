@@ -246,6 +246,10 @@ ClassSelfScope Derive(const ClassSelfInitializationInput& input,
     }
     scope.installations.push_back(definition.definition);
   }
+  if (const auto* fields = input.creator.PrivateClassAt(raw.call.creation)) {
+    q.Require(fields->Matches(graph) && fields->Creation() == raw.call.creation, Error::kOrder);
+    include(fields->Installation());
+  }
   // The stored instance initializer is installed between the class store and
   // the static initializer; no user code runs in that closure creation.
   for (const auto& instance : InstanceInitializersAt(input.creator.Instances(), raw.call.creation)) {

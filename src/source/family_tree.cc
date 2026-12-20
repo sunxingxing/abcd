@@ -1667,13 +1667,13 @@ class FamilyTrees {
       task->tree->sendable_module_declaration = true;
     }
   }
-  void AppendSendableAlias(const SendableModuleBinding& binding, ResolvedSyntax& syntax, bool local) {
+  void AppendSendableAlias(const SendableModuleBinding& binding, ResolvedSyntax& syntax, bool local, bool assigned = false) {
     Require(binding.target && binding.target->owner == module_owner_, FamilyTreeError::kModules);
     Require(syntax.syntax.names.size() < UINT32_MAX, FamilyTreeError::kResourceLimit);
     const NameId name{static_cast<std::uint32_t>(syntax.syntax.names.size())};
 
     syntax.syntax.names.emplace_back(binding.name);
-    syntax.syntax.modules.push_back({*binding.target, name, local ? ModuleAccess::kMutable : ModuleAccess::kReadOnly,
+    syntax.syntax.modules.push_back({*binding.target, name, local || assigned ? ModuleAccess::kMutable : ModuleAccess::kReadOnly,
                                      NameEvidence::kMetadata, local});
   }
   void BindSendableModuleFunctions(const analysis::ValueProgram& graph,
@@ -1751,8 +1751,22 @@ class FamilyTrees {
     additional.erase(std::unique(additional.begin(), additional.end()), additional.end());
     Reserve(syntax.syntax.modules, syntax.syntax.modules.size() + additional.size());
     Reserve(syntax.syntax.names, syntax.syntax.names.size() + additional.size());
+    std::vector<bool> assigned;
+    if (context.IsModuleEntry()) {
+      assigned.resize(slots.size());
+      for (std::size_t i = 0; i < graph.ops.size(); ++i) {
+        const auto* store = std::get_if<analysis::SendableStore>(&graph.ops[i].operation);
+        if (!store || store->address.depth.value || store->address.slot.value >= slots.size()) continue;
+        const auto& slot = slots[store->address.slot.value];
+        if (slot.kind != SendableModuleBinding::Kind::kClass || !slot.target || slot.store.value == i) continue;
+        Require(std::binary_search(additional.begin(), additional.end(), &slot, less), FamilyTreeError::kModules);
+        assigned[store->address.slot.value] = true;
+        syntax.operations[i] = SendableModuleStoreConstant{store->address.slot, *slot.target, slot.creation,
+            SendableModuleStoreConstant::Form::kClassAssignment};
+      }
+    }
     for (const auto* slot : additional) {
-      AppendSendableAlias(*slot, syntax, false);
+      AppendSendableAlias(*slot, syntax, false, !assigned.empty() && assigned[slot - slots.data()]);
     }
   }
   void PreserveCaptureScopes(FunctionTree& tree, const TreeFlow& flow, ClassCreator creator) {

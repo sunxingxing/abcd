@@ -196,7 +196,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/object-default.abc",
         "/Users/sun/abcd/tests/fixtures/isa/super_stores/object.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         7,
         51,
@@ -223,7 +223,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/object-o0.abc",
         "/Users/sun/abcd/tests/fixtures/isa/super_stores/object.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         0,
         7,
@@ -253,7 +253,7 @@
         "--output=/Users/sun/abcd/tests/fixtures/isa/super_stores/object-o1.abc",
         "/Users/sun/abcd/tests/fixtures/isa/super_stores/object.js"
       ],
-      "complete": false,
+      "complete": true,
       "opcodes": [
         7,
         51,

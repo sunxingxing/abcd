@@ -77,8 +77,10 @@ std::variant<std::uint64_t, ModuleAliasTreeError> VerifyModuleAliasTree(
               symbol.kind == BindingKind::kLocal && symbol.scope == tree.body_scope &&
               symbol.declaration == DeclarationKind::kLet, Error::kAccess);
         } else {
-          Require(expected.access == ModuleAccess::kReadOnly && symbol.kind == BindingKind::kModule &&
-              symbol.scope == *tree.module_scope && symbol.declaration == DeclarationKind::kConst, Error::kAccess);
+          const bool assigned = expected.access == ModuleAccess::kMutable;
+          Require((!assigned || (bindings.entry && evaluation.class_projection.sendable_allocation)) &&
+              symbol.kind == BindingKind::kModule && symbol.scope == *tree.module_scope &&
+              symbol.declaration == (assigned ? DeclarationKind::kLet : DeclarationKind::kConst), Error::kAccess);
         }
         continue;
       }

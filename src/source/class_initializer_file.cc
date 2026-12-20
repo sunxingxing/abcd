@@ -113,8 +113,15 @@ std::variant<FunctionContext, ClassInitializerReadFailure> ResolveClassInitializ
       receiver->creation == call.creation && receiver->initializer_call == call.call &&
       receiver->slot.value < slots->count
           ? std::optional{receiver->slot} : std::nullopt;
-  return ResolveInitializer(file, header, index, lookup, roles, sites, parent,
-      {call.creation, call.method, ClassInitializerKind::kStatic, sendable_receiver}, slots);
+  ClassInitializerOccurrence occurrence{call.creation, call.method, ClassInitializerKind::kStatic, sendable_receiver};
+  if (const auto* installation = parent.PrivateClassAt(call.creation);
+      installation && installation->FieldWindow() && parent.PrivateProof()) {
+    const auto& graph = parent.Graph();
+    const auto& origin = graph.origins[graph.ops[call.creation.value].origin.value];
+    occurrence.private_class = origin.original.value_or(origin.pc);
+    occurrence.private_field_count = installation->FieldWindow()->fields;
+  }
+  return ResolveInitializer(file, header, index, lookup, roles, sites, parent, occurrence, slots);
 }
 
 std::variant<ClassInitializerFunction, ClassInitializerReadFailure> ReadClassInitializerFunction(
