@@ -142,8 +142,8 @@ class FamilyReader {
     auto function = [&] {
       ClassPrivateFieldSites fields;
       if (private_class) {
-        Require(owner && root_creator.Normal(), Error::kOccurrence);
-        auto bound = ReadClassPrivateFieldSites(*root_creator.Normal(), *owner, *private_class);
+        Require(owner && root_creator.PrivateProof(), Error::kOccurrence);
+        auto bound = ReadClassPrivateFieldSites(root_creator, *owner, *private_class);
         if (const auto* error = std::get_if<ClassInitializerError>(&bound)) Fail(*error);
         fields = std::get<ClassPrivateFieldSites>(std::move(bound));
         private_scope = fields.scope;
@@ -1038,7 +1038,7 @@ class FamilyReader {
         return FilePhasedFunction::Read(file_, header_, index_, *owner,
             modules ? &*modules : nullptr, mode, modules_input, inherited, carry, iterator_surface_,
             partial_closure ? LexicalBindingMode::kPartialClosure : result_.lexical_bindings,
-            slots, entry_frames, count_hint, private_fields, private_class, &lookup_);
+            slots, entry_frames, count_hint, private_fields, private_class, &lookup_, private_creator);
       };
       auto read = read_body(sendable);
       if (!sendable) {

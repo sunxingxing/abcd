@@ -175,12 +175,12 @@ static const PrivateNamePreparation* BindInstalledMethods(ClassTree& tree, Class
     const ClassPrivateInstallation* private_class) {
   const PrivateNamePreparation* installation = nullptr;
   if (private_class && private_class->Templates()) {
-    const auto* parent = creator.Normal();
-    if (!parent || !parent->cleanup || private_class->Creation() != tree.operation ||
+    const auto* proof = creator.PrivateProof();
+    if (!proof || private_class->Creation() != tree.operation ||
         !private_class->Matches(creator.Graph())) throw ClassTreeFailure{Error::kCreation};
     const auto op = private_class->Installation();
     const auto& origin = creator.Graph().origins[creator.Graph().ops[op.value].origin.value];
-    installation = parent->cleanup->Proof().PrivateNamesAt(origin.original.value_or(origin.pc));
+    installation = proof->PrivateNamesAt(origin.original.value_or(origin.pc));
     if (!installation || installation->class_site != tree.creation.original_pc.value_or(tree.creation.pc))
       throw ClassTreeFailure{Error::kCreation};
     if (tree.installed_methods) {

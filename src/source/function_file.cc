@@ -813,19 +813,48 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
     std::span<const PrivateEntryInput> entry_input) {
   using Error = ClassInitializerError;
   if (!function.cleanup || function.record_prefix_gap) return Error::kInput;
-  const auto candidates = function.cleanup->Proof().PrivateNames();
+  return BindPrivateNames(file, header, index, lookup, ClassCreator{function}, function.frame,
+      *function.cleanup, entry_input);
+}
+
+std::optional<RetainedPrivateNames> PrepareRetainedPrivateNames(const corpus::AbcFile& file,
+    const abc::Header& header, const abc::MetadataIndex& index, const abc::MethodLookup& lookup,
+    const abc::MethodInfo& method, const abc::MethodBody& body, const abc::FrameLayout& frame) {
+  const MethodConstants constants(file, header, index, method.offset);
+  std::vector<CapturedBaseInitializer> initializers;
+  const CleanupCaptureContext captures{constants, lookup,
+      kSourceResourceFailures == ResourceFailureScope::kExcluded ? &initializers : nullptr};
+  auto built = EnvironmentCleanup::Build(body, header.profile, frame, &captures, HandlerUse::kRetain);
+  auto* proof = std::get_if<EnvironmentCleanup>(&built);
+  if (!proof || proof->PrivateNames().empty()) return {};
+  std::vector<analysis::PrivateInstallationSite> sites;
+  for (const auto& candidate : proof->PrivateNames()) {
+    const auto window = ReadPrivateNameWindow(file, header, index, method.offset, candidate);
+    if (!window || !candidate.retained_member || !window->fields ||
+        !proof->CapturesPreserve(candidate, *window) || !proof->EntryPreserves(candidate, *window) ||
+        !proof->CapturesKeepNamesPrivate(candidate, *window)) return {};
+    sites.push_back({candidate.installation, candidate.creation});
+  }
+  return RetainedPrivateNames{CleanupBody::Retain(body, std::move(*proof)), std::move(sites)};
+}
+
+std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
+BindPrivateNames(const corpus::AbcFile& file, const abc::Header& header, const abc::MetadataIndex& index,
+    const abc::MethodLookup& lookup, const ClassCreator& creator, const abc::FrameLayout& frame,
+    const CleanupBody& cleanup, std::span<const PrivateEntryInput> entry_input) {
+  using Error = ClassInitializerError;
+  const auto candidates = cleanup.Proof().PrivateNames();
   if (candidates.empty()) return std::shared_ptr<const ClassPrivateInstallations>{};
   if (!entry_input.empty() && entry_input.size() != candidates.size()) return Error::kInput;
-  const auto& input = function.input;
-  const auto position = lookup.Find(input.Method());
+
+  const auto position = lookup.Find(creator.Method());
   if (!position || position->value >= index.methods.size()) return Error::kInput;
   const auto& method = index.methods[position->value];
-  if (method.offset != input.Method() || method.owner_offset != input.Record() ||
+  if (method.offset != creator.Method() || method.owner_offset != creator.Record() ||
       file.CheckReadConsistency()) return Error::kInput;
   try {
     auto result = std::make_shared<ClassPrivateInstallations>();
     result->sites.reserve(candidates.size());
-    const ClassCreator creator{function};
     const auto& graph = creator.Graph();
     const auto at = [&](abc::CodeOffset pc) -> std::optional<analysis::OpId> {
       const auto site = creator.FindSite(pc);
@@ -841,8 +870,8 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       std::optional<PrivateEntryInput> standalone;
       abc::PrivateClassBuffer templates;
       if (entry_input.empty()) {
-        auto signature = ReadPrivateClassSignature(file, header, index, lookup, method, function.frame,
-            *function.cleanup, site, input.Identity());
+        auto signature = ReadPrivateClassSignature(file, header, index, lookup, method, frame,
+            cleanup, site, creator.Identity());
         if (!signature) return Error::kInput;
         const auto window = ReadPrivateNameWindow(file, header, index, method.offset, site, &templates);
         if (!window) return Error::kInput;
@@ -850,11 +879,11 @@ ReadClassPrivateInstallations(const corpus::AbcFile& file, const abc::Header& he
       }
       const auto& raw = standalone ? *standalone : entry_input[i];
       if (raw.installation != site.installation || raw.signature.ClassSite() != site.class_site ||
-          !raw.signature.Matches(input.Identity(), method.offset, raw.signature.ConstructorMethod()))
+          !raw.signature.Matches(creator.Identity(), method.offset, raw.signature.ConstructorMethod()))
         return Error::kInput;
       const analysis::PrivateInstallationSite witness{site.installation, site.creation};
       auto bound = ClassPrivateInstallation::Bind(graph, {*creation, *store, *installation,
-          *function.cleanup, raw.signature, witness, header.profile, function.frame});
+          cleanup, raw.signature, witness, header.profile, frame});
       if (const auto* error = std::get_if<Error>(&bound)) return *error;
       auto& fact = std::get<ClassPrivateInstallation>(bound);
       ClassPrivateInstallationAccess::SetWindow(fact, raw.window);

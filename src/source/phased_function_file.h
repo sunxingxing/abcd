@@ -20,6 +20,8 @@
 namespace abcd::source {
 class ClassSelfOrder;
 class ClassPrivateInstallation;
+struct ClassPrivateInstallations;
+class EnvironmentCleanup;
 class ClassCreator;
 enum class PhasedFileError : std::uint8_t {
   kIdentity, kMethod, kFrame, kChanged, kResourceLimit, kWorkLimit, kInitializer
@@ -80,7 +82,8 @@ class FilePhasedFunction {
       const SendableModuleSlots* sendable_slots = nullptr,
       analysis::EntryFrameCount entry_frames = {}, std::uint32_t instruction_count_hint = 0,
       std::span<const analysis::PrivateFieldSite> private_fields = {},
-      const ClassPrivateInstallation* private_class = nullptr, const abc::MethodLookup* lookup = nullptr);
+      const ClassPrivateInstallation* private_class = nullptr, const abc::MethodLookup* lookup = nullptr,
+      bool private_creator = false);
   std::variant<std::uint64_t, ForOfPlacementFailure> RetryIteratorContinuation(
       const TreeCensusFailure&);
   std::variant<std::uint64_t, ExceptionControlError> RetryLexicalScope(
@@ -93,6 +96,8 @@ class FilePhasedFunction {
   // Canonical output of this file input's concurrent normalizer, before value
   // import. No view is published after a rewrite of that instruction stream.
   std::span<const analysis::SemanticInstruction> ConcurrentProjection() const;
+  std::shared_ptr<const ClassPrivateInstallations> private_installations;
+  std::shared_ptr<const EnvironmentCleanup> private_proof;
   const PhasedBody& Phases() const;
   ExceptionTreeInput TreeInput() const;
   std::shared_ptr<const PhasedParameterDefaults> ParameterDefaults() const;

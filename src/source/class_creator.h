@@ -28,6 +28,7 @@ struct ClassInitializerCall;
 struct ClassInstanceInitializer;
 struct ClassInitializerCalls;
 struct ClassPrivateInstallations;
+class EnvironmentCleanup;
 class ClassPrivateInstallation;
 struct FileFunction;
 class FilePhasedFunction;
@@ -88,6 +89,7 @@ class ClassCreator {
   std::span<const ClassInitializerCall> Initializers() const;
   std::span<const ClassInstanceInitializer> Instances() const;
   const ClassInitializerCalls* InitializerFacts() const;
+  const EnvironmentCleanup* PrivateProof() const;
   const ClassPrivateInstallations* PrivateInstallations() const;
   const ClassPrivateInstallation* PrivateClassAt(analysis::OpId creation) const;
   std::span<const analysis::InstructionId> Children() const;

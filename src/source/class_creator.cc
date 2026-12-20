@@ -22,7 +22,12 @@ const FilePhasedFunction* ClassCreator::Phase() const {
 }
 const ClassPrivateInstallations* ClassCreator::PrivateInstallations() const {
   const auto* function = Normal();
-  return function ? function->private_installations.get() : nullptr;
+  if (function) return function->private_installations.get();
+  return Phase() ? Phase()->private_installations.get() : nullptr;
+}
+const EnvironmentCleanup* ClassCreator::PrivateProof() const {
+  if (Phase()) return Phase()->private_proof.get();
+  return Normal() && Normal()->cleanup ? &Normal()->cleanup->Proof() : nullptr;
 }
 const ClassPrivateInstallation* ClassCreator::PrivateClassAt(analysis::OpId creation) const {
   const auto* installations = PrivateInstallations();

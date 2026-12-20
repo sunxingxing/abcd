@@ -161,5 +161,17 @@ enum class FunctionBodyMode : std::uint8_t {
 ReadClassPrivateInstallations(const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
     const abc::MethodLookup&, const FileFunction&,
     std::span<const PrivateEntryInput> = {});
+struct RetainedPrivateNames {
+  CleanupBody original;
+  std::vector<analysis::PrivateInstallationSite> sites;
+};
+std::optional<RetainedPrivateNames> PrepareRetainedPrivateNames(const corpus::AbcFile&, const abc::Header&,
+    const abc::MetadataIndex&, const abc::MethodLookup&, const abc::MethodInfo&,
+    const abc::MethodBody&, const abc::FrameLayout&);
+class ClassCreator;
+std::variant<std::shared_ptr<const ClassPrivateInstallations>, ClassInitializerError>
+BindPrivateNames(const corpus::AbcFile&, const abc::Header&, const abc::MetadataIndex&,
+    const abc::MethodLookup&, const ClassCreator&, const abc::FrameLayout&, const CleanupBody&,
+    std::span<const PrivateEntryInput>);
 }  // namespace abcd::source
 #endif
