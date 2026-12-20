@@ -15,6 +15,8 @@ const fixtures = {
   unusedWithCapture: 'function run(o, defaults) { const {a, b = defaults.value, c, ...rest} = o; return [b, () => c, () => rest]; }',
   independentRead: 'function run(o, defaults) { o.a; const {a, b = defaults.value, ...rest} = o; return [b, rest]; }',
   last: 'function run(o, defaults) { const {a, b = defaults.value, ...rest} = o; return [a, b, rest]; }',
+  computedAfterDefault: "function run(o, defaults) { const {a = defaults.value, ['b']: b, ...rest} = o; return [a, b, rest]; }",
+  computedWithDefault: "function run(o, defaults) { const {a = defaults.value, ['b']: b = defaults.value, ...rest} = o; return [a, b, rest]; }",
   middle: 'function run(o, defaults) { const {a = defaults.value, b, ...rest} = o; return [a, b, rest]; }',
   both: 'function run(o, defaults) { const {a = defaults.value, b = defaults.value, ...rest} = o; return [a, b, rest]; }',
   async: 'async function run(o, defaults, consume) { const {a, b = defaults.value, ...rest} = o; return await consume(a, b, rest); }',

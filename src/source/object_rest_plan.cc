@@ -379,7 +379,10 @@ ObjectRestPlan BuildObjectRests(const ValueProgram& g,const EvaluationPlan& p){
         if (!std::holds_alternative<ValuePropertyRead>(g.ops[field.read->value].operation)) continue;
         const auto available = [&](ValueOperand operand) {
           const auto* key = std::get_if<ValueId>(&operand);
-          return !key || ValueAvailableAt(g, order->Dominators(), *key, anchor.block, anchor.order);
+          // A pool string has no coercion or observable evaluation. The surface
+          // proof still rejects a reference to a later temporary.
+          return !key || String(g, operand) ||
+                 ValueAvailableAt(g, order->Dominators(), *key, anchor.block, anchor.order);
         };
         RequireTree(available(field.key) &&
             (!field.extraction_key || available(*field.extraction_key)), kProof);
