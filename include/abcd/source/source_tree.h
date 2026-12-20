@@ -422,7 +422,14 @@ struct DeclarationStmt {
   DeclarationForm form = DeclarationForm::kVariable;
 };
 struct ExpressionStmt { ExprId expression; };
-struct IfStmt { ExprId condition; StmtId consequent; std::optional<StmtId> alternate; };
+struct IfStmt {
+  ExprId condition;
+  StmtId consequent;
+  std::optional<StmtId> alternate;
+  // Number of nested guards represented by this condition, for layout
+  // comparisons with enclosing alternatives. Never controls execution.
+  std::uint32_t folded_guards = 0;
+};
 // Canonical comparisons retain the original predicate ExprIds. The verified
 // switch projection normally prints a shared discriminant and lazy case keys.
 // Cases with edge programs instead print their full Boolean predicates.
