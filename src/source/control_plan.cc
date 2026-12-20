@@ -14,6 +14,7 @@
 #include <stdexcept>
 
 #include "control_skeleton.h"
+#include "control_reaching.h"
 #include "control_forwarding.h"
 #include "method_performance.h"
 #include "switch_region.h"
@@ -231,10 +232,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     // never retry a failed verifier or delete/duplicate an original vertex.
     auto conflict = Regions();
     const auto retry = [&] {
-      for (std::size_t i = 0; i < exit_; ++i) {
-        owned_[i] = 0; decisions_[i].reset();
-        plan_.nodes[i] = ControlNode{{static_cast<std::uint32_t>(i)}, {}, {}, {}, {}};
-      }
+      ResetLayout();
+      for (const auto id : predicates_.decisions) decisions_[id].reset();
       Postdominators(); CompleteFollows(); Decisions();
       return Regions();
     };
@@ -262,13 +261,41 @@ class MethodAnalysisContext::StructuralRecovery final {
           refined_ = true;
           if (!retry()) return std::move(plan_);
         }
-        throw original;
       }
-      if (conflict) throw *conflict;
+      if (conflict && !RecoverContinuation(conflict->control.node.node)) throw *conflict;
     }
     return std::move(plan_);
   }
  private:
+  void ResetLayout() {
+    // A failed census materializes only a subset of the plan. The verified
+    // graph and the static predicate index remain available for proposals.
+    for (std::size_t i = 0; i < exit_; ++i) {
+      if (!owned_[i]) continue;
+      owned_[i] = 0;
+      plan_.nodes[i] = ControlNode{{static_cast<std::uint32_t>(i)}, {}, {}, {}, {}};
+    }
+  }
+  bool RecoverContinuation(std::uint32_t target) {
+    if (roots_[target] || indegree_[target] < 2 || !scope_demands_.empty()) return false;
+    const auto header = dominance_.Parent(target);
+    if (header == exit_ || !closed_suffix_[header] ||
+        graph_.Node({header}).arc_count != analysis::kMaxNormalSuccessors ||
+        post_.Common(header, target) == target) return false;
+    // Restrict the new preference to a failed ownership census. The
+    // original conflict remains the diagnostic if this proposal fails.
+    const auto reaching = ReachingConditions::Analyze(graph_, {header}, {target}, &scratch_);
+    if (!reaching) return false;
+    ResetLayout();
+    try {
+      return !Regions(&*reaching);
+    } catch (const ControlFailure&) {
+      return false;
+    } catch (Error error) {
+      if (error == Error::kUncoveredBlock) return false;
+      throw;
+    }
+  }
   void Order() {
     std::size_t next_edge = 0;
     for (std::size_t b = 0; b < exit_; ++b) {
@@ -893,7 +920,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       return follow;
     return {};
   }
-  std::optional<ControlFailure> Regions() {
+  std::optional<ControlFailure> Regions(const ReachingConditions* reaching = nullptr) {
     std::size_t pending = 0;
     for (const auto entry : entries_) {
       Require(entry.value < exit_, Error::kInvalidGraph);
@@ -905,8 +932,15 @@ class MethodAnalysisContext::StructuralRecovery final {
       auto cursor = task.first;
       auto incoming = task.incoming;
       while (cursor != task.stop && cursor != exit_) {
-        const auto scoped_follow = ScopedFollow(cursor, task);
-        const auto decision_join = decisions_[cursor] ? DecisionJoin(cursor, task) : 0;
+        const auto forced = reaching ? reaching->Follow(cursor, task.stop) : std::nullopt;
+        const auto scoped_follow = forced ? forced : ScopedFollow(cursor, task);
+        // A shared predicate may already be factored (e.g. the inner
+        // disjunction of a guard). Retain it if its original join agrees
+        // with the disputed continuation. Never rewrite a decision's
+        // fallback to force a different outcome.
+        const bool consider = decisions_[cursor] &&
+            (!forced || decisions_[cursor]->join.value == *forced);
+        const auto decision_join = consider ? DecisionJoin(cursor, task) : 0;
         // A continuation join equal to the shared target leaves the decision
         // with an empty shared arm, which the decision form cannot express.
         // Plan it as an ordinary conditional: an arm reaching the join is
@@ -918,7 +952,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         // conditional own it exactly once, as its continuation.
         const auto shared_target = decisions_[cursor] ? graph_.Arc({graph_.Node({cursor}).first_arc.value +
             (decisions_[cursor]->evaluate_on_taken ? 1U : 0U)}).target.value : 0;
-        const bool decision = decisions_[cursor] && (!scoped_follow || decision_join == *scoped_follow) &&
+        const bool decision = consider && (!scoped_follow || decision_join == *scoped_follow) &&
             decision_join != shared_target &&
             !(graph_.Kind() == ControlViewKind::kProjection && shared_target == parent_[cursor] &&
               decision_join == decision_tails_[cursor].fallback.value && !exits_[shared_target].AllAbrupt());
