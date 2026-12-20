@@ -4499,15 +4499,18 @@ class TreePrinter {
     }
     if (rewrite == ReadableBranch::kElseSuffix) {
       Push(std::string_view(" else {"));
-      Push(Statement{node.consequent,at.depth});
+      if (node.alternate)
+        Push(ElideStatement{row.exit_in_alternate ? node.consequent : *node.alternate});
+      Push(Statement{row.exit_in_alternate ? *node.alternate : node.consequent,at.depth});
       Push(std::string_view(") "));
-      predicate(false);
+      predicate(row.exit_in_alternate);
       return;
     }
     if (rewrite == ReadableBranch::kGuardSuffix) {
       Push(ElideStatement{node.consequent});
+      if (node.alternate) Push(ElideStatement{*node.alternate});
       Push(std::string_view(") {"));
-      predicate(true);
+      predicate(!row.exit_in_alternate);
       return;
     }
     if(rewrite==ReadableBranch::kInvert) {
