@@ -4458,11 +4458,11 @@ struct StructuredBranches {
     removed.at(b.label->value) += terms;
     ++removed.at(std::get<BreakStmt>(tree.statements[last.value].statement).label->value);
   }
-  void Fold(StmtId id, const BlockStmt& block,
+  std::optional<StmtId> Fold(StmtId id, const BlockStmt& block,
             std::pmr::vector<std::uint32_t>& removed) const {
     if (!Clear(id) || plan[id.value].branch == ReadableBranch::kGuardSuffix ||
         plan[id.value].branch == ReadableBranch::kCaseList ||
-        plan[id.value].branch == ReadableBranch::kFallthroughCases) return;
+        plan[id.value].branch == ReadableBranch::kFallthroughCases) return {};
     const bool guards = Transparent(id, block);
     // Several independent guards would nest every intervening effect
     // under another if and make indentation quadratic in the block size.
@@ -4511,7 +4511,9 @@ struct StructuredBranches {
     if (guard && !shared && plan[tree.children[block.first_child].value].branch != ReadableBranch::kGuardSuffix) {
       plan[guard->value].branch = ReadableBranch::kGuardSuffix;
       ++removed[block.label->value];
+      return guard;
     }
+    return {};
   }
 };
 }
@@ -4886,12 +4888,18 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
     if (tree.labels.size() >= 3 && !ark_retained_cleanup && tree.native_capture_slots.empty())
       for (const auto id : tree.labels)
         branches.FallthroughCases(id, label_uses, removed_uses, run);
-    for (const auto id : control.order)
-      if (const auto* list = control.Get<BlockStmt>(id)) branches.Fold(id, *list, removed_uses);
+    // Only Fold assigns this style to an if. Recheck those sites once
+    // all sibling folds have contributed their removed label uses.
+    run.clear();
+    for (const auto id : control.order) {
+      if (const auto* list = control.Get<BlockStmt>(id)) {
+        if (auto guard = branches.Fold(id, *list, removed_uses)) run.push_back(*guard);
+      }
+    }
     // A guard that leaves other transfers to its label alive saves no
     // scope. Keep its short jump rather than indent a deep continuation.
-    if (!label_uses.empty()) for (auto id : control.order) {
-      if (control.Row(id).branch != ReadableBranch::kGuardSuffix || !control.Get<IfStmt>(id)) continue;
+    for (auto id : run) {
+      if (control.Row(id).branch != ReadableBranch::kGuardSuffix) continue;
       const auto parent = control.facts[id.value].parent;
       const auto label = control.Get<BlockStmt>(parent)->label->value;
       if (removed_uses[label] < label_uses[label] && control.facts[parent.value].depth >= 3) {
@@ -4899,6 +4907,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
         --removed_uses[label];
       }
     }
+    run.clear();
     std::pmr::vector<StmtId> label_sites(label_uses.size(),tree.body,&scratch);
     Continuations::IncomingExits incoming{std::pmr::vector<std::size_t>(&scratch),
                                           std::pmr::vector<StmtId>(&scratch)};
@@ -4977,10 +4986,10 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
         out.statements[i].omit_label = removed_uses[loop->label->value] != 0 &&
             label_uses[loop->label->value] == removed_uses[loop->label->value];
     }
-  }
-  if (!label_uses.empty()) for(std::size_t i=0;i<count;++i){
-    if(const auto* b=std::get_if<BreakStmt>(&tree.statements[i].statement);b&&b->label&&out.statements[i].plain_break)
-      out.statements[i].plain_break=label_uses[b->label->value]==removed_uses[b->label->value];
+    if (out.statements[i].plain_break) {
+      if (const auto* b = std::get_if<BreakStmt>(&tree.statements[i].statement); b && b->label)
+        out.statements[i].plain_break = label_uses[b->label->value] == removed_uses[b->label->value];
+    }
   }
   if (regions && !label_uses.empty() && !ark_retained_cleanup)
     control.RetireAbruptJoins(label_uses,removed_uses,tails,has_loop);
