@@ -167,7 +167,40 @@ async function delayedHead(opt, reader) {
   }
 }
 
+async function checkLexicalClassReads() {
+  const examples = {
+    argument: 'class Box { constructor() {"use sendable";} read(){return n;} } return new Box().read();',
+    sibling: 'class Leaf { constructor() {"use sendable";} read(){return 9;} } ' +
+      'class Box { constructor() {"use sendable"; this.item = new Leaf();} } return new Box().item.read();',
+    write: 'class Box { constructor() {"use sendable";} update(){n = 1;} } return new Box();',
+  };
+  for (const [label, body] of Object.entries(examples)) for (const opt of [0, 1, 2]) {
+    const out = join(root, label + '-scope-' + opt);
+    const source = 'export function make(n) {' + body + '}';
+    writeFileSync(out + '.js', source);
+    const options = ['--module', '--merge-abc', '--extension=js', '--target-api-version=18', '--opt-level=' + opt];
+    run(compiler, [...options, '--output=' + out + '.abc', out + '.js']);
+    run(structure, [out + '.abc', out, '--workers', '8', '--debug-artifacts']);
+    const row = JSON.parse(readFileSync(join(out, 'manifest.json'))).records.find(r => r.source_status !== 2);
+    if (label === 'write') {
+      assert.equal(row.source_status, 3);
+      assert.ok(row.source_failure.causes.some(c => c.domain.endsWith('SendableError') && c.value === 9));
+      continue;
+    }
+    assert.equal(row.source_status, 5, JSON.stringify(row.source_failure));
+    const emitted = readFileSync(join(out, row.approximate_source), 'utf8');
+    assert.match(emitted, /APPROXIMATE: lexical capture/);
+    assert.match(emitted, /"use sendable"/);
+    // Exercise ordinary lexical behavior only. Shared runtime transport is not implied.
+    const js = emitted.replace(/^\s*item:\s*ESObject;\s*$/gm, '');
+    const before = await load(source);
+    const after = await load(js);
+    for (const arg of [0, undefined, 5, 'abc']) assert.equal(after.make(arg), before.make(arg));
+  }
+}
+
 try {
+  await checkLexicalClassReads();
   for (const opt of [0, 1, 2]) for (const reader of ['none', 'class', 'hoisted']) await delayedHead(opt, reader);
   let comparisons = 0;
   // The function is hoisted. Its clone retains the environment before the

@@ -4,6 +4,7 @@
 #include "sendable_class.h"
 #include "class_inner_scope.h"
 #include "sendable_types.h"
+#include <algorithm>
 #include <bit>
 namespace abcd::source {
 bool PrimitiveSendableType(abc::SendableTypeMask type) {
@@ -109,7 +110,17 @@ std::optional<SendableFailure> VerifySendableClass(const ClassTree& tree,bool fi
     if(family.root.value>=family.members.size())return fail(SendableError::kCorrespondence);
     const auto& body=family.members[family.root.value].tree;
     if(body.module_domain!=analysis::ModuleDomain::kSendable)return fail(SendableError::kEnvironment);
-    if((family.root_capture && !family.root_capture->targets.empty()) || !body.captures.empty())return fail(SendableError::kCapture);
+    if ((family.root_capture && !family.root_capture->targets.empty()) || !body.captures.empty()) {
+      // A checked source binding permits a lexical approximation, never a
+      // claim that the shared runtime transports an ordinary activation.
+      const auto& capture = family.root_capture;
+      if (!capture || capture->targets.empty() || body.captures.empty() ||
+          capture->parent != tree.creation.creator || capture->child != body.method ||
+          capture->creation != tree.operation || !family.writes || family.writes->captured_stores ||
+          !std::ranges::all_of(capture->targets, [](const CaptureCellBinding& target) {
+            return std::holds_alternative<ParentCell>(target.target);
+          })) return fail(SendableError::kCapture);
+    }
     for(const auto& member:family.members) {
       if(!member.tree.recovery_issues.empty())return fail(SendableError::kPreparationGate);
       if (member.tree.class_scope && member.tree.class_scope->Sendable()) {

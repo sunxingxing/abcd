@@ -6329,6 +6329,17 @@ std::variant<PrintedClassTree, TreePrintFailure, FamilyPrepareFailure> PrintClas
     }
     if(tree.sendable) {
       result.arkts=true;
+      const auto lexical = [](const PreparedFamily& prepared) {
+        const auto& capture = prepared.Family().root_capture;
+        return capture && !capture->targets.empty();
+      };
+      if (lexical(*tree.constructor) || std::ranges::any_of(tree.members,
+          [&](const auto& member) { return lexical(*member); })) {
+        result.approximate = true;
+        for (std::size_t level = 0; level <= indent; ++level) append("  ");
+        append("/* APPROXIMATE: lexical capture assumes the enclosing scope is available "
+               "to the Sendable class. Shared runtime behavior is unverified. */\n");
+      }
       // Storage descriptions have no initializer. OH7's TS transform erases
       // these descriptions while retaining every constructor [[Set]]. Do not
       // enable --use-define-semantic when recompiling this output.
