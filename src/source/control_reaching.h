@@ -61,6 +61,12 @@ class ReachingConditions final {
     return &domain_ == &domain && domain.Current();
   }
 
+  // Only these nodes can see a different follow. Their original task
+  // bounds still decide whether a conditional contribution is active.
+  std::span<const ControlNodeId> Affected() const {
+    return std::span{affected_}.subspan(first_affected_);
+  }
+
   std::optional<std::uint32_t> Follow(std::uint32_t id, std::uint32_t stop) const {
     if (id == header_.value) return target_.value;
     // Earlier private joins keep their owners. Only direct, conditional
@@ -72,7 +78,7 @@ class ReachingConditions final {
  private:
   ReachingConditions(const ControlAnalysisDomain& domain, ControlNodeId header, ControlNodeId target,
                      std::pmr::memory_resource* memory)
-      : domain_(domain), graph_(domain.Graph()), header_(header), target_(target), outcomes_(memory) {}
+      : domain_(domain), graph_(domain.Graph()), header_(header), target_(target), outcomes_(memory), affected_(memory) {}
 
   bool Resolve() {
     if (domain_.Entry(target_)) return false;
@@ -83,7 +89,7 @@ class ReachingConditions final {
       std::uint8_t next = 0;
       std::uint8_t result = 0;
     };
-    std::pmr::vector<ControlNodeId> support{outcomes_.get_allocator().resource()};
+    auto& support = affected_;
     std::pmr::vector<Frame> stack{outcomes_.get_allocator().resource()};
     stack.push_back({header_});
     while (!stack.empty()) {
@@ -117,7 +123,7 @@ class ReachingConditions final {
       if (!stack.empty()) stack.back().result |= result;
     }
     if (outcomes_[header_.value] != (kHit | kBypass)) return false;
-    return Propagate(support);
+    return Propagate();
   }
 
   // R(header) = true. Each supported arc contributes R(source) AND
@@ -125,10 +131,13 @@ class ReachingConditions final {
   // the borrowed adjacency. Project only the facts used by layout:
   // which entry arms contribute, and where the last guard executes.
   // A reconverged prefix is processed once, irrespective of path count.
-  bool Propagate(std::span<const ControlNodeId> support) {
+  bool Propagate() {
     std::size_t incoming = 0;
-    for (auto it = support.rbegin(); it != support.rend(); ++it) {
-      const auto id = *it;
+    // Compact the consumed end of the DFS order in place. The prefix
+    // still waiting to propagate is never overwritten.
+    auto first = affected_.size();
+    for (auto index = first; index != 0;) {
+      const auto id = affected_[--index];
       auto& source = outcomes_[id.value];
       const auto node = graph_.Node(id);
       for (std::uint8_t edge = 0; edge < node.arc_count; ++edge) {
@@ -141,7 +150,9 @@ class ReachingConditions final {
           if (source & kBypass) source |= kGuard;
         }
       }
+      if (id == header_ || (source & kGuard)) affected_[--first] = id;
     }
+    first_affected_ = first;
     // Two paths which have already merged into one incoming edge are
     // a different region. Do not displace that nearer join.
     return incoming > 1 && (outcomes_[target_.value] & kBothArms) == kBothArms;
@@ -152,6 +163,8 @@ class ReachingConditions final {
   const ControlGraphView& graph_;
   ControlNodeId header_, target_;
   std::pmr::vector<std::uint8_t> outcomes_;
+  std::pmr::vector<ControlNodeId> affected_;
+  std::size_t first_affected_ = 0;
 };
 }  // namespace abcd::source
 #endif
