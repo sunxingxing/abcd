@@ -4,7 +4,7 @@
 
 """Native static initialization: real ABC, exporter, Node and SDK evidence.
 
-Refused computed fields are explicit coverage gaps. Disassembly differences are
+Approximate outputs are excluded from exact coverage. Disassembly differences are
 retained verbatim.
 """
 import difflib
@@ -31,8 +31,9 @@ sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
 published = {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
              'instance_derived', 'mixed_owners', 'public_tdz', 'static_block', 'relocated_static'}
+approximate = {'computed', 'computed_pair', 'computed_derived'}
 refusals = {
-    'computed': [('abcd::source::FunctionTreeError', 1), ('abcd::source::ExpressionError', 4)],
+    'computed_shadow': [],
     'instance_effectful_default': [('abcd::source::InstanceInitializationError', 0)],
 }
 runner = r'''
@@ -69,15 +70,29 @@ globalThis.values = {
 };
 if(mode==='map-throw')globalThis.Map=class {constructor(){log.push('map');throw new SyntaxError('map');}};
 if(mode==='setter')Object.defineProperty(Function.prototype,'more',{configurable:true,set(){log.push('inherited-set');}});
+const fieldKey = mode==='symbol' ? Symbol('key') : mode==='proto' ? '__proto__' : mode==='index' ? 9 : 'label';
+globalThis.key = (part='instance') => {
+  log.push('key-' + part);
+  return {[Symbol.toPrimitive](hint) {
+    log.push(part + '-' + hint);
+    if(mode==='key-throw' || (mode==='second-throw' && part==='static')) throw new RangeError();
+    return fieldKey;
+  }};
+};
 let result;
 try {
   const module=await import(pathToFileURL(process.argv[1]));
-  const C=module.originalClass || module.C;
+  const C=module.originalClass || module.C || module.create(globalThis.key);
   const c=new C();
   result={name:C.name,length:C.length,value:c.value,x:C.x===C?'self':C.x,
     y:C.y,read:C.read?C.read()===C:undefined,
     more:C.more,context:C.context?[...C.context]:undefined,
     publicValue:module.originalClass?module.C:undefined,keys:Object.keys(C),descriptor:Object.getOwnPropertyDescriptor(C,'x')};
+  if(log.includes('key-instance')) {
+    const second=new C();
+    result.fields=[c,second,C].map(target=>Object.getOwnPropertyDescriptor(target,fieldKey));
+    result.prototype=Object.getPrototypeOf(c)===C.prototype;
+  }
   if(result.descriptor && result.descriptor.value===C)result.descriptor.value='self';
   if(module.Before) {result.before=module.Before.x;result.previous=module.previous;}
   if('read' in c){c.value=8;result.after=c.read();}
@@ -100,7 +115,10 @@ for source in sources:
     original=out/'original.mjs'
     original.write_text(source.read_text())
     row={'fixture':name,'compilations':[]}
-    for mode, level in (('default', None), ('O0', 0), ('O1', 1)):
+    levels = [('default', None), ('O0', 0), ('O1', 1)]
+    if name in approximate:
+        levels.append(('O2', 2))
+    for mode, level in levels:
         abc=out/(mode+'.abc')
         command=[sdk.ES2ABC,'--module','--merge-abc',f'--record-name={name}',
                  '--source-file=input.js','--extension=js',f'--output={abc}']
@@ -112,22 +130,33 @@ for source in sources:
         subprocess.run([engine,str(abc),str(exported),'--debug-artifacts','--value-source','--language-source','--workers','8'],
                        check=True,capture_output=True)
         records=[r for r in json.loads((exported/'manifest.json').read_text())['records']
-                 if r.get('source_status') in (0,3)]
+                 if r.get('source_status') in (0,3,5)]
         assert len(records)==1,(name,records)
         record=records[0]
         result={'mode':mode,'command':command,'abc_sha256':sdk.sha(abc),'published':record['source_status']==0}
         expected = refusals.get(name)
         if expected is not None:
             assert record['source_status']==3,(name,record)
+            if name == 'computed_shadow':
+                assert record.get('source_failure_domain') == 'record_program',record
+                assert record.get('source_error') == 6,record
             causes=record.get('source_failure',{}).get('causes',record.get('source_causes',[]))
             assert [(c['domain'],c['value']) for c in causes]==expected,(name,record)
             result['refusal']=causes
             row['compilations'].append(result)
             continue
-        assert result['published'],(name,record)
-        emitted=exported/record['source']
+        if name in approximate:
+            assert record['source_status']==5,(name,record)
+            emitted=exported/record['approximate_source']
+            assert 'APPROXIMATE' in emitted.read_text()
+            result['approximate']=True
+        else:
+            assert result['published'],(name,record)
+            emitted=exported/record['source']
         subprocess.run(['node','--check',str(emitted)],check=True,capture_output=True)
         scenarios = ('plain','setter','seed-throw','event-throw','map-throw','seed-get-throw','event-get-throw','replace-map')
+        if name in approximate:
+            scenarios += ('symbol','proto','index','key-throw','second-throw')
         if name == 'relocated_static':
             scenarios += ('iterator-next-throw','iterator-short','iterator-close-throw')
         for scenario in scenarios:
@@ -136,7 +165,8 @@ for source in sources:
                     for s in (original,emitted)]
             assert values[0]==values[1],(name,mode,scenario,values)
             report['node_differentials']+=1
-        record_node(abc, exported, original, Path(__file__), len(scenarios), engine)
+        if result["published"]:
+            record_node(abc, exported, original, Path(__file__), len(scenarios), engine)
         adapted=out/(mode+'-emitted.js')
         adapted.write_text(re.sub(r' as "([A-Za-z_$][\w$]*)"',r' as \1',emitted.read_text()))
         newabc=out/(mode+'-emitted.abc')
@@ -158,6 +188,7 @@ for source in sources:
     report['fixtures'].append(row)
 (root/'summary.json').write_text(json.dumps(report,indent=2)+'\n')
 print(json.dumps({'fixtures':len(sources),'published':sum(s.stem in published for s in sources),
+                  'approximate':sum(s.stem in approximate for s in sources),
                   'refused':sum(s.stem in refusals for s in sources),'node_differentials':report['node_differentials'],
                   'sdk_exact_records':sum(c.get('identical',False) for r in report['fixtures'] for c in r['compilations']),
                   'report':str(root/'summary.json')}))

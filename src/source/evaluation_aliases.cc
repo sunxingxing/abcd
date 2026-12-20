@@ -153,8 +153,9 @@ std::vector<std::optional<ValueId>> ReceiverSnapshots(
   // successful Commit from its exceptional edge in phased flow.
   for (const auto& consumer : graph.ops) {
     const auto* field = std::get_if<ValueOwnWrite>(&consumer.operation);
-    const bool field_receiver = field && field->kind == OwnWriteKind::kDefineField &&
-        consumer.use_count == 2;
+    const auto* computed = std::get_if<ValueComputedOwnWrite>(&consumer.operation);
+    const bool field_receiver = (field && field->kind == OwnWriteKind::kDefineField && consumer.use_count == 2) ||
+        (computed && computed->kind == OwnWriteKind::kDefineField && consumer.use_count == 3);
     if (consumer.life != ValueLife::kLive || (!field_receiver && !IsSuperMemberRead(consumer)) ||
         consumer.use_count == 0 || consumer.first_use.value >= graph.uses.size()) continue;
     const auto& receiver = graph.uses[consumer.first_use.value];

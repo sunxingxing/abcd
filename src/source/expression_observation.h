@@ -136,7 +136,7 @@ inline analysis::ValueKinds ReadNormalValueKinds(const TreeExpression& expressio
       switch(node.operation) {
         case TreeUnary::kNot:return K::Boolean();
         case TreeUnary::kTypeof:return K::String();
-        case TreeUnary::kClassKey:return K::Defined();
+        case TreeUnary::kSavedPropertyKey: case TreeUnary::kClassKey:return K::Defined();
         case TreeUnary::kPlus:return K::Number();
         case TreeUnary::kNegate:case TreeUnary::kBitNot: {
           const auto input=read(node.operand);
@@ -266,7 +266,7 @@ inline SourceEffects NormalValueEffects(const TreeExpression& expression,
       const bool primitive=!kinds.empty()&&CoercionPrimitive(kinds[node.operand.value]);
       switch(node.operation) {
         case TreeUnary::kNot:case TreeUnary::kTypeof:return {};
-        case TreeUnary::kClassKey:return NormalPropertyKeyEffects(ComputedKey{node.operand},kinds,resources);
+        case TreeUnary::kSavedPropertyKey: case TreeUnary::kClassKey:return NormalPropertyKeyEffects(ComputedKey{node.operand},kinds,resources);
         case TreeUnary::kNegate:case TreeUnary::kBitNot:case TreeUnary::kPlus:
           return primitive?SourceEffects{}:CallbackEffects();
       }

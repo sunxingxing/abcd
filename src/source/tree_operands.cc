@@ -1127,6 +1127,16 @@ class OperandCheck {
           input_position_ = previous;
         } else if constexpr (std::is_same_v<T,
                                             analysis::ValueComputedOwnWrite>) {
+          if (IsReceiverField(graph_, op, evaluation_.aliases)) {
+            const auto& field = Node<FieldDefinitionExpr>(expression);
+            const auto* key = std::get_if<ComputedKey>(&field.key);
+            RequireMeaning(key != nullptr, Error::kOperator);
+            original_.operations[i].intrinsic_expression = expression;
+            InputAt(0, field.receiver);
+            InputAt(1, key->expression);
+            InputAt(2, field.value);
+            return;
+          }
           // Either the premise-gated name-setting store, or a plain
           // CreateDataProperty definition with operand order verified by the
           // literal plan. Check both original uses against their source nodes.
@@ -2630,10 +2640,12 @@ class OperandCheck {
     using U = analysis::UnaryOperator;
     switch (operation) {
       case U::kTemplateObject: throw Error::kUnsupportedOperation;
-      case U::kToPropertyKey:
-        RequireMeaning(class_keys_ && class_keys_->Conversion(current_), Error::kUnsupportedOperation);
-        Input(operand, UnaryInput(expression, TreeUnary::kClassKey), occurrence);
+      case U::kToPropertyKey: {
+        const bool native = class_keys_ && class_keys_->Conversion(current_);
+        RequireMeaning(native || IsSavedClassKey(graph_, current_), Error::kUnsupportedOperation);
+        Input(operand, UnaryInput(expression, native ? TreeUnary::kClassKey : TreeUnary::kSavedPropertyKey), occurrence);
         return expression;
+      }
       case U::kLegacyNegate:
         RequireMeaning(LegacyNegationEvaluation(graph_, operand, kSourceArithmetic), Error::kOperator);
         Input(operand, UnaryInput(expression, TreeUnary::kNegate), occurrence); return expression;

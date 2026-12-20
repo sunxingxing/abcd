@@ -223,7 +223,7 @@ std::string_view TreeUnaryToken(TreeUnary operation) {
     case TreeUnary::kBitNot: return "~";
     case TreeUnary::kPlus: return "+";
     case TreeUnary::kTypeof: return "typeof ";
-    case TreeUnary::kClassKey: return {};
+    case TreeUnary::kSavedPropertyKey: case TreeUnary::kClassKey: return {};
   }
   throw TreePrintError::kUnsupportedContext;
 }

@@ -179,7 +179,7 @@ struct PrivateFieldExpr {
   ExprId receiver;
   std::optional<ExprId> stored_value;
 };
-enum class TreeUnary : std::uint8_t { kNot, kNegate, kBitNot, kPlus, kTypeof, kClassKey };
+enum class TreeUnary : std::uint8_t { kNot, kNegate, kBitNot, kPlus, kTypeof, kClassKey, kSavedPropertyKey };
 // Unary operands are values, not unresolved References. In particular typeof
 // must perform GetValue (including a possible global lookup failure) first.
 struct UnaryExpr { TreeUnary operation; ExprId operand; };
@@ -367,7 +367,7 @@ struct DataProperty {
 // publication. A synthesized spelling is not a substitute for that identity.
 struct FieldDefinitionExpr {
   ExprId receiver;
-  std::variant<NameId, analysis::PrivateFieldId> key;
+  std::variant<NameId, analysis::PrivateFieldId, ComputedKey> key;
   ExprId value;
 };
 struct DynamicImportExpr { ExprId specifier; };

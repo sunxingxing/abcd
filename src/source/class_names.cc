@@ -949,6 +949,8 @@ class NamePlan {
     if (const auto* update = std::get_if<UpdateExpr>(&expression)) Symbol(at.tree, ownership_ == Ownership::kPrinted ? projections_[at.tree]->Storage(update->symbol) : update->symbol);
     if (const auto* assignment = std::get_if<AssignmentExpr>(&expression))
       if (const auto* target = std::get_if<SymbolTarget>(&assignment->target)) Symbol(at.tree, ownership_ == Ownership::kPrinted ? projections_[at.tree]->Storage(target->symbol) : target->symbol);
+    if (const auto* key = std::get_if<UnaryExpr>(&expression);
+        key && key->operation == TreeUnary::kSavedPropertyKey) Reference(u"Reflect", 0);
     if (const auto* global = std::get_if<GlobalNameExpr>(&expression)) {
       RequireTree(global->name.value < tree.names.size(), Error::kRange);
       Reference(tree.names[global->name.value], 0);

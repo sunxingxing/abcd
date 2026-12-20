@@ -56,9 +56,12 @@ inline bool IsReceiverField(const analysis::ValueProgram& graph, const analysis:
     std::span<const analysis::ValueId> aliases = {}) {
   const auto* field = std::get_if<analysis::ValueOwnWrite>(&op.operation);
   const auto* private_field = std::get_if<analysis::ValuePrivateField>(&op.operation);
-  const bool definition = (field && field->kind == analysis::OwnWriteKind::kDefineField) ||
+  const auto* computed = std::get_if<analysis::ValueComputedOwnWrite>(&op.operation);
+  const bool definition = (computed && computed->kind == analysis::OwnWriteKind::kDefineField &&
+      computed->name_setting == analysis::PropertyNameSetting::kNone) ||
+      (field && field->kind == analysis::OwnWriteKind::kDefineField) ||
       (private_field && private_field->action == analysis::PrivateFieldAction::kDefine);
-  if (!definition || op.use_count != 2 || op.first_use.value >= graph.uses.size()) return false;
+  if (!definition || op.use_count != (computed ? 3 : 2) || op.first_use.value >= graph.uses.size()) return false;
   const auto& base = graph.uses[op.first_use.value];
   if (base.role != analysis::OperandRole::kBase) return false;
   const auto* value = std::get_if<analysis::ValueId>(&base.operand);
