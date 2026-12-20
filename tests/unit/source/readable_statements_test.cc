@@ -418,6 +418,36 @@ void CheckSearchCompletion() {
       {BreakStmt{{1},LabelId{0}},{0}}, {BreakStmt{{1},LabelId{0}},{0}}};
   const auto plan = Plan(t);
   Check(plan.match_binding && plan.statements[1].omit_label);
+  // The visible fallback requires a match flag. An omitted expression
+  // after the loop leaves the same successor for both labelled exits.
+  auto tail = t;
+  tail.statements[4].statement = ExpressionStmt{{2}};
+  Inputs projected(tail);
+  projected.b.omitted[4] = true;
+  const auto direct = BuildReadableStatements(tail,projected.b,projected.n,projected.l,nullptr);
+  Check(!direct.match_binding && direct.statements[1].omit_label);
+  Check(direct.statements[8].branch == ReadableBranch::kLoopExit);
+  Check(direct.statements[9].branch == ReadableBranch::kLoopExit);
+  // A redundant transfer after the loop must not hide the same successor
+  // from an earlier exit inside the loop.
+  auto chain = tail;
+  chain.expressions.resize(2);
+  chain.statements[4].statement = BreakStmt{{1},LabelId{0}};
+  const auto chained = Plan(chain);
+  Check(chained.statements[4].omit_break && chained.statements[1].omit_label);
+  Check(chained.statements[8].branch == ReadableBranch::kLoopExit);
+  Check(chained.statements[9].branch == ReadableBranch::kLoopExit);
+  Check(Print(chain).find("exit") == std::string::npos);
+  auto inverted = chain;
+  inverted.children.erase(inverted.children.begin()+4);
+  inverted.statements[6].statement = BlockStmt{{4},4,0};
+  inverted.statements[7].statement = BlockStmt{{5},4,1};
+  inverted.children[4] = StmtId{8};
+  inverted.statements.pop_back();
+  const auto folded = Plan(inverted);
+  Check(folded.statements[5].branch == ReadableBranch::kInvert);
+  Check(folded.statements[8].branch == ReadableBranch::kLoopExit);
+  Check(Print(inverted).find("exit") == std::string::npos);
   Check(plan.statements[8].branch == ReadableBranch::kMatchBreak);
   Check(plan.statements[9].branch == ReadableBranch::kMatchBreak);
   const auto text = Print(t);
@@ -429,6 +459,10 @@ void CheckSearchCompletion() {
   nested.statements.push_back({LoopStmt{{11},{}},{0}});
   nested.statements.push_back({BlockStmt{{6},6,1},{0}});
   Check(!Plan(nested).statements[1].omit_label);
+  Inputs hidden(nested);
+  hidden.b.omitted[4] = true;
+  const auto crossed = BuildReadableStatements(nested,hidden.b,hidden.n,hidden.l,nullptr);
+  Check(!crossed.statements[1].omit_label && crossed.statements[8].branch != ReadableBranch::kLoopExit);
 }
 void CheckGuardedDispatch() {
   auto t = Branch(0);
