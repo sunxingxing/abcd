@@ -1132,7 +1132,7 @@ void WriteFailureIterator(const char* path) {
   }
 }
 
-void RestStoreInStep(const char* path) {
+void RestStoreInStep(const char* path, bool has_prefix) {
   auto file = std::get<std::unique_ptr<corpus::AbcFile>>(corpus::AbcFile::Open(path));
   const auto hash = std::get<corpus::FileFingerprint>(file->Fingerprint());
   const auto header = std::get<abc::Header>(abc::ParseHeader(std::span(hash.prefix).first(hash.prefix_size), hash.size));
@@ -1147,6 +1147,39 @@ void RestStoreInStep(const char* path) {
   std::optional<source::ArrayRestStoreGap> gap;
   const auto fold = [&] { return source::NormalizeArrayPatterns(body, {}, frame, names, &gap); };
   Check(std::holds_alternative<source::ArrayPatternBody>(fold()) && !gap);
+
+  // Split the first advance's output flag from the input. The collector
+  // reads the new slot while exception snapshots use separate copies.
+  if (has_prefix) {
+    const auto first = std::ranges::find_if(body.instructions, [](const auto& s) {
+      return s.decoded.opcode == abc::Opcode::kCALLTHIS0_IMM8_V8;
+    });
+    const auto read = std::find_if(first, body.instructions.end(), [](const auto& s) {
+      return s.decoded.opcode == abc::Opcode::kLDOBJBYNAME_IMM8_ID16;
+    });
+    Check(read != body.instructions.end() && std::next(read) != body.instructions.end());
+    const auto start = std::next(read) - body.instructions.begin();
+    Check(body.instructions[start].decoded.opcode == abc::Opcode::kSTA_V8);
+    const auto old = body.instructions[start].decoded.operands[0].raw_bits;
+    for (const auto extra : {1U, 3U}) {
+      auto split = body;
+      auto expanded = frame;
+      AddLocals(split, expanded, extra);
+      const auto replacement = expanded.locals - 1;
+      for (auto& site : std::span(split.instructions).subspan(start)) {
+        auto& ins = site.decoded;
+        for (std::size_t i = 0; i < ins.operand_count; ++i) {
+          auto& operand = ins.operands[i];
+          if (operand.kind == abc::OperandKind::kRegister && operand.raw_bits == old)
+            operand.raw_bits = replacement;
+        }
+      }
+      const auto check = [&] { return source::NormalizeArrayPatterns(split, {}, expanded, names); };
+      Check(std::holds_alternative<source::ArrayPatternBody>(check()));
+      split.instructions[start].decoded.operands[0].raw_bits = old;
+      Check(std::holds_alternative<source::NoArrayPatternFold>(check()));
+    }
+  }
 
   // Move the existing Set and its backedge before the rest step's try end.
   // Preserve all branch destinations and handler bodies. Only dispatch from
@@ -1263,8 +1296,8 @@ void CheckPatternRegions() {
 int main(int argc, char** argv) {
   CheckPatternRegions();
   CheckIndexedPatternFlow();
-  if (argc == 3 && std::string_view(argv[1]) == "--protected-rest") {
-    RestStoreInStep(argv[2]);
+  if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--protected-rest") {
+    RestStoreInStep(argv[2], argc == 4 && std::string_view(argv[3]) == "--prefix");
     return 0;
   }
   if (argc == 2) {

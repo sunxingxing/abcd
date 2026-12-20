@@ -1380,6 +1380,37 @@ class PatternParser {
       return ArrayPatternAliasOrigin(facts.aliases, alias.slot) != alias.origin;
     });
   }
+  abc::RegisterId RestDone(const RestPrelude& rest, std::span<const abc::RegisterId> flags,
+                           std::size_t context_end) const {
+    // A preceding Step may move the done flag. The collector can reuse
+    // its former aliases as cursor or exception scratch. Only a surviving
+    // incoming value can seed replay of the rest loop.
+    std::set<abc::RegisterId> incoming(flags.begin(), flags.end());
+    for (auto slot : rest.writes) incoming.erase(slot);
+    Require(!incoming.empty());
+    if (incoming.size() == 1) {
+      return *incoming.begin();
+    } else {
+      std::optional<abc::RegisterId> candidate;
+      for (auto i = rest.loop; i < context_end && !candidate; ++i) {
+        const auto& site = body_.instructions[i];
+        const auto lifted = analysis::LiftSemanticInstruction(site, names_.header.profile, frame_.registers, &frame_);
+        const auto* operation = std::get_if<analysis::SemanticInstruction>(&lifted);
+        Require(operation);
+        const auto& regs = operation->effects.normal_registers;
+        for (std::size_t n = 0; n < regs.read_count; ++n) {
+          const auto* slot = std::get_if<abc::RegisterId>(&regs.reads[n]);
+          if (slot && incoming.contains(*slot)) { candidate = *slot; break; }
+        }
+        if (regs.write) {
+          if (const auto* slot = std::get_if<abc::RegisterId>(&*regs.write)) incoming.erase(*slot);
+        }
+        if (abc::GetControlTransfer(site.decoded.opcode) != abc::ControlTransfer::kFallthrough) break;
+      }
+      Require(candidate.has_value());
+      return *candidate;
+    }
+  }
   void ReplayRest(PatternMatch& match) {
     normal_done_.clear();
     const auto& rest=*rest_prelude_;
@@ -1689,7 +1720,8 @@ class PatternParser {
     // Member and lexical stores preserve register bindings on success. Carry
     // every common done alias to the next step or close. The throwing path
     // still needs its independent active/exhausted snapshots below.
-    const bool preserves_flags = next_step || end == context_end || retains_registers;
+    const bool preserves_flags = next_step || end == context_end || retains_registers || rest_prelude_;
+    if (rest_prelude_) done_ = RestDone(*rest_prelude_, proof->normal_done, context_end);
     if (!std::ranges::binary_search(proof->normal_done, done_)) {
       Require(preserves_flags || body_.instructions[end].decoded.opcode == Opcode::kSTA_V8);
       if (!preserves_flags)

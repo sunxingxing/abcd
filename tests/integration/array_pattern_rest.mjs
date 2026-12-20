@@ -14,6 +14,8 @@ const fixtures = {
   elision: ['const [first, , third, ...rest] = values; return [first, third, rest];', 3, [0, 2]],
   caught: ['try { const [first, ...rest] = values; return [first, rest]; } catch (error) { return error; }', 1, [0]],
   defaulted: ['const [first, second = void 0, third = void 0, ...rest] = values; return [first, second, third, rest];', 3, [0, 1, 2]],
+  trailingDefault: ['const [first, second = 44, ...rest] = values; return [first, second, rest];', 2, [0, 1]],
+  ignoredPrefix: ['const [,, last = 44, ...rest] = values; return [last, rest];', 3, [2]],
   replacement: ['const [first, second = 44, third, ...rest] = values; return [first, second, third, rest];', 3, [0, 1, 2]],
   caughtDefault: ['try { const [first, second = void 0, third = void 0, ...rest] = values; return [first, second, third, rest]; } catch (error) { return error; }', 3, [0, 1, 2]],
   fixedDefault: ['const [first, second = void 0, third] = values; return [first, second, third];', 3, [0, 1, 2]],
@@ -36,7 +38,7 @@ const failures = Object.fromEntries(['next', 'done', 'value', 'set', 'lookup', '
   site => [site, new Error(site)]
 ));
 
-function expected(values, prefix, selected, replacement) {
+function expected(values, prefix, selected, replacement, fallbackIndex = 1) {
   const fixed = Object.create(null);
   const rest = [];
   let seen = 0;
@@ -45,7 +47,7 @@ function expected(values, prefix, selected, replacement) {
     if (seen < prefix) fixed[seen++] = value;
     else rest[index++] = value;
   }
-  if (replacement !== undefined && fixed[1] === undefined) fixed[1] = replacement;
+  if (replacement !== undefined && fixed[fallbackIndex] === undefined) fixed[fallbackIndex] = replacement;
   return prefix ? [...selected.map(k => fixed[k]), rest] : rest;
 }
 
@@ -131,7 +133,7 @@ function observe(invoke, hasPrefix, {length, failure, index, close, access, unde
 }
 
 function checkProtectedRest(probe, input, hasPrefix, catches) {
-  const [source, projected] = execFileSync(probe, ['--protected-rest', input], {encoding: 'utf8'}).split('\0');
+  const [source, projected] = execFileSync(probe, ['--protected-rest', input, ...(hasPrefix ? ['--prefix'] : [])], {encoding: 'utf8'}).split('\0');
   const native = Function(`"use strict"; return (${projected});`)();
   const iteratorKey = Symbol.iterator;
   const call = Reflect.apply;
@@ -292,6 +294,7 @@ try {
           const [first, rest] = expected(values, prefix, selected);
           return discarded ? [first, input[0], input[1]] : [first, input[0], input[1], rest];
         }
+        if (name === 'ignoredPrefix' || name === 'trailingDefault') return expected(values, prefix, selected, 44, prefix - 1);
         if (name !== 'caught' && name !== 'caughtDefault') return expected(values, prefix, selected, name === 'replacement' ? 44 : undefined);
         try { return expected(values, prefix, selected); } catch (error) { return error; }
       };
@@ -300,7 +303,7 @@ try {
           for (const index of [0, prefix, prefix + 1])
             for (const close of ['absent', 'null', 'noncallable', 'lookup', 'call', 'primitive', 'normal'])
               for (const access of ['ordinary', 'ignore', 'readonly', 'throw'])
-                for (const undefinedAt of name === 'defaulted' || name === 'caughtDefault' || name === 'replacement' ? [undefined, 1] : [undefined]) {
+                for (const undefinedAt of name === 'ignoredPrefix' || name === 'trailingDefault' ? [undefined, prefix - 1] : name === 'defaulted' || name === 'caughtDefault' || name === 'replacement' ? [undefined, 1] : [undefined]) {
                   const options = {length, failure, index, close, access, undefinedAt, discarded};
                   assert.deepEqual(observe(recovered.run, !!prefix, options), observe(baseline, !!prefix, options),
                     `${label}: ${JSON.stringify(options)}`);
