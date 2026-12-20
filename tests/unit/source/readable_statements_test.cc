@@ -106,6 +106,53 @@ void CheckNativeLoopTail() {
   }
 }
 void CheckControlSurface() {
+  auto tail = Branch(0);
+  tail.children = {{1},{16}};
+  tail.statements[0].statement = BlockStmt{{1},0,2};
+  for (unsigned i=0; i<5; ++i) {
+    tail.scopes.push_back({ScopeKind::kBlock,ScopeId{1+i}});
+    tail.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    tail.statements.push_back({IfStmt{{i},{2+3*i},{}},{0}});
+    tail.statements.push_back({BlockStmt{{2+i},2+2*i,i==4?1U:2U},{0}});
+    tail.statements.push_back({DebuggerStmt{},{0}});
+    tail.children.push_back({3+3*i});
+    if (i<4) tail.children.push_back({4+3*i});
+  }
+  tail.statements.push_back({ReturnStmt{},{0}});
+  Check(Plan(tail).statements[1].branch == ReadableBranch::kFallthroughReturn);
+  const auto guarded_tail = Print(tail);
+  Check(guarded_tail.find("if (!true) { return; }") != std::string::npos);
+  Check(guarded_tail.find("\n\n") == std::string::npos);
+  tail.statements[16].statement = DebuggerStmt{};
+  Check(Plan(tail).statements[1].branch == ReadableBranch::kKeep);
+  tail.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  tail.scopes[2].parent = ScopeId{7};
+  tail.children[0] = StmtId{17};
+  tail.children.push_back({1});
+  tail.statements.push_back({LoopStmt{{18},{}},{0}});
+  tail.statements.push_back({BlockStmt{{7},11,1},{0}});
+  Check(Plan(tail).statements[1].branch == ReadableBranch::kNextIteration);
+  Check(Print(tail).find("if (!true) { continue; }") != std::string::npos);
+  // The update is owned by the for header only when both loop columns
+  // describe this exact container. Otherwise it remains a trailing effect.
+  tail.children.push_back({19});
+  std::get<BlockStmt>(tail.statements[18].statement).child_count = 2;
+  tail.statements.push_back({ExpressionStmt{{5}},{0}});
+  tail.expressions.push_back({TreeLiteral{IntegerLiteral{1}},{0}});
+  Inputs update(tail);
+  update.l.conditions.resize(tail.statements.size());
+  update.l.transitions.resize(tail.statements.size());
+  update.l.conditions[17] = LoopConditionSyntax{0,{}};
+  update.l.transitions[17] = LoopTransitionSyntax{{18},1,2};
+  const auto next_iteration = [&] {
+    return BuildReadableStatements(tail,update.b,update.n,update.l,nullptr)
+        .statements[1].branch == ReadableBranch::kNextIteration;
+  };
+  Check(!next_iteration());
+  update.l.tail_starts[18] = 1;
+  Check(next_iteration());
+  update.l.conditions[17]->header_count = 1;
+  Check(!next_iteration());
   auto t = Branch(0);
   t.names = {u"key"};
   t.symbols = {{{0},{0},BindingKind::kParameter,DeclarationKind::kParameter,NameEvidence::kSynthesized,{}}};

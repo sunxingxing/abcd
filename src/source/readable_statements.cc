@@ -5,6 +5,7 @@
 #include "readable_statements.h"
 #include <algorithm>
 #include "discarded_read.h"
+#include "tail_completion.h"
 #include "original_flow.h"
 #include "statement_children.h"
 #include "grouping_plan.h"
@@ -1303,6 +1304,84 @@ struct Continuations {
       id = At(*list,list->child_count-1);
     }
   }
+  // Follow only the last arm of the actual body. A miss must reach
+  // precisely the implicit return or the next iteration, without crossing
+  // a protected region, a projected update, or a detached continuation.
+  void TailDecisions(StmtId id, Style transfer, std::uint32_t first = 0,
+                     std::optional<std::uint32_t> update = {}) {
+    if (update) {
+      if (loops.tail_starts[id.value] != update || Row(id).branch != Style::kKeep ||
+          bindings.omitted[id.value] || loops.initializer_owners[id.value] ||
+          (!nullish.statement_projections.empty() && nullish.statement_projections[id.value]) ||
+          nullish.Omission(id)) return;
+    } else if (!Simple(id)) return;
+    bool root = id == tree.body;
+    while (const auto* list = Get<BlockStmt>(id)) {
+      if (list->label || !list->child_count || facts[id.value].depth < 3) return;
+      auto end = update.value_or(list->child_count);
+      if (root) {
+        const auto completion = ImplicitTailCompletion(tree);
+        if (!completion || !Simple(completion->statement)) return;
+        --end;
+        root = false;
+      }
+      while (end > first && Hidden(At(*list,end-1))) --end;
+      if (end <= first) return;
+      first = 0;
+      update.reset();
+      const auto test = At(*list,end-1);
+      const auto* branch = Get<IfStmt>(test);
+      if (!branch || !Clear(test)) return;
+      auto& row = Row(test);
+      const bool inverted = row.branch == Style::kInvert;
+      if (row.join_next || row.join_previous ||
+          (branch->alternate ? !inverted && row.branch != Style::kDropElse
+                             : row.branch != Style::kKeep)) return;
+      const auto arm = inverted ? *branch->alternate : branch->consequent;
+      const auto* body = Get<BlockStmt>(arm);
+      if (!body || body->label || !Simple(arm) || facts[arm.value].depth < 2) return;
+      row.branch = transfer;
+      row.exit_in_alternate = inverted;
+      if (facts[arm.value].plain_scope &&
+          std::ranges::none_of(std::span(tree.children).subspan(body->first_child,body->child_count),
+              [&](StmtId c) {
+                if (Get<DeclarationStmt>(c)) return true;
+                const auto& init = bindings.statements[c.value];
+                // Previously declared private storage can widen back into
+                // its original function, never beyond that owner.
+                return init && (tree.symbols[init->symbol.value].scope != tree.body_scope ||
+                    !LocalDeclaration(c) || !bindings.scope_uses[init->symbol.value].closed_storage);
+              }))
+        Row(arm).branch = Style::kFlat;
+      id = arm;
+    }
+  }
+  void CompletionGuards() {
+    if (facts[tree.body.value].depth < 5 || !tree.native_capture_slots.empty()) return;
+    if (!IsGeneratorCallable(tree.callable) && tree.callable != CallableKind::kBaseConstructor &&
+        tree.callable != CallableKind::kDerivedConstructor)
+      TailDecisions(tree.body,Style::kFallthroughReturn);
+    for (auto id : order) {
+      if (facts[id.value].depth < 3 || !Loop(id) || !Simple(id)) continue;
+      if (const auto* loop = Get<LoopStmt>(id)) {
+        // The verified for-update still executes on continue. Inspect
+        // only the exact printed body between header and update.
+        const auto* syntax = loops.conditions.empty() || !loops.conditions[id.value]
+            ? nullptr : &*loops.conditions[id.value];
+        const auto body = syntax && syntax->body ? *syntax->body : loop->body;
+        const auto first = syntax && !syntax->body ? syntax->header_count : 0U;
+        std::optional<std::uint32_t> update;
+        if (!loops.transitions.empty() && loops.transitions[id.value]) {
+          const auto& transition = *loops.transitions[id.value];
+          if (!syntax || transition.block != body) continue;
+          update = transition.first;
+        }
+        TailDecisions(body,Style::kNextIteration,first,update);
+      } else if (const auto* loop = Get<ForInStmt>(id)) TailDecisions(loop->body,Style::kNextIteration);
+      else if (const auto* loop = Get<ForOfStmt>(id); loop->lowering == ForOfLowering::kLanguage)
+        TailDecisions(loop->body,Style::kNextIteration);
+    }
+  }
   void Guards() {
     for (const auto id : order) {
       const auto* block = Get<BlockStmt>(id);
@@ -2367,6 +2446,7 @@ ReadableStatements BuildReadableStatements(const FunctionTree& tree,
       control.SearchLoops(label_uses,removed_uses);
       control.MovedTails(removed_uses);
     }
+    if (!ark_retained_cleanup) control.CompletionGuards();
   }
   if (!label_uses.empty()) for(std::size_t i=0;i<count;++i){
     if (const auto* block = std::get_if<BlockStmt>(&tree.statements[i].statement); block && block->label && block->label->value < label_uses.size())

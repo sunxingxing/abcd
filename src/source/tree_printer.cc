@@ -4426,6 +4426,25 @@ class TreePrinter {
       predicate(false);
       return;
     }
+    if (rewrite == ReadableBranch::kNextIteration ||
+        (rewrite == ReadableBranch::kFallthroughReturn && !ProgramBody() && !StaticBody())) {
+      const auto arm = row.exit_in_alternate ? *node.alternate : node.consequent;
+      const auto form = Variables().braces.statements[arm.value];
+      const bool list = form == BraceReason::kStatementList || form == BraceReason::kElseIf ||
+          Variables().readable.statements[arm.value].branch == ReadableBranch::kFlat;
+      // A statement list already terminates its last line. Only a
+      // retained lexical block needs a newline after its closing brace.
+      if (!list && at.list_item) Push(std::string_view("\n"));
+      Push(Statement{arm, at.depth, list ? BlockForm::kList : BlockForm::kBraced});
+      if (!list) Push(Indent{at.depth});
+      if (node.alternate)
+        Push(ElideStatement{row.exit_in_alternate ? node.consequent : *node.alternate});
+      Push(std::string_view(rewrite == ReadableBranch::kNextIteration ?
+          ") { continue; }\n" : ") { return; }\n"));
+      Append("if (");
+      predicate(!row.exit_in_alternate);
+      return;
+    }
     if (rewrite == ReadableBranch::kGuardTail || rewrite == ReadableBranch::kGuardReturn ||
         rewrite == ReadableBranch::kEndThen ||
         rewrite == ReadableBranch::kEndElse) {
@@ -5452,6 +5471,12 @@ class TreePrinter {
         (row.branch == ReadableBranch::kDetached && row.omit_label) ||
         Variables().braces.statements[child.value] == BraceReason::kStatementList)) {
       Push(Statement{child,depth,BlockForm::kList});return;
+    }
+    if (row.branch == ReadableBranch::kNextIteration ||
+        (row.branch == ReadableBranch::kFallthroughReturn && !ProgramBody() && !StaticBody())) {
+      Push(Statement{child, depth, BlockForm::kBraced, true, predicate_cases});
+      Push(Indent{depth});
+      return;
     }
     // Retain both assignment spans and the original [[Set]] order.
     const auto line = enum_lines_.find({current_, child});
