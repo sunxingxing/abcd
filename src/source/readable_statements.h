@@ -17,7 +17,7 @@ enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert,
   kSelectionScope, kSelectLiteral, kSelectionStore, kSelectedStore,
   kMatchScope, kMatchTest, kMatchBody, kMatchLoop, kMatchBreak, kSharedCondition, kSearchMiss, kSearchElse, kPropagateMatch, kPropagateSelection,
   kMatchNext, kMatchThen, kRelocateJoin, kJoinedArms, kJoinedArmsExit, kJoinedTerminal, kJoinedDecision, kSkipJoin, kReturnStored,
-  kGuardCase, kCaseKey, kCaseTail, kTransferCase, kInlineTransfer, kElseLink, kElseSuffix, kContinue, kReturnLocal, kThrowLocal,
+  kGuardCase, kCaseKey, kCaseTail, kTransferCase, kInlineTransfer, kElseLink, kElseSuffix, kContinue, kActionContinue, kConsumedSelector, kReturnLocal, kThrowLocal,
   kChoiceGate, kChoiceElse, kChoiceTest, kChoiceInverse,
   kFallthroughReturn, kNextIteration, kDetachedReturn, kDetachedThrow, kDetachedContinue, kDetachedBreak, kDetachedForward, kDeadReturn, kSharedStore, kTerminalAtExit, kForwardExit, kBreakAtJoin, kNegatedChain,
   kFallthroughCases, kFallthroughHead, kFallthroughKey, kFallthroughDefault, kSwitchExit };

@@ -2264,12 +2264,15 @@ class Initializers {
       if (!use.first || position < order[use.first->value]) use.first = owner;
       if (!use.last || position > order[use.last->value]) use.last = owner;
     };
+    // A private completion selector needs the same saturated reference
+    // proof as a defaulted array binding. Count in the existing flow walk.
+    const bool count_references = has_array_steps_ || !tree_.labels.empty();
     for (const auto& reference : flow.references) {
       auto& use = plan_.scope_uses[reference.binding.value];
       use.closed_storage = cells_.access[reference.binding.value] == CellVisibility::kClosed;
       if (reference.kind == FlowReferenceKind::kWrite && use.declaration &&
           reference.site == FlowReferenceSite{*use.declaration}) continue;
-      if (has_array_steps_ && use.private_temporary && use.references < BindingScopeUse::kReferenceSaturation)
+      if (count_references && use.private_temporary && use.references < BindingScopeUse::kReferenceSaturation)
         ++use.references;
       if (reference.kind == FlowReferenceKind::kWrite) {
         using Writes = BindingScopeUse::Writes;
@@ -2277,7 +2280,10 @@ class Initializers {
       }
       const auto prior = use.first;
       observe(use, reference.owner);
-      if (prior != use.first) use.read_at_first = false;
+      if (prior != use.first) {
+        use.read_at_first = false;
+        use.declaration_before_first = use.declaration && order[use.declaration->value] < order[use.first->value];
+      }
       if (reference.owner == use.first && reference.kind == FlowReferenceKind::kRead)
         use.read_at_first = true;
     }

@@ -5246,6 +5246,11 @@ class TreePrinter {
       Run(Indent{at.depth}); Append("break;");
     } else if (row.branch == ReadableBranch::kReturnLocal || row.branch == ReadableBranch::kThrowLocal) {
       CopiedCompletion(Variables().readable.continuation[at.id.value]);
+    } else if (row.branch == ReadableBranch::kActionContinue) {
+      Push(std::string_view("continue;"));
+      Push(Indent{at.depth});
+      Push(std::string_view("\n"));
+      Push(Statement{Variables().readable.continuation[at.id.value], at.depth, BlockForm::kBraced, true});
     } else if (row.branch == ReadableBranch::kContinue) Append("continue;");
     else if (row.branch == ReadableBranch::kReturn) Append("return;");
     else if (row.branch == ReadableBranch::kReturnTrue) Append("return true;");
@@ -5609,6 +5614,7 @@ class TreePrinter {
         Initializers().omitted[child.value] || Variables().readable.statements[child.value].omit_snapshot ||
         Variables().readable.statements[child.value].branch == ReadableBranch::kDeadReturn ||
         Variables().readable.statements[child.value].branch == ReadableBranch::kSharedStore ||
+        Variables().readable.statements[child.value].branch == ReadableBranch::kConsumedSelector ||
         Variables().readable.statements[child.value].omit_break ||
         Variables().readable.statements[child.value].omit_continue || Variables().readable.statements[child.value].guard == ReadableGuard::kRemove) {
       Push(ElideStatement{child}); return;
