@@ -26,6 +26,14 @@ void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
 struct RegionTask { std::uint32_t first; std::uint32_t stop; bool retain_stop = false; std::optional<ControlArcId> incoming; };
+// Reuse the diagnostic owner row as a reverse claim log. A normal
+// cursor owns a resumable task boundary. Interior decision operands
+// depend on their head and cannot be restarted in isolation.
+struct RegionOwner {
+  std::uint32_t first, stop, previous, pending;
+  bool resumable;
+};
+static_assert(sizeof(RegionOwner) <= sizeof(RegionTask));
 struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false; };
 struct DecisionTail { ControlId predicate, fallback; bool declaration; };
 // One table per relation. Entry dominance, all-path postdominance and
@@ -267,14 +275,38 @@ class MethodAnalysisContext::StructuralRecovery final {
     return std::move(plan_);
   }
  private:
+  void UndoClaim() {
+    const auto id = last_owned_;
+    last_owned_ = owners_[id].previous;
+    --covered_;
+    owned_[id] = 0;
+    // The next claim rewrites every outgoing placement. No partial plan
+    // can escape the final coverage and independent edge checks.
+    plan_.nodes[id] = ControlNode{{id}, {}, {}, {}, {}};
+  }
   void ResetLayout() {
-    // A failed census materializes only a subset of the plan. The verified
-    // graph and the static predicate index remain available for proposals.
-    for (std::size_t i = 0; i < exit_; ++i) {
-      if (!owned_[i]) continue;
-      owned_[i] = 0;
-      plan_.nodes[i] = ControlNode{{static_cast<std::uint32_t>(i)}, {}, {}, {}, {}};
+    while (covered_) UndoClaim();
+    pending_ = 0;
+  }
+  bool ResumeAt(std::uint32_t header, const ReachingConditions& reaching) {
+    if (!owned_[header] || !owners_[header].resumable) return false;
+    const auto saved = owners_[header];
+    if (pending_ < saved.pending || saved.pending >= tasks_.size()) return false;
+    // Tasks below the saved stack height must never have been popped,
+    // even if later work brought the stack back to the same height.
+    while (last_owned_ != header) {
+      if (owners_[last_owned_].pending < saved.pending) return false;
+      UndoClaim();
     }
+    UndoClaim();
+    // A lexical follow can be claimed before its physical dominator.
+    // Never retain such a prefix when this proposal changes its follow.
+    for (const auto id : reaching.Affected()) {
+      if (owned_[id.value] && reaching.Follow(id.value, owners_[id.value].stop)) return false;
+    }
+    pending_ = saved.pending;
+    tasks_[pending_++] = {header, saved.stop};
+    return true;
   }
   bool RecoverContinuation(std::uint32_t target) {
     if (roots_[target] || indegree_[target] < 2 || !scope_demands_.empty()) return false;
@@ -286,9 +318,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     // original conflict remains the diagnostic if this proposal fails.
     const auto reaching = ReachingConditions::Analyze(*domain_, {header}, {target}, &scratch_);
     if (!reaching) return false;
-    ResetLayout();
+    const bool resume = ResumeAt(header, *reaching);
+    if (!resume) ResetLayout();
     try {
-      return !Regions(&*reaching);
+      return !Regions(&*reaching, resume);
     } catch (const ControlFailure&) {
       return false;
     } catch (Error error) {
@@ -889,15 +922,20 @@ class MethodAnalysisContext::StructuralRecovery final {
     return old;
   }
   ControlLocation Location(std::uint32_t id) const { return {id, ControlOriginKind::kBlock, id}; }
-  ControlRegionBounds Bounds(const RegionTask& task) const {
+  ControlRegionBounds Bounds(const auto& task) const {
     return {Location(task.first), task.stop == exit_ ? std::nullopt :
         std::optional<ControlLocation>{Location(task.stop)}};
   }
-  std::optional<ControlFailure> Own(std::uint32_t node, const RegionTask& task, std::optional<ControlArcId> arc) {
+  std::optional<ControlFailure> Own(std::uint32_t node, const RegionTask& task,
+                                    std::optional<ControlArcId> arc, bool cursor = false) {
     if (owned_[node]) return ControlFailure{Error::kCrossEntry, ControlOwnershipError::kDuplicate,
         {Location(node), arc ? std::optional<std::uint32_t>{arc->value} : std::nullopt,
          Bounds(task), Bounds(owners_[node])}};
-    owned_[node] = 1; owners_[node] = task;
+    owned_[node] = 1;
+    owners_[node] = {task.first, task.stop, last_owned_, static_cast<std::uint32_t>(pending_),
+                     cursor && !task.retain_stop};
+    last_owned_ = node;
+    ++covered_;
     return {};
   }
   std::optional<std::uint32_t> ScopedFollow(std::uint32_t id, const RegionTask& task) {
@@ -921,14 +959,16 @@ class MethodAnalysisContext::StructuralRecovery final {
       return follow;
     return {};
   }
-  std::optional<ControlFailure> Regions(const ReachingConditions* reaching = nullptr) {
+  std::optional<ControlFailure> Regions(const ReachingConditions* reaching = nullptr,
+                                        bool resume = false) {
     Require(!reaching || reaching->AppliesTo(*domain_), Error::kInvalidGraph);
-    std::size_t pending = 0;
-    for (const auto entry : entries_) {
-      Require(entry.value < exit_, Error::kInvalidGraph);
-      tasks_[pending++] = {entry.value, static_cast<std::uint32_t>(exit_)};
+    auto& pending = pending_;
+    if (!resume) {
+      for (const auto entry : entries_) {
+        Require(entry.value < exit_, Error::kInvalidGraph);
+        tasks_[pending++] = {entry.value, static_cast<std::uint32_t>(exit_)};
+      }
     }
-    std::size_t covered = 0;
     while (pending != 0) {
       const auto task = tasks_[--pending];
       auto cursor = task.first;
@@ -958,8 +998,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             decision_join != shared_target &&
             !(graph_.Kind() == ControlViewKind::kProjection && shared_target == parent_[cursor] &&
               decision_join == decision_tails_[cursor].fallback.value && !exits_[shared_target].AllAbrupt());
-        if (const auto failure = Own(cursor, task, incoming)) return failure;
-        ++covered;
+        if (const auto failure = Own(cursor, task, incoming, true)) return failure;
         auto& node = plan_.nodes[cursor];
         const auto& block = graph_.Node({cursor});
         if (block.arc_count == analysis::kMaxNormalSuccessors) {
@@ -1006,7 +1045,6 @@ class MethodAnalysisContext::StructuralRecovery final {
                   const auto& linear = graph_.Node({next});
                   Require(linear.arc_count == 1, Error::kInvalidGraph);
                   if (const auto failure = Own(next, task, incoming)) return failure;
-                  ++covered;
                   const auto target = graph_.Arc(linear.first_arc).target;
                   plan_.nodes[next].next = ControlId{target.value};
                   plan_.edges[linear.first_arc.value] = {{linear.first_arc.value}, {next}, EdgePlacement::kNext};
@@ -1015,7 +1053,6 @@ class MethodAnalysisContext::StructuralRecovery final {
                 Require(indegree_[next] == 1, Error::kCrossEntry);
               }
               if (const auto failure = Own(next, task, incoming)) return failure;
-              ++covered;
               const bool next_taken = planned.decision->shared_on_taken;
               plan_.nodes[next].arms = ControlArms{next_taken ? std::optional<ControlId>{{shared}} : std::nullopt,
                   next_taken ? std::nullopt : std::optional<ControlId>{{shared}}};
@@ -1064,7 +1101,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         } else break;
       }
     }
-    Require(covered == exit_, Error::kUncoveredBlock);
+    Require(covered_ == exit_, Error::kUncoveredBlock);
     return {};
   }
   bool refined_ = false;
@@ -1091,7 +1128,10 @@ class MethodAnalysisContext::StructuralRecovery final {
   // borrowed view and the original loop/exception projection mapping.
   std::pmr::vector<ControlCompletions> exits_{&scratch_};
   bool has_normal_successor_ = false;
-  std::pmr::vector<RegionTask> tasks_{&scratch_}, owners_{&scratch_};
+  std::pmr::vector<RegionTask> tasks_{&scratch_};
+  std::pmr::vector<RegionOwner> owners_{&scratch_};
+  std::size_t covered_ = 0, pending_ = 0;
+  std::uint32_t last_owned_ = std::numeric_limits<std::uint32_t>::max();
   std::pmr::vector<std::optional<ControlDecision>> decisions_{&scratch_};
   std::pmr::vector<DecisionTail> decision_tails_{&scratch_};
   std::pmr::vector<std::optional<ControlId>> shared_continuations_{&scratch_};

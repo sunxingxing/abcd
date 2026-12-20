@@ -84,6 +84,15 @@ void ConditionalContinuation() {
     nodes[5].MarkAbrupt(kind);
     const auto result = query();
     assert(result && result->Follow(0, 6) == 4);
+    // Compare the sparse invalidation set to independent follow queries.
+    // Nodes with a mandatory join or an abrupt bypass are not dirty.
+    std::array<bool, 6> changed{};
+    for (const auto id : result->Affected()) {
+      assert(id.value < changed.size() && !changed[id.value]);
+      changed[id.value] = true;
+    }
+    for (std::uint32_t i = 0; i < changed.size(); ++i)
+      assert(changed[i] == result->Follow(i, 4).has_value());
     assert(result->Follow(1, 4) == 4 && result->Follow(3, 4) == 4);
     assert(!result->Follow(3, 5) && !result->Follow(2, 4) && !result->Follow(4, 4));
   }
@@ -273,6 +282,30 @@ void MultiExit() {
   damaged.nodes[n - 1].arms->taken = ControlId{8};
   Rejected(graph, damaged);
 }
+// Alternate the order of two independent entries. A layout retry in the
+// shared suffix must preserve both a completed prefix and a pending entry.
+void IndependentEntryOrder() {
+  auto graph = Shared(3);
+  const auto start = static_cast<std::uint32_t>(graph.blocks.size());
+  std::vector<Targets> targets(start + 4);
+  for (const auto& edge : graph.edges)
+    targets[edge.source.value][edge.successor] = edge.target.value;
+  targets[start] = {start + 1, start + 2};
+  targets[start + 1] = {start + 3, {}};
+  targets[start + 2] = {start + 3, {}};
+  const auto combined = Graph(targets);
+  const ControlGraphView view(combined);
+  std::array<ControlId, 2> entries{ControlId{0}, ControlId{start}};
+  const auto before = BuildControlSkeleton(view, entries);
+  VerifyControlSkeleton(view, entries, before);
+  std::swap(entries[0], entries[1]);
+  const auto after = BuildControlSkeleton(view, entries);
+  VerifyControlSkeleton(view, entries, after);
+  assert(before.entry != after.entry);
+  assert(before.nodes == after.nodes && before.edges == after.edges);
+  assert(after.nodes[start].next == ControlId{start + 3});
+}
+
 void Check(std::uint32_t count) {
   const auto graph = Shared(count);
   const auto result = BuildControlPlan(graph);
@@ -328,6 +361,7 @@ void Check(std::uint32_t count) {
 }  // namespace
 int main() {
   ConditionalContinuation();
+  IndependentEntryOrder();
   CompletionKinds();
   MixedPredicateQueries();
   MultiExit();
