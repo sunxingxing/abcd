@@ -143,20 +143,22 @@ ClassTreeContext::ResolveDefinedMember(
       return fail(Error::kSite);
     const auto& class_origin = graph.origins[graph.ops[found->creation.value].origin.value];
     LiveClassMember live{definition, class_origin.original.value_or(class_origin.pc), {}};
+    std::optional<abc::PoolIndex> prototype_key;
     if (found->prototype) {
       if (found->prototype->value >= graph.ops.size()) return fail(Error::kSite);
       const auto* prototype = std::get_if<analysis::ValueNamedRead>(&graph.ops[found->prototype->value].operation);
       if (!prototype || prototype->lookup != analysis::PropertyLookup::kObject || read(prototype->name) != u"prototype") return fail(Error::kName);
-      if (const auto* proof = creator.PrivateProof()) {
-        const auto& event = graph.ops[definition.value];
-        if (event.origin.value >= graph.origins.size()) return fail(Error::kSite);
-        const auto& installed = graph.origins[event.origin.value];
-        const auto matches = proof->PrivateMemberInstallationAt(live.class_site,
-            prototype->name, context.Site().pc, installed.original.value_or(installed.pc), kind);
-        // Identical placements with competing capture depths are not one
-        // recoverable class scope. The original phase proof owns this depth.
-        if (matches.size() == 1) live.private_depth = matches.front().class_depth;
-      }
+      prototype_key = prototype->name;
+    }
+    if (const auto* proof = creator.PrivateProof()) {
+      const auto& event = graph.ops[definition.value];
+      if (event.origin.value >= graph.origins.size()) return fail(Error::kSite);
+      const auto& installed = graph.origins[event.origin.value];
+      const auto matches = proof->PrivateMemberInstallationAt(live.class_site,
+          prototype_key, context.Site().pc, installed.original.value_or(installed.pc), kind);
+      // Identical placements with competing capture depths are not one
+      // recoverable class scope. The original phase proof owns this depth.
+      if (matches.size() == 1) live.private_depth = matches.front().class_depth;
     }
     const auto placement = found->prototype ? abc::ClassPlacement::kPrototype : abc::ClassPlacement::kStatic;
     std::u16string name;

@@ -99,7 +99,7 @@ struct PrivateMemberCreation {
   abc::CodeOffset class_site;
   abc::CodeOffset creation;
   analysis::CapturedDepth class_depth;
-  abc::PoolIndex prototype_key;
+  std::optional<abc::PoolIndex> prototype_key;  // Absent for a static member.
   abc::CodeOffset installation;
   std::variant<std::monostate, abc::PoolIndex, ComputedPrivateMemberKey> key;
   abc::ClassMethodKind kind;
@@ -145,7 +145,7 @@ class EnvironmentCleanup {
   bool EntryPreserves(const PrivateNamePreparation&, const analysis::PrivateNameWindow&) const;
   std::span<const PrivateMemberCreation> PrivateMemberCreationsAt(abc::CodeOffset class_site) const;
   std::span<const PrivateMemberCreation> PrivateMemberInstallationAt(abc::CodeOffset class_site,
-      abc::PoolIndex prototype, abc::CodeOffset creation, abc::CodeOffset installation, abc::ClassMethodKind kind) const;
+      std::optional<abc::PoolIndex> prototype, abc::CodeOffset creation, abc::CodeOffset installation, abc::ClassMethodKind kind) const;
   std::span<const CaptureInitialization> CaptureInitializationsAt(abc::CodeOffset creation) const;
   std::span<const PrivateCaptureTarget> PrivateTargetsAt(abc::CodeOffset creation) const;
   std::span<const CapturedPrivateAccess> PrivateAccessesFor(abc::MethodPosition) const;
