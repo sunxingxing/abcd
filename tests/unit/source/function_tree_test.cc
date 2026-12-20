@@ -1521,6 +1521,48 @@ void PreserveReferenceGuards() {
   }
 }
 
+void SequencedGuard() {
+  using namespace analysis;
+  // An effect in an earlier basic block precedes both receiver reads.
+  // The short-circuit guard is in the same body but not at CFG entry.
+  Fixture f;
+  f.Add(0, 0, 0, ValueNamedWrite{{0}}, false,
+        {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, analysis::IntegerLiteral{1}}}, kWrite);
+  f.Add(0, 1, 1, ValueJump{}, false, {});
+  for (std::uint32_t b = 1; b <= 2; ++b) {
+    const auto read = f.Add(b, 0, b*10, ValueNamedRead{{0}}, true, {{OperandRole::kBase, ValueId{0}}}, kRead);
+    const auto compare = f.Add(b, 1, b*10+1, ValueBinary{BinaryOperator::kStrictEqual}, true,
+        {{OperandRole::kLeft, *f.graph.ops[read.value].result}, {OperandRole::kRight, SpecialValue::kUndefined}});
+    f.Add(b, 2, b*10+2, ValueBranch{UnaryOperator::kTrueOrNonzeroNumber}, false,
+          {{OperandRole::kCondition, *f.graph.ops[compare.value].result}});
+  }
+  f.Add(3, 0, 30, ValueNamedWrite{{0}}, false,
+        {{OperandRole::kBase, ValueId{0}}, {OperandRole::kStoredValue, analysis::IntegerLiteral{7}}}, kWrite);
+  f.Add(3, 1, 31, ValueJump{}, false, {});
+  f.Add(4, 0, 40, ValueReturn{}, false, {{OperandRole::kReturnValue, SpecialValue::kUndefined}});
+  f.graph.blocks = {{{0},2,{0},1}, {{2},3,{1},2}, {{5},3,{3},2}, {{8},2,{5},1}, {{10},1,{6},0}};
+  f.graph.edges = {{{0},{1},FlowEdgeKind::kFallthrough,0},
+      {{1},{2},FlowEdgeKind::kTaken,0}, {{1},{4},FlowEdgeKind::kFallthrough,1},
+      {{2},{3},FlowEdgeKind::kTaken,0}, {{2},{4},FlowEdgeKind::kFallthrough,1},
+      {{3},{4},FlowEdgeKind::kFallthrough,0}};
+  for (unsigned mask = 0; mask < 4; ++mask) {
+    auto oriented = f;
+    for (unsigned i = 0; i < 2; ++i)
+      if (mask & (1U << i)) std::swap(oriented.graph.edges[2*i+1].target, oriented.graph.edges[2*i+2].target);
+    auto tree = std::get<ConstructedFunction>(oriented.Build()).tree;
+    Check(std::holds_alternative<TreeSemantics>(oriented.Verify(tree)));
+    const auto& body = std::get<BlockStmt>(tree.statements[tree.body.value].statement);
+    Check(body.child_count >= 2);
+    const auto first = body.first_child;
+    Check(std::holds_alternative<ExpressionStmt>(tree.statements[tree.children[first].value].statement));
+    const auto& guard = std::get<IfStmt>(tree.statements[tree.children[first+1].value].statement);
+    const auto& both = std::get<LogicalExpr>(tree.expressions[guard.condition.value].expression);
+    Check(!guard.alternate && both.operation == TreeLogical::kAnd);
+    std::swap(tree.children[first], tree.children[first+1]);
+    Check(std::holds_alternative<TreeSemanticError>(oriented.Verify(tree)));
+  }
+}
+
 void SharedConditionTree() {
   using namespace analysis;
   Fixture f;
@@ -2765,6 +2807,7 @@ int main(int argc,char** argv) {
   ComputedStoreTree();
   EmptyTakenBranch();
   PreserveReferenceGuards();
+  SequencedGuard();
   SharedConditionTree();
   PredicateEvidence();
   MixedConditionTree();

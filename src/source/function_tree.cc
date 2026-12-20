@@ -2404,10 +2404,10 @@ class TreeBuilder {
                       ExprId initial, DecisionEnd root_end) {
     if (exceptions_ || forest_.recovery_stop || control_.switches || control_.forward_regions ||
         !control_.loops.empty() || !control_.forwarding.empty() || !GuardBody(root)) return false;
-    // Folding below an outer guard changes the apparent depth used to
-    // select early returns and else-if orientation. Preserve that candidate
-    // for the statement pass until the enclosing layout has been selected.
-    if (&root != &control_.nodes[control_.entry.value] || MayGuardReference(initial)) return false;
+    // Ownership, not the entry block number, identifies a top-level
+    // sequence. Earlier siblings have already been emitted. A nested
+    // draft still needs its original depth for enclosing layout choices.
+    if (drafts_[draft].statement != tree_.body || MayGuardReference(initial)) return false;
     const auto& first = DecisionBlock(root);
     if (first.edge_count != 2 || DecisionCopies(first)) return false;
     const auto& candidate = control_.nodes[GuardBody(root)->value];
@@ -2419,9 +2419,7 @@ class TreeBuilder {
       const auto& next = control_.nodes[GuardBody(*part)->value];
       if (next.next || !GuardBody(next)) break;
       const auto& block = DecisionBlock(next);
-      if (block.edge_count != 2 || !block.op_count || DecisionCopies(block) ||
-          GuardExit({&next, next.arms->taken.has_value()}) != stop ||
-          (next.decision && DecisionStatements(next))) break;
+      if (block.edge_count != 2 || !block.op_count || DecisionCopies(block)) break;
       const analysis::OpId branch{block.first_op.value + block.op_count - 1};
       if (!analysis::IsValueOperation<analysis::ValueBranch>(graph_.ops[branch.value].operation) ||
           evaluation_.operations[branch.value].kind != EvaluationKind::kRoot ||
@@ -2431,7 +2429,10 @@ class TreeBuilder {
       auto i = block.first_op.value;
       while (i < branch.value && (graph_.ops[i].life != analysis::ValueLife::kLive ||
              evaluation_.operations[i].kind == EvaluationKind::kInline)) ++i;
-      if (i != branch.value) break;
+      // Only walk a decision's miss path once its local evaluation is
+      // eligible. A statement barrier keeps the whole original branch.
+      if (i != branch.value || GuardExit({&next, next.arms->taken.has_value()}) != stop ||
+          (next.decision && DecisionStatements(next))) break;
       if (part == &root) {
         decision_path_.clear();
         PushSyntax(decision_path_, {op, initial});
