@@ -514,6 +514,74 @@ void CheckLoopSelector() {
   use.writes = BindingScopeUse::Writes::kMultiple;
   const auto plan = [&] { return BuildReadableStatements(t,input.b,input.n,input.l,nullptr); };
   const auto selected = plan();
+  // The input tree retains an explicit back edge and an elided
+  // producer. Neither is present in the rendered statement sequence.
+  auto loop = t;
+  loop.statements.push_back({ContinueStmt{{2},{}},{0}});
+  loop.symbols[0].temporary = TemporaryReason::kPhiJoin;
+  loop.origins.emplace_back(RegionOrigin{{0},{}});
+  loop.statements[4].origin = {1};
+  auto insert_in_body = [&](unsigned position, StmtId child) {
+    auto& body = std::get<BlockStmt>(loop.statements[3].statement);
+    loop.children.insert(loop.children.begin()+body.first_child+position,child);
+    ++body.child_count;
+    for (auto& row : loop.statements)
+      if (auto* block = std::get_if<BlockStmt>(&row.statement);
+          block && block->first_child > body.first_child) ++block->first_child;
+  };
+  insert_in_body(3,StmtId{19});
+  const auto source = Print(loop);
+  const auto call = source.find("miss();");
+  Check(call != std::string::npos && source.find("miss();",call+1)==std::string::npos);
+  Check(source.find("continue;",call)!=std::string::npos &&
+        source.find("break exit")==std::string::npos && source.find("let hit")==std::string::npos);
+  auto wrapped = loop;
+  wrapped.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  wrapped.scopes[2] = {ScopeKind::kBlock,ScopeId{8}};
+  wrapped.statements[2].statement = LoopStmt{{20},{}};
+  std::get<BlockStmt>(wrapped.statements[3].statement).child_count = 3;
+  wrapped.children.erase(wrapped.children.begin()+5);
+  for (auto& row : wrapped.statements)
+    if (auto* block = std::get_if<BlockStmt>(&row.statement);
+        block && block->first_child > 5) --block->first_child;
+  wrapped.statements.push_back({BlockStmt{{8},13,2},{0}});
+  wrapped.children.insert(wrapped.children.end(),{StmtId{3},StmtId{19}});
+  Inputs outer(wrapped);
+  outer.b.scope_uses = input.b.scope_uses;
+  const auto wrapper_folds = [&] {
+    const auto p = BuildReadableStatements(wrapped,outer.b,outer.n,outer.l,nullptr);
+    return p.statements[18].branch == ReadableBranch::kActionContinue;
+  };
+  Check(wrapper_folds());
+  wrapped.statements[19].statement = DebuggerStmt{};
+  Check(!wrapper_folds());
+  loop.statements.push_back({ExpressionStmt{{9}},{0}});
+  loop.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+  insert_in_body(1,StmtId{20});
+  Inputs projected(loop);
+  projected.b.scope_uses = input.b.scope_uses;
+  projected.b.omitted[20] = true;
+  const auto folds = [&] {
+    const auto p = BuildReadableStatements(loop,projected.b,projected.n,projected.l,nullptr);
+    return p.statements[18].branch == ReadableBranch::kActionContinue;
+  };
+  Check(folds());
+  projected.b.omitted[20] = false;
+  Check(!folds());
+  projected.b.omitted[20] = true;
+  loop.statements[19].statement = DebuggerStmt{};
+  Check(!folds());
+  loop.statements[19].statement = ContinueStmt{{2},{}};
+  loop.symbols.push_back(loop.symbols[0]);
+  loop.expressions[2].expression = SymbolExpr{{2}};
+  projected.b.literals.resize(3);
+  projected.b.read_literals.resize(loop.expressions.size());
+  projected.b.primitives.push_back(BooleanLiteral{true});
+  projected.b.primitives.push_back(BooleanLiteral{false});
+  projected.b.literals[2] = PrimitiveId{0};
+  Check(!folds());
+  projected.b.read_literals[2] = PrimitiveId{1};
+  Check(folds());
   auto inverse = t;
   inverse.expressions.push_back({UnaryExpr{TreeUnary::kNot,{6}},{0}});
   std::get<IfStmt>(inverse.statements[14].statement).condition = {9};
