@@ -526,6 +526,37 @@ void BoundedContinuations() {
   }
 }
 
+void SharedTailScope() {
+  // The disputed follow 16 has two sources under 3. Beyond it the
+  // terminal at 19 also receives an edge from outside this region.
+  const auto graph = Graph({{1,{}}, {15,2}, {3,{}}, {4,16}, {5,{}}, {9,6},
+      {7,9}, {9,8}, {16,{}}, {12,10}, {11,13}, {}, {}, {14,{}}, {},
+      {19,{}}, {18,17}, {18,19}, {}, {}});
+  const ControlGraphView normal(graph);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> arcs;
+  for (unsigned i = 0; i < normal.NodeCount(); ++i) nodes.push_back(normal.Node({i}));
+  for (unsigned i = 0; i < normal.ArcCount(); ++i) arcs.push_back(normal.Arc({i}));
+  const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+  const std::array entries{ControlId{0}};
+  const auto plain = BuildControlSkeleton(view, entries);
+  VerifyControlSkeleton(view, entries, plain);
+  Require(plain.nodes[3].next == ControlId{16});
+  const std::array outside{ControlScopeDemand{{0},{2}}};
+  const auto scoped = BuildControlSkeleton(view, entries, outside);
+  VerifyControlSkeleton(view, entries, scoped);
+  Require(plain.nodes == scoped.nodes && plain.edges == scoped.edges);
+  for (unsigned capture : {3U, 16U, 19U}) {
+    const std::array inside{ControlScopeDemand{{0},{capture}}};
+    try { (void)BuildControlSkeleton(view, entries, inside); }
+    catch (const ControlFailure& failure) {
+      Require(failure.control.node.node == 16);
+      continue;
+    }
+    Require(false);
+  }
+}
+
 void MultipleContinuations() {
   std::vector<Targets> targets(19);
   for (auto base : {0U, 6U, 13U}) {
@@ -602,6 +633,35 @@ void IndependentEntryOrder() {
   Require(after.nodes[start].next == ControlId{start + 3});
 }
 
+// Each entry has its own disputed follow. A rewind in one component
+// must leave the queued siblings and all prior claims in their own
+// namespaces, even after an older stack slot would have been overwritten.
+void QueuedSiblingContinuations() {
+  const auto part = Shared(2);
+  const auto width = static_cast<std::uint32_t>(part.blocks.size());
+  std::array<ControlId, 5> entries{};
+  std::vector<Targets> targets(width * entries.size());
+  for (std::uint32_t i = 0; i < entries.size(); ++i) {
+    const auto base = width * i;
+    entries[i] = ControlId{base};
+    for (const auto& edge : part.edges)
+      targets[base + edge.source.value][edge.successor] = base + edge.target.value;
+  }
+  const auto graph = Graph(targets);
+  const ControlGraphView view(graph);
+  const auto first = BuildControlSkeleton(view, entries);
+  VerifyControlSkeleton(view, entries, first);
+  for (const auto entry : entries)
+    Require(first.nodes[entry.value].next == ControlId{entry.value + 8});
+  for (std::size_t round = 1; round < entries.size(); ++round) {
+    std::rotate(entries.begin(), entries.begin() + 1, entries.end());
+    const auto rotated = BuildControlSkeleton(view, entries);
+    VerifyControlSkeleton(view, entries, rotated);
+    Require(rotated.entry == entries.front());
+    Require(first.nodes == rotated.nodes && first.edges == rotated.edges);
+  }
+}
+
 void Check(std::uint32_t count) {
   const auto graph = Shared(count);
   const auto result = BuildControlPlan(graph);
@@ -661,8 +721,10 @@ int main() {
   CaptureBoundaries();
   NestedDecisionSlots();
   BoundedContinuations();
+  SharedTailScope();
   MultipleContinuations();
   IndependentEntryOrder();
+  QueuedSiblingContinuations();
   CompletionKinds();
   MixedPredicateQueries();
   ReversedSharedTail();

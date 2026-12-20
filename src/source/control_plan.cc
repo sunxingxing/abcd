@@ -25,15 +25,20 @@ using Error = ControlError;
 void Require(bool condition, Error error) {
   if (!condition) throw error;
 }
-struct RegionTask { std::uint32_t first; std::uint32_t stop; bool retain_stop = false; std::optional<ControlArcId> incoming; };
-// Reuse the diagnostic owner row as a reverse claim log. A normal
-// cursor owns a resumable task boundary. Interior decision operands
-// depend on their head and cannot be restarted in isolation.
-struct RegionOwner {
-  std::uint32_t first, stop, previous, pending;
-  bool cursor, retain_stop;
+// Arena-local persistent task stack. Links are one-based so zero means
+// empty. A pop changes only the tip. Claims retain the task that supplied
+// their diagnostic bounds, even when a sibling is processed later.
+struct RegionTask {
+  std::uint32_t first, stop;
+  bool retain_stop = false;
+  std::optional<ControlArcId> incoming = {};
+  std::uint32_t previous = 0;
 };
-static_assert(sizeof(RegionOwner) <= sizeof(RegionTask));
+struct RegionOwner {
+  std::uint32_t task, previous, pending, extent;
+  // Interior decision operands must restart at their enclosing cursor.
+  bool Cursor() const { return extent != 0; }
+};
 struct RegionalPredicate { std::optional<ControlId> id; bool declaration = false; };
 struct DecisionTail {
   ControlId predicate, fallback;
@@ -137,6 +142,14 @@ class ScopeDemandIndex {
   }
   std::pmr::vector<std::uint32_t> depth_;
 };
+
+// Dominator closure and lexical reachability answer different questions.
+// A vertex can reach a shared tail that it does not dominate.
+struct SuffixFacts {
+  bool closed : 1 = false;
+  bool reaches_scope : 1 = false;
+};
+static_assert(sizeof(SuffixFacts) == 1);
 
 // Conservative, node-bounded SESE regions of the acyclic control view.
 // The real exit is excluded. Mutual immediate dominance/postdominance
@@ -291,8 +304,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     exits_.resize(exit_);
     shared_continuations_.resize(exit_);
     shared_terminal_.resize(exit_);
-    closed_suffix_.resize(exit_);
-    tasks_.resize(exit_);
+    suffix_.resize(exit_);
     plan_.view = graph_.Kind();
     plan_.revision = graph_.Revision();
     plan_.cfg_revision = graph_.CfgRevision();
@@ -371,6 +383,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   }
   void ResetLayout() {
     while (covered_) UndoClaim();
+    tasks_.clear();
     pending_ = 0;
   }
   std::optional<std::uint32_t> FirstChangedRegion() const {
@@ -387,9 +400,9 @@ class MethodAnalysisContext::StructuralRecovery final {
         const auto block = graph_.Node({id});
         const auto shared = graph_.Arc({block.first_arc.value +
             (decision->evaluate_on_taken ? 1U : 0U)}).target.value;
-        dirty = (changes_[shared] | changes_[owner.stop]) & kAncestryChanged;
+        dirty = (changes_[shared] | changes_[tasks_[owner.task].stop]) & kAncestryChanged;
       }
-      if (owner.cursor && dirty) {
+      if (owner.Cursor() && dirty) {
         first = id;
         dirty = false;
       }
@@ -397,33 +410,49 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     return first;
   }
+  void Schedule(RegionTask task) {
+    Require(tasks_.size() < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
+    task.previous = pending_;
+    tasks_.push_back(task);
+    pending_ = static_cast<std::uint32_t>(tasks_.size());
+  }
   bool RewindTo(std::uint32_t header) {
-    if (!owned_[header] || !owners_[header].cursor) return false;
+    if (!owned_[header] || !owners_[header].Cursor()) return false;
     const auto saved = owners_[header];
-    if (pending_ < saved.pending || saved.pending >= tasks_.size()) return false;
-    // Tasks below the saved stack height must never have been popped,
-    // even if later work brought the stack back to the same height.
-    while (last_owned_ != header) {
-      if (owners_[last_owned_].pending < saved.pending) return false;
-      UndoClaim();
-    }
+    while (last_owned_ != header) UndoClaim();
     UndoClaim();
+    // All links point backwards. No surviving claim or queued sibling
+    // refers to the discarded suffix. The active task may already have
+    // scheduled children before this cursor, so restore both handles.
+    tasks_.resize(saved.extent);
     pending_ = saved.pending;
-    // Preserve the original task bounds for typed refusal diagnostics.
-    // A regional evaluation prefix retains the edge to its predicate.
-    // The cursor itself has just been unclaimed, so no duplicate can
-    // consume its incoming diagnostic before Regions advances again.
-    tasks_[pending_++] = {saved.first, saved.stop, saved.retain_stop};
+    active_ = saved.task;
     return true;
   }
-  bool ResumeAt(std::uint32_t header, const ReachingConditions& reaching) {
-    if (!RewindTo(header)) return false;
-    // A lexical follow can be claimed before its physical dominator.
-    // Never retain such a prefix when this proposal changes its follow.
+  std::optional<std::uint32_t> ResumeAt(const ReachingConditions& reaching) {
+    // A lexical follow can precede its physical dominator in claim order.
+    // Find the earliest affected claim, including any such follow, without
+    // scanning the unaffected prefix. Each affected vertex occurs once.
+    constexpr std::uint8_t kDirtyClaim = 2;
+    std::size_t remaining = 0;
     for (const auto id : reaching.Affected()) {
-      if (owned_[id.value] && reaching.Follow(id.value, owners_[id.value].stop)) return false;
+      if (owned_[id.value] && reaching.Follow(id.value, tasks_[owners_[id.value].task].stop)) {
+        owned_[id.value] = kDirtyClaim;
+        ++remaining;
+      }
     }
-    return true;
+    if (!remaining) return {};
+    // UndoClaim clears every temporary mark, including on the cold path.
+    while (covered_) {
+      const auto id = last_owned_;
+      if (owned_[id] == kDirtyClaim) --remaining;
+      if (!remaining && owners_[id].Cursor()) {
+        if (RewindTo(id)) return id;
+        break;
+      }
+      UndoClaim();
+    }
+    return {};
   }
   bool RecoverContinuation(std::uint32_t target) {
     const auto candidate = [&](std::uint32_t node) -> std::optional<ControlNodeId> {
@@ -431,9 +460,10 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto header = dominance_.Parent(node);
       // ReachingConditions verifies incoming edges up to the actual
       // continuation. Later joins may have unrelated outside predecessors.
-      // A capture additionally requires scope closure beyond that boundary.
+      // A capture reachable on any completion path is still a barrier,
+      // including one beyond the join in a different dominator subtree.
       if (header == exit_ || post_.Common(header, node) == node ||
-          (!scopes_.Empty() && (!closed_suffix_[header] || scopes_.Intersects(header)))) return {};
+          suffix_[header].reaches_scope) return {};
       return ControlNodeId{header};
     };
     auto header = candidate(target);
@@ -443,11 +473,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     try {
       for (;;) {
         // A subsequent duplicate may belong to an independent region.
-        // Retain the earlier proofs even when the pending stack requires
-        // a cold census. A rejected extension preserves the first refusal.
-        const bool resume = ResumeAt(header->value, *reaching);
+        // A rejected extension preserves the first refusal.
+        const auto resume = ResumeAt(*reaching);
         if (!resume) ResetLayout();
-        const auto failure = Regions(&*reaching, resume ? std::optional{header->value} : std::nullopt);
+        const auto failure = Regions(&*reaching, resume);
         if (!failure) return true;
         target = failure->control.node.node;
         header = candidate(target);
@@ -461,9 +490,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
   }
   void OrderAndDominance() {
-    std::size_t next_edge = 0;
+    std::size_t next_edge = 0, branches = 0;
     for (std::size_t b = 0; b < exit_; ++b) {
       const auto& block = graph_.Node({static_cast<std::uint32_t>(b)});
+      branches += block.arc_count == analysis::kMaxNormalSuccessors;
       Require(block.first_arc.value == next_edge && block.arc_count <= analysis::kMaxNormalSuccessors &&
           block.arc_count <= graph_.ArcCount() - next_edge, Error::kInvalidGraph);
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
@@ -476,6 +506,9 @@ class MethodAnalysisContext::StructuralRecovery final {
       plan_.nodes[b].block = {static_cast<std::uint32_t>(b)};
     }
     Require(next_edge == graph_.ArcCount(), Error::kInvalidGraph);
+    // Only branch arcs schedule work. In an accepted layout each task
+    // claims a distinct entry. Failed layouts may grow past this estimate.
+    tasks_.reserve(std::min(exit_, entries_.size() + 2 * branches));
     // Kahn visits each predecessor exactly once before its successors.
     // Fold incoming dominators here instead of materializing a transpose
     // and walking it again. Each scoped entry has a virtual predecessor.
@@ -524,24 +557,26 @@ class MethodAnalysisContext::StructuralRecovery final {
       // lies above the suffix. Propagate each demand once in the existing
       // reverse order, then a branch can query either successor directly.
       scopes_.Finish(id, dominance_);
+      bool reaches_scope = scopes_.Intersects(id);
       meet[id] = id;
       ControlCompletions exits(block);
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
         boundaries_.ObserveArc(id, target);
+        reaches_scope |= suffix_[target].reaches_scope;
         exits.Include(exits_[target]);
         meet[id] = dominance_.Common(meet[id], meet[target]);
       }
       exits_[id] = exits;
       has_normal_successor_ |= block.arc_count && exits.HasNormal();
-      closed_suffix_[id] = meet[id] == id;
+      suffix_[id] = {meet[id] == id, reaches_scope};
       // A multi-entry tail may still belong to one enclosing decision.
       // ReachMeet proves that every descendant is dominated by this tail;
       // every path ends abruptly, even if different leaves return or throw.
       // Its immediate dominator supplies the common decision boundary; one
       // arm reaches it on every path (also through split/conditional prefixes). All
       // incoming arcs remain in the layout and are checked independently.
-      if (!roots[id] && indegree_[id] > 1 && exits_[id].AllAbrupt() && closed_suffix_[id] &&
+      if (!roots[id] && indegree_[id] > 1 && exits_[id].AllAbrupt() && suffix_[id].closed &&
           dominance_.Parent(id) < exit_) {
         const auto owner = graph_.Node({dominance_.Parent(id)});
         for (std::uint8_t e = 0; e < owner.arc_count; ++e) {
@@ -921,7 +956,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto arm = graph_.Arc({test.first_arc.value + c}).target.value;
       if (changes_[arm] & kAncestryChanged) return true;
       // This is the only refinement veto left for a linear query.
-      if (mode_changed && arm != shared && private_terminal_[arm] && !closed_suffix_[shared])
+      if (mode_changed && arm != shared && private_terminal_[arm] && !suffix_[shared].closed)
         return true;
     }
     return false;
@@ -983,7 +1018,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       // continuing arm with an outside entry. Keep this outer guard as
       // ordinary if/else; the inner shared terminal decision remains one
       // region. This changes factoring, never the original arcs.
-      if (refined_ && private_terminal_[other] && !closed_suffix_[shared]) continue;
+      if (refined_ && private_terminal_[other] && !suffix_[shared].closed) continue;
       const auto common = regions_.Common(shared, other);
       // With no common follow, the other arm serves as the lexical
       // continuation only if the shared arm cannot fall through. A path
@@ -1108,10 +1143,10 @@ class MethodAnalysisContext::StructuralRecovery final {
                                     std::optional<ControlArcId> arc, bool cursor = false) {
     if (owned_[node]) return ControlFailure{Error::kCrossEntry, ControlOwnershipError::kDuplicate,
         {Location(node), arc ? std::optional<std::uint32_t>{arc->value} : std::nullopt,
-         Bounds(task), Bounds(owners_[node])}};
+         Bounds(task), Bounds(tasks_[owners_[node].task])}};
     owned_[node] = 1;
-    owners_[node] = {task.first, task.stop, last_owned_, static_cast<std::uint32_t>(pending_),
-                     cursor, task.retain_stop};
+    owners_[node] = {active_, last_owned_, pending_,
+                     cursor ? static_cast<std::uint32_t>(tasks_.size()) : 0U};
     last_owned_ = node;
     ++covered_;
     return {};
@@ -1131,25 +1166,29 @@ class MethodAnalysisContext::StructuralRecovery final {
     // Keep the demanded suffix in the parent scope only when it has no
     // outside execution entry and the sibling cannot fall through past it.
     // The region verifier still checks each actual prefix and exit edge.
-    if (closed_suffix_[follow] && exits_[other].AllAbrupt() && dominance_.Common(id, follow) == id)
+    if (suffix_[follow].closed && exits_[other].AllAbrupt() && dominance_.Common(id, follow) == id)
       return follow;
     return {};
   }
   std::optional<ControlFailure> Regions(const ReachingConditions* reaching = nullptr,
                                         std::optional<std::uint32_t> resume = {}) {
     Require(!reaching || reaching->AppliesTo(*domain_), Error::kInvalidGraph);
-    auto& pending = pending_;
     if (!resume) {
       for (const auto entry : entries_) {
         Require(entry.value < exit_, Error::kInvalidGraph);
-        tasks_[pending++] = {entry.value, static_cast<std::uint32_t>(exit_)};
+        Schedule({entry.value, static_cast<std::uint32_t>(exit_)});
       }
     }
-    while (pending != 0) {
-      const auto task = tasks_[--pending];
+    while (resume || pending_) {
+      if (!resume) {
+        active_ = pending_ - 1;
+        pending_ = tasks_[active_].previous;
+      }
+      // Scheduling children can relocate the backing storage.
+      const auto task = tasks_[active_];
       auto cursor = resume.value_or(task.first);
+      auto incoming = resume ? std::optional<ControlArcId>{} : task.incoming;
       resume.reset();
-      auto incoming = task.incoming;
       while (cursor != task.stop && cursor != exit_) {
         const auto forced = reaching ? reaching->Follow(cursor, task.stop) : std::nullopt;
         const auto scoped_follow = forced ? forced : ScopedFollow(cursor, task);
@@ -1204,8 +1243,7 @@ class MethodAnalysisContext::StructuralRecovery final {
                 if (other != join) {
                   if (taken) planned.arms->fallthrough = ControlId{other};
                   else planned.arms->taken = ControlId{other};
-                  Require(pending < tasks_.size(), Error::kResourceLimit);
-                  tasks_[pending++] = {other, join, false, ControlArcId{original.first_arc.value + (taken ? 1U : 0U)}};
+                  Schedule({other, join, false, ControlArcId{original.first_arc.value + (taken ? 1U : 0U)}});
                 }
                 break;
               }
@@ -1214,8 +1252,9 @@ class MethodAnalysisContext::StructuralRecovery final {
               const auto predicate = planned.decision->predicate.value_or(planned.decision->evaluate).value;
               if (planned.decision->prefix == DecisionPrefix::kRegion) {
                 Require(next != predicate, Error::kInvalidGraph);
-                Require(pending < tasks_.size(), Error::kResourceLimit);
-                tasks_[pending++] = {next, predicate, true, ControlArcId{original.first_arc.value + (planned.decision->evaluate_on_taken ? 0U : 1U)}}; next = predicate; incoming.reset();
+                Schedule({next, predicate, true, incoming});
+                next = predicate;
+                incoming.reset();
               } else {
                 Require(planned.decision->prefix == DecisionPrefix::kLinear, Error::kInvalidGraph);
                 while (next != predicate) {
@@ -1236,8 +1275,7 @@ class MethodAnalysisContext::StructuralRecovery final {
                   next_taken ? std::nullopt : std::optional<ControlId>{{shared}}};
               part = next;
             }
-            Require(pending < tasks_.size(), Error::kResourceLimit);
-            tasks_[pending++] = {shared, join, false, ControlArcId{block.first_arc.value + (first.evaluate_on_taken ? 1U : 0U)}};
+            Schedule({shared, join, false, ControlArcId{block.first_arc.value + (first.evaluate_on_taken ? 1U : 0U)}});
             if (join != exit_ && (join != task.stop || task.retain_stop)) node.next = ControlId{join};
             cursor = join; incoming.reset();
             continue;
@@ -1261,8 +1299,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             if (edge.target.value != join) {
               const ControlId child{edge.target.value};
               if (taken) arms.taken = child; else arms.fallthrough = child;
-              Require(pending < tasks_.size(), Error::kResourceLimit);
-              tasks_[pending++] = {child.value, join, false, ControlArcId{edge_id}};
+              Schedule({child.value, join, false, ControlArcId{edge_id}});
             }
           }
           node.arms = arms;
@@ -1303,14 +1340,16 @@ class MethodAnalysisContext::StructuralRecovery final {
   RegionTree boundaries_{dominance_, post_, &scratch_};
   PredicateGraph predicates_{&scratch_};
   bool completion_ready_ = false;
-  std::pmr::vector<std::uint8_t> owned_{&scratch_}, shared_terminal_{&scratch_}, closed_suffix_{&scratch_}, private_terminal_{&scratch_}, straight_terminal_{&scratch_};
+  std::pmr::vector<SuffixFacts> suffix_{&scratch_};
+  std::pmr::vector<std::uint8_t> owned_{&scratch_}, shared_terminal_{&scratch_}, private_terminal_{&scratch_}, straight_terminal_{&scratch_};
   // Only kinds propagate. Actual transfer destinations stay in the
   // borrowed view and the original loop/exception projection mapping.
   std::pmr::vector<ControlCompletions> exits_{&scratch_};
   bool has_normal_successor_ = false;
   std::pmr::vector<RegionTask> tasks_{&scratch_};
   std::pmr::vector<RegionOwner> owners_{&scratch_};
-  std::size_t covered_ = 0, pending_ = 0;
+  std::size_t covered_ = 0;
+  std::uint32_t pending_ = 0, active_ = 0;
   std::uint32_t last_owned_ = std::numeric_limits<std::uint32_t>::max();
   std::pmr::vector<std::optional<ControlId>> shared_continuations_{&scratch_};
 };
