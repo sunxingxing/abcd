@@ -30,10 +30,13 @@ spec = importlib.util.spec_from_file_location('grouping', Path(__file__).parents
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
 private_handlers = {'private_handler', 'private_receiver_handler', 'private_brand_handler'}
-published = private_handlers | {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
+class_keys = {'class_key_value', 'class_key_method'}
+published = class_keys | private_handlers | {'private_receiver', 'installed_accessors', 'inner_outer', 'reentry', 'outer_reassigned', 'instance_base', 'instance_defaults',
              'instance_derived', 'mixed_owners', 'public_tdz', 'static_block', 'relocated_static'}
 approximate = {'computed', 'computed_pair', 'computed_derived'}
 refusals = {
+    'class_key_effect': [('abcd::source::EvaluationError', 2), ('abcd::source::EvaluationObligation', 0),
+                         ('abcd::source::LiteralError', 10), ('abcd::source::EvaluationInputCheck', 5)],
     'private_static_handler': [('abcd::source::PhasedMethodError', 0), ('abcd::analysis::SemanticError', 9)],
     'computed_shadow': [],
     'instance_effectful_default': [('abcd::source::InstanceInitializationError', 0)],
@@ -106,6 +109,25 @@ try {
 } catch(e){result={error:e.constructor.name};}
 console.log(JSON.stringify({result,log}));
 '''
+class_key_runner = r'''
+import {pathToFileURL} from 'node:url';
+const mode=process.argv[2], log=[];
+const fieldKey = mode==='symbol' ? Symbol('key') : mode==='proto' ? '__proto__' : mode==='index' ? 9 : 'label';
+let result;
+try {
+    const module=await import(pathToFileURL(process.argv[1]));
+    const key = mode==='primitive' ? fieldKey : {[Symbol.toPrimitive](hint) {
+      log.push(hint);
+      if (mode==='key-throw') throw new RangeError();
+      return fieldKey;
+    }};
+    const object = module.create(key);
+    const C = object[fieldKey];
+    result = [Reflect.ownKeys(object).length, C.name, new C().read?.(),
+              Object.getPrototypeOf(object)===Object.prototype, C!==module.create(key)[fieldKey]];
+} catch(e){result={error:e.constructor.name};}
+console.log(JSON.stringify({result,log}));
+'''
 report = {'compiler': {'path':sdk.ES2ABC,'sha256':sdk.sha(sdk.ES2ABC)},
           'disassembler':{'path':sdk.DISASM,'sha256':sdk.sha(sdk.DISASM)},
           'fixtures':[], 'node_differentials':0}
@@ -118,7 +140,7 @@ for source in sources:
     original.write_text(source.read_text())
     row={'fixture':name,'compilations':[]}
     levels = [('default', None), ('O0', 0), ('O1', 1)]
-    if name in approximate or name in private_handlers or name == 'private_static_handler':
+    if name in approximate | private_handlers | class_keys | {'class_key_effect', 'private_static_handler'}:
         levels.append(('O2', 2))
     for mode, level in levels:
         abc=out/(mode+'.abc')
@@ -165,8 +187,10 @@ for source in sources:
             scenarios += ('symbol','proto','index','key-throw','second-throw')
         if name == 'relocated_static':
             scenarios += ('iterator-next-throw','iterator-short','iterator-close-throw')
+        if name in class_keys:
+            scenarios = ('plain','primitive','symbol','proto','index','key-throw')
         for scenario in scenarios:
-            values=[subprocess.run(['node','--input-type=module','-e',runner,str(s),scenario],
+            values=[subprocess.run(['node','--input-type=module','-e',class_key_runner if name in class_keys else runner,str(s),scenario],
                                   check=True,capture_output=True,text=True).stdout
                     for s in (original,emitted)]
             assert values[0]==values[1],(name,mode,scenario,values)

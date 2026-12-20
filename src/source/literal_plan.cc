@@ -1219,7 +1219,17 @@ std::variant<std::uint64_t, LiteralError> VerifyLiterals(
           } else {
             Require(ComputedFunctionNames(contract) && computed->kind == analysis::OwnWriteKind::kStore &&
                 computed->name_setting == analysis::PropertyNameSetting::kPropertyKey && (nested || method) &&
-                std::holds_alternative<analysis::ValueFunctionCreation>(graph.ops[result->op.value].operation), Error::kNameSettingProof);
+                result, Error::kNameSettingProof);
+            const auto& rhs_op = graph.ops[result->op.value];
+            // JS coerces the key before the class expression. Ark performs
+            // the conversion at the store. Heritage evaluation can run user
+            // code, so a dynamic key needs an absent heritage. TreeStructure
+            // separately proves anonymity and excludes static initialization.
+            Require(std::holds_alternative<analysis::ValueFunctionCreation>(rhs_op.operation) ||
+                (std::holds_alternative<analysis::ValueClassCreation>(rhs_op.operation) &&
+                 (CoercionPrimitive(graph, key) || (rhs_op.use_count == 1 &&
+                  AbsentHeritage(graph, rhs_op, path.Resolve(graph.uses[rhs_op.first_use.value].operand))))),
+                Error::kNameSettingProof);
             if (nested_key)
               Require(path.Before(graph.ops[key_origin->op.value], graph.ops[result->op.value]), Error::kDefinition);
           }
