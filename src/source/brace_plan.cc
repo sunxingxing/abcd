@@ -16,15 +16,20 @@ bool Projected(StmtId id,const BindingInitializers& bindings,const NullishSyntax
 }
 BracePlan BuildBracePlan(const FunctionTree& tree,const BindingInitializers& bindings,
     const NullishSyntax& nullish,const LoopSyntax& loops) {
+  return BuildBracePlan(StatementProjection{tree,bindings,nullish,loops});
+}
+BracePlan BuildBracePlan(const StatementProjection& projection) {
+  const auto& tree = projection.tree;
+  const auto& bindings = projection.bindings;
+  const auto& nullish = projection.nullish;
+  const auto& loops = projection.loops;
+  const auto& bound = projection.bound;
   BracePlan result;
   result.statements.resize(tree.statements.size());
   {
     PhaseArena scratch;
-    std::pmr::vector<std::uint8_t> bound(tree.scopes.size(), &scratch);
     std::pmr::vector<std::uint8_t> target(tree.statements.size(), &scratch);
     std::pmr::vector<Position> positions(tree.statements.size(), &scratch);
-    for(const auto& symbol:tree.symbols){bound.at(symbol.scope.value)=1;}
-    if(tree.capture_scope)bound.at(tree.capture_scope->value)=1;
     for(std::size_t i=0;i<tree.statements.size();++i) {
       const auto& node=tree.statements[i].statement;
       if(const auto* block=std::get_if<BlockStmt>(&node)) {

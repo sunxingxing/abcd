@@ -10,6 +10,7 @@
 #include "generator_invocation_syntax.h"
 #include "expression_children.h"
 #include "statement_children.h"
+#include "statement_projection.h"
 #include "statement_expressions.h"
 #include <algorithm>
 #include <limits>
@@ -352,10 +353,11 @@ struct AstPassManager {
   // Array patterns depend on readable statement ownership. Equalities depend
   // on the binding replacements, not the emitted spelling of those patterns.
   void PlanSurfaces() {
-    result.braces=BuildBracePlan(tree,result.bindings,result.nullish,result.loops);
-    // Publish the plan built against these immutable inputs. The comparison
-    // verifier rebuilds the same plan for externally supplied proposals.
-    result.readable=BuildReadableStatements(tree,result.bindings,result.nullish,result.loops,original);
+    {
+      const StatementProjection projection{tree,result.bindings,result.nullish,result.loops};
+      result.braces=BuildBracePlan(projection);
+      result.readable=BuildReadableStatements(projection,original);
+    }
     result.array_patterns=PlanArrayPatternSurfaces(tree,result.bindings,result.loops,result.readable,original);
     result.readable_equalities=BuildEqualityProjections(tree,result.bindings.replacements);
   }

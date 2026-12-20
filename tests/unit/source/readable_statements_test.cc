@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "readable_statements.h"
+#include "statement_projection.h"
+#include "brace_plan.h"
 #include "original_flow.h"
 #include "abcd/source/tree_printer.h"
 #include "abcd/source/counting_sink.h"
@@ -139,6 +141,14 @@ void CheckControlSurface() {
     // A real effect after the split breaks the normal completion edge.
     split.statements[16].statement = DebuggerStmt{};
     Check(Plan(split).statements[4].branch == ReadableBranch::kKeep);
+  }
+  {
+    Inputs inputs(tail);
+    const StatementProjection projection(tail,inputs.b,inputs.n,inputs.l);
+    const auto braces = BuildBracePlan(projection);
+    const auto readable = BuildReadableStatements(projection,nullptr);
+    Check(VerifyBracePlan(tail,inputs.b,inputs.n,inputs.l,braces));
+    Check(VerifyReadableStatements(tail,inputs.b,inputs.n,inputs.l,nullptr,readable));
   }
   const auto guarded_tail = Print(tail);
   Check(guarded_tail.find("if (!true) { return; }") != std::string::npos);
