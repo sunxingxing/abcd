@@ -150,7 +150,7 @@ std::optional<EvaluationShape> DescribeEvaluation(const analysis::ValueOperation
     }
     else if constexpr (std::is_same_v<T, analysis::ValueComputedOwnWrite>) {
       if (op.name_setting != analysis::PropertyNameSetting::kPropertyKey &&
-          op.kind != analysis::OwnWriteKind::kDefineField) return {};
+          op.kind != analysis::OwnWriteKind::kDefineField && op.kind != analysis::OwnWriteKind::kStore) return {};
       return EvaluationShape{kPropertyWrite, false};
     }
     else if constexpr (std::is_same_v<T, analysis::ValueIndexedWrite>)

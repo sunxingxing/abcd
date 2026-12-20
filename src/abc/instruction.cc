@@ -73,11 +73,14 @@ std::uint16_t InstructionOrdinal(std::uint16_t opcode) {
 // See docs/reference/historical-dynamic-isa.md for the encoding comparison.
 constexpr bool IsHistoricalEncoding(ProfileId profile, Opcode opcode) {
   switch (opcode) {
+    case Opcode::kCALLRUNTIME_DEFINEFIELDBYVALUE_PREF_IMM8_V8_V8:
+      // The pinned frontend also emits this encoding for tagged templates
+      // when targeting API 9/10. No other later encoding is implied.
+      return true;
     case Opcode::kLDPRIVATEPROPERTY_IMM8_IMM16_IMM16:
     case Opcode::kSTPRIVATEPROPERTY_IMM8_IMM16_IMM16_V8:
     case Opcode::kTESTIN_IMM8_IMM16_IMM16:
     case Opcode::kDEFINEFIELDBYNAME_IMM8_ID16_V8:
-    case Opcode::kCALLRUNTIME_DEFINEFIELDBYVALUE_PREF_IMM8_V8_V8:
     case Opcode::kCALLRUNTIME_DEFINEFIELDBYINDEX_PREF_IMM8_IMM32_V8:
     case Opcode::kCALLRUNTIME_TOPROPERTYKEY_PREF_NONE:
     case Opcode::kCALLRUNTIME_CREATEPRIVATEPROPERTY_PREF_IMM16_ID16:

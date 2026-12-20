@@ -43,6 +43,30 @@ def generate():
 def recover(abc,out):
  subprocess.run([tool(BUILD, "abcd"),abc,out,'--value-source','--language-source'],check=True,capture_output=True);return next(r for r in json.loads((out/'manifest.json').read_text())['records'] if r.get('source_status')!=2)
 class Templates(unittest.TestCase):
+ @sdk_tools.requires(sdk_tools.COMPILER)
+ def test_legacy_target_template(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d)
+   source=root/'legacy.js'
+   source.write_text(r'export function run(tag, n) { return tag`start\t${n}end`; }')
+   for api in (9,10,11):
+    for opt in (0,1,2):
+     with self.subTest(api=api,opt=opt):
+      abc=root/f'tag{api}-{opt}.abc'
+      compile_source(source,abc,[f'--target-api-version={api}',f'--opt-level={opt}'])
+      out=root/abc.stem
+      record=recover(abc,out)
+      self.assertEqual(record['source_status'],0,record)
+      script=r"""
+        import assert from 'node:assert/strict';
+        import {readFileSync} from 'node:fs';
+        const load = p => import('data:text/javascript;base64,' + readFileSync(p).toString('base64'));
+        const [a,b] = await Promise.all(process.argv.slice(1).map(load));
+        const tag = (parts,n) => [[...parts], [...parts.raw], n, Object.isFrozen(parts)];
+        assert.deepEqual(a.run(tag, 7), b.run(tag, 7));
+      """
+      subprocess.run(['node','--input-type=module','-e',script,source,out/record['source']],check=True)
+
  @sdk_tools.requires(sdk_tools.PINNED_COMPILER, sdk_tools.PINNED_DISASM)
  def test_complete_oracles(self):
   registry=json.loads((FIX/'manifest.json').read_text());self.assertEqual(sha(sdk_tools.PINNED_COMPILER),registry['compiler_sha256']);self.assertEqual(sha(sdk_tools.PINNED_DISASM),registry['disassembler_sha256'])

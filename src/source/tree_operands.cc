@@ -1142,7 +1142,8 @@ class OperandCheck {
           // literal plan. Check both original uses against their source nodes.
           const bool naming = operation.kind == analysis::OwnWriteKind::kStore &&
               operation.name_setting == analysis::PropertyNameSetting::kPropertyKey;
-          const bool definition = operation.kind == analysis::OwnWriteKind::kDefineField &&
+          const bool definition = (operation.kind == analysis::OwnWriteKind::kDefineField ||
+              operation.kind == analysis::OwnWriteKind::kStore) &&
               operation.name_setting == analysis::PropertyNameSetting::kNone;
           const auto initializer = flow_.Initializer(current_);
           RequireMeaning((definition || (naming && ComputedFunctionNames(tree_.identity.contract))) &&
