@@ -827,7 +827,7 @@ StatementMeaning InterpretStatement(const FunctionTree& tree, StmtId id,
 // Resolve it at activation, after all enclosing projections had first choice.
 void SelectConditionalStore(const FunctionTree& tree, StmtId id, const IfStmt& branch,
                             const StatementMeaning& meaning, std::span<const TextId> texts,
-                            NullishSyntax& plan) {
+                            NullishSyntax& plan, bool loop_program) {
   const auto* symbol = meaning.reference ? std::get_if<SymbolId>(&*meaning.reference) : nullptr;
   if (!symbol || symbol->value >= tree.symbols.size()) return;
   const auto& other = meaning.results[static_cast<std::size_t>(NullishDomain::kOther)];
@@ -835,6 +835,9 @@ void SelectConditionalStore(const FunctionTree& tree, StmtId id, const IfStmt& b
   // that write even if binding allocation later coalesces both cells.
   const bool total = other.destination.has_value();
   if (total) {
+    // Sealing a three-way join hides the original expression program
+    // from the loop planner, which can otherwise own it as a unit.
+    if (loop_program) return;
     const auto* value = other.expression ? std::get_if<ExprId>(&*other.expression) : nullptr;
     if (!other.assignment || !value || StableReference(tree,*value) != meaning.reference ||
         other.destination->value >= tree.symbols.size()) return;
@@ -2394,7 +2397,15 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
       struct ActivateProjection {StmtId statement;};
       using Activation=std::variant<ActivateProjection,StmtId,NullishEffectId>;
       std::pmr::vector<Activation> pending{&scratch};pending.resize(total*2+plan.effects.size());
-      ready=0;for(std::size_t i=0;i<total;++i) if(!owners[i]) order[ready++]={static_cast<std::uint32_t>(i)};
+      // Reuse the retired scheduling column. Reserve loop bodies and
+      // the ordered initializer prefix up to the last loop in each
+      // block. Nested statements inherit ownership during activation.
+      auto& loop_program = waits;
+      ready=0;
+      for(std::size_t i=0;i<total;++i) {
+        if(!owners[i]) order[ready++]={static_cast<std::uint32_t>(i)};
+        loop_program[i]=std::holds_alternative<LoopStmt>(tree.statements[i].statement);
+      }
       const auto omit=[&](StmtId root,ExprId expression) {
         if(plan.Retains(NullishRoot{root},expression) || plan.statement_expressions_by[expression.value]) return;
         plan.statement_expressions_by[expression.value]=root;plan.projections[expression.value].reset();
@@ -2404,7 +2415,7 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
         const auto id=order[at];
         if (!plan.statement_omitted_by[id.value] && !plan.statement_projections[id.value]) {
           if (const auto* branch = std::get_if<IfStmt>(&tree.statements[id.value].statement))
-            SelectConditionalStore(tree, id, *branch, assigned[id.value], texts, plan);
+            SelectConditionalStore(tree, id, *branch, assigned[id.value], texts, plan, loop_program[id.value]);
         }
         const auto selected=plan.statement_omitted_by[id.value] ? plan.statement_omitted_by[id.value] :
           plan.statement_projections[id.value] ? std::optional{id} : std::nullopt;
@@ -2500,9 +2511,16 @@ std::variant<NullishSyntax, TreeStructureError> PlanNullishSyntax(
               (std::holds_alternative<ReturnStmt>(node) || std::holds_alternative<ThrowStmt>(node)))
             VisitStatementExpressions(node, [&](ExprId expression) { omit(*selected, expression); });
         }
+        const auto first = ready;
+        auto end = first;
         StatementChildren(tree,id,[&](StmtId child) {
-          if(selected) plan.statement_omitted_by[child.value]=selected;order[ready++]=child;
+          if (selected) plan.statement_omitted_by[child.value]=selected;
+          if (loop_program[child.value]) end = ready;
+          order[ready++]=child;
         });
+        if (loop_program[id.value]) end = ready;
+        else if (!std::holds_alternative<BlockStmt>(tree.statements[id.value].statement)) continue;
+        for (auto i = first; i < end; ++i) loop_program[order[i].value] = 1;
       }
       for(std::size_t i=0;i<total;++i) {
         if(!plan.statement_projections[i]) continue;

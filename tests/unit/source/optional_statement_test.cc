@@ -408,7 +408,7 @@ void CheckRepeatedExpressionSave(CopyHistory history, bool continuation) {
 }
 
 enum class DefaultCase { kSplit, kCombined, kUnequal, kOtherTarget, kEffect, kPartial, kStorePresent, kFormation, kDefault, kDifferentCopy };
-void CheckDefault(DefaultCase mode) {
+void CheckDefault(DefaultCase mode, bool loop = false) {
   Syntax s(1,false,false,false,false);
   auto& t = s.tree;
   t.statements.clear(); t.children.clear(); t.expressions.clear(); t.arguments.clear();
@@ -447,14 +447,15 @@ void CheckDefault(DefaultCase mode) {
       if (arm) t.scopes[std::get<BlockStmt>(t.statements[arm->value].statement).scope.value].parent = scope;
   }
   const auto root = s.S(IfStmt{condition,yes,no});
-  t.children.push_back(root);
+  t.children.push_back(loop ? s.S(LoopStmt{s.B({root}),{}}) : root);
   t.children.push_back(s.S(ReturnStmt{s.E(SymbolExpr{{total ? 2U : 0U}})}));
   t.body = s.S(BlockStmt{{1},static_cast<std::uint32_t>(t.children.size()-2),2});
   const auto plan = std::get<NullishSyntax>(PlanNullishSyntax(t));
   const bool expected = mode == DefaultCase::kSplit || mode == DefaultCase::kCombined;
   Check((plan.statement_forms[root.value] == NullishStatementForm::kConditionalStore) == expected);
   Check((plan.statement_forms[root.value] == NullishStatementForm::kDefaultStore) ==
-        (mode == DefaultCase::kDefault));
+        (!loop && mode == DefaultCase::kDefault));
+  if (loop) return;
   if (!expected && mode != DefaultCase::kDefault) return;
   std::ostringstream source;
   const auto printed = PrintFunctionTree(t,source);
@@ -474,6 +475,7 @@ int main(int argc, char** argv) {
        DefaultCase::kOtherTarget, DefaultCase::kEffect, DefaultCase::kPartial, DefaultCase::kStorePresent,
        DefaultCase::kFormation, DefaultCase::kDefault, DefaultCase::kDifferentCopy})
     CheckDefault(mode);
+  CheckDefault(DefaultCase::kDefault, true);
   CheckGuardedCompletion(true);
   for (const auto use : {GuardedResultUse::kTakenTail, GuardedResultUse::kSkippedTail,
       GuardedResultUse::kBeforeCall, GuardedResultUse::kAfterGuard}) CheckGuardedCompletion(false, use);
