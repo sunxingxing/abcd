@@ -727,6 +727,47 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
   const auto plan = BuildScopedForwardControl(view, roots, {}, std::nullopt, {}, graph.values);
   VerifyScopedForwardControl(view, roots, {}, plan);
   const auto regions = LocalForwardValueRegions(*plan.forward_regions);
+  // A normal join with live inner values uses the same envelope proof.
+  // Force the outer candidate to fail on crossing branches. Its members
+  // must be available to every surviving child under the compact IDs.
+  if (kind != NestedBranch::kBarrier) {
+    for (unsigned i = 0; i < count; ++i)
+      graph.values.push_back({analysis::PhiDefinition{{id(1 + width * i + 3)}}, {}, {}});
+    const auto values = std::span<const analysis::ValueDefinition>(graph.values);
+    const auto ordinary = BuildScopedForwardControl(view, roots, {}, values);
+    VerifyScopedForwardControl(view, roots, {}, ordinary);
+    const auto selected = LocalForwardValueRegions(*ordinary.forward_regions);
+    Check(selected.size() == regions.size());
+    for (std::size_t i = 0; i < selected.size(); ++i) {
+      Check(selected[i].blocks == regions[i].blocks);
+      Check(selected[i].control.edges == regions[i].control.edges);
+      Check(selected[i].control.nodes == regions[i].control.nodes);
+    }
+    if (kind == NestedBranch::kStructured) {
+      // A projected close is in the outer arm but outside each diamond.
+      // It blocks only the envelope. Moving the boundary to the exclusive
+      // join must leave the entire conditional available again.
+      for (const auto site : {suffix, join}) {
+        auto changed_vertices = vertices;
+        changed_vertices[id(site)].completion = ControlCompletion::kAfterClose;
+        const ControlGraphView changed_view(ControlProjection{graph.revision, graph.cfg_revision,
+            changed_vertices, links});
+        const auto protected_plan = BuildScopedForwardControl(changed_view, roots, {}, values);
+        VerifyScopedForwardControl(changed_view, roots, {}, protected_plan);
+        const auto parts = LocalForwardValueRegions(*protected_plan.forward_regions);
+        Check(parts.size() == (site == suffix ? count : 1U));
+        Check((parts.front().blocks.front().value == id(0)) == (site == join));
+      }
+    }
+    if (!reverse) {
+      const auto normal = BuildForwardControl(graph);
+      VerifyForwardControl(graph, normal);
+      Check(LocalForwardValueRegions(*normal.forward_regions).size() == selected.size());
+      auto changed = normal;
+      changed.nodes[1].next = ControlId{join};
+      Refuses([&] { VerifyForwardControl(graph, changed); }, ControlError::kInvalidGraph);
+    }
+  }
   if (kind == NestedBranch::kStructured) {
     Check(regions.size() == 1 && regions.front().blocks.front().value == id(0));
     return;

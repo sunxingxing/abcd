@@ -8,6 +8,7 @@
 #include <limits>
 
 #include "../analysis/dominator_builder.h"
+#include "../phase_arena.h"
 
 namespace abcd::source {
 struct ForwardValueRegions {
@@ -116,14 +117,15 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
     ++offsets[transfer.exit.anchor.value + 1];
   }
   if (!transfers.empty()) {
-    std::vector<std::uint32_t> transfer_cursor;
-    transfer_cursor.resize(size);
+    // The inverse adjacency pass overwrites all cursors, including
+    // the virtual exit. Reuse its allocation for the transfer rows.
+    cursor.resize(size + 1);
     for (std::size_t node = 0; node < size; ++node) {
-      transfer_cursor[node] = offsets[node];
+      cursor[node] = offsets[node];
       offsets[node + 1] += offsets[node];
     }
     for (const auto& transfer : transfers) {
-      added[transfer_cursor[transfer.exit.anchor.value]++] = {transfer.exit.target.value};
+      added[cursor[transfer.exit.anchor.value]++] = {transfer.exit.target.value};
     }
   }
   for (const auto entry : entries) {
@@ -146,23 +148,22 @@ Boundaries IndexBoundaries(ControlGraphView graph, std::span<const ControlNodeId
           Dominators(analysis::detail::TransposedDominatorAdjacency<BoundaryAdjacency>{original, inverse}, boundary)};
 }
 
-struct RegionMember { std::size_t region; ControlNodeId local; };
+struct RegionMember { std::uint32_t region; ControlNodeId local; };
 
-std::vector<std::optional<RegionMember>> IndexMembers(ControlGraphView graph,
-    std::span<const ForwardValueRegion> regions) {
-  std::vector<std::optional<RegionMember>> members;
-  members.resize(graph.NodeCount());
-  for (std::size_t r = 0; r < regions.size(); ++r) {
-    const auto& blocks = regions[r].blocks;
-    Require(blocks.size() >= 2 && blocks.size() <= graph.NodeCount() &&
-        blocks.back().value < members.size());
-    for (std::uint32_t i = 0; i + 1 < blocks.size(); ++i) {
-      const auto original = blocks[i];
-      Require(original != blocks.back() && original.value < members.size() && !members[original.value]);
-      members[original.value] = RegionMember{r, {i}};
-    }
+// A continuation can be another region's header. Only the strict
+// interior and the entry acquire membership, never the continuation.
+using Membership = std::optional<RegionMember>;
+void IndexRegion(std::span<Membership> members, const ForwardValueRegion& region,
+                 std::size_t index) {
+  const auto& blocks = region.blocks;
+  Require(index < members.size() && index <= std::numeric_limits<std::uint32_t>::max() &&
+      blocks.size() >= 2 && blocks.size() <= members.size() &&
+      blocks.back().value < members.size());
+  for (std::uint32_t i = 0; i + 1 < blocks.size(); ++i) {
+    const auto original = blocks[i];
+    Require(original != blocks.back() && original.value < members.size() && !members[original.value]);
+    members[original.value] = RegionMember{static_cast<std::uint32_t>(index), {i}};
   }
-  return members;
 }
 
 struct Projection {
@@ -177,7 +178,7 @@ struct Projection {
 };
 
 Projection LocalProjection(ControlGraphView graph, const ForwardValueRegion& region,
-    std::size_t index, std::span<const std::optional<RegionMember>> members) {
+    std::size_t index, std::span<const Membership> members) {
   Projection local;
   const auto count = static_cast<std::uint32_t>(region.blocks.size() - 1);
   local.blocks.resize(region.blocks.size());
@@ -217,7 +218,7 @@ struct EnclosingProjection {
 };
 
 EnclosingProjection OuterProjection(ControlGraphView graph, std::span<const ForwardValueRegion> regions,
-    std::span<const std::optional<RegionMember>> members, std::span<const ControlNodeId> entries,
+    std::span<const Membership> members, std::span<const ControlNodeId> entries,
     std::span<const NestedForwardTransfer> transfers) {
   EnclosingProjection outer;
   std::vector<std::optional<ControlNodeId>> position;
@@ -309,7 +310,7 @@ ControlNode Translate(ControlNode node, analysis::WorkBlockId block, Map map) {
 }
 
 ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRegions> certificate,
-    const EnclosingProjection& projection, std::span<const std::optional<RegionMember>> members,
+    const EnclosingProjection& projection, std::span<const Membership> members,
     bool verify_local) {
   const auto& outer = certificate->outer;
   const auto size = graph.NodeCount();
@@ -423,11 +424,20 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   const auto boundaries = IndexBoundaries(view, entries, transfers);
   const auto& dom = boundaries.entry.nodes;
   const auto& post = boundaries.exit.nodes;
-  std::vector<ControlNodeId> order;
-  std::vector<std::optional<ControlNodeId>> end;
-  std::vector<std::uint32_t> prefix, barriers;
+  const bool projected = view.Kind() == ControlViewKind::kProjection;
+  // Both normal and phased joins can own a nested conditional. Keep
+  // capture-sensitive layouts with their existing lexical owner.
+  const bool normal_envelopes = !joins.empty() && !scope && phased_joins.empty();
+  const bool enclosing = !phased_joins.empty() || normal_envelopes;
+  PhaseArena scratch;
+  std::pmr::vector<ControlNodeId> order{&scratch};
+  std::pmr::vector<std::optional<ControlNodeId>> end{&scratch};
+  std::pmr::vector<std::uint32_t> prefix{&scratch}, barriers{&scratch};
+  // Only newly eligible enclosing layouts need the extra completion
+  // boundary. An empty column means no such boundary was encountered.
+  std::pmr::vector<std::uint32_t> protected_prefix{&scratch};
   enum class Boundary : std::uint8_t { kNone, kLanding, kExcluded, kOwned };
-  std::vector<Boundary> blocked;
+  std::pmr::vector<Boundary> blocked{&scratch};
   order.resize(size + 2);
   end.resize(size);
   prefix.resize(size + 3);
@@ -442,36 +452,45 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     Require(dom[h].begin != 0);
     order[dom[h].begin] = {h};
     const auto j = post[h].parent;
-    if (view.Node({h}).prefix != ControlPrefixPlacement::kLinear) blocked[h] = Boundary::kExcluded;
-    if (view.Node({h}).arc_count == analysis::kMaxNormalSuccessors && j && j->value < size &&
+    const auto node = view.Node({h});
+    if (node.prefix != ControlPrefixPlacement::kLinear) blocked[h] = Boundary::kExcluded;
+    if (normal_envelopes && projected &&
+        (ControlCompletions(node).Protected() || node.lexical_store || node.yield_return_test)) {
+      if (protected_prefix.empty()) protected_prefix.resize(size + 3);
+      protected_prefix[dom[h].begin + 1] = 1;
+    }
+    if (node.arc_count == analysis::kMaxNormalSuccessors && j && j->value < size &&
         (joins.empty() || joins[j->value]) && dom[j->value].parent == BlockId{h}) end[h] = ControlNodeId{j->value};
   }
   for (std::size_t i = 2; i <= size + 1; ++i) {
     prefix[i + 1] = prefix[i] + end[order[i].value].has_value();
+    if (!protected_prefix.empty()) protected_prefix[i + 1] += protected_prefix[i];
     barriers[i + 1] = barriers[i] + (blocked[order[i].value] != Boundary::kNone);
   }
   auto proof = std::make_shared<ForwardValueRegions>();
   proof->regions.reserve(prefix.back());
-  const bool projected = view.Kind() == ControlViewKind::kProjection;
-  const bool enclosing = !phased_joins.empty();
   const auto propose = [&](std::uint32_t h, bool allow_enclosing) {
     const auto j = *end[h];
     const auto& first = dom[h];
     const auto& stop = dom[j.value];
     // Mutual immediate dominance/postdominance supplies a closed interval in
     // the dominance tree, excluding the continuation's entire subtree.
-    // A phased selection can need its enclosing interval to own a live join
+    // A selection can need its enclosing interval to own a live join
     // value and its nested predicates. Visit the enclosing candidate first;
     // its blocks are assigned once and exclude the continuation.
-    const auto nested = prefix[first.end] - prefix[first.begin] - (prefix[stop.end] - prefix[stop.begin]);
+    const auto interior = [&](const auto& counts) {
+      return counts[first.end] - counts[first.begin] - (counts[stop.end] - counts[stop.begin]);
+    };
+    const auto nested = interior(prefix);
+    if (nested > 1 && !protected_prefix.empty() && interior(protected_prefix)) return;
     const auto blocks = first.end - first.begin - (stop.end - stop.begin);
-    const auto outside = barriers[first.end] - barriers[first.begin] -
-        (barriers[stop.end] - barriers[stop.begin]);
+    const auto outside = interior(barriers);
     // A nested forward transfer can enter the atom at its original header.
     // Sources, anchors, interior landings and independent join entries still
     // belong to the outer projection.
     const auto entry_landings = blocked[h] == Boundary::kLanding ? 1U : 0U;
-    const bool live_join = allow_enclosing && phased_joins[j.value];
+    const bool live_join = allow_enclosing &&
+        (normal_envelopes ? joins[j.value] : phased_joins[j.value]);
     if ((nested != 1 && !live_join) || blocks < 2 || (projected &&
         (outside != entry_landings || blocked[j.value] != Boundary::kNone))) return;
     auto& region = proof->regions.emplace_back();
@@ -491,7 +510,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   if (proof->regions.empty()) return {};
   const ControlId root{0};
   const auto prepare = [&](ForwardValueRegion& region, std::size_t i,
-                           std::span<const std::optional<RegionMember>> proposed_members) {
+                           std::span<const Membership> proposed_members) {
     const auto membership = groups.At(region.blocks.front());
     // An atom preserves the activation of its constituent statements. Its
     // continuation stays in the enclosing layout with its own membership.
@@ -507,17 +526,25 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     } catch (const ControlFailure&) { return false; }
     return true;
   };
-  std::vector<ControlNodeId> inner;
+  // Use the final compact region number from the start. A rejected
+  // proposal releases exactly its own cells before children are tried.
+  // Verification constructs its own table from the published certificate.
+  std::pmr::vector<Membership> members(size, &scratch);
+  std::pmr::vector<ControlNodeId> inner{&scratch};
   const auto validate = [&](std::size_t begin, bool retain_children) {
     const auto proposals = std::span(proof->regions).subspan(begin);
-    const auto proposed_members = IndexMembers(view, proposals);
     std::size_t kept = begin;
     for (std::size_t i = 0; i < proposals.size(); ++i) {
       auto& region = proposals[i];
-      if (prepare(region, i, proposed_members)) {
+      IndexRegion(members, region, kept);
+      if (prepare(region, kept, members)) {
         if (kept != begin + i) proof->regions[kept] = std::move(region);
         ++kept;
-      } else if (retain_children) {
+        continue;
+      }
+      for (const auto id : std::span(region.blocks).first(region.blocks.size() - 1))
+        members[id.value].reset();
+      if (retain_children) {
         // The rejected envelope excluded every interior barrier and landing.
         // Return its strict interior to the same interval proof. Only disjoint
         // innermost intervals can be retried, never the failed header itself.
@@ -536,7 +563,6 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     if (proof->regions.size() != accepted) validate(accepted, false);
   }
   if (proof->regions.empty()) return {};
-  const auto members = IndexMembers(view, proof->regions);
   auto outer = OuterProjection(view, proof->regions, members, entries, transfers);
   std::vector<analysis::WorkBlockId> captures;
   if (scope) {
@@ -564,9 +590,11 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   }
   proof->outer = BuildForwardControlView(outer.graph.View(view), outer.entries, outer.transfers, scope,
       projected_groups.View());
-  proof->outer_nodes.resize(outer.originals.size());
-  std::copy(outer.originals.begin(), outer.originals.end(), proof->outer_nodes.begin());
-  return Publish(view, std::move(proof), outer, members, false);
+  // Translation is the last reader of the projection. Transfer its
+  // original IDs to the certificate before exposing the plan.
+  auto result = Publish(view, proof, outer, members, false);
+  proof->outer_nodes = std::move(outer.originals);
+  return result;
 }
 
 static std::vector<std::uint8_t> IndexForwardValueJoins(ControlGraphView view,
@@ -636,7 +664,10 @@ static void VerifyRegions(ControlGraphView view, std::span<const ControlNodeId> 
   const auto proof = plan.forward_regions->value_regions;
   Require(proof && !proof->regions.empty() && plan.revision == view.Revision() &&
       plan.cfg_revision == view.CfgRevision() && plan.forwarding.empty() && !plan.switches && plan.loops.empty());
-  const auto members = IndexMembers(view, proof->regions);
+  PhaseArena scratch;
+  std::pmr::vector<Membership> members(view.NodeCount(), &scratch);
+  for (std::size_t i = 0; i < proof->regions.size(); ++i)
+    IndexRegion(members, proof->regions[i], i);
   const auto outer = OuterProjection(view, proof->regions, members, entries, transfers);
   Require(proof->outer_nodes == outer.originals);
   VerifyForwardControlView(outer.graph.View(view), outer.entries, proof->outer, outer.transfers);
