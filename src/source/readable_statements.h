@@ -11,7 +11,7 @@ enum class ReadableGuard : std::uint8_t {
   kNone, kNoCertificate, kBinding, kRhsEffect, kProjection, kRemove
 };
 enum class ReadableBranch : std::uint8_t { kKeep, kDropElse, kInvert,
-  kGuardSuffix, kDisjunct, kDispatch, kCase, kCaseList,
+  kGuardSuffix, kDisjunct, kNegatedDisjunct, kDispatch, kCase, kCaseList,
   kGuardReturn, kMoved, kFlipChain, kEndThen, kEndElse,
   kExitTail, kGuardTransfer, kGuardTail, kReturn, kReturnTrue, kReturnFalse, kReturnNull, kLoopExit, kRelocate, kDetached, kFlat,
   kMatchScope, kMatchTest, kMatchBody, kMatchLoop, kMatchBreak,
