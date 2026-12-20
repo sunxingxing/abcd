@@ -184,7 +184,7 @@ target_sources(abcd_source PRIVATE src/source/parameter_bindings.cc src/source/p
 target_sources(abcd_source PRIVATE src/source/object_buffer.cc src/source/object_descriptors.cc src/source/object_property_order.cc src/source/object_member_placements.cc src/source/object_property_constants.cc src/source/object_installation_ports.cc src/source/object_installation_flow.cc src/source/flow_next_anchors.cc src/source/object_descriptor_file.cc)
 target_sources(abcd_source PRIVATE src/source/module_imports.cc)
 target_sources(abcd_source PRIVATE src/source/module_exports.cc)
-target_sources(abcd_source PRIVATE src/source/record_program.cc src/source/record_source.cc)
+target_sources(abcd_source PRIVATE src/source/record_program.cc src/source/record_source.cc src/source/patch_module.cc)
 target_sources(abcd_source PRIVATE src/source/capture_preservation.cc)
 target_sources(abcd_source PRIVATE src/source/record_array.cc)
 target_sources(abcd_source PRIVATE src/source/record_module_context.cc src/source/module_capture_prefix.cc src/source/phased_capture_prefix.cc)
@@ -5475,6 +5475,9 @@ if(BUILD_TESTING)
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME generator_yield_reference_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/generator_yield_reference.mjs
+          $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
+        add_test(NAME patch_module_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/patch_module.mjs
           $<TARGET_FILE:abc_structure> "${ABCD_CONCURRENT_COMPILER}")
         add_test(NAME object_proto_members_source_test COMMAND ${ABCD_NODE_EXECUTABLE}
           ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/object_proto_members.mjs

@@ -52,6 +52,7 @@
 #include "source_header.h"
 #include "../src/source/method_performance.h"
 #include "../src/source/record_context.h"
+#include "../src/source/patch_module.h"
 #include "../src/abc/metadata_cursor.h"
 
 namespace {
@@ -447,11 +448,14 @@ int Export(const std::filesystem::path& input,
   std::optional<source::RecordProgramFailure> file_failure;
   if (emit_source && !source::SupportsRecordProgramProfile(header->profile))
     file_failure = source::RecordProgramFailure{source::RecordProgramError::kProfile, {}};
+  bool missing_target = false;
   const auto index_failure = [&](const auto& error) -> std::optional<int> {
     if (const auto code = process_failed(0)) return code;
     source::RecordProgramFailure failure{source::RecordProgramError::kFileIndex, {}};
     std::visit([&](const auto& cause) {
       using T = std::decay_t<decltype(cause)>;
+      if constexpr (std::is_same_v<T, abc::MethodTargetError>)
+        missing_target = cause == abc::MethodTargetError::kTargetMissing;
       if constexpr (std::is_enum_v<T>) source::AppendFailureCause(failure.causes, cause);
       else if constexpr (requires { cause.kind; }) source::AppendFailureCause(failure.causes, cause.kind);
     }, error);
@@ -640,10 +644,10 @@ int Export(const std::filesystem::path& input,
   auto prepare = [&](std::size_t ordinal) -> PreparedRecord {
     const auto i = selected[ordinal];
     const auto& record = index->records[i];
-    if (!emit_source || file_failure || source_paths.empty() ||
+    if (!emit_source || (file_failure && !missing_target) || source_paths.empty() ||
         !std::holds_alternative<structure::RecordPath>(source_paths[i])) return std::monostate{};
     if (bundle_context && bundle_owner != record.offset) return std::monostate{};
-    if (source_cache && slots.Owns(i) && ordinal != cache_miss) {
+    if (!file_failure && source_cache && slots.Owns(i) && ordinal != cache_miss) {
       if (ordinal < prefetched.size() && !prefetched[ordinal]) return std::monostate{};
       if (auto cached = ordinal < prefetched.size() ? std::move(prefetched[ordinal])
                                                    : source_cache->Load(i, record.offset)) {
@@ -683,7 +687,12 @@ int Export(const std::filesystem::path& input,
                                            : source::RecordPositionOutput::kOmit;
     const auto recovering = performance_summary ? ExportClock::now() : ExportClock::time_point{};
     tools::TakeThreadAllocationFailure();
-    auto result = source::RecoverRecord(bound, *roles, identity,
+    std::optional<source::PrintedSource> patch;
+    if (missing_target) {
+      patch = source::RecoverPatchModule(bound, identity);
+      if (!patch) return std::monostate{};
+    }
+    auto result = patch ? source::RecordSourceResult{std::move(*patch)} : source::RecoverRecord(bound, *roles, identity,
         functions ? &*functions : nullptr, classes ? &*classes : nullptr, tools::ReportSlowMethod,
         host, source::RecordSourceMode::kVerified, positions);
     const bool allocation_failed = tools::TakeThreadAllocationFailure();
@@ -899,7 +908,7 @@ int Export(const std::filesystem::path& input,
       std::filesystem::path source_path;
       if (debug_artifacts) source_path = "sources";
       source_path /= source_record_path->stem;
-      if (program && !file_failure) {
+      if (program && (!file_failure || missing_target)) {
         switch (program->language) {
           case SourceLanguage::kModule: source_path += ".mjs"; break;
           case SourceLanguage::kCommonJs:
@@ -926,7 +935,7 @@ int Export(const std::filesystem::path& input,
           !record.method_count && !bundle_context && metadata_only(record)) {
         record_manifest["source_status"] = static_cast<unsigned>(SourceStatus::kNoModule);
         ++structural_only;
-      } else if (file_failure) {
+      } else if (file_failure && !program) {
         record_manifest["source_status"] =
             static_cast<unsigned>(SourceStatus::kProgram);
         tools::DescribeRecordFailure(*file_failure, record_manifest);

@@ -4,10 +4,12 @@
 #include "abcd/source/record_source.h"
 
 #include <algorithm>
+#include <array>
 #include <new>
 #include <stdexcept>
 
 #include "record_tree.h"
+#include "patch_module.h"
 #include "commonjs_tree.h"
 #include "method_timing.h"
 #include "script_tree.h"
@@ -69,13 +71,36 @@ RecordSourceResult RecoverRecord(
       return fail_with(Error::kModule, RecordModuleKindError::kTopLevelAwait);
     if (flags->json_content) return fail_with(Error::kModule, RecordModuleKindError::kJson);
     const auto position = bound.Entry();
-    if (!position) return fail(Error::kEntry);
+    if (!position) {
+      if (mode == RecordSourceMode::kVerified && !bound.HasEntry()) {
+        if (auto patch = RecoverPatchModule(bound, identity)) return std::move(*patch);
+      }
+      return fail(Error::kEntry);
+    }
     MethodTimingSession timing(slow_method);
     if (common_js)
       return BuildCommonJsTree(file, header, index, record, context, *position,
                                identity, lookup, roles, functions, classes, host, mode);
     if (!module) return BuildScriptTree(file,header,index,record.offset,bound.methods,context,*position,identity,lookup,roles,functions,classes,host);
     auto result = BuildRecordTree(bound, *position, identity, roles, functions, classes, host, mode, positions);
+    if (const auto* refused = std::get_if<RouteRefusal>(&result);
+        mode == RecordSourceMode::kVerified && refused && refused->failure.pc &&
+        refused->failure.method == index.methods[position->value].offset) {
+      const auto& code = *index.methods[position->value].code;
+      const auto pc = refused->failure.pc->value;
+      std::array<std::uint8_t, abc::kMaxInstructionBytes> bytes{};
+      const auto start = static_cast<std::uint64_t>(code.instruction_offset.value) + pc;
+      if (pc < code.instruction_bytes) {
+        auto input = std::span(bytes).first(std::min<std::size_t>(bytes.size(), code.instruction_bytes - pc));
+        if (file.ReadAt(start, input)) return fail(Error::kRead);
+        const auto decoded = abc::DecodeInstruction(input, header.profile);
+        if (const auto* ins = std::get_if<abc::DecodedInstruction>(&decoded);
+            ins && (ins->opcode == abc::Opcode::kWIDE_STPATCHVAR_PREF_IMM16 ||
+                    ins->opcode == abc::Opcode::kWIDE_LDPATCHVAR_PREF_IMM16)) {
+          if (auto patch = RecoverPatchModule(bound, identity)) return std::move(*patch);
+        }
+      }
+    }
     // Enrich a real failed occurrence only. Complete records take no extra
     // planning path, and metadata diagnostics cannot replace the first cause.
     std::visit([&](auto& failed) {
