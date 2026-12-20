@@ -217,6 +217,33 @@ void MixedPredicateQueries() {
     assert(regional && regional->predicate == ControlId{12} && regional->prefix == DecisionPrefix::kRegion);
     assert(!regional->declaration);
   }
+
+  // A separate component forces follow refinement. Swap the conflicting
+  // component across both a linear declaration and a regional predicate.
+  const auto shared = Shared(1);
+  const auto base = static_cast<std::uint32_t>(targets.size());
+  targets.resize(base + shared.blocks.size());
+  for (const auto& edge : shared.edges)
+    targets[base + edge.source.value][edge.successor] = base + edge.target.value;
+  const auto combined = Graph(targets);
+  const ControlGraphView raw(combined);
+  std::vector<ControlVertex> vertices;
+  std::vector<ControlLink> links;
+  for (std::uint32_t i = 0; i < raw.NodeCount(); ++i) vertices.push_back(raw.Node({i}));
+  for (std::uint32_t i = 0; i < raw.ArcCount(); ++i) links.push_back(raw.Arc({i}));
+  const ControlGraphView projected(ControlProjection{combined.revision, combined.cfg_revision, vertices, links});
+  std::array<ControlId, 3> roots{entries[0], entries[1], ControlId{base}};
+  for (const bool declare : {true, false}) {
+    vertices[2].prefix = declare ? ControlPrefixPlacement::kLinearDeclaration : ControlPrefixPlacement::kLinear;
+    const auto before = BuildControlSkeleton(projected, roots);
+    VerifyControlSkeleton(projected, roots, before);
+    std::swap(roots.front(), roots.back());
+    const auto after = BuildControlSkeleton(projected, roots);
+    VerifyControlSkeleton(projected, roots, after);
+    assert(before.nodes == after.nodes && before.edges == after.edges);
+    assert(after.nodes[0].decision && after.nodes[0].decision->declaration == declare);
+    assert(after.nodes[7].decision && after.nodes[7].decision->prefix == DecisionPrefix::kRegion);
+  }
 }
 
 // Nested SESE prefix, followed by a second test of the shared branch.
