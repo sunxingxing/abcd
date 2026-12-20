@@ -27,13 +27,17 @@ class GlobalCheck {
       const bool symbol = std::holds_alternative<SymbolConstructorExpr>(node.expression);
       const auto operation = HostOperationOf(node.expression);
       const bool snapshot = (std::holds_alternative<ArgumentSnapshotExpr>(node.expression) && std::get<ArgumentSnapshotExpr>(node.expression).form==ArgumentSnapshotForm::kExactFactory);
-      if (!global && !realm && !symbol && !snapshot && !operation) continue;
+      const auto* unary = std::get_if<UnaryExpr>(&node.expression);
+      const bool saved_key = unary && unary->operation == TreeUnary::kSavedPropertyKey;
+      if (!global && !realm && !symbol && !snapshot && !operation && !saved_key) continue;
       if (!globals) {
         Require(scope != nullptr, Error::kMissingContext);
         globals = true;
       }
       std::u16string_view name;
-      if (realm) {
+      if (saved_key) {
+        name = u"Reflect";
+      } else if (realm) {
         const auto binding = ResolveRealmBinding(scope);
         Require(binding.has_value(), Error::kMissingContext);
         name = binding->name;

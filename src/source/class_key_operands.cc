@@ -2,10 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "class_key_operands.h"
+#include "../analysis/copy_observations.h"
+#include "../analysis/value_operation.h"
 
 #include <algorithm>
 
 namespace abcd::source {
+bool IsSavedClassKey(const analysis::ValueProgram& graph, analysis::OpId id) {
+  using namespace analysis;
+  const auto& op = graph.ops[id.value];
+  if (!op.result || op.exceptional != ExceptionalCompletion::kMayThrow) return false;
+  bool saved = false, invalid = false;
+  const auto result = VisitCopyObservations(graph, *op.result, [&](UseId, const OperandUse& use) {
+    const auto* owner = std::get_if<OpId>(&use.owner);
+    if (saved || !owner || use.role != OperandRole::kStoredValue ||
+        !IsValueOperation<ValueLexicalStore>(graph.ops[owner->value].operation)) invalid = true;
+    else saved = true;
+  });
+  if (std::holds_alternative<ValueSimplifyError>(result)) throw std::bad_alloc{};
+  return saved && !invalid;
+}
+
 ClassKeyOperands::ClassKeyOperands(const analysis::ValueProgram& graph, const EvaluationPlan& plan,
     ClassKeyDiagnostics diagnostics) {
   using namespace analysis;

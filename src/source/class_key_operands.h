@@ -9,6 +9,10 @@
 #include "tree_checks.h"
 
 namespace abcd::source {
+// Require one observable save. Native method keys and general conversions
+// are not covered by the captured field-key projection.
+[[nodiscard]] bool IsSavedClassKey(const analysis::ValueProgram&, analysis::OpId);
+
 enum class ClassKeyDiagnostics : std::uint8_t { kOmit, kRetain };
 
 constexpr bool CanEmitClassKeyTiming(ClassKeyTiming timing, FamilySourceDestination destination) {

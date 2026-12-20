@@ -51,7 +51,7 @@ struct SyntaxFrame {
 bool ValidUnary(TreeUnary operation) {
   switch (operation) {
     case TreeUnary::kNot: case TreeUnary::kNegate: case TreeUnary::kBitNot:
-    case TreeUnary::kPlus: case TreeUnary::kTypeof: case TreeUnary::kClassKey: return true;
+    case TreeUnary::kPlus: case TreeUnary::kTypeof: case TreeUnary::kSavedPropertyKey: case TreeUnary::kClassKey: return true;
   }
   return false;
 }
@@ -544,6 +544,8 @@ class StructureCheck {
         if constexpr(std::is_same_v<T,DeleteExpr>)RequireTree(tree_.strictness==Strictness::kStrict,Error::kUnsupportedSyntax);
       } else if constexpr (std::is_same_v<T, UnaryExpr>) {
         RequireTree(ValidUnary(expression.operation), Error::kUnsupportedSyntax);
+        if (destination_ && expression.operation == TreeUnary::kSavedPropertyKey)
+          scopes_.FreeReference(u"Reflect");
       } else if constexpr (std::is_same_v<T, AwaitExpr>) {
         RequireTree(IsAsyncCallable(tree_.callable),
             Error::kUnsupportedSyntax);
@@ -1034,7 +1036,9 @@ class StructureCheck {
           add(node.receiver);
           if (node.stored_value) add(*node.stored_value);
         } else if constexpr (std::is_same_v<T, FieldDefinitionExpr>) {
-          add(node.receiver); add(node.value);
+          add(node.receiver);
+          if (const auto* computed = std::get_if<ComputedKey>(&node.key)) add(computed->expression);
+          add(node.value);
         } else if constexpr (std::is_same_v<T, MemberMutationExpr>) {
           add(node.target.base);key(node.target.key);if(const auto* compound=std::get_if<MemberCompound>(&node.operation))add(compound->rhs);
         } else if constexpr (std::is_same_v<T, AssignmentExpr>) {
@@ -1107,6 +1111,76 @@ class StructureCheck {
     return tree_.arguments[slot];
   }
 
+  // Native fields read their keys during class evaluation. Only move a
+  // captured read when it names an already materialized property key. Index
+  // stores once per creator, not once per initializer or per field.
+  struct SavedKey {
+    std::optional<ExprId> value;
+    enum class State { kPending, kInvalid, kVisiting, kProved } state = State::kPending;
+  };
+  void IndexSavedKeys() {
+    if (!saved_keys_.empty()) return;
+    saved_keys_.resize(tree_.symbols.size());
+    const auto write = [&](SymbolId symbol, std::optional<ExprId> value) {
+      RequireTree(symbol.value < saved_keys_.size(), Error::kRange);
+      auto& fact = saved_keys_[symbol.value];
+      if (!value || fact.value) { fact.state = SavedKey::State::kInvalid; return; }
+      RequireTree(value->value < tree_.expressions.size(), Error::kRange);
+      fact.value = value;
+    };
+    for (const auto& statement : tree_.statements)
+      if (const auto* decl = std::get_if<DeclarationStmt>(&statement.statement); decl && decl->initializer)
+        write(decl->symbol, decl->initializer);
+    for (const auto& node : tree_.expressions) {
+      if (const auto* store = std::get_if<AssignmentExpr>(&node.expression)) {
+        if (const auto* target = std::get_if<SymbolTarget>(&store->target)) write(target->symbol, store->value);
+      } else if (const auto* update = std::get_if<UpdateExpr>(&node.expression)) write(update->symbol, {});
+    }
+    for (auto symbol : tree_.closure_captures) write(symbol, {});
+  }
+  void CheckSavedKey(SymbolId symbol) {
+    // Lowering may save the conversion to a temporary before copying it
+    // into a captured cell. Resolve single-write copies once, rejecting cycles.
+    std::pmr::vector<SymbolId> path{&scratch_};
+    for (;;) {
+      RequireTree(symbol.value < saved_keys_.size(), Error::kRange);
+      auto& fact = saved_keys_[symbol.value];
+      if (fact.state == SavedKey::State::kProved) break;
+      RequireTree(fact.state == SavedKey::State::kPending && fact.value && expressions_[fact.value->value], Error::kBinding);
+      fact.state = SavedKey::State::kVisiting;
+      path.push_back(symbol);
+      const auto& source = tree_.expressions[fact.value->value].expression;
+      if (const auto* conversion = std::get_if<UnaryExpr>(&source)) {
+        RequireTree(conversion->operation == TreeUnary::kSavedPropertyKey, Error::kBinding);
+        break;
+      }
+      const auto* copy = std::get_if<SymbolExpr>(&source);
+      RequireTree(copy != nullptr, Error::kBinding);
+      symbol = copy->symbol;
+    }
+    for (auto id : path) saved_keys_[id.value].state = SavedKey::State::kProved;
+  }
+  void CheckFieldKeys(const FunctionTree& child) {
+    std::pmr::vector<std::optional<SymbolId>> targets{&scratch_};
+    for (const auto& node : child.expressions) {
+      const auto* field = std::get_if<FieldDefinitionExpr>(&node.expression);
+      const auto* key = field ? std::get_if<ComputedKey>(&field->key) : nullptr;
+      if (!key) continue;
+      if (targets.empty()) {
+        IndexSavedKeys();
+        targets.resize(child.symbols.size());
+        for (const auto& capture : child.captures) {
+          RequireTree(capture.symbol.value < targets.size() && capture.target.owner == tree_.owner &&
+              capture.target.symbol.value < saved_keys_.size(), Error::kBinding);
+          targets[capture.symbol.value] = capture.target.symbol;
+        }
+      }
+      RequireTree(key->expression.value < child.expressions.size(), Error::kRange);
+      const auto* read = std::get_if<SymbolExpr>(&child.expressions[key->expression.value].expression);
+      RequireTree(read && read->symbol.value < targets.size() && targets[read->symbol.value], Error::kBinding);
+      CheckSavedKey(*targets[read->symbol.value]);
+    }
+  }
   void ClassCaptures(const ClassTree& definition) {
     if (definition.class_self)
       for (const auto& target : definition.class_self->outer) {
@@ -1156,7 +1230,10 @@ class StructureCheck {
           RequireTree(reference->symbol.value < modules.size() && modules[reference->symbol.value], Error::kBinding);
           scopes_.EnclosingReference(child.names[symbol.name.value], &*modules[reference->symbol.value]);
         } else if (destination_) {
-          if (std::holds_alternative<RealmObjectExpr>(node.expression)) {
+          if (const auto* key = std::get_if<UnaryExpr>(&node.expression);
+              key && key->operation == TreeUnary::kSavedPropertyKey) {
+            scopes_.EnclosingReference(u"Reflect");
+          } else if (std::holds_alternative<RealmObjectExpr>(node.expression)) {
             const auto binding = ResolveRealmBinding(destination_);
             RequireTree(binding.has_value(), Error::kBinding); scopes_.EnclosingReference(binding->name);
           } else if (std::holds_alternative<SymbolConstructorExpr>(node.expression)) {
@@ -1188,6 +1265,8 @@ class StructureCheck {
         for (const auto& member : family->members) outer_references(member.tree);
       } else if (!body.Tree().captures.empty()) outer_references(body.Tree());
     };
+    if (definition.initializer) CheckFieldKeys(definition.initializer->Tree());
+    if (definition.instance_fields) CheckFieldKeys(definition.instance_fields->Tree());
     if (definition.initializer && !definition.class_self) fields(*definition.initializer);
     if (definition.instance_fields) fields(*definition.instance_fields);
   }
@@ -1201,6 +1280,7 @@ class StructureCheck {
   bool module_entry_;
   bool native_snapshot_ = false;
   PhaseArena scratch_;
+  std::pmr::vector<SavedKey> saved_keys_{&scratch_};
   std::pmr::vector<std::uint8_t> expressions_{&scratch_};
   std::pmr::vector<std::uint8_t> statements_{&scratch_};
   std::pmr::vector<std::uint8_t> children_{&scratch_};

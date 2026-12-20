@@ -34,7 +34,11 @@ void VisitExpressionChildren(Tree& tree, Expression& expression, Visit visit) {
     } else if constexpr (std::is_same_v<T, AssignmentExpr>) {
       if (auto* member = std::get_if<MemberTarget>(&node.target)) { visit(member->base); key(member->key); }
       visit(node.value);
-    } else if constexpr (std::is_same_v<T, FieldDefinitionExpr>) { visit(node.receiver); visit(node.value); }
+    } else if constexpr (std::is_same_v<T, FieldDefinitionExpr>) {
+      visit(node.receiver);
+      key(node.key);
+      visit(node.value);
+    }
     else if constexpr (std::is_same_v<T, CallExpr>) { visit(node.callee); if (node.array_arguments) visit(*node.array_arguments); else arguments(node.arguments); }
     else if constexpr (std::is_same_v<T, ConstructExpr>) {
       visit(node.constructor);

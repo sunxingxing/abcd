@@ -1760,6 +1760,15 @@ class TreePrinter {
   }
   void Expression(UnaryExpr node) {
     if (node.operation == TreeUnary::kClassKey) throw Error::kUnsupportedContext;
+    if (node.operation == TreeUnary::kSavedPropertyKey) {
+      Result().approximate = true;
+      // Native computed definition performs ToPropertyKey once, including
+      // Symbol and __proto__. Obtain the converted key only after that effect.
+      Append("(/* APPROXIMATE: assumes standard Reflect.ownKeys */ (object => Reflect.ownKeys(object)[0])({[");
+      Push(std::string_view("]: 0}))"));
+      Push(ExpressionOperand{node.operand, {ExpressionGrammar::kAssignmentValue}});
+      return;
+    }
     Append(TreeUnaryToken(node.operation));
     // A VM value load throws for an unresolvable global; bare typeof would
     // suppress that exception. Lexical symbols retain TDZ errors, and other
@@ -1995,6 +2004,15 @@ class TreePrinter {
       if (!private_scope_ || private_scope_->owner != PrivateFieldOwner{key->creator, key->creation})
         throw Error::kUnsupportedContext;
       Run(PrivateFieldName{key->ordinal});
+    } else if (const auto* key = std::get_if<ComputedKey>(&node.key)) {
+      const auto* symbol = std::get_if<SymbolExpr>(&Tree().expressions[key->expression.value].expression);
+      if (!symbol || Tree().symbols[symbol->symbol.value].kind != BindingKind::kCapture || static_field_types_)
+        throw Error::kUnsupportedContext;
+      Append("[");
+      const auto pending = actions_.size();
+      Push(ExpressionOperand{key->expression, {ExpressionGrammar::kAssignmentValue}});
+      Drain(pending);
+      Append("]");
     } else WritePublicFieldName(std::get<NameId>(node.key));
   }
   void Run(EndStaticField at) {

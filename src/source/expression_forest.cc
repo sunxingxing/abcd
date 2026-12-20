@@ -1918,9 +1918,10 @@ class ForestBuilder {
         using U = analysis::UnaryOperator;
         if (operation.op == U::kToPropertyKey) {
           const auto* key = class_keys_ ? class_keys_->Conversion(id) : nullptr;
-          Require(key && CanEmitClassKeyTiming(class_keys_->Timing(key->creation), constants_.destination),
+          Require(key ? CanEmitClassKeyTiming(class_keys_->Timing(key->creation), constants_.destination) :
+              IsSavedClassKey(graph_, id),
               Error::kUnsupportedOperation);
-          return Add(UnaryExpr{TreeUnary::kClassKey, operands[0]}, origin);
+          return Add(UnaryExpr{key ? TreeUnary::kClassKey : TreeUnary::kSavedPropertyKey, operands[0]}, origin);
         }
         if (NumericScratch(graph_, evaluation_, id)) {
           Require(id.value < forest_.bindings.updates.size() && forest_.bindings.updates[id.value], Error::kBinding);
@@ -2102,6 +2103,10 @@ class ForestBuilder {
           forest_.closure_captures.push_back(forest_.bindings.cells[cell.value]);
         }
         return Add(FunctionExpr{function.child, captures}, origin);
+      }
+      else if constexpr (std::is_same_v<T, analysis::ValueComputedOwnWrite>) {
+        Require(IsReceiverField(graph_, op, evaluation_.aliases), Error::kUnsupportedOperation);
+        return Add(FieldDefinitionExpr{operands[0], ComputedKey{operands[1]}, operands[2]}, origin);
       }
       else if constexpr (std::is_same_v<T, analysis::ValueOwnWrite> ||
                          std::is_same_v<T, analysis::ValueIndexedWrite>) {
