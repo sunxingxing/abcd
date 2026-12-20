@@ -97,7 +97,7 @@ class Templates(unittest.TestCase):
       try { return [events, await run(receiver, tag, 7)]; }
       catch (error) { return [events, error]; }
     }
-    for (const name of ['direct', 'nested', 'sync'])
+    for (const name of ['direct', 'nested', 'sync', 'inArray', 'memberArray'])
       for (const fault of ['none', 'get', 'tag', 'call'])
         assert.deepEqual(await trace(emitted[name], fault), await trace(original[name], fault));
   """
@@ -107,6 +107,8 @@ class Templates(unittest.TestCase):
    source.write_text(r"""
      export async function direct(o, tag, x) { return tag`a\n${x}b`; }
      export async function nested(o, tag, x) { return o.accept('v' + tag`a${x}`); }
+     export function inArray(o, tag, x) { return [x, tag`leaf`]; }
+     export function memberArray(o, tag, x) { return [x, o.accept`left${x}right`]; }
      export function sync(o, tag, x) { return o.accept(tag`a${x}b`); }
    """)
    for level in (0, 1, 2):

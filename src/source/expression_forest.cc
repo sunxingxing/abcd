@@ -462,9 +462,8 @@ class ForestBuilder {
             evaluation_.operations[i].kind == EvaluationKind::kTemplateConstruction || evaluation_.operations[i].kind == EvaluationKind::kMemberProjection ||
             evaluation_.operations[i].kind == EvaluationKind::kArrayCursor) return;
         if(const auto* site=TemplateSite(evaluation_,{static_cast<std::uint32_t>(i)})) {
-          auto quasis=std::make_shared<std::vector<TemplateQuasi>>();(*quasis).resize(site->quasis.size());
-          for(std::size_t q=0;q<quasis->size();++q){const auto& source=site->quasis[q];const auto* raw=std::get_if<TextId>(&constants_.operations[source.raw.value]);Require(raw,Error::kConstant);std::optional<TextId> cooked;if(source.cooked){const auto* text=std::get_if<TextId>(&constants_.operations[source.cooked->value]);Require(text,Error::kConstant);cooked=*text;}(*quasis)[q]={*raw,cooked};}
-          forest_.operations[i]=Add(TemplateObjectExpr{std::move(quasis)},origin);return;
+          forest_.operations[i] = TemplateExpression(*site, origin);
+          return;
         }
         if (const auto* array = ArrayLiteralFor(evaluation_, {static_cast<std::uint32_t>(i)})) {
           if (!array->composed) forest_.operations[i] = Array(*array, origin);
@@ -1096,6 +1095,22 @@ class ForestBuilder {
     const auto node=Add(mutation,origin);
     for(const auto& port:update.ports){forest_.operations[port.operation.value]=node;if(port.operation.value!=i)Combine(node,{graph_.ops[port.operation.value].origin.value});}
   }
+  ExprId TemplateExpression(const TemplateConstruction& site, TreeOriginId origin) {
+    auto quasis = std::make_shared<std::vector<TemplateQuasi>>();
+    quasis->reserve(site.quasis.size());
+    for (const auto& source : site.quasis) {
+      const auto* raw = std::get_if<TextId>(&constants_.operations[source.raw.value]);
+      Require(raw, Error::kConstant);
+      std::optional<TextId> cooked;
+      if (source.cooked) {
+        const auto* text = std::get_if<TextId>(&constants_.operations[source.cooked->value]);
+        Require(text, Error::kConstant);
+        cooked = *text;
+      }
+      quasis->push_back({*raw, cooked});
+    }
+    return Add(TemplateObjectExpr{std::move(quasis)}, origin);
+  }
   void LowerNested(analysis::OpId id) {
     if (const auto* arrays = ArrayInitializations(evaluation_)) {
       if (const auto* mutation = arrays->Mutation(id)) {
@@ -1106,7 +1121,9 @@ class ForestBuilder {
     const auto i = id.value;
     const auto& op = graph_.ops[i]; const TreeOriginId origin{op.origin.value};
     Require(!forest_.operations[i], Error::kOwnership);
-    if (GuardedInput(evaluation_, id)) CheckedLoad(id, origin);
+    if (const auto* site = TemplateSite(evaluation_, id))
+      forest_.operations[i] = TemplateExpression(*site, origin);
+    else if (GuardedInput(evaluation_, id)) CheckedLoad(id, origin);
     else if (const auto* array = ArrayLiteralFor(evaluation_, id)) forest_.operations[i] = Array(*array, origin);
     else if (const auto* object = ObjectAt(id)) forest_.operations[i] = Object(*object, origin);
     else if (!std::holds_alternative<NoCall>(forest_.calls.operations[i]))
