@@ -2236,6 +2236,13 @@ class Initializers {
     if (has_array_steps_) {
       for (std::size_t i = 0; i < flow.bindings.size(); ++i)
         plan_.scope_uses[i].stable_entry = flow.bindings[i].stable_entry;
+    } else if (!tree_.labels.empty()) {
+      // DirectReturn also consumes entry identity. A labelled method
+      // need not contain an array pattern. Only parameters are eligible.
+      for (const auto& parameter : tree_.parameters) {
+        const auto i = parameter.symbol.value;
+        plan_.scope_uses[i].stable_entry = flow.bindings[i].stable_entry;
+      }
     }
     // Reuse the full StatementChild preorder recorded by PrepareBindingScopes.
     // Projections can omit events, but cannot renumber syntax owners.
