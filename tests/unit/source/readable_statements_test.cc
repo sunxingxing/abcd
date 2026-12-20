@@ -254,6 +254,38 @@ void CheckNestedChoice() {
   Check(text.find("debugger;") < text.find("if (!true)"));
   Check(text.find("if (!true)") < text.find("} else {"));
   Check(text.find("} else {") < text.rfind("debugger;"));
+  // Two paths skip the same outer suffix. The early one also skips a
+  // local effect, which must stay guarded inside the first alternative.
+  auto shared_exit = t;
+  shared_exit.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  shared_exit.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  shared_exit.children = {{1},{2},{3},{4},{5},{10},{6},{7},{9},{12}};
+  shared_exit.statements[3].statement = BlockStmt{{3},4,4,LabelId{1}};
+  shared_exit.statements[8].statement = BlockStmt{{4},8,1};
+  shared_exit.statements.push_back({IfStmt{{1},{11},{}},{0}});
+  shared_exit.statements.push_back({BlockStmt{{5},9,1},{0}});
+  shared_exit.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+  const auto nested = Print(shared_exit);
+  Check(nested.find("exit") == std::string::npos);
+  const auto early = nested.find("if (!false)");
+  Check(early < nested.find("debugger;",early));
+  Check(nested.find("debugger;",early) < nested.find("} else {"));
+  // A later guard belongs to the flat list. Preserve the prefix without
+  // opening an anonymous block around the entire choice.
+  auto late = Branch(0);
+  late.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+  late.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+  late.labels = {{1}};
+  late.expressions = t.expressions;
+  late.children = {{1},{2},{3},{4},{6}};
+  late.statements = {{BlockStmt{{1},0,1},{0}}, {BlockStmt{{2},1,3,LabelId{0}},{0}},
+      {DebuggerStmt{},{0}}, {IfStmt{{0},{5},{}},{0}}, {DebuggerStmt{},{0}},
+      {BlockStmt{{3},4,1},{0}}, {BreakStmt{{1},LabelId{0}},{0}}};
+  Check(Plan(late).statements[1].branch == ReadableBranch::kFlat);
+  Check(Print(late).find("exit") == std::string::npos);
+  // A jump to the inner label reaches the suffix instead of skipping it.
+  shared_exit.statements[12].statement = BreakStmt{{3},LabelId{1}};
+  Check(Plan(shared_exit).statements[3].branch != ReadableBranch::kChoiceElse);
   auto prefix = t;
   prefix.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
   prefix.children = {{1},{10},{2},{3},{4},{5},{6},{7},{9},{12}};
