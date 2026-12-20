@@ -214,6 +214,8 @@ struct Statement {
   BlockForm block = BlockForm::kBraced;
   bool list_item = false;
   bool predicate_cases = false;
+  // One past this item in its owning list. Zero for non-list routes.
+  std::uint32_t after = 0;
 };
 struct EndStatement { StmtId id; };
 struct EndMovedSuffix { StmtId parent; std::size_t depth; };
@@ -4384,6 +4386,17 @@ class TreePrinter {
       PrintNullishStatementValue(at.id, true);
       return;
     }
+    // The usual list cursor already has the position. Synthetic routes
+    // (notably a guard inside the target block) have a different owner.
+    // Validate its identity before using the hint for a suffix.
+    const auto after_item = [&](StmtId parent, StmtId item) {
+      const auto& list = std::get<BlockStmt>(Tree().statements[parent.value].statement);
+      const auto children = std::span(Tree().children).subspan(list.first_child,list.child_count);
+      if (at.after && at.after <= children.size() && children[at.after-1] == item) return at.after;
+      const auto found = std::ranges::find(children,item);
+      if (found == children.end()) throw Error::kUnsupportedContext;
+      return static_cast<std::uint32_t>(found-children.begin()+1);
+    };
     const auto& row = Variables().readable.statements[at.id.value];
     auto rewrite = row.branch;
     const bool joined = IsJoinedBranch(rewrite);
@@ -4430,17 +4443,14 @@ class TreePrinter {
     }
     if (rewrite == ReadableBranch::kCaseTail) {
       const auto parent = Variables().readable.continuation[at.id.value];
-      const auto& list = std::get<BlockStmt>(Tree().statements[parent.value].statement);
-      unsigned index = 0;
-      while (index < list.child_count && Tree().children[list.first_child + index] != at.id) ++index;
-      if (index == list.child_count) throw Error::kUnsupportedContext;
+      const auto start = after_item(parent,at.id);
       Append("  ");
       Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
       Push(Statement{node.consequent,at.depth+1});
       Push(std::string_view("default: ")); Push(Indent{at.depth+1});
       Push(std::string_view("}\n")); Push(Indent{at.depth+1});
       Push(std::string_view("break;\n")); Push(Indent{at.depth+2});
-      Push(BlockCursor{parent,index+1,at.depth+2,BlockForm::kSuffix});
+      Push(BlockCursor{parent,start,at.depth+2,BlockForm::kSuffix});
       Push(std::string_view(": {\n"));
       Push(DispatchLabel{node.condition,at.depth,false,true,row.selector_on_right});
       return;
@@ -4522,12 +4532,10 @@ class TreePrinter {
     }
     if (rewrite == ReadableBranch::kGuardTransfer) {
       const auto parent = Variables().readable.continuation[at.id.value];
-      const auto& block = std::get<BlockStmt>(Tree().statements[parent.value].statement);
       const auto& arm = std::get<BlockStmt>(Tree().statements[node.consequent.value].statement);
       const auto jump = Tree().children[arm.first_child];
       const auto target = std::get<BreakStmt>(Tree().statements[jump.value].statement).target;
-      const auto children = std::span(Tree().children).subspan(block.first_child,block.child_count);
-      const auto start = static_cast<std::uint32_t>(std::ranges::find(children,target)-children.begin()+1);
+      const auto start = after_item(parent,target);
       Append("if (");
       Push(ElideStatement{node.consequent});
       Push(std::string_view("}"));
@@ -4570,9 +4578,7 @@ class TreePrinter {
       Push(std::string_view("\n"));
       if (rewrite == ReadableBranch::kGuardTail) {
         const auto parent = Variables().readable.continuation[at.id.value];
-        const auto& block = std::get<BlockStmt>(Tree().statements[parent.value].statement);
-        const auto children = std::span(Tree().children).subspan(block.first_child,block.child_count);
-        const auto start = static_cast<std::uint32_t>(std::ranges::find(children,at.id)-children.begin()+1);
+        const auto start = after_item(parent,at.id);
         Push(std::string_view("}"));
         Push(Indent{at.depth});
         Push(BlockCursor{parent,start,at.depth+1,BlockForm::kSuffix});
@@ -5680,9 +5686,10 @@ class TreePrinter {
       if (!linked) Push(Indent{depth});
       return;
     }
-    PushListItem(child, depth, at.predicate_cases);
+    PushListItem(child, depth, at.predicate_cases, at.index+1);
   }
-  void PushListItem(StmtId child, std::size_t depth, bool predicate_cases = false) {
+  void PushListItem(StmtId child, std::size_t depth, bool predicate_cases = false,
+                    std::uint32_t after = 0) {
     const auto& row = Variables().readable.statements[child.value];
     if ((row.branch == ReadableBranch::kGuardSuffix || row.branch == ReadableBranch::kSharedCondition ||
          row.branch == ReadableBranch::kMatchNext ||
@@ -5742,7 +5749,7 @@ class TreePrinter {
     const auto line = enum_lines_.find({current_, child});
     const bool pair = line != enum_lines_.end();
     Push(std::string_view(pair && line->second == EnumLine::kForward ? " " : "\n"));
-    Push(Statement{child, depth, BlockForm::kBraced, true, predicate_cases});
+    Push(Statement{child, depth, BlockForm::kBraced, true, predicate_cases, after});
     if (!pair || line->second != EnumLine::kReverse) Push(Indent{depth});
   }
   void StaticScope(std::optional<StmtId> scope,std::size_t depth) {
