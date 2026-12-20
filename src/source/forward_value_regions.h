@@ -23,7 +23,9 @@ struct ForwardValueAnchor {
 // All IDs belong to this invocation's view. Normal loop projections
 // retain the original block prefix. Only phased views use phase IDs.
 struct ForwardRegionInput {
-  std::optional<std::span<const analysis::ValueDefinition>> normal_values = {};
+  // Borrow the exact owner of the normal block prefix, including its
+  // edge-qualified Phi inputs. Never interpret phase IDs in this domain.
+  const analysis::ValueProgram* normal_program = nullptr;
   std::span<const analysis::ValueDefinition> phased_values = {};
   std::span<const ControlScopeDemand> scopes = {};
   std::optional<ForwardCaptureScopeDemand> capture = {};

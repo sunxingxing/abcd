@@ -222,7 +222,7 @@ ControlPlan BuildForwardControl(const analysis::ValueProgram& graph,
   Require(graph.phases.empty());
   const ControlNodeId entry{0};
   return BuildScopedForwardControl(ControlGraphView(graph), {&entry, 1}, {},
-      {.normal_values = std::span{graph.values}, .scopes = scopes});
+      {.normal_program = &graph, .scopes = scopes});
 }
 void VerifyForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan) {
   Require(graph.phases.empty());const ControlNodeId entry{0};

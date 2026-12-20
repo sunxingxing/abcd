@@ -25,7 +25,7 @@ class LoopControlBuilder {
         constraints_(constraints) {}
   ControlPlan Build(bool forward = false, std::span<const std::optional<LoopId>> backedges = {},
                     ControlFallback fallback = ControlFallback::kNone,
-                    std::optional<std::span<const analysis::ValueDefinition>> normal_values = {},
+                    const analysis::ValueProgram* normal_program = nullptr,
                     std::span<const ControlScopeDemand> scopes = {},
                     std::optional<ForwardCaptureScopeDemand> capture = {}, ForwardOrderGroupIndex* groups = nullptr) {
     forward = forward || !transfers_.empty() || capture.has_value();
@@ -51,7 +51,7 @@ class LoopControlBuilder {
         // label can split their expression-valued arms. Original value joins
         // are still at their original block IDs in normal flow.
         return BuildScopedForwardControl(View(), roots, transfers,
-            {.normal_values = normal_values, .scopes = scopes, .capture = capture, .groups = order()});
+            {.normal_program = normal_program, .scopes = scopes, .capture = capture, .groups = order()});
       }
       // The projection preserves original block IDs. Keep the declaration and
       // capture hints when structuring its regions; lifetime verification still
@@ -911,7 +911,7 @@ ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,
   const auto backedges = DiscoverLoopLayout(view, {&entry, 1}, layout);
   const ScopedControlEntry root{entry, {}};
   return LoopControlBuilder(view, {&root, 1}, std::move(layout))
-      .Build(true, backedges, ControlFallback::kNone, std::span{graph.values}, scopes);
+      .Build(true, backedges, ControlFallback::kNone, &graph, scopes);
 }
 void VerifyLoopForwardControl(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   Require(graph.phases.empty(), Error::kInvalidGraph);
