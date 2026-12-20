@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <type_traits>
 
 #include "../analysis/dominator_builder.h"
 #include "../phase_arena.h"
@@ -309,10 +310,24 @@ ControlNode Translate(ControlNode node, analysis::WorkBlockId block, Map map) {
   return node;
 }
 
-ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRegions> certificate,
+// Construction writes the translated rows. Independent verification
+// uses a const destination and checks the same rows in place, after
+// rebuilding both projections and verifying their original edge owners.
+template<class Plan, class Forward>
+void MapRegions(ControlGraphView graph, const ForwardValueRegions& certificate,
     const EnclosingProjection& projection, std::span<const Membership> members,
-    bool verify_local) {
-  const auto& outer = certificate->outer;
+    Plan& plan, Forward& forward) {
+  constexpr bool verify = std::is_const_v<Plan>;
+  static_assert(verify == std::is_const_v<Forward>);
+  const auto assign = [](auto& slot, auto value) {
+    if constexpr (verify) Require(slot == value);
+    else slot = std::move(value);
+  };
+  const auto prepare = [](auto& rows, std::size_t count) {
+    if constexpr (verify) Require(rows.size() == count);
+    else rows.resize(count);
+  };
+  const auto& outer = certificate.outer;
   const auto size = graph.NodeCount();
   const auto compact = projection.originals.size();
   Require(outer.forward_regions && outer.nodes.size() >= compact &&
@@ -326,13 +341,12 @@ ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRe
     Require(id < compact);
     return projection.originals[id].value;
   };
-  ControlPlan plan;
-  plan.view = graph.Kind();
-  plan.revision = graph.Revision();
-  plan.cfg_revision = graph.CfgRevision();
-  plan.entry = map(outer.entry);
-  plan.nodes.resize(outer.nodes.size() - compact + size);
-  plan.edges.resize(graph.ArcCount());
+  assign(plan.view, graph.Kind());
+  assign(plan.revision, graph.Revision());
+  assign(plan.cfg_revision, graph.CfgRevision());
+  assign(plan.entry, map(outer.entry));
+  prepare(plan.nodes, outer.nodes.size() - compact + size);
+  prepare(plan.edges, graph.ArcCount());
   for (std::uint32_t i = 0; i < outer.nodes.size(); ++i) {
     const auto& input = outer.nodes[i];
     auto node = Translate(input, {original(input.block.value)}, map);
@@ -346,15 +360,24 @@ ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRe
         block->value = original(block->value);
       }
     }
-    plan.nodes[map({i}).value] = std::move(node);
+    const auto id = map({i}).value;
+    if (id < size && members[id]) {
+      // The outer atom contributes only its continuation. Its header
+      // will be compared in full when translating the local skeleton.
+      Require(members[id]->local.value == 0 && node.next.has_value());
+      assign(plan.nodes[id].next, node.next);
+      if constexpr (!verify) plan.nodes[id].block = node.block;
+    } else {
+      assign(plan.nodes[id], std::move(node));
+    }
   }
   Require(outer.edges.size() == projection.graph.originals.size());
   for (std::size_t i = 0; i < outer.edges.size(); ++i) {
     if (const auto edge = projection.graph.originals[i])
-      plan.edges[edge->value] = {*edge, map(outer.edges[i].owner), outer.edges[i].placement};
+      assign(plan.edges[edge->value], PlacedEdge{*edge, map(outer.edges[i].owner), outer.edges[i].placement});
   }
-  for (std::size_t r = 0; r < certificate->regions.size(); ++r) {
-    const auto& region = certificate->regions[r];
+  for (std::size_t r = 0; r < certificate.regions.size(); ++r) {
+    const auto& region = certificate.regions[r];
     const auto map_inside = [&](ControlId id) {
       Require(id.value < region.blocks.size());
       return ControlId{region.blocks[id.value].value};
@@ -362,77 +385,76 @@ ControlPlan Publish(ControlGraphView graph, std::shared_ptr<const ForwardValueRe
     const ControlId root{0}, join{static_cast<std::uint32_t>(region.blocks.size() - 1)};
     Require(region.control.nodes.size() == region.blocks.size() &&
         region.control.nodes.front().next == join);
-    if (verify_local) {
+    if constexpr (verify) {
       const auto local = LocalProjection(graph, region, r, members);
       VerifyControlSkeleton(local.View(graph), {&root, 1}, region.control);
     }
     std::size_t placed = 0;
     for (std::uint32_t i = 0; i < join.value; ++i) {
       const auto id = region.blocks[i];
-      const auto next = plan.nodes[id.value].next;
       auto node = Translate(region.control.nodes[i], {id.value}, map_inside);
       if (i == root.value) {
-        Require(next && plan.nodes[next->value].block.value == region.blocks.back().value);
+        const auto next = plan.nodes[id.value].next;
+        Require(next && next->value < plan.nodes.size() &&
+            plan.nodes[next->value].block.value == region.blocks.back().value);
         node.next = next;
       }
-      plan.nodes[id.value] = std::move(node);
+      assign(plan.nodes[id.value], std::move(node));
       const auto block = graph.Node(id);
       for (std::uint32_t j = 0; j < block.arc_count; ++j) {
         Require(placed < region.control.edges.size());
         const EdgeId edge{block.first_arc.value + j};
         const auto input = region.control.edges[placed++];
-        plan.edges[edge.value] = {edge, map_inside(input.owner), input.placement};
+        assign(plan.edges[edge.value], PlacedEdge{edge, map_inside(input.owner), input.placement});
       }
     }
     Require(placed == region.control.edges.size());
   }
-  auto forward = std::make_shared<ForwardRegions>();
   const auto& original_forward = *outer.forward_regions;
-  forward->regions.resize(original_forward.regions.size());
-  forward->entries.resize(original_forward.entries.size());
-  for (std::size_t i = 0; i < forward->regions.size(); ++i) {
+  prepare(forward.regions, original_forward.regions.size());
+  prepare(forward.entries, original_forward.entries.size());
+  for (std::size_t i = 0; i < forward.regions.size(); ++i) {
     auto region = original_forward.regions[i];
     region.body = map(region.body);
     region.wrapper = map(region.wrapper);
     if (region.target) region.target->value = original(region.target->value);
     if (region.prefix) region.prefix->value = original(region.prefix->value);
-    forward->regions[i] = region;
+    assign(forward.regions[i], region);
   }
-  for (std::size_t i = 0; i < forward->entries.size(); ++i) {
-    forward->entries[i] = map(original_forward.entries[i]);
+  for (std::size_t i = 0; i < forward.entries.size(); ++i) {
+    assign(forward.entries[i], map(original_forward.entries[i]));
   }
-  forward->outer = original_forward.outer;
-  forward->components.resize(original_forward.components.size());
-  for (std::size_t i = 0; i < forward->components.size(); ++i) {
+  assign(forward.outer, original_forward.outer);
+  prepare(forward.components, original_forward.components.size());
+  for (std::size_t i = 0; i < forward.components.size(); ++i) {
     auto component = original_forward.components[i];
     component.entry.value = original(component.entry.value);
-    forward->components[i] = component;
+    assign(forward.components[i], component);
   }
-  forward->value_regions = std::move(certificate);
-  plan.forward_regions = std::move(forward);
-  return plan;
 }
 }  // namespace
 
 static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
-    std::span<const std::uint8_t> joins, std::span<const ControlNodeId> entries,
-    std::span<const NestedForwardTransfer> transfers, std::optional<ForwardCaptureScopeDemand> scope = {},
-    std::span<const std::uint8_t> phased_joins = {}, ForwardOrderGroups groups = {}) {
+    std::span<const ControlNodeId> entries, std::span<const NestedForwardTransfer> transfers,
+    const ForwardRegionInput& input, std::span<const std::uint8_t> joins) {
   const auto size = view.NodeCount();
+  const auto groups = input.groups;
+  auto scope = input.capture;
+  const bool normal = input.normal_values.has_value();
   if (!joins.empty()) Require(joins.size() == size);
-  if (!phased_joins.empty()) Require(phased_joins.size() == size);
   const auto boundaries = IndexBoundaries(view, entries, transfers);
   const auto& dom = boundaries.entry.nodes;
   const auto& post = boundaries.exit.nodes;
   const bool projected = view.Kind() == ControlViewKind::kProjection;
   // Both normal and phased joins can own a nested conditional. Keep
   // capture-sensitive layouts with their existing lexical owner.
-  const bool normal_envelopes = !joins.empty() && !scope && phased_joins.empty();
-  const bool enclosing = !phased_joins.empty() || normal_envelopes;
+  const bool normal_envelopes = normal && !scope;
+  const bool enclosing = normal_envelopes || (!normal && !joins.empty());
   PhaseArena scratch;
   std::pmr::vector<ControlNodeId> order{&scratch};
   std::pmr::vector<std::optional<ControlNodeId>> end{&scratch};
-  std::pmr::vector<std::uint32_t> prefix{&scratch}, barriers{&scratch};
+  std::pmr::vector<std::uint32_t> prefix{&scratch}, barriers{&scratch}, values{&scratch};
+  if (normal_envelopes && !joins.empty()) values.resize(size + 3);
   // Only newly eligible enclosing layouts need the extra completion
   // boundary. An empty column means no such boundary was encountered.
   std::pmr::vector<std::uint32_t> protected_prefix{&scratch};
@@ -448,6 +470,18 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     auto& landing = blocked[transfer.exit.target.value];
     if (landing == Boundary::kNone) landing = Boundary::kLanding;
   }
+  // Scope endpoints can be separated by a lexical boundary even when
+  // every physical edge is internal. Preserve their original placement.
+  // A join is exclusive and therefore does not move with the region.
+  if (!input.scopes.empty()) {
+    protected_prefix.resize(size + 3);
+    for (const auto& demand : input.scopes) {
+      for (const auto id : {demand.declaration, demand.capture}) {
+        Require(id.value < size);
+        protected_prefix[dom[id.value].begin + 1] = 1;
+      }
+    }
+  }
   for (std::uint32_t h = 0; h < size; ++h) {
     Require(dom[h].begin != 0);
     order[dom[h].begin] = {h};
@@ -460,15 +494,18 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
       protected_prefix[dom[h].begin + 1] = 1;
     }
     if (node.arc_count == analysis::kMaxNormalSuccessors && j && j->value < size &&
-        (joins.empty() || joins[j->value]) && dom[j->value].parent == BlockId{h}) end[h] = ControlNodeId{j->value};
+        (!normal || normal_envelopes || joins[j->value]) && dom[j->value].parent == BlockId{h})
+      end[h] = ControlNodeId{j->value};
   }
   for (std::size_t i = 2; i <= size + 1; ++i) {
-    prefix[i + 1] = prefix[i] + end[order[i].value].has_value();
+    const auto join = end[order[i].value];
+    prefix[i + 1] = prefix[i] + join.has_value();
+    if (!values.empty()) values[i + 1] = values[i] + (join && joins[join->value]);
     if (!protected_prefix.empty()) protected_prefix[i + 1] += protected_prefix[i];
     barriers[i + 1] = barriers[i] + (blocked[order[i].value] != Boundary::kNone);
   }
+  if (!prefix.back()) return {};
   auto proof = std::make_shared<ForwardValueRegions>();
-  proof->regions.reserve(prefix.back());
   const auto propose = [&](std::uint32_t h, bool allow_enclosing) {
     const auto j = *end[h];
     const auto& first = dom[h];
@@ -481,24 +518,30 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     const auto interior = [&](const auto& counts) {
       return counts[first.end] - counts[first.begin] - (counts[stop.end] - counts[stop.begin]);
     };
-    const auto nested = interior(prefix);
-    if (nested > 1 && !protected_prefix.empty() && interior(protected_prefix)) return;
+    // Preserve the established value layout. A statement envelope cannot
+    // absorb a live selection, and a rejected value envelope must still
+    // be able to recover its innermost value children before statements.
+    const bool value = !values.empty() && joins[j.value];
+    const auto live = values.empty() ? 0U : interior(values);
+    if (!value && live) return;
+    const auto nested = value ? live : interior(prefix);
+    if ((!input.scopes.empty() || !value || nested > 1) &&
+        !protected_prefix.empty() && interior(protected_prefix)) return;
     const auto blocks = first.end - first.begin - (stop.end - stop.begin);
     const auto outside = interior(barriers);
     // A nested forward transfer can enter the atom at its original header.
     // Sources, anchors, interior landings and independent join entries still
     // belong to the outer projection.
     const auto entry_landings = blocked[h] == Boundary::kLanding ? 1U : 0U;
-    const bool live_join = allow_enclosing &&
-        (normal_envelopes ? joins[j.value] : phased_joins[j.value]);
-    if ((nested != 1 && !live_join) || blocks < 2 || (projected &&
+    const bool envelope = allow_enclosing && (normal_envelopes || joins[j.value]);
+    if ((nested != 1 && !envelope) || blocks < 2 || (projected &&
         (outside != entry_landings || blocked[j.value] != Boundary::kNone))) return;
     auto& region = proof->regions.emplace_back();
     region.blocks.resize(blocks + 1);
     auto output = std::copy(order.begin() + first.begin, order.begin() + stop.begin, region.blocks.begin());
     std::copy(order.begin() + stop.end, order.begin() + first.end, output);
     region.blocks.back() = j;
-    if (allow_enclosing) for (const auto member : std::span(region.blocks).first(blocks)) {
+    if (enclosing) for (const auto member : std::span(region.blocks).first(blocks)) {
       Require(blocked[member.value] != Boundary::kOwned);
       blocked[member.value] = Boundary::kOwned;
     }
@@ -559,7 +602,8 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   validate(0, enclosing);
   if (!inner.empty()) {
     const auto accepted = proof->regions.size();
-    for (const auto node : inner) propose(node.value, false);
+    for (const auto node : inner)
+      if (blocked[node.value] != Boundary::kOwned) propose(node.value, false);
     if (proof->regions.size() != accepted) validate(accepted, false);
   }
   if (proof->regions.empty()) return {};
@@ -592,8 +636,12 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
       projected_groups.View());
   // Translation is the last reader of the projection. Transfer its
   // original IDs to the certificate before exposing the plan.
-  auto result = Publish(view, proof, outer, members, false);
+  ControlPlan result;
+  auto forward = std::make_shared<ForwardRegions>();
+  MapRegions(view, *proof, outer, members, result, *forward);
   proof->outer_nodes = std::move(outer.originals);
+  forward->value_regions = std::move(proof);
+  result.forward_regions = std::move(forward);
   return result;
 }
 
@@ -610,29 +658,17 @@ static std::vector<std::uint8_t> IndexForwardValueJoins(ControlGraphView view,
   }
   return joins;
 }
-std::optional<ControlPlan> BuildForwardValueRegions(const analysis::ValueProgram& graph) {
-  const ControlGraphView view(graph);
-  const auto joins = IndexForwardValueJoins(view, graph.values);
-  if (joins.empty()) return {};
-  const ControlNodeId entry{0};
-  return BuildRegions(view, joins, {&entry, 1}, {});
-}
 ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
-    std::span<const NestedForwardTransfer> transfers) {
-  return BuildScopedForwardControl(view, entries, transfers, std::nullopt);
-}
-ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const ControlNodeId> entries,
-    std::span<const NestedForwardTransfer> transfers, std::optional<std::span<const analysis::ValueDefinition>> normal_values,
-    std::optional<ForwardCaptureScopeDemand> scope,
-    std::span<const analysis::ValueDefinition> phased_values, ForwardOrderGroups groups) {
-  const auto joins = normal_values ? IndexForwardValueJoins(view, *normal_values) : std::vector<std::uint8_t>{};
-  // The normal ControlPlan owner verifies its final mapped layout. Keep an
-  // immediate projected replay where callers already depend on it.
-  const bool verify_projection = !normal_values || !transfers.empty();
+    std::span<const NestedForwardTransfer> transfers, const ForwardRegionInput& input) {
+  Require(!input.normal_values || input.phased_values.empty());
+  // A normal index may be empty: decisions without Phi values still own
+  // ordered statement effects. Do not mix phase IDs with normal block IDs.
+  const auto values = input.normal_values.value_or(input.phased_values);
+  const bool verify_projection = !input.normal_values || !transfers.empty();
   try {
-    if (!normal_values || !joins.empty()) {
-      const auto phased_joins = IndexForwardValueJoins(view, phased_values);
-      if (auto structured = BuildRegions(view, joins, entries, transfers, scope, phased_joins, groups)) {
+    const auto joins = IndexForwardValueJoins(view, values);
+    if (!input.normal_values || !joins.empty() || !input.capture) {
+      if (auto structured = BuildRegions(view, entries, transfers, input, joins)) {
         if (verify_projection) VerifyScopedForwardControl(view, entries, transfers, *structured);
         return std::move(*structured);
       }
@@ -640,7 +676,7 @@ ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const Con
   } catch (ControlError error) {
     if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
   }
-  auto forward = BuildForwardControlView(view, entries, transfers, scope, groups);
+  auto forward = BuildForwardControlView(view, entries, transfers, input.capture, input.groups);
   if (verify_projection) VerifyForwardControlView(view, entries, forward, transfers);
   return forward;
 }
@@ -671,12 +707,8 @@ static void VerifyRegions(ControlGraphView view, std::span<const ControlNodeId> 
   const auto outer = OuterProjection(view, proof->regions, members, entries, transfers);
   Require(proof->outer_nodes == outer.originals);
   VerifyForwardControlView(outer.graph.View(view), outer.entries, proof->outer, outer.transfers);
-  const auto verified = Publish(view, proof, outer, members, true);
-  const auto& published = *plan.forward_regions;
-  const auto& expected = *verified.forward_regions;
-  Require(plan.entry == verified.entry && plan.nodes == verified.nodes && plan.edges == verified.edges &&
-      published.regions == expected.regions && published.entries == expected.entries && published.outer == expected.outer &&
-      published.layout == ForwardLayout{} && published.components == expected.components);
+  Require(plan.forward_regions->layout == ForwardLayout{});
+  MapRegions(view, *proof, outer, members, plan, *plan.forward_regions);
 }
 void VerifyForwardValueRegions(const analysis::ValueProgram& graph, const ControlPlan& plan) {
   const ControlNodeId entry{0};

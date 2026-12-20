@@ -51,8 +51,15 @@ void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan,
     }
     std::vector<ForwardScopeId> active;std::optional<ControlId> cursor=entry.value_or(plan.entry);
     std::size_t steps=0;
-    while(cursor || !active.empty()) {
+    // Execute the proposed lexical tree, including implicit fallthrough
+    // from structured arms. Never consult CFG targets to choose a join.
+    std::vector<ControlId> joins;
+    while(cursor || !active.empty() || !joins.empty()) {
       Check(++steps<=plan.nodes.size()*3);
+      if (!cursor && !joins.empty()) {
+        cursor = joins.back();
+        joins.pop_back();
+      }
       if(!cursor) {cursor=plan.nodes[plan.forward_regions->regions[active.back().value].wrapper.value].next;active.pop_back();continue;}
       const auto& node=plan.nodes[cursor->value];
       if(const auto* scope=std::get_if<RegionControl>(&node.synthetic)) {
@@ -71,10 +78,17 @@ void ExecutePlan(const analysis::ValueProgram& graph,const ControlPlan& plan,
         }
         const auto successor=choose(node.block.value,block.edge_count);
         actual_edges.push_back(block.first_edge.value+successor);
-        const auto arm=node.arms?(successor?node.arms->fallthrough:node.arms->taken):std::nullopt;
+        auto arm=node.arms?(successor?node.arms->fallthrough:node.arms->taken):std::nullopt;
+        if (node.decision && node.decision->evaluate_on_taken == (successor == 0)) {
+          Check(!arm);
+          arm = node.decision->evaluate;
+        }
+        if (arm && node.next && !std::holds_alternative<RegionTransfer>(plan.nodes[arm->value].synthetic))
+          joins.push_back(*node.next);
         cursor=arm?arm:node.next;
       }
     }
+    Check(joins.empty());
     Check(actual_nodes==expected_nodes && actual_edges==expected_edges);
   }
 }
@@ -687,6 +701,77 @@ std::uint64_t ValueRegions(std::uint32_t count, bool reverse) {
   return graph.edges.size();
 }
 
+// Normal forward recovery must not depend on the presence of a Phi.
+// The first diamond owns a nested test, the second starts at its join.
+// An inner live value has priority over a statement-only parent.
+void StatementRegions() {
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    auto graph = Graph({{1, 5}, {2, 3}, {4, {}}, {4, {}}, {6, {}},
+                        {6, {}}, {7, 8}, {9, {}}, {9, {}}, {}});
+    unsigned bit = 1;
+    for (const auto& block : graph.blocks) {
+      if (block.edge_count != 2) continue;
+      if (mask & bit) std::swap(graph.edges[block.first_edge.value].target,
+                                graph.edges[block.first_edge.value + 1].target);
+      bit <<= 1;
+    }
+    // The capture at 2 blocks both containing regions. The declaration
+    // at 9 is the exclusive continuation of the independent second one.
+    for (const auto demand : {ControlScopeDemand{{9},{2}}, ControlScopeDemand{{2},{9}}}) {
+      const auto scoped = BuildForwardControl(graph, {&demand, 1});
+      VerifyForwardControl(graph, scoped);
+      ExecutePlan(graph, scoped);
+      const auto kept = LocalForwardValueRegions(*scoped.forward_regions);
+      Check(kept.size() == 1 && kept.front().blocks.front().value == 6);
+      Check(kept.front().blocks.back().value == 9);
+    }
+    for (const auto value : {false, true}) {
+      if (value) graph.values.push_back({analysis::PhiDefinition{{4}}, {}, {}});
+      const auto plan = BuildForwardControl(graph);
+      VerifyForwardControl(graph, plan);
+      ExecutePlan(graph, plan);
+      const auto local = LocalForwardValueRegions(*plan.forward_regions);
+      Check(local.size() == 2);
+      const auto first = local[0].blocks.front().value == 6 ? 1U : 0U;
+      Check(local[first].blocks.front().value == (value ? 1U : 0U));
+      Check(local[first].blocks.back().value == (value ? 4U : 6U));
+      const auto& second = local[1 - first].blocks;
+      Check(second.front().value == 6 && second.back().value == 9);
+      auto broken = plan;
+      const auto reject = [&] {
+        Refuses([&] { VerifyForwardControl(graph, broken); }, ControlError::kInvalidGraph);
+        broken = plan;
+      };
+      broken.nodes[1].next = ControlId{9};
+      reject();
+      if (!mask) {
+        // Exercise every mapped row, including both sides of the
+        // continuation shared by adjacent regions and synthetic wrappers.
+        for (std::size_t i = 0; i < plan.nodes.size(); ++i) {
+          broken.nodes[i].block.value ^= 1U;
+          reject();
+        }
+        for (std::size_t i = 0; i < plan.edges.size(); ++i) {
+          broken.edges[i].owner.value ^= 1U;
+          reject();
+        }
+        broken.nodes.pop_back();
+        reject();
+        broken.edges.pop_back();
+        reject();
+        auto metadata = std::make_shared<ForwardRegions>(*plan.forward_regions);
+        metadata->components.front().entry.value ^= 1U;
+        broken.forward_regions = metadata;
+        reject();
+        metadata = std::make_shared<ForwardRegions>(*plan.forward_regions);
+        metadata->regions.front().body.value ^= 1U;
+        broken.forward_regions = metadata;
+        reject();
+      }
+    }
+  }
+}
+
 enum class NestedBranch { kCrossing, kStructured, kBarrier };
 
 void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
@@ -724,7 +809,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
   if (kind == NestedBranch::kBarrier) vertices[id(2)].prefix = ControlPrefixPlacement::kRegion;
   const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, vertices, links});
   const std::array roots{ControlNodeId{id(0)}};
-  const auto plan = BuildScopedForwardControl(view, roots, {}, std::nullopt, {}, graph.values);
+  const auto plan = BuildScopedForwardControl(view, roots, {}, {.phased_values = graph.values});
   VerifyScopedForwardControl(view, roots, {}, plan);
   const auto regions = LocalForwardValueRegions(*plan.forward_regions);
   // A normal join with live inner values uses the same envelope proof.
@@ -734,7 +819,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
     for (unsigned i = 0; i < count; ++i)
       graph.values.push_back({analysis::PhiDefinition{{id(1 + width * i + 3)}}, {}, {}});
     const auto values = std::span<const analysis::ValueDefinition>(graph.values);
-    const auto ordinary = BuildScopedForwardControl(view, roots, {}, values);
+    const auto ordinary = BuildScopedForwardControl(view, roots, {}, {.normal_values = values});
     VerifyScopedForwardControl(view, roots, {}, ordinary);
     const auto selected = LocalForwardValueRegions(*ordinary.forward_regions);
     Check(selected.size() == regions.size());
@@ -752,7 +837,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
         changed_vertices[id(site)].completion = ControlCompletion::kAfterClose;
         const ControlGraphView changed_view(ControlProjection{graph.revision, graph.cfg_revision,
             changed_vertices, links});
-        const auto protected_plan = BuildScopedForwardControl(changed_view, roots, {}, values);
+        const auto protected_plan = BuildScopedForwardControl(changed_view, roots, {}, {.normal_values = values});
         VerifyScopedForwardControl(changed_view, roots, {}, protected_plan);
         const auto parts = LocalForwardValueRegions(*protected_plan.forward_regions);
         Check(parts.size() == (site == suffix ? count : 1U));
@@ -783,6 +868,7 @@ void NestedValueRegions(std::uint32_t count, bool reverse, NestedBranch kind) {
 
 }
 int main() {
+  StatementRegions();
   DeferredStoreJoin();
   for (const bool reverse : {false, true}) {
     NestedValueRegions(1, reverse, NestedBranch::kCrossing);

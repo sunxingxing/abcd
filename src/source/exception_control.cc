@@ -358,8 +358,8 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
           const auto roots = Roots(topology);
           const auto groups = single_pass ? BuildSinglePassOrderGroups(graph, topology.mapping, *single_pass) :
               YieldOrder(graph, input, topology);
-          return BuildScopedForwardControl(view, roots, topology.nested_transfers, std::nullopt, captures,
-              phased_values, groups.View());
+          return BuildScopedForwardControl(view, roots, topology.nested_transfers,
+              {.phased_values = phased_values, .capture = captures, .groups = groups.View()});
         }
         try { return BuildControlSkeleton(view, topology.entries); }
         catch (const ControlFailure& failure) {
@@ -367,7 +367,8 @@ std::variant<ExceptionControl, ExceptionControlError, ExceptionControlFailure, E
           try {
             const auto roots = Roots(topology);
             const auto groups = YieldOrder(graph, input, topology);
-            return BuildScopedForwardControl(view, roots, {}, std::nullopt, {}, phased_values, groups.View());
+            return BuildScopedForwardControl(view, roots, {},
+                {.phased_values = phased_values, .groups = groups.View()});
           } catch (ControlError error) {
             if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
             throw failure;

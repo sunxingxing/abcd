@@ -217,14 +217,12 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
   for(const auto value:seen){Require(value);}
   for(const auto value:entered){Require(value);}
 }
-ControlPlan BuildForwardControl(const analysis::ValueProgram& graph) {
-  Require(graph.phases.empty());const ControlNodeId entry{0};
-  try {
-    if (auto structured = BuildForwardValueRegions(graph)) return std::move(*structured);
-  } catch (ControlError error) {
-    if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
-  }
-  return BuildForwardControlView(ControlGraphView(graph),{&entry,1});
+ControlPlan BuildForwardControl(const analysis::ValueProgram& graph,
+    std::span<const ControlScopeDemand> scopes) {
+  Require(graph.phases.empty());
+  const ControlNodeId entry{0};
+  return BuildScopedForwardControl(ControlGraphView(graph), {&entry, 1}, {},
+      {.normal_values = std::span{graph.values}, .scopes = scopes});
 }
 void VerifyForwardControl(const analysis::ValueProgram& graph,const ControlPlan& plan) {
   Require(graph.phases.empty());const ControlNodeId entry{0};
