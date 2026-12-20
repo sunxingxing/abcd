@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "forward_layout.h"
+#include "abcd/analysis/normal_flow.h"
 #include <algorithm>
 #include <limits>
 namespace abcd::source {
@@ -139,6 +140,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   for(std::uint32_t n=0;n<size;++n) {
     if(!owner[n] && !incoming[n])throw ControlError::kCrossEntry;
   }
+  // Only real, ordinary blocks have an unconditional source return/throw.
+  // Projected ports, cleanup transfers and capture/group constraints retain
+  // their own lexical placement protocol.
+  const bool private_returns = graph.Kind() == ControlViewKind::kNormal &&
+      exits.empty() && !scope && groups.offsets.empty();
   std::size_t ordered = 0;
   {
     std::vector<ControlNodeId> ready;
@@ -197,6 +203,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // already passes through the store. Preserve ordinary queue order.
         if (node.lexical_store && !store && (head < tail || open_joins))
           store = position[id.value];
+        // Snapshot the alternatives before enqueuing either arm. With an
+        // unrelated sibling already waiting, neither outgoing edge would be
+        // adjacent. A newly ready, single-predecessor abrupt leaf can take
+        // that slot: it loses one label and one jump, has no outgoing arc,
+        // and removing it from the later queue cannot break any fallthrough.
+        const bool queued_sibling = private_returns && head < tail &&
+            node.arc_count == analysis::kMaxNormalSuccessors;
         const auto visit = [&](ControlNodeId target, bool continuation) {
           auto& assigned = owner[target.value];
           if (assigned && *assigned != c) throw ControlError::kCrossEntry;
@@ -211,6 +224,14 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               ++open_joins;
             }
             return;
+          }
+          if (queued_sibling && !next && !predecessor) {
+            const auto leaf = graph.Node(target);
+            if (!leaf.arc_count && leaf.termination == ControlTermination::kAbrupt &&
+                (leaf.abrupt == AbruptKind::kReturn || leaf.abrupt == AbruptKind::kThrow)) {
+              next = target;
+              return;
+            }
           }
           const bool inside = store && (!predecessor || *predecessor >= *store);
           if (predecessor) {
