@@ -91,6 +91,7 @@ struct ResumeEncoding {
   AwaitDispatch await_dispatch = AwaitDispatch::kInline;
   bool cell_from_entry_local = false;
   bool transport_state = false;
+  bool nested_state_copy = false;
 };
 enum class YieldFinalizer { kPreserve, kReturn, kThrow, kDifferentCallee, kDifferentInput, kBodyYield, kSharedBodyYield, kInjectedReturn, kInjectedDifferentCallee, kInjectedCellRead, kInjectedUncaught, kInjectedConditional, kInjectedConditionalUncaught, kInjectedSuspend, kInjectedSuspendUncaught };
 enum class YieldOverride { kNone, kReturn, kThrow };
@@ -119,7 +120,7 @@ enum class MissingCell { kNone, kRead, kWrite, kHoleWriter, kHoleSetter, kAwaitS
                          kYieldReturnReadResult, kYieldReturnWriteResult, kYieldReturnReadMode, kYieldReturnModeBypass,
                          kYieldReturnReadState, kYieldReturnStateBeforeSuspend, kYieldReturnReadAccumulator,
                          kYieldCleanupEscape, kYieldCleanupExternalEntry, kYieldCleanupDeadEntry, kYieldCleanupOutsideCatch,
-                         kYieldInnerState, kYieldInnerResult, kYieldInnerMode,
+                         kYieldInnerState, kYieldForeignState, kYieldInnerResult, kYieldInnerMode,
                          kYieldInnerReturnBranch, kYieldInnerThrowBranch, kYieldInnerEntry,
                          kDelegateName, kDelegatePool, kDelegateNext, kDelegateReceiver, kDelegateState,
                          kDelegateMode, kDelegateBranch, kDelegateEntry, kDelegateResultLeak,
@@ -554,7 +555,9 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       std::vector<std::uint8_t> cleanup;
       if (!suspended_return) return cleanup;
       const std::uint8_t inner_result = missing == MissingCell::kYieldInnerResult ? result : 6;
-      const std::uint8_t inner_mode = missing == MissingCell::kYieldInnerMode ? mode : 7;
+      const std::uint8_t inner_mode = missing == MissingCell::kYieldInnerMode || resume_encoding.nested_state_copy ? mode : 7;
+      const bool copied_state = resume_encoding.nested_state_copy || missing == MissingCell::kYieldForeignState;
+      const std::uint8_t inner_state = copied_state ? 5 : state;
       const auto branch = [&](BranchEncoding encoding, bool returning) {
         const auto width = encoding == BranchEncoding::k8 ? 1U : encoding == BranchEncoding::k16 ? 2U : 4U;
         const bool inverse = missing == (returning ? MissingCell::kYieldInnerReturnBranch : MissingCell::kYieldInnerThrowBranch);
@@ -568,15 +571,17 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
       if (suspended_loop && !post_loop)
         cleanup.insert(cleanup.end(), {Op(abc::Opcode::kLDLEXVAR_IMM4_IMM4), 0, Op(abc::Opcode::kJEQZ_IMM32), 0, 0, 0, 0});
       for (std::uint32_t i = 0; i < return_cleanup_count; ++i) {
+        if (copied_state)
+          emit_copy(cleanup, inner_state, missing == MissingCell::kYieldForeignState ? parameter : state);
         if (missing == MissingCell::kYieldReturnStateBeforeSuspend)
           cleanup.insert(cleanup.end(), {Op(abc::Opcode::kLDUNDEFINED), Op(abc::Opcode::kSTA_V8), state});
         cleanup.insert(cleanup.end(), {Op(abc::Opcode::kLDA_V8), static_cast<std::uint8_t>(parameter + 1),
             Op(abc::Opcode::kCALLARG0_IMM8), 0,
             Op(abc::Opcode::kSTA_V8), 8, Op(abc::Opcode::kLDFALSE), Op(abc::Opcode::kSTA_V8), 9,
             Op(abc::Opcode::kCREATEITERRESULTOBJ_V8_V8), 8, 9,
-            Op(abc::Opcode::kSUSPENDGENERATOR_V8), static_cast<std::uint8_t>(missing == MissingCell::kYieldInnerState ? 5 : state), Op(abc::Opcode::kLDA_V8), state,
+            Op(abc::Opcode::kSUSPENDGENERATOR_V8), static_cast<std::uint8_t>(missing == MissingCell::kYieldInnerState ? 5 : inner_state), Op(abc::Opcode::kLDA_V8), inner_state,
             Op(abc::Opcode::kRESUMEGENERATOR), Op(abc::Opcode::kSTA_V8), inner_result,
-            Op(abc::Opcode::kLDA_V8), state, Op(abc::Opcode::kGETRESUMEMODE), Op(abc::Opcode::kSTA_V8), inner_mode,
+            Op(abc::Opcode::kLDA_V8), inner_state, Op(abc::Opcode::kGETRESUMEMODE), Op(abc::Opcode::kSTA_V8), inner_mode,
             Op(abc::Opcode::kLDAI_IMM32), static_cast<std::uint8_t>(analysis::CoroutineResumeMode::kReturn), 0, 0, 0,
             Op(abc::Opcode::kEQ_IMM8_V8), 0, inner_mode});
         branch(resume_encoding.return_mode, true);
@@ -586,6 +591,9 @@ std::string Emit(abc::ProfileId profile, ParentShape shape, ChildShape child_sha
         branch(resume_encoding.throw_mode, false);
         cleanup.insert(cleanup.end(), {Op(abc::Opcode::kLDA_V8), inner_result,
             static_cast<std::uint8_t>(kThrow), static_cast<std::uint8_t>(kThrow >> kByteBits), Op(abc::Opcode::kLDA_V8), inner_result});
+        // Reuse alone is legal. A source call observing the VM mode is not.
+        if (missing == MissingCell::kYieldInnerMode)
+          cleanup.insert(cleanup.end(), {Op(abc::Opcode::kLDA_V8), mode, Op(abc::Opcode::kCALLARG0_IMM8), 0});
       }
       if (suspended_loop) {
         if (post_loop) {
@@ -1787,6 +1795,12 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-return-suspend-json") {
+    ResumeEncoding reused;
+    reused.nested_state_copy = true;
+    std::cout << nlohmann::json{{"source", Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal,
+        ChildShape::kYieldFinallyReturn, MissingCell::kNone, false, 1, CopyEncoding::kV8, 1,
+        YieldFinalizer::kInjectedSuspend, reused, 1)},
+        {"catch_parent", false}, {"caught", true}, {"count", 1}, {"stops", 1}}.dump() << '\n';
     for (const auto profile : {abc::ProfileId::kDynamic1202, abc::ProfileId::kDynamic1206, abc::ProfileId::kDynamic1301})
       for (const auto shape : {ParentShape::kIteration, ParentShape::kCatch, ParentShape::kNormal})
         for (const bool caught : {false, true})
@@ -1831,7 +1845,8 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string_view(argv[1]) == "--yield-return-suspend-negative") {
     for (const auto encoding : {BranchEncoding::k8, BranchEncoding::k16, BranchEncoding::k32})
-      for (const auto missing : {MissingCell::kYieldInnerState, MissingCell::kYieldInnerResult, MissingCell::kYieldInnerMode,
+      for (const auto missing : {MissingCell::kYieldInnerState, MissingCell::kYieldForeignState,
+                                MissingCell::kYieldInnerResult, MissingCell::kYieldInnerMode,
                                 MissingCell::kYieldInnerReturnBranch, MissingCell::kYieldInnerThrowBranch, MissingCell::kYieldInnerEntry,
                                 MissingCell::kYieldReturnStateBeforeSuspend})
         Emit(abc::ProfileId::kDynamic1206, ParentShape::kNormal, ChildShape::kYieldFinallyReturn,

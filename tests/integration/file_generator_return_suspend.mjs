@@ -9,7 +9,7 @@ const fixtures = ['--yield-return-suspend-json', '--yield-return-suspend-pair-js
   '--yield-return-suspend-loop-json', '--yield-return-suspend-post-loop-json'].flatMap(mode =>
   execFileSync(process.argv[2], [mode], {encoding: 'utf8', timeout: 60_000, maxBuffer: 16_000_000})
     .trim().split('\n').map(JSON.parse));
-assert.equal(fixtures.length, 78);
+assert.equal(fixtures.length, 79);
 for (const fixture of fixtures) {
   assert.ok(!fixture.source.includes('INCOMPLETE'));
   const {capture} = await import(`data:text/javascript;base64,${Buffer.from(`export const capture = ${fixture.source};`).toString('base64')}`);
