@@ -51,6 +51,13 @@ class AncestorIndex {
     up_.resize((root + 1) * levels);
     std::fill_n(up_.begin() + root * levels, levels, root);
   }
+  // Before a vertex is dequeued its first lifting slot is the running
+  // meet of its already attached predecessors. No ancestor lookup may
+  // start at this vertex until all incoming arcs have been consumed.
+  void IncludePredecessor(std::uint32_t node, std::uint32_t predecessor, bool first) {
+    auto& meet = up_[node * levels_];
+    meet = first ? predecessor : Common(meet, predecessor);
+  }
   void Attach(std::uint32_t node, std::uint32_t parent) {
     depth_[node] = depth_[parent] + 1;
     auto* row = up_.data() + node * levels_;
@@ -172,8 +179,17 @@ struct PredicateGraph {
              (resolution == Resolution::kClosed && refined);
     }
   };
+  // Transient links are confined to one recovery domain. The virtual
+  // root is not a real child or predicate. Depth zero means no barrier.
+  struct Frame {
+    std::uint32_t node, child;
+    std::array<std::uint32_t, analysis::kMaxNormalSuccessors> previous{};
+    std::uint32_t previous_statement = 0, previous_declaration = 0;
+    bool entered = false;
+  };
   explicit PredicateGraph(std::pmr::memory_resource* memory)
-      : linear(memory), slots(memory), queries(memory), decisions(memory) {}
+      : linear(memory), slots(memory), queries(memory), decisions(memory),
+        first_child(memory), next_child(memory), nearest(memory), stack(memory) {}
   void Add(std::uint32_t entry, ControlArcId edge, Resolution resolution,
            RegionalPredicate result = {}) {
     queries.push_back({edge, resolution, result});
@@ -190,6 +206,8 @@ struct PredicateGraph {
   std::pmr::vector<std::uint32_t> slots;
   std::pmr::vector<Query> queries;
   std::pmr::vector<std::uint32_t> decisions;
+  std::pmr::vector<std::uint32_t> first_child, next_child, nearest;
+  std::pmr::vector<Frame> stack;
   bool regional = false;
   bool crosses_region = false;
 };
@@ -231,7 +249,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     plan_.entry = entries_.front();
     plan_.nodes.resize(exit_);
     plan_.edges.resize(graph_.ArcCount());
-    Order();
+    OrderAndDominance();
     NormalPostdominators();
     TerminalRegions();
     IndexPredicates();
@@ -389,7 +407,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       throw;
     }
   }
-  void Order() {
+  void OrderAndDominance() {
     std::size_t next_edge = 0;
     for (std::size_t b = 0; b < exit_; ++b) {
       const auto& block = graph_.Node({static_cast<std::uint32_t>(b)});
@@ -405,8 +423,13 @@ class MethodAnalysisContext::StructuralRecovery final {
       plan_.nodes[b].block = {static_cast<std::uint32_t>(b)};
     }
     Require(next_edge == graph_.ArcCount(), Error::kInvalidGraph);
-    // Preserve indegrees for region checks. Before postdominance the
-    // parent row is scratch, first for Kahn and then for CSR insertion.
+    // Kahn visits each predecessor exactly once before its successors.
+    // Fold incoming dominators here instead of materializing a transpose
+    // and walking it again. Each scoped entry has a virtual predecessor.
+    dominance_.Initialize(exit_, levels_);
+    roots_.resize(exit_);
+    for (const auto entry : entries_)
+      if (entry.value < exit_) roots_[entry.value] = 1;
     auto& remaining = parent_;
     std::size_t count = 0;
     for (std::size_t b = 0; b < exit_; ++b) {
@@ -414,51 +437,30 @@ class MethodAnalysisContext::StructuralRecovery final {
       if (indegree_[b] == 0) order_[count++] = b;
     }
     for (std::size_t i = 0; i < count; ++i) {
-      const auto& block = graph_.Node({order_[i]});
+      const auto id = order_[i];
+      const auto parent = roots_[id] || !indegree_[id] ?
+          static_cast<std::uint32_t>(exit_) : dominance_.Parent(id);
+      dominance_.Attach(id, parent);
+      const auto block = graph_.Node({id});
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
+        if (!roots_[target])
+          dominance_.IncludePredecessor(target, id, remaining[target] == indegree_[target]);
         if (--remaining[target] == 0) order_[count++] = target;
       }
     }
     Require(count == exit_, Error::kCycle);
+    // Preserve cycle-before-entry diagnostic precedence.
+    for (const auto entry : entries_) Require(entry.value < exit_, Error::kInvalidGraph);
+    domain_.emplace(graph_, roots_);
   }
   void TerminalRegions() {
-    // Entry dominance is not lexical follow ancestry. On this already acyclic
-    // view, predecessor LCA builds idom in topological order. A virtual root
-    // also enters each scoped body/handler/loop entry. ReachMeet is the LCA of
-    // every node reachable from a candidate. Equality proves that no reachable
-    // suffix has another entry. AllAbrupt excludes normal try-exit ports and
-    // nonterminating loop wrappers. Neither summary deletes any original arc;
-    // the independent ownership verifier checks the final layout.
-    std::pmr::vector<std::uint32_t> first{&scratch_}, predecessors{&scratch_}, meet{&scratch_};
-    auto& cursor = parent_;
-    first.resize(exit_ + 1);
-    predecessors.resize(graph_.ArcCount());
-    dominance_.Initialize(exit_, levels_);
-    meet.resize(exit_);
-    roots_.resize(exit_);
-    for (const auto entry : entries_) {
-      Require(entry.value < exit_, Error::kInvalidGraph);
-      roots_[entry.value] = 1;
-    }
-    domain_.emplace(graph_, roots_);
+    // ReachMeet is the LCA of every vertex reachable from a candidate.
+    // The reverse sweep overwrites Kahn counts before lexical follows
+    // take ownership of this storage. AllAbrupt excludes normal ports
+    // and nonterminating wrappers. No physical arc is removed.
+    auto& meet = parent_;
     const auto& roots = roots_;
-    for (std::size_t i = 0; i < exit_; ++i) {
-      first[i + 1] = first[i] + indegree_[i]; cursor[i] = first[i];
-    }
-    for (std::uint32_t e = 0; e < graph_.ArcCount(); ++e) {
-      const auto edge = graph_.Arc({e}); predecessors[cursor[edge.target.value]++] = edge.source.value;
-    }
-    for (const auto id : order_) {
-      auto parent = static_cast<std::uint32_t>(exit_);
-      if (!roots[id] && first[id] != first[id + 1]) {
-        parent = predecessors[first[id]];
-        for (auto p = first[id] + 1; p < first[id + 1]; ++p) {
-          parent = dominance_.Common(parent, predecessors[p]);
-        }
-      }
-      dominance_.Attach(id, parent);
-    }
     // The exit can follow the header in topological order. Its entry
     // dominator must already be final before opening a region.
     boundaries_.Build(graph_, order_);
@@ -547,16 +549,31 @@ class MethodAnalysisContext::StructuralRecovery final {
   }
   static constexpr std::uint8_t kAncestryChanged = 1;
   static constexpr std::uint8_t kDecisionChanged = 2;
-  void SetFollow(std::uint32_t id, std::uint32_t join) {
+  void PublishFollow(std::uint32_t id, std::uint32_t join) {
+    // Compare final ancestry only. A provisional virtual exit can be
+    // completed back to the previous real follow without invalidating
+    // any predicate, region owner or continuation cursor.
     if (!changes_.empty()) {
-      // The parent has already been processed. Both its identity and
-      // complete ancestor chain must be stable to borrow a lifting row.
-      changes_[id] = 0;
-      if (parent_[id] == join && !changes_[join]) return;
-      changes_[id] = kAncestryChanged;
-      changed_follow_ = true;
+      const bool changed = parent_[id] != join || (changes_[join] & kAncestryChanged);
+      changes_[id] = changed ? kAncestryChanged : 0;
+      changed_follow_ |= changed;
     }
     parent_[id] = join;
+  }
+  void SetFollow(std::uint32_t id, std::uint32_t join, bool affected) {
+    // The lifting table owns the provisional relation. Keep the last
+    // published identity in parent_ until this row's dependencies settle.
+    if (affected) {
+      owned_[id] = 1;
+      affected_.push_back(id);
+    }
+    if (!changes_.empty()) {
+      changes_[id] = 0;
+      if (parent_[id] == join && !(changes_[join] & kAncestryChanged)) return;
+      changes_[id] = kAncestryChanged;
+      if (!affected) changed_follow_ = true;
+    }
+    if (!affected) parent_[id] = join;
     regions_.Attach(id, join);
   }
   void Postdominators() {
@@ -578,12 +595,8 @@ class MethodAnalysisContext::StructuralRecovery final {
       // Refined abrupt layouts are separate proposals; keep their census.
       const auto boundary = refined_ ? std::nullopt : boundaries_.Join(graph_, id);
       if (boundary) {
-        SetFollow(id, *boundary);
         // The only ancestry dependency of a closed region is its exit.
-        if (owned_[*boundary]) {
-          owned_[id] = 1;
-          affected_.push_back(id);
-        }
+        SetFollow(id, *boundary, owned_[*boundary]);
         continue;
       }
       std::uint8_t continuing = 0;
@@ -606,7 +619,6 @@ class MethodAnalysisContext::StructuralRecovery final {
           join = e == 0 ? target : regions_.Common(join, target);
         }
       }
-      SetFollow(id, join);
       // Seed virtual joins, then close over their predecessors in the
       // existing reverse order. A concrete parent is a reachable successor,
       // so a vertex outside this closure cannot acquire new ancestry.
@@ -615,10 +627,7 @@ class MethodAnalysisContext::StructuralRecovery final {
            (completion_follows_ && exits_[id].HasNormal() && block.arc_count));
       for (std::uint8_t e = 0; !affected && e < block.arc_count; ++e)
         affected = owned_[graph_.Arc({block.first_arc.value + e}).target.value];
-      if (affected) {
-        owned_[id] = 1;
-        affected_.push_back(id);
-      }
+      SetFollow(id, join, affected);
     }
   }
   void CompleteFollows() {
@@ -632,7 +641,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     for (const auto id : affected_) {
       owned_[id] = 0;
       const auto block = graph_.Node({id});
-      auto join = parent_[id];
+      const auto provisional = regions_.Parent(id);
+      auto join = provisional;
       if (join == exit_ && exits_[id].AllAbrupt() && block.arc_count == analysis::kMaxNormalSuccessors) {
         const auto a = graph_.Arc(block.first_arc).target.value;
         const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
@@ -653,15 +663,11 @@ class MethodAnalysisContext::StructuralRecovery final {
       // Successors are final in reverse topological order. A stable
       // parent with stable ancestry needs no jump-table updates. Borrow
       // ownership marks until the region census starts.
-      if (join != parent_[id] || (join != exit_ && owned_[join])) {
-        parent_[id] = join;
+      if (join != provisional || (join != exit_ && owned_[join])) {
         regions_.Attach(id, join);
-        if (!changes_.empty()) {
-          changes_[id] |= kAncestryChanged;
-          changed_follow_ = true;
-        }
         owned_[id] = 1;
       }
+      PublishFollow(id,join);
     }
     for (const auto id : affected_) owned_[id] = 0;
   }
@@ -730,9 +736,15 @@ class MethodAnalysisContext::StructuralRecovery final {
   void RegionalPredicates() {
     if (!changes_.empty() && std::ranges::none_of(predicates_.queries,
         [&](const auto& query) { return NeedsResolution(query); })) return;
-    std::pmr::vector<std::optional<ControlId>> first_child{&scratch_}, next_child{&scratch_}, nearest{&scratch_};
-    first_child.resize(exit_ + 1); next_child.resize(exit_);
-    nearest.resize(exit_);
+    const auto none = static_cast<std::uint32_t>(exit_);
+    auto& first_child = predicates_.first_child;
+    auto& next_child = predicates_.next_child;
+    auto& nearest = predicates_.nearest;
+    if (first_child.empty()) {
+      first_child.resize(exit_ + 1, none);
+      next_child.resize(exit_);
+      nearest.resize(exit_, none);
+    }
     // Only an ancestor of an unresolved prefix can affect its nearest
     // predicate, declaration or statement barrier. Link each such path
     // up to its first already-linked ancestor. The marks are borrowed
@@ -746,33 +758,23 @@ class MethodAnalysisContext::StructuralRecovery final {
         owned_[id] = 1;
         const auto parent = parent_[id];
         next_child[id] = first_child[parent];
-        first_child[parent] = ControlId{id};
+        first_child[parent] = id;
         id = parent;
       }
     }
     // Walk the induced tree once. Each query asks for the nearest ancestor
     // predicate with an arc to its shared body. Rollback slots avoid per-node
     // ancestor walks, including deep sequences of conditional value diamonds.
-    struct Frame {
-      ControlId node;
-      std::optional<ControlId> child;
-      bool entered = false;
-      std::array<std::optional<ControlId>, analysis::kMaxNormalSuccessors> previous{};
-      std::array<std::uint32_t, analysis::kMaxNormalSuccessors> previous_level{};
-      std::optional<std::uint32_t> previous_statement;
-      std::optional<std::uint32_t> previous_declaration;
-    };
     // A statement-only unit (try wrapper/exit, protocol close) between the
     // evaluated node and its predicate cannot be a condition prefix: the
     // query keeps no regional predicate and planning stays ordinary.
-    std::pmr::vector<std::uint32_t> nearest_level{&scratch_}; nearest_level.resize(exit_);
-    std::optional<std::uint32_t> statement_level, declaration_level;
-    std::pmr::vector<Frame> stack{&scratch_};
-    stack.resize(static_cast<std::size_t>(height) + 1);
+    std::uint32_t statement_level = 0, declaration_level = 0;
+    auto& stack = predicates_.stack;
+    if (stack.size() <= height) stack.resize(static_cast<std::size_t>(height) + 1);
     std::uint32_t depth = 1;
-    stack[0] = {ControlId{static_cast<std::uint32_t>(exit_)}, first_child[exit_]};
+    stack[0] = {none, first_child[exit_]};
     while (depth) {
-      auto& frame = stack[depth - 1]; const auto id = frame.node.value;
+      auto& frame = stack[depth - 1]; const auto id = frame.node;
       if (!frame.entered) {
         frame.entered = true;
         frame.previous_statement = statement_level;
@@ -781,22 +783,18 @@ class MethodAnalysisContext::StructuralRecovery final {
           const auto node = graph_.Node({id});
           if (node.prefix == ControlPrefixPlacement::kExcluded) statement_level = depth - 1;
           if (node.prefix == ControlPrefixPlacement::kLinearDeclaration) declaration_level = depth - 1;
+          bool abrupt = false;
           if (node.arc_count == analysis::kMaxNormalSuccessors) {
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
               const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
-              frame.previous[e] = nearest[target]; nearest[target] = frame.node;
-              frame.previous_level[e] = nearest_level[target]; nearest_level[target] = depth - 1;
+              frame.previous[e] = nearest[target]; nearest[target] = id;
+              abrupt |= private_terminal_[target] != 0;
             }
           }
           // A branch with a private abrupt arm (`if (b) return x;`) is a
           // statement, never a value selection inside a condition prefix: it
           // may be a decision's own final predicate, but no enclosing decision
           // extends across it to a later predicate.
-          bool abrupt = false;
-          if (node.arc_count == analysis::kMaxNormalSuccessors)
-            for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-              abrupt = abrupt || private_terminal_[graph_.Arc({node.first_arc.value + e}).target.value];
-            }
           if (auto* query = predicates_.At(id); query && NeedsResolution(*query)) {
             // An earlier proposal may have found a different predicate.
             // Rejecting this prefix must not leak its stale decision.
@@ -804,26 +802,33 @@ class MethodAnalysisContext::StructuralRecovery final {
             const auto edge = graph_.Arc(query->incoming);
             const auto source = graph_.Node(edge.source);
             const auto shared = graph_.Arc({source.first_arc.value + (1U - edge.successor)}).target.value;
-            if (nearest[shared] && (!statement_level || *statement_level <= nearest_level[shared]) &&
-                (!abrupt || nearest[shared]->value == id)) {
-              query->result = {nearest[shared], declaration_level && *declaration_level > nearest_level[shared]};
+            const auto predicate = nearest[shared];
+            if (predicate != none && (!abrupt || predicate == id)) {
+              // All ancestors to the root are linked, so the existing
+              // follow depth equals the predicate's DFS level.
+              const auto level = regions_.Depth(predicate);
+              if (statement_level <= level)
+                query->result = {ControlId{predicate}, declaration_level > level};
             }
           }
           if (abrupt) statement_level = depth - 1;
         }
       }
-      if (frame.child) {
-        const auto child = *frame.child; frame.child = next_child[child.value];
+      if (frame.child != none) {
+        const auto child = frame.child; frame.child = next_child[child];
         Require(depth < stack.size(), Error::kResourceLimit);
-        stack[depth++] = {child, first_child[child.value]};
+        stack[depth++] = {child, first_child[child]};
       } else {
+        // Clear the induced tree as it unwinds, including its virtual
+        // root. Sibling links are overwritten before every subsequent use.
+        first_child[id] = none;
         if (id < exit_) {
           owned_[id] = 0;
           const auto node = graph_.Node({id});
           if (node.arc_count == analysis::kMaxNormalSuccessors) {
             for (auto e = node.arc_count; e != 0; --e) {
               const auto target = graph_.Arc({node.first_arc.value + e - 1}).target.value;
-              nearest[target] = frame.previous[e - 1]; nearest_level[target] = frame.previous_level[e - 1];
+              nearest[target] = frame.previous[e - 1];
             }
           }
         }
