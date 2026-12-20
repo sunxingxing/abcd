@@ -38,6 +38,7 @@ struct ReadableStatement {
   bool join_previous : 1 = false;
   bool next_case : 1 = false;
   bool omit_break : 1 = false;
+  bool exit_in_alternate : 1 = false;
   bool stop_case : 1 = false;
   bool flat_case : 1 = false;
   bool grouped_case : 1 = false;
