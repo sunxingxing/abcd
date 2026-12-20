@@ -409,6 +409,14 @@ void MultipleContinuations() {
     // This unsuccessful query walks a bypass before the next valid one.
     Require(!plan->Extend({other}, {other+5}));
     Require(plan->Affected().size() == initial && plan->Follow(base, 19) == base+4);
+    // Recycle the full query stamp space with failed DFS attempts. The
+    // first committed header must survive and the next guard must not
+    // inherit a bypass or a pending frame from a different query.
+    if (!base) {
+      // 65535 nonzero stamps. Reuse the exact stamp of the other+5 query.
+      for (unsigned i = 1; i < 65535; ++i) Require(!plan->Extend({13}, {17}));
+    }
+    Require(plan->Affected().size() == initial && plan->Follow(base, 19) == base+4);
     Require(plan->Extend({other}, {other+4}));
     for (const auto id : plan->Affected()) Require(id.value >= other && id.value < other+4);
     for (auto start : {0U, 6U}) {
