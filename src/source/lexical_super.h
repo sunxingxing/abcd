@@ -10,9 +10,10 @@ enum class SuperReceiver : std::uint8_t { kThis, kLocal, kCapture };
 // read. Original operand checks retain the read, and publication separately
 // proves its initialization and identity wherever it is stored.
 inline std::optional<SuperReceiver> SuperReceiverForm(const FunctionTree& tree, ExprId base) {
-  const bool own = tree.home_object == HomeObjectBinding::kClass &&
+  const bool own = (tree.home_object == HomeObjectBinding::kObject && IsMethodCallable(tree.callable)) ||
+      (tree.home_object == HomeObjectBinding::kClass &&
       (IsMethodCallable(tree.callable) || tree.callable == CallableKind::kBaseConstructor ||
-       tree.callable == CallableKind::kDerivedConstructor);
+       tree.callable == CallableKind::kDerivedConstructor));
   const bool lexical = tree.home_object == HomeObjectBinding::kLexicalClass && IsArrowCallable(tree.callable);
   if ((!own && !lexical) || base.value >= tree.expressions.size()) return {};
   const auto& expression = tree.expressions[base.value].expression;

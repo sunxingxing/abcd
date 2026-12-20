@@ -55,9 +55,21 @@ std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
       return *found;
     };
     result.root = find(root, Error::kRoot);
+    std::vector<bool> literal_homes(count);
     for (std::size_t i = 0; i < count; ++i) {
       const auto& member = result.members[i];
       Require(member.tree.identity == result.members[result.root.value].tree.identity, Error::kOwner);
+      // Only a native member definition supplies the literal as [[HomeObject]].
+      // A data property holding the same callable does not establish that link.
+      for (const auto& property : member.tree.properties) {
+        if (property.kind == ObjectPropertyKind::kData) continue;
+        Require(property.value.value < member.tree.expressions.size(), Error::kHomeObject);
+        const auto* method = std::get_if<FunctionExpr>(&member.tree.expressions[property.value.value].expression);
+        Require(method != nullptr, Error::kHomeObject);
+        const auto child = find(method->child, Error::kMissingChild);
+        Require(!literal_homes[child.value], Error::kHomeObject);
+        literal_homes[child.value] = true;
+      }
       for (std::size_t e = 0; e < member.tree.expressions.size(); ++e) {
         const auto* expression = std::get_if<FunctionExpr>(&member.tree.expressions[e].expression);
         if (!expression) continue;
@@ -71,6 +83,8 @@ std::variant<ConstructedFamily, FamilyError> BuildFunctionFamily(
     for (std::size_t i = 0; i < count; ++i) {
       const auto& member = result.members[i];
       const auto& parent = result.parents[i];
+      if (member.tree.home_object == HomeObjectBinding::kObject)
+        Require(literal_homes[i] && IsMethodCallable(member.tree.callable), Error::kHomeObject);
       if (i == result.root.value) {
         Require(!parent && !member.incoming, Error::kRoot);
         continue;

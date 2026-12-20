@@ -603,6 +603,16 @@ class FamilyTrees {
         normal_aliases_[i].reset();
       }
       auto syntax = std::move(syntaxes_[i]);
+      // Both buffered and explicitly installed methods retain their literal
+      // home through method syntax, independently of the call receiver.
+      if (member.incoming && IsMethodCallable(context.Callable())) {
+        const auto* site = context.CreationSite();
+        Require(site && site->target == function.Method() &&
+            (site->creation.home_object == analysis::HomeObjectInput::kLiteralObject ||
+             site->creation.home_object == analysis::HomeObjectInput::kAccumulator),
+            FamilyTreeError::kContext);
+        syntax.syntax.home_object = HomeObjectBinding::kObject;
+      }
       // Pinned DEFINEFUNC copies the current function's home. Only an actual
       // arrow inherits it in source; the family checker proves receiver identity.
       if (member.incoming && IsArrowCallable(context.Callable())) {

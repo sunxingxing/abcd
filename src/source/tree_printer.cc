@@ -2510,9 +2510,12 @@ class TreePrinter {
       if (start.method == ObjectMethodForm::kNamedValue) {
         // Keep a native callable of the original kind. Extracting the fresh
         // own data property preserves the method name without an ambient call.
-        // Prepared families already reject super for methods with no source
-        // home object, including inherited arrow uses.
-        if (!Tree().inferred_name || Tree().home_object != HomeObjectBinding::kNone)
+        // Extraction would replace the literal home used by super. Arrows
+        // inheriting an object home are not admitted by family preparation.
+        if (!Tree().inferred_name || Tree().home_object != HomeObjectBinding::kObject ||
+            std::ranges::any_of(Tree().expressions, [](const auto& node) {
+              return SuperPropertyBase(node.expression).has_value();
+            }))
           throw Error::kUnsupportedContext;
         Append("({");
         if (Tree().callable == CallableKind::kAsyncMethod) Append("async ");
