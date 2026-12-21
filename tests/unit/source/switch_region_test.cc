@@ -187,8 +187,8 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         bind(miss, code.size());
         continue;
       }
-      Check(width == 3);
-      // A, A, B and A, B, A differ only in dispatch order. Each body
+      Check(width == 3 || (targets == Targets::kSeparated && width > 3));
+      // A, A, B and A, ..., A, B, A differ in dispatch order. Each body
       // leaves the switch except for an explicit default fall-through.
       const bool shared_default = targets == Targets::kSharedDefault ||
                                   targets == Targets::kSharedJump;
@@ -207,7 +207,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         if (!b && shared_default) bind(miss, code.size());
         for (unsigned c=0; c<width; ++c) {
           const auto target = separate ? c :
-              targets == Targets::kSeparated ? unsigned(c == 1) : unsigned(c == 2);
+              targets == Targets::kSeparated ? unsigned(c+2 == width) : unsigned(c == 2);
           if (target == b) bind(matches[c], code.size());
         }
         if (!b && targets == Targets::kSharedJump) {
@@ -369,6 +369,37 @@ void SharedCaseEntries() {
         graph,bad,evaluation,built.tree,nullptr,nullptr,nullptr,TreeControlCheck::kReuseInBuild)));
   }
 }
+void GroupedMatchBreaks() {
+  for (const auto width : {4U,5U,12U}) for (const bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,width,false,Targets::kSeparated);
+    const auto control = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *control.switches;
+    Check(proof.regions.size() == 1 && proof.clauses.size() == width);
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == 1 && region.miss_break);
+    const auto last = width-3;
+    for (unsigned i = 0; i <= last; ++i) {
+      const auto& key = proof.clauses[i];
+      Check(key.test && !key.body && key.entry_break.has_value() == (i == last));
+      Check(graph.edges[key.test->match.value].target == region.tails.front());
+    }
+    const auto grouped = proof.clauses[last].entry_break->port;
+    Check(proof.ports[grouped].kind == SwitchPortKind::kGroupBreak);
+    // The action of B must still separate the two transfers to A.
+    Check(proof.clauses[width-2].body && proof.clauses.back().entry_break);
+    Check(proof.ports[proof.clauses.back().entry_break->port].kind == SwitchPortKind::kMatchBreak);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+    const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(graph));
+    const auto built = VerifiedTree(graph,control,evaluation);
+    auto stale = std::make_shared<SwitchRegions>(proof);
+    stale->ports[grouped].kind = SwitchPortKind::kMatchBreak;
+    auto bad = control;
+    bad.switches = stale;
+    Check(std::holds_alternative<TreeFlowError>(VerifyTreeFlow(
+        graph,bad,evaluation,built.tree,nullptr,nullptr,nullptr,TreeControlCheck::kReuseInBuild)));
+  }
+}
+
 void KeyedContinuationChain() {
   // Both cases 0 and 1 jump to the action of case 2. Its suffix
   // continues through the remaining keys without evaluating them.
@@ -568,18 +599,32 @@ void ReverseCaseActions() {
       // Independently follow the original action edges. Each tail
       // ends at its immediate successor without a new labelled jump.
       unsigned implicit = 0;
+      std::optional<std::size_t> landing;
       for (const auto& port : proof.ports) {
         const auto& edge = graph.edges[port.edge.value];
         const auto& owner = proof.blocks[edge.source.value];
-        if (!owner || owner->region != selected || !owner->tail) continue;
+        if (!owner || owner->region != selected) continue;
+        if (owner->clause == region.first_clause+width) {
+          Check(!landing && port.kind == SwitchPortKind::kFallThrough &&
+                edge.target == region.tails.front());
+          landing = &port - proof.ports.data();
+        }
+        if (!owner->tail) continue;
         const auto next = *owner->tail+1;
         Check(port.kind == SwitchPortKind::kFallThrough &&
               edge.target == (next == region.tails.size() ? region.follow : region.tails[next]));
         ++implicit;
       }
-      Check(implicit == region.tails.size());
+      Check(landing && implicit == region.tails.size());
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
-      VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+      const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(graph));
+      const auto built = VerifiedTree(graph,control,evaluation);
+      auto stale = std::make_shared<SwitchRegions>(proof);
+      stale->ports[*landing].edge = proof.clauses[region.first_clause].test->match;
+      auto bad = control;
+      bad.switches = stale;
+      Check(std::holds_alternative<TreeFlowError>(VerifyTreeFlow(
+          graph,bad,evaluation,built.tree,nullptr,nullptr,nullptr,TreeControlCheck::kReuseInBuild)));
     }
   }
 }
@@ -785,6 +830,7 @@ void Labels() {
 int main() {
   Labels();
   SharedCaseEntries();
+  GroupedMatchBreaks();
   KeyedContinuationChain();
   MultipleCompletions();
   SharedJoinForest();

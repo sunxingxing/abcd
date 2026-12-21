@@ -466,8 +466,10 @@ class TreeBuilder {
         }
         if(const auto* port=std::get_if<SwitchPort>(&region.synthetic)) {
           const auto& evidence=control_.switches->ports[port->port];
-          const bool entry_break = evidence.kind == SwitchPortKind::kMatchBreak || evidence.kind == SwitchPortKind::kMissBreak;
-          if (entry_break) EmitEdge(evidence.edge, task.draft);
+          const bool edge_in_body = evidence.kind == SwitchPortKind::kMatchBreak ||
+                                    evidence.kind == SwitchPortKind::kMissBreak;
+          const bool entry_break = edge_in_body || evidence.kind == SwitchPortKind::kGroupBreak;
+          if (edge_in_body) EmitEdge(evidence.edge, task.draft);
           if(evidence.kind==SwitchPortKind::kBreak || entry_break) {
             const auto slot = control_.switches->BreakSlot(evidence.region,graph_.edges[evidence.edge.value].target);
             Require(slot && *slot < switch_statements_.size() && switch_statements_[*slot],Error::kControl);
@@ -2757,7 +2759,8 @@ class TreeBuilder {
         Require(condition.has_value(), Error::kOwnership);
         // A case expression runs during dispatch only. Its match program
         // must not run when an earlier case falls into the same body.
-        if (!clause.entry_break && HasCopies(test.match))
+        if ((!clause.entry_break || proof.ports[clause.entry_break->port].kind == SwitchPortKind::kGroupBreak) &&
+            HasCopies(test.match))
           matched = DecisionEdge(test.match, true, here);
         if (default_exit != test.miss && HasCopies(test.miss))
           missed = DecisionEdge(test.miss, false, here);

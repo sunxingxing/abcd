@@ -342,6 +342,8 @@ void SelectLayouts(const ValueProgram& graph, SwitchRegions& proof,
     if (port.clause != SwitchPortEvidence::kNoClause) port.clause = positions[port.clause];
     if (port.kind == SwitchPortKind::kMatchBreak)
       clauses[port.clause].entry_break = SwitchPort{ports};
+    if (port.kind == SwitchPortKind::kMissBreak)
+      proof.regions[port.region].miss_break = SwitchPort{ports};
     proof.ports[ports++] = port;
   }
   proof.ports.resize(ports);
@@ -1047,7 +1049,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     if (from->Dispatch()) {
       if (to && to->region == from->region && to->Dispatch()) continue;
       bool match = false;
-      const auto& region = v.proof.regions[from->region];
+      auto& region = v.proof.regions[from->region];
       std::uint32_t c = region.first_clause;
       // O(1) test lookup by source branch; default is the final miss target.
       if (tests[edge.source.value] &&
@@ -1069,6 +1071,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       else {
         Require(region.follow == edge.target);
         if (!region.tails.empty()) {
+          Require(!region.miss_break);
+          region.miss_break = SwitchPort{static_cast<std::uint32_t>(port_count)};
           v.proof.ports[port_count++] = {from->region,SwitchPortEvidence::kNoClause,{e},SwitchPortKind::kMissBreak};
           continue;
         }
@@ -1112,19 +1116,39 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   v.proof.ports.resize(port_count);
   SelectLayouts(g, v.proof, next_clause, work, case_stamp);
   port_count = v.proof.ports.size();
+  // The default insertion and clause remapping are now final. Only
+  // adjacent empty labels may share a transfer. Keep a distinct match
+  // port for each key so that the edge programs are never shared.
   for (auto& region : v.proof.regions) {
     region.first_wrapper = v.proof.wrapper_count;
     v.proof.wrapper_count += static_cast<std::uint32_t>(region.tails.size());
+    const auto end = region.first_clause + region.clause_count;
+    for (auto c = region.first_clause+1; c < end; ++c) {
+      auto& previous = v.proof.clauses[c-1];
+      const auto& current = v.proof.clauses[c];
+      if (!previous.entry_break || !current.entry_break) continue;
+      auto& left = v.proof.ports[previous.entry_break->port];
+      auto& right = v.proof.ports[current.entry_break->port];
+      if (g.edges[left.edge.value].target != g.edges[right.edge.value].target) continue;
+      left.kind = SwitchPortKind::kMatch;
+      previous.entry_break.reset();
+      right.kind = SwitchPortKind::kGroupBreak;
+    }
   }
-  for (std::uint32_t i = 0; i < port_count; ++i) {
-    const auto& port = v.proof.ports[i];
-    if (port.kind == SwitchPortKind::kMissBreak)
-      v.proof.regions[port.region].miss_break = SwitchPort{i};
+  // A direct miss inserts a default after the last key. Otherwise
+  // the last case can finish normally at the first shared tail.
+  if (v.proof.wrapper_count) for (auto& port : v.proof.ports) {
+    if (port.kind != SwitchPortKind::kBreak) continue;
+    const auto& region = v.proof.regions[port.region];
+    if (!region.tails.empty() && !region.miss_break &&
+        port.clause == region.first_clause + region.clause_count-1 &&
+        g.edges[port.edge.value].target == region.tails.front())
+      port.kind = SwitchPortKind::kFallThrough;
   }
   const auto joins_outer = [&](const SwitchPortEvidence& port) {
     return v.proof.regions[port.region].shared_follow &&
         (port.kind == SwitchPortKind::kMatch || port.kind == SwitchPortKind::kMiss ||
-         port.kind == SwitchPortKind::kMatchBreak);
+         port.kind == SwitchPortKind::kMatchBreak || port.kind == SwitchPortKind::kGroupBreak);
   };
   std::size_t continuation_count = 0;
   for (const auto& port : v.proof.ports) {

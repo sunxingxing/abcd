@@ -87,6 +87,18 @@ layout and every match and transfer port. The reverse-action fixture
 covers dispatches at the beginning, middle and end of a chain, with
 external entry tested separately.
 
+After default insertion and clause remapping, consecutive keys that
+transfer directly to the same destination share one break. Each match
+retains its own edge program on the predicate, including the final key.
+Entering the shared break never executes another key's assignments.
+An intervening action or default ends the group.
+
+The last physical case may finish normally at the first shared tail
+only if no synthetic miss clause follows. TreeFlow checks the source
+block and the lexical successor separately from layout selection.
+For an empty group its first key must select the same destination.
+For the last clause the first tail itself must be the physical target.
+
 The block worklist doubles as an ownership log. Each clause traverses
 only its own appended suffix. Withdrawal clears exactly the candidate's
 claimed blocks and truncates its provisional clauses. The completed
