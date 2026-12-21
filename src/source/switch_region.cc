@@ -504,30 +504,22 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // Reference in ordinary control. A dispatch that owns the original
     // conflict still needs switch planning, even when a case produces a value.
     if (!owns_conflict && pending_callee(*disc)) continue;
-    if (!owns_conflict && exit && feeds_value_join(root, *disc, *exit) &&
-        has_selection_use(root, *exit)) continue;
+    const auto selection_join = [&](WorkBlockId join) {
+      return !owns_conflict && feeds_value_join(root, *disc, join) &&
+          has_selection_use(root, join);
+    };
+    if (exit && selection_join(*exit)) continue;
     if (!exit && owns_conflict) {
       const auto stop = seed.control.current.stop;
       if (stop && stop->origin == ControlOriginKind::kBlock && stop->source < n)
         exit = WorkBlockId{stop->source};
     }
-    // When an abrupt case has no normal postdominator, the ownership census
-    // supplies the first shared continuation as a candidate follow. A match
-    // alone does not distinguish an actual case body from a continuation.
-    if (owns_conflict && (!exit || !dom.Dominates({exit->value}, {seed.control.node.source}))) {
-      bool case_entry = false;
-      auto test = root;
-      while (true) {
-        case_entry |= g.edges[tests[test]->match.value].target.value ==
-                      seed.control.node.source;
-        // Pairwise equality links may change discriminants. Stop at
-        // the same boundary that the clause builder will actually emit.
-        const auto next = next_test(*tests[test], *disc);
-        if (!next) break;
-        test = *next;
-      }
-      if (!case_entry) exit = WorkBlockId{seed.control.node.source};
-    }
+    // An ownership conflict can identify a shared continuation, but
+    // never override a case entry. Resolve it on the actual discriminant
+    // chain while emitting clauses, before interpreting the final miss.
+    std::optional<WorkBlockId> conflict_follow;
+    if (owns_conflict && (!exit || !dom.Dominates({exit->value}, {seed.control.node.source})))
+      conflict_follow = WorkBlockId{seed.control.node.source};
     const auto region = static_cast<std::uint32_t>(v.proof.regions.size()),
                first = static_cast<std::uint32_t>(v.proof.clauses.size());
     auto at = root;
@@ -544,10 +536,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           SwitchTest{
               {at}, t.branch, t.comparison, *disc, t.match, t.miss, left},
           g.edges[t.match.value].target});
+      if (conflict_follow == v.proof.clauses.back().body) conflict_follow.reset();
       v.proof.blocks[at] = SwitchBlockOwner{region, {}};
       auto miss = g.edges[t.miss.value].target.value;
       const auto candidate = next_test(t, *disc);
       if (!candidate) {
+        if (conflict_follow) exit = conflict_follow;
         // A no-match inert corridor leading to the follow has no default body.
         auto end = miss;
         std::size_t steps = 0;
@@ -573,8 +567,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       }
       at = *candidate;
     }
-    const auto count = static_cast<std::uint32_t>(v.proof.clauses.size() - first);
+    auto count = static_cast<std::uint32_t>(v.proof.clauses.size() - first);
     Require(count >= 2);
+    // A miss can enter the common suffix directly. Leave it as a
+    // default until the other bodies establish whether it can be
+    // represented by ordinary fall-through.
+    std::optional<std::uint32_t> miss_body, miss_predecessor;
     // Empty labels share an entry. The last label alone owns that body.
     for (std::uint32_t c = first; c < first + count; ++c) {
       auto& clause = v.proof.clauses[c];
@@ -585,12 +583,35 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       const auto b = clause.body->value;
       if (case_stamp[b] == region + 1)
         v.proof.clauses[dispatch_clause[b]].body.reset();
+      else if (!clause.test && !exit)
+        miss_body = b;
       dispatch_clause[b] = c;
       case_stamp[b] = region + 1;
     }
+    // A return or throw can hide a join from the switch root's
+    // postdominator tree. Each case is still a single-entry region up
+    // to its first non-dominated successor. Claim only a unique normal
+    // frontier, never equate different loop completions or handlers.
+    const bool discover = !exit;
+    const auto claim_follow = [&](std::uint32_t target) {
+      Require(!exit && !v.proof.blocks[target] &&
+              forest.owners[root] == forest.owners[target] &&
+              dom.Dominates({root}, {target}) && target != root &&
+              !selection_join(WorkBlockId{target}));
+      exit = WorkBlockId{target};
+    };
     for (std::uint32_t c = first; c < first + count; ++c) {
       const auto body = v.proof.clauses[c].body;
       if (!body) continue;
+      if (exit == body) {
+        // Only an unaliased final default can be promoted after test
+        // indexing. Match labels and edge programs remain untouched.
+        Require(!v.proof.clauses[c].test && c + 1 == first + count &&
+                miss_body == body->value);
+        v.proof.clauses.pop_back();
+        --count;
+        break;
+      }
       std::size_t read = 0, size = 1;
       work[0] = body->value;
       Require(!v.proof.blocks[body->value]);
@@ -601,12 +622,24 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         Require(dom.Dominates({root}, {b}));
         for (std::uint8_t e = 0; e < block.edge_count; ++e) {
           const auto target = g.edges[block.first_edge.value + e].target.value;
-          if ((exit && target == exit->value) ||
-              case_stamp[target] == region + 1)
-            continue;
+          if (exit && target == exit->value) continue;
           if (forest.backedges[block.first_edge.value + e] &&
               dom.Dominates({target}, {root}))
             continue;
+          if (case_stamp[target] == region + 1) {
+            // Two distinct cases cannot both immediately precede a
+            // default. Several edges from one case need no new follow.
+            if (miss_body == target && body->value != target) {
+              if (miss_predecessor && *miss_predecessor != c) claim_follow(target);
+              miss_predecessor = c;
+            }
+            continue;
+          }
+          if (discover && corridors[target].incoming > 1 &&
+              !dom.Dominates({body->value}, {target})) {
+            claim_follow(target);
+            continue;
+          }
           if (v.proof.blocks[target]) {
             Require(v.proof.blocks[target] ==
                     std::optional{SwitchBlockOwner{region, c}});
