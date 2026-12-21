@@ -677,15 +677,25 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // to its first non-dominated successor. Claim only a unique normal
     // frontier, never equate different loop completions or handlers.
     const bool discover = !exit;
-    bool competing = false;
+    bool withdraw = false;
+    // A case with a side entry cannot be detached from ordinary flow.
+    // Test before taking ownership: the outside vertex can itself head
+    // a later independent dispatch and must not enter the undo log.
+    const auto claim_body = [&](std::uint32_t id, std::uint32_t clause) {
+      if (!dom.Dominates({root}, {id})) {
+        withdraw = true;
+        return;
+      }
+      claim(id, clause);
+    };
     const auto claim_follow = [&](std::uint32_t target) {
-      if (exit) {
-        competing = true;
+      if (exit || !dom.Dominates({root}, {target})) {
+        withdraw = true;
         return;
       }
       Require(!v.proof.blocks[target] &&
               forest.owners[root] == forest.owners[target] &&
-              dom.Dominates({root}, {target}) && target != root &&
+              target != root &&
               !selection_join(WorkBlockId{target}));
       exit = WorkBlockId{target};
     };
@@ -702,12 +712,11 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         break;
       }
       auto read = claimed;
-      claim(body->value, c);
-      while (read < claimed && !competing) {
+      claim_body(body->value, c);
+      while (read < claimed && !withdraw) {
         const auto b = work[read++];
         const auto& block = g.blocks[b];
-        Require(dom.Dominates({root}, {b}));
-        for (std::uint8_t e = 0; e < block.edge_count; ++e) {
+        for (std::uint8_t e = 0; e < block.edge_count && !withdraw; ++e) {
           const auto target = g.edges[block.first_edge.value + e].target.value;
           if (exit && target == exit->value) continue;
           if (forest.backedges[block.first_edge.value + e] &&
@@ -732,14 +741,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
                     std::optional{SwitchBlockOwner{region, c}});
             continue;
           }
-          claim(target, c);
+          claim_body(target, c);
         }
       }
-      if (competing) break;
+      if (withdraw) break;
     }
-    if (competing) {
-      // Two normal destinations cannot share a switch break. Restore
-      // every original edge to ordinary planning before port discovery.
+    if (withdraw) {
+      // A side entry or competing normal destinations invalidate just
+      // this region. Restore ordinary planning before port discovery.
       // No committed region or clause number changes.
       while (claimed) {
         const auto id = work[--claimed];

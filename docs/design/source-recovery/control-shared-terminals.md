@@ -470,6 +470,16 @@ can use an ordinary switch break. If a suffix remains outside the switch,
 keep the explicit label and its reference count. Detached continuations
 cannot supply this proof for nested exits.
 
+In physical switch discovery a case entry and each newly reached body
+vertex must be dominated by the dispatch root before entering its
+ownership log. A side entry, including one into a proposed normal
+frontier, withdraws that candidate before port creation. Only its own
+claims and clauses are discarded. The outside vertex remains eligible
+to head an independent dispatch. An explicitly proved shared follow
+remains outside the body and retains its original ingress checks.
+The remaining graph must still pass ordinary structural recovery and
+the independent edge and tree verifiers.
+
 The transfer census and the action proof use the same break owners.
 An intact loop or nested switch can occupy a case directly. Its local
 breaks still bind to that inner construct, so the enclosing candidate
