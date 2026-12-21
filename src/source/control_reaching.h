@@ -100,7 +100,8 @@ class ReachingConditions final {
     for (const auto id : Affected()) {
       auto& row = rows_[id.value];
       row.target = target.value;
-      row.role = id == header ? Role::kHeader : Role::kGuard;
+      row.role = id == header ? Role::kHeader :
+          (row.outcome & kIndirect) ? Role::kIndirectGuard : Role::kGuard;
     }
     return true;
   }
@@ -115,35 +116,40 @@ class ReachingConditions final {
     return std::span{affected_}.subspan(first_affected_);
   }
 
+  bool PrivateJoin(std::uint32_t id, std::uint32_t stop) const {
+    return !rows_.empty() && rows_[id].role == Role::kIndirectGuard && rows_[id].target == stop;
+  }
+
   std::optional<std::uint32_t> Follow(std::uint32_t id, std::uint32_t stop) const {
     if (rows_.empty()) return {};
     const auto& binding = rows_[id];
     if (binding.role == Role::kHeader) return binding.target;
-    // Earlier private joins keep their owners. Only direct, conditional
-    // contributors to the boundary disjunction can open a guard here.
     if (binding.role == Role::kGuard && stop == binding.target) return binding.target;
     return {};
   }
 
  private:
-  enum class Role : std::uint8_t { kNone, kHeader, kGuard };
+  enum class Role : std::uint8_t { kNone, kHeader, kGuard, kIndirectGuard };
   struct Row {
     std::uint32_t target = 0;
     Role role = Role::kNone;
     std::uint8_t outcome = 0;
     std::uint16_t query = 0;
   };
-  static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4;
+  static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4, kIndirect = 8;
   struct Frame {
     ControlNodeId id;
     ControlArcId next;
     std::uint8_t remaining;
     std::uint8_t result = 0;
-    bool direct = false;
-    bool all_arms_hit = true;
+    bool direct : 1 = false;
+    bool all_arms_hit : 1 = true;
+    bool private_tree : 1 = false;
+    bool private_branch : 1 = false;
+    bool private_hit : 1 = false;
 
     void Include(std::uint8_t child) {
-      result |= child;
+      result |= child & (kHit | kBypass);
       all_arms_hit &= (child & kHit) != 0;
     }
   };
@@ -173,7 +179,11 @@ class ReachingConditions final {
       if (!local.AllAbrupt() || local.Contains(AbruptKind::kOpaque)) return false;
       frame.result = kBypass;
     }
-    if (domain_.Indexed()) balance += node.arc_count;
+    if (domain_.Indexed()) {
+      balance += node.arc_count;
+      frame.private_tree = !header && domain_.Incoming(id) == 1;
+      frame.private_branch = frame.private_tree && node.arc_count == analysis::kMaxNormalSuccessors;
+    }
     row.query = query_;
     row.outcome = kPending;
     stack_.push_back(frame);
@@ -181,8 +191,8 @@ class ReachingConditions final {
   }
 
   // A header arm contributes to the target's reaching disjunction iff
-  // its successor can reach the target. The guard test needs only a
-  // direct edge and a bypass. Both facts are final on DFS return, so
+  // its successor can reach the target. Direct guards and disjoint
+  // arm witnesses are final on DFS return, so
   // no forward replay of the predicate DAG or path expansion is needed.
   bool Resolve(ControlNodeId header, ControlNodeId target) {
     // Every enumerated arc ends in the interior or at target. Each
@@ -216,14 +226,22 @@ class ReachingConditions final {
           if (!Enter(child, false, balance)) return false;
         } else {
           if (row.outcome == kPending) return false;
+          frame.private_tree = false;
           frame.Include(row.outcome);
         }
         continue;
       }
       const auto result = frame.result;
       auto& row = rows_[frame.id.value];
+      // One independent arm suffices: no vertex before the cut in
+      // that arm can be shared with its sibling. The sibling retains
+      // its own private joins. Contracted and cached paths cannot
+      // supply this witness. Both arms must actually reach the cut.
+      const bool indirect = frame.private_branch && frame.private_hit && !frame.direct &&
+          frame.all_arms_hit && (result & kBypass);
       row.outcome = result;
-      if (frame.id == header || (frame.direct && (result & kBypass))) {
+      if (indirect) row.outcome |= kIndirect;
+      if (frame.id == header || indirect || (frame.direct && (result & kBypass))) {
         if (row.role != Role::kNone) return false;
         affected_.push_back(frame.id);
       }
@@ -231,7 +249,10 @@ class ReachingConditions final {
       // nearer join. Count actual arcs once, including cached children.
       if (frame.id == header)
         return balance == 0 && frame.all_arms_hit && result == (kHit | kBypass) && incoming > 1;
+      const bool private_tree = frame.private_tree;
       stack_.pop_back();
+      stack_.back().private_hit |= private_tree && (result & kHit);
+      stack_.back().private_tree &= private_tree;
       stack_.back().Include(result);
     }
     return false;

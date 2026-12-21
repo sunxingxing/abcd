@@ -543,13 +543,21 @@ class MethodAnalysisContext::StructuralRecovery final {
     tasks_.push_back(task);
     pending_ = static_cast<std::uint32_t>(tasks_.size());
   }
+  std::optional<std::uint32_t> ReachingFollow(const ReachingConditions& reaching,
+                                              std::uint32_t id, std::uint32_t stop) const {
+    // Do not displace a settled decision or a nearer lexical join.
+    // Use the same predicate when rewinding claims and rebuilding them.
+    if (reaching.PrivateJoin(id, stop) && regions_.Published(id) == exit_ &&
+        !predicates_.Decision(id)) return stop;
+    return reaching.Follow(id, stop);
+  }
   std::optional<std::uint32_t> ResumeAt(const ReachingConditions& reaching) {
     // A lexical follow can precede its physical dominator in claim order.
     // Find the earliest affected claim, including any such follow, without
     // scanning the unaffected prefix. Each affected vertex occurs once.
     std::size_t remaining = 0;
     for (const auto id : reaching.Affected()) {
-      if (owned_[id.value] && reaching.Follow(id.value, tasks_[owners_[id.value].task].stop)) {
+      if (owned_[id.value] && ReachingFollow(reaching, id.value, tasks_[owners_[id.value].task].stop)) {
         owned_[id.value] = kDirtyClaim;
         ++remaining;
       }
@@ -1370,7 +1378,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       auto incoming = resume ? std::optional<ControlArcId>{} : task.incoming;
       resume.reset();
       while (cursor != task.stop && cursor != exit_) {
-        const auto forced = reaching ? reaching->Follow(cursor, task.stop) : std::nullopt;
+        const auto forced = reaching ? ReachingFollow(*reaching, cursor, task.stop) : std::nullopt;
         const auto scoped_follow = forced ? forced : ScopedFollow(cursor, task);
         // A shared predicate may already be factored (e.g. the inner
         // disjunction of a guard). Retain it if its original join agrees
