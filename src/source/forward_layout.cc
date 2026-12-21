@@ -157,6 +157,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // contracting a disjoint interval in that already established order.
   const bool direct_regions = !scope && groups.offsets.empty();
   const bool terminal_regions = direct_regions && exits.empty();
+  const bool projected = graph.Kind() == ControlViewKind::kProjection;
+  const bool separate_completions = projected && entries.size() > 1 && direct_regions;
   enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected };
   // Before assignment position is scratch. A unique unvisited predecessor
   // chain from a ready branch cannot enter a cycle. Cache both acceptance
@@ -295,6 +297,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             }
           }
         }
+        // A projected straight arm can span many evaluation phases.
+        // Moving it ahead of its siblings does not close a decision of
+        // its own and can split a shared continuation. Only promote a
+        // projected arm when it owns a complete decision tree.
+        if (projected && adjacent && position[adjacent->value] == kLinear) adjacent.reset();
         const auto visit = [&](ControlNodeId target, bool continuation) {
           auto& assigned = owner[target.value];
           if (assigned && *assigned != c) throw ControlError::kCrossEntry;
@@ -364,6 +371,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // absorbed transfer count. Interval closure writes at most one row
   // per rank, after reading that rank's summary.
   auto& ends = incoming;
+  // Component membership is final. In a multi-entry projection reuse
+  // its storage for the first completion reached without another test.
+  // A normal leaf may be an implicit transfer to a different component.
+  // Keep those corridors available for early return/break/continue.
+  auto& linear_completion = owner;
   const ControlNodeId terminal_exit{static_cast<std::uint32_t>(size)};
   struct Slice {
     std::uint32_t end, transfers;
@@ -381,12 +393,18 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     // both a local arc and a nested entry cannot be absorbed.
     const bool eligible = direct_regions && !blocked(id) && !nested.IsAnchor(id) &&
         node.arc_count <= analysis::kMaxNormalSuccessors && ControlCompletions(node).AllowsLinearRegion(node);
+    if (separate_completions) {
+      if (!node.arc_count) linear_completion[id.value] = id.value;
+      else if (node.arc_count != 1) linear_completion[id.value].reset();
+    }
     Slice body{at + 1,0,terminal_exit};
     ControlNodeId other{};
     for(std::uint32_t i=0;i<node.arc_count;++i) {
       const auto child=graph.Arc({node.first_arc.value+i}).target;
       const auto target=position[child.value];
       Require(target>at);
+      if (separate_completions && node.arc_count == 1)
+        linear_completion[id.value] = linear_completion[child.value];
       if(target!=at+1){require_label(target);++forest.transfer_count;}
       if (!eligible) continue;
       if (target == at + 1 && pending[child.value].value == 1 && ends[target])
@@ -456,7 +474,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     if (ends[stop] > stop + 1 && graph.Node(result.order[stop]).arc_count == analysis::kMaxNormalSuccessors) {
       const auto candidate = slice(stop);
       const bool resumes = candidate.exit != terminal_exit;
-      if (!resumes || (!blocked(candidate.exit) && position[candidate.exit.value] == candidate.end)) {
+      if (!resumes || (!blocked(candidate.exit) && position[candidate.exit.value] == candidate.end &&
+                       (!separate_completions || !linear_completion[candidate.exit.value]))) {
         tree_end = candidate.end;
         Require(candidate.transfers <= forest.transfer_count);
         forest.transfer_count -= candidate.transfers;

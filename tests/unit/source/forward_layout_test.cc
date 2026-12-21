@@ -558,6 +558,48 @@ void PrivateTerminalTrees() {
   }
 }
 
+void ProjectedCompletionPreference() {
+  // A straight projected return is already a usable guard. Moving it
+  // in front of the pending sibling would divide the sibling's suffix.
+  const auto check = [](const analysis::ValueProgram& graph, const auto& roots, bool branches) {
+    const ControlGraphView source(graph);
+    std::vector<ControlVertex> nodes;
+    std::vector<ControlLink> links;
+    for (std::uint32_t i = 0; i < source.NodeCount(); ++i) nodes.push_back(source.Node({i}));
+    for (std::uint32_t i = 0; i < source.ArcCount(); ++i) links.push_back(source.Arc({i}));
+    const ControlGraphView projected(ControlProjection{graph.revision,graph.cfg_revision,nodes,links});
+    const auto plan = BuildForwardControlView(projected,roots);
+    VerifyForwardControlView(projected,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    if (roots.size() == 1) {
+      Check(layout.order[2] == ControlNodeId{2} && layout.targets[3]);
+      return;
+    }
+    if (branches) {
+      Check(!layout.decisions.empty() && layout.decisions.front() == ForwardDecisionRegion{0,4,true});
+    } else {
+      Check(layout.decisions.empty() && layout.targets[4]);
+      for (auto kind : {AbruptKind::kContinue,AbruptKind::kBreak,AbruptKind::kThrow}) {
+        auto changed = nodes;
+        changed[5].MarkAbrupt(kind);
+        const ControlGraphView alternative(ControlProjection{graph.revision,graph.cfg_revision,changed,links});
+        const auto other = BuildForwardControlView(alternative,roots);
+        VerifyForwardControlView(alternative,roots,other);
+        Check(other.forward_regions->layout.decisions.empty());
+      }
+    }
+  };
+  check(Graph({{1,2},{4,3},{4,{}},{},{}}),std::array{ControlNodeId{0}},false);
+  // The extra root models a distinct handler or loop activation. A
+  // straight tail to a transfer and a tail to another test differ only
+  // at the end of the corridor.
+  check(Graph({{1,4},{2,3},{4,{}},{4,{}},{5,{}},{},{}}),
+        std::array{ControlNodeId{0},ControlNodeId{6}},false);
+  check(Graph({{1,4},{2,3},{4,{}},{4,{}},{5,{}},{6,7},{},{},{}}),
+        std::array{ControlNodeId{0},ControlNodeId{8}},true);
+}
+
 void NestedExitDecisionBoundaries() {
   // A nested body exits through the enclosing anchor at 0. Its label
   // must still close at 4, even when both arms at 1 fall through there.
@@ -1254,6 +1296,7 @@ int main() {
   PrivateCompletionCorridors();
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
+  ProjectedCompletionPreference();
   NestedExitDecisionBoundaries();
   MixedDecisionBoundaries();
   Verify({{1,7},{2,3},{},{4,5},{7,{}},{6,{}},{7,{}},{}});
