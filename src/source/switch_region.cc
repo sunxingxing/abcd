@@ -23,10 +23,17 @@ struct Test {
   OpId branch, comparison;
   std::array<ValueOperand, 2> operands;
   EdgeId match, miss;
+  bool Observes(ValueId value) const {
+    for (const auto& operand : operands)
+      if (const auto* id = std::get_if<ValueId>(&operand); id && *id == value) return true;
+    return false;
+  }
   // Non-owning block id, valid only for this original miss edge. A link
   // proves some common operand, not necessarily the caller's discriminant.
   std::optional<std::uint32_t> successor{};
-  std::optional<ValueId> shared_operand{};
+  // Bit i denotes a canonical operand of this test also read by
+  // its immediate miss successor. Keep both until the root resolves it.
+  std::uint8_t shared_operands = 0;
 };
 enum class JoinUse : std::uint8_t { kNone, kValue, kPredicate };
 struct DispatchCorridor {
@@ -439,15 +446,6 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       state[x] = 2;
     }
   }
-  const auto same = [&](const Test& a,
-                        const Test& b) -> std::optional<ValueId> {
-    for (const auto& x : a.operands)
-      if (const auto* v = std::get_if<ValueId>(&x))
-        for (const auto& y : b.operands)
-          if (const auto* w = std::get_if<ValueId>(&y); w && *v == *w)
-            return *v;
-    return {};
-  };
   // Corridor traversal is finished. Reuse its byte column to mark
   // children. Keep each proven link once even when block ids are permuted.
   auto& has_parent = state;
@@ -456,8 +454,11 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     auto& test = *tests[b];
     const auto next = corridors[g.edges[test.miss.value].target.value].next_test;
     if (!next || !edge_dominates(test.miss, {*next})) continue;
-    test.shared_operand = same(test, *tests[*next]);
-    if (!test.shared_operand) continue;
+    const auto& successor = *tests[*next];
+    for (unsigned i = 0; i < test.operands.size(); ++i)
+      if (const auto* v = std::get_if<ValueId>(&test.operands[i]); v && successor.Observes(*v))
+        test.shared_operands |= 1U << i;
+    if (!test.shared_operands) continue;
     test.successor = next;
     has_parent[*next] = 1;
     roots.push_back(b);
@@ -473,12 +474,23 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   const auto next_test = [&](const Test& test, ValueId discriminant) -> std::optional<std::uint32_t> {
     const auto next = test.successor;
     if (!next) return {};
-    const auto observes = [&](const ValueOperand& operand) {
-      const auto* value = std::get_if<ValueId>(&operand);
-      return value && *value == discriminant;
-    };
-    return observes(tests[*next]->operands[0]) || observes(tests[*next]->operands[1]) ?
-        next : std::nullopt;
+    return tests[*next]->Observes(discriminant) ? next : std::nullopt;
+  };
+  // Two adjacent tests can share both canonical SSA operands. Delay
+  // the tie-break until the first dominated miss that distinguishes
+  // them. The sparse successor links are acyclic under edge dominance.
+  // Only roots inspect the ambiguous prefix, never each nested test.
+  const auto selector = [&](const Test& head) {
+    const auto preferred = std::get<ValueId>(head.operands[(head.shared_operands & 1U) ? 0 : 1]);
+    if (head.shared_operands != 3) return preferred;
+    const auto other = std::get<ValueId>(head.operands[1]);
+    if (other == preferred) return preferred;
+    for (auto at = tests[*head.successor]->successor; at; at = tests[*at]->successor) {
+      const auto& test = *tests[*at];
+      if (!test.Observes(other)) break;
+      if (!test.Observes(preferred)) return other;
+    }
+    return preferred;
   };
   const auto feeds_value_join = [&](std::uint32_t root, ValueId discriminant, WorkBlockId join) {
     if (corridors[join.value].join_use == JoinUse::kNone) return false;
@@ -554,8 +566,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   constexpr std::uint8_t retired = 2;
   for (const auto root : roots) {
     if (v.proof.blocks[root] || state[root] == retired) continue;
-    const auto disc = tests[root]->shared_operand;
-    Require(disc.has_value());
+    const auto& head = *tests[root];
+    Require(head.shared_operands && head.successor);
+    const auto disc = selector(head);
     auto follow = post.nodes[root].parent;
     std::optional<WorkBlockId> exit =
         follow && follow->value < n && dom.Dominates({root}, *follow)
@@ -568,9 +581,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // Keep selections that contribute to a later predicate or saved member
     // Reference in ordinary control. A dispatch that owns the original
     // conflict still needs switch planning, even when a case produces a value.
-    if (!owns_conflict && pending_callee(*disc)) continue;
+    if (!owns_conflict && pending_callee(disc)) continue;
     const auto selection_join = [&](WorkBlockId join) {
-      return !owns_conflict && feeds_value_join(root, *disc, join) &&
+      return !owns_conflict && feeds_value_join(root, disc, join) &&
           has_selection_use(root, join);
     };
     if (exit && selection_join(*exit)) continue;
@@ -600,19 +613,19 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       Require(tests[at] && !v.proof.blocks[at]);
       const auto& t = *tests[at];
       const bool left = std::get_if<ValueId>(&t.operands[0]) &&
-                        std::get<ValueId>(t.operands[0]) == *disc;
+                        std::get<ValueId>(t.operands[0]) == disc;
       Require(left || (std::get_if<ValueId>(&t.operands[1]) &&
-                       std::get<ValueId>(t.operands[1]) == *disc));
+                       std::get<ValueId>(t.operands[1]) == disc));
       Require(v.proof.clauses.size() < n);
       dispatch_clause[at] = static_cast<std::uint32_t>(v.proof.clauses.size());
       v.proof.clauses.push_back({
           SwitchTest{
-              {at}, t.branch, t.comparison, *disc, t.match, t.miss, left},
+              {at}, t.branch, t.comparison, disc, t.match, t.miss, left},
           g.edges[t.match.value].target});
       if (conflict_follow == v.proof.clauses.back().body) conflict_follow.reset();
       claim(at, {});
       auto miss = g.edges[t.miss.value].target.value;
-      const auto candidate = next_test(t, *disc);
+      const auto candidate = next_test(t, disc);
       if (!candidate) {
         if (conflict_follow) exit = conflict_follow;
         // Only private inert blocks belong to dispatch. A shared jump
@@ -745,7 +758,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // assigns the surrounding arms and their continuation.
     const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
         !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
-    v.proof.regions.push_back({{root}, exit, *disc, first, count, shared_follow});
+    v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow});
   }
   Require(!v.proof.regions.empty());
   const auto clause_count = v.proof.clauses.size();

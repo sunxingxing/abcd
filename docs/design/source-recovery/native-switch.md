@@ -15,6 +15,21 @@ e31 enters B23 directly and e32 enters B22, whose e33 enters B23 after the send.
 B23 PC297 contains the actual close-case reads/call. It now has exactly one
 case owner; e31/e33 are explicit fall-through ports, not copied effects.
 
+## Resolving the selector of a comparison chain
+
+Each proved miss link stores which canonical SSA operands are shared
+with its immediate successor. When both operands match, the root follows
+the already dominated links to the first comparison that distinguishes
+the two identities. This walk is confined to the ambiguous prefix.
+If every test observes both identities, preserve the first operand
+preference. Literal equality or equal printed names confer no identity.
+
+Every clause keeps its original comparison, operand order, evaluation
+point, match and miss programs. A selector on the right still requires
+predicate cases. Selection-use and pending-receiver checks apply to the
+resolved selector before claiming the region. No comparison is folded
+away, including repeated comparisons with reversed operands.
+
 ## Independent dispatch frontiers
 
 A switch with abrupt exits can have no concrete postdominator. During

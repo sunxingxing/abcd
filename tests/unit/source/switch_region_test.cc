@@ -38,7 +38,7 @@ enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
 };
-enum class OperandOrder { kLeft, kRight, kMixed };
+enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
                              bool split = false, unsigned width = 2,
                              bool nonadjacent = false, Targets targets = Targets::kDistinct,
@@ -82,7 +82,13 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     }
     std::vector<std::size_t> matches;
     for (unsigned c = 0; c < width; ++c) {
-      number(c);
+      const bool pair = order == OperandOrder::kSharedPair && c + 1 < width;
+      if (pair) {
+        // Alternate x === key and key === x. Only the last comparison
+        // against a literal exposes the common selector.
+        op(abc::Opcode::kLDA_V8);
+        byte(c % 2 ? 4 : 0);
+      } else number(c);
       const bool right = order == OperandOrder::kRight ||
                          (order == OperandOrder::kMixed && c % 2);
       if (right) {
@@ -93,7 +99,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
       op(abc::Opcode::kSTRICTNOTEQ_IMM8_V8);
       byte(0);
-      byte(right ? 1 : 0);
+      byte(pair ? (c % 2 ? 0 : 4) : (right ? 1 : 0));
       matches.push_back(jump(abc::Opcode::kJEQZ_IMM16));
       if (split) {
         const auto edge = jump(abc::Opcode::kJMP_IMM16);
@@ -200,7 +206,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
   op(abc::Opcode::kRETURN);
   const auto body = test::Body(code);
   const auto frame =
-      Take<abc::FrameLayout>(abc::BuildFrameLayout(2 + 1, 1, {}));
+      Take<abc::FrameLayout>(abc::BuildFrameLayout(2 + 1, order == OperandOrder::kSharedPair ? 2 : 1, {}));
   RouteInputIdentity identity;
   identity.profile = abc::ProfileId::kDynamic1206;
   const auto input = Take<FunctionInput>(FunctionInput::Build(
@@ -209,7 +215,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
 }
 ConstructedFunction VerifiedTree(const analysis::ValueProgram& graph,
                                  const ControlPlan& control,
-                                 const EvaluationPlan& plan) {
+                                 const EvaluationPlan& plan, bool pair = false) {
   FunctionSyntax syntax{};
   syntax.identity.profile = abc::ProfileId::kDynamic1206;
   syntax.method = {100};
@@ -217,6 +223,10 @@ ConstructedFunction VerifiedTree(const analysis::ValueProgram& graph,
   syntax.callable = CallableKind::kFunction;
   syntax.names = {u"kind"};
   syntax.parameters = {{NameId{0}, NameEvidence::kDebugRange}};
+  if (pair) {
+    syntax.names.push_back(u"key");
+    syntax.parameters.push_back({NameId{1}, NameEvidence::kDebugRange});
+  }
   std::vector<ExpressionConstant> entries(graph.ops.size());
   ExpressionConstants constants{entries, 1, 0};
   auto built = Take<ConstructedFunction>(
@@ -390,6 +400,21 @@ void OrderedComparisons() {
   }
 }
 
+void SharedOperandPrefix() {
+  for (unsigned width : {3U,4U,9U}) for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,width,false,Targets::kDistinct,OperandOrder::kSharedPair);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    Check(proof.regions.size() == 1 && proof.clauses.size() == width);
+    for (unsigned i = 0; i < width; ++i) {
+      const auto& test = proof.clauses[i].test;
+      Check(test && test->discriminant == proof.regions.front().discriminant);
+      Check(test->discriminant_on_left == (i + 1 == width || i % 2 != 0));
+    }
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)),true);
+  }
+}
 void SharedDispatchFacts() {
   const auto graph = Graph(2, false, false, 4);
   const auto cold = Take<ControlPlan>(BuildControlPlan(graph));
@@ -517,6 +542,7 @@ int main() {
   MultipleCompletions();
   IndependentLayouts();
   OrderedComparisons();
+  SharedOperandPrefix();
   SharedDispatchFacts();
   Tree(1);
   for (auto n : {1U, 200U, 201U, 400U, 800U}) {
