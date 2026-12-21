@@ -816,6 +816,52 @@ void BoundedContinuations() {
   }
 }
 
+// Arm 3 contains a contracted multi-exit region. Its continuation 6
+// reaches the outer cut 9 via 11. The sibling enters 11 only in the
+// crossing variant. In either case 2 is shared, so 3 is the only
+// possible independent contributor to the last predicate at 1.
+void ContractedCutOwnership() {
+  std::vector<Targets> edges(12);
+  edges[0] = {1,2};
+  edges[1] = {2,3};
+  edges[2] = {9,10};
+  edges[3] = {4,5};
+  edges[4] = {6,7};
+  edges[5] = {6,8};
+  edges[6] = {11,{}};
+  edges[11] = {9,{}};
+  const std::array<std::uint8_t,12> roots{1};
+  auto* memory = std::pmr::get_default_resource();
+  for (const bool cross : {false,true}) {
+    edges[10] = cross ? Targets{11,{}} : Targets{};
+    const std::array<std::uint32_t,12> depths{1,2,2,3,4,4,4,5,5,2,3,cross ? 2U : 5U};
+    for (unsigned mask = 0; mask < 64; ++mask) {
+      auto variant = edges;
+      for (unsigned i = 0; i < 6; ++i)
+        if (mask & (1U << i)) std::swap(variant[i][0],variant[i][1]);
+      const auto graph = Graph(variant);
+      std::array<std::uint32_t,12> counts{};
+      for (const auto& arc : graph.edges) ++counts[arc.target.value];
+      CheckCutOwnership(variant,9,graph,counts);
+      const ControlAnalysisDomain domain(ControlGraphView{graph}, roots, counts, depths);
+      const ControlAnalysisDomain counts_only(ControlGraphView{graph}, roots, counts);
+      const auto cold = ReachingConditions::Analyze(domain,{0},{9},memory);
+      Require(cold && cold->PrivateJoin(1,9) == !cross);
+      auto nested = ReachingConditions::Analyze(domain,{3},{6},memory);
+      Require(nested && !nested->Extend({0},{6}));
+      Require(nested->Follow(3,12) == 6 && nested->Extend({0},{9}));
+      Require(nested->PrivateJoin(1,9) == cold->PrivateJoin(1,9));
+      Require(nested->Follow(3,9) == 6 && nested->Follow(4,6) == 6 &&
+              nested->Follow(5,6) == 6 && nested->Follow(0,12) == 9);
+      nested->Reset();
+      Require(!nested->Follow(3,9) && nested->Extend({0},{9}));
+      Require(nested->PrivateJoin(1,9) == !cross);
+      auto conservative = ReachingConditions::Analyze(counts_only,{3},{6},memory);
+      Require(conservative && conservative->Extend({0},{9}) && !conservative->PrivateJoin(1,9));
+    }
+  }
+}
+
 void SharedTailScope() {
   // The disputed follow 16 has two sources under 3. Beyond it the
   // terminal at 19 also receives an edge from outside this region.
@@ -1061,6 +1107,7 @@ int main() {
   CaptureBoundaries();
   NestedDecisionSlots();
   BoundedContinuations();
+  ContractedCutOwnership();
   SharedTailScope();
   MultipleContinuations();
   IndependentEntryOrder();
