@@ -32,12 +32,34 @@ away, including repeated comparisons with reversed operands.
 
 ## Independent dispatch frontiers
 
-A switch with abrupt exits can have no concrete postdominator. During
-normal frontier discovery two different destinations can then compete
-for the same switch break. The planner withdraws that candidate before
-creating ports. The original branches, including their edge programs,
-remain available to the surrounding structural recovery. Disjoint
-dispatches keep their clause and region indices.
+A dispatch can own multiple shared continuations. The ordinary follow
+is still the code after the entire region. Each additional landing owns
+a separate body up to its next dominance frontier. An edge into a case
+entry remains subject to the original ordered fall-through proof.
+
+* Try a closed comparison suffix first. A private join reached before any
+  backedge can stay in the default body when the preceding cases have
+  already proved their own continuation. Retain the incoming miss program.
+* Otherwise collect distinct non-dominated successors of case bodies.
+  Use the loop forest's forward order to process a landing only after
+  every possible predecessor. A landing can itself expose further joins.
+  Reuse a stamped work queue and inverse ranks across dispatches. Single
+  follow regions need neither allocation. A real outer follow stays fixed.
+  Without one, the final outstanding landing becomes the continuation.
+* Each shared body has one owner and one lexical placement. A case can
+  enter the first body by ordinary switch break. A later target bypasses
+  earlier bodies by breaking out of the corresponding enclosing block.
+  Adjacent bodies can continue naturally. A direct miss that must bypass
+  shared bodies owns an explicit default transfer and its edge copies.
+  Preserve all original tests and their order. No path duplicates a body,
+  replays a selector or introduces a state variable.
+* TreeFlow checks the wrapper nesting, source edge, exact jump destination,
+  implicit successor, miss and body ownership. Cell lifetime planning sees
+  the same nesting. The discriminant prelude stays outside the wrappers.
+  The normal control verifier rederives the projection on the original CFG.
+* External entries, incompatible activation boundaries and unproved
+  fall-through orders still prevent recovery. A branch into the middle
+  of a shared body cannot stand in for an edge to its entry.
 
 The block worklist doubles as an ownership log. Each clause traverses
 only its own appended suffix. Withdrawal clears exactly the candidate's

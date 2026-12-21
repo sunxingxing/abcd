@@ -539,7 +539,9 @@ clear the suffix case stamps before claiming bodies. This retains the
 whole miss corridor and every subsequent comparison in ordinary control.
 The clause index of a discarded test is not consulted without dispatch
 ownership. A second entry to a body interior cannot become fallthrough.
-When the follow is already fixed, withdraw the candidate locally.
+A distinct shared destination can instead become a separately owned
+[dispatch continuation](native-switch.md#independent-dispatch-frontiers).
+Withdraw locally when its ownership or activation is unproved.
 
 In physical switch discovery a case entry and each newly reached body
 vertex must be dominated by the dispatch root before entering its

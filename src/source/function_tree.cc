@@ -398,7 +398,7 @@ class TreeBuilder {
     if(control_.switches) {
       Grow(switch_entries_,graph_.blocks.size());switch_entries_.resize(graph_.blocks.size());
       Grow(switch_tests_,graph_.blocks.size());switch_tests_.resize(graph_.blocks.size());
-      Grow(switch_statements_,control_.switches->regions.size());switch_statements_.resize(control_.switches->regions.size());
+      Grow(switch_statements_,control_.switches->regions.size()+control_.switches->wrapper_count);switch_statements_.resize(control_.switches->regions.size()+control_.switches->wrapper_count);
       for(std::uint32_t r=0;r<control_.switches->regions.size();++r){switch_entries_[control_.switches->regions[r].entry.value]=r;}
       for(std::uint32_t c=0;c<control_.switches->clauses.size();++c){if(control_.switches->clauses[c].test)switch_tests_[control_.switches->clauses[c].test->block.value]=c;}
     }
@@ -466,13 +466,14 @@ class TreeBuilder {
         }
         if(const auto* port=std::get_if<SwitchPort>(&region.synthetic)) {
           const auto& evidence=control_.switches->ports[port->port];
-          const bool entry_break = evidence.kind == SwitchPortKind::kMatchBreak;
+          const bool entry_break = evidence.kind == SwitchPortKind::kMatchBreak || evidence.kind == SwitchPortKind::kMissBreak;
           if (entry_break) EmitEdge(evidence.edge, task.draft);
           if(evidence.kind==SwitchPortKind::kBreak || entry_break) {
-            Require(switch_statements_[evidence.region].has_value(),Error::kControl);
+            const auto slot = control_.switches->BreakSlot(evidence.region,graph_.edges[evidence.edge.value].target);
+            Require(slot && *slot < switch_statements_.size() && switch_statements_[*slot],Error::kControl);
             const TreeOriginId origin{static_cast<std::uint32_t>(tree_.origins.size())};
             tree_.origins.emplace_back(EdgeOrigin{evidence.edge});
-            Append(task.draft,Statement(BreakStmt{*switch_statements_[evidence.region]},origin));
+            Append(task.draft,Statement(BreakStmt{*switch_statements_[*slot]},origin));
           }else Require(evidence.kind==SwitchPortKind::kFallThrough,Error::kControl);
           next=entry_break ? std::nullopt : region.next;continue;
         }
@@ -2138,7 +2139,7 @@ class TreeBuilder {
     for (const auto& node : control_.nodes) {
       if(control_.switches && std::holds_alternative<std::monostate>(node.synthetic) && node.block.value<control_.switches->blocks.size()) {
         const auto owner=control_.switches->blocks[node.block.value];
-        if(owner && !owner->clause)continue;
+        if(owner && owner->Dispatch())continue;
       }
       if (node.decision) {
         const auto orient = [&](const ControlNode& condition, bool taken) {
@@ -2670,8 +2671,21 @@ class TreeBuilder {
     Require(!exceptions_ && !switch_statements_[index], Error::kControl);
     const auto& first = *proof.clauses[*switch_tests_[region.entry.value]].test;
     const TreeOriginId origin{graph_.ops[first.branch.value].origin.value};
+    // The prelude stays in its original scope. Wrap only the actual
+    // dispatch and its ordered tails, never duplicate a shared body.
+    auto enclosing = parent;
+    for (auto i = region.tails.size(); i-- > 0;) {
+      const ScopeId level{static_cast<std::uint32_t>(tree_.scopes.size())};
+      PushSyntax(tree_.scopes,{ScopeKind::kBlock,drafts_[enclosing].scope});
+      const auto inner = Block(level,origin,drafts_[enclosing].activation);
+      const auto wrapper = drafts_[inner].statement;
+      switch_statements_[proof.WrapperSlot(index,i)] = wrapper;
+      if (enclosing != parent) Append(enclosing,wrapper);
+      enclosing = inner;
+      PushSyntax(tasks_,{ControlId{region.tails[i].value},inner});
+    }
     const ScopeId scope{static_cast<std::uint32_t>(tree_.scopes.size())};
-    PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[parent].scope});
+    PushSyntax(tree_.scopes, {ScopeKind::kBlock, drafts_[enclosing].scope});
     const auto body = Block(scope, origin);
     const auto statement =
         Statement(SwitchStmt{drafts_[body].statement, {}}, origin);
@@ -2683,7 +2697,7 @@ class TreeBuilder {
     while (true) {
       Require(proof.blocks[at.value] &&
                   proof.blocks[at.value]->region == index &&
-                  !proof.blocks[at.value]->clause,
+                  proof.blocks[at.value]->Dispatch(),
               Error::kControl);
       const auto& source = graph_.blocks[at.value];
       if (at != region.entry)
@@ -2709,11 +2723,13 @@ class TreeBuilder {
       if (!test) RequireNoCopies(edge);
       if (!proof.blocks[next.value] ||
           proof.blocks[next.value]->region != index ||
-          proof.blocks[next.value]->clause)
+          !proof.blocks[next.value]->Dispatch())
         break;
       at = next;
     }
-    Append(parent, statement);
+    if (enclosing != parent)
+      Append(parent,*switch_statements_[proof.WrapperSlot(index,region.tails.size()-1)]);
+    Append(enclosing, statement);
     const auto clause_block = [&](TreeOriginId here) {
       const ScopeId child_scope{static_cast<std::uint32_t>(tree_.scopes.size())};
       PushSyntax(tree_.scopes, {ScopeKind::kBlock, scope});
@@ -2754,9 +2770,11 @@ class TreeBuilder {
       if (const auto entry = SwitchClauseEntry(clause, graph_.blocks.size()))
         PushSyntax(tasks_, {*entry, child});
     }
-    if (default_exit) {
+    if (default_exit || region.miss_break) {
       const auto child = clause_block(origin);
-      EmitEdge(*default_exit, child);
+      if (region.miss_break)
+        PushSyntax(tasks_,{ControlId{static_cast<std::uint32_t>(graph_.blocks.size()+region.miss_break->port)},child});
+      else EmitEdge(*default_exit, child);
       Append(body, Statement(SwitchCaseStmt{{}, drafts_[child].statement}, origin));
     }
     std::get<SwitchStmt>(tree_.statements[statement.value].statement)

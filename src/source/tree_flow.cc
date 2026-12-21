@@ -234,7 +234,7 @@ class FlowCheck {
     if (!control.forwarding.empty()) flow_.forwarded_controls.resize(flow_.controls.size());
     if(control.switches) {
       ScratchArray(switch_entries_,graph.blocks.size());ScratchArray(switch_tests_,graph.blocks.size());
-      ScratchArray(switch_statements_,control.switches->regions.size());flow_.switch_controls.resize(flow_.controls.size());
+      ScratchArray(switch_statements_,control.switches->regions.size()+control.switches->wrapper_count);flow_.switch_controls.resize(flow_.controls.size());
       for(std::uint32_t p=0;p<control.switches->ports.size();++p){const auto kind=control.switches->ports[p].kind;if(kind==SwitchPortKind::kMatch||kind==SwitchPortKind::kMiss)flow_.switch_controls[p]=1;}
       for(std::uint32_t r=0;r<control.switches->regions.size();++r){switch_entries_[control.switches->regions[r].entry.value]=r;}
       for(std::uint32_t c=0;c<control.switches->clauses.size();++c)if(const auto&t=control.switches->clauses[c].test){switch_tests_[t->block.value]=c;decision_branches_[t->branch.value]=1;}
@@ -477,17 +477,33 @@ class FlowCheck {
           Require(control_.switches && port->port<control_.switches->ports.size(),Error::kControl);
           const auto& evidence=control_.switches->ports[port->port];
           const auto offset=cursor->value-flow_.first_control.value;
-          const bool entry_break = evidence.kind == SwitchPortKind::kMatchBreak;
+          const bool entry_break = evidence.kind == SwitchPortKind::kMatchBreak || evidence.kind == SwitchPortKind::kMissBreak;
           if (entry_break) edges_->Consume(evidence.edge, block, child);
           if(evidence.kind==SwitchPortKind::kBreak || entry_break) {
-            Require(child<block.child_count && switch_statements_[evidence.region],Error::kSequence);
+            const auto slot = control_.switches->BreakSlot(evidence.region,graph_.edges[evidence.edge.value].target);
+            Require(slot && *slot < switch_statements_.size() && switch_statements_[*slot] &&
+                    child < block.child_count,Error::kSequence);
             const auto statement=sequences_.Child(block.first_child+child++);
             const auto* jump=std::get_if<BreakStmt>(&tree_.statements[statement.value].statement);
             const auto origin=tree_.statements[statement.value].origin;
-            Require(jump && jump->target==*switch_statements_[evidence.region] && origin.value<tree_.origins.size(),Error::kPlacement);
+            Require(jump && jump->target==*switch_statements_[*slot] && origin.value<tree_.origins.size(),Error::kPlacement);
             const auto* edge=std::get_if<EdgeOrigin>(&tree_.origins[origin.value]);Require(edge && edge->edge==evidence.edge,Error::kPlacement);
             flow_.controls[offset]=origin;flow_.control_statements[offset]=statement;
-          }else {Require(evidence.kind==SwitchPortKind::kFallThrough,Error::kControl);flow_.switch_controls[offset]=1;}
+          } else {
+            Require(evidence.kind == SwitchPortKind::kFallThrough,Error::kControl);
+            const auto& proof = *control_.switches;
+            const auto& arc = graph_.edges[evidence.edge.value];
+            const auto& owner = proof.blocks[arc.source.value];
+            Require(owner && owner->region == evidence.region,Error::kControl);
+            if (owner->tail) {
+              const auto& group = proof.regions[evidence.region];
+              const auto next = *owner->tail + 1;
+              Require(next <= group.tails.size() &&
+                      (next == group.tails.size() ? group.follow : group.tails[next]) == arc.target,
+                      Error::kControl);
+            }
+            flow_.switch_controls[offset] = 1;
+          }
           cursor=entry_break ? std::nullopt : node.next;continue;
         }
         if(std::holds_alternative<RegionControl>(node.synthetic) || std::holds_alternative<RegionTransfer>(node.synthetic)) {
@@ -739,12 +755,39 @@ class FlowCheck {
     const auto& outer = sequences_.Block(parent);
     Require(child < outer.child_count && !switch_statements_[index],
             Error::kSequence);
-    const auto statement = sequences_.Child(outer.first_child + child++);
+    if (region.miss_break) {
+      Require(region.miss_break->port < proof.ports.size(),Error::kControl);
+      const auto& miss = proof.ports[region.miss_break->port];
+      Require(miss.region == index && miss.kind == SwitchPortKind::kMissBreak &&
+              !region.tails.empty(),Error::kControl);
+    }
+    auto statement = sequences_.Child(outer.first_child + child++);
+    auto enclosing = outer.scope;
+    for (auto i = region.tails.size(); i-- > 0;) {
+      const auto& wrapper = sequences_.Block(statement);
+      Require(wrapper.child_count && tree_.scopes[wrapper.scope.value].parent == enclosing,
+              Error::kPlacement);
+      const auto slot = proof.WrapperSlot(index,i);
+      const auto tail = region.tails[i];
+      Require(tail.value < proof.blocks.size() && proof.blocks[tail.value] &&
+              proof.blocks[tail.value]->region == index && proof.blocks[tail.value]->tail == i &&
+              slot < switch_statements_.size() && !switch_statements_[slot],Error::kControl);
+      switch_statements_[slot] = statement;
+      Require(pending < tasks_.size(),Error::kResourceLimit);
+      tasks_[pending++] = {ControlId{region.tails[i].value},statement,1};
+      const auto inner = sequences_.Child(wrapper.first_child);
+      Require(tree_.statements[inner.value].origin == tree_.statements[statement.value].origin,
+              Error::kPlacement);
+      statement = inner;
+      enclosing = wrapper.scope;
+    }
     const auto* syntax =
         std::get_if<SwitchStmt>(&tree_.statements[statement.value].statement);
     Require(syntax, Error::kPlacement);
     const auto& clauses = sequences_.Block(syntax->body);
     Require(clauses.child_count >= region.clause_count, Error::kSequence);
+    if (!region.tails.empty())
+      Require(tree_.scopes[clauses.scope.value].parent == enclosing,Error::kPlacement);
     std::optional<analysis::EdgeId> default_exit;
     // Check the emitted order independently of the planner's reverse
     // layout pass. Empty labels must all reach the same physical body.
@@ -795,7 +838,8 @@ class FlowCheck {
         if (miss_in_default)
           default_exit = t.miss;
         else if (clause->missed) edges_->Decision(t.miss, *clause->missed, false);
-        else edges_->Consume(t.miss, BlockStmt{}, empty);
+        else if (!region.miss_break || proof.ports[region.miss_break->port].edge != t.miss)
+          edges_->Consume(t.miss, BlockStmt{}, empty);
         const auto& cmp = SwitchComparison(tree_, *clause);
         (void)cmp;
       } else {
@@ -833,7 +877,8 @@ class FlowCheck {
           if (test && proof.clauses[*test].test->branch == op) continue;
           DecisionOperation(op, parent, child - 1);
         }
-      if (!test) {
+      if (!test && (!region.miss_break ||
+          proof.ports[region.miss_break->port].edge != block.first_edge)) {
         std::uint32_t empty = 0;
         edges_->Consume(block.first_edge, BlockStmt{}, empty);
       }
@@ -842,9 +887,12 @@ class FlowCheck {
       const auto next = graph_.edges[edge.value].target;
       if (!proof.blocks[next.value] ||
           proof.blocks[next.value]->region != index ||
-          proof.blocks[next.value]->clause) {
+          !proof.blocks[next.value]->Dispatch()) {
         if (cursor < end && !proof.clauses[cursor].test) ++cursor;
         Require(cursor == end && (default_body ? default_body : region.follow) == next,
+                Error::kControl);
+        Require(region.miss_break.has_value() == (!region.tails.empty() && !default_body) &&
+                (!region.miss_break || proof.ports[region.miss_break->port].edge == edge),
                 Error::kControl);
         break;
       }
@@ -852,9 +900,9 @@ class FlowCheck {
     }
     // Matched arms still terminate or fall through only to their proved
     // successor case. The optional last clause owns the sole direct miss.
-    Require(clauses.child_count == region.clause_count + default_exit.has_value(),
+    Require(clauses.child_count == region.clause_count + (default_exit || region.miss_break),
         Error::kSequence);
-    if (default_exit) {
+    if (default_exit || region.miss_break) {
       const auto id = sequences_.Child(clauses.first_child + region.clause_count);
       const auto& statement = tree_.statements[id.value];
       const auto* clause = std::get_if<SwitchCaseStmt>(&statement.statement);
@@ -864,9 +912,17 @@ class FlowCheck {
       const auto& body = sequences_.Block(clause->body);
       Require(tree_.scopes[body.scope.value].parent == clauses.scope &&
               tree_.statements[clause->body.value].origin == statement.origin, Error::kPlacement);
-      std::uint32_t offset = 0;
-      edges_->Consume(*default_exit, body, offset);
-      Require(offset == body.child_count, Error::kSequence);
+      if (region.miss_break) {
+        const auto port = region.miss_break->port;
+        Require(!default_body && (!default_exit || proof.ports[port].edge == *default_exit),
+                Error::kControl);
+        Require(pending < tasks_.size(), Error::kResourceLimit);
+        tasks_[pending++] = {ControlId{static_cast<std::uint32_t>(graph_.blocks.size()+port)},clause->body,0};
+      } else {
+        std::uint32_t offset = 0;
+        edges_->Consume(*default_exit, body, offset);
+        Require(offset == body.child_count, Error::kSequence);
+      }
     }
   }
   analysis::WorkBlockId SourceBlock(const ControlNode& node) const {
