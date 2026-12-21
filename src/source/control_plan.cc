@@ -329,21 +329,20 @@ class MethodAnalysisContext::StructuralRecovery final {
  private:
   void ResolveConflict(ControlFailure initial) {
     std::optional<ControlFailure> conflict{initial};
-    std::pmr::vector<std::uint8_t> marks{&scratch_};
     const auto retry = [&] {
+      claims_.resize(exit_);
       // The follow and predicate walks normally borrow the ownership
       // bitmap. On a retry retain the previous claims until their inputs
       // have been compared. Both walks clear all their temporary marks.
-      marks.resize(exit_);
       changes_.resize(exit_ + 1);
       changed_decision_ = changed_follow_ = false;
-      owned_.swap(marks);
+      invalidated_ = 0;
+      owned_.swap(claims_);
       Postdominators(); CompleteFollows(); Decisions();
-      owned_.swap(marks);
+      owned_.swap(claims_);
       // Identical inputs reproduce the original typed refusal.
       if (!changed_decision_ && !changed_follow_) return conflict;
-      const auto restart = FirstChangedRegion();
-      if (restart && RewindTo(*restart)) return Regions(nullptr, restart);
+      if (const auto restart = RewindDirty(invalidated_)) return Regions(nullptr, restart);
       ResetLayout();
       return Regions();
     };
@@ -420,29 +419,14 @@ class MethodAnalysisContext::StructuralRecovery final {
     tasks_.clear();
     pending_ = 0;
   }
-  std::optional<std::uint32_t> FirstChangedRegion() const {
-    // Operand claims immediately follow their decision head. Fold their
-    // invalidations back into that cursor even when a changed internal
-    // prefix left the head's join and tail certificate unchanged.
-    std::optional<std::uint32_t> first;
-    bool dirty = false;
-    auto id = last_owned_;
-    for (auto left = covered_; left; --left) {
-      const auto& owner = owners_[id];
-      dirty |= (changes_[id] & (kAncestryChanged | kDecisionChanged)) != 0;
-      if (const auto& decision = predicates_.Decision(id); !dirty && decision) {
-        const auto block = graph_.Node({id});
-        const auto shared = graph_.Arc({block.first_arc.value +
-            (decision->evaluate_on_taken ? 1U : 0U)}).target.value;
-        dirty = (changes_[shared] | changes_[tasks_[owner.task].stop]) & kAncestryChanged;
-      }
-      if (owner.Cursor() && dirty) {
-        first = id;
-        dirty = false;
-      }
-      id = owner.previous;
+  // Follow and decision publication already visits each dependency.
+  // Mark a prior claim at most once, regardless of how many inputs changed.
+  static constexpr std::uint8_t kDirtyClaim = 2;
+  void InvalidateClaim(std::uint32_t id) {
+    if (claims_[id] == 1) {
+      claims_[id] = kDirtyClaim;
+      ++invalidated_;
     }
-    return first;
   }
   void Schedule(RegionTask task) {
     Require(tasks_.size() < std::numeric_limits<std::uint32_t>::max(), Error::kResourceLimit);
@@ -450,24 +434,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     tasks_.push_back(task);
     pending_ = static_cast<std::uint32_t>(tasks_.size());
   }
-  bool RewindTo(std::uint32_t header) {
-    if (!owned_[header] || !owners_[header].Cursor()) return false;
-    const auto saved = owners_[header];
-    while (last_owned_ != header) UndoClaim();
-    UndoClaim();
-    // All links point backwards. No surviving claim or queued sibling
-    // refers to the discarded suffix. The active task may already have
-    // scheduled children before this cursor, so restore both handles.
-    tasks_.resize(saved.extent);
-    pending_ = saved.pending;
-    active_ = saved.task;
-    return true;
-  }
   std::optional<std::uint32_t> ResumeAt(const ReachingConditions& reaching) {
     // A lexical follow can precede its physical dominator in claim order.
     // Find the earliest affected claim, including any such follow, without
     // scanning the unaffected prefix. Each affected vertex occurs once.
-    constexpr std::uint8_t kDirtyClaim = 2;
     std::size_t remaining = 0;
     for (const auto id : reaching.Affected()) {
       if (owned_[id.value] && reaching.Follow(id.value, tasks_[owners_[id.value].task].stop)) {
@@ -475,14 +445,25 @@ class MethodAnalysisContext::StructuralRecovery final {
         ++remaining;
       }
     }
+    return RewindDirty(remaining);
+  }
+  std::optional<std::uint32_t> RewindDirty(std::size_t remaining) {
     if (!remaining) return {};
+    // Operand claims immediately follow their decision head. Rewind
+    // through that cursor even when only an internal operand changed.
     // UndoClaim clears every temporary mark, including on the cold path.
     while (covered_) {
       const auto id = last_owned_;
       if (owned_[id] == kDirtyClaim) --remaining;
       if (!remaining && owners_[id].Cursor()) {
-        if (RewindTo(id)) return id;
-        break;
+        // The task may have queued children before this cursor. Its
+        // saved handles reference only earlier, still-live task rows.
+        const auto saved = owners_[id];
+        UndoClaim();
+        tasks_.resize(saved.extent);
+        pending_ = saved.pending;
+        active_ = saved.task;
+        return id;
       }
       UndoClaim();
     }
@@ -677,7 +658,10 @@ class MethodAnalysisContext::StructuralRecovery final {
     if (!changes_.empty()) {
       const bool changed = parent_[id] != join || (changes_[join] & kAncestryChanged);
       changes_[id] = changed ? kAncestryChanged : 0;
-      changed_follow_ |= changed;
+      if (changed) {
+        changed_follow_ = true;
+        InvalidateClaim(id);
+      }
     }
     parent_[id] = join;
   }
@@ -692,7 +676,10 @@ class MethodAnalysisContext::StructuralRecovery final {
       changes_[id] = 0;
       if (parent_[id] == join && !(changes_[join] & kAncestryChanged)) return;
       changes_[id] = kAncestryChanged;
-      if (!affected) changed_follow_ = true;
+      if (!affected) {
+        changed_follow_ = true;
+        InvalidateClaim(id);
+      }
     }
     if (!affected) parent_[id] = join;
     regions_.Attach(id, join);
@@ -1025,8 +1012,15 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto node = graph_.Node(edge.source);
       const auto shared = graph_.Arc({node.first_arc.value + (1U - edge.successor)}).target.value;
       const auto candidate = ResolveCandidate(query, edge.target.value);
-      if (!changes_.empty() && !DecisionDirty(query, candidate, edge.target.value, shared)) continue;
       auto& current = predicates_.reductions[i];
+      if (!changes_.empty()) {
+        // The same reduction can acquire a different effective join
+        // when its shared arm or the containing task's stop moves.
+        if (current.decision && claims_[id] &&
+            ((changes_[shared] | changes_[tasks_[owners_[id].task].stop]) & kAncestryChanged))
+          InvalidateClaim(id);
+        if (!DecisionDirty(query, candidate, edge.target.value, shared)) continue;
+      }
       const auto proposal = ReduceDecision(query, candidate, edge, shared);
       if (changes_.empty()) {
         current = proposal;
@@ -1035,6 +1029,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         current = proposal;
         changes_[id] |= kDecisionChanged;
         changed_decision_ = true;
+        InvalidateClaim(id);
       }
     }
     previous_refinement_ = refined_;
@@ -1376,6 +1371,10 @@ class MethodAnalysisContext::StructuralRecovery final {
   std::span<const ControlScopeDemand> scope_demands_;
   PhaseArena scratch_;
   std::pmr::vector<std::uint8_t> roots_{&scratch_}, changes_{&scratch_};
+  // Only allocated on conflicts. While owned_ is scratch for the new
+  // proposal, claims_ holds the previous ownership and its dirty marks.
+  std::pmr::vector<std::uint8_t> claims_{&scratch_};
+  std::size_t invalidated_ = 0;
   std::optional<ControlAnalysisDomain> domain_;
   std::pmr::vector<std::uint32_t> affected_{&scratch_}, multiple_exits_{&scratch_};
   ScopeDemandIndex scopes_{&scratch_};
