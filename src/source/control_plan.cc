@@ -529,7 +529,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         active = remaining->control.node.node;
       }
     }
-    ReachingConditions reaching(*domain_, &scratch_);
+    ReachingProposals reaching(*domain_, boundaries_, &scratch_);
     const bool combine = abrupt_candidate && selected_normal_follow_;
     if (RecoverContinuation(preferred, reaching, active != preferred || combine))
       return;
@@ -634,7 +634,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     return {};
   }
-  bool RecoverContinuation(std::uint32_t target, ReachingConditions& reaching, bool rollback) {
+  bool RecoverContinuation(std::uint32_t target, ReachingProposals<RegionTree>& proposals, bool rollback) {
     const auto candidate = [&](std::uint32_t node) -> std::optional<ControlNodeId> {
       if (roots_[node] || indegree_[node] < 2) return {};
       const auto header = dominance_.Parent(node);
@@ -648,7 +648,8 @@ class MethodAnalysisContext::StructuralRecovery final {
     };
     auto header = candidate(target);
     if (!header) return false;
-    if (!reaching.ExtendDominated(*header, {target}, boundaries_)) return false;
+    if (!proposals.Begin(*header, {target})) return false;
+    const auto& reaching = proposals.Proof();
     auto prefix = covered_;
     try {
       for (;;) {
@@ -661,17 +662,16 @@ class MethodAnalysisContext::StructuralRecovery final {
         if (!failure) return true;
         target = failure->control.node.node;
         header = candidate(target);
-        if (!header || !reaching.ExtendDominated(*header, {target}, boundaries_)) break;
+        if (!header || !proposals.Extend(*header, {target})) break;
       }
     } catch (const ControlFailure&) {
       // This candidate could not preserve a decision prefix.
     } catch (Error error) {
       if (error != Error::kUncoveredBlock) throw;
     }
-    // The accepted contributions belong to this query. Their forced
-    // follows must not survive into a proposal using a different target.
+    // Only Regions invoked with an active proof can see its follows.
+    // Begin discards proposal-specific extensions before the next use.
     if (rollback) {
-      reaching.Reset();
       // Only earlier claims can be reused. The next proposal must
       // rewind to a surviving cursor (which restores its task handles)
       // or take the cold path. Never resume a discarded task directly.

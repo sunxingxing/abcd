@@ -1,5 +1,23 @@
 # Shared abrupt tails and control ownership
 
+## Reusing the first disputed continuation
+
+StructuralRecovery owns one ReachingProposals instance for the duration of
+conflict resolution. Its analysis domain fixes graph identity, revisions,
+entries, indegrees and dominance. Its immutable RegionTree supplies the
+same closed suffixes and SESE cuts across lexical preferences. A repeated
+header and continuation can reuse the first physical proof or its refusal.
+A different pair starts with no committed roles. An invalid domain cannot
+serve a hit.
+
+Layout failure is never memoized. Each retry rechecks the current task
+stops, scope, predicate decisions and physical ownership. Only the initial
+affected list is a stable input to the new placement. Drop any later
+extensions, including their guard roles, before reporting that list. If
+discarded guards have contributed to the shared dominance-ancestor marks,
+clear the union and rebuild it lazily from retained claims. No additional
+per-node storage or graph traversal is needed to replay a single cut.
+
 ## Normal completions after relocation
 
 The recovery projection owns the selected layout for one verified tree.

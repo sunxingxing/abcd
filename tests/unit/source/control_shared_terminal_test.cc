@@ -1093,6 +1093,46 @@ void IncrementalBypassOwnership() {
   };
   auto* memory = std::pmr::get_default_resource();
   ReachingConditions compact(indexed,memory), full(physical,memory);
+  {
+    // A repeated initial cut keeps its physical answer. A second
+    // component and any speculative guards must disappear on restart.
+    Summary summary;
+    ReachingProposals proposals(indexed,summary,memory);
+    Require(proposals.Begin({0},{9}) && !summary.walked_left && !summary.walked_right);
+    const auto cold = ReachingConditions::Analyze(physical,{0},{9},memory);
+    Require(cold && proposals.Extend({11},{14}));
+    Require(proposals.Proof().Follow(11,15) == 14);
+    Require(proposals.Begin({0},{9}) && !proposals.Proof().Follow(11,15));
+    Require(std::ranges::equal(proposals.Proof().Affected(),cold->Affected()));
+    for (unsigned id = 0; id < edges.size(); ++id) {
+      Require(proposals.Proof().Follow(id,9) == cold->Follow(id,9));
+      Require(proposals.Proof().PrivateJoin(id,9) == cold->PrivateJoin(id,9));
+    }
+    // Extension 4 -> 7 prevents sealing 3. The next query materializes
+    // its ancestor marks together with those of the retained component.
+    Require(proposals.Begin({11},{14}) && proposals.Extend({4},{7}));
+    Require(proposals.Extend({0},{9}) && summary.walked_left);
+    summary.walked_left = false;
+    Require(proposals.Begin({11},{14}) && proposals.Proof().Follow(11,15) == 14);
+    Require(!proposals.Proof().Follow(4,15) && !proposals.Proof().Follow(0,15));
+    Require(proposals.Extend({0},{9}) && !summary.walked_left && !summary.walked_right);
+    // An outside contribution to the cut at 9 invalidates header 1.
+    // Count the physical bypass query, not just its final outcome.
+    struct Physical {
+      mutable unsigned visits = 0;
+      bool ClosedBypass(std::uint32_t) const { ++visits; return false; }
+      std::optional<std::uint32_t> LinearJoin(std::uint32_t) const { return {}; }
+    } counted;
+    ReachingProposals retried(indexed,counted,memory);
+    Require(!retried.Begin({1},{9}) && counted.visits);
+    const auto refused = counted.visits;
+    Require(!retried.Begin({1},{9}) && counted.visits == refused);
+    Require(!retried.Extend({11},{14}));
+    Require(retried.Begin({0},{9}) && counted.visits > refused);
+    const auto accepted = counted.visits;
+    Require(retried.Begin({0},{9}) && counted.visits == accepted);
+    Require(!retried.Begin({1},{9}) && retried.Proof().Affected().empty());
+  }
   for (bool inside : {true,false,true}) {
     const ControlNodeId header{inside ? 4U : 11U}, target{inside ? 7U : 14U};
     Require(compact.Extend(header,target) && full.Extend(header,target));
