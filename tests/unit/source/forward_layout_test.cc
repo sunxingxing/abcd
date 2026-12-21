@@ -954,6 +954,38 @@ void QueuedClosedRegions() {
   }
 }
 
+void QueuedSharedContinuation() {
+  const std::array roots{ControlNodeId{0}};
+  std::array<std::uint8_t,10> pinned{};
+  pinned[2] = 1;
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    // Neither arm closes separately. The first join must follow the
+    // throw, and the second diamond must finish before the pinned path.
+    std::vector<Targets> edges{{1,2},{3,4},{},{5,{}},{5,6},{7,8},{},{9,{}},{9,{}},{}};
+    if (mask & 1) std::swap(edges[1][0],edges[1][1]);
+    if (mask & 2) std::swap(edges[4][0],edges[4][1]);
+    if (mask & 4) std::swap(edges[5][0],edges[5][1]);
+    for (bool external : {false,true}) {
+      if (external) edges[2][0] = 9;
+      auto graph = Graph(edges);
+      graph.ops[6].operation = analysis::ValueThrow{};
+      const ControlGraphView view(graph);
+      const auto plan = BuildForwardControlView(view,roots,{},{},{},pinned);
+      VerifyForwardControlView(view,roots,plan);
+      ExecutePlan(graph,plan);
+      const auto& layout = plan.forward_regions->layout;
+      if (external) {
+        // The first join is still private, but its suffix is open.
+        Check(layout.order[2] == ControlNodeId{2});
+      } else {
+        Check(layout.order[5] == ControlNodeId{5} && layout.order[8] == ControlNodeId{9});
+        Check(layout.order.back() == ControlNodeId{2});
+        Check(!layout.targets[5] && !layout.targets[9]);
+      }
+    }
+  }
+}
+
 void MixedCorridorLanding() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 8; ++mask) {
@@ -2150,6 +2182,7 @@ int main() {
   ClosedDecisionArm();
   ClosedArmWithPrivateJoin();
   QueuedClosedRegions();
+  QueuedSharedContinuation();
   MixedCorridorLanding();
   MixedPrivateLanding();
   SiblingDecisionJoins();
