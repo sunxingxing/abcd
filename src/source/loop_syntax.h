@@ -38,6 +38,10 @@ struct LoopHeaderFacts {
   bool exits : 1 = false;
   bool known : 1 = false;
   bool value : 1 = false;
+  // A local break in the final decision reaches the body. Falling
+  // through reaches the explicit loop break instead.
+  bool local_gate : 1 = false;
+  bool invert_completion : 1 = false;
 
   std::optional<bool> Literal() const {
     if (!known) return std::nullopt;

@@ -14,6 +14,14 @@ builder keeps the original body entry and projects the prefix at the selected
 block. Binding, initializer, transition and rendering passes use the same
 block identity. Rendering retains both boundary anchors of each wrapper.
 
+A private labelled decision at the end of the header has a separate proof.
+Its prefix must fall through without any transfer, its two decision arms
+must have opposite literal completions, and the final break must target
+this loop. Leaving the private block reaches the body. Falling through
+the decision reaches the loop exit. The projected flow retains both target
+identities. Only rendering consumes the redundant final break and reverses
+the decision polarity. A continue or a break to another owner is ineligible.
+
 The normal successor of a labelled block may be the first statement of a
 verified update. In that case a local continue reaches the same iteration
 copy and executes the update once. The completion proof checks the exact
