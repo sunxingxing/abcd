@@ -1309,6 +1309,24 @@ void CheckNestedChoice() {
   Check(text.find("} else {") < text.rfind("debugger;"));
   auto direct = t;
   std::swap(direct.children[1],direct.children[2]);
+  for (auto projected : {t,direct}) {
+    // Both alternative discovery and the early shared-join path must
+    // retire the physical break, never the trailing source position.
+    projected.children.insert(projected.children.begin()+7,StmtId{10});
+    projected.statements.push_back({ExpressionStmt{{0}},{0}});
+    ++std::get<BlockStmt>(projected.statements[3].statement).child_count;
+    ++std::get<BlockStmt>(projected.statements[8].statement).first_child;
+    Inputs inputs(projected);
+    inputs.b.omitted[10] = true;
+    const auto recover = [&] {
+      return BuildReadableStatements(projected,inputs.b,inputs.n,inputs.l,nullptr);
+    };
+    const auto choice = recover();
+    Check(choice.statements[3].branch == ReadableBranch::kChoiceElse &&
+          choice.statements[7].omit_break && !choice.statements[10].omit_break);
+    inputs.l.initializer_owners[10] = StmtId{1};
+    Check(recover().statements[3].branch != ReadableBranch::kChoiceElse);
+  }
   const auto direct_text = Print(direct);
   Check(direct_text.find("matched") == std::string::npos);
   Check(direct_text.find("exit") == std::string::npos);
