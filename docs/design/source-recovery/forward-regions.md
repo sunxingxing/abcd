@@ -188,8 +188,9 @@ which transfers can be retired.
 
 A fork may have two private arms whose internal joins cannot be described
 by one normal destination. Before interleaving their ready queues, check
-whether both arms are independently closed. This requires an idle queue,
-no open join, and the existing terminal-region eligibility checks.
+which arms are independently closed. This requires an idle queue and
+the existing terminal-region eligibility checks. An earlier open join
+must remain outside the nested body.
 
 SplitArmIndex walks the existing adjacency on demand. In DFS preorder,
 an arc to an unseen vertex extends the subtree. An arc escaping the
@@ -202,8 +203,15 @@ of edges between two arms. A previously visited component outside the
 current DFS interval conservatively prevents closure.
 
 Store ranks and closure answers in phase scratch. Each queried vertex
-is discovered once, including in nested forks. The closure byte is zero
-for an unproved region. A positive value gives the height of the tree
+is discovered once, including in nested forks. The summary byte is zero
+for an unproved region. With a private root and no escape, an excess
+incoming count marks a suffix containing outside arrivals. Such a suffix
+can be a continuation only when its sibling is independently closed
+and an earlier join is open. Preserve all labels for the outside arrivals.
+An exchange of edges across the arms fails the independent closure
+check even when every individual indegree is unchanged.
+
+A positive height in the same byte gives the height of the tree
 of independent decisions, treating an unresolved crossing as a leaf.
 This measures candidate nesting only. It cannot predict the final depth
 of expressions or statements inside a crossing.
