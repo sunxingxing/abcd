@@ -658,6 +658,25 @@ void SequentialGuardCuts() {
     auto bad = plan;
     bad.nodes[0].next = ControlId{5};
     Refuses([&]{VerifyForwardControlView(view,roots,bad);},ControlError::kInvalidGraph);
+
+    // Pinning the final landing forbids the diamond, not the two
+    // independent guards. Each split must preserve that landing's owner.
+    std::array<std::uint8_t,8> pinned{};
+    pinned[7] = 1;
+    const auto partial = BuildForwardControlView(view,roots,{},{},{},pinned);
+    VerifyForwardControlView(view,roots,partial);
+    ExecutePlan(graph,partial);
+    const auto& kept = partial.forward_regions->layout;
+    Check(kept.order == layout.order && kept.decisions.size() == 2);
+    Check(kept.decisions[0] == layout.decisions[0] && kept.decisions[1] == layout.decisions[1]);
+    Check(!kept.targets[3] && !kept.targets[5] && kept.targets[7]);
+    pinned[3] = 1;
+    const auto bounded = BuildForwardControlView(view,roots,{},{},{},pinned);
+    VerifyForwardControlView(view,roots,bounded);
+    ExecutePlan(graph,bounded);
+    const auto& outside = bounded.forward_regions->layout;
+    Check(outside.targets[3] && !outside.targets[5] && outside.targets[7]);
+    Check(outside.decisions.size() == 1 && outside.decisions.front() == layout.decisions[1]);
   }
 }
 
