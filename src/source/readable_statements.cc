@@ -1372,7 +1372,10 @@ struct Continuations {
             return {};
           return Choice{OnlyExit(arm,owner) ? Style::kNegatedChain : Style::kElseSuffix,1,*site};
         }
-        if (!extended) {
+        // A projected gate and an already joined gate use the same
+        // completion partition. The terminal action remains braced.
+        if (!extended || (facts[arm.value].plain_scope && tree.capture_scope != block->scope &&
+                          !facts[arm.value].projected_declaration)) {
           if (auto choice = partition(arm,*block,*site)) return choice;
         }
       }
@@ -1404,7 +1407,10 @@ struct Continuations {
       arm = facts[id.value].parent;
       leaf = false;
     }
-    if (choice.branch == Style::kElseSuffix) Row(choice.site).omit_break = true;
+    // The partition already owns its individual exits. Its physical
+    // tail may be an unrelated break, return or throw and must survive.
+    if (choice.branch == Style::kElseSuffix && !choice.terminal)
+      Row(choice.site).omit_break = true;
   }
   // Reduce a two-outcome region using the existing statement edges. A hit
   // exits owner; a miss tries the next sibling. Descending into an arm
@@ -1995,8 +2001,7 @@ struct Continuations {
         row.exit_in_alternate = choice.inverted;
         if (choice.branch == Style::kGuardGroup || choice.branch == Style::kElseSuffix ||
             choice.branch == Style::kNegatedChain) {
-          if (choice.terminal) row.branch = choice.link ? Style::kElseLink : choice.branch;
-          else CommitConjunction(test,choice);
+          CommitConjunction(test,choice);
           continue;
         }
         const auto arm = choice.Arm(branch);

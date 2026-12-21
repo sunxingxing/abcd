@@ -745,3 +745,10 @@ Adjacent guards test the conjunction of their miss conditions. Record
 each physical hit direction independently and preserve prefix effects
 inside the original arm. Exception handlers, iterator cleanup, moved
 tails and nonempty opposite arms cannot be assumed transparent.
+
+A chain extended through an empty projected arm can end in the same
+closed partition as a chain joined earlier. Recover the selected arm at
+each level from the partition site, even for opposite gate polarities.
+The partition owns its outgoing edges. The chain only owns the operand
+links and the outer miss. In particular its final physical statement is
+not an additional jump to retire.
