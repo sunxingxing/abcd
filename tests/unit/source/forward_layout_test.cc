@@ -920,6 +920,40 @@ void ClosedArmWithPrivateJoin() {
   }
 }
 
+void QueuedClosedRegions() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    // The pinned sibling waits in FIFO. Both children of 1 have
+    // private joins. One of them can also throw before its join.
+    std::vector<Targets> edges{{1,2},{3,4},{},{5,6},{7,8},{9,{}},{9,10},
+                               {11,{}},{11,{}},{},{},{}};
+    if (mask & 1) std::swap(edges[1][0],edges[1][1]);
+    if (mask & 2) std::swap(edges[3][0],edges[3][1]);
+    if (mask & 4) std::swap(edges[6][0],edges[6][1]);
+    auto graph = Graph(edges);
+    graph.ops[10].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    std::array<std::uint8_t,12> pinned{};
+    pinned[2] = 1;
+    const auto plan = BuildForwardControlView(view,roots,{},{},{},pinned);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& order = plan.forward_regions->layout.order;
+    Check(order[2].value == *edges[1][0] && order.back() == ControlNodeId{2});
+    Check(std::ranges::find(order,ControlNodeId{10}) < std::ranges::find(order,ControlNodeId{9}));
+
+    // One input from outside makes the join non-private. Neither
+    // child may displace the queued sibling as a closed region.
+    edges[2][0] = 9;
+    const auto shared = Graph(edges);
+    const ControlGraphView external(shared);
+    const auto open = BuildForwardControlView(external,roots,{},{},{},pinned);
+    VerifyForwardControlView(external,roots,open);
+    ExecutePlan(shared,open);
+    Check(open.forward_regions->layout.order[2] == ControlNodeId{2});
+  }
+}
+
 void MixedCorridorLanding() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 8; ++mask) {
@@ -2115,6 +2149,7 @@ int main() {
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
   ClosedArmWithPrivateJoin();
+  QueuedClosedRegions();
   MixedCorridorLanding();
   MixedPrivateLanding();
   SiblingDecisionJoins();

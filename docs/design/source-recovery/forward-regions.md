@@ -32,6 +32,14 @@ an outer label if its source cannot join the decision. Interior summaries
 always use the immutable indegree, even when only one input remains.
 More than one landing edge proves a fork behind a linear evaluation prefix.
 
+When unrelated work is ready, retain the existing straight or tree
+terminal preference. If neither arm qualifies, a normal fork can still
+close both arms together when each has a unique entry and contributes
+zero normal edges after composing private joins. There is no landing to
+enqueue. Reserve mixed joins on the same local stack and resume the FIFO
+only after both arms terminate. An external input to a join prevents this
+proof even if its source has already executed.
+
 Outer joins can wait for inputs while an inner region is reduced. Their
 number is irrelevant to the local proof. A pending vertex has at least
 one predecessor outside the unplaced subtree, so its full indegree
