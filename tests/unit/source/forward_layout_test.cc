@@ -676,6 +676,43 @@ void NestedPrivateLandings() {
   }
 }
 
+void DeferredPrivateLanding() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 32; ++mask) {
+    // Both inputs to 6 can be ready while the abrupt leaf 7 is
+    // pending. The private continuation must follow 7 in either arm.
+    std::vector<Targets> edges{{1,2},{3,4},{8,9},{6,{}},{5,7},{6,{}},
+                               {10,{}},{},{10,{}},{10,{}},{}};
+    unsigned bit = 1;
+    for (unsigned i : {0U,1U,2U,4U}) {
+      if (mask & bit) std::swap(edges[i][0],edges[i][1]);
+      bit <<= 1;
+    }
+    auto graph = Graph(edges);
+    if (mask & 16) graph.ops[7].operation = analysis::ValueThrow{};
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    const unsigned fork = mask & 1 ? 4 : 1;
+    Check(layout.scopes.empty() && layout.decisions == std::vector<ForwardDecisionRegion>{{0,10,true}});
+    Check(layout.local_joins == std::vector<ForwardLocalJoin>{{fork,fork+5}});
+    Check(layout.order[fork+5] == ControlNodeId{6} && !plan.nodes[7].next);
+
+    // The other arm can enter 6 directly. The first fork then owns
+    // only two of its three inputs and cannot reserve it locally.
+    edges[8][0] = 6;
+    const auto shared = Graph(edges);
+    const ControlGraphView outside(shared);
+    const auto retained = BuildForwardControlView(outside,roots);
+    VerifyForwardControlView(outside,roots,retained);
+    ExecutePlan(shared,retained);
+    const auto& original = retained.forward_regions->layout;
+    Check(original.order[2].value == *edges[0][1]);
+  }
+}
+
 void MixedPrivateLanding() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 32; ++mask) {
@@ -1832,6 +1869,7 @@ int main() {
   ProjectedCompletionPreference();
   PrivateFanIn();
   NestedPrivateLandings();
+  DeferredPrivateLanding();
   MixedPrivateLanding();
   SiblingDecisionJoins();
   SequentialDecisionJoins();

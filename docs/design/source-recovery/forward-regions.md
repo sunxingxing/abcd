@@ -10,13 +10,18 @@ ready queue would interleave the first fork with its sibling. With no
 unrelated ready work or pending joins, summarize each private subtree by
 its first shared destination and the number of physical edges entering it.
 At a vertex with multiple inputs the summary normally stops. When a
-private prefix accounts for every incoming edge and has no abrupt leaf,
-its last incoming edge completes the entire prefix. Compose the cached
-summary of this join into the prefix and continue to the next cut. This
+private prefix accounts for every incoming edge, compose the cached
+summary of its join into the prefix and continue to the next cut. This
 also handles successive private diamonds under either branch. The idle
 target column records whether a fork has already been absorbed and whether
-a path can terminate early. Each entry is cleared at placement, before
-any lexical labels are allocated. The reverse census must still prove
+a path can terminate early. For a mixed prefix, the idle opening column
+maps the fork to its join. Only during placement of an accepted enclosing
+region does this reserve a slot below both arms on the local stack.
+The last incoming edge still updates the physical entry census but does
+not enqueue a second copy. Placement requires zero outstanding inputs.
+This keeps pending returns and throws inside the prefix, including when
+the last normal input arrives first. Both scratch entries are cleared at
+placement, before any lexical labels are allocated. The reverse census must still prove
 each local join and its exact interval independently. A return or
 throw contributes zero normal edges and retains its payload. An unknown
 sink, repeated target, pinned site, lexical store, incompatible completion
