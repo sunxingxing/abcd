@@ -190,11 +190,21 @@ edge and fault traces against the original graph.
 
 The ready walk retains all capture and activation ordering constraints.
 Each deferred capture adds a placement dependency to its declaration.
-Cross-component dependencies are rejected during that walk. Before
-reusing the component column for projected completion facts, save the
-declaration's component by value. Leave that component to the lexical
-planner. In the reverse census each remaining site reads its original
-component before writing its own completion fact.
+Cross-component dependencies are rejected during that walk. Once the
+order is final, mark the declaration and each capture in the retired
+component column. Each site consumes its marker before the reverse
+census overwrites it with projected completion facts. No decision can
+hide an endpoint. A decision may land at a capture because the landing
+stays in the enclosing sequence. A declaration landing is reserved for
+its lexical scope.
+
+This allows independent decisions before, between and after captures
+in one component. The original dependency walk checks every capture
+rank precedes the declaration. The earliest rank constrains the scope
+opening independently of ordinary transfers. After interval closure
+the planner checks the declaration still owns a scope beginning no
+later than that earliest rank. Cell lifetime validation remains with
+the function builder.
 
 A grouped interval is eligible only when the ordered activation groups
 agree on every physical edge, including the edge to the landing. A failed
