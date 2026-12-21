@@ -358,11 +358,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           }
         }
         // When FIFO would interleave the first fork with its sibling,
-        // drain the two private arms in source-edge order. The landing
-        // must be reached by exactly their physical edges. Do not change
-        // ordering across a projection, activation, pin or pending join.
+        // drain the two private arms in source-edge order. A pending
+        // join can only be the region's own exclusive continuation.
+        // Earlier arrivals retain their original lexical owner.
         if (terminal_regions && !projected && !selected && !store && !drain &&
-            head == tail && local == size && !open_joins && !blocked(id) &&
+            head == tail && local == size && open_joins <= 1 && !blocked(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors &&
             ControlCompletions(node).AllowsLinearRegion(node)) {
           const auto a = graph.Arc(node.first_arc).target;
@@ -372,7 +372,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             const auto left = landing(a);
             // Multiple incoming edges from this subtree prove there is
             // a fork even behind a prefix of linear evaluation sites.
-            if (!left.first && (traits(a) & has_private_join) && !blocked(b)) {
+            if (!open_joins && !left.first && (traits(a) & has_private_join) && !blocked(b)) {
               // Every normal path rejoins inside the first arm, and
               // every leaf then returns or throws. The only remaining
               // continuation is the original opposite edge. Keep it
@@ -383,8 +383,12 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
                 (left.first > 1 || (traits(a) & has_private_join) ||
                  graph.Successors(a).arc_count == analysis::kMaxNormalSuccessors)) {
               const auto right = landing(b);
-              if (left.target == right.target &&
-                  left.first + right.first == pending[left.target.value].value) {
+              // The summary used immutable entry counts for every
+              // interior proof. Only the exclusive stop may have seen
+              // external arrivals. Account for all remaining edges.
+              const auto stop = left.target.value;
+              if (left.target == right.target && (!open_joins || first[stop]) &&
+                  left.first + right.first == incoming[stop]) {
                 finish = left.target;
                 drain = true;
               }
