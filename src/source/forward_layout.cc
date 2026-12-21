@@ -335,6 +335,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         while (local < size && grouped.Taken(ready[local])) ++local;
         if (!next && local == size) {
           store.reset();
+          // A private arm may finish before older FIFO work. Its
+          // sibling is already queued and no longer marks a local cut.
+          finish.reset();
           drain = false;
           if (head == tail) break;
         }
@@ -475,7 +478,22 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
                 // successive joins. No edge may escape to queued work.
                 // The summary visits both private arms before it can
                 // close. Read their cached traits only after that proof.
-                drain = !landing(id).first && (!projected || paired_decisions(a,b));
+                const auto whole = landing(id);
+                if (!whole.first) {
+                  drain = !projected || paired_decisions(a,b);
+                } else if (whole.target.value < size && pending[a.value].value == 1 &&
+                           pending[b.value].value == 1 && paired_decisions(a,b)) {
+                  // A real landing proves both private summaries were
+                  // visited, even if a later join has an outside input.
+                  // Only a zero-contribution arm may leave the queue.
+                  // Keep the open arm behind all its earlier siblings.
+                  const bool closed_a = !result.scopes[a.value].first;
+                  const bool closed_b = !result.scopes[b.value].first;
+                  if (closed_a != closed_b) {
+                    finish = closed_a ? b : a;
+                    drain = true;
+                  }
+                }
               }
             }
           }
