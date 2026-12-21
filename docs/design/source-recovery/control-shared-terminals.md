@@ -685,3 +685,10 @@ terminal choice must account for all uses of the owner label. Stage the
 choice IDs and commit only after checking the entire partition. A fallthrough
 arm, competing projection, or different successor preserves the original
 layout. Methods without an eligible handler skip this label scan.
+
+CompletionSite resolves a block tail through the same binding boundaries
+for catch partitions, nested decisions, joined predicates and ordinary
+alternatives. A populated action stages its physical jump ID in the existing
+choice slot. Predicate choices retain the original decision ID. A closed
+partition validates every leaf before changing any branch layout. No
+additional statement index or copy of the projected list is needed.
