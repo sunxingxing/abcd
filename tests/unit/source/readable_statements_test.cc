@@ -825,6 +825,34 @@ void CheckTerminalContinuations() {
     Check(text.find("exit") == std::string::npos && text.find("debugger;") < text.find(" || ") &&
           text.find(" || ") < text.find("throw makeError(") && text.find("throw ") == text.rfind("throw ") &&
           text.find("throw ") < text.find("return;") && text.find("return;") != std::string::npos);
+    // A && (B || C) || D. All three hits transfer to the same throwing
+    // expression. The statement table is deliberately not in source order.
+    auto nested = guards;
+    nested.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+    nested.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+    nested.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+    nested.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    nested.children = {{1},{6},{3},{2},{8},{5},{11},{13},{10},{4},{15}};
+    nested.statements[7].statement = BlockStmt{{3},6,2};
+    nested.statements[9].statement = BlockStmt{{4},8,1};
+    nested.statements.insert(nested.statements.end(),{
+        {IfStmt{{4},{12},{}},{0}}, {BlockStmt{{5},9,1},{0}},
+        {IfStmt{{5},{14},{}},{0}}, {BlockStmt{{6},10,1},{0}},
+        {BreakStmt{{1},LabelId{0}},{0}}});
+    const auto terms = Plan(nested);
+    Check(terms.statements[1].omit_label && terms.statements[2].branch == ReadableBranch::kTerminalTerm &&
+          terms.statements[8].branch == ReadableBranch::kTerminalLeaf &&
+          terms.continuation[8] == StmtId{6} && terms.statements[6].branch == ReadableBranch::kMoved);
+    const auto combined = Print(nested);
+    Check(combined.find("if ((true) && ((false) || (true)) || (false)) {") != std::string::npos &&
+          combined.find("exit") == std::string::npos && combined.find("throw makeError(") != std::string::npos &&
+          combined.find("throw ") == combined.rfind("throw "));
+    std::swap(nested.children[2],nested.children[3]);
+    Check(Plan(nested).statements[6].branch != ReadableBranch::kMoved);
+    std::swap(nested.children[2],nested.children[3]);
+    nested.statements[5].statement = DebuggerStmt{};
+    Check(Plan(nested).statements[6].branch != ReadableBranch::kMoved);
+
     // The second condition cannot be moved across the intervening effect.
     std::swap(guards.children[2],guards.children[3]);
     const auto separate = Plan(guards);

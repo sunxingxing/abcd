@@ -4626,11 +4626,25 @@ class TreePrinter {
       predicate(false);
       return;
     }
-    if (rewrite == ReadableBranch::kDisjunct || rewrite == ReadableBranch::kNegatedDisjunct ||
+    const bool terminal = rewrite == ReadableBranch::kTerminalTerm ||
+        rewrite == ReadableBranch::kTerminalLeaf;
+    if (terminal || rewrite == ReadableBranch::kDisjunct || rewrite == ReadableBranch::kNegatedDisjunct ||
         rewrite == ReadableBranch::kPredicateTerm || rewrite == ReadableBranch::kGuardGroup) {
       const bool group = rewrite == ReadableBranch::kGuardGroup;
-      const bool nested = group || rewrite == ReadableBranch::kPredicateTerm;
-      if (group) Append(row.join_previous ? "(" : "if (!((");
+      const bool nested = group || rewrite == ReadableBranch::kPredicateTerm ||
+          rewrite == ReadableBranch::kTerminalTerm;
+      if (terminal) {
+        Append(row.join_previous ? " || (" : "if ((");
+        if (!row.join_next) {
+          Push(std::string_view("}"));
+          Push(Indent{at.depth});
+          Push(std::string_view("\n"));
+          Push(Statement{Variables().readable.continuation[at.id.value], at.depth + 1,
+                         BlockForm::kBraced, true});
+          Push(Indent{at.depth + 1});
+          Push(std::string_view(") {\n"));
+        }
+      } else if (group) Append(row.join_previous ? "(" : "if (!((");
       else Append(row.join_previous ? " || (" : "(");
       if (node.alternate)
         Push(ElideStatement{row.exit_in_alternate ? node.consequent : *node.alternate});
@@ -5713,6 +5727,7 @@ class TreePrinter {
                     std::uint32_t after = 0) {
     const auto& row = Variables().readable.statements[child.value];
     if ((row.branch == ReadableBranch::kGuardSuffix || row.branch == ReadableBranch::kSharedCondition ||
+         row.branch == ReadableBranch::kTerminalTerm || row.branch == ReadableBranch::kTerminalLeaf ||
          row.branch == ReadableBranch::kMatchNext ||
          row.branch == ReadableBranch::kMatchTest || row.branch == ReadableBranch::kMatchThen) &&
         (row.join_previous || row.join_next)) {
