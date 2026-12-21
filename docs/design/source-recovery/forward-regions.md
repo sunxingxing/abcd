@@ -184,6 +184,31 @@ A rejected summary, cleanup barrier or two contributing arms cannot
 authorize this partial placement. The reverse census still decides
 which transfers can be retired.
 
+### Independent regions with multiple internal landings
+
+A fork may have two private arms whose internal joins cannot be described
+by one normal destination. Before interleaving their ready queues, check
+whether both arms are independently closed. This requires an idle queue,
+no open join, and the existing terminal-region eligibility checks.
+
+SplitArmIndex walks the existing adjacency on demand. In DFS preorder,
+an arc to an unseen vertex extends the subtree. An arc escaping the
+subtree must lead to an earlier rank. Propagate the minimum such rank
+on frame return, with zero reserved for an unsafe site. Once escape is
+excluded, summing original indegree minus outdegree over the subtree
+counts incoming boundary edges exactly. Require one such edge and one
+predecessor at the root. Equal counts alone cannot exclude an exchange
+of edges between two arms. A previously visited component outside the
+current DFS interval conservatively prevents closure.
+
+Store ranks and closure answers in phase scratch. Each queried vertex
+is discovered once, including in nested forks. Suspend the second ready
+entry using the idle first-arrival slot of its unique predecessor edge.
+Resume it only when the first arm exhausts its ready work. Each arm
+retains its internal queue policy and all unresolved transfers. The
+ordinary reverse interval census and independent verifier still decide
+which labels and transfers are required. No synthetic join is introduced.
+
 ### Early exits inside an open region
 
 A closed arm may rejoin internally and then return or throw. The other

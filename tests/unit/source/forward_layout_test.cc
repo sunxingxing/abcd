@@ -950,6 +950,60 @@ void ClosedDecisionArm() {
   }
 }
 
+void IndependentSplitRegions() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    // Each of four regions owns two crossing continuations. The
+    // outer two levels must suspend siblings without mixing their
+    // ready queues. The crossings themselves retain their labels.
+    std::vector<Targets> edges{{1,2},{3,4},{5,6}};
+    for (unsigned i = 0; i < 4; ++i) edges.push_back({7+4*i,8+4*i});
+    for (unsigned i = 0; i < 4; ++i) {
+      edges.push_back({9+4*i,10+4*i});
+      edges.push_back({10+4*i,9+4*i});
+      edges.push_back({});
+      edges.push_back({});
+    }
+    for (unsigned i = 0; i < 4; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& order = plan.forward_regions->layout.order;
+    for (unsigned side = 0; side < 2; ++side) {
+      const auto arm = *edges[0][side];
+      const auto base = 1 + 11*side;
+      Check(order[base].value == arm);
+      for (unsigned branch = 0; branch < 2; ++branch) {
+        const auto region = *edges[arm][branch];
+        const auto start = base + 1 + 5*branch;
+        Check(order[start].value == region);
+        for (unsigned offset = 1; offset <= 4; ++offset)
+          Check((order[start+offset].value - 7)/4 == region-3);
+      }
+    }
+    // A protected leaf disqualifies the entire enclosing interval.
+    std::array<std::uint8_t,23> pins{};
+    pins[9] = 1;
+    const auto pinned = BuildForwardControlView(view,roots,{},{},{},pins);
+    VerifyForwardControlView(view,roots,pinned);
+    ExecutePlan(graph,pinned);
+    Check(pinned.forward_regions->layout.order[2].value == *edges[0][1]);
+
+    // Exchange one arc per side. All indegrees are unchanged but the
+    // two arms now have both outgoing and incoming boundary crossings.
+    std::swap(edges[7][0],edges[15][0]);
+    const auto cross = Graph(edges);
+    const ControlGraphView outside(cross);
+    const auto fallback = BuildForwardControlView(outside,roots);
+    VerifyForwardControlView(outside,roots,fallback);
+    ExecutePlan(cross,fallback);
+    Check(fallback.forward_regions->layout.order[2].value == *edges[0][1]);
+  }
+}
+
 void SplitFrontierGuard() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 16; ++mask) {
@@ -2336,6 +2390,7 @@ int main() {
   NestedOpenCuts();
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
+  IndependentSplitRegions();
   SplitFrontierGuard();
   ClosedArmWithPrivateJoin();
   QueuedClosedRegions();
