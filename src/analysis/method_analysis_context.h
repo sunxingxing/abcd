@@ -56,6 +56,7 @@ class MethodAnalysisContext final {
     phased_.reset();
     commits_.reset();
     normal_.reset();
+    postdominators_.reset();
     components_.reset();
   }
   // Only the base copy/Phi SCC map of this immutable graph. A borrow ends
@@ -65,6 +66,11 @@ class MethodAnalysisContext final {
   Components(const ValueProgram&, ValueIdentities& standalone);
   using CommitIndex = std::vector<std::optional<WorkBlockId>>;
   [[nodiscard]] static const CommitIndex* Commits(const ValueProgram&);
+  // Original normal successors with one virtual exit for all terminals.
+  // Borrow until ReleaseFlow or scope exit. Projections and phased views
+  // cannot use this tree. A caller outside this scope owns standalone.
+  [[nodiscard]] static std::variant<const DominatorTree*, DominatorError>
+  NormalPostdominators(const ValueProgram&, DominatorTree& standalone);
   // Promote only when a consumer needs a stable tree across other queries.
   [[nodiscard]] static std::shared_ptr<const DominatorTree> ShareNormalDominators(
       const ValueProgram& program);
@@ -96,6 +102,7 @@ class MethodAnalysisContext final {
   mutable std::optional<CommitIndex> commits_;
   mutable std::optional<ValueUseTopology> checked_;
   mutable std::optional<NormalFlowAnalysis> normal_;
+  std::optional<DominatorTree> postdominators_;
   std::optional<ValueIdentities> components_;
 };
 // Keep the active context if this call is inside an existing method.

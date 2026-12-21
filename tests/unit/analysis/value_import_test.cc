@@ -23,6 +23,25 @@ int main() {
     analysis::detail::NormalValueImport imported(body,input,proof,frame);
     auto* graph = imported.Graph();
     test::Check(graph != nullptr);
+    DominatorTree standalone;
+    const auto post = [&](const ValueProgram& input) {
+      return std::get<const DominatorTree*>(
+          MethodAnalysisContext::NormalPostdominators(input, standalone));
+    };
+    const auto* first = post(*graph);
+    test::Check(first != &standalone && post(*graph) == first);
+    auto other = *graph;
+    test::Check(post(other) == &standalone);
+    test::Check(standalone.nodes.size() == first->nodes.size() &&
+                standalone.nodes.front().parent == first->nodes.front().parent);
+    {
+      MethodAnalysisContext nested(other);
+      test::Check(post(other) != first && post(other) != &standalone);
+      test::Check(post(*graph) == &standalone);
+      ++other.cfg_revision.value;
+      test::Check(post(other) == &standalone);
+    }
+    test::Check(post(*graph) == first);
     const auto tree = MethodAnalysisContext::ShareNormalDominators(*graph);
     test::Check(tree && !VerifyImportedValues(*graph,input,proof,frame));
     test::Check(std::get<ValueSimplifyStats>(imported.Simplify()).removed_ops == 1);
@@ -30,6 +49,7 @@ int main() {
     test::Check(MethodAnalysisContext::ShareNormalDominators(*graph) == tree);
     test::Check(!VerifyValueUses(*graph) && !CheckNormalValueFlow(*graph));
     ++graph->revision.value;
+    test::Check(post(*graph) == &standalone);
     imported.ResumeAfterMotion();
     test::Check(!MethodAnalysisContext::ShareNormalDominators(*graph));
     test::Check(!CheckNormalValueFlow(*graph));

@@ -375,6 +375,20 @@ std::optional<ValueAvailabilityError> CheckNormalValueFlow(const ValueProgram& g
   return {};
 }
 
+std::variant<const DominatorTree*, DominatorError>
+MethodAnalysisContext::NormalPostdominators(const ValueProgram& graph,
+                                             DominatorTree& standalone) {
+  if (!graph.phases.empty()) return DominatorError::kInvalidEdge;
+  auto* scope = Match(graph);
+  if (scope && scope->postdominators_) return &*scope->postdominators_;
+  auto result = BuildValuePostdominators(graph);
+  if (const auto* error = std::get_if<DominatorError>(&result)) return *error;
+  auto& tree = std::get<DominatorTree>(result);
+  if (scope) return &scope->postdominators_.emplace(std::move(tree));
+  standalone = std::move(tree);
+  return &standalone;
+}
+
 std::shared_ptr<const DominatorTree> MethodAnalysisContext::ShareNormalDominators(
     const ValueProgram& graph) {
   auto* scope = Match(graph);
