@@ -39,6 +39,18 @@ extension paths, stopping at an initial mark or a previously cleared
 ancestor. The retained prefix stays indexed. Changing the physical cut
 clears both classes before the next query.
 
+### Restart after withdrawing a proposal
+
+A failed layout can leave just a prefix of the ownership chain. When a
+combined preference or a new direct follow changes only queued work,
+the task stack tip from the rejected suffix is no longer trustworthy.
+Rewind to the last surviving cursor and replay that cursor with its saved
+task extent and pending link. Interior predicate operands have no cursor,
+so the rewind includes their decision head. With no surviving cursor,
+start from the projection entries. For an indirect guard that can affect
+a different decision head, retain the full restart when there is no known
+affected owner. The verifier still visits the entire selected graph.
+
 ## Normal completions after relocation
 
 The recovery projection owns the selected layout for one verified tree.
