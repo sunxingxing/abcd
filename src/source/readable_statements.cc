@@ -1512,19 +1512,40 @@ struct Continuations {
         for (auto i=start; i+1<tests.size(); ++i) tests[i].second.link = true;
         return true;
       };
-      bool safe = true;
-      for (unsigned i = 0; i < block->child_count; ++i) {
-        const auto child = At(*block,i);
-        const auto style = Row(child).branch;
-        // Existing prefix guards enclose all following choices.
-        if ((style == Style::kGuardSuffix && (!nested || !tests.empty())) ||
-            style == Style::kExitTail ||
-            style == Style::kGuardTail || style == Style::kMatchLoop ||
-            style == Style::kMatchBody || style == Style::kSearchMiss ||
-            style == Style::kSearchElse || style == Style::kCaseTail ||
-            (!tests.empty() && !GuardDeclaration(child,block->scope))) { safe = false; break; }
-        if (i+1 < block->child_count) collect(child);
-      }
+      // A choice moves a whole suffix into its miss arm. Apply the
+      // same scope and completion checks to the owner and to its arms.
+      // A previously folded guard can stay there if its original edge
+      // bypasses exactly this suffix. Its exit is already in removed.
+      std::size_t retained_guards = 0;
+      const auto scan = [&](const BlockStmt& list, unsigned first, unsigned end,
+                            bool owner) {
+        const auto start = tests.size();
+        for (unsigned i=first; i<end; ++i) {
+          const auto child = At(list,i);
+          const auto style = Row(child).branch;
+          const bool moved = tests.size() != start;
+          if (style == Style::kExitTail || style == Style::kGuardTail ||
+              style == Style::kMatchLoop || style == Style::kMatchBody ||
+              style == Style::kSearchMiss || style == Style::kSearchElse ||
+              style == Style::kCaseTail || (moved && !GuardDeclaration(child,list.scope)))
+            return false;
+          if (style == Style::kGuardSuffix) {
+            if (owner && !nested) return false;
+            if (moved) {
+              const auto* guard = Get<IfStmt>(child);
+              if (!owner || tree.capture_scope == list.scope || !guard ||
+                  guard->alternate || !Clear(child) ||
+                  Row(child).join_next || Row(child).join_previous || i+1 == end ||
+                  !OnlyExit(guard->consequent,id)) return false;
+              ++retained_guards;
+              continue;
+            }
+          }
+          if (i+1 < end) collect(child);
+        }
+        return true;
+      };
+      bool safe = scan(*block,0,block->child_count,true);
       const bool ladder = safe && link_list(id,*block,block->child_count,0);
       // A choice ending in a direct exit bypasses the owner's suffix.
       // Earlier exits in that same arm therefore skip only its local tail.
@@ -1551,21 +1572,7 @@ struct Continuations {
         const auto before = tests.size();
         auto end = inner.child_count-1;
         while (end>first && Hidden(At(inner,end-1))) --end;
-        for (unsigned i=first; i<end; ++i) {
-          const auto child = At(inner,i);
-          const auto style = Row(child).branch;
-          // Never cut through a suffix already owned by a different
-          // rewrite. Only the part following a new choice changes scope.
-          if (style == Style::kExitTail || style == Style::kGuardTail ||
-              style == Style::kMatchLoop || style == Style::kMatchBody ||
-              style == Style::kSearchMiss || style == Style::kSearchElse ||
-              style == Style::kCaseTail || (style == Style::kGuardSuffix && tests.size()!=before) ||
-              (tests.size()!=before && !GuardDeclaration(child,inner.scope))) {
-            safe=false;
-            break;
-          }
-          if (i+1<end) collect(child);
-        }
+        safe = scan(inner,first,end,false);
         if (safe && tests.size() > before && !link_list(arm,inner,end,before))
           linked_children = false;
         // if (P) { try {...} catch { if (Q) { act(); break L; }
@@ -1584,7 +1591,7 @@ struct Continuations {
       }
       if (!safe || tests.empty() || tests.size() + extra_exits + removed[key] != uses[key]) continue;
       const bool flat = !extra_exits && linked_children && ladder && tests.size() > 1;
-      if (!flat && tests.size() + facts[id.value].depth > 10) continue;
+      if (!flat && tests.size() + retained_guards + facts[id.value].depth > 10) continue;
       if (keep_scope && tests.front().first == At(*block,0)) {
         const auto& [head,choice] = tests.front();
         if (choice.branch == Style::kGuardSuffix) continue;
