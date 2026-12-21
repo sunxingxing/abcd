@@ -811,8 +811,11 @@ class FlowCheck {
                 Error::kControl);
         const auto target = graph_.edges[t.match.value].target;
         if (expected.entry_break) {
-          Require(!pending_match && !expected.body && region.follow == target,
-                  Error::kControl);
+          Require(!pending_match && !expected.body && proof.BreakSlot(index,target) &&
+                  expected.entry_break->port < proof.ports.size(),Error::kControl);
+          const auto& port = proof.ports[expected.entry_break->port];
+          Require(port.region == index && port.clause == region.first_clause+c &&
+                  port.edge == t.match && port.kind == SwitchPortKind::kMatchBreak,Error::kControl);
         } else {
           Require(!pending_match || *pending_match == target, Error::kControl);
           pending_match = target;

@@ -347,6 +347,78 @@ void SelectLayouts(const ValueProgram& graph, SwitchRegions& proof,
   proof.ports.resize(ports);
 }
 
+// A key can name a shared continuation as well as a case body. An
+// intervening action prevents empty labels or native fall-through from
+// expressing that edge. Move the body once, keeping its comparison in
+// place. The ownership log already groups blocks in clause order, so
+// dependencies on later keyed bodies close in the same forward pass.
+void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
+                            SwitchRegions& proof, SwitchRegion& region,
+                            std::span<const std::uint32_t> claimed,
+                            std::span<const WorkBlockId> conflicts,
+                            std::vector<std::uint32_t>& ordinal) {
+  if (conflicts.empty() || region.shared_follow) return;
+  const auto first = region.first_clause;
+  const auto end = first + region.clause_count;
+  const auto root = region.entry.value;
+  const auto index = proof.blocks[root]->region;
+  // The frontier heap is drained. A failed move owns no published slot.
+  ordinal.assign(region.clause_count,kRejected);
+  for (auto entry : conflicts) {
+    const auto& owner = proof.blocks[entry.value];
+    // A contracted default can have reclaimed a formerly keyed suffix.
+    if (!owner || owner->region != index || !owner->clause) continue;
+    const auto c = *owner->clause;
+    if (proof.clauses[c].test && proof.clauses[c].body == entry) ordinal[c-first] = 0;
+  }
+  for (const auto id : claimed) {
+    const auto& owner = *proof.blocks[id];
+    // Check the original sources as well as the lifted bodies. An
+    // inner loop boundary cannot turn into an implicit switch exit.
+    if (forest.owners[id] != forest.owners[root]) return;
+    if (!owner.clause || ordinal[*owner.clause-first] == kRejected) continue;
+    const auto& site = graph.blocks[id];
+    for (unsigned e = 0; e < site.edge_count; ++e) {
+      const auto edge = site.first_edge.value + e;
+      const auto target = graph.edges[edge].target;
+      const auto& next = proof.blocks[target.value];
+      if (forest.backedges[edge]) return;
+      if (next == owner || target == region.follow) continue;
+      if (!next || next->region != index) return;
+      if (next->tail) continue;
+      if (!next->clause || *next->clause <= *owner.clause) return;
+      const auto& clause = proof.clauses[*next->clause];
+      if (!clause.test || clause.body != target) return;
+      ordinal[*next->clause-first] = 0;
+    }
+  }
+  std::uint32_t count = 0;
+  bool retained = false;
+  for (auto c = first; c < end; ++c) {
+    auto& slot = ordinal[c-first];
+    if (slot != kRejected) slot = count++;
+    else retained |= proof.clauses[c].test && proof.clauses[c].body;
+  }
+  // A switch reduced to nothing but transfers loses the source grouping.
+  if (!count || !retained) return;
+  region.tails.insert(region.tails.begin(),count,WorkBlockId{});
+  for (auto c = first; c < end; ++c) {
+    const auto slot = ordinal[c-first];
+    if (slot == kRejected) continue;
+    auto& clause = proof.clauses[c];
+    region.tails[slot] = *clause.body;
+    clause.body.reset();
+  }
+  for (const auto id : claimed) {
+    auto& owner = *proof.blocks[id];
+    if (owner.tail) *owner.tail += count;
+    else if (owner.clause && ordinal[*owner.clause-first] != kRejected) {
+      owner.tail = ordinal[*owner.clause-first];
+      owner.clause.reset();
+    }
+  }
+}
+
 View Derive(const ValueProgram& g, const ControlFailure& seed) {
   Require(g.phases.empty() && !g.blocks.empty());
   const auto n = static_cast<std::uint32_t>(g.blocks.size());
@@ -602,6 +674,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   // Only multi-frontier regions need the inverse of the forest's DAG order.
   // Reuse the queue and its membership stamps across disjoint switches.
   std::vector<std::uint32_t> rank, queued, frontier;
+  std::vector<WorkBlockId> keyed_conflicts;
   for (const auto root : roots) {
     if (v.proof.blocks[root] || state[root] == retired) continue;
     const auto& head = *tests[root];
@@ -693,6 +766,7 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     // default until the other bodies establish whether it can be
     // represented by ordinary fall-through.
     std::optional<std::uint32_t> miss_body, miss_predecessor;
+    keyed_conflicts.clear();
     // Empty labels share an entry. The last label alone owns that body.
     for (std::uint32_t c = first; c < first + count; ++c) {
       auto& clause = v.proof.clauses[c];
@@ -703,9 +777,10 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
       const auto b = clause.body->value;
       // A rejected candidate releases its region number, not its root.
       Require(!v.proof.blocks[b]);
-      if (case_stamp[b] == root + 1)
+      if (case_stamp[b] == root + 1) {
+        if (clause.test && dispatch_clause[b]+1 != c) keyed_conflicts.push_back({b});
         v.proof.clauses[dispatch_clause[b]].body.reset();
-      else if (!clause.test && !exit)
+      } else if (!clause.test && !exit)
         miss_body = b;
       dispatch_clause[b] = c;
       case_stamp[b] = root + 1;
@@ -823,6 +898,14 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
           if (forest.backedges[edge] && dom.Dominates({target}, {root})) continue;
           if (case_stamp[target] == root + 1) {
             if (owner.tail) { withdraw = true; break; }
+            const auto c = *owner.clause;
+            const auto destination = dispatch_clause[target];
+            if (destination > c+1 && v.proof.clauses[destination].test) {
+              // A run of adjacent empty labels already selects this body.
+              const auto& next = v.proof.clauses[c+1];
+              if (next.test && g.edges[next.test->match.value].target.value != target)
+                keyed_conflicts.push_back({target});
+            }
             if (miss_body == target && body.value != target) {
               if (miss_predecessor && miss_predecessor != owner.clause) claim_follow(target);
               miss_predecessor = owner.clause;
@@ -908,6 +991,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
         !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
     v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow, std::move(tails)});
+    LiftKeyedContinuations(g,forest,v.proof,v.proof.regions.back(),
+                           std::span(work).first(claimed),keyed_conflicts,frontier);
   }
   Require(!v.proof.regions.empty());
   const auto clause_count = v.proof.clauses.size();
@@ -936,7 +1021,8 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
         c = dispatch_clause[edge.source.value];
         Require(c >= region.first_clause && c - region.first_clause < region.clause_count &&
                 v.proof.clauses[c].test && v.proof.clauses[c].test->match.value == e);
-        if (region.follow == edge.target) {
+        if (region.follow == edge.target || (to && to->region == from->region && to->tail)) {
+          Require(region.follow == edge.target || region.tails[*to->tail] == edge.target);
           auto& clause = v.proof.clauses[c];
           Require(!clause.body && !clause.entry_break);
           clause.entry_break = SwitchPort{static_cast<std::uint32_t>(port_count)};

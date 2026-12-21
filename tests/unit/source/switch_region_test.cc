@@ -252,7 +252,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     std::optional<std::size_t> skipped;
     for (unsigned c = 0; c < width; ++c) {
       bind(matches[c], code.size());
-      if (skipped && c == width - 1) bind(*skipped, code.size());
+      if (skipped && c == 2) bind(*skipped, code.size());
       op(abc::Opcode::kDEBUGGER);
       number(c + 3);
       op(abc::Opcode::kSTA_V8);
@@ -340,12 +340,50 @@ void SharedCaseEntries() {
     }
     Check(tests == 3);
   }
-  // A separated alias cannot flow through the intervening debugger.
-  const auto separated = Graph(1,false,false,3,false,Targets::kSeparated);
-  bool refused = false;
-  try { (void)BuildSwitchControl(separated,seed); }
-  catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
-  Check(refused);
+  // A, B, A must never run B on the first match. Both A edges now
+  // leave the switch to the same single body, with distinct programs.
+  for (const bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,3,false,Targets::kSeparated);
+    const auto plan = BuildSwitchControl(graph,seed);
+    const auto& proof = *plan.switches;
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == 1 && region.miss_break && proof.clauses[1].body);
+    for (const auto c : {0U,2U}) {
+      const auto& clause = proof.clauses[c];
+      Check(clause.test && !clause.body && clause.entry_break);
+      const auto& match = proof.ports[clause.entry_break->port];
+      Check(match.kind == SwitchPortKind::kMatchBreak && match.clause == c &&
+            match.edge == clause.test->match && graph.edges[match.edge.value].target == region.tails[0]);
+    }
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    const auto evaluation = Take<EvaluationPlan>(BuildEvaluationPlan(graph));
+    const auto built = VerifiedTree(graph,plan,evaluation);
+    auto stale = std::make_shared<SwitchRegions>(proof);
+    stale->clauses.front().entry_break = stale->clauses[2].entry_break;
+    auto bad = plan;
+    bad.switches = stale;
+    Check(std::holds_alternative<TreeFlowError>(VerifyTreeFlow(
+        graph,bad,evaluation,built.tree,nullptr,nullptr,nullptr,TreeControlCheck::kReuseInBuild)));
+  }
+}
+void KeyedContinuationChain() {
+  // Both cases 0 and 1 jump to the action of case 2. Its suffix
+  // continues through the remaining keys without evaluating them.
+  for (auto width : {3U,4U,9U}) for (const bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,width,true);
+    const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *plan.switches;
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == width-2 && region.clause_count == width);
+    Check(proof.clauses[0].body && proof.clauses[1].body && region.miss_break);
+    for (unsigned c = 2; c < width; ++c) {
+      const auto& key = proof.clauses[c];
+      Check(key.test && key.entry_break && !key.body);
+      Check(graph.edges[key.test->match.value].target == region.tails[c-2]);
+    }
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
+    VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+  }
 }
 void MultipleCompletions() {
   const auto seed = UnrelatedConflict();
@@ -697,6 +735,7 @@ void Labels() {
 int main() {
   Labels();
   SharedCaseEntries();
+  KeyedContinuationChain();
   MultipleCompletions();
   SharedJoinForest();
   PrivateDispatchSuffix();
@@ -715,9 +754,9 @@ int main() {
     }
   }
   const auto nonadjacent = BuildControlPlan(Graph(1, false, false, 3, true));
-  const auto* forward=std::get_if<ControlPlan>(&nonadjacent);
-  Check(forward && forward->forward_regions && !forward->switches);
-  Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(Graph(1,false,false,3,true),*forward)));
+  const auto* keyed = std::get_if<ControlPlan>(&nonadjacent);
+  Check(keyed && !keyed->forward_regions && keyed->switches);
+  Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(Graph(1,false,false,3,true),*keyed)));
   for (bool c : {false, true})
     for (bool s : {false, true}) {
       const auto g = Graph(1, c, s);
