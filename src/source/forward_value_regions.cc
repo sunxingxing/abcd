@@ -688,6 +688,17 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // The prior innermost value layout remains eligible. Build the
     // method-local index only on the first otherwise viable new proposal.
     const bool interior_statement = normal_envelopes && !joins.empty() && !value && view.Node(j).arc_count;
+    // A mixed layout can leave an extra labelled boundary when a
+    // contracted statement hands off to another statement dispatch.
+    // Keep that corridor with the outer planner unless the next
+    // decision independently owns a live value at its exclusive follow.
+    if (interior_statement) {
+      if (!end[j.value] || !joins[end[j.value]->value]) return;
+      // A direct edge is a guard over the shared suffix. Contracting
+      // it separately prevents the outer plan from folding that guard.
+      const auto first_arc = view.Node({h}).first_arc;
+      if (view.Arc(first_arc).target == j || view.Arc({first_arc.value + 1}).target == j) return;
+    }
     if (interior_statement || (!open_join.empty() && (!value || nested > 1))) {
       if (cuts.empty())
         IndexDeclarationCuts(*input.normal_program, dom, std::span(order).subspan(2), end, open_join, cuts);
