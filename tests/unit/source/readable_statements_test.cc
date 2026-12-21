@@ -3772,9 +3772,13 @@ void CheckProjectedDecisionJoin() {
   auto t = Branch(0);
   for (unsigned parent : {1U,2U,3U,4U,5U,6U,6U,6U,4U,4U,3U,3U})
     t.scopes.push_back({ScopeKind::kBlock,ScopeId{parent}});
-  t.labels = {{1},{2},{3},{4},{5}};
-  t.children = {{1},{6}, {2},{7}, {3},{8},{9}, {4},{10}, {5},{11}, {12},{13},
-                {17}, {18}, {19}, {22},{23}, {24},{25}, {28}, {29}};
+  // The extra labelled scope separates the synthetic edge from the
+  // ordinary fallthrough. Otherwise the original jump is already a no-op.
+  t.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  for (unsigned i : {4U,12U,13U}) t.scopes[i].parent = ScopeId{14};
+  t.labels = {{1},{2},{3},{4},{5},{30}};
+  t.children = {{1},{6}, {2},{7}, {30},{31},{32}, {4},{10}, {5},{11}, {12},{13},
+                {17}, {18}, {19}, {22},{23}, {24},{25}, {28}, {29}, {3},{8},{9}};
   t.expressions = {{TreeLiteral{BooleanLiteral{true}},{0}},
                    {TreeLiteral{BooleanLiteral{false}},{0}},
                    {TreeLiteral{BooleanLiteral{true}},{0}},
@@ -3788,9 +3792,10 @@ void CheckProjectedDecisionJoin() {
       {BlockStmt{{7},13,1},{0}}, {BlockStmt{{8},14,1},{0}}, {BlockStmt{{9},15,1},{0}},
       {BreakStmt{{5},LabelId{4}},{0}}, {BreakStmt{{4},LabelId{3}},{0}},
       {BreakStmt{{3},LabelId{2}},{0}}, {BlockStmt{{10},16,2},{0}}, {BlockStmt{{11},18,2},{0}},
-      {DebuggerStmt{},{0}}, {BreakStmt{{1},LabelId{0}},{0}}, {DebuggerStmt{},{0}},
+      {DebuggerStmt{},{0}}, {BreakStmt{{30},LabelId{5}},{0}}, {DebuggerStmt{},{0}},
       {BreakStmt{{1},LabelId{0}},{0}}, {BlockStmt{{12},20,1},{0}}, {BlockStmt{{13},21,1},{0}},
-      {BreakStmt{{2},LabelId{1}},{0}}, {ReturnStmt{},{0}}};
+      {BreakStmt{{2},LabelId{1}},{0}}, {ReturnStmt{},{0}}, {BlockStmt{{14},22,3,LabelId{5}},{0}},
+      {DebuggerStmt{},{0}}, {BreakStmt{{1},LabelId{0}},{0}}};
   const auto effects = [](std::string_view text) {
     unsigned count = 0;
     for (auto at = text.find("debugger;"); at != text.npos; at = text.find("debugger;",at+1)) ++count;
@@ -3800,11 +3805,11 @@ void CheckProjectedDecisionJoin() {
     const auto plan = Plan(t);
     Check(plan.statements[13].branch == ReadableBranch::kRelocatedElseIf &&
           plan.statements[13].exit_in_alternate == inverse);
-    Check(plan.statements[1].omit_label && plan.statements[23].omit_break &&
+    Check(plan.statements[1].omit_label && plan.statements[32].omit_break &&
           plan.statements[25].omit_break && plan.statements[28].branch == ReadableBranch::kRelocate);
     const auto text = Print(t);
     Check(text.find("exit") == std::string::npos && text.find("else if (true)") != std::string::npos);
-    Check(effects(text) == 5);
+    Check(effects(text) == 6);
     // A prefix effect is not part of the next test. It must never
     // disappear into an unbraced else-if or execute on the other arm.
     auto prefix = t;
@@ -3812,11 +3817,11 @@ void CheckProjectedDecisionJoin() {
       if (auto* list = std::get_if<BlockStmt>(&stmt.statement); list && list->first_child > 8)
         ++list->first_child;
     prefix.statements[3].statement = BlockStmt{{4},7,3,LabelId{2}};
-    prefix.children.insert(prefix.children.begin()+8,StmtId{30});
+    prefix.children.insert(prefix.children.begin()+8,StmtId{33});
     prefix.statements.push_back({DebuggerStmt{},{0}});
     Check(Plan(prefix).statements[13].branch != ReadableBranch::kRelocatedElseIf);
     const auto spelled = Print(prefix);
-    Check(effects(spelled) == 6);
+    Check(effects(spelled) == 7);
     auto& split = std::get<IfStmt>(t.statements[13].statement);
     std::swap(split.consequent,*split.alternate);
   }
