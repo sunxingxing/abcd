@@ -338,26 +338,12 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         const bool selected = terminal_regions && position[id.value] == kSelected;
         position[id.value] = static_cast<std::uint32_t>(ordered);
         result.order[ordered++] = id;
-        result.targets[id.value].reset();
         const auto node = graph.Node(id);
         if (finish == id) {
           finish.reset();
           drain = false;
         }
-        // An accepted outer region owns every vertex to its cut. Reserve
-        // the mixed inner join below the fork's children, never ahead of
-        // a pending abrupt sibling. A speculative summary alone cannot
-        // change placement. The incoming census still checks readiness.
-        if (const auto deferred = result.openings[id.value]) {
-          result.openings[id.value].reset();
-          if (drain && terminal_regions) {
-            const ControlNodeId join{deferred->value};
-            Require(finish != join && tail < local && !owner[join.value] &&
-                    position[join.value] != kDeferred);
-            position[join.value] = kDeferred;
-            ready[--local] = join;
-          }
-        }
+        const bool inside_region = drain && terminal_regions;
         // When FIFO would interleave the first fork with its sibling,
         // drain the two private arms in source-edge order. Pending
         // outer joins are independent: an earlier arrival cannot be
@@ -449,14 +435,28 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
               const auto right = terminal(b);
               if (right == kLinear || (left == kBlocked && right == kTree)) adjacent = b;
               else if (left == kTree) adjacent = a;
-              else if (!projected && pending[a.value].value == 1 && pending[b.value].value == 1 &&
-                       !landing(a).first && !landing(b).first) {
-                // Both arms own all their joins and terminate internally.
-                // They cannot release any outside work. Drain in arc order
-                // with no normal finish, then resume the untouched FIFO.
-                drain = true;
+              else if (!projected) {
+                // Neither child is a terminal tree. The complete fork
+                // can still own its shared continuation, including
+                // successive joins. No edge may escape to queued work.
+                drain = !landing(id).first;
               }
             }
+          }
+        }
+        result.targets[id.value].reset();
+        // An accepted outer region owns every vertex to its cut. Reserve
+        // the mixed inner join below the fork's children, never ahead of
+        // a pending abrupt sibling. A speculative summary alone cannot
+        // change placement. The incoming census still checks readiness.
+        if (const auto deferred = result.openings[id.value]) {
+          result.openings[id.value].reset();
+          if (inside_region || (drain && !finish)) {
+            const ControlNodeId join{deferred->value};
+            Require(finish != join && tail < local && !owner[join.value] &&
+                    position[join.value] != kDeferred);
+            position[join.value] = kDeferred;
+            ready[--local] = join;
           }
         }
         // A projected straight arm can span many evaluation phases.

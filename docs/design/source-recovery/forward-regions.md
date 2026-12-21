@@ -34,11 +34,14 @@ More than one landing edge proves a fork behind a linear evaluation prefix.
 
 When unrelated work is ready, retain the existing straight or tree
 terminal preference. If neither arm qualifies, a normal fork can still
-close both arms together when each has a unique entry and contributes
-zero normal edges after composing private joins. There is no landing to
-enqueue. Reserve mixed joins on the same local stack and resume the FIFO
-only after both arms terminate. An external input to a join prevents this
-proof even if its source has already executed.
+close as a whole. Query the same memoized summary at the fork itself.
+Zero remaining normal edges proves closure, whether each arm terminates
+independently or both feed a shared suffix that eventually terminates.
+Check every successive join against its original indegree. An external
+input even at the final join prevents this proof. Reserve a mixed join
+at the root just as for an interior fork, so a pending throw or return
+stays ahead of the continuation. Resume the FIFO after the local stack
+empties. The reverse census can publish successive decisions separately.
 
 Outer joins can wait for inputs while an inner region is reduced. Their
 number is irrelevant to the local proof. A pending vertex has at least
