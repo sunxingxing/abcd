@@ -122,6 +122,24 @@ The two summaries must name the same physical landing and account for
 every outstanding entry there. Swapping the root edges changes which
 arm is laid out first without changing the coverage requirement.
 
+### Early exits inside an open region
+
+A closed arm may rejoin internally and then return or throw. The other
+arm can still reach a cut with a predecessor outside this decision.
+Keep the closed arm contiguous before the continuing arm, including
+when the normal contribution is the first physical edge. Original
+incoming counts must account for the open cut. No outside edge is
+consumed by the private join.
+
+During the reverse census, a composed terminal arm has two possible
+layouts. Retain the maximal interval for its enclosing decision and
+save the rank of its private sibling in the unused target slot. The
+forward sweep consumes that slot before assigning any scope for the
+same vertex. An enclosing layout may claim both arms. Otherwise the
+decision stops at the sibling entry and leaves the sibling's transfers
+for its own region. The two choices share the same edge census, inner
+join records and source terminals.
+
 ### Nested normal continuations
 
 A forward decision can contain a fork whose two paths meet before the
