@@ -1626,12 +1626,14 @@ struct Continuations {
     const auto* test = Get<IfStmt>(head);
     const auto& row = Row(head);
     if (!test || !Clear(head) || row.join_previous) return {};
+    const auto end = BeforeBoundaries(*block,block->child_count);
+    if (end < 2) return {};
     const auto entries = uses[block->label->value];
     // A joined sequence of private hits represents one reaching
     // disjunction. Its last miss tests the opposite edge of the outer
     // continuation. Account for physical transfers, not printed terms.
     if (row.join_next) {
-      if (entries < 2 || entries != block->child_count-1) return {};
+      if (entries < 2 || entries != end-1) return {};
       for (unsigned i = 0; i < entries; ++i) {
         const auto guard = At(*block,i);
         const auto* branch = Get<IfStmt>(guard);
@@ -1656,13 +1658,13 @@ struct Continuations {
     }
     if (!action || !OnlyExit(action->body,id)) return {};
     bool effects = false;
-    for (unsigned i=1; i+1<block->child_count; ++i) {
+    for (unsigned i=1; i+1<end; ++i) {
       const auto child = At(*block,i);
-      if (Hidden(child)) continue;
+      if (BindingBoundary(child)) continue;
       if (!Simple(child)) return {};
       effects = true;
     }
-    const auto last = At(*block,block->child_count-1);
+    const auto last = At(*block,end-1);
     if (ExitTo(last,owner)) return Choice{effects ? Style::kChoiceElse : Style::kChoiceGate};
     const auto* second = Get<IfStmt>(last);
     if (!second || !Clear(last) || Row(last).join_previous || Row(last).join_next) return {};
@@ -1976,13 +1978,14 @@ struct Continuations {
         if (const auto* inner = Get<BlockStmt>(test)) {
           const auto head = At(*inner,0);
           const auto style = choice.branch;
-          const auto last = At(*inner,inner->child_count-1);
+          const auto end = BeforeBoundaries(*inner,inner->child_count);
+          const auto last = At(*inner,end-1);
           Row(test).branch = style;
           removed[inner->label->value] = uses[inner->label->value];
           if (style == Style::kGuardSuffix) {
             // The suffix runs when P takes the inner exit, or when P and Q
             // both fall through. Short circuiting keeps the order P || !Q.
-            for (unsigned i = 0; i+1 < inner->child_count; ++i) {
+            for (unsigned i = 0; i+1 < end; ++i) {
               const auto guard = At(*inner,i);
               if (Hidden(guard)) continue;
               auto& term = Row(guard);
@@ -2924,7 +2927,9 @@ struct Continuations {
       const auto* inner=Get<BlockStmt>(id);
       if (!inner || !inner->label || !inner->child_count || !Simple(id) ||
           Loop(At(*inner,0))) continue;
-      const auto last=At(*inner,inner->child_count-1);
+      const auto end = BeforeBoundaries(*inner,inner->child_count);
+      if (!end) continue;
+      const auto last = At(*inner,end-1);
       const auto* br=Get<BreakStmt>(last);
       if (!br || br->target!=parent || !Simple(last) || Row(last).omit_break) continue;
       bool safe=true;
@@ -2939,8 +2944,8 @@ struct Continuations {
       // A live label immediately before this transfer can redirect
       // its own jumps to the parent. A synthetic flag would hide that
       // edge from ForwardExits and retain the inner label.
-      if (inner->child_count >= 2) {
-        const auto prior = At(*inner,inner->child_count-2);
+      if (const auto before = BeforeBoundaries(*inner,end-1)) {
+        const auto prior = At(*inner,before-1);
         const auto* nested = Get<BlockStmt>(prior);
         if (nested && nested->label && ForwardingBlock(prior) &&
             uses[nested->label->value] > removed[nested->label->value]) continue;
@@ -2956,6 +2961,8 @@ struct Continuations {
         ++removed[b->label->value];
         continue;
       }
+      // The match fallback still owns the physical final statement.
+      if (end != inner->child_count) continue;
       // Prefer a natural guard over splitting an initializer into a retry.
       if (!removed[inner->label->value] && uses[inner->label->value] > 1) {
         Match(parent,*b,id,*inner,uses,removed,tests,true);
