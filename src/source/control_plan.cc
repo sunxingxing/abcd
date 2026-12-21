@@ -711,8 +711,10 @@ class MethodAnalysisContext::StructuralRecovery final {
       bool reaches_scope = scopes_.Intersects(id);
       meet[id] = id;
       ControlCompletions exits(block);
+      std::array<std::uint32_t,analysis::kMaxNormalSuccessors> successors;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
+        successors[e] = target;
         boundaries_.ObserveArc(id, target);
         reaches_scope |= suffix_[target].reaches_scope;
         exits.Include(exits_[target]);
@@ -749,11 +751,17 @@ class MethodAnalysisContext::StructuralRecovery final {
       }
       suffix_[id].straight_terminal = indegree_[id] == 1 &&
           ((block.arc_count == 0 && block.termination == ControlTermination::kAbrupt) ||
-           (block.arc_count == 1 && suffix_[graph_.Arc(block.first_arc).target.value].straight_terminal));
+           (block.arc_count == 1 && suffix_[successors[0]].straight_terminal));
       suffix_[id].private_terminal = !roots[id] && indegree_[id] == 1 && exits_[id].AllAbrupt() && meet[id] == id;
       if (block.arc_count == analysis::kMaxNormalSuccessors && exits_[id].AllAbrupt()) {
-        const auto a = graph_.Arc(block.first_arc).target.value;
-        const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
+        const auto [a,b] = successors;
+        if (suffix_[a].private_terminal && suffix_[b].private_terminal) {
+          // Both meets are the respective children, dominated by id.
+          // A straight arm already fixes the follow. Only two branching
+          // subtrees can benefit from the alternative height comparison.
+          compare_terminal_heights_ |= !suffix_[a].straight_terminal && !suffix_[b].straight_terminal;
+          continue;
+        }
         // Private(t) and !Dominates(branch, ReachMeet(c)): c reaches a normal
         // successor also reachable from outside this branch. Every node in t
         // is dominated by t, so t cannot reach that shared successor. Two
@@ -984,7 +992,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto a = node.arc_count ? graph_.Arc(node.first_arc).target.value : 0U;
       const auto b = node.arc_count == analysis::kMaxNormalSuccessors
           ? graph_.Arc({node.first_arc.value + 1}).target.value : 0U;
-      if (exits_[id].AllAbrupt())
+      if (compare_terminal_heights_ && exits_[id].AllAbrupt())
         IndexTerminalDepth(id,node,a,b);
       if (node.arc_count == 1 && IsLinearPrefix(node.prefix)) {
         const auto target = a;
@@ -1633,6 +1641,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   // borrowed view and the original loop/exception projection mapping.
   std::pmr::vector<ControlCompletions> exits_{&scratch_};
   bool has_normal_successor_ = false;
+  bool compare_terminal_heights_ = false;
   std::pmr::vector<RegionTask> tasks_{&scratch_};
   std::pmr::vector<RegionOwner> owners_{&scratch_};
   std::size_t covered_ = 0;
