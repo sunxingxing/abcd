@@ -801,10 +801,16 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     }
     return arm.end == stop;
   };
-  // Number of outside edges into the interval ending at the next
-  // guard header, including that header but excluding its outgoing
-  // edges. Zero means no live proof. Extend in the existing edge walk.
+  // One-based stack of candidate guards in reverse encounter order.
+  // A guard has no ordinary slice (ends[first] == 0). Borrow that
+  // unused row for its previous candidate and extra outside arrivals.
+  std::uint32_t head_guard = 0;
   std::size_t prefix_inputs = 0;
+  const auto retire = [&] {
+    const auto& link = result.scopes[result.guards[head_guard-1].first];
+    head_guard = link.target.value;
+    prefix_inputs = head_guard ? prefix_inputs + link.first : 0;
+  };
   for (auto at = static_cast<std::uint32_t>(size); at-- > 0;) {
     local_fork[at] = {0};
     const auto id=result.order[at];const auto node=graph.Node(id);
@@ -813,17 +819,33 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     const bool marked = result.targets[id.value].has_value();
     // A single remaining input must be this predicate's adjacent
     // body edge. Leave all intervening evaluations in the body.
-    const bool prefix = prefix_inputs == 1 && node.arc_count == analysis::kMaxNormalSuccessors &&
-        !blocked(id) && ControlCompletions(node).AllowsLinearRegion(node);
+    const bool prefix = head_guard && prefix_inputs == 1 &&
+        node.arc_count == analysis::kMaxNormalSuccessors && !blocked(id) &&
+        ControlCompletions(node).AllowsLinearRegion(node);
     if (marked || prefix) {
       const auto a = position[graph.Arc(node.first_arc).target.value];
       const auto b = position[graph.Arc({node.first_arc.value+1}).target.value];
       const auto stop = std::max(a,b);
-      if (marked || (std::min(a,b) == at+1 && stop == result.guards.back().end)) {
+      bool accept = marked;
+      // A skip can cross several independent guards before matching
+      // its owner. Each popped candidate restores the exact census of
+      // its enclosing interval. No ordinary edge may escape that interval.
+      while (head_guard && stop > result.guards[head_guard-1].first) {
+        if (prefix_inputs == 1 && std::min(a,b) == at+1 &&
+            stop == result.guards[head_guard-1].end) accept = true;
+        retire();
+      }
+      if (accept) {
         Require(stop > at+1 && std::min(a,b) == at+1);
         result.targets[id.value].reset();
         result.guards.push_back({at,stop});
+        // Both outgoing edges enter the enclosing interval. The two
+        // counts now differ by a constant until this prefix retires.
+        Require(!head_guard || (prefix_inputs >= 2 && prefix_inputs-2 <= std::numeric_limits<std::uint32_t>::max()));
+        result.scopes[at] = {head_guard ? static_cast<std::uint32_t>(prefix_inputs-2) : 0,
+                             {head_guard}};
         prefix_inputs = pending[id.value].value;
+        head_guard = prefix_inputs ? static_cast<std::uint32_t>(result.guards.size()) : 0;
         ends[at] = 0;
         continue;
       }
@@ -845,7 +867,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       const auto child=graph.Arc({node.first_arc.value+i}).target;
       const auto target=position[child.value];
       Require(target>at);
-      if (prefix_inputs && target > result.guards.back().first) prefix_inputs = 0;
+      while (head_guard && target > result.guards[head_guard-1].first) retire();
       if (separate_completions && node.arc_count == 1)
         linear_completion[id.value] = linear_completion[child.value];
       if(target!=at+1){require_label(target);++forest.transfer_count;}
@@ -868,7 +890,11 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       if (eligible && (node.arc_count || node.IsSourceTerminal())) {
         Require(prefix_inputs >= node.arc_count);
         prefix_inputs = prefix_inputs - node.arc_count + pending[id.value].value;
-      } else prefix_inputs = 0;
+        if (!prefix_inputs) head_guard = 0;
+      } else {
+        head_guard = 0;
+        prefix_inputs = 0;
+      }
     }
     if (eligible) {
       if (node.arc_count == analysis::kMaxNormalSuccessors && body.end > at + 1 &&
@@ -1072,13 +1098,9 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
     if (next_guard < layout.guards.size() && layout.guards[next_guard].first == i) {
       const auto stop = layout.guards[next_guard].end;
       Require(i+1 < stop && stop < size);
-      if (parent) {
-        const auto outer = layout.guards[parent-1];
-        // An inherited end belongs to the immediately enclosing
-        // guard. A prefix may have internal joins, but no other
-        // intervening guard. Edge ownership is checked below.
-        Require(stop < outer.end || (stop == outer.end && parent == next_guard));
-      }
+      // Earlier sibling guards may have already closed inside a
+      // common prefix. Only the active parent bounds this interval.
+      if (parent) Require(stop <= layout.guards[parent-1].end);
       parent = ++next_guard;
     }
   }
