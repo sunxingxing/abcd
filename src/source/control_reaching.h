@@ -79,14 +79,7 @@ class ReachingConditions final {
 
   // Drop every committed contribution, including earlier extensions.
   // Keep the DFS stamps monotonic and reuse storage only in this domain.
-  void Reset() {
-    for (std::size_t i = 0; i < indexed_; ++i) MarkAncestors(affected_[i],false);
-    indexed_ = committed_ = 0;
-    for (const auto id : affected_) rows_[id.value].role = Role::kNone;
-    regions_.clear();
-    affected_.clear();
-    first_affected_ = 0;
-  }
+  void Reset() { RestoreInitial(0); }
 
   // The caller separately proves single entry, closure under dominance,
   // and lexical ownership. Never expose a partially resolved candidate.
@@ -177,6 +170,22 @@ class ReachingConditions final {
     std::uint16_t query = 0;
   };
   static_assert(sizeof(Row) == 8);
+  template<class> friend class ReachingProposals;
+  // A lexical retry may keep the first physical cut, never a later
+  // ownership conflict discovered while placing a particular layout.
+  void RestoreInitial(std::size_t keep) {
+    if (indexed_ > keep) {
+      // Later claims can share ancestors with retained guards. Clear
+      // the union and let UnclaimedSuffix lazily rebuild the prefix.
+      for (std::size_t i = 0; i < indexed_; ++i) MarkAncestors(affected_[i],false);
+      indexed_ = 0;
+    }
+    for (auto id : std::span{affected_}.subspan(keep)) rows_[id.value].role = Role::kNone;
+    regions_.resize(keep ? 1 : 0);
+    affected_.resize(keep);
+    committed_ = keep;
+    first_affected_ = 0;
+  }
   // A closed suffix contains only dominance descendants. Mark the
   // ancestors of each accepted guard/header once, stopping at shared
   // paths. Reset walks the same paths in reverse state. The open DFS
@@ -400,6 +409,43 @@ class ReachingConditions final {
   std::uint16_t query_ = 0;
   std::pmr::vector<Frame> stack_;
   std::size_t first_affected_ = 0, committed_ = 0, indexed_ = 0;
+};
+// Bound to a single immutable region tree and its exact analysis view.
+// Lexical follow choices do not enter the first physical cut proof. Reuse
+// its positive or negative answer only for the same header and target.
+// Subsequent extensions depend on the active proposal and never seed it.
+template<class Boundaries>
+class ReachingProposals final {
+ public:
+  ReachingProposals(const ControlAnalysisDomain& domain, const Boundaries& boundaries,
+                    std::pmr::memory_resource* memory)
+      : proof_(domain,memory), boundaries_(boundaries) {}
+
+  bool Begin(ControlNodeId header, ControlNodeId target) {
+    if (!proof_.domain_.Current()) return false;
+    if (header_ == header && target_ == target) {
+      proof_.RestoreInitial(initial_);
+      return initial_ != 0;
+    }
+    proof_.Reset();
+    header_ = header;
+    target_ = target;
+    initial_ = 0;
+    if (!proof_.ExtendDominated(header,target,boundaries_)) return false;
+    initial_ = proof_.Affected().size();
+    return true;
+  }
+  bool Extend(ControlNodeId header, ControlNodeId target) {
+    return initial_ && proof_.ExtendDominated(header,target,boundaries_);
+  }
+  const ReachingConditions& Proof() const { return proof_; }
+
+ private:
+  ReachingConditions proof_;
+  const Boundaries& boundaries_;
+  std::optional<ControlNodeId> header_;
+  ControlNodeId target_{};
+  std::size_t initial_ = 0;
 };
 }  // namespace abcd::source
 #endif
