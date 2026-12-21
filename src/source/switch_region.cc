@@ -299,7 +299,9 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
   }
   auto forest = std::get<LoopForest>(std::move(loop_result));
   const auto& dom = shared ? *shared : standalone;
-  const auto edge_dom = CheckedDominance(BuildValueEdgeDominance(g, dom, {}));
+  EdgeDominance standalone_ingress;
+  const auto& edge_dom = *CheckedDominance(
+      MethodAnalysisContext::ExecutionIngress(g, dom, standalone_ingress));
   const auto edge_dominates = [&](EdgeId id, BlockId descendant) {
     const auto& edge = g.edges[id.value];
     const auto& source = g.blocks[edge.source.value];

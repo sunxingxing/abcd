@@ -313,6 +313,11 @@ void SharedDispatchFacts() {
   Check(!analysis::CheckNormalValueFlow(graph));
   const auto tree = analysis::MethodAnalysisContext::ShareNormalDominators(graph);
   Check(tree != nullptr);
+  analysis::EdgeDominance local;
+  const auto ingress = [&](const analysis::ValueProgram& input) {
+    return std::get<const analysis::EdgeDominance*>(
+        analysis::MethodAnalysisContext::ExecutionIngress(input, *tree, local));
+  };
   const auto check_plan = [&](const analysis::ValueProgram& input) {
     const auto plan = Take<ControlPlan>(BuildControlPlan(input));
     Check(plan.switches != nullptr && plan.nodes == cold.nodes && plan.edges == cold.edges);
@@ -324,10 +329,14 @@ void SharedDispatchFacts() {
   };
   check_plan(graph);
   Check(analysis::MethodAnalysisContext::ShareNormalDominators(graph) == tree);
+  const auto* shared = ingress(graph);
+  Check(shared != &local && ingress(graph) == shared);
   const auto other = graph;
+  Check(ingress(other) == &local && shared->entry_edges == local.entry_edges);
   Check(!analysis::MethodAnalysisContext::ShareNormalDominators(other));
   check_plan(other);
   owner.ReleaseFlow();
+  Check(ingress(graph) == &local);
   Check(!analysis::MethodAnalysisContext::ShareNormalDominators(graph));
   check_plan(graph);
 }

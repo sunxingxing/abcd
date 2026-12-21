@@ -389,6 +389,22 @@ MethodAnalysisContext::NormalPostdominators(const ValueProgram& graph,
   return &standalone;
 }
 
+std::variant<const EdgeDominance*, DominatorError>
+MethodAnalysisContext::ExecutionIngress(const ValueProgram& graph, const DominatorTree& tree,
+                                         EdgeDominance& standalone) {
+  auto* scope = Match(graph);
+  const bool owned = scope && (graph.phases.empty()
+      ? scope->normal_ && &scope->normal_->Dominators() == &tree
+      : scope->phased_ && scope->phased_->dominators_.get() == &tree);
+  if (owned && scope->ingress_) return &*scope->ingress_;
+  auto result = BuildValueEdgeDominance(graph, tree, {});
+  if (const auto* error = std::get_if<DominatorError>(&result)) return *error;
+  auto& index = std::get<EdgeDominance>(result);
+  if (owned) return &scope->ingress_.emplace(std::move(index));
+  standalone = std::move(index);
+  return &standalone;
+}
+
 std::shared_ptr<const DominatorTree> MethodAnalysisContext::ShareNormalDominators(
     const ValueProgram& graph) {
   auto* scope = Match(graph);
