@@ -52,6 +52,11 @@ retain their original ordered fall-through proof.
 * Each shared body has one owner and one lexical placement. A case can
   enter the first body by ordinary switch break. A later target bypasses
   earlier bodies by breaking out of the corresponding enclosing block.
+  For unkeyed independent landings, reuse the drained frontier to
+  count case transfers. Promote a landing only for a strict reduction
+  in labelled transfers, with no incoming tail edge and no loss of an
+  existing implicit tail continuation. Preserve all comparison and
+  case orders, the outer follow, and the relative order of other tails.
   Adjacent bodies can continue naturally. A direct miss that must bypass
   shared bodies owns an explicit default transfer and its edge copies.
   Preserve all original tests and their order. No path duplicates a body,

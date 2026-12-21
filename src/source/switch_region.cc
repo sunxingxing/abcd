@@ -451,6 +451,56 @@ void LiftKeyedContinuations(const ValueProgram& graph, const LoopForest& forest,
   }
 }
 
+// Independent landing sites can exchange lexical positions without
+// changing any execution path. Promote only a source of the tail DAG,
+// and never break an existing implicit tail-to-tail or tail-to-follow
+// continuation. Ties keep the forest order.
+void PreferNativeBreak(const ValueProgram& graph, SwitchRegions& proof,
+                       SwitchRegion& region, std::span<const std::uint32_t> claimed,
+                       std::vector<std::uint32_t>& arrivals) {
+  auto& tails = region.tails;
+  if (tails.size() < 2 || region.shared_follow) return;
+  const auto index = proof.blocks[region.entry.value]->region;
+  const auto last = region.first_clause + region.clause_count - 1;
+  const bool explicit_default = !proof.clauses[last].test;
+  arrivals.assign(tails.size(),0);
+  for (const auto id : claimed) {
+    const auto& from = *proof.blocks[id];
+    if (from.Dispatch()) continue;
+    const auto& site = graph.blocks[id];
+    for (std::uint32_t k = 0; k < site.edge_count; ++k) {
+      const auto target = graph.edges[site.first_edge.value+k].target;
+      const auto& to = proof.blocks[target.value];
+      if (target == region.follow) {
+        if (from.tail && *from.tail+1 == tails.size()) arrivals[*from.tail] = kRejected;
+        continue;
+      }
+      if (!to || to->region != index || !to->tail || from.tail == to->tail) continue;
+      auto& score = arrivals[*to->tail];
+      if (from.tail) {
+        score = kRejected;
+        if (*from.tail+1 == *to->tail) arrivals[*from.tail] = kRejected;
+      } else if (score != kRejected) {
+        // ClauseLayout may move default before the last key. Both
+        // possible final clauses must retain their implicit landing.
+        if (explicit_default && *from.clause >= last-1 && *to->tail == 0) return;
+        ++score;
+      }
+    }
+  }
+  // Preserve a native landing already connected by fall-through.
+  if (arrivals.front() == kRejected) return;
+  std::uint32_t best = 0;
+  for (std::uint32_t i = 1; i < tails.size(); ++i)
+    if (arrivals[i] != kRejected && arrivals[i] > arrivals[best]) best = i;
+  if (!best) return;
+  std::rotate(tails.begin(),tails.begin()+best,tails.begin()+best+1);
+  for (const auto id : claimed) {
+    auto& tail = proof.blocks[id]->tail;
+    if (tail && *tail <= best) *tail = *tail == best ? 0 : *tail+1;
+  }
+}
+
 View Derive(const ValueProgram& g, const ControlFailure& seed) {
   Require(g.phases.empty() && !g.blocks.empty());
   const auto n = static_cast<std::uint32_t>(g.blocks.size());
@@ -1033,8 +1083,12 @@ View Derive(const ValueProgram& g, const ControlFailure& seed) {
     const bool shared_follow = exit && !dom.Dominates({root}, {exit->value}) &&
         !dom.Dominates({exit->value}, {root}) && forest.owners[root] == forest.owners[exit->value];
     v.proof.regions.push_back({{root}, exit, disc, first, count, shared_follow, std::move(tails)});
-    LiftKeyedContinuations(g,forest,v.proof,v.proof.regions.back(),
-                           std::span(work).first(claimed),keyed_conflicts,frontier,keyed_bodies);
+    const auto owned = std::span(work).first(claimed);
+    if (keyed_conflicts.empty())
+      PreferNativeBreak(g,v.proof,v.proof.regions.back(),owned,frontier);
+    else
+      LiftKeyedContinuations(g,forest,v.proof,v.proof.regions.back(),
+                             owned,keyed_conflicts,frontier,keyed_bodies);
   }
   Require(!v.proof.regions.empty());
   const auto clause_count = v.proof.clauses.size();
