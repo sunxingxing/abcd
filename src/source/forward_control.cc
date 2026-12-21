@@ -103,9 +103,13 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   for(std::uint32_t c=0;c<roots;++c){regions.entries[c]=regions.regions[scopes+c].wrapper;}
   plan.entry=regions.entries.front();
   std::size_t depth=1,count=size+scopes+roots;active[0]=regions.outer;
+  std::optional<ControlId> arm_owner;
   const auto append=[&](ControlId id) {
     const auto scope=active[depth-1].value;
-    if(tails[scope])plan.nodes[tails[scope]->value].next=id;
+    if (arm_owner) {
+      plan.nodes[arm_owner->value].arms->taken = id;
+      arm_owner.reset();
+    } else if(tails[scope])plan.nodes[tails[scope]->value].next=id;
     else regions.regions[scope].body=id;
     tails[scope]=id;
   };
@@ -119,16 +123,29 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   struct Arm { std::uint32_t height; bool resumes; };
   std::pmr::vector<Arm> arms(&scratch);
   ReverseJoins joins(regions.layout,&scratch);
-  std::size_t component=0,tree=0;
+  std::pmr::vector<ForwardGuard> guards(&scratch);
+  std::size_t component=0,tree=0,guard_index=0;
   for(std::uint32_t at=0;at<size;++at) {
     if(at==regions.components[component].first+regions.components[component].count) {
       Require(depth==1);++component;Require(component<roots);active[0]={static_cast<std::uint32_t>(scopes+component)};
     }const auto id=regions.layout.order[at];
+    if (!guards.empty() && guards.back().end == at) {
+      // The body cannot fall through. Link the next wrapper or
+      // executable node from the guard, never from the final arm node.
+      tails[active[depth-1].value] = ControlId{regions.layout.order[guards.back().first].value};
+      guards.pop_back();
+    }
     if(const auto closing=regions.layout.targets[id.value]){Require(depth>1&&active[depth-1]==*closing);--depth;}
     for(auto scope=regions.layout.openings[at];scope;scope=regions.layout.next_opening[scope->value]) {
       append(regions.regions[scope->value].wrapper);Require(depth<active.size());active[depth++]=*scope;
     }
     append({id.value});
+    if (guard_index < regions.layout.guards.size() && regions.layout.guards[guard_index].first == at) {
+      guards.push_back(regions.layout.guards[guard_index++]);
+      plan.nodes[id.value].arms = ControlArms{};
+      arm_owner = ControlId{id.value};
+      continue;
+    }
     if (tree < regions.layout.decisions.size() && regions.layout.decisions[tree].first == at) {
       const auto region = regions.layout.decisions[tree++];
       const auto end = region.end;
@@ -216,7 +233,7 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
       else append(transfer(scope,analysis::WorkBlockId{id.value},{id.value}));
     }
   }
-  Require(depth==1 && count==capacity);
+  Require(depth==1 && count==capacity && guards.empty() && !arm_owner);
   for(std::uint32_t e=0;e<view.ArcCount();++e) {
     const auto edge=view.Arc({e});const auto& owner=plan.nodes[edge.source.value];
     const auto placement=owner.arms?(edge.successor?EdgePlacement::kFallthrough:EdgePlacement::kTaken):
@@ -243,7 +260,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
   struct Visit {std::optional<ControlId> cursor;std::optional<ForwardScopeId> leaving;};
   std::vector<Visit> pending;pending.resize(plan.nodes.size()+scopes+roots);
   ReverseJoins local_joins(layout);
-  std::size_t count=0,rank=0,tree=0;
+  std::size_t count=0,rank=0,tree=0,guard_index=0;
   for(std::size_t c=roots;c-- >0;) {
     Require(regions.entries[c]==regions.regions[scopes+c].wrapper);
     pending[count++]={regions.entries[c],{}};
@@ -281,6 +298,27 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       }
       Require(id.value<size && rank<size && layout.order[rank].value==id.value &&
           node.block.value==id.value && !node.decision);
+      if (guard_index < layout.guards.size() && layout.guards[guard_index].first == rank) {
+        const auto guard = layout.guards[guard_index++];
+        Require(std::holds_alternative<std::monostate>(node.synthetic) && node.arms &&
+                node.arms->taken && !node.arms->fallthrough && node.next && count < pending.size());
+        const auto original = view.Node({id.value});
+        for (unsigned e = 0; e < 2; ++e) {
+          const analysis::EdgeId edge{original.first_arc.value + e};
+          const auto& placed = plan.edges[edge.value];
+          Require(placed.edge == edge && placed.owner == id &&
+                  placed.placement == (e ? EdgePlacement::kFallthrough : EdgePlacement::kTaken));
+          const auto entry = e ? *node.next : *node.arms->taken;
+          const auto at = e ? guard.end : rank + 1;
+          const auto opening = layout.openings[at];
+          Require(entry == (opening ? regions.regions[opening->value].wrapper :
+                            ControlId{layout.order[at].value}));
+        }
+        pending[count++] = {node.next,{}};
+        cursor = node.arms->taken;
+        ++rank;
+        continue;
+      }
       if (tree < layout.decisions.size() && layout.decisions[tree].first == rank) {
         const auto region = layout.decisions[tree++];
         const auto end = region.end;

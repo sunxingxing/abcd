@@ -209,6 +209,29 @@ retains its internal queue policy and all unresolved transfers. The
 ordinary reverse interval census and independent verifier still decide
 which labels and transfers are required. No synthetic join is introduced.
 
+### Closed arms containing internal labels
+
+ForwardGuard records the rank of a fork and the first rank after its
+closed taken arm. Only the direct skip edge loses its transfer and
+label. The arm retains its own internal scopes, decisions and guards.
+A guard boundary stops the ordinary decision-tree census. It cannot
+be absorbed as a plain subtree with no internal labels.
+
+The control builder attaches the first emitted body node (possibly a
+scope wrapper) to the taken arm. At the exclusive end it restores the
+header as the sequence tail, so the other edge enters the next wrapper
+or executable node. Both branch edge identities stay on the original
+header for edge copies. Loop projection preserves the rank intervals.
+
+The independent verifier reconstructs innermost body owners during the
+rank census, borrowing arena storage only for layouts with guards.
+Intervals nest strictly. Only a header may enter its body, and every
+other edge and label interval must stay within its owner. Every leaf
+in the body must terminate abruptly. Check the plan against the exact
+two entry points and original edge placements, including when an entry
+is wrapped. The graph differential fixture reconstructs guard syntax
+independently and compares node and edge traces under injected throws.
+
 ### Early exits inside an open region
 
 A closed arm may rejoin internally and then return or throw. The other
