@@ -372,7 +372,14 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             const auto left = landing(a);
             // Multiple incoming edges from this subtree prove there is
             // a fork even behind a prefix of linear evaluation sites.
-            if (left.target.value < size && !blocked(left.target) &&
+            if (!left.first && (traits(a) & has_private_join) && !blocked(b)) {
+              // Every normal path rejoins inside the first arm, and
+              // every leaf then returns or throws. The only remaining
+              // continuation is the original opposite edge. Keep it
+              // outside all local joins, even if it owns an open region.
+              finish = b;
+              drain = true;
+            } else if (left.target.value < size && !blocked(left.target) &&
                 (left.first > 1 || (traits(a) & has_private_join) ||
                  graph.Successors(a).arc_count == analysis::kMaxNormalSuccessors)) {
               const auto right = landing(b);

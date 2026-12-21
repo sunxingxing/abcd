@@ -25,9 +25,17 @@ placement, before any lexical labels are allocated. The reverse census must stil
 each local join and its exact interval independently. A return or
 throw contributes zero normal edges and retains its payload. An unknown
 sink, repeated target, pinned site, lexical store, incompatible completion
-or different landing rejects the summary. Both arms must name the same
-normal destination and jointly account for its entire indegree. More than
+or different landing rejects the summary. For a shared destination both
+arms must name it and jointly account for its entire indegree. More than
 one landing edge proves a fork even behind a linear evaluation prefix.
+
+If the first arm owns a private join and all its paths then return or
+throw, its normal edge count is zero. Keep that arm contiguous and use
+the original opposite edge as the enclosing guard continuation. The
+opposite entry must be unpinned and have exactly one incoming edge.
+Its own layout is independent. Only the enclosing guard can reach it,
+never a return or throw from the private region. This distinction
+allows an open sibling without weakening the private entry proof.
 
 For an accepted fork the existing local stack drains the private arms in
 physical successor order up to the common landing. Even if the last normal
