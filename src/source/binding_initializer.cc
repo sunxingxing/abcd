@@ -228,10 +228,10 @@ class Initializers {
       if (!nullish_.statement_projections.empty() && nullish_.statement_projections[i]) {
         projected_[i] = 1; if (!projectors_[i]) projectors_[i] = StmtId{static_cast<std::uint32_t>(i)};
       }
-      if (const auto* loop = std::get_if<LoopStmt>(&tree_.statements[i].statement)) {
+      if (std::holds_alternative<LoopStmt>(tree_.statements[i].statement)) {
         if (const auto& condition = loops_.conditions[i]) {
           if (condition->body) retained_bodies_[condition->body->value] = StmtId{static_cast<std::uint32_t>(i)};
-          const auto& block = std::get<BlockStmt>(tree_.statements[loop->body.value].statement);
+          const auto& block = std::get<BlockStmt>(tree_.statements[condition->header.value].statement);
           for (unsigned child = 0; child < condition->header_count; ++child) {
             const auto root = tree_.children[block.first_child + child];
             projected_[root.value] = 1; projectors_[root.value] = StmtId{static_cast<std::uint32_t>(i)};

@@ -5003,7 +5003,7 @@ class TreePrinter {
         }
         separator();
       }
-      Push(LoopHeaderCursor{node.body, 0, syntax->header_count, syntax->body, false, true});
+      Push(LoopHeaderCursor{syntax->header, 0, syntax->header_count, syntax->body, false, true});
       if (native_for) {
         separator();
         if (initializer) {
@@ -5223,6 +5223,17 @@ class TreePrinter {
         InOperatorGrammar::kDisallowed}, Tree().symbols[Initializers().Storage(binding.symbol).value].name});
   }
   void Run(LoopBody at) {
+    // The projected prefix and tail share a body. Keep statement extents
+    // and both boundary anchors for each transparent source wrapper.
+    while (at.block != at.syntax.header) {
+      const auto& wrapper = std::get<BlockStmt>(Tree().statements[at.block.value].statement);
+      if (wrapper.child_count != 1 || wrapper.label) throw Error::kUnsupportedContext;
+      Result().statements[at.block.value].begin = written_;
+      Boundary({at.block, 0});
+      Push(EndStatement{at.block});
+      Push(BlockBoundary{at.block, 1});
+      at.block = Tree().children[wrapper.first_child];
+    }
     Result().statements[at.block.value].begin = written_; Push(EndStatement{at.block});
     Append("{\n"); Push(BlockCursor{at.block, at.syntax.header_count, at.depth});
     if (at.syntax.body) PushListItem(*at.syntax.body, at.depth + 1);

@@ -63,6 +63,18 @@ struct Fixture {
       std::get<IfStmt>(tree.statements[body.front().value].statement).alternate=retained;
     }
     for (unsigned i = 0; i <= count; ++i) body.push_back(Stmt(ExpressionStmt{Call(2, true)}));
+    if (form == 13 || form == 14) {
+      const auto region = Scope(scope);
+      const auto jump = Stmt(BreakStmt{{}, LabelId{0}});
+      const auto guard = Stmt(IfStmt{Call(4), Block(Scope(region), {jump}), {}});
+      const auto label = Block(region, {guard, Stmt(ExpressionStmt{Call(2,true)})});
+      std::get<BreakStmt>(tree.statements[jump.value].statement).target = label;
+      std::get<BlockStmt>(tree.statements[label.value].statement).label = LabelId{0};
+      tree.labels.push_back(label);
+      if (form == 14)
+        body.push_back(Stmt(IfStmt{Call(4), Block(Scope(scope), {Stmt(ContinueStmt{loop,{}})}), {}}));
+      body.push_back(label);
+    }
     if (form == 2 || form == 3) {
       const auto branch = form == 2 ? Block(Scope(scope), {Store(5, Call(1, true)), Stmt(ContinueStmt{loop, {}})})
         : Block(Scope(scope), {Stmt(BreakStmt{loop, {}})});
@@ -103,7 +115,14 @@ struct Fixture {
       std::get<IfStmt>(tree.statements[body.front().value].statement).alternate = retained;
       body.resize(1);
     }
-    std::get<LoopStmt>(tree.statements[loop.value].statement).body = Block(scope, body);
+    auto root = Block(scope, body);
+    if (form == 13 || form == 14) {
+      const auto outer = Scope(protected_scope);
+      const auto inner = Scope(outer);
+      tree.scopes[scope.value].parent = inner;
+      root = Block(outer, {Block(inner, {root})});
+    }
+    std::get<LoopStmt>(tree.statements[loop.value].statement).body = root;
     const auto catch_scope = Scope({1}, ScopeKind::kCatch);
     const SymbolId caught{static_cast<std::uint32_t>(tree.symbols.size())};
     tree.symbols.push_back({catch_scope, {7}, BindingKind::kCatchParameter, DeclarationKind::kCatchParameter, NameEvidence::kSynthesized, {}});
@@ -123,6 +142,7 @@ struct Fixture {
   }
   void Reverse() {
     const auto total = static_cast<std::uint32_t>(tree.statements.size()); const auto remap = [&](StmtId id) { return StmtId{total - 1 - id.value}; };
+    for (auto& label : tree.labels) label = remap(label);
     for (auto& child : tree.children) child = remap(child);
     for (auto& statement : tree.statements) {
       if (auto* node = std::get_if<LoopStmt>(&statement.statement)) node->body = remap(node->body);
@@ -169,7 +189,7 @@ void NestedNativeScopes(bool reverse) {
   auto loops=std::get<LoopSyntax>(PlanLoopSyntax(tree));
   // This model fixture supplies the complete source condition program. The
   // legacy syntax planner's nested declaration precision is a separate gate.
-  loops.conditions[outer_id.value]=LoopConditionSyntax{1,{}};test::Check(loops.conditions[inner_id.value].has_value());
+  loops.conditions[outer_id.value]=LoopConditionSyntax{1,{},std::get<LoopStmt>(tree.statements[outer_id.value].statement).body};test::Check(loops.conditions[inner_id.value].has_value());
   std::vector<std::optional<SymbolId>> aliases(tree.symbols.size());std::vector<std::optional<PrimitiveId>> literals(tree.symbols.size());
   std::vector<std::optional<ExprId>> replacements(tree.expressions.size());std::vector<std::uint8_t> omitted(tree.statements.size()),stores(tree.expressions.size(),1);
   std::vector<ExpressionEvaluation> evaluations(tree.expressions.size(),ExpressionEvaluation::kRequired);
@@ -376,6 +396,22 @@ int main(int argc, char** argv) {
     if(!reverse){if(members>=400)test::Check(work<previous*3);previous=work;if(phase_scopes)std::cout<<"native initialization members "<<members<<" work "<<work<<'\n';}
   }
   if(phase_scopes)return 0;
+  for (bool reverse : {false,true}) for (unsigned form : {13U,14U}) {
+    Fixture fixture(form, 1, reverse);
+    const auto& tree = fixture.tree;
+    const auto plan = std::get<LoopSyntax>(PlanLoopSyntax(tree));
+    const auto loop = fixture.loop.value;
+    const auto root = std::get<LoopStmt>(tree.statements[loop].statement).body;
+    test::Check(plan.conditions[loop] && plan.conditions[loop]->header != root);
+    // A competing continue skips the update and must prevent its promotion.
+    test::Check(bool(plan.transitions[loop]) == (form == 13));
+    std::ostringstream source;
+    auto printed = PrintFunctionTree(tree, source);
+    test::Check(std::holds_alternative<PrintedFunction>(printed));
+    const auto& spans = std::get<PrintedFunction>(printed);
+    test::Check(spans.statements[root.value].begin < spans.statements[root.value].end);
+    for (auto anchor : spans.anchors) test::Check(anchor <= source.str().size());
+  }
   std::array<std::uint64_t, 2> small{}, large{};
   for (unsigned form : {0U,1U,2U,3U,4U,5U,6U,7U,8U,12U}) for (unsigned count : {0U, 1U, 200U, 201U, 400U, 800U}) for (bool reverse : {false, true}) {
     Fixture fixture(form, count, reverse);
