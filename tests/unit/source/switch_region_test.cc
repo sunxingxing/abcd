@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include <array>
 #include "../../../src/source/switch_region.h"
 #include "../../../src/source/execution_index.h"
 #include "../../../src/analysis/method_analysis_context.h"
@@ -37,7 +38,7 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
-  kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs,
+  kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins,
   kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
@@ -134,6 +135,24 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       }
     }
     const auto miss = jump(abc::Opcode::kJMP_IMM16);
+    if (targets == Targets::kWeightedJoins) {
+      Check(count == 1 && width == 9);
+      std::vector<std::size_t> transfers, completions;
+      for (auto match : matches) {
+        bind(match,code.size());
+        op(abc::Opcode::kDEBUGGER);
+        transfers.push_back(jump(abc::Opcode::kJMP_IMM16));
+      }
+      unsigned cursor = 0;
+      for (unsigned size : {2U,4U,3U}) {
+        for (unsigned j = 0; j < size; ++j) bind(transfers[cursor++],code.size());
+        op(abc::Opcode::kDEBUGGER);
+        completions.push_back(jump(abc::Opcode::kJMP_IMM16));
+      }
+      for (auto edge : completions) bind(edge,code.size());
+      bind(miss,code.size());
+      continue;
+    }
     if (targets == Targets::kIndependentPairs) {
       Check(count == 1 && width % 2 == 1);
       matches.push_back(miss);
@@ -500,6 +519,33 @@ void MultipleCompletions() {
       Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(chain,control)));
       VerifiedTree(chain,control,Take<EvaluationPlan>(BuildEvaluationPlan(chain)));
     }
+  }
+}
+void NativeBreakPlacement() {
+  for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,9,false,Targets::kWeightedJoins);
+    const auto control = BuildSwitchControl(graph,UnrelatedConflict());
+    const auto& proof = *control.switches;
+    const auto& region = proof.regions.front();
+    Check(region.tails.size() == 3 && region.miss_break && region.follow);
+    std::array<unsigned,3> incoming{};
+    unsigned implicit = 0;
+    for (const auto& port : proof.ports) {
+      const auto& edge = graph.edges[port.edge.value];
+      const auto& from = *proof.blocks[edge.source.value];
+      if (from.clause && port.kind == SwitchPortKind::kBreak) {
+        const auto& to = proof.blocks[edge.target.value];
+        Check(to && to->tail && *to->tail < incoming.size());
+        ++incoming[*to->tail];
+      } else if (from.tail && port.kind == SwitchPortKind::kFallThrough) {
+        Check(*from.tail == 2 && edge.target == region.follow);
+        ++implicit;
+      }
+    }
+    Check(implicit == 1 && incoming[0] > incoming[1] &&
+          incoming[0]+incoming[1]+incoming[2] == 9);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,control)));
+    VerifiedTree(graph,control,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
   }
 }
 void IndependentPairs() {
@@ -873,6 +919,7 @@ int main() {
   GroupedMatchBreaks();
   KeyedContinuationChain();
   MultipleCompletions();
+  NativeBreakPlacement();
   IndependentPairs();
   SharedJoinForest();
   PrivateDispatchSuffix();
