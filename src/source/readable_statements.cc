@@ -1583,9 +1583,43 @@ struct Continuations {
       // Earlier exits in that same arm therefore skip only its local tail.
       // Use the pending choices as a worklist and commit all levels together.
       bool linked_children = true;
-      for (std::size_t pos=0; safe && pos<tests.size() &&
-           tests.size()+extra_exits+removed[key]<uses[key]; ++pos) {
-        const auto [test,choice] = tests[pos];
+      const auto scan_local = [&](StmtId arm, const BlockStmt& inner, unsigned first,
+                                  unsigned end) {
+        const auto before = tests.size();
+        safe = scan(inner,first,end,false);
+        if (safe && tests.size() > before && !link_list(arm,inner,end,before))
+          linked_children = false;
+      };
+      // A closed decision owns its last edges, not the choices preceding
+      // it. Visit each lexical list once, at its final decision or abrupt
+      // leaf. A newly discovered choice may itself add closed decisions.
+      std::size_t pos = 0, region = 0;
+      while (safe && tests.size()+extra_exits+removed[key]<uses[key]) {
+        if (pos == tests.size()) {
+          if (!nested || region == tails.size()) break;
+          const auto tail = tails[region++];
+          const auto& branch = *Get<IfStmt>(tail);
+          for (auto arm : {facts[tail.value].parent,branch.consequent,*branch.alternate}) {
+            if (!safe || tests.size()+extra_exits+removed[key]>=uses[key]) break;
+            const auto* body = Get<BlockStmt>(arm);
+            if (!body || body->label || body->child_count < 2 || !Simple(arm) ||
+                (!facts[arm.value].plain_scope && !retained_scope(arm,*body))) continue;
+            auto end = body->child_count;
+            const auto last = At(*body,end-1);
+            if (last != tail) {
+              // A nested terminal decision owns its own list. Other
+              // completions stay in the miss path unless already retired.
+              if (Get<IfStmt>(last) || !Simple(last) || Row(last).omit_break ||
+                  Row(last).omit_continue) continue;
+              if (ExitTo(last,id)) --end;
+              else if (!Get<ReturnStmt>(last) && !Get<ThrowStmt>(last) &&
+                       !Get<ContinueStmt>(last) && !Get<BreakStmt>(last)) continue;
+            }
+            if (end > 1) scan_local(arm,*body,0,end);
+          }
+          continue;
+        }
+        const auto [test,choice] = tests[pos++];
         auto arm = test;
         unsigned first = 1;  // The labelled choice already owns its predicate.
         if (choice.branch == Style::kKeep && nested) {
@@ -1601,12 +1635,9 @@ struct Continuations {
         } else if (choice.branch != Style::kChoiceElse) continue;
         const auto& inner = *Get<BlockStmt>(arm);
         if (!ExitTo(At(inner,inner.child_count-1),id)) continue;
-        const auto before = tests.size();
         auto end = inner.child_count-1;
         while (end>first && Hidden(At(inner,end-1))) --end;
-        safe = scan(inner,first,end,false);
-        if (safe && tests.size() > before && !link_list(arm,inner,end,before))
-          linked_children = false;
+        scan_local(arm,inner,first,end);
         // if (P) { try {...} catch { if (Q) { act(); break L; }
         // throw error; } break L; } fallback();
         // The protected path and the unconditional break must commit

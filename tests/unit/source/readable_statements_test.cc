@@ -3514,6 +3514,38 @@ void CheckProjectedTerminalTail() {
     const auto both = Print(variant);
     Check(both.find("debugger;") != both.rfind("debugger;"));
   }
+  // A second choice before the terminal split must bypass both that
+  // split and the owner's fallback. Both jumps commit together.
+  {
+    auto prefix = t;
+    prefix.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+    prefix.expressions.push_back({TreeLiteral{BooleanLiteral{true}},{0}});
+    prefix.children = {{1},{10}, {2},{9}, {11},{4}, {7}, {8}, {13},{14}};
+    prefix.statements[3].statement = BlockStmt{{3},4,2};
+    prefix.statements[5].statement = BlockStmt{{4},6,1};
+    prefix.statements[6].statement = BlockStmt{{5},7,1};
+    prefix.statements[9].statement = ExpressionStmt{{3}};
+    prefix.statements.push_back({IfStmt{{4},{12},{}},{0}});
+    prefix.statements.push_back({BlockStmt{{6},8,2},{0}});
+    prefix.statements.push_back({DebuggerStmt{},{0}});
+    prefix.statements.push_back({BreakStmt{{1},LabelId{0}},{0}});
+    const auto plan = Plan(prefix);
+    Check(plan.statements[1].omit_label && plan.statements[8].omit_break &&
+          plan.statements[14].omit_break);
+    const auto source = Print(prefix);
+    const auto effect = source.find("debugger;");
+    const auto inner = source.find("else {",effect);
+    const auto stop = source.find("return 11;",inner);
+    const auto outer = source.find("else {",stop);
+    const auto miss = source.find("22;",outer);
+    Check(source.find("exit") == std::string::npos && effect < inner && inner < stop &&
+          stop < outer && outer < miss && miss < source.rfind("debugger;") &&
+          source.find("22;",miss+1) == std::string::npos);
+    // A normal path through the final split still needs the fallback.
+    prefix.statements[7].statement = ExpressionStmt{{2}};
+    const auto open = Plan(prefix);
+    Check(open.statements[2].branch != ReadableBranch::kElseSuffix);
+  }
   // Removing the opposite completion invalidates the same-tail proof.
   // The debugger in the suffix must still be skipped on the jump edge.
   t.statements[9].statement = DebuggerStmt{};
