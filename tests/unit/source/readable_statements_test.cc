@@ -79,6 +79,13 @@ void CheckProjectedCompletionSite() {
     // An emitted operation after the decision is a real successor.
     Check(!Plan(t).statements[jump].omit_continue);
     Inputs in(t);
+    const auto operation = t.statements[jump+1].statement;
+    t.statements[jump+1].statement = ContinueStmt{loop,{}};
+    const auto latch = Plan(t);
+    Check(latch.statements[jump+1].omit_continue && latch.statements[jump].omit_continue);
+    t.statements[jump+1].statement = ContinueStmt{StmtId{0},{}};
+    Check(!Plan(t).statements[jump].omit_continue);
+    t.statements[jump+1].statement = operation;
     in.b.omitted[jump+1] = true;
     const auto plan = [&] { return BuildReadableStatements(t,in.b,in.n,in.l,nullptr); };
     const auto folded = plan();
@@ -259,6 +266,18 @@ void CheckControlSurface() {
   tail.statements.push_back({BlockStmt{{7},11,1},{0}});
   Check(Plan(tail).statements[1].branch == ReadableBranch::kNextIteration);
   Check(Print(tail).find("if (!true) { continue; }") != std::string::npos);
+  {
+    auto explicit_latch = tail;
+    explicit_latch.children.push_back({19});
+    explicit_latch.statements.push_back({ContinueStmt{{17},{}},{0}});
+    std::get<BlockStmt>(explicit_latch.statements[18].statement).child_count = 2;
+    const auto projected = Plan(explicit_latch);
+    Check(projected.statements[19].omit_continue);
+    Check(projected.statements[1].branch == ReadableBranch::kNextIteration);
+    Check(Print(explicit_latch).find("if (!true) { continue; }") != std::string::npos);
+    std::get<ContinueStmt>(explicit_latch.statements[19].statement).target = StmtId{0};
+    Check(Plan(explicit_latch).statements[1].branch != ReadableBranch::kNextIteration);
+  }
   // The update is owned by the for header only when both loop columns
   // describe this exact container. Otherwise it remains a trailing effect.
   tail.children.push_back({19});

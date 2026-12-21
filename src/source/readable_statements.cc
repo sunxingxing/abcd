@@ -3533,7 +3533,15 @@ struct Continuations {
         if (!completion || !Simple(completion->statement)) return;
         --end;
       }
-      while (end > first && Hidden(At(*list,end-1))) --end;
+      // Reuse the latch proof from the projection pass. Only the
+      // iteration completion can cross a retired continue. An implicit
+      // function return never inherits that target.
+      while (end > first) {
+        const auto last = At(*list,end-1);
+        if (!Hidden(last) && !(transfer == Style::kNextIteration && Row(last).omit_continue &&
+            Simple(last) && Get<ContinueStmt>(last))) break;
+        --end;
+      }
       const auto begin = first;
       first = 0;
       update.reset();
@@ -4607,11 +4615,25 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       bindings.frame_resets_return.empty() && bindings.frame_transfers_return.empty() &&
       tree.native_capture_slots.empty() && !(original && original->iterations &&
           !original->iterations->retained_returns.empty());
-  const auto completion_site = [&](const BlockStmt& block) -> std::optional<StmtId> {
+  const auto completion_site = [&](const BlockStmt& block,
+                                   std::optional<StmtId> iteration = {}) -> std::optional<StmtId> {
     auto end = block.child_count;
     while (end) {
       const auto id = tree.children[block.first_child + --end];
-      if (!transparent || !BoundaryOnlyExpression(tree,bindings,nullish,loops,id)) return id;
+      if (!transparent) return id;
+      if (BoundaryOnlyExpression(tree,bindings,nullish,loops,id)) continue;
+      // An explicit latch at a normal tail is equivalent to reaching
+      // the iteration end. Pass that same completion to its predecessor,
+      // but never to a labelled exit or across an iteration boundary.
+      if (iteration) {
+        const auto* next = std::get_if<ContinueStmt>(&tree.statements[id.value].statement);
+        if (next && !next->label && next->target == *iteration &&
+            !Projected(id,bindings,nullish,loops)) {
+          out.statements[id.value].omit_continue = true;
+          continue;
+        }
+      }
+      return id;
     }
     return {};
   };
@@ -4634,7 +4656,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
         if (c->target != loop || std::ranges::binary_search(bindings.frame_resets_before,at)) continue;
         out.statements[at.value].omit_continue = true;
       } else if (const auto* block = std::get_if<BlockStmt>(&tail)) {
-        if (auto site = completion_site(*block)) tails.push_back(*site);
+        if (auto site = completion_site(*block,loop)) tails.push_back(*site);
       } else if (const auto* branch = std::get_if<IfStmt>(&tail)) {
         tails.push_back(branch->consequent);
         if (branch->alternate) {
