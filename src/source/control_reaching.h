@@ -84,6 +84,15 @@ class ReachingConditions final {
   // consumes a new header, so a repeated ownership conflict terminates
   // without an iteration limit. The original graph and entry set are fixed.
   bool Extend(ControlNodeId header, ControlNodeId target) {
+    struct Physical {
+      std::optional<std::uint32_t> LinearJoin(std::uint32_t) const { return {}; }
+    };
+    return ExtendDominated(header, target, Physical{});
+  }
+
+  // Only supply region proofs for this exact domain with header = idom(target).
+  // No strict descendant visited before the cut can then enclose target.
+  bool ExtendDominated(ControlNodeId header, ControlNodeId target, const auto& boundaries) {
     if (!domain_.Current() || header == target || header.value >= graph_.NodeCount() ||
         target.value >= graph_.NodeCount() || domain_.Entry(target)) return false;
     if (rows_.empty()) rows_.resize(graph_.NodeCount());
@@ -96,7 +105,7 @@ class ReachingConditions final {
       for (auto& row : rows_) row.query = 0;
       ++query_;
     }
-    const bool accepted = Resolve(header, target);
+    const bool accepted = Resolve(header, target, boundaries);
     stack_.clear();
     if (!accepted) {
       affected_.resize(start);
@@ -156,9 +165,11 @@ class ReachingConditions final {
   static constexpr std::uint8_t kHit = 1, kBypass = 2, kPending = 4, kIndirect = 8;
   struct Frame {
     ControlNodeId id;
-    ControlArcId next;
+    // Physical arc cursor, or the exclusive node of a sealed region.
+    std::uint32_t next;
     std::uint8_t remaining;
     std::uint8_t result = 0;
+    bool contracted : 1 = false;
     bool direct : 1 = false;
     bool all_arms_hit : 1 = true;
     bool single_entry : 1 = false;
@@ -170,7 +181,8 @@ class ReachingConditions final {
       all_arms_hit &= (child & kHit) != 0;
     }
   };
-  bool Enter(ControlNodeId id, bool header, std::int64_t& balance) {
+  bool Enter(ControlNodeId id, bool header, ControlNodeId target,
+             std::int64_t& balance, const auto& boundaries) {
     if (!header && domain_.Entry(id)) return false;
     auto& row = rows_[id.value];
     if (domain_.Indexed() && !header) {
@@ -178,13 +190,24 @@ class ReachingConditions final {
       // An accepted region owns all entries up to and including its
       // continuation. Its other completions are abrupt. Replace just the
       // proof walk, not the original edges or their evaluation sites.
+      std::optional<std::uint32_t> stop;
       if (row.role == Role::kHeader) {
-        auto& region = regions_[row.slot];
-        balance += domain_.Incoming(region.continuation);
-        region.minimum = std::numeric_limits<std::uint32_t>::max();
+        stop = regions_[row.slot].continuation.value;
+      } else if (row.role == Role::kNone && !domain_.Depths().empty()) {
+        // All paths through a linear SESE interior meet again before
+        // the cut. No arm can be private there, and no abrupt outcome
+        // is introduced. Leave the physical cut arcs visible.
+        stop = boundaries.LinearJoin(id.value);
+        if (stop == target.value) stop.reset();
+      }
+      if (stop) {
+        balance += domain_.Incoming({*stop});
+        Minimum(row) = std::numeric_limits<std::uint32_t>::max();
         row.query = query_;
         row.outcome = kPending;
-        Frame summary{id, {}, 1, kBypass};
+        Frame summary{id, *stop, 1};
+        summary.contracted = true;
+        if (row.role == Role::kHeader) summary.result = kBypass;
         summary.single_entry = domain_.Incoming(id) == 1 && !domain_.Depths().empty();
         stack_.push_back(summary);
         return true;
@@ -194,7 +217,7 @@ class ReachingConditions final {
     if (header && node.arc_count != analysis::kMaxNormalSuccessors) return false;
     const ControlCompletions local(node);
     if (!local.AllowsLinearRegion(node)) return false;
-    Frame frame{id, node.first_arc, node.arc_count};
+    Frame frame{id, node.first_arc.value, node.arc_count};
     if (!node.arc_count) {
       if (!local.AllAbrupt() || local.Contains(AbruptKind::kOpaque)) return false;
       frame.result = kBypass;
@@ -230,7 +253,7 @@ class ReachingConditions final {
   // its successor can reach the target. Direct guards and disjoint
   // arm witnesses are final on DFS return, so
   // no forward replay of the predicate DAG or path expansion is needed.
-  bool Resolve(ControlNodeId header, ControlNodeId target) {
+  bool Resolve(ControlNodeId header, ControlNodeId target, const auto& boundaries) {
     // Every enumerated arc ends in the interior or at target. Each
     // destination contributes its full indegree once. Equality proves
     // there is no unvisited source entering the region, even at a join
@@ -238,20 +261,17 @@ class ReachingConditions final {
     // arcs belong to the enclosing layout and are deliberately excluded.
     std::int64_t balance = 0;
     if (domain_.Indexed()) balance -= domain_.Incoming(target);
-    if (!Enter(header, true, balance)) return false;
+    if (!Enter(header, true, target, balance, boundaries)) return false;
     std::size_t incoming = 0;
     while (!stack_.empty()) {
       auto& frame = stack_.back();
       if (frame.remaining) {
-        const auto& owner = rows_[frame.id.value];
-        const bool contracted = domain_.Indexed() && owner.role == Role::kHeader;
-        const auto child = contracted ? regions_[owner.slot].continuation : graph_.Arc(frame.next).target;
+        const auto child = frame.contracted ? ControlNodeId{frame.next} : graph_.Arc({frame.next++}).target;
         --frame.remaining;
-        ++frame.next.value;
         if (child == target) {
           // The earlier region already owns every contribution here.
           // A summary is never a new physical guard or a second source.
-          if (contracted) return false;
+          if (frame.contracted) return false;
           frame.direct = true;
           ++incoming;
           frame.Include(kHit);
@@ -259,7 +279,7 @@ class ReachingConditions final {
         }
         auto& row = rows_[child.value];
         if (row.query != query_) {
-          if (!Enter(child, false, balance)) return false;
+          if (!Enter(child, false, target, balance, boundaries)) return false;
         } else {
           if (row.outcome == kPending) return false;
           MergeDepth(frame.id, row);

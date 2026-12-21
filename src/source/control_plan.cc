@@ -247,7 +247,8 @@ struct ControlSite {
   Kind kind = Kind::kEmpty;
   // The region proof is immutable after the boundary census. A prefix
   // consumed by a predicate query never changes its region membership.
-  bool opens_region = false;
+  bool opens_region : 1 = false;
+  bool blocked : 1 = false;
   enum class Follow : std::uint8_t { kKeep, kFirst, kSecond };
   Follow terminal_follow = Follow::kKeep;
   ControlPrefixPlacement placement = ControlPrefixPlacement::kExcluded;
@@ -290,6 +291,16 @@ class RegionTree {
   // Observe each physical arc in the terminal sweep, including those
   // of projected entries. Reject the shortcut for the whole view if a
   // crossing is unproved. The ordinary layout remains available.
+  void ObserveSite(std::uint32_t id, bool linear) {
+    // Reverse order seals nested interiors first. The exclusive stop
+    // belongs to its enclosing region and is always visited separately.
+    auto& site = sites_[id];
+    site.blocked |= !linear;
+    if (site.blocked && site.enclosing != root_) sites_[site.enclosing].blocked = true;
+  }
+  std::optional<std::uint32_t> LinearJoin(std::uint32_t id) const {
+    return sites_[id].blocked ? std::nullopt : Join(id);
+  }
   void ObserveArc(std::uint32_t source, std::uint32_t target) {
     const auto from = sites_[source].enclosing;
     const auto to = sites_[target].enclosing;
@@ -626,7 +637,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     };
     auto header = candidate(target);
     if (!header) return false;
-    if (!reaching.Extend(*header, {target})) return false;
+    if (!reaching.ExtendDominated(*header, {target}, boundaries_)) return false;
     auto prefix = covered_;
     try {
       for (;;) {
@@ -639,7 +650,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         if (!failure) return true;
         target = failure->control.node.node;
         header = candidate(target);
-        if (!header || !reaching.Extend(*header, {target})) break;
+        if (!header || !reaching.ExtendDominated(*header, {target}, boundaries_)) break;
       }
     } catch (const ControlFailure&) {
       // This candidate could not preserve a decision prefix.
@@ -729,6 +740,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       bool reaches_scope = scopes_.Intersects(id);
       meet[id] = id;
       ControlCompletions exits(block);
+      boundaries_.ObserveSite(id, exits.AllowsLinearRegion(block));
       std::array<std::uint32_t,analysis::kMaxNormalSuccessors> successors;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
