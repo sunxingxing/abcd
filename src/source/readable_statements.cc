@@ -1234,17 +1234,19 @@ struct Continuations {
   // therefore means AND, and continuing to a sibling means OR. The staged
   // blocks double as a worklist; no recursion or duplicated condition nodes.
   unsigned PredicateRegion(StmtId root, StmtId owner,
-                           std::pmr::vector<StmtId>& blocks) const {
+                           std::pmr::vector<StmtId>& blocks,
+                           std::span<const StmtId> roots = {}) const {
     const auto& first = *Get<BlockStmt>(root);
-    if (first.child_count < 2 || !facts[root.value].plain_scope) return 0;
+    if (roots.empty() && (first.child_count < 2 || !facts[root.value].plain_scope)) return 0;
     const auto start = blocks.size();
     const auto reject = [&]() { blocks.resize(start); return 0U; };
     blocks.push_back(root);
     unsigned exits = 0;
     for (auto cursor = start; cursor < blocks.size(); ++cursor) {
       const auto& body = *Get<BlockStmt>(blocks[cursor]);
-      for (unsigned i = 0; i < body.child_count; ++i) {
-        const auto id = At(body,i);
+      const auto terms = cursor == start && !roots.empty() ? roots :
+          std::span<const StmtId>(tree.children).subspan(body.first_child,body.child_count);
+      for (const auto id : terms) {
         const auto* test = Get<IfStmt>(id);
         if (!test || !Clear(id)) return reject();
         const auto style = Row(id).branch;
@@ -1271,23 +1273,26 @@ struct Continuations {
     }
     return exits;
   }
-  void CommitPredicates(const std::pmr::vector<StmtId>& blocks) {
+  void CommitPredicates(const std::pmr::vector<StmtId>& blocks,
+                        std::span<const StmtId> roots = {}) {
     for (auto block : blocks) {
       const auto& body = *Get<BlockStmt>(block);
-      for (unsigned i = 0; i < body.child_count; ++i) {
-        const auto id = At(body,i);
+      const bool terminal = !roots.empty() && block == blocks.front();
+      const auto terms = terminal ? roots :
+          std::span<const StmtId>(tree.children).subspan(body.first_child,body.child_count);
+      for (const auto id : terms) {
         const auto& test = *Get<IfStmt>(id);
         auto& row = Row(id);
         row.exit_in_alternate = row.branch == Style::kInvert;
         const auto& arm = *Get<BlockStmt>(row.exit_in_alternate ? *test.alternate : test.consequent);
-        row.join_previous = i != 0;
-        row.join_next = false;
+        row.join_previous = id != terms.front();
+        row.join_next = terminal && id != terms.back();
         const auto tail = At(arm,arm.child_count-1);
         if (Get<BreakStmt>(tail)) {
           Row(tail).omit_break = true;
-          row.branch = Style::kDisjunct;
+          row.branch = terminal ? Style::kTerminalLeaf : Style::kDisjunct;
         } else {
-          row.branch = Style::kPredicateTerm;
+          row.branch = terminal ? Style::kTerminalTerm : Style::kPredicateTerm;
         }
       }
     }
@@ -2683,10 +2688,54 @@ struct Continuations {
   // A closed labelled block has no normal entry into the following
   // terminal statement. Move it to the sole edge or to the common end
   // of an exhaustive decision. Never duplicate the terminal expression.
+  // In DFS order a subtree occupies one interval. Its extreme incoming
+  // transfers determine the smallest common list, independent of ID order.
+  // Recheck the entire interval against the original label census before
+  // publishing. Neither a synthetic edge nor another effect may disappear.
+  bool TerminalPredicates(StmtId target, StmtId end, ExprId value,
+                          std::span<const StmtId> entries, unsigned count,
+                          std::pmr::vector<StmtId>& scratch) {
+    if (entries.size() != count || count < 2) return false;
+    scratch.clear();
+    const auto path = [&](StmtId item) {
+      for (; item != target; item = facts[item.value].parent) {
+        if (item == tree.body) return false;
+        scratch.push_back(item);
+      }
+      return true;
+    };
+    if (!path(entries.front())) return false;
+    const auto split = scratch.size();
+    if (!path(entries.back())) return false;
+    auto a = split, b = scratch.size();
+    auto owner = target;
+    while (a && b > split && scratch[a-1] == scratch[b-1]) {
+      owner = scratch[--a];
+      --b;
+    }
+    const auto* list = Get<BlockStmt>(owner);
+    if (!a || b == split || !list || !Simple(owner)) return false;
+    const auto left = scratch[a-1], right = scratch[b-1];
+    const auto items = std::span<const StmtId>(tree.children).subspan(
+        list->first_child,list->child_count);
+    const auto boundary = [&](StmtId id) { return id == left || id == right; };
+    const auto first = std::find_if(items.begin(),items.end(),boundary);
+    if (first == items.end()) return false;
+    const auto last = std::find_if(first+1,items.end(),boundary);
+    if (last == items.end()) return false;
+    const std::span<const StmtId> roots(first,last+1);
+    scratch.clear();
+    if (PredicateRegion(owner,target,scratch,roots) != count ||
+        !TerminalPath(roots.back(),target,value)) return false;
+    Link(roots.back(),end);
+    CommitPredicates(scratch,roots);
+    return true;
+  }
+
   void MoveTerminalExpressions(const std::pmr::vector<std::uint32_t>& uses,
                                std::pmr::vector<std::uint32_t>& removed,
                                const std::pmr::vector<StmtId>& source,
-                               std::pmr::vector<StmtId>& edges) {
+                               std::pmr::vector<StmtId>& edges, IncomingExits& incoming) {
     if (!protected_transfers || !bindings.derived_super_prefixes.empty()) return;
     for (const auto id : tree.labels) {
       const auto* block = Get<BlockStmt>(id);
@@ -2735,12 +2784,16 @@ struct Continuations {
           CommitJoin(*join,edges);
         } else {
           const auto guards = SharedGuards(id,jump,uses[key]);
-          if (guards.empty()) continue;
-          const auto edge = GuardEdge(guards.back());
-          if (!TerminalPath(edge,id,value)) continue;
-          Link(edge,end);
-          Row(edge).branch = Style::kTerminalAtExit;
-          CommitSharedGuards(guards);
+          if (guards.empty()) {
+            if (!TerminalPredicates(id,end,value,IndexedEdges(key,uses.size(),incoming),
+                                    uses[key],edges)) continue;
+          } else {
+            const auto edge = GuardEdge(guards.back());
+            if (!TerminalPath(edge,id,value)) continue;
+            Link(edge,end);
+            Row(edge).branch = Style::kTerminalAtExit;
+            CommitSharedGuards(guards);
+          }
         }
       }
       Row(end).branch = Style::kMoved;
@@ -5006,7 +5059,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
                                           std::pmr::vector<StmtId>(&scratch)};
     control.Exits(label_uses,removed_uses,run,label_sites,incoming);
     if (!label_uses.empty()) {
-      control.MoveTerminalExpressions(label_uses,removed_uses,label_sites,run);
+      control.MoveTerminalExpressions(label_uses,removed_uses,label_sites,run,incoming);
       control.ReturnExits(removed_uses);
     }
     if (!label_uses.empty()) control.TerminalGuards(label_uses);

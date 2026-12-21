@@ -28,6 +28,24 @@ to block membership, lexical bindings, transfer targets or nullish statement
 ownership invalidate the plan. No extra method graph or replay of the
 update expression is needed.
 
+## Shared terminal predicates
+
+A closed labelled block can have several incoming jumps to a single
+following return or throw. For nested tests, the first and last incoming
+edges in depth-first order delimit a candidate interval in their lowest
+common statement list. Discovery borrows the pass's existing incoming
+index, parent links and temporary worklist.
+
+The interval is a candidate only. The predicate reducer accounts for each
+incoming transfer, preserves operand order and rejects unrelated effects,
+outside joins or additional outcomes. A hit exits the region. A miss
+continues at the next sibling. Nested arms therefore compose with AND and
+sibling attempts with OR. The terminal path proof checks the insertion
+scope and handler boundaries separately. Only after both proofs succeed
+does the final term take ownership of the original terminal statement.
+Earlier terms have no copy of its payload. A failed proof leaves the
+existing layout intact.
+
 ## Certificate and emission
 
 `readable_statements.{h,cc}` builds statement-indexed decisions after the
