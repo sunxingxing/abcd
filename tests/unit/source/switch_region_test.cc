@@ -36,7 +36,8 @@ T Take(V v, std::source_location at = std::source_location::current()) {
 }
 enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
-  kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
+  kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
+  kLoopInSuffix, kCompetingExits, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -67,6 +68,22 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
     op(abc::Opcode::kLDAI_IMM32);
     for (unsigned b = 0; b < 4; ++b) byte((n >> (8 * b)) & 255);
   };
+  const auto loop = [&] {
+    const auto header = code.size();
+    op(abc::Opcode::kLDA_V8);
+    byte(3);
+    const auto leave = jump(abc::Opcode::kJEQZ_IMM16);
+    op(abc::Opcode::kDEBUGGER);
+    const auto back = jump(abc::Opcode::kJMP_IMM16);
+    const auto distance = static_cast<std::uint16_t>(header - back);
+    code[back + 1] = distance & 255;
+    code[back + 2] = distance >> 8;
+    bind(leave,code.size());
+  };
+  if (targets == Targets::kLoopBeforeSuffix) {
+    op(abc::Opcode::kDEBUGGER);
+    loop();
+  }
   for (unsigned i = 0; i < count; ++i) {
     op(abc::Opcode::kLDA_V8);
     byte(3);
@@ -182,10 +199,12 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
         }
       }
       if (!shared_default && !before) bind(miss,code.size());
-      if (targets == Targets::kPrivateSuffix) {
+      if (targets == Targets::kPrivateSuffix || targets == Targets::kLoopBeforeSuffix ||
+          targets == Targets::kLoopInSuffix) {
         // The final key and default each have an effect before their
         // shared action. Earlier keys skip the action entirely.
         op(abc::Opcode::kDEBUGGER);
+        if (targets == Targets::kLoopInSuffix) loop();
         bind(exits.back(), code.size());
         exits.pop_back();
         op(abc::Opcode::kDEBUGGER);
@@ -353,8 +372,8 @@ void MultipleCompletions() {
   }
 }
 void PrivateDispatchSuffix() {
-  for (bool split : {false,true}) {
-    const auto graph = Graph(1,false,split,3,false,Targets::kPrivateSuffix);
+  for (bool split : {false,true}) for (auto shape : {Targets::kPrivateSuffix, Targets::kLoopBeforeSuffix}) {
+    const auto graph = Graph(1,false,split,3,false,shape);
     const auto plan = BuildSwitchControl(graph,UnrelatedConflict());
     const auto& proof = *plan.switches;
     Check(proof.regions.size() == 1 && proof.clauses.size() == 3);
@@ -363,6 +382,15 @@ void PrivateDispatchSuffix() {
     Check(proof.clauses[2].body == graph.edges[miss.value].target);
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(graph,plan)));
     VerifiedTree(graph,plan,Take<EvaluationPlan>(BuildEvaluationPlan(graph)));
+  }
+  // The same loop *inside* the default can spin before the private
+  // join. A real postdominator is insufficient to seal that suffix.
+  for (bool split : {false,true}) {
+    const auto graph = Graph(1,false,split,3,false,Targets::kLoopInSuffix);
+    bool refused = false;
+    try { (void)BuildSwitchControl(graph,UnrelatedConflict()); }
+    catch (const ControlFailure& failure) { refused = failure.kind == ControlError::kCrossEntry; }
+    Check(refused);
   }
 }
 void IndependentSideEntry() {

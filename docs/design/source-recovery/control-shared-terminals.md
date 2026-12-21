@@ -471,12 +471,24 @@ keep the explicit label and its reference count. Detached continuations
 cannot supply this proof for nested exits.
 
 A strict comparison chain can contain a smaller decision region that
-joins before the outer switch follow. In the acyclic normal view,
+joins before the outer switch follow. In the normal view,
 consider the remaining miss suffix after at least two keys. Require
 the real immediate postdominator of its header to have that header as
 its immediate dominator. Exclude the outer follow, existing dispatch
 vertices and declared case entries. Both arms would otherwise claim
 an unlabelled join inside different clauses.
+
+The root, suffix header and join must share a loop owner. In a cyclic
+method a real postdominator alone can overlook an infinite path. On
+first demand, traverse the loop forest's forward order backwards.
+A sink, a backedge source or a fork with different child endpoints
+ends its own proof. Otherwise inherit the common endpoint of all
+successors. By induction every path reaches this endpoint before
+taking a backedge. Require a nontrivial endpoint postdominating the
+join. The immediate postdominator must then be reached on the way to
+the endpoint, or be that endpoint. A loop elsewhere in the method
+does not invalidate this proof. The endpoint column previously held
+miss-corridor test IDs, now captured in the sparse predicate links.
 
 Keep the preceding keys in order and make the original miss destination
 the default entry. Undo dispatch ownership through that destination and
