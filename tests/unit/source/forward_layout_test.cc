@@ -906,6 +906,53 @@ void ClosedDecisionArm() {
   }
 }
 
+void SplitFrontierGuard() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 16; ++mask) {
+    // 1 reaches two different shared destinations. The other arm
+    // closes after its private join and can precede the whole split.
+    std::vector<Targets> edges{{1,2},{3,4},{7,8},{5,6},{5,6},{},{},{9,{}},{9,{}},{}};
+    for (unsigned i = 0; i < 3; ++i)
+      if (mask & (1U << i)) std::swap(edges[i][0],edges[i][1]);
+    auto graph = Graph(edges);
+    if (mask & 8) graph.ops[9].operation = analysis::ValueThrow{};
+    const ControlGraphView physical(graph);
+    std::vector<ControlVertex> nodes;
+    std::vector<ControlLink> arcs;
+    for (unsigned i = 0; i < physical.NodeCount(); ++i) nodes.push_back(physical.Node({i}));
+    for (unsigned i = 0; i < physical.ArcCount(); ++i) arcs.push_back(physical.Arc({i}));
+    const ControlGraphView projected(ControlProjection{graph.revision,graph.cfg_revision,nodes,arcs});
+    for (const auto view : {physical,projected}) {
+      const auto plan = BuildForwardControlView(view,roots);
+      VerifyForwardControlView(view,roots,plan);
+      ExecutePlan(graph,plan);
+      const auto& layout = plan.forward_regions->layout;
+      Check(layout.order[1] == ControlNodeId{2} && layout.order[5] == ControlNodeId{1});
+      Check(!layout.decisions.empty() && layout.decisions.front() == ForwardDecisionRegion{0,5,true});
+      Check(plan.nodes[0].next == ControlId{1} && plan.nodes[2].next == ControlId{9});
+      std::array<std::uint8_t,10> pinned{};
+      pinned[9] = 1;
+      const auto blocked = BuildForwardControlView(view,roots,{},{},{},pinned);
+      VerifyForwardControlView(view,roots,blocked);
+      Check(blocked.forward_regions->layout.order[2].value == *edges[0][1]);
+    }
+    nodes[9].completion = ControlCompletion::kAfterClose;
+    const auto protected_plan = BuildForwardControlView(projected,roots);
+    VerifyForwardControlView(projected,roots,protected_plan);
+    Check(protected_plan.forward_regions->layout.order[2].value == *edges[0][1]);
+
+    // A third incoming edge prevents the apparent terminal from
+    // belonging exclusively to 2. Preserve the physical input from 4.
+    edges[4][0] = 9;
+    const auto external = Graph(edges);
+    const ControlGraphView outside(external);
+    const auto retained = BuildForwardControlView(outside,roots);
+    VerifyForwardControlView(outside,roots,retained);
+    ExecutePlan(external,retained);
+    Check(retained.forward_regions->layout.order[2].value == *edges[0][1]);
+  }
+}
+
 void ClosedArmWithPrivateJoin() {
   // The first arm has its own shared tail and an early abrupt exit.
   // Nothing in it can resume at the sibling or any of its descendants.
@@ -2202,6 +2249,7 @@ int main() {
   NestedOpenCuts();
   ClosedArmBeforeOpenCut();
   ClosedDecisionArm();
+  SplitFrontierGuard();
   ClosedArmWithPrivateJoin();
   QueuedClosedRegions();
   QueuedSharedContinuation();
