@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "forward_control.h"
+#include "../phase_arena.h"
 #include "forward_value_regions.h"
 #include <cstddef>
 #include <limits>
@@ -87,7 +88,9 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
   };
   // Scope ends are forward branch destinations. Close before emitting the
   // target, so its operations remain owned once outside the labelled block.
-  std::size_t component=0;
+  PhaseArena scratch;
+  std::pmr::vector<std::uint32_t> heights(&scratch);
+  std::size_t component=0,tree=0;
   for(std::uint32_t at=0;at<size;++at) {
     if(at==regions.components[component].first+regions.components[component].count) {
       Require(depth==1);++component;Require(component<roots);active[0]={static_cast<std::uint32_t>(scopes+component)};
@@ -96,7 +99,44 @@ ControlPlan BuildForwardControlView(ControlGraphView view,std::span<const Contro
     for(auto scope=regions.layout.openings[at];scope;scope=regions.layout.next_opening[scope->value]) {
       append(regions.regions[scope->value].wrapper);Require(depth<active.size());active[depth++]=*scope;
     }
-    append({id.value});auto& node=plan.nodes[id.value];const auto original=view.Node(id);
+    append({id.value});
+    if (tree < regions.layout.terminal_trees.size() && regions.layout.terminal_trees[tree].first == at) {
+      const auto end = regions.layout.terminal_trees[tree++].end;
+      // The root terminates the current sequence. All inner children
+      // are already original nodes. Keep both edge identities for phi
+      // copies instead of allocating wrappers and transfer ports.
+      // Reverse preorder reduces whole subtrees without a node index.
+      // Both arms terminate, so neither needs a bounded continuation.
+      for (auto i = end; i-- > at;) {
+        const auto part = regions.layout.order[i];
+        const auto site = view.Node(part);
+        const auto target = [&](std::uint32_t edge) {
+          return ControlId{view.Arc({site.first_arc.value + edge}).target.value};
+        };
+        auto& row = plan.nodes[part.value];
+        if (!site.arc_count) heights.push_back(1);
+        else if (site.arc_count == 1) row.next = target(0);
+        else {
+          Require(heights.size() >= 2);
+          const auto left = heights.back();
+          heights.pop_back();
+          const auto right = heights.back();
+          const auto choice = ChooseTerminalLayout(left,right,std::min(left,right));
+          heights.back() = choice.height;
+          row.arms = ControlArms{target(0),target(1)};
+          if (choice.use_follow) {
+            auto& follow = left > right ? row.arms->taken : row.arms->fallthrough;
+            row.next = follow;
+            follow.reset();
+          }
+        }
+      }
+      Require(heights.size() == 1);
+      heights.clear();
+      at = end - 1;
+      continue;
+    }
+    auto& node=plan.nodes[id.value];const auto original=view.Node(id);
     if(original.arc_count==analysis::kMaxNormalSuccessors)node.arms=ControlArms{};
     for(std::uint32_t e=0;e<original.arc_count;++e) {
       const analysis::EdgeId edge{original.first_arc.value+e};const auto target=view.Arc({edge.value}).target;
@@ -140,7 +180,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
   for(std::uint32_t i=0;i<size;++i){position[layout.order[i].value]=i;}
   struct Visit {std::optional<ControlId> cursor;std::optional<ForwardScopeId> leaving;};
   std::vector<Visit> pending;pending.resize(plan.nodes.size()+scopes+roots);
-  std::size_t count=0,rank=0;
+  std::size_t count=0,rank=0,tree=0;
   for(std::size_t c=roots;c-- >0;) {
     Require(regions.entries[c]==regions.regions[scopes+c].wrapper);
     pending[count++]={regions.entries[c],{}};
@@ -178,6 +218,42 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       }
       Require(id.value<size && rank<size && layout.order[rank].value==id.value &&
           node.block.value==id.value && !node.decision);
+      if (tree < layout.terminal_trees.size() && layout.terminal_trees[tree].first == rank) {
+        const auto end = layout.terminal_trees[tree++].end;
+        // The interval checker proves that these physical edges form
+        // a single tree. Compare every mapped child and placed edge
+        // against the input. A lexical follow can replace exactly
+        // one arm, and must reach that arm's original destination.
+        for (auto i = rank; i < end; ++i) {
+          const auto part = layout.order[i];
+          const ControlId owner{part.value};
+          if (i != rank) {
+            Require(!seen[part.value]);
+            seen[part.value] = 1;
+          }
+          const auto& row = plan.nodes[part.value];
+          const auto site = view.Node(part);
+          Require(row.block.value == part.value && !row.decision &&
+                  std::holds_alternative<std::monostate>(row.synthetic) &&
+                  row.arms.has_value() == (site.arc_count == 2));
+          if (row.arms) {
+            const auto children = unsigned(row.arms->taken.has_value()) +
+                unsigned(row.arms->fallthrough.has_value()) + unsigned(row.next.has_value());
+            Require(children == 2);
+          } else Require(row.next.has_value() == (site.arc_count == 1));
+          for (std::uint32_t e = 0; e < site.arc_count; ++e) {
+            const analysis::EdgeId edge{site.first_arc.value + e};
+            const auto arc = view.Arc({edge.value});
+            const auto arm = row.arms ? (e ? row.arms->fallthrough : row.arms->taken) : std::nullopt;
+            const auto child = arm ? arm : row.next;
+            const auto placement = !row.arms ? EdgePlacement::kNext :
+                e ? EdgePlacement::kFallthrough : EdgePlacement::kTaken;
+            Require(child == ControlId{arc.target.value} && plan.edges[edge.value] == PlacedEdge{edge,owner,placement});
+          }
+        }
+        rank = end;
+        break;
+      }
       if (nested.ReplacesPort({id.value})) {
         const auto* transfer = std::get_if<RegionTransfer>(&node.synthetic);
         Require(active_root && transfer && !node.next && !node.arms &&
@@ -213,7 +289,7 @@ void VerifyForwardControlView(ControlGraphView view,std::span<const ControlNodeI
       ++rank;cursor=ends?std::nullopt:node.next;
     }
   }
-  Require(rank==size);
+  Require(rank==size && tree == layout.terminal_trees.size());
   for(const auto value:seen){Require(value);}
   for(const auto value:entered){Require(value);}
 }

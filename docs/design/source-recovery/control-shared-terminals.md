@@ -27,6 +27,37 @@ becomes adjacent and no successor escapes the tree. This affects block
 layout within a method only. The independent forest verifier checks
 physical targets and lexical ownership after layout.
 
+## Direct control inside a forward forest
+
+The edge census runs in reverse rank order. Its last label-start write
+is the earliest source. Before the ready walk consumes incoming counts,
+the idle interval stack retains the original counts. After the walk the
+drained counters hold exclusive subtree ends. A return or throw closes
+its own interval. A linear site inherits its only child's end. A decision
+requires the first child immediately after the site and the second
+immediately after the first closed subtree. Every child must have one
+physical incoming edge. No interior edge can leave the region and no
+outside jump can enter it. A shared root remains addressable.
+
+The scope pass records maximal binary-rooted intervals in layout order.
+Interior second-arm edges keep their original identities and consume no
+label or transfer port. The enclosing sequence contains only the root.
+Reverse preorder reduces child heights on an arena stack. The same
+height comparison as normal structural recovery selects either two arms
+or an abrupt guard and its original sibling as the lexical follow. Both
+children terminate independently, so an outer follow cannot change the
+height available inside either child.
+
+Verification checks physical targets, unique interior entries, scope
+boundaries, completion kinds and component containment independently of
+the height choice. A forward tree must end at a scope closing or at the
+end of its component. Each binary row must account for both original
+successors, with at most one represented by the follow. The plan verifier
+checks original edge owners and placements even when there is no port.
+Loop projection replay preserves the same interval identities. The
+execution oracle emits the selected guard directions and compares node,
+edge and fault traces against the original graph.
+
 ## Nested continuation proofs and layout selection
 
 The control domain owns one immutable view, one root bitmap and its

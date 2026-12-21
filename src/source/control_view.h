@@ -5,6 +5,7 @@
 #define ABCD_SOURCE_CONTROL_VIEW_H_
 
 #include "../analysis/value_operation.h"
+#include <algorithm>
 #include "abcd/analysis/value_ir.h"
 
 namespace abcd::source {
@@ -28,6 +29,20 @@ inline bool IsLinearPrefix(ControlPrefixPlacement placement) {
   return placement == ControlPrefixPlacement::kLinear ||
       placement == ControlPrefixPlacement::kLinearDeclaration;
 }
+// Heights include the terminal leaf. A follow stays at the current
+// level. The sibling may be more deeply nested under a concrete stop.
+struct TerminalLayoutChoice {
+  std::uint32_t height;
+  bool use_follow;
+};
+inline TerminalLayoutChoice ChooseTerminalLayout(std::uint32_t taken, std::uint32_t fallthrough,
+                                                 std::uint32_t nested_height) {
+  const auto deeper = std::max(taken,fallthrough);
+  const auto alternative = std::max(deeper,1U + nested_height);
+  if (taken != fallthrough && alternative < 1U + deeper) return {alternative,true};
+  return {1U + deeper,false};
+}
+
 // Zero arcs do not prove source termination: a projected normal try-exit
 // port emits no transfer and continues at its wrapper. Only the owning
 // projection may mark an actual return/throw/loop transfer as abrupt.

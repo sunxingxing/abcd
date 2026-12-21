@@ -139,6 +139,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   }
   for(std::uint32_t n=0;n<size;++n) {
     if(!owner[n] && !incoming[n])throw ControlError::kCrossEntry;
+    // The scope stack is idle until interval closure. Preserve the
+    // physical entry count before the ready walk consumes it.
+    pending[n].value = incoming[n];
   }
   // A closed terminal tree can be emitted contiguously without moving
   // a join or changing the relative order of any outside predecessor.
@@ -332,16 +335,27 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     }
   }
   if (ordered != size) throw ControlError::kCycle;
-  for(std::uint32_t at=0;at<size;++at) {
+  // Fold closure into the existing edge census. In reverse order the
+  // last writer is the earliest jump. Drained Kahn counts now store
+  // exclusive subtree ends by rank, with zero denoting an open region.
+  auto& ends = incoming;
+  for (auto at = static_cast<std::uint32_t>(size); at-- > 0;) {
     const auto id=result.order[at];const auto node=graph.Node(id);
-    const auto require_label = [&](std::uint32_t target) {
-      first[target]=first[target]?std::min(*first[target],at):at;
-    };
+    const auto require_label = [&](std::uint32_t target) { first[target] = at; };
+    auto end = at + 1;
     for(std::uint32_t i=0;i<node.arc_count;++i) {
-      const auto target=position[graph.Arc({node.first_arc.value+i}).target.value];
+      const auto child=graph.Arc({node.first_arc.value+i}).target;
+      const auto target=position[child.value];
       Require(target>at);
       if(target!=at+1){require_label(target);++forest.transfer_count;}
+      // Children must be disjoint, contiguous, single-entry trees
+      // in original arm order. An open child invalidates the parent.
+      if (terminal_regions)
+        end = target == end && pending[child.value].value == 1 ? ends[target] : 0;
     }
+    if (terminal_regions && end && node.arc_count <= analysis::kMaxNormalSuccessors &&
+        ControlCompletions(node).AllowsLinearRegion(node) && (node.arc_count || node.IsSourceTerminal()))
+      ends[at] = end;
     if (!node.arc_count && node.termination == ControlTermination::kNormal) ++forest.transfer_count;
     // Even an adjacent continuation must have a label. A nested exit may
     // cross intervening executable statements inside its anchor.
@@ -358,6 +372,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       first[target] = first[target] ? std::min(*first[target], at) : at;
     }
   }
+  std::uint32_t tree_end = 0;
   std::size_t depth=0,count=0;
   // CFG stackification uses block ends as forward labels (LLVM's
   // WebAssemblyCFGStackify is an independent reference, not a dependency).
@@ -365,6 +380,15 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // monotone stack. Every interval is pushed/popped once: O(V+E), no per-edge
   // ancestry walk. Crossing intervals widen; contained scopes remain intact.
   for(std::uint32_t stop=0;stop<size;++stop) {
+    if (stop < tree_end) {
+      // Each interior nonadjacent target has exactly one original edge.
+      if (first[stop]) --forest.transfer_count;
+      continue;
+    }
+    if (ends[stop] > stop + 1 && graph.Node(result.order[stop]).arc_count == analysis::kMaxNormalSuccessors) {
+      tree_end = ends[stop];
+      result.terminal_trees.push_back({stop,tree_end});
+    }
     if(!first[stop])continue;
     auto begin=*first[stop];
     while(depth) {
@@ -407,7 +431,9 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
   Require(total==size);
   std::fill(seen.begin(),seen.end(),0);
   std::size_t component=0;
-  std::size_t depth=0,arcs=0,transfers=0;
+  std::size_t depth=0,arcs=0,transfers=0,tree=0;
+  std::uint32_t tree_end = 0;
+  Require(exits.empty() || layout.terminal_trees.empty());
   for(std::uint32_t i=0;i<size;++i) {
     const auto id=layout.order[i];
     if(i==components[component].first+components[component].count){Require(!depth);++component;}
@@ -415,6 +441,16 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
     const auto end=part.first+part.count;
     if(i==part.first){Require(!seen[id.value]);seen[id.value]=1;}
     Require(seen[id.value]);
+    // Independently check coverage, containment and unique incoming
+    // ownership. Never trust the builder's subtree end recurrence.
+    const bool interior = i < tree_end;
+    if (interior) Require(!layout.targets[id.value] && !layout.openings[i]);
+    if (tree < layout.terminal_trees.size() && layout.terminal_trees[tree].first == i) {
+      tree_end = layout.terminal_trees[tree++].end;
+      Require(!interior && i < tree_end && tree_end <= end &&
+              graph.Node(id).arc_count == analysis::kMaxNormalSuccessors);
+      Require(tree_end == end || layout.targets[layout.order[tree_end].value].has_value());
+    }
     if(const auto scope=layout.targets[id.value]) {
       Require(scope->value<layout.scopes.size() && depth && active[depth-1]==*scope &&
           layout.scopes[scope->value].target==id);--depth;
@@ -431,9 +467,19 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
     Require(node.first_arc.value<=graph.ArcCount() &&
         node.arc_count<=graph.ArcCount()-node.first_arc.value && node.arc_count<=graph.ArcCount()-arcs);
     arcs+=node.arc_count;
+    if (i < tree_end) {
+      Require(node.arc_count <= analysis::kMaxNormalSuccessors &&
+              ControlCompletions(node).AllowsLinearRegion(node) &&
+              (node.arc_count || node.IsSourceTerminal()));
+    }
     if (!node.arc_count && node.termination == ControlTermination::kNormal) ++transfers;
     const auto verify_target = [&](ControlNodeId target, bool nested_exit) {
       Require(target.value < size && position[target.value] > i && position[target.value] < end);
+      if (i < tree_end) {
+        Require(!nested_exit && position[target.value] < tree_end && !seen[target.value]);
+        seen[target.value] = 1;
+        return;
+      }
       seen[target.value] = 1;
       if (nested_exit || position[target.value] != i + 1) {
         if (!nested_exit) ++transfers;
@@ -448,7 +494,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
     }
     nested.Targets(id, [&](ControlNodeId target) { verify_target(target, true); });
   }
-  Require(!depth && arcs==graph.ArcCount());
+  Require(!depth && arcs==graph.ArcCount() && tree == layout.terminal_trees.size());
   for(const auto used:opened){Require(used);}
   return transfers;
 }
