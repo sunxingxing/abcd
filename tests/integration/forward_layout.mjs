@@ -3,13 +3,17 @@
 
 import assert from 'node:assert/strict';import {execFileSync} from 'node:child_process';
 const rows=execFileSync(process.argv[2],{encoding:'utf8',maxBuffer:16*1024*1024}).trim().split('\n').filter(x=>x.startsWith('{')).map(JSON.parse);
-let cases=0,mutations=0,peakDepth=0,trees=0,guards=0;
+let cases=0,mutations=0,peakDepth=0,trees=0,guards=0,joins=0;
 for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit: {\n',depth=0;
- const ends = new Map(row.trees ?? []), follows = new Map(row.guards ?? []);
+ const ends = new Map(row.trees ?? []), follows = new Map(row.guards ?? []), cuts = new Map(row.joins ?? []);
  for(let i=0;i<row.order.length;++i){const n=row.order[i];if(row.targets[n]!==null){source+='}\n';--depth;}
   for(const scope of row.openings[i]){source+=`L${row.scopes[scope][1]}: {\n`;++depth;peakDepth=Math.max(peakDepth,depth);}
   if (ends.has(i)) {
-    const end = ends.get(i);
+    const end = ends.get(i), cut = cuts.get(i);
+    if (cut !== undefined) {
+      assert.equal(row.order[end], cut);
+      ++joins;
+    }
     const pending = [n], remaining = new Set(row.order.slice(i,end));
     ++trees;
     for (let j = i + 1; j < end; ++j) assert.deepEqual(row.openings[j], []);
@@ -18,6 +22,9 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
     while (pending.length) {
       const item = pending.pop();
       if (typeof item === 'string') { source += item; continue; }
+      // The incoming edge was already emitted. The continuation is
+      // emitted by the outer sequence, exactly once after either arm.
+      if (item === cut) continue;
       assert(remaining.delete(item));
       if (item !== n) {
         assert.equal(row.targets[item], null);
@@ -61,7 +68,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
  }
 }
 assert(mutations>0);
-assert(trees>0 && guards>0);
+assert(trees>0 && guards>0 && joins>0);
 
 let nestedCases = 0;
 for (const {order, anchor, openings, ends, continuations} of rows.filter(row => row.nested)) {
@@ -142,4 +149,4 @@ for (const {order, anchor, openings, ends, continuations} of rows.filter(row => 
   }
 }
 assert(nestedCases > 0);
-console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));
+console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,joins,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));

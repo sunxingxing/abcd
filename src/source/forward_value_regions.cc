@@ -562,9 +562,32 @@ void IndexDeclarationCuts(const analysis::ValueProgram& graph,
 }
 }  // namespace
 
+// The flat and contracted layouts must honor the same lexical endpoints
+// and live Phi boundaries. Keep ids in the original invocation's domain
+// until projection. Borrow the Phi index unless a second reason appears.
+class DecisionBarriers {
+ public:
+  explicit DecisionBarriers(std::span<const std::uint8_t> joins) : joins_(joins) {}
+  void Pin(std::size_t size, std::uint32_t id) {
+    Require(id < size);
+    if (sites_.empty()) {
+      sites_.resize(size);
+      std::copy(joins_.begin(),joins_.end(),sites_.begin());
+    }
+    sites_[id] = 1;
+  }
+  std::span<const std::uint8_t> Sites() const {
+    return sites_.empty() ? joins_ : std::span<const std::uint8_t>{sites_};
+  }
+ private:
+  std::span<const std::uint8_t> joins_;
+  std::vector<std::uint8_t> sites_;
+};
+
 static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     std::span<const ControlNodeId> entries, std::span<const NestedForwardTransfer> transfers,
-    const ForwardRegionInput& input, std::span<const std::uint8_t> joins) {
+    const ForwardRegionInput& input, std::span<const std::uint8_t> joins,
+    DecisionBarriers& pinned) {
   const auto size = view.NodeCount();
   const auto groups = input.groups;
   const auto& scope = input.capture;
@@ -693,12 +716,15 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // layout to introduce a label around the remaining statement suffix.
     if (interior_statement && end[j.value] && joins[end[j.value]->value]) {
       const auto first_arc = view.Node({h}).first_arc;
-      if (view.Arc(first_arc).target == j || view.Arc({first_arc.value + 1}).target == j) return;
+      if (view.Arc(first_arc).target == j || view.Arc({first_arc.value + 1}).target == j) {
+        pinned.Pin(size,h);
+        return;
+      }
     }
     if (interior_statement || (!open_join.empty() && (!value || nested > 1))) {
       if (cuts.empty())
         IndexDeclarationCuts(*input.normal_program, dom, std::span(order).subspan(2), end, open_join, cuts);
-      if (cuts[h]) return;
+      if (cuts[h]) { pinned.Pin(size,h); return; }
     }
     auto& region = proof->regions.emplace_back();
     region.blocks.resize(blocks + 1);
@@ -816,8 +842,13 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     }
     projected_groups.offsets.push_back(static_cast<std::uint32_t>(projected_groups.groups.size()));
   }
+  std::pmr::vector<std::uint8_t> outer_pins(&scratch);
+  if (const auto sites = pinned.Sites(); !sites.empty()) {
+    outer_pins.reserve(outer.originals.size());
+    for (const auto id : outer.originals) outer_pins.push_back(sites[id.value]);
+  }
   proof->outer = BuildForwardControlView(outer.graph.View(view), outer.entries, outer.transfers, outer.Scope(),
-      projected_groups.View());
+      projected_groups.View(),outer_pins);
   // Translation is the last reader of the projection. Transfer its
   // original IDs to the certificate before exposing the plan.
   ControlPlan result;
@@ -856,18 +887,29 @@ ControlPlan BuildScopedForwardControl(ControlGraphView view, std::span<const Con
   const auto values = program ? std::span<const analysis::ValueDefinition>{program->values}
                               : input.phased_values;
   const bool verify_projection = !program || !transfers.empty();
+  std::vector<std::uint8_t> joins;
+  DecisionBarriers pinned({});
   try {
-    const auto joins = IndexForwardValueJoins(view, values);
+    joins = IndexForwardValueJoins(view, values);
+    pinned = DecisionBarriers(joins);
+    for (const auto& demand : input.scopes) {
+      pinned.Pin(view.NodeCount(),demand.declaration.value);
+      pinned.Pin(view.NodeCount(),demand.capture.value);
+    }
     if (!program || !joins.empty() || !input.capture) {
-      if (auto structured = BuildRegions(view, entries, transfers, input, joins)) {
+      if (auto structured = BuildRegions(view, entries, transfers, input, joins, pinned)) {
         if (verify_projection) VerifyScopedForwardControl(view, entries, transfers, *structured);
         return std::move(*structured);
       }
     }
   } catch (ControlError error) {
     if (error == ControlError::kResourceLimit || error == ControlError::kWorkLimit) throw;
+    // Preserve the original lexical fallback if a boundary proof was
+    // incomplete. Never propose a new region from partial constraints.
+    joins.assign(view.NodeCount(),1);
+    pinned = DecisionBarriers(joins);
   }
-  auto forward = BuildForwardControlView(view, entries, transfers, input.capture, input.groups);
+  auto forward = BuildForwardControlView(view, entries, transfers, input.capture, input.groups, pinned.Sites());
   if (verify_projection) VerifyForwardControlView(view, entries, forward, transfers);
   return forward;
 }

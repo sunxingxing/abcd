@@ -26,19 +26,21 @@ struct ForwardRegions {
   // checked before any selection owns these original nodes.
   std::shared_ptr<const ForwardValueRegions> value_regions;
 };
-// Ordinary guards may occur inside an independently verified local
-// region. A plain forward branch owns transfer ports instead of a body.
+// A verified value region or direct decision can supply a real guard
+// body. Unstructured forward branches still lead to transfer ports.
 // Actual operand eligibility and edge ownership are checked per use.
 inline bool SupportsGuardChains(const ControlPlan& plan) {
   return !plan.switches && plan.loops.empty() && plan.forwarding.empty() &&
-      (!plan.forward_regions || plan.forward_regions->value_regions);
+      (!plan.forward_regions || plan.forward_regions->value_regions ||
+       !plan.forward_regions->layout.decisions.empty());
 }
 
 // The plan remains qualified by the borrowed view. Projected block/arc
 // indices must be mapped by its owner before normal-source publication.
 [[nodiscard]] ControlPlan BuildForwardControlView(ControlGraphView graph,
     std::span<const ControlNodeId> entries,std::span<const NestedForwardTransfer> transfers = {},
-    std::optional<ForwardCaptureScopeDemand> scope = {}, ForwardOrderGroups groups = {});
+    std::optional<ForwardCaptureScopeDemand> scope = {}, ForwardOrderGroups groups = {},
+    std::span<const std::uint8_t> pinned = {});
 void VerifyForwardControlView(ControlGraphView graph,std::span<const ControlNodeId> entries,
     const ControlPlan& plan,std::span<const NestedForwardTransfer> transfers = {});
 [[nodiscard]] ControlPlan BuildLoopForwardControl(const analysis::ValueProgram& graph,
