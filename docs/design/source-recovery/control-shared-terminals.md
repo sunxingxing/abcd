@@ -206,7 +206,23 @@ the planner checks the declaration still owns a scope beginning no
 later than that earliest rank. Cell lifetime validation remains with
 the function builder.
 
-A grouped interval is eligible only when the ordered activation groups
+For a contracted value region the enclosing projection retains its
+header and exclusive join. A deferred capture or declaration may occupy
+either position. If it would disappear inside the region, reject that
+proposal before indexing its members. Otherwise translation of one
+missing endpoint would discard independent successful regions.
+
+The value-region census marks each change in ordered activation groups
+between a vertex and its immediate dominator. Removing the exclusive
+join's dominance subtree leaves a connected tree rooted at the header.
+Consequently the remaining sites have identical memberships exactly
+when only the header may carry a change. The existing boundary prefix
+counts these changes together with retained endpoints and transfer
+barriers. A nested transfer source or anchor remains excluded even if
+it also bears a lexical mark. The outer projection still independently
+checks physical edges and resolves all endpoint identities.
+
+For direct forward decisions, a grouped interval is eligible only when the ordered activation groups
 agree on every physical edge, including the edge to the landing. A failed
 comparison invalidates that site's summary without destroying its child
 summaries. The census compares at most two outgoing paths per eligible

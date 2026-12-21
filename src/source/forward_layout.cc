@@ -6,6 +6,11 @@
 #include <algorithm>
 #include <limits>
 namespace abcd::source {
+bool ForwardOrderGroups::Valid(std::size_t nodes) const {
+  return offsets.empty() || (offsets.size() == nodes + 1 && offsets.front() == 0 &&
+      offsets.back() == groups.size() && std::is_sorted(offsets.begin(), offsets.end()) &&
+      std::ranges::all_of(groups, [&](auto group) { return group.value < count; }));
+}
 namespace {
 void Require(bool condition) {
   if(!condition)throw ControlError::kInvalidGraph;
@@ -49,10 +54,7 @@ class GroupReady {
  public:
   GroupReady(std::size_t size, ForwardOrderGroups order) : order_(order) {
     if (order_.offsets.empty()) return;
-    Require(order_.offsets.size() == size + 1 && order_.offsets.front() == 0 &&
-        std::is_sorted(order_.offsets.begin(), order_.offsets.end()) &&
-        order_.offsets.back() == order_.groups.size());
-    for (auto group : order_.groups) Require(group.value < order_.count);
+    Require(order_.Valid(size));
     groups_.resize(order_.count);
     taken_.resize(size);
     links_.reserve(order_.groups.size());

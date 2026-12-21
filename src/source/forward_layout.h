@@ -50,6 +50,7 @@ struct ForwardOrderGroups {
   std::span<const std::uint32_t> offsets;
   std::span<const ForwardOrderGroup> groups;
   std::size_t count = 0;
+  [[nodiscard]] bool Valid(std::size_t nodes) const;
   [[nodiscard]] std::span<const ForwardOrderGroup> At(ControlNodeId node) const {
     if (offsets.empty()) return {};
     return groups.subspan(offsets[node.value], offsets[node.value + 1] - offsets[node.value]);

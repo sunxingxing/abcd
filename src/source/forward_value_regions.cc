@@ -590,6 +590,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     DecisionBarriers& pinned) {
   const auto size = view.NodeCount();
   const auto groups = input.groups;
+  Require(groups.Valid(size));
   const auto& scope = input.capture;
   const bool normal = input.normal_program != nullptr;
   if (!joins.empty()) Require(joins.size() == size);
@@ -628,7 +629,7 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   // Only newly eligible enclosing layouts need the extra completion
   // boundary. An empty column means no such boundary was encountered.
   std::pmr::vector<std::uint32_t> protected_prefix{&scratch};
-  enum class Boundary : std::uint8_t { kNone, kLanding, kExcluded, kOwned };
+  enum class Boundary : std::uint8_t { kNone, kRetained, kLanding, kExcluded, kOwned };
   std::pmr::vector<Boundary> blocked{&scratch};
   order.resize(size + 2);
   end.resize(size);
@@ -639,6 +640,17 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     blocked[transfer.source.value] = blocked[transfer.exit.anchor.value] = Boundary::kExcluded;
     auto& landing = blocked[transfer.exit.target.value];
     if (landing == Boundary::kNone) landing = Boundary::kLanding;
+  }
+  // OuterProjection keeps headers and exclusive joins, but drops every
+  // other member. Reject a hidden endpoint here, before an otherwise
+  // independent sibling can be lost to a failed outer translation.
+  const auto retain = [&](std::uint32_t id) {
+    Require(id < size);
+    if (blocked[id] == Boundary::kNone) blocked[id] = Boundary::kRetained;
+  };
+  if (scope) {
+    retain(scope->declaration.value);
+    for (const auto capture : scope->captures) retain(capture.value);
   }
   // Scope endpoints can be separated by a lexical boundary even when
   // every physical edge is internal. Preserve their original placement.
@@ -658,6 +670,14 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     const auto j = post[h].parent;
     const auto node = view.Node({h});
     if (node.prefix != ControlPrefixPlacement::kLinear) blocked[h] = Boundary::kExcluded;
+    // Removing the exclusive join subtree leaves a connected dominance
+    // tree. Every non-header member has its parent inside that tree.
+    // A membership change is therefore legal only at its root.
+    if (!groups.offsets.empty()) {
+      const auto parent = dom[h].parent;
+      if (parent && parent->value < size &&
+          !std::ranges::equal(groups.At({h}), groups.At({parent->value}))) retain(h);
+    }
     if (normal_envelopes && projected &&
         (ControlCompletions(node).Protected() || node.lexical_store || node.yield_return_test)) {
       if (protected_prefix.empty()) protected_prefix.resize(size + 3);
@@ -704,10 +724,10 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
     // A nested forward transfer can enter the atom at its original header.
     // Sources, anchors, interior landings and independent join entries still
     // belong to the outer projection.
-    const auto entry_landings = blocked[h] == Boundary::kLanding ? 1U : 0U;
+    const auto entry_marks = blocked[h] == Boundary::kLanding || blocked[h] == Boundary::kRetained;
     const bool envelope = allow_enclosing && (normal_envelopes || joins[j.value]);
-    if ((nested != 1 && !envelope) || blocks < 2 || (projected &&
-        (outside != entry_landings || blocked[j.value] != Boundary::kNone))) return;
+    if ((nested != 1 && !envelope) || blocks < 2 || outside != static_cast<unsigned>(entry_marks) ||
+        (projected && blocked[j.value] != Boundary::kNone && blocked[j.value] != Boundary::kRetained)) return;
     // The prior innermost value layout remains eligible. Build the
     // method-local index only on the first otherwise viable new proposal.
     const bool interior_statement = normal_envelopes && !joins.empty() && !value && view.Node(j).arc_count;
@@ -745,11 +765,6 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   const ControlId root{0};
   const auto prepare = [&](ForwardValueRegion& region, std::size_t i,
                            std::span<const Membership> proposed_members) {
-    const auto membership = groups.At(region.blocks.front());
-    // An atom preserves the activation of its constituent statements. Its
-    // continuation stays in the enclosing layout with its own membership.
-    if (!groups.offsets.empty() && std::ranges::any_of(std::span(region.blocks).first(region.blocks.size() - 1),
-        [&](auto node) { return !std::ranges::equal(groups.At(node), membership); })) return false;
     try {
       region.control = BuildControlSkeleton(local.Project(view, region, i, proposed_members), {&root, 1});
       if (region.control.nodes.front().next != ControlId{static_cast<std::uint32_t>(region.blocks.size() - 1)}) return false;
@@ -815,8 +830,8 @@ static std::optional<ControlPlan> BuildRegions(ControlGraphView view,
   };
   validate(0, enclosing ? Selection::kOuter : Selection::kLeaf);
   // Only rejected memberships contribute new work. A closed proposal
-  // that fails a separate check (for example activation membership)
-  // releases its children to the original leaf policy. Each selection
+  // that fails local control verification releases its children to
+  // the original leaf policy. Each selection
   // class handles disjoint intervals and never rebuilds accepted siblings.
   for (const auto selection : {Selection::kClosed, Selection::kLeaf}) {
     if (pending.empty()) break;
