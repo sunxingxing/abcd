@@ -9,14 +9,21 @@ Before building a statement tree, the normal layout checks whether the
 ready queue would interleave the first fork with its sibling. With no
 unrelated ready work or pending joins, summarize each private subtree by
 its first shared destination and the number of physical edges entering it.
-A subtree stops at the first vertex with multiple inputs. A sink, repeated
-target, pinned site, lexical store, incompatible completion or different
-landing rejects the summary. Both arms must name the same destination
-and jointly account for its entire indegree.
+A subtree stops at the first vertex with multiple inputs. A return or
+throw contributes zero normal edges and retains its payload. An unknown
+sink, repeated target, pinned site, lexical store, incompatible completion
+or different landing rejects the summary. Both arms must name the same
+normal destination and jointly account for its entire indegree. More than
+one landing edge proves a fork even behind a linear evaluation prefix.
 
 For an accepted fork the existing local stack drains the private arms in
-physical successor order up to the common landing. The landing itself
-returns to ordinary scheduling. The reverse interval census still decides
+physical successor order up to the common landing. Even if the last normal
+edge arrives early, the landing waits for pending abrupt leaves. An inner
+guard can end before a sibling and still point directly at the enclosing
+landing. Its slice records that destination without absorbing the intervening
+ranks. Only a parent with the same continuation can combine those arms.
+A standalone decision still requires an adjacent normal successor.
+The reverse interval census still decides
 which transfers can be removed, and the independent verifier still checks
 every physical edge. Projections, activation groups, nested transfers and
 deferred capture order retain their original scheduling.

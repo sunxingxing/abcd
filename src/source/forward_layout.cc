@@ -213,17 +213,22 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // for a failed proof. Original indegrees never change, so both answers
   // survive later ready-queue updates. Only descend through unique inputs.
   const auto landing = [&](ControlNodeId root) {
-    const ForwardScope rejected{1,{static_cast<std::uint32_t>(size)}};
+    // A closed return/throw subtree contributes zero normal edges.
+    // Its virtual target distinguishes it from an unvisited scope row.
+    const ForwardScope abrupt{0,{static_cast<std::uint32_t>(size)}};
+    const ForwardScope rejected{1,abrupt.target};
     std::size_t depth = 0;
     auto id = root;
     for (;;) {
       auto& memo = result.scopes[id.value];
-      if (!memo.first) {
+      if (!memo.first && memo != abrupt) {
         const auto node = graph.Node(id);
-        ForwardScope merged{};
+        ForwardScope merged = rejected;
         bool descend = false;
         if (!blocked(id) && ControlCompletions(node).AllowsLinearRegion(node) &&
-            node.arc_count && node.arc_count <= analysis::kMaxNormalSuccessors) {
+            (node.arc_count || node.IsSourceTerminal()) &&
+            node.arc_count <= analysis::kMaxNormalSuccessors) {
+          merged = abrupt;
           for (std::uint32_t i = 0; i < node.arc_count; ++i) {
             const auto child = graph.Arc({node.first_arc.value+i}).target;
             if (i && child == graph.Arc(node.first_arc).target) {
@@ -232,6 +237,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             }
             const auto part = pending[child.value].value == 1 ?
                 result.scopes[child.value] : ForwardScope{1,child};
+            if (part == abrupt) continue;
             if (!part.first) {
               result.order[ordered + depth++] = id;
               id = child;
@@ -247,7 +253,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           }
         }
         if (descend) continue;
-        memo = merged.first ? merged : rejected;
+        memo = merged;
       }
       if (!depth) return memo;
       id = result.order[ordered + --depth];
@@ -322,9 +328,12 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           const auto a = graph.Arc(node.first_arc).target;
           const auto b = graph.Arc({node.first_arc.value+1}).target;
           if (pending[a.value].value == 1 && pending[b.value].value == 1 &&
-              graph.Successors(a).arc_count == analysis::kMaxNormalSuccessors) {
+              graph.Successors(a).arc_count) {
             const auto left = landing(a);
-            if (left.target.value < size && !blocked(left.target)) {
+            // Multiple incoming edges from this subtree prove there is
+            // a fork even behind a prefix of linear evaluation sites.
+            if (left.target.value < size && !blocked(left.target) &&
+                (left.first > 1 || graph.Successors(a).arc_count == analysis::kMaxNormalSuccessors)) {
               const auto right = landing(b);
               if (left.target == right.target &&
                   left.first + right.first == pending[left.target.value].value) {
@@ -410,7 +419,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             result.next_opening[target.value] = ForwardScopeId{*predecessor};
             predecessor.reset();
           }
-          if (continuation && (!store || inside)) next = target;
+          // The last normal edge can precede a pending return or throw.
+          // Keep the landing behind every private arm on the local stack.
+          if (finish == target) enqueue(target);
+          else if (continuation && (!store || inside)) next = target;
           else if (inside || (drain && !store)) {
             Require(tail < local);
             ready[--local] = target;
@@ -541,7 +553,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     if (eligible) {
       if (node.arc_count == analysis::kMaxNormalSuccessors && body.end > at + 1 &&
           body.end < position[other.value]) {
-        if (!compose(body,at+1,position[other.value])) body.end = 0;
+        // An inner guard may jump straight to the enclosing landing,
+        // across the other arm's private interval. Keep the actual cut
+        // as a requirement on the parent. This slice cannot publish by
+        // itself until its normal exit is adjacent.
+        if (!compose(body,at+1,position[other.value]) &&
+            (pending[other.value].value < 2 || blocked(other) ||
+             (body.exit != terminal_exit && body.exit != other))) body.end = 0;
         else if (body.exit == terminal_exit) body.exit = other;
       }
       if (!node.arc_count) {
@@ -552,7 +570,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           body.exit = other;
           body.transfers = position[other.value] != at + 1;
         }
-      } else if (body.end == at + 1 || position[other.value] != body.end) {
+      } else if (body.end <= at + 1 || position[other.value] < body.end ||
+                 (position[other.value] != body.end && body.exit != other)) {
         body.end = 0;
       } else {
         // Unify only normal completions. A return or throw contributes
