@@ -767,6 +767,34 @@ void IndependentEntryOrder() {
   Require(after.nodes[start].next == ControlId{start + 3});
 }
 
+// A queued component can change its own follow preferences without
+// affecting the duplicate already reached in a crossing component.
+// Neither membership nor the original failure witness may move.
+void QueuedRefinementFailure() {
+  std::vector<Targets> edges{{1,2},{3,4},{4,3},{},{}};
+  const auto separate = Graph(edges);
+  const auto queued = Shared(2);
+  const auto offset = static_cast<std::uint32_t>(edges.size());
+  edges.resize(offset + queued.blocks.size());
+  for (auto arc : queued.edges)
+    edges[offset + arc.source.value][arc.successor] = offset + arc.target.value;
+  const auto combined = Graph(edges);
+  const auto witness = [](const auto& graph, std::span<const ControlId> entries) {
+    try { (void)BuildControlSkeleton(ControlGraphView{graph},entries); }
+    catch (const ControlFailure& failure) {
+      Require(failure.kind == ControlError::kCrossEntry);
+      Require(std::get<ControlOwnershipError>(failure.cause) == ControlOwnershipError::kDuplicate);
+      return failure.control;
+    }
+    std::abort();
+  };
+  const std::array single{ControlId{0}};
+  const std::array both{ControlId{offset},ControlId{0}};
+  const auto expected = witness(separate,single);
+  const auto actual = witness(combined,both);
+  Require(actual == expected);
+}
+
 // Each entry has its own disputed follow. A rewind in one component
 // must leave the queued siblings and all prior claims in their own
 // namespaces, even after an older stack slot would have been overwritten.
@@ -858,6 +886,7 @@ int main() {
   SharedTailScope();
   MultipleContinuations();
   IndependentEntryOrder();
+  QueuedRefinementFailure();
   QueuedSiblingContinuations();
   CompletionKinds();
   SharedPostdominatorRows();
