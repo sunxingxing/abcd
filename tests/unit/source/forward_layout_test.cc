@@ -1054,6 +1054,23 @@ void QueuedClosedRegions() {
     Check(order[2].value == *edges[1][0] && order.back() == ControlNodeId{2});
     Check(std::ranges::find(order,ControlNodeId{10}) < std::ranges::find(order,ControlNodeId{9}));
 
+    // A projected fork owns the same two decisions. A cleanup
+    // boundary in either suffix invalidates the whole placement.
+    const auto projected = [&](const auto& source, const auto& program, bool cleanup) {
+      std::vector<ControlVertex> nodes;
+      std::vector<ControlLink> links;
+      for (unsigned i = 0; i < source.NodeCount(); ++i) nodes.push_back(source.Node({i}));
+      for (unsigned i = 0; i < source.ArcCount(); ++i) links.push_back(source.Arc({i}));
+      if (cleanup) nodes[11].completion = ControlCompletion::kAfterClose;
+      const ControlGraphView projection(ControlProjection{program.revision, program.cfg_revision, nodes, links});
+      const auto candidate = BuildForwardControlView(projection,roots,{},{},{},pinned);
+      VerifyForwardControlView(projection,roots,candidate);
+      ExecutePlan(program,candidate);
+      return candidate.forward_regions->layout.order;
+    };
+    Check(projected(view,graph,false) == order);
+    Check(projected(view,graph,true)[2] == ControlNodeId{2});
+
     // One input from outside makes the join non-private. Neither
     // child may displace the queued sibling as a closed region.
     edges[2][0] = 9;
@@ -1062,6 +1079,7 @@ void QueuedClosedRegions() {
     const auto open = BuildForwardControlView(external,roots,{},{},{},pinned);
     VerifyForwardControlView(external,roots,open);
     ExecutePlan(shared,open);
+    Check(projected(external,shared,false)[2] == ControlNodeId{2});
     Check(open.forward_regions->layout.order[2] == ControlNodeId{2});
   }
 }

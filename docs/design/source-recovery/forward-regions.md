@@ -169,6 +169,12 @@ using its remaining count. The projection also requires a linear-eligible
 stop. Straight phase corridors and separate completion entries retain
 their existing placement. The stop stays outside the two arms.
 
+When a sibling is already queued, owning the cut alone is insufficient.
+The fork must own its entire suffix through the final abrupt leaves.
+Both projected arm entries must be private. Read the two decision bits
+from the completed cut proof before consuming any of its scratch slots.
+An outside arrival or cleanup anywhere in the suffix keeps FIFO order.
+
 ### Early exits inside an open region
 
 A closed arm may rejoin internally and then return or throw. The other
