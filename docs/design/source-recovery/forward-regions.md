@@ -9,7 +9,15 @@ Before building a statement tree, the normal layout checks whether the
 ready queue would interleave the first fork with its sibling. With no
 unrelated ready work or pending joins, summarize each private subtree by
 its first shared destination and the number of physical edges entering it.
-A subtree stops at the first vertex with multiple inputs. A return or
+At a vertex with multiple inputs the summary normally stops. When a
+private prefix accounts for every incoming edge and has no abrupt leaf,
+its last incoming edge completes the entire prefix. Compose the cached
+summary of this join into the prefix and continue to the next cut. This
+also handles successive private diamonds under either branch. The idle
+target column records whether a fork has already been absorbed and whether
+a path can terminate early. Each entry is cleared at placement, before
+any lexical labels are allocated. The reverse census must still prove
+each local join and its exact interval independently. A return or
 throw contributes zero normal edges and retains its payload. An unknown
 sink, repeated target, pinned site, lexical store, incompatible completion
 or different landing rejects the summary. Both arms must name the same

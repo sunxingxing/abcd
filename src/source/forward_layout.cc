@@ -211,7 +211,13 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // Summarize private trees up to their first shared landing. An idle
   // scope row stores the edge count and landing, or an invalid landing
   // for a failed proof. Original indegrees never change, so both answers
-  // survive later ready-queue updates. Only descend through unique inputs.
+  // survive later ready-queue updates. A shared child becomes private
+  // only after its entire incoming cut is accounted for. The idle target
+  // column carries two summary bits until each vertex is placed.
+  constexpr std::uint32_t has_abrupt = 1, has_private_join = 2;
+  const auto traits = [&](ControlNodeId id) {
+    return result.targets[id.value].value_or(ForwardScopeId{0}).value;
+  };
   const auto landing = [&](ControlNodeId root) {
     // A closed return/throw subtree contributes zero normal edges.
     // Its virtual target distinguishes it from an unvisited scope row.
@@ -224,19 +230,22 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       if (!memo.first && memo != abrupt) {
         const auto node = graph.Node(id);
         ForwardScope merged = rejected;
+        std::uint32_t flags = 0;
         bool descend = false;
         if (!blocked(id) && ControlCompletions(node).AllowsLinearRegion(node) &&
             (node.arc_count || node.IsSourceTerminal()) &&
             node.arc_count <= analysis::kMaxNormalSuccessors) {
           merged = abrupt;
+          if (!node.arc_count) flags |= has_abrupt;
           for (std::uint32_t i = 0; i < node.arc_count; ++i) {
             const auto child = graph.Arc({node.first_arc.value+i}).target;
             if (i && child == graph.Arc(node.first_arc).target) {
               merged = rejected;
               break;
             }
-            const auto part = pending[child.value].value == 1 ?
-                result.scopes[child.value] : ForwardScope{1,child};
+            const bool unique = pending[child.value].value == 1;
+            const auto part = unique ? result.scopes[child.value] : ForwardScope{1,child};
+            if (unique) flags |= traits(child);
             if (part == abrupt) continue;
             if (!part.first) {
               result.order[ordered + depth++] = id;
@@ -253,6 +262,22 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           }
         }
         if (descend) continue;
+        // No outside edge can enter this join. With no abrupt leaf,
+        // the last incoming edge also drains the entire private prefix:
+        // following its continuation cannot strand a pending sibling.
+        if (merged.first > 1 && !(flags & has_abrupt) &&
+            merged.first == pending[merged.target.value].value) {
+          const auto join = merged.target;
+          const auto suffix = result.scopes[join.value];
+          if (!suffix.first && suffix != abrupt) {
+            result.order[ordered + depth++] = id;
+            id = join;
+            continue;
+          }
+          merged = suffix;
+          flags |= has_private_join | traits(join);
+        }
+        if (flags) result.targets[id.value] = ForwardScopeId{flags};
         memo = merged;
       }
       if (!depth) return memo;
@@ -312,6 +337,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         const bool selected = terminal_regions && position[id.value] == kSelected;
         position[id.value] = static_cast<std::uint32_t>(ordered);
         result.order[ordered++] = id;
+        result.targets[id.value].reset();
         const auto node = graph.Node(id);
         if (finish == id) {
           finish.reset();
@@ -333,7 +359,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
             // Multiple incoming edges from this subtree prove there is
             // a fork even behind a prefix of linear evaluation sites.
             if (left.target.value < size && !blocked(left.target) &&
-                (left.first > 1 || graph.Successors(a).arc_count == analysis::kMaxNormalSuccessors)) {
+                (left.first > 1 || (traits(a) & has_private_join) ||
+                 graph.Successors(a).arc_count == analysis::kMaxNormalSuccessors)) {
               const auto right = landing(b);
               if (left.target == right.target &&
                   left.first + right.first == pending[left.target.value].value) {

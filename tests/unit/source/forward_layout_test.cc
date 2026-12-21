@@ -644,6 +644,38 @@ void PrivateFanIn() {
   }
 }
 
+void NestedPrivateLandings() {
+  const std::array roots{ControlNodeId{0}};
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    // Both prefixes lead to private diamonds, each with one direct
+    // edge to its local continuation. Only 9 is shared across arms.
+    std::vector<Targets> edges{{1,2},{3,{}},{4,{}},{5,6},{7,8},
+                               {6,{}},{9,{}},{8,{}},{9,{}},{}};
+    unsigned bit = 1;
+    for (unsigned i : {0U,3U,4U}) {
+      if (mask & bit) std::swap(edges[i][0],edges[i][1]);
+      bit <<= 1;
+    }
+    const auto graph = Graph(edges);
+    const ControlGraphView view(graph);
+    const auto plan = BuildForwardControlView(view,roots);
+    VerifyForwardControlView(view,roots,plan);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.scopes.empty() && layout.decisions == std::vector<ForwardDecisionRegion>{{0,9,true}});
+    Check(layout.local_joins == std::vector<ForwardLocalJoin>{{2,4},{6,8}});
+    Check(layout.order[1].value == *edges[0][0] && layout.order[5].value == *edges[0][1]);
+
+    // A pinned join cannot be absorbed through either prefix.
+    std::array<std::uint8_t,10> pinned{};
+    pinned[6] = 1;
+    const auto blocked = BuildForwardControlView(view,roots,{},{},{},pinned);
+    VerifyForwardControlView(view,roots,blocked);
+    ExecutePlan(graph,blocked);
+    Check(blocked.forward_regions->layout.order[3].value == *edges[0][1]);
+  }
+}
+
 void MixedPrivateLanding() {
   const std::array roots{ControlNodeId{0}};
   for (unsigned mask = 0; mask < 32; ++mask) {
@@ -1799,6 +1831,7 @@ int main() {
   SharedDecisionBoundaries();
   ProjectedCompletionPreference();
   PrivateFanIn();
+  NestedPrivateLandings();
   MixedPrivateLanding();
   SiblingDecisionJoins();
   SequentialDecisionJoins();
