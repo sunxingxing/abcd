@@ -78,6 +78,15 @@ place a closed terminal arm first. This keeps the other arm from draining
 the join before the terminal arm is placed. It changes only the proposed
 lexical order. Taken and fallthrough retain their physical identities.
 
+Nested transfers freeze the ready order. The reverse census can still
+contract an interval in that fixed order. Every anchor stays outside
+the interval, and each nested landing contributes an incoming edge. An
+outside landing therefore cannot be an interior node. It can be the
+exclusive continuation, in which case its label still belongs to the
+anchor. A projected normal port never qualifies as a return or throw.
+The verifier replays all nested arcs and independently checks the scope
+of each real or substituted transfer port.
+
 The enclosing sequence owns the continuation. Its label is retained if
 an earlier source still jumps there. Original branch edges keep their
 taken and fallthrough placements. An arm tail jumping to the cut has

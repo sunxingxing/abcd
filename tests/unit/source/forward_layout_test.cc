@@ -558,6 +558,40 @@ void PrivateTerminalTrees() {
   }
 }
 
+void NestedExitDecisionBoundaries() {
+  // A nested body exits through the enclosing anchor at 0. Its label
+  // must still close at 4, even when both arms at 1 fall through there.
+  for (bool replace : {false,true}) {
+    auto graph = Graph({{1,{}},{2,3},{4,{}},{4,{}},{5,{}},{},{}});
+    graph.ops[graph.blocks[6].first_op.value].operation = analysis::ValueNop{};
+    const ControlGraphView view(graph);
+    const std::array roots{ControlNodeId{0},ControlNodeId{6}};
+    const std::array exits{NestedForwardTransfer{{6},{{0},{4}},replace}};
+    const auto plan = BuildForwardControlView(view,roots,exits);
+    VerifyForwardControlView(view,roots,plan,exits);
+    ExecutePlan(graph,plan);
+    const auto& layout = plan.forward_regions->layout;
+    Check(layout.decisions.size() == 1 && layout.decisions[0] == ForwardDecisionRegion{1,4,true});
+    Check(layout.scopes.size() == 1 && layout.scopes.front() == ForwardScope{0,{4}});
+    Check(!plan.nodes[1].next && layout.targets[4]);
+    const auto& wrapper = plan.forward_regions->regions[layout.targets[4]->value];
+    Check(plan.nodes[wrapper.wrapper.value].next == ControlId{4});
+    const auto port = replace ? ControlId{6} : plan.nodes[6].next.value();
+    const auto* transfer = std::get_if<RegionTransfer>(&plan.nodes[port.value].synthetic);
+    Check(transfer && transfer->scope == *layout.targets[4]);
+    for (bool enter : {false,true}) {
+      auto changed = exits;
+      if (enter) changed[0].exit.target = {2};
+      else changed[0].exit.anchor = {1};
+      Refuses([&]{VerifyForwardControlView(view,roots,plan,changed);},ControlError::kInvalidGraph);
+      const auto bounded = BuildForwardControlView(view,roots,changed);
+      VerifyForwardControlView(view,roots,bounded,changed);
+      Check(bounded.forward_regions->layout.decisions.empty());
+      ExecutePlan(graph,bounded);
+    }
+  }
+}
+
 void MixedDecisionBoundaries() {
   for (unsigned mask = 0; mask < 8; ++mask) {
     std::vector<Targets> edges{{1,4},{2,3},{},{4,{}},{}};
@@ -1220,6 +1254,7 @@ int main() {
   PrivateCompletionCorridors();
   PrivateTerminalTrees();
   SharedDecisionBoundaries();
+  NestedExitDecisionBoundaries();
   MixedDecisionBoundaries();
   Verify({{1,7},{2,3},{},{4,5},{7,{}},{6,{}},{7,{}},{}});
   Verify({{4,1},{3,2},{},{4,{}},{}});
