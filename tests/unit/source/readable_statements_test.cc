@@ -2010,6 +2010,39 @@ void CheckProtectedGuardLists() {
           !retained.statements[13].omit_break && !retained.statements[5].join_next);
   }
   {
+    // Two live labels have one continuation. The direct inner plan
+    // could consume just the second guard, but that would split the
+    // joint short circuit. Exercise both physical label orders.
+    auto paired = cleanup;
+    paired.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+    for (unsigned i : {3U,4U,7U}) paired.scopes[i].parent = ScopeId{8};
+    paired.labels.push_back({14});
+    paired.children[1] = {14};
+    paired.children.push_back({2});
+    paired.statements.push_back({BlockStmt{{8},8,1,LabelId{1}},{0}});
+    paired.statements[11].statement = BreakStmt{{14},LabelId{1}};
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto together = Plan(paired);
+      Check(together.statements[1].omit_label && together.statements[14].omit_label &&
+            together.statements[5].join_next && together.statements[6].join_previous);
+      const auto code = Print(paired);
+      Check(code.find("exit") == std::string::npos && code.find("try {") < code.find(" && ") &&
+            code.find(" && ") < code.find("catch") && code.find("catch") < code.find("finally") &&
+            code.find("finally") < code.rfind("debugger;"));
+      std::swap(paired.labels[0],paired.labels[1]);
+      std::swap(std::get<BlockStmt>(paired.statements[1].statement).label,
+                std::get<BlockStmt>(paired.statements[14].statement).label);
+      std::swap(std::get<BreakStmt>(paired.statements[10].statement).label,
+                std::get<BreakStmt>(paired.statements[11].statement).label);
+    }
+    // A finalizer exit invalidates the union. Retain the independent
+    // plan for the inner guard and the overriding outer transfer.
+    paired.statements[13].statement = BreakStmt{{1},LabelId{0}};
+    const auto separate = Plan(paired);
+    Check(!separate.statements[1].omit_label && separate.statements[14].omit_label &&
+          !separate.statements[5].join_next && !separate.statements[13].omit_break);
+  }
+  {
     // The guard at 15 already consumed its own label. Its protected
     // suffix still completes at the outer target in either label order.
     auto nested = cleanup;

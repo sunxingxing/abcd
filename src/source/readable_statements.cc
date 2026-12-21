@@ -2386,8 +2386,17 @@ struct Continuations {
     return use.first == id && use.closed_storage && !use.unlocated && !use.retired &&
         !use.read_at_first && !use.capture_at_or_before_first_use;
   }
+  // A break may name a different lexical label on the same tail.
+  // Keep its physical target for accounting, even in a joined proof.
+  bool GuardExit(StmtId edge, StmtId target, std::span<const StmtId> owners) const {
+    if (owners.empty()) return ExitTo(edge,target);
+    const auto* jump = Get<BreakStmt>(edge);
+    return jump && jump->label && Get<BlockStmt>(jump->target) &&
+        owners[jump->target.value] == target && ExitTo(edge,jump->target);
+  }
   bool CollectGuards(StmtId list, const BlockStmt* b, StmtId target,
-                     GuardList& tests, bool shared_tail = false) {
+                     GuardList& tests, bool shared_tail = false,
+                     std::span<const StmtId> owners = {}) {
     // Bindings before the first guard stay in the original block. Keep
     // its braces and reject any subsequent declaration that cannot move.
     const auto scope = tree.scopes[b->scope.value].kind;
@@ -2428,7 +2437,7 @@ struct Continuations {
       const auto limit = BeforeBoundaries(*arm,arm->child_count);
       if (!limit) continue;
       const auto edge = At(*arm,limit-1);
-      if (!ExitTo(edge,target)) continue;
+      if (!GuardExit(edge,target,owners)) continue;
       const bool bare = !BeforeBoundaries(*arm,limit-1);
       if (!bare) {
         // Leave direct choices to Alternatives unless the final subtree
@@ -2457,7 +2466,7 @@ struct Continuations {
     }
     return groups <= 1 || groups + facts[list.value].depth <= 6;
   }
-  void CommitGuards(const GuardList& tests) {
+  void CommitGuards(std::span<const GuardStep> tests) {
     // Collection owns adjacency. Publish only after all uses of the
     // target have been accounted for, without scanning sibling lists again.
     for (std::size_t i = 0; i < tests.size(); ++i) {
@@ -2495,21 +2504,35 @@ struct Continuations {
   // A proven common successor may be the label boundary itself or an
   // unconditional exit just after this subtree. Do not cross a sibling.
   void CollectTailGuards(StmtId root, StmtId target, std::pmr::vector<StmtId>& pending,
-                         GuardList& tests) {
+                         GuardList& tests, std::span<StmtId> links = {},
+                         std::pmr::vector<StmtId>* members = nullptr) {
+    const std::span<const StmtId> owners = members ? links : std::span<StmtId>{};
     pending.clear();
     pending.push_back(root);
     while (!pending.empty()) {
       const auto id = pending.back();
       pending.pop_back();
       if (!Simple(id)) continue;
-      if (ExitTo(id,target)) {
+      if (GuardExit(id,target,owners)) {
         // A bare tail and a guarded exit share the same proof. Retire
         // them together only when the whole incoming census agrees.
         tests.push_back({id,Style::kKeep});
       } else if (const auto* list = Get<BlockStmt>(id)) {
-        if ((list->label && !facts[id.value].retired_boundary) || !list->child_count) continue;
+        if (!list->child_count) continue;
+        if (list->label && !facts[id.value].retired_boundary) {
+          const auto& site = facts[id.value];
+          if (links.empty() || !site.plain_scope || site.suffix_completion != Style::kKeep) continue;
+          // First visit records the nearest enclosing owner. A root
+          // points to itself only if it acquired at least one child.
+          links[id.value] = target;
+          if (!members) {
+            if (links[target.value] == tree.body) links[target.value] = target;
+            continue;
+          }
+          members->push_back(id);
+        }
         const auto start = tests.size();
-        if (list->child_count > 1 && !CollectGuards(id,list,target,tests))
+        if (list->child_count > 1 && !CollectGuards(id,list,target,tests,false,owners))
           tests.resize(start);
         if (auto tail = CompletionSite(*list)) pending.push_back(*tail);
       } else if (const auto* branch = Get<IfStmt>(id)) {
@@ -2530,7 +2553,8 @@ struct Continuations {
   // arms of a try/catch can have independent guards for the same exit.
   void NestedGuards(const std::pmr::vector<std::uint32_t>& uses,
                     std::pmr::vector<std::uint32_t>& removed,
-                    std::pmr::vector<StmtId>& pending, GuardList& tests) {
+                    std::pmr::vector<StmtId>& pending, GuardList& tests,
+                    std::span<StmtId> links, std::pmr::vector<StmtId>& members) {
     if (!protected_transfers) return;
     // Only labels retired before this pass are transparent. A live
     // label remains a separate worklist root even if its own guards
@@ -2540,26 +2564,70 @@ struct Continuations {
       if (!block || !block->label) continue;
       const auto key = block->label->value;
       auto& site = facts[id.value];
+      links[id.value] = tree.body;
       site.retired_boundary = removed[key] && removed[key] == uses[key] &&
           site.plain_scope && site.suffix_completion == Style::kKeep;
     }
     pending.clear();
+    tests.clear();
     for (const auto target : tree.labels) {
       const auto* block = Get<BlockStmt>(target);
       if (!block || !block->label || !block->child_count || !Simple(target)) continue;
       const auto key = block->label->value;
       if (removed[key] >= uses[key]) continue;
-      tests.clear();
+      const auto start = tests.size();
       const auto tail = CompletionSite(*block);
       if (!tail) continue;
-      CollectTailGuards(*tail,target,pending,tests);
+      CollectTailGuards(*tail,target,pending,tests,links);
       // An earlier guard can skip the protected region altogether. Keep
       // its condition outside the try and join only siblings in one list.
-      if (!tests.empty() && tests.size() < uses[key]-removed[key] &&
-          block->child_count > 1 && !CollectGuards(target,block,target,tests,true)) continue;
-      if (tests.size() != uses[key]-removed[key]) continue;
-      CommitGuards(tests);
-      removed[key] = uses[key];
+      const auto required = uses[key] - removed[key];
+      const auto found = tests.size() - start;
+      if ((found && found < required && block->child_count > 1 &&
+           !CollectGuards(target,block,target,tests,true)) || tests.size()-start != required)
+        tests.resize(start);
+    }
+
+    // Preserve complete independent plans in the scratch prefix. Do
+    // not commit one half of a possible short circuit before its peer.
+    const auto fallback = tests.size();
+    // Retry only connected tails. Each component has a single root
+    // regardless of label numbering. Preserve all earlier selections.
+    for (const auto target : tree.labels) {
+      const auto* block = Get<BlockStmt>(target);
+      if (!block || !block->label || target == tree.body || links[target.value] != target) continue;
+      const auto tail = CompletionSite(*block);
+      if (!tail) continue;
+      members.clear();
+      members.push_back(target);
+      tests.resize(fallback);
+      CollectTailGuards(*tail,target,pending,tests,links,&members);
+      if (members.size() < 2 || tests.size() == fallback) continue;
+      const auto key = block->label->value;
+      if (block->child_count > 1 && removed[key] < uses[key]) {
+        const auto start = tests.size();
+        if (!CollectGuards(target,block,target,tests,true,links)) tests.resize(start);
+      }
+      // Each staged step owns one distinct physical edge. A missing
+      // source in any member vetoes the whole candidate before emission.
+      const auto joint = std::span{tests}.subspan(fallback);
+      for (const auto& step : joint) ++removed[Get<BreakStmt>(step.edge)->label->value];
+      const bool complete = std::ranges::all_of(members,[&](StmtId id) {
+        const auto label = Get<BlockStmt>(id)->label->value;
+        return removed[label] == uses[label];
+      });
+      if (complete) CommitGuards(joint);
+      else for (const auto& step : joint) --removed[Get<BreakStmt>(step.edge)->label->value];
+    }
+    for (std::size_t start = 0; start < fallback;) {
+      const auto key = Get<BreakStmt>(tests[start].edge)->label->value;
+      auto end = start + 1;
+      while (end < fallback && Get<BreakStmt>(tests[end].edge)->label->value == key) ++end;
+      if (removed[key] < uses[key]) {
+        CommitGuards(std::span{tests}.subspan(start,end-start));
+        removed[key] = uses[key];
+      }
+      start = end;
     }
   }
 
@@ -5616,7 +5684,7 @@ ReadableStatements BuildReadableStatements(const StatementProjection& projection
       }
       // Leave dispatch chains intact until GuardCases has selected switches.
       control.Alternatives(label_uses,removed_uses,alternatives,true);
-      control.NestedGuards(label_uses,removed_uses,label_sites,guard_steps);
+      control.NestedGuards(label_uses,removed_uses,label_sites,guard_steps,tails,run);
       if (has_loop) control.SearchLoops(label_uses,removed_uses,label_sites,incoming);
       control.ProjectedTails(removed_uses,tails,label_sites,run);
     }

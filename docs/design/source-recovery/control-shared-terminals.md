@@ -520,6 +520,26 @@ condition or declaration. A label live at the start remains a separate
 walk root, even if it is subsequently retired. This keeps the walks
 disjoint independently of label numbering.
 
+### Shared tails across live lexical labels
+
+The first walk also links a live plain block reached at the normal
+tail to its enclosing label. It stops at the first such block. The
+links form a forest because each edge goes to a strict lexical ancestor.
+Only an actual tail can connect two owners. A later executable sibling,
+a projected owner, a synthetic continuation or entry into a finalizer
+prevents the link. The dead normal-successor column holds this forest
+until projected-tail recovery takes it back.
+
+Stage independent successful guard plans in the prefix of the existing
+worklist. Visit each connected component once from its outermost owner
+and associate its reachable labels with the same continuation. Tests
+may short-circuit across label identities only within their original
+statement list. Each proposed transfer keeps its original label for
+accounting. Publish the joint plan only when the staged edges exactly
+exhaust every member's outstanding references. On rejection roll back
+all counts and publish the independent candidates. No condition moves
+between the protected body, handler and cleanup.
+
 ## Nested continuation proofs and layout selection
 
 The control domain owns one immutable view, one root bitmap and its
