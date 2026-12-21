@@ -317,6 +317,23 @@ void CheckControlSurface() {
   const auto text = Print(t);
   Check(text.find("switch (key)") != std::string::npos);
   Check(text.find("case 2:") != std::string::npos);
+  // An early return may split one dispatch between sibling and
+  // nested tests. The final two tests share a single sibling slot.
+  {
+    auto mixed = t;
+    mixed.scopes.push_back({ScopeKind::kBlock,ScopeId{1}});
+    mixed.scopes[4].parent = ScopeId{5};
+    std::get<BlockStmt>(mixed.statements[0].statement).child_count = 2;
+    std::get<IfStmt>(mixed.statements[4].statement).alternate = StmtId{10};
+    mixed.statements.push_back({BlockStmt{{5},2,1},{0}});
+    auto code = Print(mixed);
+    Check(code.find("switch (key)") != std::string::npos &&
+          code.find("case 0:") < code.find("case 1:") &&
+          code.find("case 1:") < code.find("case 2:") &&
+          code.find("case 2:") != std::string::npos);
+    mixed.statements[3].statement = DebuggerStmt{};
+    Check(Plan(mixed).statements[1].branch != ReadableBranch::kDispatch);
+  }
   // A lexical case is evaluated only after the preceding miss. A TDZ
   // guard must remain live, but cannot reenter and change the selector.
   {
