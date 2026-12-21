@@ -3,8 +3,9 @@
 
 import assert from 'node:assert/strict';import {execFileSync} from 'node:child_process';
 const rows=execFileSync(process.argv[2],{encoding:'utf8',maxBuffer:16*1024*1024}).trim().split('\n').filter(x=>x.startsWith('{')).map(JSON.parse);
-let cases=0,mutations=0,peakDepth=0,trees=0,guards=0,joins=0,mixed=0;
+let cases=0,mutations=0,peakDepth=0,trees=0,guards=0,joins=0,mixed=0,localJoins=0;
 for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit: {\n',depth=0;
+ const local = new Map(row.local ?? []), deferred = new Set();
  const ends = new Map(row.trees ?? []), follows = new Map(row.guards ?? []), cuts = new Map(row.joins ?? []);
  for(let i=0;i<row.order.length;++i){const n=row.order[i];if(row.targets[n]!==null){source+='}\n';--depth;}
   for(const scope of row.openings[i]){source+=`L${row.scopes[scope][1]}: {\n`;++depth;peakDepth=Math.max(peakDepth,depth);}
@@ -21,11 +22,22 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
     // Reconstruct the arms from original edge identities. Assert that
     // no interior vertex was duplicated, skipped or labelled.
     while (pending.length) {
-      const item = pending.pop();
+      let item = pending.pop();
+      if (typeof item === 'object') {
+        item = item.resume;
+        assert(deferred.delete(item));
+      }
       if (typeof item === 'string') { source += item; continue; }
       // The incoming edge was already emitted. The continuation is
       // emitted by the outer sequence, exactly once after either arm.
-      if (item === cut) continue;
+      if (item === cut || deferred.has(item)) continue;
+      if (local.has(item)) {
+        const resume = local.get(item);
+        assert(!follows.has(item) && !deferred.has(resume) && remaining.has(resume));
+        deferred.add(resume);
+        pending.push({resume});
+        ++localJoins;
+      }
       assert(remaining.delete(item));
       if (item !== n) {
         assert.equal(row.targets[item], null);
@@ -50,6 +62,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
       }
     }
     assert.equal(remaining.size, 0);
+    assert.equal(deferred.size, 0);
     i = end - 1;
     continue;
   }
@@ -69,7 +82,7 @@ for(const row of rows.filter(row => !row.nested)){let source='"use strict"; exit
  }
 }
 assert(mutations>0);
-assert(trees>0 && guards>0 && joins>0 && mixed>0);
+assert(trees>0 && guards>0 && joins>0 && mixed>0 && localJoins>0);
 
 let nestedCases = 0;
 for (const {order, anchor, openings, ends, continuations} of rows.filter(row => row.nested)) {
@@ -150,4 +163,4 @@ for (const {order, anchor, openings, ends, continuations} of rows.filter(row => 
   }
 }
 assert(nestedCases > 0);
-console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,joins,mixed,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));
+console.log(JSON.stringify({graphs:rows.length,cases,nestedCases,trees,guards,joins,localJoins,mixed,mutations,peakDepth,scope:'forward layout and original edge events; not decompiler integration'}));

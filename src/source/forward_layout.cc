@@ -209,9 +209,8 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     }
   };
   std::size_t ordered = 0;
+  std::vector<ControlNodeId> ready(size);
   {
-    std::vector<ControlNodeId> ready;
-    ready.resize(size);
     // The ordinary FIFO and lexical stack share one slot per ready node.
     // Queue order only proposes a layout. Cell lifetimes remain checked.
     std::size_t local = size;
@@ -334,6 +333,9 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           const bool inside = store && (!predecessor || *predecessor >= *store);
           if (predecessor) {
             --open_joins;
+            // Indexed by vertex until the reverse census finishes.
+            // The first arrival is the earliest physical source rank.
+            result.next_opening[target.value] = ForwardScopeId{*predecessor};
             predecessor.reset();
           }
           if (continuation && (!store || inside)) next = target;
@@ -372,6 +374,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // absorbed transfer count. Interval closure writes at most one row
   // per rank, after reading that rank's summary.
   auto& ends = incoming;
+  // Drained ready cells now hold a nested fork's rank at its join.
+  // Zero is unambiguous because a nested fork follows its parent.
+  auto& local_fork = ready;
+  bool has_local_forks = false;
   // Component membership is final. In a multi-entry projection reuse
   // its storage for the first completion reached without another test.
   // A normal leaf may be an implicit transfer to a different component.
@@ -402,6 +408,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
     return Slice{ends[rank],row.first,row.target};
   };
   for (auto at = static_cast<std::uint32_t>(size); at-- > 0;) {
+    local_fork[at] = {0};
     const auto id=result.order[at];const auto node=graph.Node(id);
     const auto require_label = [&](std::uint32_t target) { first[target] = at; };
     // Anchors own their original labels. A nested landing already
@@ -436,6 +443,30 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       else other = child;
     }
     if (eligible) {
+      // Compose a closed arm with its own continuation before the
+      // enclosing fork rejoins. Every earlier source must be inside
+      // the arm. Topological order excludes any later outside entry.
+      // A capture, pinned vertex or nested anchor cannot own a slice.
+      if (node.arc_count == analysis::kMaxNormalSuccessors && body.end > at + 1 &&
+          body.end < position[other.value] && body.exit == result.order[body.end]) {
+        const auto earliest = result.next_opening[body.exit.value];
+        const auto tail = slice(body.end);
+        if (earliest && earliest->value > at && tail.end == position[other.value] &&
+            tail.exit == other && (!separate_completions || !linear_completion[body.exit.value])) {
+          // A straight prefix belongs to the hit arm, before its
+          // decision. These runs are disjoint: each starts immediately
+          // after a fork and every prefix node has one predecessor.
+          auto fork = at + 1;
+          while (fork < body.end && graph.Successors(result.order[fork]).arc_count == 1) ++fork;
+          if (fork < body.end && earliest->value >= fork) {
+            local_fork[body.end] = {fork};
+            has_local_forks = true;
+            body.end = tail.end;
+            body.exit = other;
+            body.transfers += tail.transfers;
+          }
+        }
+      }
       if (!node.arc_count) {
         if (!node.IsSourceTerminal()) body.end = 0;
       } else if (node.arc_count == 1) {
@@ -526,6 +557,12 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         Require(candidate.transfers <= forest.transfer_count);
         forest.transfer_count -= candidate.transfers;
         result.decisions.push_back({stop,tree_end,resumes});
+        if (has_local_forks) {
+          for (auto rank = stop + 1; rank < tree_end; ++rank) {
+            const auto fork = local_fork[rank].value;
+            if (fork > stop) result.local_joins.push_back({fork,rank});
+          }
+        }
         // Only earlier sources can still require a label at the join.
         if (resumes && first[tree_end] && *first[tree_end] >= stop) first[tree_end].reset();
       }
@@ -575,6 +612,19 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
   }
   Require(total==size);
   std::fill(seen.begin(),seen.end(),0);
+  // Independently replay local interval openings in forward order.
+  // No auxiliary columns for ordinary forests without nested joins.
+  std::vector<std::uint32_t> landing, local;
+  if (!layout.local_joins.empty()) {
+    landing.resize(size);
+    std::uint32_t previous = 0;
+    for (const auto& join : layout.local_joins) {
+      Require(join.first < join.end && join.end < size && join.end > previous &&
+              !landing[join.first]);
+      landing[join.first] = join.end;
+      previous = join.end;
+    }
+  }
   std::size_t component=0;
   std::size_t depth=0,arcs=0,transfers=0,tree=0;
   std::uint32_t tree_end = 0;
@@ -599,6 +649,17 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
               graph.Node(id).arc_count == analysis::kMaxNormalSuccessors);
       if (resumes) Require(tree_end < end);
       else Require(tree_end == end || layout.targets[layout.order[tree_end].value].has_value());
+    }
+    if (!local.empty() && local.back() == i) {
+      Require(seen[id.value] == 2);
+      local.pop_back();
+    }
+    if (!landing.empty() && landing[i]) {
+      const auto stop = landing[i];
+      Require(interior && stop < (local.empty() ? tree_end : local.back()) &&
+              !seen[layout.order[stop].value] &&
+              graph.Successors(id).arc_count == analysis::kMaxNormalSuccessors);
+      local.push_back(stop);
     }
     if(const auto scope=layout.targets[id.value]) {
       Require(scope->value<layout.scopes.size() && depth && active[depth-1]==*scope &&
@@ -626,6 +687,13 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
       Require(target.value < size && position[target.value] > i && position[target.value] < end);
       if (i < tree_end) {
         Require(!nested_exit);
+        if (!local.empty()) {
+          Require(position[target.value] <= local.back());
+          if (position[target.value] == local.back()) {
+            seen[target.value] = seen[target.value] ? 2 : 1;
+            return;
+          }
+        }
         if (resumes && position[target.value] == tree_end) {
           reached_exit = true;
           seen[target.value] = 1;
@@ -650,7 +718,7 @@ std::size_t VerifyForwardComponents(ControlGraphView graph,std::span<const Contr
     nested.Targets(id, [&](ControlNodeId target) { verify_target(target, true); });
     if (i + 1 == tree_end) Require(reached_exit == resumes);
   }
-  Require(!depth && arcs==graph.ArcCount() && tree == layout.decisions.size());
+  Require(!depth && local.empty() && arcs==graph.ArcCount() && tree == layout.decisions.size());
   for(const auto used:opened){Require(used);}
   return transfers;
 }
