@@ -1495,17 +1495,38 @@ struct Continuations {
   }
   // A nested decision may enter the enclosing suffix by leaving its
   // own block, or execute its local effects and then skip that suffix.
-  // The inner label must have exactly one entry to its continuation.
+  // Every inner edge must belong to the same exit predicate.
   std::optional<Choice> NestedChoice(StmtId id, StmtId owner,
                                      const std::pmr::vector<std::uint32_t>& uses,
                                      std::pmr::vector<StmtId>* tails = nullptr) const {
     const auto* block = Get<BlockStmt>(id);
     if (!block || !block->label || block->child_count < 2 || !Simple(id) ||
-        !facts[id.value].plain_scope || uses[block->label->value] != 1) return {};
+        !facts[id.value].plain_scope) return {};
     const auto head = At(*block,0);
     const auto* test = Get<IfStmt>(head);
     const auto& row = Row(head);
-    if (!test || !Clear(head) || row.join_next || row.join_previous) return {};
+    if (!test || !Clear(head) || row.join_previous) return {};
+    const auto entries = uses[block->label->value];
+    // A joined sequence of private hits represents one reaching
+    // disjunction. Its last miss tests the opposite edge of the outer
+    // continuation. Account for physical transfers, not printed terms.
+    if (row.join_next) {
+      if (entries < 2 || entries != block->child_count-1) return {};
+      for (unsigned i = 0; i < entries; ++i) {
+        const auto guard = At(*block,i);
+        const auto* branch = Get<IfStmt>(guard);
+        const auto& step = Row(guard);
+        if (!branch || branch->alternate || !Clear(guard) ||
+            step.branch != Style::kGuardSuffix || step.exit_in_alternate ||
+            step.join_previous != (i != 0) || step.join_next != (i+1 != entries) ||
+            !OnlyExit(branch->consequent,id)) return {};
+      }
+      const auto miss = At(*block,entries);
+      const auto* skip = Get<IfStmt>(miss);
+      if (!skip || skip->alternate || !Simple(miss) || !OnlyExit(skip->consequent,owner)) return {};
+      return Choice{Style::kGuardSuffix};
+    }
+    if (entries != 1) return {};
     // A child label may already have folded its empty arm into a guard.
     // Keep its original exit polarity when consuming it in a wider choice.
     auto action = SingleArm(*test,row.branch);
@@ -1812,7 +1833,14 @@ struct Continuations {
           if (style == Style::kGuardSuffix) {
             // The suffix runs when P takes the inner exit, or when P and Q
             // both fall through. Short circuiting keeps the order P || !Q.
-            Row(head).branch = Style::kDisjunct;
+            for (unsigned i = 0; i+1 < inner->child_count; ++i) {
+              const auto guard = At(*inner,i);
+              if (Hidden(guard)) continue;
+              auto& term = Row(guard);
+              term.branch = Style::kDisjunct;
+              term.join_previous = guard != head;
+              term.join_next = false;
+            }
             auto& second = Row(last);
             second.branch = Style::kNegatedDisjunct;
             second.join_previous = true;

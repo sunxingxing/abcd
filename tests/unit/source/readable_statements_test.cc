@@ -1553,6 +1553,24 @@ void CheckNestedChoice() {
   const auto disjunction = Print(pair);
   Check(disjunction.find("if ((true) || (!false)) {") != std::string::npos);
   Check(disjunction.find("exit") == std::string::npos);
+  // Two inner hits and one outer miss. The second predicate is
+  // already joined by the guard pass when the outer choice consumes it.
+  auto grouped_hits = pair;
+  grouped_hits.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+  grouped_hits.expressions.push_back({TreeLiteral{BooleanLiteral{false}},{0}});
+  grouped_hits.children = {{2},{3},{4},{5},{12},{10},{9},{6},{1},{7},{14}};
+  grouped_hits.statements[0].statement = BlockStmt{{1},7,2};
+  grouped_hits.statements[3].statement = BlockStmt{{3},3,3,LabelId{1}};
+  grouped_hits.statements[8].statement = BlockStmt{{4},6,1};
+  grouped_hits.statements[11].statement = BlockStmt{{5},9,1};
+  grouped_hits.statements.push_back({IfStmt{{2},{13},{}},{0}});
+  grouped_hits.statements.push_back({BlockStmt{{6},10,1},{0}});
+  grouped_hits.statements.push_back({BreakStmt{{3},LabelId{1}},{0}});
+  const auto combined = Print(grouped_hits);
+  Check(combined.find("if ((true) || (false) || (!false)) {") != std::string::npos &&
+        combined.find("exit") == std::string::npos);
+  grouped_hits.statements[14].statement = BreakStmt{{1},LabelId{0}};
+  Check(Plan(grouped_hits).statements[12].branch != ReadableBranch::kDisjunct);
   // With an independent terminal arm, preserve its effect and transfer.
   auto terminal = pair;
   terminal.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
