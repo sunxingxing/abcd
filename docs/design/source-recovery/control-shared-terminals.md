@@ -716,3 +716,12 @@ joined wrapper and at least one for every nested disjunction. The owner still
 has to account for all physical exits. At commit only visible predicates
 introduce separators. Boundary positions remain available to the printer,
 and a competing statement or loop projection rejects the partition.
+
+Conjunctions follow the selected physical edge at each decision. A projected
+miss must be an empty block without lexical or capture obligations. Only
+one visible child may connect successive conditions. Stage the terminal
+jump, then walk its existing parent links to publish each operand and
+polarity after the owner census succeeds. No temporary expression tree or
+condition replay is needed. The printer consumes those polarities and keeps
+both original arm positions, including the elided one. A failed suffix or
+miss proof leaves all provisional links untouched.

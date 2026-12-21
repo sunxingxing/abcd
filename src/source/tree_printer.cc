@@ -4688,17 +4688,21 @@ class TreePrinter {
     if (rewrite == ReadableBranch::kNegatedChain && !row.join_next) {
       Append("(");
       Push(ElideStatement{node.consequent});
+      if (node.alternate) Push(ElideStatement{*node.alternate});
       Push(std::string_view("))) {"));
-      predicate(false);
+      predicate(row.exit_in_alternate);
       return;
     }
     if (row.join_previous || row.join_next) {
       if (rewrite == ReadableBranch::kElseSuffix || rewrite == ReadableBranch::kElseLink)
         Push(std::string_view(rewrite == ReadableBranch::kElseLink ? " else " : " else {"));
       Append(row.join_previous ? "(" : rewrite == ReadableBranch::kNegatedChain ? "if (!((" : "if ((");
-      Push(Statement{node.consequent, at.depth, row.join_next ? BlockForm::kElseIf : BlockForm::kBraced});
+      if (node.alternate)
+        Push(ElideStatement{row.exit_in_alternate ? node.consequent : *node.alternate});
+      const auto arm = row.exit_in_alternate ? *node.alternate : node.consequent;
+      Push(Statement{arm, at.depth, row.join_next ? BlockForm::kElseIf : BlockForm::kBraced});
       Push(std::string_view(row.join_next ? ") && " : ")) "));
-      predicate(false);
+      predicate(row.exit_in_alternate);
       return;
     }
     Append("if (");

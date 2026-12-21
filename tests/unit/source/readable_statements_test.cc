@@ -2155,6 +2155,37 @@ void CheckJoinedExitPredicates() {
   const auto inverse = Print(skip);
   Check(inverse.find("if (!((true) && (false))) {") != std::string::npos);
   Check(inverse.find("exit") == std::string::npos && inverse.find("else") == std::string::npos);
+  // An empty original arm is still a real miss edge. Choose both
+  // polarities independently, with and without an action before the hit.
+  for (unsigned mask = 0; mask < 8; ++mask) {
+    const bool populated = mask & 4;
+    auto projected = populated ? t : skip;
+    const auto empty = static_cast<unsigned>(projected.statements.size());
+    projected.scopes.push_back({ScopeKind::kBlock,ScopeId{2}});
+    projected.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});
+    projected.statements.push_back({BlockStmt{{5},0,0},{0}});
+    projected.statements.push_back({BlockStmt{{6},0,0},{0}});
+    projected.statements[2].statement = (mask & 1) ? IfStmt{{0},{empty},StmtId{4}} :
+        IfStmt{{0},{4},StmtId{empty}};
+    projected.statements[5].statement = (mask & 2) ? IfStmt{{1},{empty+1},StmtId{6}} :
+        IfStmt{{1},{6},StmtId{empty+1}};
+    const auto plan = Plan(projected);
+    Check(plan.statements[1].omit_label && plan.statements[2].join_next &&
+          plan.statements[5].join_previous &&
+          plan.statements[2].exit_in_alternate == bool(mask & 1) &&
+          plan.statements[5].exit_in_alternate == bool(mask & 2));
+    const auto code = Print(projected);
+    Check(code.find("exit") == std::string::npos && code.find(" && ") != std::string::npos &&
+          (code.find("} else {") != std::string::npos) == populated &&
+          code.find("debugger;") != std::string::npos &&
+          (code.find("debugger;") != code.rfind("debugger;")) == populated);
+    // A miss with its own action cannot disappear into a conjunction.
+    projected.statements[empty+1].statement = BlockStmt{{6},
+        static_cast<unsigned>(projected.children.size()),1};
+    projected.children.push_back({empty+2});
+    projected.statements.push_back({DebuggerStmt{},{0}});
+    Check(!Plan(projected).statements[2].join_next);
+  }
   // On a true outer test the inner decision either returns or skips the
   // outer suffix. If its other arm falls through the transformation is invalid.
   t.scopes.push_back({ScopeKind::kBlock,ScopeId{3}});

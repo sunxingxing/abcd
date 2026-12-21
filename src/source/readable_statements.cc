@@ -1332,37 +1332,75 @@ struct Continuations {
       return inverted ? *test.alternate : test.consequent;
     }
   };
-  // A previously joined A && B chain owns just one action. Its last
-  // transfer either skips the suffix outright, or follows an action that
-  // must stay inside the positive arm. Keep the existing predicate links.
+  // A conjunction can cross a projected empty edge in either direction.
+  // Preserve the physical action site until all exits have been accounted
+  // for. The lexical parent links recover the operand path at commit.
+  std::optional<GuardArm> ProjectedArm(StmtId id, const IfStmt& test) const {
+    const auto style = Row(id).branch;
+    if (!test.alternate) return SingleArm(test,style);
+    const auto arm = SingleArm(test,style == Style::kFlipChain ? Style::kDropElse : style);
+    if (!arm) return {};
+    const auto miss = arm->inverted ? test.consequent : *test.alternate;
+    const auto* block = Get<BlockStmt>(miss);
+    if (!block || !Simple(miss) || !facts[miss.value].plain_scope ||
+        tree.capture_scope == block->scope || !EmptyArm(miss) ||
+        BeforeBoundaries(*block,block->child_count)) return {};
+    return arm;
+  }
   std::optional<Choice> JoinedExit(StmtId head, StmtId owner, std::pmr::vector<StmtId>& tails,
                                    std::pmr::vector<StmtId>& predicates) const {
     auto id = head;
+    bool previous = false, extended = false;
     for (;;) {
       const auto* branch = Get<IfStmt>(id);
       const auto& row = Row(id);
-      if (!branch || branch->alternate || !Clear(id) || row.branch != Style::kKeep ||
-          row.join_previous != (id != head)) return {};
-      const auto arm = branch->consequent;
+      if (!branch || !Clear(id) || row.join_previous != previous) return {};
+      const auto action = ProjectedArm(id,*branch);
+      if (!action) return {};
+      const auto arm = action->body;
       const auto* block = Get<BlockStmt>(arm);
       if (!block || block->label || !Simple(arm) || !block->child_count) return {};
-      if (!row.join_next) {
-        if (id == head) return {};
-        if (const auto exits = PredicateRegion(arm,owner,predicates))
-          return Choice{Style::kGuardGroup,exits,id};
+      if (!row.join_next && id != head) {
+        if (!extended) {
+          if (const auto exits = PredicateRegion(arm,owner,predicates))
+            return Choice{Style::kGuardGroup,exits,id};
+        }
         const auto site = CompletionSite(*block);
         if (!site) return {};
-        if (!ExitTo(*site,owner)) return TerminalChoice(arm,owner,tails);
-        if (OnlyExit(arm,owner)) return Choice{Style::kNegatedChain,1,id};
-        return Choice{Style::kElseSuffix,1,*site};
+        if (ExitTo(*site,owner)) {
+          if (extended && (!facts[arm.value].plain_scope || tree.capture_scope == block->scope))
+            return {};
+          return Choice{OnlyExit(arm,owner) ? Style::kNegatedChain : Style::kElseSuffix,1,*site};
+        }
+        if (!extended) {
+          if (auto choice = TerminalChoice(arm,owner,tails)) return choice;
+        }
       }
-      if (!facts[arm.value].plain_scope) return {};
-      unsigned i = 0;
-      while (i < block->child_count && Hidden(At(*block, i))) ++i;
-      if (i == block->child_count) return {};
-      id = At(*block, i++);
-      while (i < block->child_count) if (!Hidden(At(*block, i++))) return {};
+      if (!facts[arm.value].plain_scope || tree.capture_scope == block->scope ||
+          facts[arm.value].projected_declaration) return {};
+      const auto end = BeforeBoundaries(*block,block->child_count);
+      if (!end || BeforeBoundaries(*block,end-1)) return {};
+      previous = row.join_next;
+      extended |= !previous;
+      id = At(*block,end-1);
     }
+  }
+  void CommitConjunction(StmtId head, const Choice& choice) {
+    auto arm = facts[choice.site.value].parent;
+    bool leaf = true;
+    for (;;) {
+      const auto id = facts[arm.value].parent;
+      auto& row = Row(id);
+      row.join_previous = id != head;
+      row.join_next = !leaf;
+      row.exit_in_alternate = Get<IfStmt>(id)->alternate == arm;
+      row.branch = id == head ? (choice.link ? Style::kElseLink : choice.branch) :
+          leaf && choice.branch == Style::kNegatedChain ? Style::kNegatedChain : Style::kKeep;
+      if (id == head) break;
+      arm = facts[id.value].parent;
+      leaf = false;
+    }
+    if (choice.branch == Style::kElseSuffix) Row(choice.site).omit_break = true;
   }
   // Reduce a two-outcome region using the existing statement edges. A hit
   // exits owner; a miss tries the next sibling. Descending into an arm
@@ -1745,6 +1783,9 @@ struct Continuations {
               ? PredicateRegion(arm,id,predicates) : 0U;
           if (exits) stage({Style::kGuardGroup,exits,child});
           else if (auto choice = TerminalChoice(arm,id,tails)) stage(*choice);
+          else if (nested && Get<IfStmt>(*site)) {
+            if (auto chain = JoinedExit(child,id,tails,predicates)) stage(*chain);
+          }
         }
       };
       // Each list owns a separate miss path. Resolve links while its
@@ -1761,7 +1802,7 @@ struct Continuations {
           // regardless of the number of edges it contributes.
           if (choice.terminal) return choice.branch == Style::kElseSuffix;
           if (choice.exits != 1) return false;
-          if (choice.branch == Style::kElseSuffix && Row(test).join_next) return true;
+          if (choice.branch == Style::kElseSuffix) return true;
           const auto* branch = Get<IfStmt>(test);
           return branch && choice.branch == Style::kKeep && !OnlyExit(choice.Arm(*branch),id);
         })) return false;
@@ -1939,13 +1980,8 @@ struct Continuations {
         }
         row.exit_in_alternate = choice.inverted;
         if (choice.branch == Style::kElseSuffix || choice.branch == Style::kNegatedChain) {
-          row.branch = choice.link ? Style::kElseLink : choice.branch;
-          if (choice.terminal) continue;
-          if (choice.branch == Style::kNegatedChain) {
-            Row(choice.site).branch = Style::kNegatedChain;
-          } else {
-            Row(choice.site).omit_break = true;
-          }
+          if (choice.terminal) row.branch = choice.link ? Style::kElseLink : choice.branch;
+          else CommitConjunction(test,choice);
           continue;
         }
         const auto arm = choice.Arm(branch);
