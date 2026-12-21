@@ -249,6 +249,8 @@ struct ControlSite {
   // consumed by a predicate query never changes its region membership.
   bool opens_region : 1 = false;
   bool blocked : 1 = false;
+  bool linear_suffix : 1 = false;
+  bool closed_bypass : 1 = false;
   enum class Follow : std::uint8_t { kKeep, kFirst, kSecond };
   Follow terminal_follow = Follow::kKeep;
   ControlPrefixPlacement placement = ControlPrefixPlacement::kExcluded;
@@ -301,6 +303,14 @@ class RegionTree {
   std::optional<std::uint32_t> LinearJoin(std::uint32_t id) const {
     return sites_[id].blocked ? std::nullopt : Join(id);
   }
+  // Unlike a SESE interior, an abrupt suffix has no common physical
+  // stop. Check every descendant, including those beyond nested joins.
+  void SealSuffix(std::uint32_t id, bool linear, bool closed, ControlCompletions exits) {
+    auto& site = sites_[id];
+    site.linear_suffix = linear;
+    site.closed_bypass = closed && linear && exits.AllAbrupt() && !exits.Contains(AbruptKind::kOpaque);
+  }
+  bool ClosedBypass(std::uint32_t id) const { return sites_[id].closed_bypass; }
   void ObserveArc(std::uint32_t source, std::uint32_t target) {
     const auto from = sites_[source].enclosing;
     const auto to = sites_[target].enclosing;
@@ -740,12 +750,14 @@ class MethodAnalysisContext::StructuralRecovery final {
       bool reaches_scope = scopes_.Intersects(id);
       meet[id] = id;
       ControlCompletions exits(block);
-      boundaries_.ObserveSite(id, exits.AllowsLinearRegion(block));
+      bool linear = exits.AllowsLinearRegion(block);
+      boundaries_.ObserveSite(id, linear);
       std::array<std::uint32_t,analysis::kMaxNormalSuccessors> successors;
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
         successors[e] = target;
         boundaries_.ObserveArc(id, target);
+        linear &= sites_[target].linear_suffix;
         reaches_scope |= suffix_[target].reaches_scope;
         exits.Include(exits_[target]);
         meet[id] = dominance_.Common(meet[id], meet[target]);
@@ -753,6 +765,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       exits_[id] = exits;
       has_normal_successor_ |= block.arc_count && exits.HasNormal();
       suffix_[id].closed = meet[id] == id;
+      boundaries_.SealSuffix(id, linear, suffix_[id].closed, exits);
       suffix_[id].reaches_scope = reaches_scope;
       // A multi-entry tail may still belong to one enclosing decision.
       // ReachMeet proves that every descendant is dominated by this tail;

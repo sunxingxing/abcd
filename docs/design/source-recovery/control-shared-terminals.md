@@ -332,6 +332,25 @@ Nested transfers and order groups retain their separate protocols.
 An incomplete boundary proof disables the new proposals for that view.
 No projected index is reused as an original block identity.
 
+## Closed abrupt suffixes in reaching conditions
+
+For a disputed continuation T, the query header is its immediate
+dominator. If a proper descendant V before T dominates its entire
+reachable suffix, that suffix cannot contain T. Otherwise V would be
+a closer dominator of T. The terminal sweep records this closure with
+the all-abrupt, non-opaque completion set and linearity of every site.
+A protected operation, excluded prefix, lexical store or suspended
+return test prevents the shortcut.
+
+The first indexed query can therefore resolve V as a bypass without
+descending. Its entry still charges the full physical indegree once,
+including incoming edges from outside the proposed region. All hidden
+edges cancel against internal indegrees. The minimum dominance depth is
+V's own depth. Later contributions keep their original traversal because
+an earlier guard can carry a separate depth constraint. This changes
+only the proof walk. Recovery still claims and verifies the original
+vertices and transfers.
+
 ## Exit ownership and layout
 
 A closed decision may have several terminal edges but occupy one arm in
