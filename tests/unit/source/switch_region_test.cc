@@ -39,7 +39,7 @@ enum class Targets {
   kDistinct, kAdjacent, kSeparated, kSharedDefault, kSharedJump, kDefaultBeforeGroup,
   kAbruptCase, kAbruptDefault, kSideEntry, kPrivateSuffix, kLoopBeforeSuffix,
   kLoopInSuffix, kCompetingExits, kCrossedExits, kJoinForest, kIndependentPairs, kWeightedJoins,
-  kRejectFirst, kRejectMiddle, kRejectLast
+  kBypassReverse, kRejectFirst, kRejectMiddle, kRejectLast
 };
 enum class OperandOrder { kLeft, kRight, kMixed, kSharedPair };
 analysis::ValueProgram Graph(unsigned count, bool copies = false,
@@ -99,12 +99,13 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       byte(0);
       byte(1);
     }
-    const bool special = (targets == Targets::kRejectFirst && i == 0) ||
+    const bool special = targets == Targets::kBypassReverse ||
+        (targets == Targets::kRejectFirst && i == 0) ||
         (targets == Targets::kRejectMiddle && i == count/2) ||
         (targets == Targets::kRejectLast && i+1 == count);
     std::optional<std::size_t> outside;
     if ((targets == Targets::kSideEntry && i == count / 2) || (special && external_entry) ||
-        (targets == Targets::kWeightedJoins && external_entry)) {
+        (targets == Targets::kWeightedJoins && external_entry) || targets == Targets::kBypassReverse) {
       op(abc::Opcode::kLDA_V8);
       byte(3);
       outside = jump(abc::Opcode::kJEQZ_IMM16);
@@ -199,7 +200,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
       continue;
     }
     if (targets != Targets::kDistinct) {
-      if (targets == Targets::kRejectFirst || targets == Targets::kRejectMiddle ||
+      if (targets == Targets::kBypassReverse || targets == Targets::kRejectFirst || targets == Targets::kRejectMiddle ||
           targets == Targets::kRejectLast) {
         // The selected dispatch has reverse-order actions, an external
         // predecessor, or a separated alias. Others are A, A, follow.
@@ -214,6 +215,7 @@ analysis::ValueProgram Graph(unsigned count, bool copies = false,
             byte(2);
             bind(matches[width - 1 - b], code.size());
           }
+          if (outside) bind(*outside,code.size());
           continue;
         }
         Check(width == 3);
@@ -539,6 +541,15 @@ void SharedOuterContinuation() {
           bypass.edges[miss.edge.value].target == region.follow);
     Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(bypass,plan)));
     VerifiedTree(bypass,plan,Take<EvaluationPlan>(BuildEvaluationPlan(bypass)));
+
+    // A shared outer join also bounds a reverse chain of keyed actions.
+    // The bypass must skip every one of them, including the final tail.
+    const auto keyed = Graph(1,false,split,6,false,Targets::kBypassReverse);
+    const auto lifted = BuildSwitchControl(keyed,UnrelatedConflict());
+    const auto& chain = lifted.switches->regions.front();
+    Check(chain.shared_follow && chain.follow && chain.tails.size() == 4);
+    Check(std::holds_alternative<std::uint64_t>(VerifyControlPlan(keyed,lifted)));
+    VerifiedTree(keyed,lifted,Take<EvaluationPlan>(BuildEvaluationPlan(keyed)));
 
     // Redirect the same bypass into one of the three shared actions.
     // No dispatch may claim a tail that runs without evaluating its keys.
