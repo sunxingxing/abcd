@@ -336,6 +336,45 @@ void MultiExit() {
   damaged.nodes[n - 1].arms->taken = ControlId{8};
   Rejected(graph, damaged);
 }
+// Two independent components in one projection. One has a shared
+// suffix ending in distinct abrupt leaves. The other has a normal port
+// and an early exit. Entry order must not change completion semantics.
+void MixedExitComponents() {
+  const auto part = Shared(1);
+  const auto n = static_cast<std::uint32_t>(part.blocks.size());
+  const auto offset = n + 2;
+  std::vector<Targets> targets(offset + 6);
+  for (const auto& edge : part.edges)
+    targets[edge.source.value][edge.successor] = edge.target.value;
+  targets[n-1] = {n, n+1};
+  targets[offset] = {offset+2, offset+1};
+  targets[offset+1] = {offset+2, offset+3};
+  targets[offset+2] = {offset+4, offset+5};
+  const auto graph = Graph(targets);
+  const ControlGraphView normal(graph);
+  std::vector<ControlVertex> nodes;
+  std::vector<ControlLink> arcs;
+  for (unsigned i = 0; i < normal.NodeCount(); ++i) nodes.push_back(normal.Node({i}));
+  for (unsigned i = 0; i < normal.ArcCount(); ++i) arcs.push_back(normal.Arc({i}));
+  nodes[n+1].MarkAbrupt(AbruptKind::kThrow);
+  nodes[offset+4].termination = ControlTermination::kNormal;
+  const ControlGraphView view(ControlProjection{graph.revision, graph.cfg_revision, nodes, arcs});
+  std::array entries{ControlId{0}, ControlId{offset}};
+  for (unsigned i = 0; i < 2; ++i) {
+    const auto plan = BuildControlSkeleton(view, entries);
+    VerifyControlSkeleton(view, entries, plan);
+    Require(plan.nodes[0].next == ControlId{8});
+    Require(plan.nodes[n-1].arms.has_value());
+    auto wrong = plan;
+    wrong.nodes[n-1].arms->taken = ControlId{offset+4};
+    bool refused = false;
+    try { VerifyControlSkeleton(view, entries, wrong); }
+    catch (ControlError) { refused = true; }
+    Require(refused);
+    std::swap(entries[0], entries[1]);
+  }
+}
+
 // Enumerate all forward graphs on five vertices with distinct ordered
 // branches. The oracle enumerates paths, without borrowing DFS summaries.
 void CheckReachingPaths() {
@@ -609,6 +648,22 @@ void MultipleContinuations() {
       Require(!plan->Follow(start+3, 19));
     }
     Require(!plan->Extend({12}, {4}) && !plan->Follow(12, 19));
+    // Roll back both accepted contributions and the rejected extension.
+    // Compare the next target with a fresh proof in the same domain.
+    plan->Reset();
+    Require(plan->Affected().empty());
+    for (auto start : {0U, 6U}) {
+      Require(!plan->Follow(start, 19) && !plan->Follow(start+3, start+4));
+    }
+    Require(!plan->Extend({13}, {17}));
+    Require(plan->Extend({other}, {other+4}));
+    const auto fresh = ReachingConditions::Analyze(domain, {other}, {other+4},
+                                                   std::pmr::get_default_resource());
+    Require(fresh);
+    for (unsigned i = 0; i < targets.size(); ++i) {
+      for (unsigned stop : {4U, 10U, 19U})
+        Require(fresh->Follow(i, stop) == plan->Follow(i, stop));
+    }
   }
 }
 
@@ -732,6 +787,7 @@ int main() {
   MixedPredicateQueries();
   ReversedSharedTail();
   MultiExit();
+  MixedExitComponents();
   NestedPrefix();
   for (const auto count : {1U, 200U, 201U, 400U, 800U}) Check(count);
 }

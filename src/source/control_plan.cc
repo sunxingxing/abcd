@@ -323,7 +323,12 @@ class MethodAnalysisContext::StructuralRecovery final {
     // region census may expose a shared abrupt tail hidden by the old
     // single-predecessor summary. Refine follows before final verification;
     // never retry a failed verifier or delete/duplicate an original vertex.
-    auto conflict = Regions();
+    if (auto conflict = Regions()) ResolveConflict(*conflict);
+    return std::move(plan_);
+  }
+ private:
+  void ResolveConflict(ControlFailure initial) {
+    std::optional<ControlFailure> conflict{initial};
     std::pmr::vector<std::uint8_t> marks{&scratch_};
     const auto retry = [&] {
       // The follow and predicate walks normally borrow the ownership
@@ -342,36 +347,65 @@ class MethodAnalysisContext::StructuralRecovery final {
       ResetLayout();
       return Regions();
     };
-    if (conflict && RefineSharedTerminals(conflict->control.node.node)) conflict = retry();
-    if (conflict) {
-      completion_follows_ = has_normal_successor_;
-      if (completion_follows_) {
-        // Preserve both successful old passes. Completion follows are a
-        // separate proposal, not mixed with shared-abrupt layout preferences.
-        refined_ = false; conflict = retry();
-      }
-      // Preserve the original structured layout whenever it succeeded.
-      // A closed suffix with distinct terminal leaves is a weaker layout
-      // preference. Do not let it displace a normal completion follow.
-      if (conflict && !multiple_exits_.empty()) {
-        const auto original = *conflict;
-        bool changed = false;
-        for (auto id : multiple_exits_) {
-          if (dominance_.Common(id, original.control.node.node) == id) continue;
-          shared_terminal_[id] = 1;
-          changed = true;
-        }
-        if (changed) {
-          completion_follows_ = false;
-          refined_ = true;
-          if (!retry()) return std::move(plan_);
-        }
-      }
-      if (conflict && !RecoverContinuation(conflict->control.node.node)) throw *conflict;
+    bool abrupt_candidate = RefineSharedTerminals(conflict->control.node.node);
+    if (abrupt_candidate) conflict = retry();
+    if (!conflict) return;
+    completion_follows_ = has_normal_successor_;
+    if (completion_follows_) {
+      // Preserve both successful old passes. Completion follows are a
+      // separate proposal, not mixed with shared-abrupt layout preferences.
+      refined_ = false; conflict = retry();
     }
-    return std::move(plan_);
+    if (!conflict) return;
+    // Keep the established diagnostic and query priority. A later
+    // proposal can expose a different duplicate in a sibling region.
+    const auto preferred = conflict->control.node.node;
+    auto active = preferred;
+    // Preserve the original structured layout whenever it succeeded.
+    // A closed suffix with distinct terminal leaves is a weaker layout
+    // preference. Do not let it displace a normal completion follow.
+    if (!multiple_exits_.empty()) {
+      bool changed = false;
+      for (auto id : multiple_exits_) {
+        if (dominance_.Common(id, preferred) == id) continue;
+        shared_terminal_[id] = 1;
+        changed = true;
+      }
+      if (changed) {
+        completion_follows_ = false;
+        refined_ = true;
+        abrupt_candidate = true;
+        const auto remaining = retry();
+        if (!remaining) return;
+        active = remaining->control.node.node;
+      }
+    }
+    ReachingConditions reaching(*domain_, &scratch_);
+    const bool combine = abrupt_candidate && selected_normal_follow_;
+    if (RecoverContinuation(preferred, reaching, active != preferred || combine))
+      return;
+    if (active != preferred && RecoverContinuation(active, reaching, combine))
+      return;
+
+    // A single projection can have independent components requiring
+    // different policies. Retain concrete abrupt follows and fill only
+    // still-virtual joins with proven normal completions. Do not try
+    // this combination if the normal pass supplied no concrete follow.
+    if (combine) {
+      refined_ = completion_follows_ = true;
+      try {
+        const auto remaining = retry();
+        if (!remaining) return;
+        if ((changed_decision_ || changed_follow_) &&
+            RecoverContinuation(remaining->control.node.node, reaching, false)) return;
+      } catch (const ControlFailure&) {
+        // A decision prefix could not honor this proposed stop.
+      } catch (Error error) {
+        if (error != Error::kUncoveredBlock) throw;
+      }
+    }
+    throw *conflict;
   }
- private:
   void UndoClaim() {
     const auto id = last_owned_;
     last_owned_ = owners_[id].previous;
@@ -454,7 +488,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     }
     return {};
   }
-  bool RecoverContinuation(std::uint32_t target) {
+  bool RecoverContinuation(std::uint32_t target, ReachingConditions& reaching, bool rollback) {
     const auto candidate = [&](std::uint32_t node) -> std::optional<ControlNodeId> {
       if (roots_[node] || indegree_[node] < 2) return {};
       const auto header = dominance_.Parent(node);
@@ -468,26 +502,36 @@ class MethodAnalysisContext::StructuralRecovery final {
     };
     auto header = candidate(target);
     if (!header) return false;
-    auto reaching = ReachingConditions::Analyze(*domain_, *header, {target}, &scratch_);
-    if (!reaching) return false;
+    if (!reaching.Extend(*header, {target})) return false;
+    auto prefix = covered_;
     try {
       for (;;) {
         // A subsequent duplicate may belong to an independent region.
         // A rejected extension preserves the first refusal.
-        const auto resume = ResumeAt(*reaching);
+        const auto resume = ResumeAt(reaching);
         if (!resume) ResetLayout();
-        const auto failure = Regions(&*reaching, resume);
+        prefix = std::min(prefix, covered_);
+        const auto failure = Regions(&reaching, resume);
         if (!failure) return true;
         target = failure->control.node.node;
         header = candidate(target);
-        if (!header || !reaching->Extend(*header, {target})) return false;
+        if (!header || !reaching.Extend(*header, {target})) break;
       }
     } catch (const ControlFailure&) {
-      return false;
+      // This candidate could not preserve a decision prefix.
     } catch (Error error) {
-      if (error == Error::kUncoveredBlock) return false;
-      throw;
+      if (error != Error::kUncoveredBlock) throw;
     }
+    // The accepted contributions belong to this query. Their forced
+    // follows must not survive into a proposal using a different target.
+    if (rollback) {
+      reaching.Reset();
+      // Only earlier claims can be reused. The next proposal must
+      // rewind to a surviving cursor (which restores its task handles)
+      // or take the cold path. Never resume a discarded task directly.
+      while (covered_ > prefix) UndoClaim();
+    }
+    return false;
   }
   void OrderAndDominance() {
     std::size_t next_edge = 0, branches = 0;
@@ -736,6 +780,7 @@ class MethodAnalysisContext::StructuralRecovery final {
           IndexNormalCompletions();
           join = completion_.Parent(id);
         }
+        selected_normal_follow_ |= join != exit_;
       }
       // Successors are final in reverse topological order. A stable
       // parent with stable ancestry needs no jump-table updates. Borrow
@@ -1323,6 +1368,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   bool previous_refinement_ = false;
   bool changed_decision_ = false, changed_follow_ = false;
   bool completion_follows_ = false;
+  bool selected_normal_follow_ = false;
   ControlGraphView graph_;
   std::span<const ControlId> entries_;
   std::size_t exit_;
