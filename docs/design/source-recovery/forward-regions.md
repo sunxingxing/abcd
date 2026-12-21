@@ -238,8 +238,16 @@ view need not prevent isolation of two independent split arms. Require
 an empty ready queue, no open join, two private entries and two complete
 closure proofs. Normal ports, opaque leaves, loop transfers, close sites,
 pinned vertices and nested anchors cannot establish closure. Both arms
-must end in source returns or throws. Lexical ordering groups and capture
-demands still disable the placement.
+must end in source returns or throws. A pending capture demand still
+disables this placement.
+
+Activation membership is an ordered path. Compare both header edges
+and every internal edge, including arcs to already visited joins.
+Crossing a boundary invalidates the source's proof without invalidating
+the child's independent summary. An unrelated activation elsewhere in
+the view does not affect the proof. The reverse census uses the same
+comparison when adding a prefix or accepting a decision slice. The
+existing activation queue remains authoritative outside the two arms.
 
 The original incoming census counts nested arrivals. An external transfer
 into either arm therefore invalidates its closure even if absent from

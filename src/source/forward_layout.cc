@@ -70,7 +70,8 @@ class SplitArmIndex {
   explicit SplitArmIndex(std::size_t size) : rank_(size,0,&arena_), summaries_(size,&arena_) {}
 
   Summary Inspect(ControlGraphView graph, ControlNodeId root,
-                  std::span<const ForwardScopeId> incoming, const auto& blocked) {
+                  std::span<const ForwardScopeId> incoming, const auto& blocked,
+                  const auto& same_activation) {
     if (rank_[root.value]) return summaries_[root.value];
     const auto enter = [&](ControlNodeId id) {
       const auto site = graph.Node(id);
@@ -86,6 +87,9 @@ class SplitArmIndex {
       if (frame.remaining) {
         --frame.remaining;
         const auto child = graph.Arc({frame.next++}).target;
+        // This edge proof is local to the source, independent of
+        // which root first requested the cached child summary.
+        if (!same_activation(frame.id,child)) frame.low = 0;
         if (const auto seen = rank_[child.value]) frame.low = std::min(frame.low,seen);
         else enter(child);
         continue;
@@ -241,8 +245,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
   // Explicit lexical and cleanup orders always take precedence.
   // Nested transfers retain their ready order. Only independently
   // sealed split arms can be isolated elsewhere in the same view.
-  const bool free_order = !scope && groups.offsets.empty();
-  const bool terminal_regions = free_order && exits.empty();
+  const auto same_activation = [&](ControlNodeId source, ControlNodeId target) {
+    return groups.offsets.empty() || std::ranges::equal(groups.At(source),groups.At(target));
+  };
+  const bool terminal_regions = !scope && groups.offsets.empty() && exits.empty();
   const bool projected = graph.Kind() == ControlViewKind::kProjection;
   const bool separate_completions = projected && entries.size() > 1;
   enum Terminal : std::uint32_t { kUnknown, kBlocked, kTree, kLinear, kSelected, kSecond, kDeferred };
@@ -402,7 +408,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       if (!split) split.emplace(size);
       return split->Inspect(graph,arm,pending,[&](ControlNodeId site) {
         return blocked(site) || nested.IsAnchor(site);
-      });
+      },same_activation);
     };
     const auto split_follow = [&](ControlNodeId a, ControlNodeId b, bool allow_outside)
         -> std::optional<ControlNodeId> {
@@ -484,7 +490,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         // outer joins are independent: an earlier arrival cannot be
         // inside either arm because landing uses original indegrees.
         // Only the cut itself can consume earlier arrivals.
-        if (free_order && !selected && !store && !drain &&
+        if (!scope && !selected && !store && !drain &&
             head == tail && local == size && !blocked(id) && !nested.IsAnchor(id) &&
             node.arc_count == analysis::kMaxNormalSuccessors &&
             ControlCompletions(node).AllowsLinearRegion(node)) {
@@ -495,9 +501,10 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
           if (!terminal_regions || separate_completions) {
             // Other activations may own normal completion ports. Only
             // isolate two fully closed split arms. The physical census
-            // includes nested arrivals and Inspect excludes anchors.
+            // includes nested arrivals. Check both activation paths
+            // here and every interior edge in the closure proof.
             if (!open_joins && private_a && private_b && graph.Successors(a).arc_count &&
-                graph.Successors(b).arc_count) {
+                graph.Successors(b).arc_count && same_activation(id,a) && same_activation(id,b)) {
               landing(a);
               if (traits(a) & multiple_landings) {
                 landing(b);
@@ -834,15 +841,18 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
         node.arc_count == analysis::kMaxNormalSuccessors && !blocked(id) && !nested.IsAnchor(id) &&
         ControlCompletions(node).AllowsLinearRegion(node);
     if (marked || prefix) {
-      const auto a = position[graph.Arc(node.first_arc).target.value];
-      const auto b = position[graph.Arc({node.first_arc.value+1}).target.value];
+      const auto left = graph.Arc(node.first_arc).target;
+      const auto right = graph.Arc({node.first_arc.value+1}).target;
+      const auto a = position[left.value], b = position[right.value];
       const auto stop = std::max(a,b);
+      const bool compatible = same_activation(id,left) && same_activation(id,right);
+      Require(!marked || compatible);
       bool accept = marked;
       // A skip can cross several independent guards before matching
       // its owner. Each popped candidate restores the exact census of
       // its enclosing interval. No ordinary edge may escape that interval.
       while (head_guard && stop > result.guards[head_guard-1].first) {
-        if (prefix_inputs == 1 && std::min(a,b) == at+1 &&
+        if (compatible && prefix_inputs == 1 && std::min(a,b) == at+1 &&
             stop == result.guards[head_guard-1].end) accept = true;
         retire();
       }
@@ -887,7 +897,7 @@ ForwardForestLayout BuildForwardForestLayout(ControlGraphView graph,
       // Group membership is an ordered activation path. Check the
       // landing as well as interior nodes. Each accepted child has
       // already established the same invariant for its own edges.
-      if (!groups.offsets.empty() && !std::ranges::equal(groups.At(id), groups.At(child))) {
+      if (!same_activation(id,child)) {
         eligible = false;
         continue;
       }

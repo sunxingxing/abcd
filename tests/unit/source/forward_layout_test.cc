@@ -1102,6 +1102,27 @@ void ProjectedSplitComponents() {
       Check(transfer && transfer->scope == *regions.layout.targets[13]);
       const auto& target = regions.regions[transfer->scope.value];
       Check(plan.nodes[target.wrapper.value].next == ControlId{13});
+      // The order of the active protocols is part of the lexical
+      // identity. An identical set in a different order is a barrier,
+      // including on an interior edge or a shared terminal.
+      for (const auto changed : {0U,1U,4U,8U,10U,12U}) {
+        ForwardOrderGroupIndex groups;
+        groups.count = 2;
+        for (unsigned i = 0; i < nodes.size(); ++i) {
+          groups.offsets.push_back(2*i);
+          groups.groups.push_back({i == changed ? 1U : 0U});
+          groups.groups.push_back({i == changed ? 0U : 1U});
+        }
+        groups.offsets.push_back(2*nodes.size());
+        const auto grouped = BuildForwardControlView(view,roots,exits,{},groups.View());
+        VerifyForwardControlView(view,roots,grouped,exits);
+        ExecutePlan(graph,grouped,0,grouped.forward_regions->entries[index]);
+        const auto& placed = grouped.forward_regions->layout;
+        if (changed == 12) Check(placed.guards == regions.layout.guards);
+        else Check(placed.guards.empty());
+        Check(placed.targets[13].has_value());
+      }
+
       const std::array forged{exits[0].exit,NestedForwardExit{{3},{7}}};
       Refuses([&]{VerifyForwardComponents(view,roots,regions.layout,regions.components,forged);},
               ControlError::kInvalidGraph);
