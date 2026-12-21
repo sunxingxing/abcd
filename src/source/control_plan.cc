@@ -235,6 +235,27 @@ struct SuffixFacts {
 };
 static_assert(sizeof(SuffixFacts) == 1);
 
+// One method-local row per physical vertex, shared by structural
+// analysis and predicate recovery. The exclusive stop is the real
+// postdominator, never a lexical follow selected by a later proposal.
+struct ControlSite {
+  enum class Kind : std::uint8_t { kEmpty, kPrefix, kDeclaration, kQuery };
+  std::uint32_t index = 0;
+  Kind kind = Kind::kEmpty;
+  // The region proof is immutable after the boundary census. A prefix
+  // consumed by a predicate query never changes its region membership.
+  bool opens_region = false;
+  enum class Follow : std::uint8_t { kKeep, kFirst, kSecond };
+  Follow terminal_follow = Follow::kKeep;
+  ControlPrefixPlacement placement = ControlPrefixPlacement::kExcluded;
+  std::uint32_t enclosing = 0;
+  // An entry may itself head a nested decision. A later predecessor
+  // consumes its prefix, never the reduction of that decision.
+  std::uint32_t reduction = 0;
+  bool HasPrefix() const { return kind == Kind::kPrefix || kind == Kind::kDeclaration; }
+};
+static_assert(sizeof(ControlSite) == 4 * sizeof(std::uint32_t));
+
 // Conservative, node-bounded SESE regions of the acyclic control view.
 // The real exit is excluded. Mutual immediate dominance/postdominance
 // proves there can be no second entry into the interior: it could reach
@@ -242,51 +263,45 @@ static_assert(sizeof(SuffixFacts) == 1);
 class RegionTree {
  public:
   RegionTree(const AncestorIndex& dom, const AncestorIndex& post,
-             std::pmr::memory_resource* memory)
-      : dom_(dom), post_(post), enclosing_(memory) {}
-  void Build(ControlGraphView graph, std::span<const std::uint32_t> order) {
-    root_ = graph.NodeCount();
-    enclosing_.resize(root_ + 1, root_);
-    // A dominator precedes every dominated node. At the exclusive
-    // boundary pop the region instead of inheriting its header.
+             std::pmr::vector<ControlSite>& sites)
+      : dom_(dom), post_(post), sites_(sites) {}
+
+  // Both dominator trees are final for this vertex at attachment.
+  // A distinct successor other than stop must be immediately dominated
+  // by header: any outside entry could otherwise reach stop without
+  // passing through header. Equal targets give an empty interior.
+  void Open(std::uint32_t header, std::uint32_t stop, bool distinct) {
+    sites_[header].opens_region = distinct && stop != sites_.size() &&
+        dom_.Parent(stop) == header;
+  }
+  void Build(std::span<const std::uint32_t> order) {
+    root_ = static_cast<std::uint32_t>(sites_.size());
+    // Pop at the exclusive boundary. An entry has no enclosing region.
     for (const auto id : order) {
       const auto parent = dom_.Parent(id);
-      enclosing_[id] = enclosing_[parent];
-      if (parent == root_ || graph.Node({parent}).arc_count != analysis::kMaxNormalSuccessors)
-        continue;
-      const auto stop = post_.Parent(parent);
-      if (stop != root_ && stop != id && dom_.Parent(stop) == parent)
-        enclosing_[id] = parent;
+      sites_[id].enclosing = parent == root_ ? root_ :
+          (sites_[parent].opens_region && post_.Parent(parent) != id
+              ? parent : sites_[parent].enclosing);
     }
   }
-  // Check the physical edge, including arcs from projected entries, while
-  // the terminal analysis already visits it. A header belongs to its outer
-  // region. An edge can stay there, enter its own body, or leave its
-  // innermost region at the exclusive join. An unproved crossing disables
-  // the shortcut for this view; the original layout remains available.
+  // Observe each physical arc in the terminal sweep, including those
+  // of projected entries. Reject the shortcut for the whole view if a
+  // crossing is unproved. The ordinary layout remains available.
   void ObserveArc(std::uint32_t source, std::uint32_t target) {
-    const auto from = enclosing_[source];
-    const auto to = enclosing_[target];
+    const auto from = sites_[source].enclosing;
+    const auto to = sites_[target].enclosing;
     if (from == to || to == source) return;
-    if (from == root_ || post_.Parent(from) != target || enclosing_[from] != to)
+    if (from == root_ || post_.Parent(from) != target || sites_[from].enclosing != to)
       closed_ = false;
   }
-  // A branch whose two edges target the same vertex has no interior.
-  // Query by the first nonempty arm, including a one-sided conditional.
-  std::optional<std::uint32_t> Join(ControlGraphView graph, std::uint32_t header) const {
-    if (!closed_) return {};
-    const auto block = graph.Node({header});
-    if (block.arc_count != analysis::kMaxNormalSuccessors) return {};
-    const auto stop = post_.Parent(header);
-    const auto a = graph.Arc(block.first_arc).target.value;
-    const auto inside = a == stop ? graph.Arc({block.first_arc.value + 1}).target.value : a;
-    if (enclosing_[inside] != header) return {};
-    return stop;
+  std::optional<std::uint32_t> Join(std::uint32_t header) const {
+    if (!closed_ || !sites_[header].opens_region) return {};
+    return post_.Parent(header);
   }
  private:
   const AncestorIndex& dom_;
   const AncestorIndex& post_;
-  std::pmr::vector<std::uint32_t> enclosing_;
+  std::pmr::vector<ControlSite>& sites_;
   std::uint32_t root_ = 0;
   bool closed_ = true;
 };
@@ -297,17 +312,7 @@ struct PredicateGraph {
   // A prefix with a unique predecessor has a single consumer. After
   // that predecessor installs its query, no earlier vertex can extend
   // through the same entry. Reuse the consumed slot for DFS lookup.
-  struct Slot {
-    enum class Kind : std::uint8_t { kEmpty, kPrefix, kDeclaration, kQuery };
-    std::uint32_t index = 0;
-    Kind kind = Kind::kEmpty;
-    enum class Follow : std::uint8_t { kKeep, kFirst, kSecond };
-    Follow terminal_follow = Follow::kKeep;
-    // An entry may itself head a nested decision. A later predecessor
-    // consumes its prefix, never the reduction of that decision.
-    std::uint32_t reduction = 0;
-    bool HasPrefix() const { return kind == Kind::kPrefix || kind == Kind::kDeclaration; }
-  };
+  using Slot = ControlSite;
   struct Reduction {
     std::optional<ControlDecision> decision;
     DecisionTail tail{};
@@ -331,8 +336,8 @@ struct PredicateGraph {
     std::uint32_t previous_statement = 0, previous_declaration = 0;
     bool entered = false;
   };
-  explicit PredicateGraph(std::pmr::memory_resource* memory)
-      : slots(memory), queries(memory), reductions(memory),
+  PredicateGraph(std::pmr::vector<ControlSite>& sites, std::pmr::memory_resource* memory)
+      : slots(sites), queries(memory), reductions(memory),
         first_child(memory), next_child(memory), nearest(memory), stack(memory) {}
   void Add(std::uint32_t source, std::uint32_t entry, ControlArcId edge, Resolution resolution,
            RegionalPredicate result = {}) {
@@ -344,7 +349,7 @@ struct PredicateGraph {
     crosses_region |= resolution == Resolution::kClosed;
   }
   Query* At(std::uint32_t entry) {
-    const auto slot = slots[entry];
+    const auto& slot = slots[entry];
     return slot.kind == Slot::Kind::kQuery ? &queries[slot.index] : nullptr;
   }
   void Schedule(std::uint32_t entry, Query& query) {
@@ -366,7 +371,7 @@ struct PredicateGraph {
   const std::optional<ControlDecision>& Decision(std::uint32_t id) const {
     return Reduced(id).decision;
   }
-  std::pmr::vector<Slot> slots;
+  std::pmr::vector<Slot>& slots;
   std::pmr::vector<Query> queries;
   std::pmr::vector<Reduction> reductions;
   const Reduction empty{};
@@ -396,6 +401,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             Error::kResourceLimit);
     owned_.resize(exit_);
     owners_.resize(exit_);
+    sites_.resize(exit_);
     exits_.resize(exit_);
     suffix_.resize(exit_);
     plan_.view = graph_.Kind();
@@ -643,7 +649,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   void OrderAndDominance() {
     std::size_t next_edge = 0, branches = 0;
     for (std::size_t b = 0; b < exit_; ++b) {
-      const auto& block = graph_.Node({static_cast<std::uint32_t>(b)});
+      const auto& block = graph_.Successors({static_cast<std::uint32_t>(b)});
       branches += block.arc_count == analysis::kMaxNormalSuccessors;
       Require(block.first_arc.value == next_edge && block.arc_count <= analysis::kMaxNormalSuccessors &&
           block.arc_count <= graph_.ArcCount() - next_edge, Error::kInvalidGraph);
@@ -678,7 +684,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto parent = roots_[id] || !indegree_[id] ?
           static_cast<std::uint32_t>(exit_) : dominance_.Parent(id);
       dominance_.Attach(id, parent);
-      const auto block = graph_.Node({id});
+      const auto block = graph_.Successors({id});
       for (std::uint8_t e = 0; e < block.arc_count; ++e) {
         const auto target = graph_.Arc({block.first_arc.value + e}).target.value;
         if (!roots_[target])
@@ -700,10 +706,11 @@ class MethodAnalysisContext::StructuralRecovery final {
     const auto& roots = roots_;
     // The exit can follow the header in topological order. Its entry
     // dominator must already be final before opening a region.
-    boundaries_.Build(graph_, std::span(order_).first(exit_));
+    boundaries_.Build(std::span(order_).first(exit_));
     scopes_.Initialize(scope_demands_, static_cast<std::uint32_t>(exit_), dominance_);
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i]; const auto block = graph_.Node({id});
+      sites_[id].placement = block.prefix;
       // A dominated suffix must expose a deferred declaration whose capture
       // lies above the suffix. Propagate each demand once in the existing
       // reverse order, then a branch can query either successor directly.
@@ -732,7 +739,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       // incoming arcs remain in the layout and are checked independently.
       if (!roots[id] && indegree_[id] > 1 && exits_[id].AllAbrupt() && suffix_[id].closed &&
           dominance_.Parent(id) < exit_) {
-        const auto owner = graph_.Node({dominance_.Parent(id)});
+        const auto owner = graph_.Successors({dominance_.Parent(id)});
         for (std::uint8_t e = 0; e < owner.arc_count; ++e) {
           const auto edge = graph_.Arc({owner.first_arc.value + e});
           if (post_.Common(id, edge.target.value) != id) continue;
@@ -836,17 +843,17 @@ class MethodAnalysisContext::StructuralRecovery final {
     affected_.clear();
     for (const auto& row : regions_.Overrides()) {
       const auto id = row.node;
-      const auto& block = graph_.Node({id});
-      std::uint32_t join = exit_;
       // Inside a strict region every normal path reaches the same real
       // boundary. No interior arm can be a straight private terminal.
       // Refined abrupt layouts are separate proposals; keep their census.
-      const auto boundary = refined_ ? std::nullopt : boundaries_.Join(graph_, id);
+      const auto boundary = refined_ ? std::nullopt : boundaries_.Join(id);
       if (boundary) {
         // The only ancestry dependency of a closed region is its exit.
         SetFollow(id, *boundary, owned_[*boundary]);
         continue;
       }
+      const auto block = graph_.Successors({id});
+      std::uint32_t join = exit_;
       if (block.arc_count != analysis::kMaxNormalSuccessors) {
         // Linear rows have exactly one ancestry dependency. A physical
         // sink only appears here in the dense reference implementation.
@@ -910,7 +917,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto provisional = regions_.Parent(id);
       auto join = provisional;
       if (join == exit_ && exits_[id].AllAbrupt()) {
-        const auto block = graph_.Node({id});
+        const auto block = graph_.Successors({id});
         const auto a = graph_.Arc(block.first_arc).target.value;
         const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
         if (owned_[a] || owned_[b]) join = regions_.Common(a, b);
@@ -983,25 +990,24 @@ class MethodAnalysisContext::StructuralRecovery final {
   }
   void IndexPredicates() {
     using Kind = PredicateGraph::Slot::Kind;
-    predicates_.slots.resize(exit_);
     for (std::size_t i = exit_; i-- > 0;) {
       const auto id = order_[i];
       regions_.Index(id, suffix_[id].multiple_sinks);
-      const auto node = graph_.Node({id});
+      const auto node = graph_.Successors({id});
       // Read each physical successor once for the depth and prefix queries.
       const auto a = node.arc_count ? graph_.Arc(node.first_arc).target.value : 0U;
       const auto b = node.arc_count == analysis::kMaxNormalSuccessors
           ? graph_.Arc({node.first_arc.value + 1}).target.value : 0U;
       if (compare_terminal_heights_ && exits_[id].AllAbrupt())
-        IndexTerminalDepth(id,node,a,b);
-      if (node.arc_count == 1 && IsLinearPrefix(node.prefix)) {
+        IndexTerminalDepth(id,graph_.Node({id}),a,b);
+      if (node.arc_count == 1 && IsLinearPrefix(sites_[id].placement)) {
         const auto target = a;
         if (indegree_[target] == 1 && !roots_[target]) {
           auto& prefix = predicates_.slots[id];
           const auto& child = predicates_.slots[target];
           prefix.index = child.index;
           prefix.kind = child.kind;
-          if (prefix.HasPrefix() && node.prefix == ControlPrefixPlacement::kLinearDeclaration)
+          if (prefix.HasPrefix() && sites_[id].placement == ControlPrefixPlacement::kLinearDeclaration)
             prefix.kind = Kind::kDeclaration;
         }
       }
@@ -1015,29 +1021,28 @@ class MethodAnalysisContext::StructuralRecovery final {
         // The original branch and the ending predicate supply distinct
         // incoming arcs. A single-input sibling cannot be their shared arm.
         if (indegree_[target] != 1 || roots_[target] || indegree_[shared] < 2) continue;
-        const auto child = graph_.Node({target});
-        if (!child.arc_count) continue;
+        if (!graph_.Successors({target}).arc_count) continue;
         using Resolution = PredicateGraph::Resolution;
         // A single-entry linear prefix has the same nearest matching test
         // under every lexical layout. Its declaration bit includes the
         // entire path up to, but not including, the predicate itself.
-        const auto matches = [&](const ControlVertex& test) {
+        const auto matches = [&](ControlGraphView::ArcRange test) {
           return test.arc_count == analysis::kMaxNormalSuccessors &&
               (graph_.Arc(test.first_arc).target.value == shared ||
                graph_.Arc({test.first_arc.value + 1}).target.value == shared);
         };
-        const auto prefix = predicates_.slots[target];
-        if (prefix.HasPrefix() && matches(graph_.Node({prefix.index}))) {
+        const auto& prefix = predicates_.slots[target];
+        if (prefix.HasPrefix() && matches(graph_.Successors({prefix.index}))) {
           predicates_.Add(id, target, arc, Resolution::kLinear,
               {ControlId{prefix.index}, prefix.kind == Kind::kDeclaration});
           continue;
         }
         // A closed conditional prefix can be consumed as one evaluation
         // region. Its interior cannot transfer to the sibling directly.
-        const auto stop = boundaries_.Join(graph_, target);
-        if (stop && child.prefix != ControlPrefixPlacement::kExcluded && matches(graph_.Node({*stop}))) {
+        const auto stop = boundaries_.Join(target);
+        if (stop && sites_[target].placement != ControlPrefixPlacement::kExcluded && matches(graph_.Successors({*stop}))) {
           predicates_.Add(id, target, arc, Resolution::kClosed,
-              {ControlId{*stop}, child.prefix == ControlPrefixPlacement::kLinearDeclaration});
+              {ControlId{*stop}, sites_[target].placement == ControlPrefixPlacement::kLinearDeclaration});
         } else {
           predicates_.Add(id, target, arc, Resolution::kFollow);
         }
@@ -1093,9 +1098,9 @@ class MethodAnalysisContext::StructuralRecovery final {
         frame.previous_statement = statement_level;
         frame.previous_declaration = declaration_level;
         if (id < exit_) {
-          const auto node = graph_.Node({id});
-          if (node.prefix == ControlPrefixPlacement::kExcluded) statement_level = depth - 1;
-          if (node.prefix == ControlPrefixPlacement::kLinearDeclaration) declaration_level = depth - 1;
+          const auto node = graph_.Successors({id});
+          if (sites_[id].placement == ControlPrefixPlacement::kExcluded) statement_level = depth - 1;
+          if (sites_[id].placement == ControlPrefixPlacement::kLinearDeclaration) declaration_level = depth - 1;
           bool abrupt = false;
           if (node.arc_count == analysis::kMaxNormalSuccessors) {
             for (std::uint8_t e = 0; e < node.arc_count; ++e) {
@@ -1114,7 +1119,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             // Rejecting this prefix must not leak its stale decision.
             query->result = {};
             const auto edge = graph_.Arc(query->incoming);
-            const auto source = graph_.Node(edge.source);
+            const auto source = graph_.Successors(edge.source);
             const auto shared = graph_.Arc({source.first_arc.value + (1U - edge.successor)}).target.value;
             const auto predicate = nearest[shared];
             if (predicate != none && (!abrupt || predicate == id)) {
@@ -1138,7 +1143,7 @@ class MethodAnalysisContext::StructuralRecovery final {
         first_child[id] = none;
         if (id < exit_) {
           owned_[id] = 0;
-          const auto node = graph_.Node({id});
+          const auto node = graph_.Successors({id});
           if (node.arc_count == analysis::kMaxNormalSuccessors) {
             for (auto e = node.arc_count; e != 0; --e) {
               const auto target = graph_.Arc({node.first_arc.value + e - 1}).target.value;
@@ -1160,11 +1165,14 @@ class MethodAnalysisContext::StructuralRecovery final {
     post_.Initialize(exit_, levels_);
     std::size_t overrides = 0;
     for (std::size_t i = exit_; i-- > 0;) {
-      const auto id = order_[i]; const auto node = graph_.Node({id});
+      const auto id = order_[i]; const auto node = graph_.Successors({id});
       auto parent = static_cast<std::uint32_t>(exit_);
-      for (std::uint8_t e = 0; e < node.arc_count; ++e) {
-        const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
-        parent = e == 0 ? target : post_.Common(parent, target);
+      if (node.arc_count) parent = graph_.Arc(node.first_arc).target.value;
+      if (node.arc_count == analysis::kMaxNormalSuccessors) {
+        const auto second = graph_.Arc({node.first_arc.value + 1}).target.value;
+        const bool distinct = parent != second;
+        if (distinct) parent = post_.Common(parent, second);
+        boundaries_.Open(id, parent, distinct);
       }
       post_.Attach(id, parent);
       // All paths pass through a real postdominator and inherit its
@@ -1178,7 +1186,7 @@ class MethodAnalysisContext::StructuralRecovery final {
   RegionalPredicate ResolveCandidate(const PredicateGraph::Query& query, std::uint32_t entry) const {
     if (query.resolution == PredicateGraph::Resolution::kClosed && !refined_)
       return {ControlId{post_.Parent(entry)},
-              graph_.Node({entry}).prefix == ControlPrefixPlacement::kLinearDeclaration};
+              sites_[entry].placement == ControlPrefixPlacement::kLinearDeclaration};
     return query.result;
   }
   bool DecisionDirty(const PredicateGraph::Query& query, const RegionalPredicate& candidate,
@@ -1193,7 +1201,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     // The ending test may have a new nested tail, or either of its
     // successors may have changed ancestry while the test kept its join.
     if (changes_[predicate->value] & kDecisionChanged) return true;
-    const auto test = graph_.Node({predicate->value});
+    const auto test = graph_.Successors({predicate->value});
     for (std::uint8_t c = 0; c < test.arc_count; ++c) {
       const auto arm = graph_.Arc({test.first_arc.value + c}).target.value;
       if (changes_[arm] & kAncestryChanged) return true;
@@ -1223,7 +1231,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       const auto& query = predicates_.queries[i];
       const auto edge = graph_.Arc(query.incoming);
       const auto id = edge.source.value;
-      const auto node = graph_.Node(edge.source);
+      const auto node = graph_.Successors(edge.source);
       const auto shared = graph_.Arc({node.first_arc.value + (1U - edge.successor)}).target.value;
       const auto candidate = ResolveCandidate(query, edge.target.value);
       auto& current = predicates_.reductions[i];
@@ -1262,7 +1270,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     // that a regional decision prefix reaches its final predicate.
     if (refined_ && post_.Common(predicate.value, evaluate) != predicate.value)
       return {};
-    const auto& child = graph_.Node({predicate.value});
+    const auto& child = graph_.Successors({predicate.value});
     for (std::uint8_t c = 0; c < child.arc_count; ++c) {
       if (graph_.Arc({child.first_arc.value + c}).target.value != shared) continue;
       const auto other = graph_.Arc({child.first_arc.value + (1 - c)}).target.value;
@@ -1315,7 +1323,7 @@ class MethodAnalysisContext::StructuralRecovery final {
       completion_ready_ = true;
       for (const auto& row : completion_.Overrides()) {
         const auto id = row.node;
-        const auto node = graph_.Node({id});
+        const auto node = graph_.Successors({id});
         std::optional<std::uint32_t> parent;
         for (std::uint8_t e = 0; e < node.arc_count; ++e) {
           const auto target = graph_.Arc({node.first_arc.value + e}).target.value;
@@ -1341,11 +1349,11 @@ class MethodAnalysisContext::StructuralRecovery final {
     // certified independently by VerifyControlRegions before publication.
     auto part = id;
     while (predicates_.Decision(part)) {
-      const auto& d = *predicates_.Decision(part); const auto b = graph_.Node({part});
+      const auto& d = *predicates_.Decision(part); const auto b = graph_.Successors({part});
       if (graph_.Arc({b.first_arc.value + (d.evaluate_on_taken ? 1U : 0U)}).target.value != shared)
         return part;
       const auto predicate = d.predicate.value_or(d.evaluate).value;
-      const auto p = graph_.Node({predicate});
+      const auto p = graph_.Successors({predicate});
       if (p.arc_count != analysis::kMaxNormalSuccessors || indegree_[d.evaluate.value] != 1 ||
           graph_.Arc({p.first_arc.value + (d.shared_on_taken ? 0U : 1U)}).target.value != shared)
         return predicate;
@@ -1377,7 +1385,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     const auto& candidate = *reduction.decision;
     const auto old = candidate.join.value;
     const auto& tail = reduction.tail;
-    const auto node = graph_.Node({id});
+    const auto node = graph_.Successors({id});
     const auto shared = graph_.Arc({node.first_arc.value + (candidate.evaluate_on_taken ? 1U : 0U)}).target.value;
     // The early-exit preference exposes the last fallback as a sibling of
     // all predicates. Keep a private fallback under its declaration when the
@@ -1436,7 +1444,7 @@ class MethodAnalysisContext::StructuralRecovery final {
     // A bounded region keeps its enclosing lexical continuation. This
     // preference decides which terminal arm continues at a virtual exit.
     if (scopes_.Empty() || task.stop != exit_) return {};
-    const auto block = graph_.Node({id});
+    const auto block = graph_.Successors({id});
     if (block.arc_count != analysis::kMaxNormalSuccessors) return {};
     const auto a = graph_.Arc(block.first_arc).target.value;
     const auto b = graph_.Arc({block.first_arc.value + 1}).target.value;
@@ -1475,7 +1483,8 @@ class MethodAnalysisContext::StructuralRecovery final {
         const auto scoped_follow = forced ? forced : ScopedFollow(cursor, task);
         const auto& reduction = predicates_.Reduced(cursor);
         const auto& candidate = reduction.decision;
-        const auto shared_target = candidate ? graph_.Arc({graph_.Node({cursor}).first_arc.value +
+        const auto block = graph_.Successors({cursor});
+        const auto shared_target = candidate ? graph_.Arc({block.first_arc.value +
             (candidate->evaluate_on_taken ? 1U : 0U)}).target.value : 0;
         const auto cut = forced.value_or(task.stop);
         const bool bounded = candidate && reaching &&
@@ -1497,7 +1506,6 @@ class MethodAnalysisContext::StructuralRecovery final {
               decision_join == reduction.tail.fallback.value && !exits_[shared_target].AllAbrupt());
         if (const auto failure = Own(cursor, task, incoming, true)) return failure;
         auto& node = plan_.nodes[cursor];
-        const auto& block = graph_.Node({cursor});
         if (block.arc_count == analysis::kMaxNormalSuccessors) {
           auto join = scoped_follow.value_or(regions_.Published(cursor));
           if (decision) {
@@ -1507,7 +1515,7 @@ class MethodAnalysisContext::StructuralRecovery final {
             const auto shared = shared_target;
             while (true) {
               auto& planned = plan_.nodes[part];
-              const auto& original = graph_.Node({part});
+              const auto original = part == cursor ? block : graph_.Successors({part});
               const bool taken = part == cursor ? !first.evaluate_on_taken :
                   plan_.nodes[part].arms->taken.has_value();
               planned.arms = ControlArms{taken ? std::optional<ControlId>{{shared}} : std::nullopt,
@@ -1539,7 +1547,7 @@ class MethodAnalysisContext::StructuralRecovery final {
                 Require(planned.decision->prefix == DecisionPrefix::kLinear, Error::kInvalidGraph);
                 while (next != predicate) {
                   Require(indegree_[next] == 1, Error::kCrossEntry);
-                  const auto& linear = graph_.Node({next});
+                  const auto& linear = graph_.Successors({next});
                   Require(linear.arc_count == 1, Error::kInvalidGraph);
                   if (const auto failure = Own(next, task, incoming)) return failure;
                   const auto target = graph_.Arc(linear.first_arc).target;
@@ -1629,8 +1637,9 @@ class MethodAnalysisContext::StructuralRecovery final {
   AncestorIndex dominance_{&scratch_}, post_{&scratch_};
   FollowIndex regions_{post_, &scratch_}, completion_{post_, &scratch_};
   ControlDependenceIndex control_{post_};
-  RegionTree boundaries_{dominance_, post_, &scratch_};
-  PredicateGraph predicates_{&scratch_};
+  std::pmr::vector<ControlSite> sites_{&scratch_};
+  RegionTree boundaries_{dominance_, post_, sites_};
+  PredicateGraph predicates_{sites_, &scratch_};
   bool completion_ready_ = false;
   std::pmr::vector<SuffixFacts> suffix_{&scratch_};
   // Single-sink candidates only. The later multi-exit proposal is

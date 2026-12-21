@@ -176,6 +176,20 @@ class ControlGraphView {
     if (const auto* graph = std::get_if<const analysis::ValueProgram*>(&source_)) return (*graph)->edges.size();
     return std::get<ControlProjection>(source_).arcs.size();
   }
+  // Topology-only consumers need no operation or completion facts.
+  // This range borrows the same arc IDs as Node in either view.
+  struct ArcRange {
+    ControlArcId first_arc;
+    std::uint8_t arc_count;
+  };
+  ArcRange Successors(ControlNodeId id) const {
+    if (const auto* graph = NormalSource()) {
+      const auto& block = graph->blocks[id.value];
+      return {{block.first_edge.value}, block.edge_count};
+    }
+    const auto& vertex = std::get<ControlProjection>(source_).nodes[id.value];
+    return {vertex.first_arc, vertex.arc_count};
+  }
   ControlVertex Node(ControlNodeId id) const {
     if (const auto* graph = std::get_if<const analysis::ValueProgram*>(&source_)) {
       const auto& block = (*graph)->blocks[id.value];

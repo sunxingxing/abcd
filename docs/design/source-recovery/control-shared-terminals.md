@@ -1,5 +1,32 @@
 # Shared abrupt tails and control ownership
 
+## One regional proof per physical control site
+
+StructuralRecovery owns a 16-byte row per vertex in its phase arena.
+It replaces the separate 12-byte predicate slot and 4-byte enclosing
+region index. The row belongs to one control view, CFG revision and
+entry set. It cannot be reused by another projection of the same
+method. Predicate prefix consumption updates the query slot only.
+The enclosing header, real boundary proof and prefix placement remain
+stable as lexical follows and tentative layout claims change.
+
+In the acyclic view, a binary header opens a nonempty bounded region
+when its targets differ, its immediate postdominator is real and the
+header immediately dominates that stop. An outside entry to a target
+before the stop could reach the stop without passing through the
+header, contradicting dominance. The direct header edge makes the
+header the immediate dominator of each such target. Equal targets
+have no interior. Virtual stops and multi-exit proposals stay separate.
+
+The postdominator sweep records this proof while both targets are
+available. Topological order establishes membership, and the terminal
+sweep checks every physical crossing. An unproved crossing disables
+the shortcut. Both follow planning and prefix selection then read the
+same boundary without fetching the header and its arcs again.
+Topology-only walks use the original successor range. Completion
+analysis still reads the full operation and projection metadata.
+The independent verifier continues to check physical ownership.
+
 ## A merge can also be a predicate
 
 Before tree construction, reaching conditions distinguish the edges
