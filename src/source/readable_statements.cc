@@ -4572,7 +4572,16 @@ struct StructuredBranches {
     using Style = ReadableBranch;
     const auto* first = control.Get<BlockStmt>(inner);
     if (!first || !first->label || first->child_count < 2) return;
-    const auto head = control.At(*first, 0);
+    // A binding boundary retains an origin but contributes no edge.
+    // Only the projected entry may own the preceding dispatch region.
+    const auto projected_start = [&](const BlockStmt& block) {
+      unsigned i = 0;
+      while (i < block.child_count && control.BindingBoundary(control.At(block,i))) ++i;
+      return i;
+    };
+    const auto start = projected_start(*first);
+    if (first->child_count - start < 2) return;
+    const auto head = control.At(*first,start);
     const auto* test = Branch(head);
     if (!test || test->alternate || !control.Simple(head)) return;
     const auto arm = test->consequent;
@@ -4581,12 +4590,21 @@ struct StructuredBranches {
         !control.Simple(arm) || !control.facts[arm.value].plain_scope) return;
     const auto key = CaseSequence(test->condition, true, true);
     if (!key) return;
-    const auto last = control.At(*ladder, ladder->child_count - 1);
+    // Freeze the executable keys once. The second half of the same
+    // scratch vector records the enclosing regions in closing order.
+    run.clear();
+    for (unsigned i = 0; i < ladder->child_count; ++i) {
+      const auto child = control.At(*ladder,i);
+      if (!control.BindingBoundary(child)) run.push_back(child);
+    }
+    if (run.size() < 2) return;
+    const auto keys = run.size();
+    const auto last = run.back();
     const auto* tail = Branch(last);
     if (tail && !tail->alternate) return;
     const auto miss = tail ? JumpOnly(*tail->alternate).value_or(*tail->alternate) : last;
     const auto* outside = Transfer(miss);
-    const auto count = ladder->child_count - (tail ? 0U : 1U);
+    const auto count = keys - (tail ? 0U : 1U);
     auto end = inner;
     if (outside) {
       end = outside->target;
@@ -4598,7 +4616,7 @@ struct StructuredBranches {
         const auto& facts = control.facts[miss.value];
         if (!control.Get<BlockStmt>(miss) || !facts.terminal || facts.captures_break) return;
       } else if (!control.Get<ReturnStmt>(miss) && !control.Get<ThrowStmt>(miss)) return;
-      const auto* final_key = Branch(control.At(*ladder,count-1));
+      const auto* final_key = Branch(run[count-1]);
       if (!final_key) return;
       const auto jump = JumpOnly(final_key->consequent);
       if (!jump) return;
@@ -4606,7 +4624,6 @@ struct StructuredBranches {
     }
     if (!control.Get<BlockStmt>(end)) return;
     std::pmr::vector<StmtId> exits(run.get_allocator());
-    run.clear();
     auto current = inner;
     // Each region must own exactly one contiguous group of entries.
     // Using the full reference count also excludes any outside jumps.
@@ -4614,11 +4631,13 @@ struct StructuredBranches {
     for (;;) {
       const auto* body = control.Get<BlockStmt>(current);
       if (!body || !body->label || body->child_count < 2 || !control.Simple(current) ||
-          !control.facts[current.value].plain_scope || removed[body->label->value] ||
-          (!run.empty() && control.At(*body, 0) != run.back())) return;
+          !control.facts[current.value].plain_scope || removed[body->label->value]) return;
+      const auto first_child = current == inner ? start : projected_start(*body);
+      if (body->child_count - first_child < 2 ||
+          (current != inner && control.At(*body,first_child) != run.back())) return;
       const auto entries = uses[body->label->value];
       if (!entries) return;
-      for (unsigned k = 1; k < body->child_count; ++k) {
+      for (unsigned k = first_child + 1; k < body->child_count; ++k) {
         const auto action = control.At(*body, k);
         if (!CaseAction(action,end,exits)) return;
       }
@@ -4630,7 +4649,7 @@ struct StructuredBranches {
       }
       if (current == end || entries > count - pos) return;
       for (unsigned k = 0; k < entries; ++k) {
-        const auto item = control.At(*ladder, pos++);
+        const auto item = run[pos++];
         const auto* match = Branch(item);
         if (!match || (match->alternate && item != last) || !control.Simple(item) ||
             Selector(*match) != key) return;
@@ -4639,7 +4658,7 @@ struct StructuredBranches {
       }
       current = control.facts[current.value].parent;
     }
-    if (run.size() < 3 || !control.Get<BlockStmt>(control.facts[current.value].parent)) return;
+    if (run.size() - keys < 3 || !control.Get<BlockStmt>(control.facts[current.value].parent)) return;
     plan[head.value].branch = Style::kFallthroughHead;
     plan[head.value].selector_on_right = CaseSelectorOnRight(tree,test->condition);
     if (outside) {
@@ -4651,7 +4670,7 @@ struct StructuredBranches {
     }
     for (auto edge : exits) plan[edge.value].branch = Style::kSwitchExit;
     pos = 0;
-    for (unsigned i = 0; i < run.size(); ++i) {
+    for (auto i = keys; i < run.size(); ++i) {
       const auto region = run[i];
       const auto label = control.Get<BlockStmt>(region)->label->value;
       auto& row = plan[region.value];
@@ -4660,9 +4679,9 @@ struct StructuredBranches {
       removed[label] = uses[label];
       if (!row.next_case) break;
       // The group jumping past this region names the next suffix.
-      control.Link(run[i + 1], control.At(*ladder, pos));
+      control.Link(run[i + 1], run[pos]);
       for (unsigned k = 0; k < uses[label]; ++k) {
-        const auto item = control.At(*ladder, pos++);
+        const auto item = run[pos++];
         const auto jump = *JumpOnly(Branch(item)->consequent);
         plan[jump.value].omit_break = true;
         auto& entry = plan[item.value];
@@ -4670,7 +4689,7 @@ struct StructuredBranches {
         entry.selector_on_right = CaseSelectorOnRight(tree,Branch(item)->condition);
         entry.join_previous = true;
         entry.grouped_case = k + 1 < uses[label];
-        if (entry.grouped_case) control.Link(item, control.At(*ladder, pos));
+        if (entry.grouped_case) control.Link(item, run[pos]);
       }
     }
   }

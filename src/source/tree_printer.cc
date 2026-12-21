@@ -3587,15 +3587,21 @@ class TreePrinter {
   void StatementNode(const BlockStmt& node, Statement at) {
     const auto& row = Variables().readable.statements[at.id.value];
     if (row.branch == ReadableBranch::kFallthroughCases) {
-      // Render inner cases first. The original block cursor still owns
-      // each suffix and every boundary following child zero.
+      // Recovery proved that every entry before the inner region is
+      // a binding boundary. Keep its physical position and source span.
+      unsigned start = 0;
       Boundary({at.id, 0});
-      const auto first = Tree().children[node.first_child];
+      while (start + 1 < node.child_count &&
+             Initializers().omitted[Tree().children[node.first_child + start].value]) {
+        OmitBindingStatement(Tree().children[node.first_child + start]);
+        Boundary({at.id, ++start});
+      }
+      const auto first = Tree().children[node.first_child + start];
       if (!row.next_case) {
         Push(std::string_view("}")); Push(Indent{at.depth}); Push(std::string_view("\n"));
       }
       Push(std::string_view("}")); Push(Indent{at.depth + 1});
-      Push(BlockCursor{at.id, 1, at.depth + 2, BlockForm::kList});
+      Push(BlockCursor{at.id, start + 1, at.depth + 2, BlockForm::kList});
       Push(std::string_view(": {\n"));
       if (Variables().readable.statements[first.value].branch != ReadableBranch::kFallthroughHead) {
         Push(Statement{Variables().readable.continuation[at.id.value], at.depth});
@@ -4431,9 +4437,12 @@ class TreePrinter {
       const auto& arm = std::get<BlockStmt>(Tree().statements[node.consequent.value].statement);
       OmitBindingStatement(node.consequent);
       for (unsigned i = 0; i <= arm.child_count; ++i) Boundary({node.consequent, i});
-      const auto last = Tree().children[arm.first_child + arm.child_count - 1];
-      if (std::holds_alternative<BreakStmt>(Tree().statements[last.value].statement))
-        Push(ElideStatement{last});
+      for (unsigned i = 0; i < arm.child_count; ++i) {
+        const auto child = Tree().children[arm.first_child + i];
+        if (Initializers().omitted[child.value] ||
+            std::holds_alternative<BreakStmt>(Tree().statements[child.value].statement))
+          Push(ElideStatement{child});
+      }
       DispatchLabel dispatch{node.condition, at.depth, true, false, row.selector_on_right};
       if (row.default_test) dispatch.terminal_default = Variables().readable.continuation[at.id.value];
       Push(dispatch);
