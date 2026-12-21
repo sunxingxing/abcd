@@ -1,6 +1,7 @@
 // Copyright 2026 sunxingxing
 // SPDX-License-Identifier: Apache-2.0
 
+#include "execution_index.h"
 #include <memory_resource>
 #include "for_in_plan.h"
 #include "for_in_checks.h"
@@ -49,15 +50,7 @@ class Proof {
       q.Fail(*error == ValueSimplifyError::kResourceLimit ? Error::kResourceLimit :
           *error == ValueSimplifyError::kWorkLimit ? Error::kWorkLimit : Error::kIdentity);
     ids = std::get<ValueIdentities>(std::move(identity));
-    commits.resize(g.ops.size());
-    for (std::uint32_t b = 0; b < g.phases.size(); ++b) {
-      const auto& phase = g.phases[b];
-      if (phase.phase == ExceptionPhase::kCommit && phase.operation) {
-        q.Require(b < g.blocks.size() && phase.operation->value < commits.size());
-        q.Require(!commits[phase.operation->value]);
-        commits[phase.operation->value] = WorkBlockId{b};
-      }
-    }
+    q.Require(commits.Index(g, detail::ExecutionCommits::MissingOperation::kIgnore));
     exits.resize(g.ops.size());
     for (std::uint32_t e = 0; e < g.exceptional_exits.size(); ++e) {
       const auto& exit = g.exceptional_exits[e];
@@ -82,13 +75,11 @@ class Proof {
     // Reuse execution dominance from the same ValueProgram for both loop
     // membership and the acquisition/advance ordering proof. Normal arcs still
     // define the backedges and the event sequence.
-    auto dominated = BuildValueDominators(g, {});
-    if (const auto* error = std::get_if<DominatorError>(&dominated))
+    if (const auto error = dom.Index(g))
       q.Fail(*error == DominatorError::kResourceLimit ? Error::kResourceLimit :
           *error == DominatorError::kWorkLimit ? Error::kWorkLimit : Error::kCorrespondence);
-    dom = std::get<DominatorTree>(std::move(dominated));
     auto discovered = BuildLoopForestWithExecutionDominance(
-        ControlGraphView{ControlProjection{g.revision, g.cfg_revision, vertices, arcs}}, dom);
+        ControlGraphView{ControlProjection{g.revision, g.cfg_revision, vertices, arcs}}, dom.Tree());
     if (const auto* error = std::get_if<LoopError>(&discovered))
       q.Fail(*error == LoopError::kResourceLimit ? Error::kResourceLimit :
           *error == LoopError::kWorkLimit ? Error::kWorkLimit : Error::kAdvance);
@@ -105,13 +96,13 @@ class Proof {
     return exit;
   }
   WorkBlockId Success(OpId id) const {
-    if (commits[id.value]) return *commits[id.value];
+    if (const auto commit = commits[id.value]) return *commit;
     const auto& op = g.ops[id.value];
     if (op.result) if (const auto* result = std::get_if<OpResult>(&g.values[op.result->value].origin))
       if (result->commit) return *result->commit;
     return op.block;
   }
-  bool Dominates(WorkBlockId a, WorkBlockId b) const { return dom.Dominates({a.value}, {b.value}); }
+  bool Dominates(WorkBlockId a, WorkBlockId b) const { return dom.Tree().Dominates({a.value}, {b.value}); }
   bool Inside(LoopId loop, WorkBlockId b) const {
     const auto owner = loops.owners[b.value];
     return owner && begin[loop.value] <= begin[owner->value] && begin[owner->value] < end[loop.value];
@@ -386,7 +377,7 @@ class Proof {
     // step cannot reenter through a catch or a transparent backedge.
     for (std::uint32_t i = 0; i < g.edges.size(); ++i) {
       const auto& edge = g.edges[i];
-      if (!dom.nodes[edge.source.value].begin) continue;
+      if (!dom.Tree().nodes[edge.source.value].begin) continue;
       const auto next = event[edge.target.value];
       if (!next.resolved || !next.operation || !key_loop[next.operation->value]) continue;
       const auto& loop = plan.loops[*key_loop[next.operation->value]];
@@ -589,12 +580,12 @@ class Proof {
   detail::ForInChecks& q;
   ValueIdentities ids;
   LoopForest loops;
-  DominatorTree dom;
+  detail::ExecutionDominance dom;
   std::pmr::vector<ControlVertex> vertices;
   std::pmr::vector<ControlLink> arcs;
   std::pmr::vector<EdgeId> originals;
   std::pmr::vector<std::optional<std::uint32_t>> exits;
-  std::pmr::vector<std::optional<WorkBlockId>> commits;
+  detail::ExecutionCommits commits;
   std::pmr::vector<Fact> facts;
   std::pmr::vector<std::uint8_t> inert_tests, live;
   std::pmr::vector<std::uint32_t> begin, end;

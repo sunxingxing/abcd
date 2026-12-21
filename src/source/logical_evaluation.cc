@@ -3,6 +3,7 @@
 
 #include "../analysis/value_operation.h"
 #include "phase_composition.h"
+#include "execution_index.h"
 #include "logical_evaluation.h"
 #include "literal_field_forest.h"
 #include "array_allocation_motion.h"
@@ -4625,37 +4626,31 @@ std::vector<std::optional<OpId>> IndexRetainedLiteralCommits(
   if (!any) return definitions;
 
   std::vector<std::optional<OpId>> completed;
-  std::vector<std::optional<WorkBlockId>> commits;
+  detail::ExecutionCommits commits;
   std::vector<std::uint8_t> caught;
   completed.resize(graph.ops.size());
-  if (phased) commits.resize(graph.ops.size());
-  else caught.resize(graph.ops.size());
+  if (!phased) caught.resize(graph.ops.size());
   for (const auto& object : plan.literals->objects) {
     if (object.indexed_first || native_object(object))
       completed[object.allocation.value] = plan.literals->definitions[object.first + object.count - 1];
   }
-  DominatorTree normal_dominators;
+  MethodOrder normal_order{};
   if (phased) {
     Require(phased_dominators && phased_dominators->nodes.size() == graph.blocks.size());
-    for (std::size_t i = 0; i < graph.phases.size(); ++i) {
-      const auto& phase = graph.phases[i];
-      if (phase.phase == ExceptionPhase::kCommit && phase.operation)
-        commits[phase.operation->value] = WorkBlockId{static_cast<std::uint32_t>(i)};
-    }
+    Require(commits.Index(graph, detail::ExecutionCommits::MissingOperation::kIgnore));
   } else {
     for (const auto& exit : graph.exceptional_exits) {
       if (exit.handler) caught[exit.op.value] = 1;
     }
-    auto checked = VerifyValueFlow(graph);
+    auto checked = VerifyMethodOrder(graph);
     if (const auto* error = std::get_if<ValueAvailabilityError>(&checked)) {
       if (*error == ValueAvailabilityError::kResourceLimit) throw EvaluationError::kResourceLimit;
       if (*error == ValueAvailabilityError::kWorkLimit) throw EvaluationError::kWorkLimit;
       throw EvaluationError::kInvalidGraph;
     }
-    auto& proof = std::get<ValueFlowProof>(checked);
-    normal_dominators = std::move(proof.dominators);
+    normal_order = std::get<MethodOrder>(std::move(checked));
   }
-  const auto& dominators = phased ? *phased_dominators : normal_dominators;
+  const auto& dominators = phased ? *phased_dominators : normal_order.Tree();
   constexpr auto kMaximumArrayLength = std::numeric_limits<std::uint32_t>::max();
   const auto earlier = [&](OpId before, const ValueOp& after) {
     const auto& first = graph.ops[before.value];
